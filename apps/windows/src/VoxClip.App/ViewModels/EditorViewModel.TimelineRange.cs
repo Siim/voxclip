@@ -343,7 +343,9 @@ public sealed partial class EditorViewModel
     /// <summary>Where Play range seeks and stops on the preview's render <paramref name="timeline"/>, both on its edited clock, from
     /// the pieces that play inside <paramref name="range"/> (project clock): In moves to the first kept source sample inside the range
     /// and Out to the last, each mapped within its own piece, so an In cut at the head of a story part that plays first never lands on
-    /// the earlier source that plays last, and a stop at a part's end is that part's end. Null when no piece overlaps the range.</summary>
+    /// the earlier source that plays last, and a stop at a part's end is that part's end. A word selection across story parts that play
+    /// out of source order plays from where it first plays on the output to where it last plays. Null when no piece overlaps the
+    /// range.</summary>
     internal static (double Start, double Stop)? TimelineRangePlayback(RenderTimeline timeline, TimeRange range)
     {
         var pieces = new TimelinePieces(timeline);
@@ -355,9 +357,12 @@ public sealed partial class EditorViewModel
         var start = Math.Clamp(timeline.MapTime(Math.Max(range.Start, first.Source.Start)), first.Edited.Start, first.Edited.End);
         var stop = Math.Clamp(timeline.MapEndTime(Math.Min(range.End, last.Source.End)), last.Edited.Start, last.Edited.End);
         if (stop > start) return (start, stop);
-        // Touching parts that play out of source order: the range's share of the first piece.
-        stop = Math.Clamp(timeline.MapEndTime(Math.Min(range.End, first.Source.End)), first.Edited.Start, first.Edited.End);
-        return stop > start ? (start, stop) : null;
+        // Parts that play out of source order: from the first piece's share of the range on the output to the last one's.
+        var shares = Enumerable.Range(inside.Start.Value, inside.End.Value - inside.Start.Value).Select(index => bySource[index])
+            .Select(piece => (Start: Math.Clamp(timeline.MapTime(Math.Max(range.Start, piece.Source.Start)), piece.Edited.Start, piece.Edited.End),
+                Stop: Math.Clamp(timeline.MapEndTime(Math.Min(range.End, piece.Source.End)), piece.Edited.Start, piece.Edited.End)))
+            .Where(share => share.Stop > share.Start).ToArray();
+        return shares.Length == 0 ? null : (shares.Min(share => share.Start), shares.Max(share => share.Stop));
     }
 
     /// <summary>Play range: from In, stopping at Out.</summary>

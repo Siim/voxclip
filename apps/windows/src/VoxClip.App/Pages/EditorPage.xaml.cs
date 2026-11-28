@@ -654,7 +654,7 @@ public sealed partial class EditorPage : Page
     {
         var snapshot = await SnapshotAsync(token);
         // An exact Edited seek in a story goes to its edited time: mapped back through source, the end of a part can land on
-        // another part that starts on the same sample (the story's end would wrap to 0).
+        // another part that starts on the same sample (the story's end would wrap to 0). End is past every clock and lands on its end.
         var time = edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration) : snapshot.Timeline.MapTime(ViewModel.ClampProjectTime(source));
         if (preview is not null && !ViewModel.IsReadOnly) await preview.SeekAsync(time, true, token);
     }

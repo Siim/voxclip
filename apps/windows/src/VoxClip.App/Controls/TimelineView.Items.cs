@@ -59,8 +59,9 @@ public sealed partial class TimelineView
     private bool trimMoved;
     private double trimOriginX;
     private double scrubOrigin;
-    /// <summary>Where the playhead stood on a story's Edited axis when the scrub began, so Esc puts it back there.</summary>
-    private double? scrubOriginEdited;
+    /// <summary>Where the playhead stood on a story's Edited axis when the scrub began, with the preview's clock it stood on, so Esc
+    /// puts it back there while the story still runs on that clock.</summary>
+    private (double Edited, VoxClip.Core.Domain.VoiceLab.RenderTimeline Clock)? scrubOriginEdited;
     private (int Start, int End)? scrubSelection;
     private (double Start, double End)? priorAskRange;
     private TimelineWindow overviewOrigin;
@@ -655,6 +656,6 @@ public sealed partial class TimelineView
         if (scrubRange is { } range) model.RestoreExactRange(range);
         else if (scrubSelection is { } selection) { model.Select(selection.Start); model.Select(selection.End, true); }
         else model.ClearSelection();
-        Seek(scrubOrigin, scrubOriginEdited);
+        Seek(scrubOrigin, scrubOriginEdited is { } origin && ReferenceEquals(origin.Clock, story?.PreviewClock) ? origin.Edited : null);
     }
 }

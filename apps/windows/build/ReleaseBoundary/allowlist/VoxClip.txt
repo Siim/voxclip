@@ -1388,6 +1388,7 @@ member VoxClip.App.Controls.TimelineView :: method private ScrubPressed(object,M
 member VoxClip.App.Controls.TimelineView :: method private ScrubReleased(object,Microsoft.UI.Xaml.Input.PointerRoutedEventArgs)
 member VoxClip.App.Controls.TimelineView :: method private Seek(double,System.Nullable`1<double>)
 member VoxClip.App.Controls.TimelineView :: method private SeekDisplay(double)
+member VoxClip.App.Controls.TimelineView :: method private SeekStoryBoundary(bool)
 member VoxClip.App.Controls.TimelineView :: method private SelectExactRange(double)
 member VoxClip.App.Controls.TimelineView :: method private SelectItem(VoxClip.Core.Domain.Editing.TimelineItemId,bool,bool)
 member VoxClip.App.Controls.TimelineView :: method private SelectionChanged(object,System.EventArgs)
@@ -8896,6 +8897,7 @@ member VoxClip.App.ViewModels.TimelineStory :: field private rendering
 member VoxClip.App.ViewModels.TimelineStory :: field private sources
 member VoxClip.App.ViewModels.TimelineStory :: method internal .ctor(VoxClip.App.ViewModels.EditorViewModel,VoxClip.Core.Domain.Editing.EditPlan,VoxClip.Core.Domain.VoiceLab.RenderTimeline)
 member VoxClip.App.ViewModels.TimelineStory :: method internal Bands(bool)
+member VoxClip.App.ViewModels.TimelineStory :: method internal Boundary(bool)
 member VoxClip.App.ViewModels.TimelineStory :: method internal Display(double,bool)
 member VoxClip.App.ViewModels.TimelineStory :: method internal Duration(bool)
 member VoxClip.App.ViewModels.TimelineStory :: method internal OpenCaptionCues(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TimelineCaptions+Page>)
@@ -8907,6 +8909,7 @@ member VoxClip.App.ViewModels.TimelineStory :: method internal get_EditedPieces(
 member VoxClip.App.ViewModels.TimelineStory :: method internal get_OpenCuts()
 member VoxClip.App.ViewModels.TimelineStory :: method internal get_OpenPieces()
 member VoxClip.App.ViewModels.TimelineStory :: method internal get_Overview()
+member VoxClip.App.ViewModels.TimelineStory :: method internal get_PreviewClock()
 member VoxClip.App.ViewModels.TimelineStory :: method internal get_RecordingOverview()
 member VoxClip.App.ViewModels.TimelineStory :: method private Seam(double,double,VoxClip.App.ViewModels.ClipPartRow,VoxClip.App.ViewModels.ClipPartRow,double)
 member VoxClip.App.ViewModels.TimelineThumbnailSlot :: method private PrintMembers(System.Text.StringBuilder)

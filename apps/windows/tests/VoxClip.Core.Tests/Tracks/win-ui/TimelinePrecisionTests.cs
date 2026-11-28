@@ -71,13 +71,9 @@ public sealed class TimelinePrecisionTests
     {
         // Words 25–29 play first, then words 20–24: part 2 ends on the source sample part 1 starts on, so the story's end, mapped
         // to source and back, lands on its start.
-        var model = Model();
-        var clip = model.Project.Edits.Clips[0] with { StartWordId = "t20", EndWordId = "t29", Parts = [new("p1", "t25", "t29"), new("p2", "t20", "t24")] };
-        model = new(model.Project with { Edits = model.Project.Edits with { Clips = [clip], CutWordIds = [] } });
-        Assert.True(model.IsStoryClip);
-        var plan = TimelineLayout.Plan(model);
-        var timeline = new RenderTimeline.Legacy(plan);
-        var story = new TimelineStory(model, plan);
+        var (model, plan, timeline) = TouchingReverseStory();
+        // The story runs on the preview's timeline, which the preview handed it.
+        var story = new TimelineStory(model, plan, timeline);
         var end = story.Duration(true);
         var pieces = new TimelinePieces(timeline).Pieces;
         Assert.Equal(pieces[0].Source.Start, pieces[^1].Source.End, 9);
@@ -119,7 +115,7 @@ public sealed class TimelinePrecisionTests
         // the preview to that edited time and draws the playhead from the preview's edited time, never from the source mapped back.
         var view = File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.cs"));
         var items = File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.Items.cs"));
-        Assert.Contains("SeekDisplay(args.Key == VirtualKey.Home ? view.Start : view.End)", view, StringComparison.Ordinal);
+        Assert.Contains("if (!SeekStoryBoundary(args.Key == VirtualKey.End)) SeekDisplay(args.Key == VirtualKey.Home ? view.Start : view.End);", view, StringComparison.Ordinal);
         Assert.Contains("slider.Set = SeekDisplay;", view, StringComparison.Ordinal);
         Assert.Contains("SeekDisplay(next);", items, StringComparison.Ordinal);
         Assert.Contains("var from = DisplayedPlayhead;", items, StringComparison.Ordinal);
@@ -133,6 +129,90 @@ public sealed class TimelinePrecisionTests
         Assert.Contains("SeekSourceAsync(seek.Source, seek.Edited)", page, StringComparison.Ordinal);
         Assert.Contains("edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration)", page, StringComparison.Ordinal);
         Assert.Contains("Timeline.Position(sourceTime, position.EditedTime);", page, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void HomeAndEndInAStoryGoToTheOutputEndsOnBothAxes()
+    {
+        // Words 25–29 play first, then words 20–24, touching at one source sample: the story's end is the sample part 1 starts on.
+        var (model, plan, timeline) = TouchingReverseStory();
+        var story = new TimelineStory(model, plan, timeline);
+        var pieces = new TimelinePieces(timeline).Pieces;
+        var openEnd = story.Duration(false);
+        // Show cuts draws that sample at part 1's start, and the source clock seeks it to the story's start.
+        Assert.Equal(0, story.Display(pieces[^1].Source.End, false), 9);
+        Assert.Equal(0, PageSeek(timeline, story.Seek(openEnd, false)), 9);
+        // Go to Out went by source: the take's end lands at the end of part 1, the latest source, mid-story. Go to In's source 0 drew
+        // the playhead at part 2, the earliest source, while the preview went to 0.
+        Assert.InRange(timeline.MapTime(model.ProjectClockDuration), Frame, timeline.Duration - Frame);
+        Assert.InRange(story.Display(0, true), Frame, timeline.Duration - Frame);
+
+        foreach (var closesCuts in new[] { true, false })
+        {
+            var end = story.Boundary(true);
+            Assert.Equal(pieces[^1].Source.End, end.Source, 9);
+            Assert.Equal(timeline.Duration, PageSeek(timeline, end), 9);
+            Assert.Equal(closesCuts ? story.Duration(true) : openEnd, story.Playhead(end.Source, closesCuts, end.Edited), 9);
+            // The preview's edited time at the end keeps the playhead there while it plays.
+            Assert.Equal(closesCuts ? story.Duration(true) : openEnd, story.Playhead(end.Source, closesCuts, timeline.Duration), 9);
+            var home = story.Boundary(false);
+            Assert.Equal(0, PageSeek(timeline, home), 9);
+            Assert.Equal(0, story.Playhead(home.Source, closesCuts, home.Edited), 9);
+        }
+        // A drawn Show cuts playhead at the end, not at 0.
+        var viewport = new TimelineViewportState();
+        viewport.Reset(model);
+        viewport.Prepare(plan);
+        var frame = new TimelineFrame();
+        frame.ComputePlayhead(viewport, plan, new TimelineWindow(0, openEnd), 1000, pieces[^1].Source.End, false, story, story.Boundary(true).Edited);
+        Assert.Equal(openEnd, frame.Playhead.Value, 9);
+
+        // Home and End and Go to In and Go to Out seek a story's ends on either axis; off a story they keep their source seeks.
+        var view = File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.cs"));
+        Assert.Contains("if (!SeekStoryBoundary(args.Key == VirtualKey.End)) SeekDisplay(", view, StringComparison.Ordinal);
+        Assert.Contains("\"Go to In\", () => { if (SeekStoryBoundary(false)) return;", view, StringComparison.Ordinal);
+        Assert.Contains("\"Go to Out\", () => { if (!SeekStoryBoundary(true)) Seek(", view, StringComparison.Ordinal);
+        Assert.Contains("var (source, edited) = story.Boundary(end);", view, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnEditedSeekInAStoryGoesBySourceUntilTheStoryRunsOnThePreviewsClock()
+    {
+        // The preview's clock: the story's first piece is a Rewrite take 1 s longer than the words it replaced.
+        var (model, plan, legacy) = TouchingReverseStory();
+        var offset = (long)plan.SampleRate;
+        var pieces = new TimelinePieces(legacy).Pieces.Select((piece, index) => new VoiceLabOutputPiece(
+            index == 0 ? VoiceLabOutputPieceKind.Synth : VoiceLabOutputPieceKind.Source,
+            (long)Math.Round(piece.Source.Start * plan.SampleRate), (long)Math.Round(piece.Source.End * plan.SampleRate),
+            (long)Math.Round(piece.Edited.Start * plan.SampleRate) + (index == 0 ? 0 : offset),
+            (long)Math.Round(piece.Edited.End * plan.SampleRate) + offset, null, null, null)).ToArray();
+        var preview = new RenderTimeline.VoiceLab(new(plan.SampleRate, plan.TotalSamples, pieces, [], VoiceLabOutputScope.Clip("clip-1"))
+            { PartSeams = plan.PartSeams.Select(seam => seam + offset).ToArray() });
+        Assert.Equal(legacy.Duration + 1, preview.Duration, 6);
+
+        // After a project change the story runs on the edit plan until the preview hands it its timeline. A scrub at 7 s seeks the
+        // preview where that source plays on its clock (8 s), not at 7 s; End seeks the preview's end, not 1 s short.
+        var reloading = new TimelineStory(model, plan);
+        Assert.Null(reloading.PreviewClock);
+        var scrub = reloading.Seek(7, true);
+        Assert.Null(scrub.Edited);
+        Assert.Equal(8, PageSeek(preview, scrub), 6);
+        Assert.Equal(preview.Duration, PageSeek(preview, reloading.Boundary(true)), 9);
+        Assert.Equal(0, PageSeek(preview, reloading.Boundary(false)), 9);
+
+        // On the preview's clock the edited time goes through as it is.
+        var ready = new TimelineStory(model, plan, preview);
+        Assert.Same(preview, ready.PreviewClock);
+        Assert.Equal(8, Assert.NotNull(ready.Seek(8, true).Edited), 9);
+        Assert.Equal(8, PageSeek(preview, ready.Seek(8, true)), 9);
+        Assert.Equal(preview.Duration, PageSeek(preview, ready.Boundary(true)), 9);
+
+        // Esc after a scrub puts the playhead back by its edited time only while the story still runs on the clock it was taken on.
+        var view = File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.cs"));
+        var items = File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.Items.cs"));
+        Assert.Contains("scrubOriginEdited = story?.PreviewClock is { } clock && Edited ? (DisplayedPlayhead, clock) : null;", view, StringComparison.Ordinal);
+        Assert.Contains("Seek(scrubOrigin, scrubOriginEdited is { } origin && ReferenceEquals(origin.Clock, story?.PreviewClock) ? origin.Edited : null);", items, StringComparison.Ordinal);
+        Assert.Contains("story = model.IsStoryClip ? new(model, plan, storyRendering) : null;", view, StringComparison.Ordinal);
     }
 
     // MARK: The exact range
@@ -478,6 +558,36 @@ public sealed class TimelinePrecisionTests
     }
 
     [Fact]
+    public void PlayRangeAcrossStoryPartsThatPlayOutOfSourceOrderPlaysFromWhereItFirstPlays()
+    {
+        // Words 30–32 play first, then words 10–12; a word selection can span both parts.
+        var model = Model();
+        var story = model.Project.Edits.Clips[0] with { StartWordId = "t10", EndWordId = "t32", Parts = [new("p1", "t30", "t32"), new("p2", "t10", "t12")] };
+        model = new(model.Project with { Edits = model.Project.Edits with { Clips = [story], CutWordIds = [] } });
+        Assert.True(model.IsStoryClip);
+        // The whole story selected plays all of it, not only part 2 (the earlier source, which plays last).
+        model.Select(model.Index("t10")); model.Select(model.Index("t32"), true);
+        var timeline = new RenderTimeline.Legacy(TimelineLayout.Plan(model));
+        var play = Assert.IsType<(double Start, double Stop)>(EditorViewModel.TimelineRangePlayback(timeline, Assert.IsType<TimeRange>(model.TimelineActionRange)));
+        Assert.Equal(0, play.Start, 9);
+        Assert.Equal(timeline.Duration, play.Stop, 9);
+
+        // Words 11–31 in a story that also plays words 40–42 last, with word 12 cut: every word of it plays, from words 30 and 31,
+        // which play first, through word 11 at the end of part 2 (words 32 and 10 play between them), rather than word 11 alone.
+        story = story with { EndWordId = "t42", Parts = [.. story.Parts!, new("p3", "t40", "t42")] };
+        model = new(model.Project with { Edits = model.Project.Edits with { Clips = [story], CutWordIds = ["t12"] } });
+        model.Select(model.Index("t11")); model.Select(model.Index("t31"), true);
+        Assert.Null(model.TimelinePlayRangeReason);
+        timeline = new RenderTimeline.Legacy(TimelineLayout.Plan(model));
+        play = Assert.IsType<(double Start, double Stop)>(EditorViewModel.TimelineRangePlayback(timeline, Assert.IsType<TimeRange>(model.TimelineActionRange)));
+        var partTwo = new TimelinePieces(timeline).Pieces.Where(piece => piece.Source.Start < 13 && piece.Source.End > 9).ToArray();
+        Assert.Equal(0, play.Start, 9);
+        Assert.Equal(partTwo.Max(piece => piece.Edited.End), play.Stop, 9);
+        Assert.True(play.Stop > timeline.MapEndTime(model.Words[model.Index("t11")].End) - 1e-9);
+        Assert.True(play.Stop < timeline.Duration - 1);
+    }
+
+    [Fact]
     public void PlayRangeIsDisabledWithItsReasonWhenNothingInTheRangePlays()
     {
         var model = Model();
@@ -543,6 +653,19 @@ public sealed class TimelinePrecisionTests
         Assert.Empty(model.TimelineWordEdges(0, 9.9, Same, Same, false).Starts);
     }
 
+    /// <summary>Words 25–29 play first, then words 20–24: part 2 ends on the source sample part 1 starts on.</summary>
+    private static (EditorViewModel Model, EditPlan Plan, RenderTimeline Timeline) TouchingReverseStory()
+    {
+        var model = Model();
+        var clip = model.Project.Edits.Clips[0] with { StartWordId = "t20", EndWordId = "t29", Parts = [new("p1", "t25", "t29"), new("p2", "t20", "t24")] };
+        model = new(model.Project with { Edits = model.Project.Edits with { Clips = [clip], CutWordIds = [] } });
+        Assert.True(model.IsStoryClip);
+        var plan = TimelineLayout.Plan(model);
+        return (model, plan, new RenderTimeline.Legacy(plan));
+    }
+    /// <summary>Where the page seeks the preview for a timeline seek (EditorPage.SeekSourceCoreAsync).</summary>
+    private static double PageSeek(RenderTimeline timeline, (double Source, double? Edited) seek) =>
+        seek.Edited is { } at ? Math.Clamp(at, 0, timeline.Duration) : timeline.MapTime(seek.Source);
     private static string AppRoot => Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.App");
     private static string EditBarSource => File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.EditBar.cs"));
 

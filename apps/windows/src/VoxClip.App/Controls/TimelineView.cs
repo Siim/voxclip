@@ -71,7 +71,8 @@ public sealed partial class TimelineView : UserControl
     private int trimFirst;
     private int trimLast;
     private string? hoverWord;
-    /// <summary>A seek: the source time, and on a story's Edited axis the edited time to seek the preview to.</summary>
+    /// <summary>A seek: the source time, and in a story on the preview's clock the edited time to seek the preview to (an End past
+    /// the clock lands on its end).</summary>
     public event EventHandler<(double Source, double? Edited)>? SeekRequested;
     /// <summary>The story's edited time of the last exact seek or preview position, which places the playhead where one source
     /// sample ends one part and starts another (<see cref="TimelineStory.Playhead"/>).</summary>
@@ -250,8 +251,8 @@ public sealed partial class TimelineView : UserControl
         time.FontFamily = (FontFamily)Application.Current.Resources["VcMonoFontFamily"];
         time.Inlines.Add(clockPrefix); time.Inlines.Add(elapsed); time.Inlines.Add(clockFrames); time.Inlines.Add(total);
         sourceClock.FontFamily = time.FontFamily; sourceClock.Inlines.Add(sourceElapsed); sourceClock.Inlines.Add(sourceFrames);
-        var previous = Command("⏮", "Go to In", () => { if (ClipBounds() is { } bounds) Seek(bounds.Start); else Seek(0); });
-        var next = Command("⏭", "Go to Out", () => Seek(ClipBounds()?.End ?? SourceDuration));
+        var previous = Command("⏮", "Go to In", () => { if (SeekStoryBoundary(false)) return; if (ClipBounds() is { } bounds) Seek(bounds.Start); else Seek(0); });
+        var next = Command("⏭", "Go to Out", () => { if (!SeekStoryBoundary(true)) Seek(ClipBounds()?.End ?? SourceDuration); });
         transport.Children.Add(previous); transport.Children.Add(play); transport.Children.Add(next); transport.Children.Add(time);
         transport.Children.Add(sourceClock); transport.Children.Add(selectionLength);
         InitializeCutEdgeRow(transport);
@@ -537,7 +538,7 @@ public sealed partial class TimelineView : UserControl
         }
     }
     private double ToDisplay(double source) => story?.Display(source, Edited) ?? (Edited && plan is not null ? plan.MapTime(source) : source);
-    /// <summary>Where the playhead stands on the axis: in a story on Edited at the last exact seek's or the preview's edited time
+    /// <summary>Where the playhead stands on the axis: in a story where the last exact seek's or the preview's edited time plays it
     /// (<see cref="TimelineStory.Playhead"/>), else where the source time shows.</summary>
     private double DisplayedPlayhead => model is null ? 0 : story?.Playhead(model.SourceTime, Edited, editedPlayhead) ?? ToDisplay(model.SourceTime);
     private double FromDisplay(double displayed) => story?.SourceAt(displayed, Edited) ?? (Edited && plan is not null ? plan.SourceTime(displayed) : displayed);
@@ -617,6 +618,15 @@ public sealed partial class TimelineView : UserControl
         var (source, edited) = story.Seek(displayed, Edited);
         Seek(source, edited);
     }
+    /// <summary>Home and End, Go to In and Go to Out in a story: the output's own ends on either axis (<see cref="TimelineStory.Boundary"/>).
+    /// False off a story.</summary>
+    private bool SeekStoryBoundary(bool end)
+    {
+        if (story is null) return false;
+        var (source, edited) = story.Boundary(end);
+        Seek(source, edited);
+        return true;
+    }
     private void PlayheadKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (model is null) return;
@@ -626,7 +636,11 @@ public sealed partial class TimelineView : UserControl
             if (index >= 0) Seek(model.Words[index].Start);
             args.Handled = true;
         }
-        else if (args.Key is VirtualKey.Home or VirtualKey.End) { SeekDisplay(args.Key == VirtualKey.Home ? view.Start : view.End); args.Handled = true; }
+        else if (args.Key is VirtualKey.Home or VirtualKey.End)
+        {
+            if (!SeekStoryBoundary(args.Key == VirtualKey.End)) SeekDisplay(args.Key == VirtualKey.Home ? view.Start : view.End);
+            args.Handled = true;
+        }
         else if (args.Key == VirtualKey.Space) { if (play.IsEnabled) PlayRequested?.Invoke(this, EventArgs.Empty); args.Handled = true; }
         else if (args.Key is VirtualKey.Add or VirtualKey.Subtract)
         { ChangeWindow(TimelineLayout.Zoom(view, AxisDuration, args.Key == VirtualKey.Add ? 1.5 : 1 / 1.5, .5)); args.Handled = true; }
@@ -661,7 +675,7 @@ public sealed partial class TimelineView : UserControl
         // A click clears a range dragged in the FX lane; the exact range stays, so I and O can follow a scrub.
         if (!extendPending && model.AskClaude.TimeRange is not null && model.ExactRange is null) model.SetAskClaudeTimeRange(null);
         scrubOrigin = model.SourceTime;
-        scrubOriginEdited = story is not null && Edited ? DisplayedPlayhead : null;
+        scrubOriginEdited = story?.PreviewClock is { } clock && Edited ? (DisplayedPlayhead, clock) : null;
         scrubSelection = model.HasSelection ? (model.SelectionStart, model.SelectionEnd) : null;
         scrubRange = model.ExactRange;
         // The ruler only scrubs; Ctrl+drag on the tracks selects: words with Snap on, else an exact range.

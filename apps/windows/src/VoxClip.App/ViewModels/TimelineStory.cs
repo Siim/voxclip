@@ -30,6 +30,10 @@ internal sealed class TimelineStory
     internal IReadOnlyList<TimelinePartBand> Overview { get; }
     internal IReadOnlyList<RecordingOverviewRow> RecordingOverview { get; }
     internal IReadOnlyList<TimeRange> OpenCuts { get; }
+    /// <summary>The preview's render timeline when the story's edited clock is that timeline, or null while it runs on the edit plan
+    /// until the preview hands it over (after each project change); a Rewrite take can make the preview's clock differ from the plan's.
+    /// Only on the preview's clock is an edited time one the preview can seek to.</summary>
+    internal RenderTimeline? PreviewClock { get; }
     internal double Duration(bool closesCuts) => closesCuts ? rendering.Duration : open.LastOrDefault()?.Range.End ?? 0;
     internal IReadOnlyList<TimelinePartBand> Bands(bool closesCuts) => closesCuts ? edited : open;
     internal IReadOnlyList<TimelinePartSeam> Seams(bool closesCuts) => closesCuts ? editedSeams : openSeams;
@@ -38,6 +42,7 @@ internal sealed class TimelineStory
     {
         var legacy = new RenderTimeline.Legacy(plan);
         this.rendering = rendering ?? legacy;
+        PreviewClock = rendering;
         var parts = model.ClipParts;
         Overview = parts.Select(part => new TimelinePartBand(part, new(part.Start, part.End))).ToArray();
         RecordingOverview = model.HasSeveralRecordings && model.RecordingClock is { } clock ? clock.Regions.Select(region =>
@@ -139,22 +144,35 @@ internal sealed class TimelineStory
     /// <summary>An exact seek to <paramref name="position"/> on the axis (Home and End, a frame step, the slider, an exact scrub). On
     /// Edited it goes to that edited time, clamped to the story, with its source kept only as the editor's source time: a part can end
     /// on the source sample another part starts on, so mapping back through source can land in that part (the end of a story whose
-    /// touching parts play in reverse would wrap to 0). Show cuts goes by the source there.</summary>
+    /// touching parts play in reverse would wrap to 0). Show cuts goes by the source there, and so does Edited until the story runs on
+    /// the preview's clock (<see cref="PreviewClock"/>): an edited time on the plan's clock would put the preview off by a take's
+    /// change in length.</summary>
     internal (double Source, double? Edited) Seek(double position, bool closesCuts)
     {
         if (!closesCuts) return (SourceAt(position, false), null);
         var edited = Math.Clamp(double.IsFinite(position) ? position : 0, 0, Duration(true));
-        return (SourceAt(edited, true), edited);
+        return (SourceAt(edited, true), PreviewClock is null ? null : edited);
     }
 
-    /// <summary>Where the playhead draws for <paramref name="source"/>: on Edited at <paramref name="edited"/> (the last exact seek's
-    /// or the preview's edited time) while that time still plays <paramref name="source"/>, else where the source shows.</summary>
+    /// <summary>Home and End, Go to In and Go to Out: the output's own ends on either axis. The end's edited time is past every clock,
+    /// so the page clamps it to the end of the one the preview plays, whichever clock the story runs on.</summary>
+    internal (double Source, double Edited) Boundary(bool end) =>
+        end ? (SourceAt(Duration(true), true), double.PositiveInfinity) : (SourceAt(0, true), 0);
+
+    /// <summary>Where the playhead draws for <paramref name="source"/>: at <paramref name="edited"/> (the last exact seek's or the
+    /// preview's edited time, clamped to the story) while that time still plays <paramref name="source"/>, on Show cuts in the part
+    /// that plays there, else where the source shows.</summary>
     internal double Playhead(double source, bool closesCuts, double? edited)
     {
-        if (closesCuts && edited is { } at && double.IsFinite(at))
+        if (edited is { } value && !double.IsNaN(value) && Bands(true).Count > 0)
         {
-            at = Math.Clamp(at, 0, Duration(true));
-            if (Math.Abs(SourceAt(at, true) - source) < 1e-3) return at;
+            var at = Math.Clamp(value, 0, Duration(true));
+            if (Math.Abs(SourceAt(at, true) - source) < 1e-3)
+            {
+                if (closesCuts) return at;
+                var index = (Bands(true).FirstOrDefault(band => at < band.Range.End) ?? Bands(true)[^1]).Part.Number - 1;
+                return open[index].Range.Start + Math.Clamp(source - sources[index].Start, 0, sources[index].End - sources[index].Start);
+            }
         }
         return Display(source, closesCuts);
     }

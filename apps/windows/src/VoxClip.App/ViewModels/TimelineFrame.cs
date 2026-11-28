@@ -85,8 +85,8 @@ internal sealed class TimelineFrame
         ComputePlayhead(viewport, plan, view, width, source, edited, story, editedPlayhead);
     }
 
-    /// <summary>The playhead at <paramref name="source"/>; in a story on Edited at <paramref name="editedPlayhead"/>, the last exact
-    /// seek's or the preview's edited time, while it still plays that source (<see cref="TimelineStory.Playhead"/>).</summary>
+    /// <summary>The playhead at <paramref name="source"/>; in a story where <paramref name="editedPlayhead"/>, the last exact seek's or
+    /// the preview's edited time, plays it while it still plays that source (<see cref="TimelineStory.Playhead"/>).</summary>
     internal void ComputePlayhead(TimelineViewportState viewport, EditPlan plan, TimelineWindow view, double width, double source, bool edited,
         TimelineStory? story = null, double? editedPlayhead = null)
     {
