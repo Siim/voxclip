@@ -556,6 +556,8 @@ private actor CutEdgeTestSettings: SettingsStore {
         let notReady = "— " + EditorModel.timelineNotReadyReason
         #expect(rows(offer) == ["(Fix cut edges)", notReady])
         #expect(rows(selected) == ["(Use word edge)", "(Fix cut edges)", notReady])
+        #expect(offer.cutEdgeBarRow?.action == "Fix cut edges" && offer.cutEdgeActionReason(offer.cutEdgeBarRow?.reason) == EditorModel.timelineNotReadyReason,
+                "The wide bar's row gives the same reason")
     }
 
     /// The row sits in the edit bar beside Cut selection and fits a narrow window: the hint and a reason give way first.

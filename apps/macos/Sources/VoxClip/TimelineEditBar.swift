@@ -168,15 +168,13 @@ enum TimelineEditMenuRow: Equatable {
             action("Trim item to range", model.timelineTrimToRangeReason) { model.trimTimelineItemToRange() },
             action("Make clip", model.timelineMakeClipReason) { model.makeClip() },
         ]
-        // Off while the timeline can't be edited, with that reason first, as the range actions give it.
-        let notReady = model.capabilities.edit ? nil : EditorModel.timelineNotReadyReason
         var edges: [TimelineEditMenuAction] = []
         if let choice = model.selectedCutEdge {
-            edges.append(TimelineEditMenuAction(title: choice.action, enabled: choice.reason == nil && notReady == nil, reason: notReady ?? choice.reason) {
-                model.useSelectedCutEdge()
-            })
+            edges.append(action(choice.action, model.cutEdgeActionReason(choice.reason)) { model.useSelectedCutEdge() })
         }
-        edges.append(TimelineEditMenuAction(title: "Fix cut edges", enabled: model.canFixCutEdges, reason: notReady ?? model.fixCutEdgesReason) { model.fixCutEdges() })
+        edges.append(TimelineEditMenuAction(title: "Fix cut edges", enabled: model.canFixCutEdges, reason: model.cutEdgeActionReason(model.fixCutEdgesReason)) {
+            model.fixCutEdges()
+        })
         return [[cut], range, edges]
     }
 
@@ -261,25 +259,31 @@ enum TimelineEditMenuRow: Equatable {
 /// The edit bar's cut edge row (editing §5.10, design.md "Manual cuts and trims on Mac"): its line, then its inline
 /// action, disabled with the reason beside it. No sheet, no confirmation; the action is one undo step. In a narrow bar
 /// (beside the range actions) only the action stays, and its help and VoiceOver label carry the line and the reason.
+extension EditorModel {
+    /// A cut edge action's reason: while the timeline can't be edited the range actions' reason, else `reason`.
+    func cutEdgeActionReason(_ reason: String?) -> String? { capabilities.edit ? reason : Self.timelineNotReadyReason }
+}
+
 @MainActor struct TimelineCutEdgeRow: View {
     let model: EditorModel
     let row: CutEdgeBarRow
     var body: some View {
+        let reason = model.cutEdgeActionReason(row.reason)
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 6) {
                 Text(row.text).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 if let action = row.action {
                     Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
-                    button(action, help: row.reason ?? help(action), label: action)
-                    if let reason = row.reason {
+                    button(action, reason: reason, help: reason ?? help(action), label: action)
+                    if let reason {
                         // The reason gives way first in a narrow bar; its help keeps the whole of it.
                         Text(reason).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
                     }
                 }
             }
             if let action = row.action {
-                button(action, help: [row.text, row.reason ?? help(action)].joined(separator: ". "),
-                       label: [row.text, action, row.reason].compactMap { $0 }.joined(separator: ", "))
+                button(action, reason: reason, help: [row.text, reason ?? help(action)].joined(separator: ". "),
+                       label: [row.text, action, reason].compactMap { $0 }.joined(separator: ", "))
             } else {
                 Text(row.text).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
             }
@@ -289,10 +293,10 @@ enum TimelineEditMenuRow: Equatable {
         .columnLayoutEvidence("timeline.cutEdges")
     }
 
-    private func button(_ action: String, help: String, label: String) -> some View {
+    private func button(_ action: String, reason: String?, help: String, label: String) -> some View {
         Button(action) { model.runCutEdgeBarAction() }
             .fixedSize()
-            .disabled(row.reason != nil || !model.capabilities.edit)
+            .disabled(reason != nil)
             .help(help)
             .accessibilityLabel(label)
             .accessibilityIdentifier("voxclip.timeline.cutEdges.action")
