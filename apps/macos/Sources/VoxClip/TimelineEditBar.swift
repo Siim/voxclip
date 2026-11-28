@@ -259,11 +259,6 @@ enum TimelineEditMenuRow: Equatable {
 /// The edit bar's cut edge row (editing §5.10, design.md "Manual cuts and trims on Mac"): its line, then its inline
 /// action, disabled with the reason beside it. No sheet, no confirmation; the action is one undo step. In a narrow bar
 /// (beside the range actions) only the action stays, and its help and VoiceOver label carry the line and the reason.
-extension EditorModel {
-    /// A cut edge action's reason: while the timeline can't be edited the range actions' reason, else `reason`.
-    func cutEdgeActionReason(_ reason: String?) -> String? { capabilities.edit ? reason : Self.timelineNotReadyReason }
-}
-
 @MainActor struct TimelineCutEdgeRow: View {
     let model: EditorModel
     let row: CutEdgeBarRow
@@ -278,6 +273,7 @@ extension EditorModel {
                     if let reason {
                         // The reason gives way first in a narrow bar; its help keeps the whole of it.
                         Text(reason).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
+                            .columnLayoutEvidence("timeline.cutEdges.reason", text: reason)
                     }
                 }
             }
@@ -300,7 +296,7 @@ extension EditorModel {
             .help(help)
             .accessibilityLabel(label)
             .accessibilityIdentifier("voxclip.timeline.cutEdges.action")
-            .columnLayoutEvidence("timeline.cutEdges.action")
+            .columnLayoutEvidence("timeline.cutEdges.action", text: [reason == nil ? "on" : "off", label, help].joined(separator: " | "))
     }
 
     private func help(_ action: String) -> String {

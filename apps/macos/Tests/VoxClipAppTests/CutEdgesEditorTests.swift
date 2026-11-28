@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import VoxClipCore
 @testable import VoxClipMedia
@@ -531,7 +532,7 @@ private actor CutEdgeTestSettings: SettingsStore {
     }
 
     /// The shallow timeline's Edit menu keeps the cut edge rows while the timeline can't be edited, off with that reason.
-    @Test func theShallowMenuSaysWhyItsCutEdgeRowsAreOffWhileTheTimelineCannotBeEdited() throws {
+    @Test func theShallowMenuSaysWhyItsCutEdgeRowsAreOffWhileTheTimelineCannotBeEdited() async throws {
         let app = try app()
         defer { try? FileManager.default.removeItem(at: app.locations.root) }
         var seated = try Self.project(cut: ["w2"])
@@ -556,8 +557,17 @@ private actor CutEdgeTestSettings: SettingsStore {
         let notReady = "— " + EditorModel.timelineNotReadyReason
         #expect(rows(offer) == ["(Fix cut edges)", notReady])
         #expect(rows(selected) == ["(Use word edge)", "(Fix cut edges)", notReady])
-        #expect(offer.cutEdgeBarRow?.action == "Fix cut edges" && offer.cutEdgeActionReason(offer.cutEdgeBarRow?.reason) == EditorModel.timelineNotReadyReason,
-                "The wide bar's row gives the same reason")
+        // The bar's row gives the same reason: its action is off, and its help, VoiceOver label and inline line say why.
+        let row = try #require(offer.cutEdgeBarRow), reason = EditorModel.timelineNotReadyReason
+        #expect(row.action == "Fix cut edges" && row.reason == nil)
+        for (width, action, line) in [(1056.0, "off | Fix cut edges | \(reason)", reason as String?),
+                                      (160.0, "off | \(row.text), Fix cut edges, \(reason) | \(row.text). \(reason)", nil)] {
+            let host = NSHostingView(rootView: TimelineCutEdgeRow(model: offer, row: row))
+            host.frame = CGRect(x: 0, y: 0, width: width, height: 28)
+            for _ in 0..<20 where DebugRightColumn.texts(in: host)["timeline.cutEdges.action"] == nil { host.layoutSubtreeIfNeeded(); await Task.yield() }
+            let texts = DebugRightColumn.texts(in: host)
+            #expect(texts["timeline.cutEdges.action"] == action && texts["timeline.cutEdges.reason"] == line, "at \(width): \(texts)")
+        }
     }
 
     /// The row sits in the edit bar beside Cut selection and fits a narrow window: the hint and a reason give way first.
