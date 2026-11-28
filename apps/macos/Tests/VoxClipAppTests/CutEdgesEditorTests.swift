@@ -530,6 +530,34 @@ private actor CutEdgeTestSettings: SettingsStore {
         #expect(kept.project.edits.cutEdges == ["w3": 1.205])
     }
 
+    /// The shallow timeline's Edit menu keeps the cut edge rows while the timeline can't be edited, off with that reason.
+    @Test func theShallowMenuSaysWhyItsCutEdgeRowsAreOffWhileTheTimelineCannotBeEdited() throws {
+        let app = try app()
+        defer { try? FileManager.default.removeItem(at: app.locations.root) }
+        var seated = try Self.project(cut: ["w2"])
+        seated.edits.cutEdges = ["w2": 0.705, "w3": 1.205]
+        seated.schemaVersion = 8
+        let (offer, _) = editor(app, project: try Self.project(cut: ["w2"])), (selected, _) = editor(app, project: seated)
+        defer { offer.close(); selected.close() }
+        selected.selectedWordIDs = ["w2"]
+        func rows(_ model: EditorModel) -> [String] {
+            let actions = TimelineEditBar.menuGroups(model)[2]
+            return TimelineEditBar.menuRows(actions).map { row in
+                switch row {
+                case .action(let index): actions[index].enabled ? actions[index].title : "(\(actions[index].title))"
+                case .reason(let text): "— " + text
+                }
+            }
+        }
+        #expect(rows(offer) == ["Fix cut edges"])
+        #expect(rows(selected) == ["Use word edge", "(Fix cut edges)", "— All cut edges are in the quiet"])
+        offer.mediaResolved = false; selected.mediaResolved = false
+        #expect(!offer.capabilities.edit && !selected.capabilities.edit)
+        let notReady = "— " + EditorModel.timelineNotReadyReason
+        #expect(rows(offer) == ["(Fix cut edges)", notReady])
+        #expect(rows(selected) == ["(Use word edge)", "(Fix cut edges)", notReady])
+    }
+
     /// The row sits in the edit bar beside Cut selection and fits a narrow window: the hint and a reason give way first.
     @Test func theEditBarRowFitsBesideCutSelection() async throws {
         let app = try app()

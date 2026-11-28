@@ -168,13 +168,15 @@ enum TimelineEditMenuRow: Equatable {
             action("Trim item to range", model.timelineTrimToRangeReason) { model.trimTimelineItemToRange() },
             action("Make clip", model.timelineMakeClipReason) { model.makeClip() },
         ]
+        // Off while the timeline can't be edited, with that reason first, as the range actions give it.
+        let notReady = model.capabilities.edit ? nil : EditorModel.timelineNotReadyReason
         var edges: [TimelineEditMenuAction] = []
         if let choice = model.selectedCutEdge {
-            edges.append(TimelineEditMenuAction(title: choice.action, enabled: choice.reason == nil && model.capabilities.edit, reason: choice.reason) {
+            edges.append(TimelineEditMenuAction(title: choice.action, enabled: choice.reason == nil && notReady == nil, reason: notReady ?? choice.reason) {
                 model.useSelectedCutEdge()
             })
         }
-        edges.append(TimelineEditMenuAction(title: "Fix cut edges", enabled: model.canFixCutEdges, reason: model.fixCutEdgesReason) { model.fixCutEdges() })
+        edges.append(TimelineEditMenuAction(title: "Fix cut edges", enabled: model.canFixCutEdges, reason: notReady ?? model.fixCutEdgesReason) { model.fixCutEdges() })
         return [[cut], range, edges]
     }
 

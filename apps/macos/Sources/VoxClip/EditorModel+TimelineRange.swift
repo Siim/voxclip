@@ -210,7 +210,7 @@ extension EditorModel {
     static let timelineCutRangeReason = "Exact cuts are coming. Turn Snapping on to cut words."
     static let timelineMakeClipHelp = "Clip edges follow words"
     static let timelinePlayRangeAllCutReason = "Everything in this range is cut, so nothing plays."
-    private static let notReady = "The timeline is not ready to edit."
+    static let timelineNotReadyReason = "The timeline is not ready to edit."
 
     /// Why Play range can't run, or nil: nothing to play, or a range (on Source) wholly inside cut words.
     var timelinePlayRangeReason: String? {
@@ -261,7 +261,7 @@ extension EditorModel {
 
     /// Why ✦ Ask Claude can't ask about the range or words, or nil.
     var timelineAskClaudeReason: String? {
-        guard capabilities.edit else { return Self.notReady }
+        guard capabilities.edit else { return Self.timelineNotReadyReason }
         guard canAskClaude else { return "Choose an AI connector in Settings \u{203A} AI." }
         if timelineRange != nil { return askClaude.timeRange == nil ? "Mark at least 0.1 s to ask Claude." : nil }
         return askClaudeWordSelection == nil && timelineAskClaudeTimeRange == nil ? Self.timelineRangeHint : nil
@@ -275,7 +275,7 @@ extension EditorModel {
 
     /// Why Add title can't run over the range, or nil.
     var timelineAddTitleReason: String? {
-        guard capabilities.edit else { return Self.notReady }
+        guard capabilities.edit else { return Self.timelineNotReadyReason }
         return timelineActionRange == nil ? Self.timelineRangeHint : nil
     }
 
@@ -309,7 +309,7 @@ extension EditorModel {
 
     /// Why Trim item to range can't run, or nil.
     var timelineTrimToRangeReason: String? {
-        guard capabilities.edit else { return Self.notReady }
+        guard capabilities.edit else { return Self.timelineNotReadyReason }
         guard let range = timelineActionRange else { return Self.timelineRangeHint }
         guard let target = timelineRangeTrimTarget else { return "Put the range over a title, picture, sound or song to trim it." }
         if range.lowerBound <= target.span.lowerBound + 1e-6, range.upperBound >= target.span.upperBound - 1e-6 {
@@ -346,7 +346,7 @@ extension EditorModel {
 
     /// Why Make clip can't run, or nil.
     var timelineMakeClipReason: String? {
-        guard capabilities.edit else { return Self.notReady }
+        guard capabilities.edit else { return Self.timelineNotReadyReason }
         if timelineRange != nil { return timelineRangeClipWords == nil ? "There are no words in this range to make a clip from." : nil }
         return selectedIDs.isEmpty ? Self.timelineRangeHint : nil
     }
