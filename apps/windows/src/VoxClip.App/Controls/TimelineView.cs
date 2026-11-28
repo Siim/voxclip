@@ -736,13 +736,7 @@ public sealed partial class TimelineView : UserControl
     /// at a seam ends before the closed cut.</summary>
     private void SelectExactRange(double head)
     {
-        if (model is null) return;
-        var lower = Math.Clamp(Math.Min(selectAnchor, head), 0, AxisDuration);
-        var upper = Math.Clamp(Math.Max(selectAnchor, head), 0, AxisDuration);
-        var sample = 1 / (plan?.SampleRate ?? 48000);
-        var start = FromDisplay(lower);
-        var end = Edited && upper > lower ? FromDisplay(Math.Max(lower, upper - sample)) + sample : FromDisplay(upper);
-        model.SetExactRange(Math.Min(start, end), Math.Max(start, end), FromDisplay(Math.Clamp(selectAnchor, 0, AxisDuration)));
+        model?.SetExactRangeByDrag(selectAnchor, head, AxisDuration, FromDisplay, Edited, plan?.SampleRate ?? 48000);
     }
     private static (double, double) Ordered(double a, double b) => (Math.Min(a, b), Math.Max(a, b));
     private void ScrubReleased(object sender, PointerRoutedEventArgs args)
@@ -1136,10 +1130,13 @@ public sealed partial class TimelineView : UserControl
         // The ruler's bar draws the exact range itself when there is one, else the selected words.
         var selected = model.ExactRangeSource is { } exact ? (exact.Start, exact.End)
             : model.HasSelection ? (model.Words[model.SelectionStart].Start, model.Words[model.SelectionEnd].End) : ((double, double)?)null;
-        if (selected is { } span)
+        // In a story, from the first part it holds to the last, leaving out a part it only touches.
+        var shown = selected is not { } span ? null : story is not null ? story.Span(new(span.Item1, span.Item2), Edited)
+            : ((double Start, double End)?)(ToDisplay(span.Item1), ToDisplay(span.Item2));
+        if (shown is { } bar)
         {
-            var left = Math.Clamp(view.X(ToDisplay(span.Item1), width), 0, width);
-            var right = Math.Clamp(view.X(ToDisplay(span.Item2), width), 0, width);
+            var left = Math.Clamp(view.X(bar.Start, width), 0, width);
+            var right = Math.Clamp(view.X(bar.End, width), 0, width);
             Canvas.SetLeft(selectionBar, left); selectionBar.Width = Math.Max(0, right - left);
         }
         else selectionBar.Width = 0;

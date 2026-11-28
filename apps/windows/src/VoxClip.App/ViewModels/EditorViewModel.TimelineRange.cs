@@ -86,14 +86,21 @@ public sealed partial class EditorViewModel
     private IReadOnlyList<(int Start, int End)> TimelineScopeSpans() => Words.Count == 0 ? [] :
         ActiveClip is { } clip ? clip.PlayPartIndices(Words) ?? [] : [(0, Words.Count - 1)];
 
+    /// <summary>The open clip's parts on the project clock, in play order, or none without a clip.</summary>
+    private TimeRange[] TimelineScopeRanges()
+    {
+        var spans = TimelineScopeSpans();
+        if (ActiveClip is not { } clip || spans.Count == 0) return [];
+        return spans.Select((span, index) => EditingAlgorithms.ClipTimes(Words, span.Start, span.End, index == 0 ? clip.LeadInSeconds : null))
+            .Select(range => new TimeRange(range.Start, Math.Min(range.End, ProjectClockDuration))).ToArray();
+    }
+
     /// <summary>The scope on the project clock around <paramref name="time"/>: the story part there (else the nearest), the
     /// clip's play range, or the whole take.</summary>
     private TimeRange TimelineScopeBounds(double time)
     {
-        var spans = TimelineScopeSpans();
-        if (ActiveClip is not { } clip || spans.Count == 0) return new(0, ProjectClockDuration);
-        var ranges = spans.Select((span, index) => EditingAlgorithms.ClipTimes(Words, span.Start, span.End, index == 0 ? clip.LeadInSeconds : null))
-            .Select(range => new TimeRange(range.Start, Math.Min(range.End, ProjectClockDuration))).ToArray();
+        var ranges = TimelineScopeRanges();
+        if (ranges.Length == 0) return new(0, ProjectClockDuration);
         if (ranges.Length == 1) return ranges[0];
         return ranges.FirstOrDefault(range => range.Start <= time && time <= range.End) is { End: > 0 } inside ? inside
             : ranges.MinBy(range => Math.Min(Math.Abs(range.Start - time), Math.Abs(range.End - time)));
@@ -152,14 +159,41 @@ public sealed partial class EditorViewModel
         }
         var fps = TimelineFrameRate;
         var length = spanEnd - offset;
-        double Frame(double time) => Math.Min(length, Math.Round((Math.Clamp(time, offset, spanEnd) - offset) * fps, MidpointRounding.AwayFromZero) / fps);
-        var lower = Frame(Math.Min(start, end)); var upper = Frame(Math.Max(start, end));
+        // A story part's edge stays in its part: the nearest frame can lie in a part that touches it in the take. In belongs to the
+        // part whose take starts there and Out to the one whose take ends there, within a sample.
+        var parts = IsStoryClip ? TimelineScopeRanges() : [];
+        var tolerance = 1.0 / (RecordingClock?.SampleRate ?? 48000);
+        double Frame(double time, bool isStart)
+        {
+            var rounded = Math.Min(length, Math.Round((Math.Clamp(time, offset, spanEnd) - offset) * fps, MidpointRounding.AwayFromZero) / fps);
+            foreach (var part in parts)
+                if (isStart ? part.Start - tolerance <= time && time < part.End - tolerance : part.Start + tolerance < time && time <= part.End + tolerance)
+                    return Math.Clamp(offset + rounded, part.Start, part.End) - offset;
+            return rounded;
+        }
+        var lower = Frame(Math.Min(start, end), true); var upper = Frame(Math.Max(start, end), false);
         if (upper <= lower) { if (lower + 1 / fps <= length) upper = lower + 1 / fps; else lower = Math.Max(0, upper - 1 / fps); }
         if (upper <= lower) { ClearExactRange(); return false; }
         exactRange = new(key, lower, upper);
         exactRangeScope = state?.ActiveClipId;
         SelectWordsInside(new(offset + lower, offset + upper));
         return true;
+    }
+
+    /// <summary>A Ctrl+drag from <paramref name="anchor"/> to <paramref name="head"/> (times on the timeline's axis, kept within 0 to
+    /// <paramref name="duration"/>) as an exact range; <paramref name="toSource"/> maps an axis time to the project clock. On Edited
+    /// (<paramref name="edited"/>) a range ending at a seam ends before the closed cut. A story's range stays in the part the drag
+    /// began in, found just inside the drag: a part's first sample can be the last of the part that touches it in the take.</summary>
+    internal bool SetExactRangeByDrag(double anchor, double head, double duration, Func<double, double> toSource, bool edited, double sampleRate)
+    {
+        anchor = Math.Clamp(anchor, 0, duration); head = Math.Clamp(head, 0, duration);
+        var lower = Math.Min(anchor, head);
+        var upper = Math.Max(anchor, head);
+        var sample = 1 / sampleRate;
+        var start = toSource(lower);
+        var end = edited && upper > lower ? toSource(Math.Max(lower, upper - sample)) + sample : toSource(upper);
+        var inside = IsStoryClip ? anchor + Math.Sign(head - anchor) * Math.Min(1e-3, (upper - lower) / 2) : anchor;
+        return SetExactRange(Math.Min(start, end), Math.Max(start, end), toSource(inside));
     }
 
     /// <summary>Esc on the timeline: the range and the words under it go. False when there was no range.</summary>
@@ -344,21 +378,24 @@ public sealed partial class EditorViewModel
     /// the pieces that play inside <paramref name="range"/> (project clock): In moves to the first kept source sample inside the range
     /// and Out to the last, each mapped within its own piece, so an In cut at the head of a story part that plays first never lands on
     /// the earlier source that plays last, and a stop at a part's end is that part's end. A word selection across story parts that play
-    /// out of source order plays from where it first plays on the output to where it last plays. Null when no piece overlaps the
-    /// range.</summary>
+    /// out of source order plays from where it first plays on the output to where it last plays. A piece that only touches the range
+    /// (one sample or less), as a story part touching it in the take does, holds none of it. Null when no piece overlaps the range.</summary>
     internal static (double Start, double Stop)? TimelineRangePlayback(RenderTimeline timeline, TimeRange range)
     {
         var pieces = new TimelinePieces(timeline);
         var inside = pieces.Indices(range, TimelineAxis.Source);
-        if (inside.End.Value <= inside.Start.Value) return null;
         var bySource = pieces.OnAxis(TimelineAxis.Source);
-        var first = bySource[inside.Start.Value];
-        var last = bySource[inside.End.Value - 1];
+        var sample = 1 / timeline.SampleRate;
+        var kept = Enumerable.Range(inside.Start.Value, inside.End.Value - inside.Start.Value).Select(index => bySource[index])
+            .Where(piece => Math.Min(piece.Source.End, range.End) - Math.Max(piece.Source.Start, range.Start) > sample).ToArray();
+        if (kept.Length == 0) return null;
+        var first = kept[0];
+        var last = kept[^1];
         var start = Math.Clamp(timeline.MapTime(Math.Max(range.Start, first.Source.Start)), first.Edited.Start, first.Edited.End);
         var stop = Math.Clamp(timeline.MapEndTime(Math.Min(range.End, last.Source.End)), last.Edited.Start, last.Edited.End);
         if (stop > start) return (start, stop);
         // Parts that play out of source order: from the first piece's share of the range on the output to the last one's.
-        var shares = Enumerable.Range(inside.Start.Value, inside.End.Value - inside.Start.Value).Select(index => bySource[index])
+        var shares = kept
             .Select(piece => (Start: Math.Clamp(timeline.MapTime(Math.Max(range.Start, piece.Source.Start)), piece.Edited.Start, piece.Edited.End),
                 Stop: Math.Clamp(timeline.MapEndTime(Math.Min(range.End, piece.Source.End)), piece.Edited.Start, piece.Edited.End)))
             .Where(share => share.Stop > share.Start).ToArray();

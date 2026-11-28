@@ -587,6 +587,58 @@ public sealed class TimelinePrecisionTests
         Assert.True(play.Stop < timeline.Duration - 1);
     }
 
+    /// <summary>A story whose parts touch in the take, with every word <paramref name="shift"/> seconds later: words 25–29 (Edited 0–5)
+    /// play before words 20–24 (Edited 5–10), and the parts meet off the frame grid (24.91 s or 24.925 s) unless the shift is 0. In at
+    /// the first part's start or Out at the second part's end never rounds into the other part, so the band and Play range stay in the
+    /// part the range was made in.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0.01)]
+    [InlineData(0.025)]
+    public void ARangeAtAStoryPartEdgeOffTheFrameGridStaysInThatPart(double shift)
+    {
+        var cases = new (string Name, int Part, double From, double To, Action<EditorViewModel, TimelineStory, EditPlan> Mark)[]
+        {
+            ("O in the first part", 0, 0, 3, (model, story, _) => { model.SourceTime = story.SourceAt(3, true); Assert.True(model.SetExactRangeEdge(false)); }),
+            ("A drag from the first part's start", 0, 0, 3, (model, story, plan) =>
+                Assert.True(model.SetExactRangeByDrag(0, 3, story.Duration(true), time => story.SourceAt(time, true), true, plan.SampleRate))),
+            ("I in the second part", 1, 8, 10, (model, story, _) => { model.SourceTime = story.SourceAt(8, true); Assert.True(model.SetExactRangeEdge(true)); }),
+            ("A drag to the second part's end", 1, 8, 10, (model, story, plan) =>
+                Assert.True(model.SetExactRangeByDrag(8, 10, story.Duration(true), time => story.SourceAt(time, true), true, plan.SampleRate))),
+        };
+        foreach (var (name, index, from, to, mark) in cases)
+        {
+            var model = Model(Enumerable.Range(0, 60).Select(word => ($"t{word}", word + shift, word + .8 + shift)).ToArray());
+            var clip = model.Project.Edits.Clips[0] with { StartWordId = "t20", EndWordId = "t29", Parts = [new("late", "t25", "t29"), new("early", "t20", "t24")] };
+            model = new(model.Project with { Edits = model.Project.Edits with { Clips = [clip], CutWordIds = [] } });
+            var plan = TimelineLayout.Plan(model);
+            var timeline = new RenderTimeline.Legacy(plan);
+            var story = new TimelineStory(model, plan, timeline);
+            var parts = model.ClipParts.Select(part => EditingAlgorithms.ClipTimes(model.Words, part.First, part.Last)).ToArray();
+            Assert.Equal(parts[1].End, parts[0].Start, 6);
+            Assert.Equal(10, timeline.Duration, 6);
+
+            mark(model, story, plan);
+            var range = Assert.IsType<TimeRange>(model.ExactRangeSource);
+            var part = parts[index];
+            Assert.True(range.Start >= part.Start - 1e-6 && range.End <= part.End + 1e-6, $"{name} ({shift}): {range} in {part}");
+            var scene = new TimelineScene();
+            scene.Build(model, plan, new(0, 10), [], 1000, true, story);
+            var band = Assert.Single(scene.Layers[8]);
+            Assert.True(Math.Abs(band.X / 100 - from) < Frame && Math.Abs((band.X + band.Width) / 100 - to) < Frame,
+                $"{name} ({shift}): band {band.X / 100}–{(band.X + band.Width) / 100}");
+            Assert.Null(model.TimelinePlayRangeReason);
+            var play = Assert.IsType<(double Start, double Stop)>(EditorViewModel.TimelineRangePlayback(timeline, range));
+            Assert.True(Math.Abs(play.Start - from) < Frame && Math.Abs(play.Stop - to) < Frame, $"{name} ({shift}): plays {play.Start}–{play.Stop}");
+            // Reaching less than a sample into the part that touches it, the range still plays and draws only its own part.
+            var touching = index == 0 ? new TimeRange(range.Start - 1e-7, range.End) : new TimeRange(range.Start, range.End + 1e-7);
+            var reach = Assert.IsType<(double Start, double Stop)>(EditorViewModel.TimelineRangePlayback(timeline, touching));
+            Assert.True(Math.Abs(reach.Start - play.Start) < 1e-6 && Math.Abs(reach.Stop - play.Stop) < 1e-6, $"{name} ({shift}): reach plays {reach.Start}–{reach.Stop}");
+            var drawn = Assert.IsType<(double Start, double End)>(story.Span(touching, true));
+            Assert.True(Math.Abs(drawn.Start - from) < Frame && Math.Abs(drawn.End - to) < Frame, $"{name} ({shift}): reach draws {drawn.Start}–{drawn.End}");
+        }
+    }
+
     [Fact]
     public void PlayRangeIsDisabledWithItsReasonWhenNothingInTheRangePlays()
     {

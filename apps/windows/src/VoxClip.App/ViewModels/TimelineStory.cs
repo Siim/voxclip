@@ -118,17 +118,42 @@ internal sealed class TimelineStory
 
     internal double Display(double source, bool closesCuts)
     {
-        var bands = Bands(closesCuts);
-        if (bands.Count == 0) return 0;
+        if (Bands(closesCuts).Count == 0) return 0;
         var ranges = closesCuts ? editedSources : sources;
-        var index = Enumerable.Range(0, ranges.Length).MinBy(index =>
-            Math.Max(ranges[index].Start - source, Math.Max(0, source - ranges[index].End)));
-        var range = ranges[index];
-        var band = bands[index];
+        return Display(Enumerable.Range(0, ranges.Length).MinBy(index =>
+            Math.Max(ranges[index].Start - source, Math.Max(0, source - ranges[index].End))), source, closesCuts);
+    }
+
+    /// <summary>Where <paramref name="source"/> shows in the part band at <paramref name="index"/>.</summary>
+    private double Display(int index, double source, bool closesCuts)
+    {
+        var range = (closesCuts ? editedSources : sources)[index];
+        var band = Bands(closesCuts)[index];
         if (closesCuts)
             return source <= range.Start ? band.Range.Start
                 : source >= range.End ? band.Range.End : Math.Clamp(rendering.MapTime(source), band.Range.Start, band.Range.End);
         return band.Range.Start + Math.Clamp(source - range.Start, 0, range.End - range.Start);
+    }
+
+    /// <summary>Where the range <paramref name="source"/> (project clock) draws on the axis: from its share of the first part band
+    /// it holds to the end of its share of the last, in play order. A part it only touches (one sample or less), as a part touching
+    /// it in the take does, holds none of it. Null when it holds no part.</summary>
+    internal (double Start, double End)? Span(TimeRange source, bool closesCuts)
+    {
+        var ranges = closesCuts ? editedSources : sources;
+        var sample = 1 / rendering.SampleRate;
+        var point = source.End - source.Start <= sample;
+        (double Start, double End)? first = null, last = null;
+        for (var index = 0; index < ranges.Length; index++)
+        {
+            var lower = Math.Max(source.Start, ranges[index].Start);
+            var upper = Math.Min(source.End, ranges[index].End);
+            if (point ? lower > upper : upper - lower <= sample) continue;
+            var share = (Display(index, lower, closesCuts), Display(index, upper, closesCuts));
+            first ??= share;
+            last = share;
+        }
+        return first is { } head && last is { } tail ? (head.Start, Math.Max(head.Start, tail.End)) : null;
     }
 
     internal double SourceAt(double position, bool closesCuts)
