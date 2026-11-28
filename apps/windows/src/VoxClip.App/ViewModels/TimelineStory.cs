@@ -136,6 +136,29 @@ internal sealed class TimelineStory
         return sources[band.Part.Number - 1].Start + Math.Max(0, position - band.Range.Start);
     }
 
+    /// <summary>An exact seek to <paramref name="position"/> on the axis (Home and End, a frame step, the slider, an exact scrub). On
+    /// Edited it goes to that edited time, clamped to the story, with its source kept only as the editor's source time: a part can end
+    /// on the source sample another part starts on, so mapping back through source can land in that part (the end of a story whose
+    /// touching parts play in reverse would wrap to 0). Show cuts goes by the source there.</summary>
+    internal (double Source, double? Edited) Seek(double position, bool closesCuts)
+    {
+        if (!closesCuts) return (SourceAt(position, false), null);
+        var edited = Math.Clamp(double.IsFinite(position) ? position : 0, 0, Duration(true));
+        return (SourceAt(edited, true), edited);
+    }
+
+    /// <summary>Where the playhead draws for <paramref name="source"/>: on Edited at <paramref name="edited"/> (the last exact seek's
+    /// or the preview's edited time) while that time still plays <paramref name="source"/>, else where the source shows.</summary>
+    internal double Playhead(double source, bool closesCuts, double? edited)
+    {
+        if (closesCuts && edited is { } at && double.IsFinite(at))
+        {
+            at = Math.Clamp(at, 0, Duration(true));
+            if (Math.Abs(SourceAt(at, true) - source) < 1e-3) return at;
+        }
+        return Display(source, closesCuts);
+    }
+
     internal IReadOnlyList<TimelineCue> OpenCaptionCues(IReadOnlyList<TimelineCaptions.Page> pages)
     {
         var cues = new List<TimelineCue>();

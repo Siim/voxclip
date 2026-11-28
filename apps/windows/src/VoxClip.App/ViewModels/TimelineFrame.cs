@@ -34,7 +34,7 @@ internal sealed class TimelineFrame
 
     internal void Compute(TimelineViewportState viewport, TimelineScene scene, EditPlan plan, TimelineWindow rendered,
         TimelineWindow view, double width, double source, bool edited, bool trimming, bool trimStart, string? trimId,
-        int first, int last, bool trimEnabled, double? pointer = null, TimelineStory? story = null)
+        int first, int last, bool trimEnabled, double? pointer = null, TimelineStory? story = null, double? editedPlayhead = null)
     {
         double Display(double time) => edited ? plan.MapTime(time) : time;
         var pointerTime = pointer is { } position ? view.Time(position, width) : source;
@@ -82,13 +82,16 @@ internal sealed class TimelineFrame
         }
         Start = viewport.Trim(true, First, Last);
         End = viewport.Trim(false, First, Last);
-        ComputePlayhead(viewport, plan, view, width, source, edited, story);
+        ComputePlayhead(viewport, plan, view, width, source, edited, story, editedPlayhead);
     }
 
-    internal void ComputePlayhead(TimelineViewportState viewport, EditPlan plan, TimelineWindow view, double width, double source, bool edited, TimelineStory? story = null)
+    /// <summary>The playhead at <paramref name="source"/>; in a story on Edited at <paramref name="editedPlayhead"/>, the last exact
+    /// seek's or the preview's edited time, while it still plays that source (<see cref="TimelineStory.Playhead"/>).</summary>
+    internal void ComputePlayhead(TimelineViewportState viewport, EditPlan plan, TimelineWindow view, double width, double source, bool edited,
+        TimelineStory? story = null, double? editedPlayhead = null)
     {
         Source = source;
-        var position = story?.Display(source, edited) ?? (edited ? plan.MapTime(source) : source);
+        var position = story?.Playhead(source, edited, editedPlayhead) ?? (edited ? plan.MapTime(source) : source);
         Playhead = story is null ? viewport.Playhead(plan, view, source, edited) :
             new(view.Start, view.End, Math.Clamp(position, view.Start, view.End), .1,
                 TimelineLayout.ValueText(position, story.Duration(edited), viewport.Cuts, edited));

@@ -141,10 +141,10 @@ public sealed partial class EditorPage : Page
         Transcript.MakeClipRequested += (_, _) => MakeClipAndReveal();
         Transcript.PlayRequested += (_, _) => _ = RunAsync(PlayFromHereAsync, "Preview");
         Transcript.PreviewCutRequested += (_, _) => _ = RunAsync(PreviewCutAsync, "Preview");
-        Timeline.SeekRequested += (_, time) =>
+        Timeline.SeekRequested += (_, seek) =>
         {
-            RevealRecordingAt(time);
-            _ = RunAsync(() => SeekSourceAsync(time), "Preview");
+            RevealRecordingAt(seek.Source);
+            _ = RunAsync(() => SeekSourceAsync(seek.Source, seek.Edited), "Preview");
         };
         Timeline.PlayRequested += (_, _) => _ = RunAsync(TogglePlaybackAsync, "Preview");
         Timeline.MakeClipRequested += (_, _) => MakeClipAndReveal();
@@ -380,7 +380,7 @@ public sealed partial class EditorPage : Page
         ToolTipService.SetToolTip(PreviewPlay, PlaybackPresentation.Hint(position.IsPlaying));
         Timeline.SetTransport(elapsed, total, position.IsPlaying);
         Timeline.SetStagedDucking(previewProject, (preview as PreviewEngine)?.MusicDuckingGainsDb, previewSpeed);
-        Timeline.Position(sourceTime);
+        Timeline.Position(sourceTime, position.EditedTime);
         viewerHost?.SetPlayback(position.EditedTime, position.IsPlaying, timelineVisible);
         CaptionDrag.Position(position.EditedTime);
         captions?.UpdatePosition(position.EditedTime, sourceTime);
@@ -635,7 +635,9 @@ public sealed partial class EditorPage : Page
         }
         finally { previewChanges.Release(); }
     }
-    private async Task SeekSourceAsync(double source)
+    /// <summary>Seeks the preview to <paramref name="source"/>, or to <paramref name="edited"/> when the timeline seeked on a story's
+    /// Edited axis.</summary>
+    private async Task SeekSourceAsync(double source, double? edited = null)
     {
         await StopRecordingAuditionAsync();
         // Every seek is a transport action, which ends an open correction first (design §4.2).
@@ -646,12 +648,15 @@ public sealed partial class EditorPage : Page
             if (ViewModel.IsReadOnly) pendingStandIn = RenderUnavailableCaptionsAsync();
             return;
         }
-        await SourceTransportAsync(token => SeekSourceCoreAsync(source, token));
+        await SourceTransportAsync(token => SeekSourceCoreAsync(source, token, edited));
     }
-    private async Task SeekSourceCoreAsync(double source, CancellationToken token)
+    private async Task SeekSourceCoreAsync(double source, CancellationToken token, double? edited = null)
     {
         var snapshot = await SnapshotAsync(token);
-        if (preview is not null && !ViewModel.IsReadOnly) await preview.SeekAsync(snapshot.Timeline.MapTime(ViewModel.ClampProjectTime(source)), true, token);
+        // An exact Edited seek in a story goes to its edited time: mapped back through source, the end of a part can land on
+        // another part that starts on the same sample (the story's end would wrap to 0).
+        var time = edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration) : snapshot.Timeline.MapTime(ViewModel.ClampProjectTime(source));
+        if (preview is not null && !ViewModel.IsReadOnly) await preview.SeekAsync(time, true, token);
     }
     private async Task RunAsync(Func<Task> action, string label)
     {

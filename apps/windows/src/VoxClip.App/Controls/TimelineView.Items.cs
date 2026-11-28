@@ -59,6 +59,8 @@ public sealed partial class TimelineView
     private bool trimMoved;
     private double trimOriginX;
     private double scrubOrigin;
+    /// <summary>Where the playhead stood on a story's Edited axis when the scrub began, so Esc puts it back there.</summary>
+    private double? scrubOriginEdited;
     private (int Start, int End)? scrubSelection;
     private (double Start, double End)? priorAskRange;
     private TimelineWindow overviewOrigin;
@@ -383,7 +385,7 @@ public sealed partial class TimelineView
         }
         else
         {
-            var layout = itemLayout! with { SnapTargets = [.. itemLayout.SnapTargets, new(ScreenToItem(ToDisplay(model.SourceTime)), TimelineSnapKind.Playhead, null)] };
+            var layout = itemLayout! with { SnapTargets = [.. itemLayout.SnapTargets, new(ScreenToItem(DisplayedPlayhead), TimelineSnapKind.Playhead, null)] };
             var scale = track.ActualWidth / view.Duration;
             var snappingNow = snapping.IsChecked == true && !InputState.Down(VirtualKey.Menu) && !InputState.Down(VirtualKey.N);
             // As on the Mac, the pointer moves on the displayed clock. A move or trim maps its displaced edge back to item
@@ -564,7 +566,7 @@ public sealed partial class TimelineView
             case TimelineShortcut.SplitAll:
                 CommitItems(new TimelineEdit.SplitAll(model.SourceTime)); return true;
             case TimelineShortcut.Select:
-                var head = ToDisplay(model.SourceTime);
+                var head = DisplayedPlayhead;
                 if (itemLayout?.Items.FirstOrDefault(item => TimelineItemEditing.Connected(item) && !item.Hidden && item.AxisIntervals.Any(range =>
                     ItemToScreen(range.Start) <= head && head < ItemToScreen(range.End))) is not { } target) return false;
                 SelectItem(target.Id, true, false); return true;
@@ -618,16 +620,17 @@ public sealed partial class TimelineView
         if (shortcut is TimelineShortcut.EarlierFrame or TimelineShortcut.LaterFrame)
         {
             var origin = Edited && ClipBounds() is { } bounds ? ToDisplay(bounds.Start) : 0;
-            var from = ToDisplay(model.SourceTime);
+            var from = DisplayedPlayhead;
             var next = TimelinePrecision.FrameStep(TimelinePrecision.StepOrigin(from, fps, frameStep) - origin, fps, direction) + origin;
             next = Math.Clamp(next, 0, AxisDuration);
             frameStep = (from, next); wordStep = null;
-            Seek(FromDisplay(next));
+            SeekDisplay(next);
         }
         else
         {
             var from = model.SourceTime;
-            if (model.TimelineWordBoundary(TimelinePrecision.StepOrigin(from, fps, wordStep), direction, ToDisplay, Edited) is not { } boundary) return;
+            var origin = TimelinePrecision.StepOrigin(from, fps, wordStep);
+            if (model.TimelineWordBoundary(origin, direction, ToDisplay, Edited, origin == from ? DisplayedPlayhead : null) is not { } boundary) return;
             wordStep = (from, boundary); frameStep = null;
             Seek(boundary);
         }
@@ -642,7 +645,7 @@ public sealed partial class TimelineView
             ChangeWindow(story is null && ClipBounds() is { } bounds ? new(ToDisplay(bounds.Start), ToDisplay(bounds.End)) : new(0, AxisDuration));
             return;
         }
-        var anchor = Math.Clamp(view.X(ToDisplay(model?.SourceTime ?? 0), 1), 0, 1);
+        var anchor = Math.Clamp(view.X(DisplayedPlayhead, 1), 0, 1);
         ChangeWindow(TimelineLayout.Zoom(view, AxisDuration, shortcut == TimelineShortcut.ZoomIn ? 1.5 : 1 / 1.5, anchor));
     }
 
@@ -652,6 +655,6 @@ public sealed partial class TimelineView
         if (scrubRange is { } range) model.RestoreExactRange(range);
         else if (scrubSelection is { } selection) { model.Select(selection.Start); model.Select(selection.End, true); }
         else model.ClearSelection();
-        Seek(scrubOrigin);
+        Seek(scrubOrigin, scrubOriginEdited);
     }
 }

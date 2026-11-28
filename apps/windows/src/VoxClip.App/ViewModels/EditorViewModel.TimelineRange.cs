@@ -103,10 +103,12 @@ public sealed partial class EditorViewModel
 
     /// <summary>⇧, / ⇧. with nothing selected: the previous or next word start or end in the scope from <paramref name="source"/>,
     /// compared on the axis <paramref name="toAxis"/> maps to; with <paramref name="skipCuts"/> (Edited) folded words are skipped,
-    /// as ← and → skip them. Null when there is none.</summary>
-    internal double? TimelineWordBoundary(double source, int direction, Func<double, double> toAxis, bool skipCuts)
+    /// as ← and → skip them. <paramref name="from"/> is the playhead on the axis when the caller knows it (a story's Edited playhead,
+    /// where one source sample can end one part and start another), else <paramref name="toAxis"/> of the source. Null when there is
+    /// none.</summary>
+    internal double? TimelineWordBoundary(double source, int direction, Func<double, double> toAxis, bool skipCuts, double? from = null)
     {
-        var current = toAxis(source);
+        var current = from ?? toAxis(source);
         double? best = null;
         var bestAxis = 0.0;
         var cuts = state?.CutWordIds;

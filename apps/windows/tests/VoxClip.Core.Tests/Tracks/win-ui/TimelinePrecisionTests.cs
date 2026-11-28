@@ -66,6 +66,75 @@ public sealed class TimelinePrecisionTests
         Assert.False(model.CanUndo);
     }
 
+    [Fact]
+    public void AnExactEditedSeekInAStoryGoesToTheEditedTimeWherePartsTouchInReverse()
+    {
+        // Words 25–29 play first, then words 20–24: part 2 ends on the source sample part 1 starts on, so the story's end, mapped
+        // to source and back, lands on its start.
+        var model = Model();
+        var clip = model.Project.Edits.Clips[0] with { StartWordId = "t20", EndWordId = "t29", Parts = [new("p1", "t25", "t29"), new("p2", "t20", "t24")] };
+        model = new(model.Project with { Edits = model.Project.Edits with { Clips = [clip], CutWordIds = [] } });
+        Assert.True(model.IsStoryClip);
+        var plan = TimelineLayout.Plan(model);
+        var timeline = new RenderTimeline.Legacy(plan);
+        var story = new TimelineStory(model, plan);
+        var end = story.Duration(true);
+        var pieces = new TimelinePieces(timeline).Pieces;
+        Assert.Equal(pieces[0].Source.Start, pieces[^1].Source.End, 9);
+        Assert.Equal(0, timeline.MapTime(story.SourceAt(end, true)), 9);
+
+        // End, a frame step or scrub past the end, and the slider at its end seek to the story's end, and the playhead stays there.
+        foreach (var position in new[] { end, end + Frame, 1e6 })
+        {
+            var seek = story.Seek(position, true);
+            Assert.Equal(end, Assert.NotNull(seek.Edited), 9);
+            Assert.Equal(pieces[^1].Source.End, seek.Source, 9);
+            Assert.Equal(end, story.Playhead(seek.Source, true, seek.Edited), 9);
+        }
+        // Home is the same source sample, at the start.
+        var home = story.Seek(-1, true);
+        Assert.Equal(0, Assert.NotNull(home.Edited), 9);
+        Assert.Equal(0, story.Playhead(home.Source, true, home.Edited), 9);
+        // Inside a part the edited time and the source agree; an edited time that no longer plays the source is ignored.
+        var inside = story.Seek(1.5, true);
+        Assert.Equal(timeline.SourceTime(1.5), inside.Source, 9);
+        Assert.Equal(1.5, story.Playhead(inside.Source, true, inside.Edited), 9);
+        Assert.Equal(story.Display(inside.Source, true), story.Playhead(inside.Source, true, end), 9);
+        // Show cuts seeks by source.
+        Assert.Null(story.Seek(1.5, false).Edited);
+        // Steps start from the playhead where it stands: ⇧, at the end goes to the last word's end, not nowhere from 0.
+        double Shown(double time) => story.Display(time, true);
+        Assert.Null(model.TimelineWordBoundary(pieces[^1].Source.End, -1, Shown, true));
+        Assert.Equal(model.Words[model.Index("t24")].End, model.TimelineWordBoundary(pieces[^1].Source.End, -1, Shown, true, end));
+        // The drawn playhead and its readout follow the edited time.
+        var viewport = new TimelineViewportState();
+        viewport.Reset(model);
+        viewport.Prepare(plan);
+        var frame = new TimelineFrame();
+        frame.ComputePlayhead(viewport, plan, new TimelineWindow(0, end), 1000, pieces[^1].Source.End, true, story, end);
+        Assert.Equal(end, frame.Playhead.Value, 9);
+        Assert.True(frame.PlayheadLeft > 990);
+
+        // The timeline seeks there on the Edited axis (Home and End, frame steps, the slider and an exact scrub), and the page seeks
+        // the preview to that edited time and draws the playhead from the preview's edited time, never from the source mapped back.
+        var view = File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.cs"));
+        var items = File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.Items.cs"));
+        Assert.Contains("SeekDisplay(args.Key == VirtualKey.Home ? view.Start : view.End)", view, StringComparison.Ordinal);
+        Assert.Contains("slider.Set = SeekDisplay;", view, StringComparison.Ordinal);
+        Assert.Contains("SeekDisplay(next);", items, StringComparison.Ordinal);
+        Assert.Contains("var from = DisplayedPlayhead;", items, StringComparison.Ordinal);
+        Assert.Contains("origin == from ? DisplayedPlayhead : null", items, StringComparison.Ordinal);
+        Assert.DoesNotContain("ToDisplay(model.SourceTime)", items, StringComparison.Ordinal);
+        // Only SeekDisplay itself seeks by the source shown, off a story.
+        Assert.Single(Regex.Matches(view + items, Regex.Escape("Seek(FromDisplay(")));
+        Assert.Contains("if (story is null) { Seek(FromDisplay(displayed)); return; }", view, StringComparison.Ordinal);
+        Assert.Contains("else SeekDisplay(displayed);", view, StringComparison.Ordinal);
+        var page = File.ReadAllText(Path.Combine(AppRoot, "Pages", "EditorPage.xaml.cs"));
+        Assert.Contains("SeekSourceAsync(seek.Source, seek.Edited)", page, StringComparison.Ordinal);
+        Assert.Contains("edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration)", page, StringComparison.Ordinal);
+        Assert.Contains("Timeline.Position(sourceTime, position.EditedTime);", page, StringComparison.Ordinal);
+    }
+
     // MARK: The exact range
 
     [Fact]
