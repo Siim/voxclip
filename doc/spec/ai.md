@@ -1966,7 +1966,7 @@ Planner v2 evaluation (Claude Code 2.1.318, Opus, plan sign-in, three prompt rou
 ### 16.10 Owed
 
 - **UI (Mac, built in track/v2-make-it; design.md §6.7):** the ✦ action and its cap, the run with progress lines from `ClipAutopilotProgress`, the review with Undo or Change per operation (correction, look and speed rows and the flags included), one undo step, and the questions. The Windows twin is owed.
-- **Look and speed (done on both platforms, design.md §6.7 and §6.9):** the run applies both in its one undo step, with "Claude chose Warm Print at 70% · Change" and "Claude chose 1.1× speed · Change" rows (▶, Undo, chips that apply another as one step), and the headline is the rendered length. The look's Undo restores the clip's whole colour state. Windows rendering is owed; Windows refuses to export clip controls.
+- **Look and speed (done on both platforms, design.md §6.7 and §6.9):** the run applies both in its one undo step, with "Claude chose Warm Print at 70% · Change" and "Claude chose 1.1× speed · Change" rows (▶, Undo, chips that apply another as one step), and the headline is the rendered length. The look's Undo restores the clip's whole colour state. Both platforms render the look, its amount and the Fix in preview and export (design.md §6.9).
 - **The look's live evaluation** (§16.9) has not been run on prompt v14.
 - **Music:** the Mac UI applies the pick through `MusicPanel` and sets `underVoiceDb` as the bed's level. Verifying the music price is still owed.
 - **Rewrites (Mac, built):** each is voiced through the existing Rewrite flow (`MakeItRewriteDriver`), where window placement adds the audio bridges.
