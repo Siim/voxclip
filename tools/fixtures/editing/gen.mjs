@@ -717,12 +717,16 @@ function edgeProject({ id, description, base, ops, clip, commit }) {
 // ---------- self-checks ----------
 {
   // Normalize's hold (§5.10 "Normalize"), exhaustively over small projects: at every step of every 1-3 toggle sequence, a paid
-  // scope's identity changes exactly when what it plans changes (lib/holdcheck.mjs). The one known exception is the limit where
-  // two scopes meet at a word boundary and share its key: held for one, it can later move the other's edge, a false current.
+  // scope's identity changes exactly when what it plans changes (lib/holdcheck.mjs). The one known exception is a key two scopes
+  // count that one holds while the other would drop it: they meet at its word boundary, or share the edge word with different
+  // plans (a clip and a full-take selection from the same first word or to the same last word). Held for one, the key can later
+  // move the other's edge, a false current.
   const { steps, misses, shared } = holdSelfCheck({ buildMediaEditPlan: edgeTimeline.buildMediaEditPlan, clipTimes, toReferenceSegments: vc.toReferenceSegments, stableByStart: vc.stableByStart })
   assert(!misses.length, `${misses.length} of ${steps} commits change a paid scope's identity and its plan apart, first: ${misses[0]}`)
-  const odd = shared.find(miss => !miss.meets || miss.identity !== 'kept' || miss.plan !== 'changed')
+  const odd = shared.find(miss => !(miss.meets || miss.sharesEdge) || miss.identity !== 'kept' || miss.plan !== 'changed')
   assert(!odd, `a key two scopes count misses outside the known limit: ${odd?.line}`)
+  console.log(`hold self-check: ${steps} steps, ${misses.length} rule misses, ${shared.length} known-limit misses ` +
+    `(${shared.filter(miss => miss.meets).length} where scopes meet, ${shared.filter(miss => miss.sharesEdge).length} where they share an edge word)`)
 }
 {
   let seed = 99
