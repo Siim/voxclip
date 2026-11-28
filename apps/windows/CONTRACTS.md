@@ -1,5 +1,11 @@
 # Windows fixed contracts
 
+### 2026-11-29 — The looks are checked on faces and at 8 Mbps (issue #40, T9, track/looks-preview)
+
+- No C# code and no look value changed; the shared file, prompt and vectors are as T2–T8 left them (design.md §6.9, Tuning). The Python tools `tools/looks/contact_sheet.py` and `grain_check.py` are described in apps/macos/CONTRACTS.md.
+- `MakeItServices.PictureTab` is true in the app (`EditorPage.MakeIt`), so Make it's look row offers "All looks in Picture ›" (the T8 entry below predates the tab).
+- When a look value changes, these replay the regenerated vectors or render the looks: Core `ClipGradeVectorTests`, `ClipLookLibraryTests`, `ClipLookRuleTests`, `ClipAutopilotLookTests`, `FrameDecisionVectorTests`, `HarnessProposalTests`, `CaptionLookVectorTests`, `MakeItPostableTests`; Media `ClipGradeMediaTests`, `ClipGradeComposeTests`, `ClipGradeStillTests`, `ClipGradeExportTests`.
+
 ### 2026-11-28 — The Picture tab (issue #40, T7, track/looks-win-ui)
 
 - `PicturePanelModel` (ViewModels, no `App.Services`) is the Picture tab's state and its only writer: `Apply`, `SetAmount`, `SetValue`, `ResetValue`, `ResetGroup`, `BackTo`, `RemoveToning`, `Clear`, `Auto`, `UseClaudeLook` and `RemoveTimedLook` are one named undo step each through `EditorViewModel.ReplaceProject`; `PreviewLook`, `BeginCompare`/`EndCompare`, `PreviewValue`/`PreviewAmount`, the chip and the fold are view state. `PicturePanelServices(Looks)` carries Auto's `Measure` (default: the frame pass's sheet frames through `FrameLightSampling.Fix`) and the remembered fold (`ui.pictureFineTuneOpen`, not yet in the shared settings schema). Make it hands Claude's pick to `NoteClaudePick`.
