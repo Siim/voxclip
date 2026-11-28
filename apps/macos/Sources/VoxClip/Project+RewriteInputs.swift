@@ -5,7 +5,8 @@ extension Project {
     /// Inputs shared by opening, consent, edit following and successful-reply acceptance. The source transcript, media,
     /// pause settings and Voice Lab replacement segments remain; cuts, cut edges, corrections and clip bounds are scoped. A selection
     /// includes its enclosing clip's placement context and both edge pauses. Save metadata, tab/title, schema/extensions,
-    /// captions/clip style/export/share, Motion, Demo and the Voice Lab asset/voice catalogs do not change a text proposal.
+    /// captions/clip style/export/share, Motion, Demo, the agent thread and the Voice Lab asset/voice catalogs do not change
+    /// a text proposal.
     func rewriteInputs(scope: RewriteScope, enclosingClipID: String?) -> Project {
         let transcriptWords = transcript?.words ?? []
         let positions = Dictionary(uniqueKeysWithValues: transcriptWords.enumerated().map { ($0.element.id, $0.offset) })
@@ -47,6 +48,8 @@ extension Project {
         project.clipControls = []
         project.captionTranslations = []
         project.contextDemo = nil
+        // The agent thread records a chat's turns; their changes count by what they change (voice-lab §8.15).
+        project.agentThread = nil
         project.edits.activeClipId = nil
         project.edits.clips = clip.map { [ClipRange(id: $0.id, startWordId: $0.startWordId, endWordId: $0.endWordId)] } ?? []
         project.edits.cutWordIds = edits.cutWordIds.filter { positions[$0].map(words.contains) ?? true }
@@ -78,7 +81,7 @@ extension Project {
     /// kept, because clean audio changes the source a take is fitted to: the transcript, the media apart from its relative
     /// path, the scoped clip, cuts, pauses and corrections, the pause threshold and the Voice Lab segments. Save metadata
     /// (modifiedAt, savedBy, relativePath, title), the active tab, music, captions and the clip style, motion cues, clip
-    /// controls and effects, export, share, the AI connector's results, the Voice Lab asset and voice catalogs and
+    /// controls and effects, export, share, the AI connector's results, the agent thread, the Voice Lab asset and voice catalogs and
     /// VoxClip's own speaking-rate samples are not part of it. Lip sync and takes never read clip controls, effects or
     /// music (LipsyncWindowPreparation.swift strips them from the lip-sync input). The chosen voice and model are checked
     /// beside it, by the plan. Windows has the same rule (`ProjectVoiceTakeIdentity`), replayed from
