@@ -56,5 +56,14 @@
       ]}}}]}
     ],
     "turnId": "t1", "dependants": ["remove"], "states": ["undone", "undone"], "expected": {}
+  },
+  {
+    "name": "a turn that seats the first cut edge undoes without a later turn's edge",
+    "turns": [
+      {"id": "t1", "changes": [{"id": "cut", "set": {"edits": {"cutWordIds": ["w9", "w11"], "cutEdges": {"w12": 6.25}}}}]},
+      {"id": "t2", "changes": [{"id": "pin", "set": {"edits": {"cutEdges": {"w11": 6.1}}}}]}
+    ],
+    "turnId": "t1", "dependants": [], "states": ["undone", "pending"],
+    "expected": {"edits": {"cutEdges": {"w11": 6.1}}}
   }
 ]

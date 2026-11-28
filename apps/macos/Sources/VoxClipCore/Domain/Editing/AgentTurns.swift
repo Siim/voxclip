@@ -253,6 +253,12 @@ public enum AgentTurns {
         let data = try ProjectJSON.encoder().encode(project)
         var wire = try ProjectValidation.map(ProjectJSON.decoder().decode(JSONValue.self, from: data), at: "/")
         for root in AgentPatchPath.optionalCollections where wire[root] == nil { wire[root] = .array([]) }
+        // No cut edges is an empty map, so a turn's first or last edge is a patch at /edits/cutEdges/<id>, never the whole
+        // map; the file still omits an empty one.
+        if case .object(var edits) = wire["edits"], edits["cutEdges"] == nil {
+            edits["cutEdges"] = .object([:])
+            wire["edits"] = .object(edits)
+        }
         return .object(wire)
     }
 

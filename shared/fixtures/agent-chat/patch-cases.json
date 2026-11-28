@@ -59,6 +59,14 @@
     "patch": [{"path": "/clipControls[id=clip-2f1c]/look", "before": "muted", "after": "warm"}]
   },
   {
+    "name": "a first cut edge is its own key, not the whole map",
+    "after": {"edits": {"cutWordIds": ["w9", "w11"], "cutEdges": {"w12": 6.25}}},
+    "patch": [
+      {"path": "/edits/cutEdges/w12", "before": null, "after": 6.25, "beforeMissing": true},
+      {"path": "/edits/cutWordIds", "before": ["w9"], "after": ["w9", "w11"]}
+    ]
+  },
+  {
     "name": "a paid Voice Lab asset catalog and writer metadata are not changes",
     "after": {"modifiedAt": "2026-11-27T17:00:00Z", "voiceLab": {"speakingRateSamples": {}}},
     "patch": []
