@@ -376,7 +376,8 @@ public sealed class CutEdgesEditorTests
         await session.GenerateWindowsAsync((_, _, _, _) => Task.FromResult(true), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
         Assert.True(session.HasPaidTakes);
         var freeze = Assert.Single(model.CutEdgeFreeze(model.Project)).Value;
-        Assert.Equal([new ClipWordRange("w10", "w12")], freeze.PaidScopes);
+        var scope = Assert.Single(freeze.PaidScopes);
+        Assert.Equal(("w10", "w12"), (scope.StartWordId, scope.EndWordId));
         Assert.True(changes > 0);
     }
 
