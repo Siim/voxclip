@@ -114,6 +114,16 @@ struct StoryTimelineLayout: Equatable {
         return (time - part.offset).clamped(to: part.display.lowerBound...part.display.upperBound)
     }
 
+    /// `time` (take time) as it plays at `edited` on the output: in the part playing there when its take holds `time`,
+    /// as at the end of a part that ends where another, played earlier, starts.
+    func time(forSource time: Double, edited: Double?) -> Double {
+        guard !usesRecordingClock, let edited, let part = parts.first(where: { part in
+            part.edited.map { $0.lowerBound - 1e-6 <= edited && edited <= $0.upperBound + 1e-6 } == true
+                && part.take.lowerBound - 1e-6 <= time && time <= part.take.upperBound + 1e-6
+        }) else { return self.time(forSource: time) }
+        return (time - part.offset).clamped(to: part.display.lowerBound...part.display.upperBound)
+    }
+
     func offset(at time: Double) -> Double {
         if usesRecordingClock { return 0 }
         return (parts.first { $0.display.contains(time) } ?? parts.last)?.offset ?? 0

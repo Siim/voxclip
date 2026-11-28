@@ -81,9 +81,9 @@ extension EditorModel {
     }
 
     /// The time on `axis` of the take time `source`: itself on Source, its place in the
-    /// scope's output on Edited.
+    /// scope's output on Edited. `edited`, where it plays, picks the story part a take time two parts share belongs to.
     func timelineTime(source: Double, on axis: TimelineAxis, edited: Double? = nil) -> Double {
-        axis == .edited ? edited ?? renderTimeline?.mapTime(source) ?? source : storyTimeline?.time(forSource: source) ?? source
+        axis == .edited ? edited ?? renderTimeline?.mapTime(source) ?? source : storyTimeline?.time(forSource: source, edited: edited) ?? source
     }
 
     /// The open clip's opening lead-in (ADR-R48), if it has one.
@@ -181,14 +181,19 @@ extension EditorModel {
     /// Seeks to `time` on the displayed axis: `exact` (a frame step, the ruler) without the word clamp on Edited. An
     /// exact Edited seek goes to that output time itself; the take time only names what plays there. Mapped back from
     /// the take, the end of a story part that ends where another, played earlier, starts would land in that other part.
+    /// A story's Edited time has no word clamp, so every seek there is exact, and its Source axis, with the parts in play
+    /// order, ends where the output ends.
     func seekTimeline(_ time: Double, on axis: TimelineAxis, exact: Bool = false) {
+        let exact = exact || storyTimeline != nil
+        let sourceEnd = axis == .source && storyTimeline.map { !$0.usesRecordingClock && time >= $0.length } == true
         let source = exact ? timelineExactSourceTime(time, on: axis) : timelineSourceTime(time, on: axis)
         if hasSeveralRecordings, let clock = recordingClock,
            let local = clock.localTime(source), transcriptRecordingScope != .recording(local.key) {
             let word = words.first { $0.end > source && clock.region(of: $0.id)?.key == local.key }
             chooseRecordingTranscript(.recording(local.key), scrollTo: word?.id)
         }
-        if exact, axis == .edited, renderTimeline != nil { seek(edited: time, source: source) } else { seek(source: source) }
+        if renderTimeline != nil, exact && axis == .edited || sourceEnd { seek(edited: sourceEnd ? duration : time, source: source) }
+        else { seek(source: source) }
     }
 
     /// Seeks the preview to `edited` on the output clock (clamped to it), where the take time `source` plays.

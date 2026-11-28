@@ -437,6 +437,49 @@ private actor PrecisionTestSettings: SettingsStore {
         model.seekTimelineBoundary(end: false); await settle()
         at(0, "Home")
         #expect(abs(model.sourceTime - 24.9) < 1e-6)
+        // A plain click (a word-grain seek) at or past the end stays there too.
+        for click in [10.0, 12] {
+            model.seekTimeline(3, on: .edited); await settle()
+            model.seekTimeline(click, on: .edited); await settle()
+            at(10, "A click at Edited \(click)")
+        }
+
+        // Show cuts on: the Source axis runs the parts in play order, so its end is the end of words 20–24.
+        model.showsCuts = true
+        func both(_ edited: Double, _ note: String) {
+            #expect(abs(model.playhead - edited) < 1e-6 && abs(model.timelinePlayhead(on: .source) - edited) < 1e-6,
+                    "\(note): Edited \(model.playhead), Source \(model.timelinePlayhead(on: .source))")
+        }
+        model.seekTimeline(3, on: .source); await settle()
+        model.seekTimelineBoundary(end: true); await settle()
+        both(10, "End")
+        model.seekTimeline(10 - 1.0 / 30, on: .source, exact: true); await settle()
+        model.stepTimelineFrame(1); await settle()
+        both(10, "A frame step onto the end")
+        model.seekTimeline(3, on: .source); await settle()
+        model.seekTimeline(10, on: .source); await settle()
+        both(10, "A click at the end")
+        model.seekTimelineBoundary(end: false); await settle()
+        both(0, "Home")
+    }
+
+    /// A plain click at or past the end of a reordered story (words 20–29, Edited 0–10, then words 10–13, Edited 10–14)
+    /// lands at the end of the output, not at the end of the part latest in the take.
+    @Test func aClickPastTheEndOfAReorderedStoryLandsAtItsEnd() async throws {
+        var fixture = try project()
+        let story = ClipRange(id: "story", startWordId: "t10", endWordId: "t29", parts: [
+            .init(id: "late", startWordId: "t20", endWordId: "t29"), .init(id: "early", startWordId: "t10", endWordId: "t13")
+        ])
+        fixture.edits.clips = [story]; fixture.edits.activeClipId = story.id
+        let model = editor(try app(), project: fixture)
+        defer { model.close() }
+        model.showsCuts = false
+        #expect(abs(model.duration - 14) < 1e-6)
+        for click in [14.0, 20] {
+            model.seekTimeline(3, on: .edited); await settle()
+            model.seekTimeline(click, on: .edited); await settle()
+            #expect(abs(model.timelinePlayhead(on: .edited) - 14) < 1e-6, "A click at Edited \(click): \(model.playhead)")
+        }
     }
 
     // MARK: Range actions
