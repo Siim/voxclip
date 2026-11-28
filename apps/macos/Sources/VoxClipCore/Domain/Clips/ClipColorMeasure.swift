@@ -19,7 +19,14 @@ public struct ClipFrameSample: Sendable, Equatable {
     }
 
     /// Every pixel as 0…1 values.
-    var pixels: [[Double]] { stride(from: 0, to: rgb.count, by: 3).map { [Double(rgb[$0]) / 255, Double(rgb[$0 + 1]) / 255, Double(rgb[$0 + 2]) / 255] } }
+    var pixels: [[Double]] {
+        stride(from: 0, to: rgb.count, by: 3).map { (index: Int) -> [Double] in
+            let red: Double = Double(rgb[index]) / 255
+            let green: Double = Double(rgb[index + 1]) / 255
+            let blue: Double = Double(rgb[index + 2]) / 255
+            return [red, green, blue]
+        }
+    }
 
     /// The pixels whose centre lies in the face box.
     var facePixels: [[Double]] {

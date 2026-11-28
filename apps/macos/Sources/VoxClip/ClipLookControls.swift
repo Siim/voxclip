@@ -173,17 +173,26 @@ import VoxClipCore
     /// The layout marker; the title row's icon-only Compare is "panel.compare".
     var marker: String?
     var body: some View {
-        let comparing = model.looks.comparing
-        let reason = panel.compareReason ?? (model.lookPreviewsAvailable ? nil : "Previews need the source video. Looks still apply when it's back.")
+        let comparing: Bool = model.looks.comparing
+        let reason: String? = panel.compareReason ?? (model.lookPreviewsAvailable ? nil : "Previews need the source video. Looks still apply when it's back.")
+        interactive(chip(comparing: comparing, enabled: reason == nil), comparing: comparing, reason: reason)
+    }
+
+    /// The chip itself. Split from `interactive` so hosted Xcode 26 type-checks each chain in time.
+    private func chip(comparing: Bool, enabled: Bool) -> some View {
         HStack(spacing: 3) {
             Image(systemName: "square.split.2x1").font(.system(size: 10, weight: .semibold))
             if !iconOnly { Text("Compare").font(VCType.small.font()) }
         }
-        .foregroundStyle(DesignValues.color(reason == nil ? "text.primary" : "text.disabled"))
+        .foregroundStyle(DesignValues.color(enabled ? "text.primary" : "text.disabled"))
         .padding(.horizontal, iconOnly ? 4 : 7).frame(minWidth: 22, minHeight: 20)
         .background(DesignValues.color(comparing ? "bg.selectedRow" : "bg.muted"), in: .rect(cornerRadius: 5))
         .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(DesignValues.color("line.default")))
         .contentShape(.rect)
+    }
+
+    private func interactive(_ chip: some View, comparing: Bool, reason: String?) -> some View {
+        chip
         .onLongPressGesture(minimumDuration: 0, maximumDistance: 400, perform: {}, onPressingChanged: { pressing in
             guard reason == nil else { return }
             model.setLookCompare(pressing)
