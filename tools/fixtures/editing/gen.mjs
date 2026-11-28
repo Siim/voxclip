@@ -599,8 +599,27 @@ function edgeSession({ id, description, runs, ops, words = edgeWords(), startVer
 await plan({ id: 'plan/cut-edge-override', origin: 'voxclip', source: SEAT_SOURCE, duration: 3, sampleRate: 48000,
   description: "V3's stored edges replace w2's padded start and end: the cut is [0.705, 1.205) instead of [0.80, 1.30), so w1's tail and w3's onset are kept, and captions, mapTime and the preview skip follow the same cut.",
   segments: [w('w1', 0.30, 0.80), { ...w('w2', 0.80, 1.30, true), cutStart: 0.705, cutEnd: 1.205 }, w('w3', 1.30, 1.90)] })
-// Project files: the v8 frame and the §5 validation rule on stored edges.
-function edgeProject({ id, description, base, ops }) {
+// One stored clip's plan cuts with the project's stored edges (§4 buildSegments in a clip scope): the words outside the clip
+// are cut in its plan, and a key applies only where cutWordIds itself changes, on the side the clip keeps. One recording.
+function edgeClipCuts(project, clipId) {
+  const words = project.transcript.words, e = project.edits, clip = e.clips.find(c => c.id === clipId)
+  const index = new Map(words.map((x, i) => [x.id, i]))
+  const [first, last] = [index.get(clip.startWordId), index.get(clip.endWordId)]
+  assert(!project.media.spokenSources && !clip.parts && !clip.leadInSeconds, 'one recording, one part, no lead-in')
+  const cut = new Set(e.cutWordIds)
+  const segs = ce.segments(words, cut, e.cutEdges ?? {}, i => i < first || i > last)
+    .map(s => ({ ...s, text: e.corrections[s.id] ?? words[index.get(s.id)].text }))
+  for (const pause of vc.detectPauses(words, e.pauseThresholdSeconds)) if (e.cutPauseIds.includes(pause.id)) segs.push({ id: pause.id, kind: 'pause', start: pause.start, end: pause.end, cut: true })
+  const { start, end } = clipTimes(words.map(x => ({ word: e.corrections[x.id] ?? x.text, start: x.start, end: x.end })), first, last)
+  segs.push({ id: 'clip-head', kind: 'range', start: 0, end: start, cut: true })
+  segs.push({ id: 'clip-tail', kind: 'range', start: end, end: Math.max(end, words.at(-1).end) + 3600, cut: true })
+  assert(e.pauseKeepSeconds === 0.15, 'default pause keep')
+  const ordered = vc.stableByStart(segs.filter(s => s.kind !== 'range' || s.end > s.start))
+  const built = edgeTimeline.buildMediaEditPlan(vc.toReferenceSegments(ordered), project.media.source.durationSeconds, project.media.source.audio?.sampleRate ?? 48000)
+  return built.cuts.map(c => [c.startSample, c.endSample])
+}
+// Project files: the v8 frame and the §5 validation rule on stored edges; with `clip`, that clip's plan too.
+function edgeProject({ id, description, base, ops, clip }) {
   const rel = `shared/fixtures/${base}`
   const project = JSON.parse(readFileSync(new URL(rel, ROOT), 'utf8'))
   for (const { path, value } of ops) {
@@ -611,8 +630,9 @@ function edgeProject({ id, description, base, ops }) {
   }
   const reason = ce.invalidReason(project)
   add({ id, kind: 'cut-edge-project', origin: 'voxclip', source: 'doc/spec/editing.md §5.10 and §10.1 (the v8 frame)', description,
-    input: { projectPath: rel, set: ops },
-    expected: reason ? { valid: false, reason } : { valid: true, writtenVersion: ce.writtenVersion(project), edgeSamples: ce.edgeSamples(project) } })
+    input: { projectPath: rel, set: ops, clip },
+    expected: reason ? { valid: false, reason } : { valid: true, writtenVersion: ce.writtenVersion(project), edgeSamples: ce.edgeSamples(project), ...(clip ? { clipCuts: edgeClipCuts(project, clip) } : {}) } })
+  return fixtures.at(-1).expected
 }
 {
   const music = 'music/music-project.voxclip', two = 'recordings/two-recordings.voxclip'
@@ -620,6 +640,14 @@ function edgeProject({ id, description, base, ops }) {
   edgeProject({ id: 'projects/cut-edges-v8', base: music, ops: v8({ w2: 0.66, w3: 1.04 }), description: 'A v8 file with cut edges and no agent thread is valid and stays v8.' })
   edgeProject({ id: 'projects/cut-edges-stale-key', base: music, ops: [...v8({ w2: 0.66 }), { path: '/edits/cutWordIds', value: [] }],
     description: 'A key at a boundary that is no longer kept/cut is accepted and ignored by the planner (the next normalize drops it).' })
+  // A clip that starts at w3: w2 lies outside it, so w2 is cut in its plan whatever cutWordIds says. The w3 key at 1.15 lies
+  // past the word edge 1.05, so applied it would take 0.1 s off the clip's first word.
+  const fromW3 = [{ path: '/edits/clips/0/startWordId', value: 'w3' }, { path: '/schemaVersion', value: 8 }, { path: '/edits/cutEdges', value: { w3: 1.15 } }]
+  const stale = edgeProject({ id: 'projects/cut-edges-stale-key-at-clip-edge', base: music, clip: 'clip-main', ops: [...fromW3, { path: '/edits/cutWordIds', value: [] }],
+    description: "A key between two kept words, w2 and w3, where the clip starts at w3: w2 is cut in the clip's plan only because the clip leaves it out, so the key is still not at a kept/cut boundary and the clip opens at its own edge." })
+  const live = edgeProject({ id: 'projects/cut-edges-key-at-clip-edge', base: music, clip: 'clip-main', ops: [...fromW3, { path: '/edits/cutWordIds', value: ['w2'] }],
+    description: "The same key with w2 cut: it is at a kept/cut boundary, so the clip's plan cuts w2 up to it and the clip opens at 1.15." })
+  assert(stale.clipCuts[0][1] === 50400 && live.clipCuts[0][1] === 55200, 'a clip edge uses only a live key')
   edgeProject({ id: 'projects/cut-edges-out-of-window', base: music, ops: v8({ w2: 0.85 }), description: 'A value more than 0.15 s + one sample from the word edge is refused.' })
   edgeProject({ id: 'projects/cut-edges-first-word', base: music, ops: v8({ w1: 0.2 }), description: 'A key on word index 0 is refused.' })
   edgeProject({ id: 'projects/cut-edges-wide-gap', base: music, ops: v8({ w4: 1.6 }), description: 'A key where the gap is 0.2 s or more is refused.' })

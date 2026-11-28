@@ -1,0 +1,19 @@
+{
+  "schema": "voxclip-editing-fixture/1",
+  "id": "projects/cut-edges-stale-key-at-clip-edge",
+  "kind": "cut-edge-project",
+  "origin": "voxclip",
+  "source": "doc/spec/editing.md §5.10 and §10.1 (the v8 frame)",
+  "description": "A key between two kept words, w2 and w3, where the clip starts at w3: w2 is cut in the clip's plan only because the clip leaves it out, so the key is still not at a kept/cut boundary and the clip opens at its own edge.",
+  "input": {
+    "projectPath": "shared/fixtures/music/music-project.voxclip",
+    "set": [
+      {"path": "/edits/clips/0/startWordId", "value": "w3"},
+      {"path": "/schemaVersion", "value": 8},
+      {"path": "/edits/cutEdges", "value": {"w3": 1.15}},
+      {"path": "/edits/cutWordIds", "value": []}
+    ],
+    "clip": "clip-main"
+  },
+  "expected": {"valid": true, "writtenVersion": 8, "edgeSamples": [], "clipCuts": [[0, 50400], [295200, 336000]]}
+}

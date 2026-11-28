@@ -133,12 +133,16 @@ export function changed(words, before, after) {
   return ids
 }
 
-/** §4 buildSegments for one recording: cutStart on a cut word after a kept one, cutEnd on a cut word before a kept one. */
-export function segments(words, cut, edges) {
-  const result = words.map(word => ({ id: word.id, kind: 'word', wordKind: word.kind ?? 'word', text: word.id, start: word.start, end: word.end, cut: cut.has(word.id) }))
+/**
+ * §4 buildSegments for one recording: cutStart on a cut word after a kept one, cutEnd on a cut word before a kept one. `outside`
+ * marks the words a clip leaves out, which are cut in its plan; a key applies only where cutWordIds itself changes between
+ * the two words, so a key no longer at a kept/cut boundary never comes back at a clip's edge.
+ */
+export function segments(words, cut, edges, outside = () => false) {
+  const result = words.map((word, i) => ({ id: word.id, kind: 'word', wordKind: word.kind ?? 'word', text: word.id, start: word.start, end: word.end, cut: cut.has(word.id) || outside(i) }))
   for (let i = 1; i < words.length; i++) {
     const edge = edges[words[i].id]
-    if (edge === undefined) continue
+    if (edge === undefined || cut.has(words[i - 1].id) === cut.has(words[i].id)) continue
     if (result[i].cut && !result[i - 1].cut) result[i].cutStart = edge
     if (!result[i].cut && result[i - 1].cut) result[i - 1].cutEnd = edge
   }

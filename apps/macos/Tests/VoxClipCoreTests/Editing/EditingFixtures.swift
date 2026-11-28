@@ -383,6 +383,12 @@ struct FixtureValue {
         let plan = try EditPlan.build(transcript: state.transcript, editState: state, activeClip: nil, duration: project.media.source.durationSeconds, sampleRate: rate)
         let boundaries = Set(plan.cuts.flatMap { [$0.startSample, $0.endSample] })
         for sample in expected["edgeSamples"].array { #expect(boundaries.contains(Int64(sample.int)), "edge sample \(sample.int)") }
+        guard !input["clip"].isNull else { return }
+        // That clip's plan, its words outside cut, with the stored edges.
+        let clip = try #require(project.edits.clips.first { $0.id == input["clip"].string })
+        let clipPlan = try buildEditPlan(buildSegments(state, activeClip: clip), duration: project.media.source.durationSeconds, sampleRate: rate,
+                                         pauseKeepSeconds: state.pauseKeepSeconds)
+        compare(.init(intervals(clipPlan.cuts)), expected["clipCuts"])
     }
 
     func syntheticEnvelope(_ audio: FixtureValue) -> AudioEnvelope {

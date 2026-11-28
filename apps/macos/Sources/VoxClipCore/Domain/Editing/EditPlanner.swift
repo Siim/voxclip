@@ -223,9 +223,11 @@ public func buildSegments(_ state: EditState, activeClip: ClipRange?) throws -> 
         EditSegment(id: word.id, kind: .word, wordKind: word.kind, text: state.textOf(word), start: word.start, end: word.end,
                     cut: state.cutWordIds.contains(word.id) || !(ranges?.contains { $0.contains(index) } ?? true))
     }
-    // Stored cut edges (editing §5.10) replace the padded edge at a kept/cut boundary, converted from local to clock time.
+    // Stored cut edges (editing §5.10) replace the padded edge at a kept/cut boundary, converted from local to clock time. The
+    // boundary must be one in cutWordIds itself: a key between two kept words stays inactive when a clip leaves the first out.
     for index in words.indices.dropFirst() {
-        guard let edge = state.cutEdges[words[index].id] else { continue }
+        guard let edge = state.cutEdges[words[index].id],
+              state.cutWordIds.contains(words[index - 1].id) != state.cutWordIds.contains(words[index].id) else { continue }
         let clock = state.clockTime(ofEdge: edge, word: words[index].id)
         if segments[index].cut && !segments[index - 1].cut { segments[index].cutStart = clock }
         if !segments[index].cut && segments[index - 1].cut { segments[index - 1].cutEnd = clock }
