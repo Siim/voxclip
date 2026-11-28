@@ -164,10 +164,10 @@ extension EditorModel {
         }
     }
 
-    /// The scope's start and end as the timeline seeks to them (Home and End).
+    /// The scope's start and end as the timeline seeks to them (Home and End). A story's are its output's own ends.
     func seekTimelineBoundary(end: Bool) {
         if storyTimeline != nil {
-            seekTimeline(end ? duration : 0, on: .edited)
+            seekTimeline(end ? duration : 0, on: .edited, exact: true)
             return
         }
         let source: Double
@@ -176,7 +176,9 @@ extension EditorModel {
         seek(source: source)
     }
 
-    /// Seeks to `time` on the displayed axis: `exact` (a frame step, the ruler) without the word clamp on Edited.
+    /// Seeks to `time` on the displayed axis: `exact` (a frame step, the ruler) without the word clamp on Edited. An
+    /// exact Edited seek goes to that output time itself; the take time only names what plays there. Mapped back from
+    /// the take, the end of a story part that ends where another, played earlier, starts would land in that other part.
     func seekTimeline(_ time: Double, on axis: TimelineAxis, exact: Bool = false) {
         let source = exact ? timelineExactSourceTime(time, on: axis) : timelineSourceTime(time, on: axis)
         if hasSeveralRecordings, let clock = recordingClock,
@@ -184,7 +186,18 @@ extension EditorModel {
             let word = words.first { $0.end > source && clock.region(of: $0.id)?.key == local.key }
             chooseRecordingTranscript(.recording(local.key), scrollTo: word?.id)
         }
-        seek(source: source)
+        if exact, axis == .edited, renderTimeline != nil { seek(edited: time, source: source) } else { seek(source: source) }
+    }
+
+    /// Seeks the preview to `edited` on the output clock (clamped to it), where the take time `source` plays.
+    private func seek(edited: Double, source: Double) {
+        previewStop = nil
+        let time = edited.clamped(to: 0...max(0, duration))
+        Task { [weak self] in
+            guard let self else { return }
+            do { try await preview.seek(to: time, exact: true); playhead = time; sourceTime = source }
+            catch { previewError = await app.safeError(error, context: .preview) }
+        }
     }
 
     /// Shared word selection with the transcript. Edited endpoints map through the render

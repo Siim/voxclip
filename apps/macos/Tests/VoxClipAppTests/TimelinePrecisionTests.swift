@@ -407,6 +407,38 @@ private actor PrecisionTestSettings: SettingsStore {
         #expect(inOrder.selectedWordIDs == ["t12", "t13"], "No word outside the story")
     }
 
+    /// A story clip whose parts touch in the take and play in reverse: words 25–29 (24.9–29.9 s, Edited 0–5) before
+    /// words 20–24 (19.9–24.9 s, Edited 5–10). The output's end is 24.9 s of the take, where the first part starts, so
+    /// an exact seek, a frame step or End there stays at the end instead of wrapping to Edited 0.
+    @Test func anExactSeekToTheEndOfAReorderedStoryWithTouchingPartsStaysAtTheEnd() async throws {
+        var fixture = try project()
+        let story = ClipRange(id: "story", startWordId: "t20", endWordId: "t29", parts: [
+            .init(id: "late", startWordId: "t25", endWordId: "t29"), .init(id: "early", startWordId: "t20", endWordId: "t24")
+        ])
+        fixture.edits.clips = [story]; fixture.edits.activeClipId = story.id
+        let model = editor(try app(), project: fixture)
+        defer { model.close() }
+        model.showsCuts = false
+        let timeline = try #require(model.renderTimeline)
+        #expect(model.storyTimeline != nil && abs(timeline.duration - 10) < 1e-6 && abs(timeline.mapTime(24.9)) < 1e-6, "\(model.timelinePieces.pieces)")
+        func at(_ edited: Double, _ note: String) { #expect(abs(model.timelinePlayhead(on: .edited) - edited) < 1e-6, "\(note): \(model.playhead)") }
+        model.seekTimeline(10, on: .edited, exact: true); await settle()
+        at(10, "An exact seek to the end")
+        #expect(abs(model.sourceTime - 24.9) < 1e-6, "The take time the end plays: \(model.sourceTime)")
+        model.seekTimeline(7, on: .edited, exact: true); await settle()
+        at(7, "A mid seek")
+        #expect(abs(model.sourceTime - 21.9) < 1e-6)
+        model.seekTimeline(10 - 1.0 / 30, on: .edited, exact: true); await settle()
+        model.stepTimelineFrame(1); await settle()
+        at(10, "A frame step onto the end")
+        model.seekTimeline(3, on: .edited); await settle()
+        model.seekTimelineBoundary(end: true); await settle()
+        at(10, "End")
+        model.seekTimelineBoundary(end: false); await settle()
+        at(0, "Home")
+        #expect(abs(model.sourceTime - 24.9) < 1e-6)
+    }
+
     // MARK: Range actions
 
     @Test func rangeActionsPlayTheRangeAndAddATitleTrimAnItemOrMakeAClipAsOrdinaryUndoSteps() async throws {
