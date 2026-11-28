@@ -39,8 +39,9 @@ it with `python3 tools/looks/make_test_card.py` (check_drift.py checks its decod
 
 ## Tuning
 
-Before the first release a look's values may change in place and its ID stays; after a release they are frozen (below).
-Check a change on faces before you make it:
+Before the first release a look's values may change in place and its ID stays, except the eight classic looks in
+`shared/fixtures/looks/frozen-looks.json`, which projects already use; after a release they are frozen (below). Check a
+change on faces before you make it:
 
 - `python3 tools/looks/contact_sheet.py --out DIR PORTRAIT --box x0,y0,x1,y1 [PORTRAIT --box ...]` renders every visible
   look at the planner's amount and at 100% through `generate_clip_grade.py`'s chain, and measures a face patch: the change
@@ -51,8 +52,11 @@ Check a change on faces before you make it:
 Use synthetic, licensed or generated portraits, and keep them and the outputs outside the repository. After changing a
 value, run `python3 tools/fixtures/voice-lab/check_drift.py`, which regenerates the prompt's look list, the planner's
 look vectors, the prompt hashes, the look-rule cases and the grade vectors; then the Swift and C# look tests replay them.
-`generate_clip_grade.py` asserts the spec's skin table and the maths note's Matte Film numbers, so a retune of those looks
-updates them as well. The check of 2026-11-29 (looks spec T9) changed no value.
+`generate_clip_grade.py` asserts the spec's skin table and the maths note's Matte Film numbers, and its `finish` cases
+carry Matte Film's and Throwback's values, so a retune of those looks updates them as well. check_drift.py does not
+regenerate `shared/fixtures/clip-render/clip-grade-mac-goldens.json`, whose `looksOnSwatches` and `skinCheck` cases
+change with any look value: on a Mac, run `ClipGradeRenderTests` (Media) with `VOXCLIP_RECORD_CLIP_GRADE_GOLDENS=1` and
+review the diff. The check of 2026-11-29 (looks spec T9) changed no value.
 
 ## Rules the Cores enforce
 

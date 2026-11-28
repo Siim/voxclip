@@ -8,7 +8,8 @@ import Testing
 
 /// The clip grade through the Mac's Core Image kernels (looks spec 2026-11-28, section 11.1). Every grade and finish case of
 /// shared/fixtures/clip-render/clip-grade-cases.json is rendered by `ClipPicture.grade` and `finish` on its stored bytes:
-/// within 2 of the recipe's bytes, and within 1 of the Mac goldens in clip-grade-mac-goldens.json, which Windows replays too.
+/// within 2 of the recipe's bytes, and within 1 of the Mac goldens in clip-grade-mac-goldens.json (Mac only; Windows replays
+/// the cases).
 /// `VOXCLIP_RECORD_CLIP_GRADE_GOLDENS=1` rewrites the goldens from this Mac's renders.
 @Suite(.serialized, .offlineFixtures) struct ClipGradeRenderTests {
     static let goldensPath = "fixtures/clip-render/clip-grade-mac-goldens.json"

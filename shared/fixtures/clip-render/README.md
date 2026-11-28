@@ -25,6 +25,7 @@ within 1e-9 and curve coefficients within 1e-12.
 `clip-grade-mac-goldens.json` (`voxclip-clip-grade-mac-goldens/1`) holds the Mac's Core Image bytes for every grade case
 (`controls`, `chains`, `adjustments`, `looksOnSwatches` and `skinCheck`, keyed by category and case, each input by name)
 and every `finish` case, rendered through `ClipPicture.grade` and `finish` with the clip grade's kernels. The Mac's
-`ClipGradeRenderTests` (Media) holds its renders within 1 of these and within 2 of the recipe's bytes; Windows
-`ClipPicture.Grade` and `Finish` replay them within 1. They are recorded, not generated: after a deliberate change to the
-kernels or the cases, run that suite with `VOXCLIP_RECORD_CLIP_GRADE_GOLDENS=1` and review the diff. Do not hand-edit.
+`ClipGradeRenderTests` (Media) holds its renders within 1 of these and within 2 of the recipe's bytes. Windows does not
+read them: its `ClipGradeMediaTests` (Media) hold `ClipPicture`'s grade and finish within 1 of `clip-grade-cases.json`.
+They are recorded, not generated: after a deliberate change to the kernels, the cases or a look's values, run that suite
+with `VOXCLIP_RECORD_CLIP_GRADE_GOLDENS=1` and review the diff. Do not hand-edit.
