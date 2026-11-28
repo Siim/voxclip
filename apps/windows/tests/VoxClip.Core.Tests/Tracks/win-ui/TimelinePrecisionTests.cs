@@ -363,6 +363,52 @@ public sealed class TimelinePrecisionTests
     }
 
     [Fact]
+    public void PlayRangeStartsAtTheFirstSoundInsideTheRangeWhenInIsCutAtTheHeadOfAPartThatPlaysFirst()
+    {
+        // A story that plays words 20–24, then words 10–12, with word 20 cut. In lies in that cut, where no piece plays; the source
+        // clock there runs on from words 10–12, which play last, so In mapped as it stands would start after Out.
+        var model = Model();
+        var story = model.Project.Edits.Clips[0] with { StartWordId = "t10", EndWordId = "t24", Parts = [new("p1", "t20", "t24"), new("p2", "t10", "t12")] };
+        model = new(model.Project with { Edits = model.Project.Edits with { Clips = [story], CutWordIds = ["t20"] } });
+        Assert.True(model.SetExactRange(20.1, 23, 20.1));
+        var range = Assert.IsType<TimeRange>(model.TimelineActionRange);
+        Assert.Null(model.TimelinePlayRangeReason);
+        var timeline = new RenderTimeline.Legacy(TimelineLayout.Plan(model));
+        var play = Assert.IsType<(double Start, double Stop)>(EditorViewModel.TimelineRangePlayback(timeline, range));
+        // From the first sound of word 21 (part 1 plays first, from 0) to Out, all before part 2's words.
+        var firstKept = timeline.MapTime(model.Words[model.Index("t21")].Start);
+        Assert.InRange(play.Start, 0, firstKept);
+        Assert.Equal(timeline.MapEndTime(range.End), play.Stop, 9);
+        Assert.True(play.Stop > play.Start);
+        Assert.True(play.Stop <= timeline.MapTime(model.Words[model.Index("t10")].Start) + 1e-9);
+
+        // Part 2 plays last, from earlier source: In cut at its head (word 10) starts at word 11, never at the story's start.
+        model = new(model.Project with { Edits = model.Project.Edits with { CutWordIds = ["t10"] } });
+        Assert.True(model.SetExactRange(10.1, 12.5, 10.1));
+        range = Assert.IsType<TimeRange>(model.TimelineActionRange);
+        timeline = new RenderTimeline.Legacy(TimelineLayout.Plan(model));
+        play = Assert.IsType<(double Start, double Stop)>(EditorViewModel.TimelineRangePlayback(timeline, range));
+        Assert.InRange(play.Start, timeline.MapEndTime(model.Words[model.Index("t24")].End) - 1e-9, timeline.MapTime(model.Words[model.Index("t11")].Start));
+        Assert.Equal(timeline.MapEndTime(range.End), play.Stop, 9);
+    }
+
+    [Fact]
+    public void PlayRangeInAnOrdinaryClipMapsInAndOutAsTheyStand()
+    {
+        // Clip 1 (words 10–29, 14 and 15 cut): In inside the cut and Out in kept audio map straight onto the edited clock.
+        var model = Model();
+        Assert.True(model.SetExactRange(14.1, 16.5, 14.1));
+        var range = Assert.IsType<TimeRange>(model.TimelineActionRange);
+        var timeline = new RenderTimeline.Legacy(TimelineLayout.Plan(model));
+        var play = Assert.IsType<(double Start, double Stop)>(EditorViewModel.TimelineRangePlayback(timeline, range));
+        Assert.Equal(timeline.MapTime(range.Start), play.Start, 9);
+        Assert.Equal(timeline.MapEndTime(range.End), play.Stop, 9);
+        // Wholly inside the cut: nothing plays.
+        Assert.True(model.SetExactRange(14.1, 14.7, 14.1));
+        Assert.Null(EditorViewModel.TimelineRangePlayback(timeline, Assert.IsType<TimeRange>(model.TimelineActionRange)));
+    }
+
+    [Fact]
     public void PlayRangeIsDisabledWithItsReasonWhenNothingInTheRangePlays()
     {
         var model = Model();
