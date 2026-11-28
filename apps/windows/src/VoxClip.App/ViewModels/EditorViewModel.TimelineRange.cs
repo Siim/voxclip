@@ -182,8 +182,9 @@ public sealed partial class EditorViewModel
 
     /// <summary>A Ctrl+drag from <paramref name="anchor"/> to <paramref name="head"/> (times on the timeline's axis, kept within 0 to
     /// <paramref name="duration"/>) as an exact range; <paramref name="toSource"/> maps an axis time to the project clock. On Edited
-    /// (<paramref name="edited"/>) a range ending at a seam ends before the closed cut. A story's range stays in the part the drag
-    /// began in, found just inside the drag: a part's first sample can be the last of the part that touches it in the take.</summary>
+    /// (<paramref name="edited"/>) a range ending at a seam ends before the closed cut, and in a story on either axis one ending at a
+    /// part's end ends in that part, not where the next part starts. A story's range stays in the part the drag began in, found just
+    /// inside the drag: a part's first sample can be the last of the part that touches it in the take.</summary>
     internal bool SetExactRangeByDrag(double anchor, double head, double duration, Func<double, double> toSource, bool edited, double sampleRate)
     {
         anchor = Math.Clamp(anchor, 0, duration); head = Math.Clamp(head, 0, duration);
@@ -191,7 +192,7 @@ public sealed partial class EditorViewModel
         var upper = Math.Max(anchor, head);
         var sample = 1 / sampleRate;
         var start = toSource(lower);
-        var end = edited && upper > lower ? toSource(Math.Max(lower, upper - sample)) + sample : toSource(upper);
+        var end = (edited || IsStoryClip) && upper > lower ? toSource(Math.Max(lower, upper - sample)) + sample : toSource(upper);
         var inside = IsStoryClip ? anchor + Math.Sign(head - anchor) * Math.Min(1e-3, (upper - lower) / 2) : anchor;
         return SetExactRange(Math.Min(start, end), Math.Max(start, end), toSource(inside));
     }
@@ -241,17 +242,21 @@ public sealed partial class EditorViewModel
     }
 
     /// <summary>I or O with timeline focus: the range's In or Out at the playhead, on the frame grid. Without a range, or when
-    /// the new edge passes the other one, the other edge is the scope's start or end (the playhead's story part).</summary>
-    internal bool SetExactRangeEdge(bool start)
+    /// the new edge passes the other one, the other edge is the scope's start or end (the playhead's story part). <paramref name="part"/>
+    /// is that part's index in play order where the timeline shows the playhead (<see cref="TimelineStory.PartAt"/>): on a part's first
+    /// sample, which can end the part that touches it in the take, the source time alone can't tell them apart.</summary>
+    internal bool SetExactRangeEdge(bool start, int? part = null)
     {
         if (Words.Count == 0) return false;
-        var scope = TimelineScopeBounds(ClampProjectTime(SourceTime));
+        var parts = IsStoryClip && part is not null ? TimelineScopeRanges() : [];
+        var scope = part is { } index && index >= 0 && index < parts.Length ? parts[index] : TimelineScopeBounds(ClampProjectTime(SourceTime));
         var playhead = Math.Clamp(SourceTime, scope.Start, scope.End);
         var current = ExactRangeSource;
         var lower = start ? playhead : current is { } before && before.Start < playhead ? before.Start : scope.Start;
         var upper = start ? current is { } after && after.End > playhead ? after.End : scope.End : playhead;
         if (upper <= lower) return false;
-        return SetExactRange(lower, upper, start ? playhead : playhead - Math.Min(1e-3, (upper - lower) / 2));
+        var inside = Math.Min(1e-3, (upper - lower) / 2);
+        return SetExactRange(lower, upper, start ? playhead + inside : playhead - inside);
     }
 
     /// <summary>The words wholly inside <paramref name="range"/> in the scope, as a drag selects them, with the range kept.</summary>

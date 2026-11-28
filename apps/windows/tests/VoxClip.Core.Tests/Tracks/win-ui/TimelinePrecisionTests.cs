@@ -590,12 +590,16 @@ public sealed class TimelinePrecisionTests
     /// <summary>A story whose parts touch in the take, with every word <paramref name="shift"/> seconds later: words 25–29 (Edited 0–5)
     /// play before words 20–24 (Edited 5–10), and the parts meet off the frame grid (24.91 s or 24.925 s) unless the shift is 0. In at
     /// the first part's start or Out at the second part's end never rounds into the other part, so the band and Play range stay in the
-    /// part the range was made in.</summary>
+    /// part the range was made in. At 48 kHz the parts meet on a sample, so the earlier part's last piece ends on the later part's
+    /// first sample.</summary>
     [Theory]
-    [InlineData(0)]
-    [InlineData(0.01)]
-    [InlineData(0.025)]
-    public void ARangeAtAStoryPartEdgeOffTheFrameGridStaysInThatPart(double shift)
+    [InlineData(0, 44100)]
+    [InlineData(0.01, 44100)]
+    [InlineData(0.025, 44100)]
+    [InlineData(0, 48000)]
+    [InlineData(0.01, 48000)]
+    [InlineData(0.025, 48000)]
+    public void ARangeAtAStoryPartEdgeOffTheFrameGridStaysInThatPart(double shift, int rate)
     {
         var cases = new (string Name, int Part, double From, double To, Action<EditorViewModel, TimelineStory, EditPlan> Mark)[]
         {
@@ -606,37 +610,137 @@ public sealed class TimelinePrecisionTests
             ("A drag to the second part's end", 1, 8, 10, (model, story, plan) =>
                 Assert.True(model.SetExactRangeByDrag(8, 10, story.Duration(true), time => story.SourceAt(time, true), true, plan.SampleRate))),
         };
-        foreach (var (name, index, from, to, mark) in cases)
+        foreach (var (caseName, index, from, to, mark) in cases)
         {
-            var model = Model(Enumerable.Range(0, 60).Select(word => ($"t{word}", word + shift, word + .8 + shift)).ToArray());
-            var clip = model.Project.Edits.Clips[0] with { StartWordId = "t20", EndWordId = "t29", Parts = [new("late", "t25", "t29"), new("early", "t20", "t24")] };
-            model = new(model.Project with { Edits = model.Project.Edits with { Clips = [clip], CutWordIds = [] } });
-            var plan = TimelineLayout.Plan(model);
-            var timeline = new RenderTimeline.Legacy(plan);
-            var story = new TimelineStory(model, plan, timeline);
-            var parts = model.ClipParts.Select(part => EditingAlgorithms.ClipTimes(model.Words, part.First, part.Last)).ToArray();
+            var (model, plan, timeline, story, parts) = Story(shift, rate, "BA");
             Assert.Equal(parts[1].End, parts[0].Start, 6);
             Assert.Equal(10, timeline.Duration, 6);
-
+            Assert.Equal([("B", 0.0, 5.0), ("A", 5.0, 10.0)], story.Bands(true).Select(band => (band.Part.Id, Math.Round(band.Range.Start, 3), Math.Round(band.Range.End, 3))));
+            var name = $"{caseName} ({shift}, {rate} Hz)";
             mark(model, story, plan);
             var range = Assert.IsType<TimeRange>(model.ExactRangeSource);
             var part = parts[index];
-            Assert.True(range.Start >= part.Start - 1e-6 && range.End <= part.End + 1e-6, $"{name} ({shift}): {range} in {part}");
+            Assert.True(range.Start >= part.Start - 1e-6 && range.End <= part.End + 1e-6, $"{name}: {range} in {part}");
             var scene = new TimelineScene();
             scene.Build(model, plan, new(0, 10), [], 1000, true, story);
             var band = Assert.Single(scene.Layers[8]);
             Assert.True(Math.Abs(band.X / 100 - from) < Frame && Math.Abs((band.X + band.Width) / 100 - to) < Frame,
-                $"{name} ({shift}): band {band.X / 100}–{(band.X + band.Width) / 100}");
+                $"{name}: band {band.X / 100}–{(band.X + band.Width) / 100}");
             Assert.Null(model.TimelinePlayRangeReason);
             var play = Assert.IsType<(double Start, double Stop)>(EditorViewModel.TimelineRangePlayback(timeline, range));
-            Assert.True(Math.Abs(play.Start - from) < Frame && Math.Abs(play.Stop - to) < Frame, $"{name} ({shift}): plays {play.Start}–{play.Stop}");
+            Assert.True(Math.Abs(play.Start - from) < Frame && Math.Abs(play.Stop - to) < Frame, $"{name}: plays {play.Start}–{play.Stop}");
             // Reaching less than a sample into the part that touches it, the range still plays and draws only its own part.
             var touching = index == 0 ? new TimeRange(range.Start - 1e-7, range.End) : new TimeRange(range.Start, range.End + 1e-7);
             var reach = Assert.IsType<(double Start, double Stop)>(EditorViewModel.TimelineRangePlayback(timeline, touching));
-            Assert.True(Math.Abs(reach.Start - play.Start) < 1e-6 && Math.Abs(reach.Stop - play.Stop) < 1e-6, $"{name} ({shift}): reach plays {reach.Start}–{reach.Stop}");
+            Assert.True(Math.Abs(reach.Start - play.Start) < 1e-6 && Math.Abs(reach.Stop - play.Stop) < 1e-6, $"{name}: reach plays {reach.Start}–{reach.Stop}");
             var drawn = Assert.IsType<(double Start, double End)>(story.Span(touching, true));
-            Assert.True(Math.Abs(drawn.Start - from) < Frame && Math.Abs(drawn.End - to) < Frame, $"{name} ({shift}): reach draws {drawn.Start}–{drawn.End}");
+            Assert.True(Math.Abs(drawn.Start - from) < Frame && Math.Abs(drawn.End - to) < Frame, $"{name}: reach draws {drawn.Start}–{drawn.End}");
         }
+    }
+
+    /// <summary>Three parts that touch in the take (A is words 20–24, B 25–29 and C 30–34, every word <paramref name="shift"/> s
+    /// later), 5 s each in <paramref name="layout"/>'s play order. A range at either edge of any part, made with I, O or a drag on
+    /// either axis, stays in that part, draws its band over just its share of the part and plays it.</summary>
+    [Theory]
+    [InlineData("CAB", 0.025, 48000)]
+    [InlineData("BAC", 0.025, 48000)]
+    [InlineData("ACB", 0.025, 48000)]
+    [InlineData("CBA", 0.025, 48000)]
+    [InlineData("BA", 0, 48000)]
+    [InlineData("CAB", 0.01, 44100)]
+    [InlineData("CBA", 0.025, 44100)]
+    public void ARangeAtAStoryPartEdgeDrawsInEveryLayout(string layout, double shift, int rate)
+    {
+        for (var slot = 0; slot < layout.Length; slot++)
+        {
+            var at = slot * 5.0;
+            var cases = new (string Name, bool Edited, double From, double To, Func<EditorViewModel, TimelineStory, double, bool> Mark)[]
+            {
+                ("I", true, at + 2, at + 5, (model, story, _) => { model.SourceTime = story.SourceAt(at + 2, true); return model.SetExactRangeEdge(true); }),
+                ("O", true, at, at + 3, (model, story, _) => { model.SourceTime = story.SourceAt(at + 3, true); return model.SetExactRangeEdge(false); }),
+                ("a drag to the part's end", true, at + 2, at + 5, (model, story, rate) => Drag(model, story, at + 2, at + 5, true, rate)),
+                ("a drag from the part's end", true, at + 2, at + 5, (model, story, rate) => Drag(model, story, at + 5, at + 2, true, rate)),
+                ("a drag from the part's start", true, at, at + 3, (model, story, rate) => Drag(model, story, at, at + 3, true, rate)),
+                ("a Show cuts drag to the part's end", false, at + 2, at + 5, (model, story, rate) => Drag(model, story, at + 2, at + 5, false, rate)),
+                ("a Show cuts drag from the part's end", false, at + 2, at + 5, (model, story, rate) => Drag(model, story, at + 5, at + 2, false, rate)),
+                ("a Show cuts drag from the part's start", false, at, at + 3, (model, story, rate) => Drag(model, story, at, at + 3, false, rate)),
+            };
+            foreach (var (caseName, edited, from, to, mark) in cases)
+            {
+                var (model, plan, timeline, story, parts) = Story(shift, rate, layout);
+                var name = $"{layout} part {slot + 1}, {caseName} ({shift}, {rate} Hz)";
+                Assert.Equal(layout.Select((id, index) => (id.ToString(), index * 5.0, index * 5.0 + 5)),
+                    story.Bands(true).Select(band => (band.Part.Id, Math.Round(band.Range.Start, 3), Math.Round(band.Range.End, 3))));
+                Assert.True(mark(model, story, plan.SampleRate), name);
+                var range = Assert.IsType<TimeRange>(model.ExactRangeSource);
+                Assert.True(range.Start >= parts[slot].Start - 1e-6 && range.End <= parts[slot].End + 1e-6, $"{name}: {range} in {parts[slot]}");
+                var scene = new TimelineScene();
+                scene.Build(model, plan, new(0, story.Duration(edited)), [], story.Duration(edited) * 100, edited, story);
+                var band = Assert.Single(scene.Layers[8]);
+                Assert.True(Math.Abs(band.X / 100 - from) < Frame && Math.Abs((band.X + band.Width) / 100 - to) < Frame,
+                    $"{name}: band {band.X / 100}–{(band.X + band.Width) / 100}");
+                var play = Assert.IsType<(double Start, double Stop)>(EditorViewModel.TimelineRangePlayback(timeline, range));
+                Assert.True(Math.Abs(play.Start - from) < Frame && Math.Abs(play.Stop - to) < Frame, $"{name}: plays {play.Start}–{play.Stop}");
+            }
+        }
+
+        static bool Drag(EditorViewModel model, TimelineStory story, double anchor, double head, bool edited, double rate) =>
+            model.SetExactRangeByDrag(anchor, head, story.Duration(edited), time => story.SourceAt(time, edited), edited, rate);
+    }
+
+    /// <summary>With the playhead on a part's first sample, which ends the part that touches it in the take (Home, or a seam where
+    /// that part plays next), I marks from there to the end of the part the playhead shows; End then O marks the whole last part.
+    /// The timeline names the part from where the playhead draws (<see cref="TimelineStory.PartAt"/>).</summary>
+    [Theory]
+    [InlineData("BA", 0.01, true)]
+    [InlineData("BA", 0.01, false)]
+    [InlineData("CAB", 0, true)]
+    [InlineData("CAB", 0, false)]
+    [InlineData("CAB", 0.025, true)]
+    public void IOnAStoryPartsFirstSampleMarksThatPart(string layout, double shift, bool edited)
+    {
+        (string Name, double Edited, bool Start, int Part)[] cases =
+        [
+            ("Home then I", 0, true, 0), ("End then O", double.PositiveInfinity, false, layout.Length - 1),
+            .. Enumerable.Range(1, layout.Length - 1).Select(slot => ($"I at the seam into part {slot + 1}", slot * 5.0, true, slot)),
+        ];
+        foreach (var (caseName, at, start, slot) in cases)
+        {
+            var (model, _, _, story, parts) = Story(shift, 48000, layout);
+            var name = $"{layout} {caseName} ({shift}, {(edited ? "Edited" : "Show cuts")})";
+            (double Source, double Edited) seek = double.IsInfinity(at) ? story.Boundary(true) : at == 0 ? story.Boundary(false) : (story.Seek(at, true).Source, at);
+            model.SourceTime = seek.Source;
+            Assert.True(model.SetExactRangeEdge(start, story.PartAt(story.Playhead(model.SourceTime, edited, seek.Edited), edited)), name);
+            var range = Assert.IsType<TimeRange>(model.ExactRangeSource);
+            var part = parts[slot];
+            Assert.True(range.Start >= part.Start - 1e-6 && range.Start - part.Start < Frame && range.End <= part.End + 1e-6 && part.End - range.End < Frame,
+                $"{name}: {range} for {part}");
+        }
+    }
+
+    /// <summary>A story of the parts <paramref name="layout"/> names in play order (A is words 20–24, B 25–29, C 30–34, D 35–39),
+    /// every word <paramref name="shift"/> s later, with <paramref name="rate"/> Hz audio; the parts' take ranges in play order.</summary>
+    private static (EditorViewModel Model, EditPlan Plan, RenderTimeline Timeline, TimelineStory Story, TimeRange[] Parts) Story(double shift, int rate, string layout)
+    {
+        var model = Model(Enumerable.Range(0, 60).Select(word => ($"t{word}", word + shift, word + .8 + shift)).ToArray());
+        var first = 20 + (layout.Min() - 'A') * 5;
+        var clip = model.Project.Edits.Clips[0] with
+        {
+            StartWordId = $"t{first}", EndWordId = $"t{20 + (layout.Max() - 'A') * 5 + 4}",
+            Parts = [.. layout.Select(id => new ClipPart(id.ToString(), $"t{20 + (id - 'A') * 5}", $"t{20 + (id - 'A') * 5 + 4}"))]
+        };
+        var source = model.Project.Media.Source;
+        model = new(model.Project with
+        {
+            Media = model.Project.Media with { Source = source with { Audio = (source.Audio ?? new(rate, 2)) with { SampleRate = rate } } },
+            Edits = model.Project.Edits with { Clips = [clip], CutWordIds = [] }
+        });
+        Assert.True(model.IsStoryClip);
+        var plan = TimelineLayout.Plan(model);
+        Assert.Equal(rate, plan.SampleRate);
+        var timeline = new RenderTimeline.Legacy(plan);
+        return (model, plan, timeline, new TimelineStory(model, plan, timeline),
+            model.ClipParts.Select((part, index) => EditingAlgorithms.ClipTimes(model.Words, part.First, part.Last)).ToArray());
     }
 
     [Fact]

@@ -557,7 +557,7 @@ public sealed partial class TimelineView
                 return true;
             case TimelineShortcut.RangeIn or TimelineShortcut.RangeOut:
                 // With timeline focus I and O set the exact range's In and Out at the playhead (issue #41).
-                model.SetExactRangeEdge(shortcut == TimelineShortcut.RangeIn); Draw(); return true;
+                model.SetExactRangeEdge(shortcut == TimelineShortcut.RangeIn, story?.PartAt(DisplayedPlayhead, Edited)); Draw(); return true;
             case TimelineShortcut.EarlierFrame or TimelineShortcut.LaterFrame or TimelineShortcut.EarlierWord or TimelineShortcut.LaterWord when selectedItems.Count == 0:
                 StepPlayhead(shortcut); return true;
             case TimelineShortcut.ZoomIn or TimelineShortcut.ZoomOut or TimelineShortcut.Fit:

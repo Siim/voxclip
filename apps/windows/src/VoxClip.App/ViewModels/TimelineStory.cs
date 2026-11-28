@@ -42,6 +42,7 @@ internal sealed class TimelineStory
     {
         var legacy = new RenderTimeline.Legacy(plan);
         this.rendering = rendering ?? legacy;
+        var sample = 1 / this.rendering.SampleRate;
         PreviewClock = rendering;
         var parts = model.ClipParts;
         Overview = parts.Select(part => new TimelinePartBand(part, new(part.Start, part.End))).ToArray();
@@ -107,9 +108,11 @@ internal sealed class TimelineStory
         }
         OpenCuts = cuts;
 
+        // A piece is in the part its start is in, or that holds more than a sample of it: pieces start and end on samples, so the
+        // piece ending a part can reach a few ulps past the part's end, into the part that touches it in the take.
         int PartIndex(TimelinePiece piece) => Array.FindIndex(sources, source =>
-            source.Start <= piece.Source.Start && source.End > piece.Source.Start ||
-            source.Start < piece.Source.End && source.End > piece.Source.Start);
+            source.Start - sample / 2 <= piece.Source.Start && piece.Source.Start < source.End - sample / 2 ||
+            Math.Min(source.End, piece.Source.End) - Math.Max(source.Start, piece.Source.Start) > sample);
     }
 
     private static TimelinePartSeam Seam(double position, double source, ClipPartRow part, ClipPartRow previous, double previousEnd) =>
@@ -124,14 +127,15 @@ internal sealed class TimelineStory
             Math.Max(ranges[index].Start - source, Math.Max(0, source - ranges[index].End))), source, closesCuts);
     }
 
-    /// <summary>Where <paramref name="source"/> shows in the part band at <paramref name="index"/>.</summary>
-    private double Display(int index, double source, bool closesCuts)
+    /// <summary>Where <paramref name="source"/> shows in the part band at <paramref name="index"/>; an <paramref name="end"/> maps
+    /// from the sample before it, as the part's last sample can be the first of the part that touches it in the take.</summary>
+    private double Display(int index, double source, bool closesCuts, bool end = false)
     {
         var range = (closesCuts ? editedSources : sources)[index];
         var band = Bands(closesCuts)[index];
         if (closesCuts)
             return source <= range.Start ? band.Range.Start
-                : source >= range.End ? band.Range.End : Math.Clamp(rendering.MapTime(source), band.Range.Start, band.Range.End);
+                : source >= range.End ? band.Range.End : Math.Clamp(end ? rendering.MapEndTime(source) : rendering.MapTime(source), band.Range.Start, band.Range.End);
         return band.Range.Start + Math.Clamp(source - range.Start, 0, range.End - range.Start);
     }
 
@@ -149,11 +153,20 @@ internal sealed class TimelineStory
             var lower = Math.Max(source.Start, ranges[index].Start);
             var upper = Math.Min(source.End, ranges[index].End);
             if (point ? lower > upper : upper - lower <= sample) continue;
-            var share = (Display(index, lower, closesCuts), Display(index, upper, closesCuts));
+            var share = (Display(index, lower, closesCuts), Display(index, upper, closesCuts, true));
             first ??= share;
             last = share;
         }
         return first is { } head && last is { } tail ? (head.Start, Math.Max(head.Start, tail.End)) : null;
+    }
+
+    /// <summary>The story part (its index in play order) the playhead shows at <paramref name="position"/>: at a seam the part that
+    /// plays next, at the end the last. Its source time alone can't say which, as a part's first sample can end the part that touches
+    /// it in the take. Null without parts.</summary>
+    internal int? PartAt(double position, bool closesCuts)
+    {
+        var bands = Bands(closesCuts);
+        return bands.Count == 0 ? null : (bands.FirstOrDefault(band => position < band.Range.End) ?? bands[^1]).Part.Number - 1;
     }
 
     internal double SourceAt(double position, bool closesCuts)
