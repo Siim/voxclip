@@ -718,6 +718,52 @@ private actor PrecisionTestSettings: SettingsStore {
         }
     }
 
+    /// A story whose parts touch in the take, with every word `shift` seconds later: words 25–29 (Edited 0–5) play
+    /// before words 20–24 (Edited 5–10), and the parts meet off the frame grid (24.91 s or 24.925 s) unless `shift` is 0.
+    /// In at the first part's start or Out at the second part's end never rounds into the other part, so the band and
+    /// Play range stay in the part the range was made in.
+    @Test(arguments: [0, 0.01, 0.025]) func aRangeAtAStoryPartEdgeOffTheFrameGridStaysInThatPart(_ shift: Double) async throws {
+        var fixture = try project()
+        for index in fixture.transcript?.words.indices ?? 0..<0 {
+            fixture.transcript?.words[index].start += shift; fixture.transcript?.words[index].end += shift
+        }
+        let story = ClipRange(id: "story", startWordId: "t20", endWordId: "t29", parts: [
+            .init(id: "late", startWordId: "t25", endWordId: "t29"), .init(id: "early", startWordId: "t20", endWordId: "t24")
+        ])
+        fixture.edits.clips = [story]; fixture.edits.activeClipId = story.id
+        let frame = 1.0 / 30
+        let cases: [(name: String, part: Int, expected: ClosedRange<Double>, mark: (EditorModel) async -> Void)] = [
+            ("O in the first part", 0, 0...3, { model in
+                model.seekTimeline(3, on: .edited, exact: true); await settle(); model.setTimelineRangeEdge(start: false)
+            }),
+            ("A drag from the first part's start", 0, 0...3, { model in model.setTimelineRange(from: 0, to: 3, on: .edited) }),
+            ("I in the second part", 1, 8...10, { model in
+                model.seekTimeline(8, on: .edited, exact: true); await settle(); model.setTimelineRangeEdge(start: true)
+            }),
+            ("A drag to the second part's end", 1, 8...10, { model in model.setTimelineRange(from: 8, to: 10, on: .edited) })
+        ]
+        for (name, index, expected, mark) in cases {
+            let engine = ReportingPreview(), app = try app()
+            let model = EditorModel(document: VoxClipDocument(project: fixture, demo: true), app: app, preview: engine)
+            defer { model.close() }
+            model.showsCuts = false
+            await model.start()
+            let timeline = try #require(model.renderTimeline, "\(name): \(String(describing: model.previewError))")
+            engine.timeline = timeline
+            let parts = try #require(model.storyTimeline?.parts)
+            #expect(parts.count == 2 && abs(parts[1].take.upperBound - parts[0].take.lowerBound) < 1e-6 && abs(timeline.duration - 10) < 1e-6, "\(parts)")
+            await mark(model)
+            let range = try #require(model.timelineRangeSource, "\(name)")
+            let part = parts[index].take
+            #expect(range.lowerBound >= part.lowerBound - 1e-6 && range.upperBound <= part.upperBound + 1e-6, "\(name): \(range) in \(part)")
+            let band = try #require(model.timelineSelection(on: .edited), "\(name)")
+            #expect(abs(band.lowerBound - expected.lowerBound) < frame && abs(band.upperBound - expected.upperBound) < frame, "\(name): band \(band)")
+            model.playTimelineRange(); await settle(); await settle()
+            let stop = try #require(model.previewStop, "\(name)")
+            #expect(abs(engine.editedTime - expected.lowerBound) < frame && abs(stop - expected.upperBound) < frame, "\(name): \(engine.editedTime)–\(stop)")
+        }
+    }
+
     @Test(arguments: [CGFloat(700), 1280]) func everyRangeActionShowsInTheEditBar(_ width: CGFloat) throws {
         let app = try app(), model = editor(app, project: try project()), shell = WorkspaceShell(app: app)
         defer { model.close() }

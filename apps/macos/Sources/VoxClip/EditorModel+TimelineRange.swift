@@ -89,8 +89,15 @@ extension EditorModel {
             clearTimelineRange(); return false
         }
         let fps = timelineFrameRate, length = bounds.span.upperBound - bounds.offset
-        func frame(_ time: Double) -> Double { min(length, ((time.clamped(to: bounds.span) - bounds.offset) * fps).rounded() / fps) }
-        var start = frame(source.lowerBound), end = frame(source.upperBound)
+        // A story part's edge stays in its part: the nearest frame can lie in a part that touches it in the take.
+        let parts = storyTimeline?.parts.map(\.take) ?? [], sample = 1 / (renderTimeline?.sampleRate ?? 48_000)
+        func frame(_ time: Double, start: Bool) -> Double {
+            let rounded = min(length, ((time.clamped(to: bounds.span) - bounds.offset) * fps).rounded() / fps)
+            guard let part = parts.first(where: { start ? $0.lowerBound - sample <= time && time < $0.upperBound - sample
+                                                        : $0.lowerBound + sample < time && time <= $0.upperBound + sample }) else { return rounded }
+            return (bounds.offset + rounded).clamped(to: part.lowerBound...part.upperBound) - bounds.offset
+        }
+        var start = frame(source.lowerBound, start: true), end = frame(source.upperBound, start: false)
         if end <= start { if start + 1 / fps <= length { end = start + 1 / fps } else { start = max(0, end - 1 / fps) } }
         guard end > start else { clearTimelineRange(); return false }
         let range = TimelineRange(recording: bounds.key, start: start, end: end)
@@ -221,10 +228,13 @@ extension EditorModel {
 
     /// The part of `range` (take time) that plays: from the first sample a piece keeps inside it to the last, or nil
     /// when every piece lies outside it. In or Out in a cut maps to a seam, which in a reordered story can be the
-    /// end of a part that plays elsewhere; the kept samples map to where the range itself plays.
+    /// end of a part that plays elsewhere; the kept samples map to where the range itself plays. A piece that only
+    /// touches the range, as a story part touching it in the take does, keeps none of it.
     private func timelinePlayedSpan(_ range: ClosedRange<Double>) -> ClosedRange<Double>? {
-        let pieces = timelinePieces
-        let kept = pieces.pieces(on: .source)[pieces.indices(overlapping: range.lowerBound..<range.upperBound, on: .source)]
+        let pieces = timelinePieces, sample = 1 / (renderTimeline?.sampleRate ?? 48_000)
+        let kept = pieces.pieces(on: .source)[pieces.indices(overlapping: range.lowerBound..<range.upperBound, on: .source)].filter {
+            min($0.source.upperBound, range.upperBound) - max($0.source.lowerBound, range.lowerBound) > sample
+        }
         guard let lower = kept.map(\.source.lowerBound).min(), let upper = kept.map(\.source.upperBound).max() else { return nil }
         return max(range.lowerBound, lower)...min(range.upperBound, upper)
     }

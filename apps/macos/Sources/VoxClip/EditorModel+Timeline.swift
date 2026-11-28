@@ -140,9 +140,11 @@ extension EditorModel {
     func timelineSelection(on axis: TimelineAxis) -> ClosedRange<Double>? {
         guard let source = timelineRangeSource ?? selectionSourceRange else { return nil }
         if let storyTimeline {
+            // A part the selection only touches, as one touching it in the take does, holds none of it.
+            let sample = 1 / (renderTimeline?.sampleRate ?? 48_000), point = source.upperBound - source.lowerBound <= sample
             let spans = storyTimeline.parts.compactMap { part -> ClosedRange<Double>? in
                 let lower = max(source.lowerBound, part.take.lowerBound), upper = min(source.upperBound, part.take.upperBound)
-                guard lower <= upper else { return nil }
+                guard point ? lower <= upper : upper - lower > sample else { return nil }
                 if axis == .source { return (lower - part.offset)...(upper - part.offset) }
                 guard let edited = part.edited else { return nil }
                 let start = lower <= part.take.lowerBound ? edited.lowerBound : timelineTime(source: lower, on: .edited)
