@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import VoxClipCore
 @testable import VoxClipMedia
@@ -528,6 +529,45 @@ private actor CutEdgeTestSettings: SettingsStore {
         #expect(kept.cutEdgeBarRow == CutEdgeBarRow(text: "Cut edge: quiet point", action: "Use word edge", reason: "Kept beside a voice patch"))
         kept.runCutEdgeBarAction()
         #expect(kept.project.edits.cutEdges == ["w3": 1.205])
+    }
+
+    /// The shallow timeline's Edit menu keeps the cut edge rows while the timeline can't be edited, off with that reason.
+    @Test func theShallowMenuSaysWhyItsCutEdgeRowsAreOffWhileTheTimelineCannotBeEdited() async throws {
+        let app = try app()
+        defer { try? FileManager.default.removeItem(at: app.locations.root) }
+        var seated = try Self.project(cut: ["w2"])
+        seated.edits.cutEdges = ["w2": 0.705, "w3": 1.205]
+        seated.schemaVersion = 8
+        let (offer, _) = editor(app, project: try Self.project(cut: ["w2"])), (selected, _) = editor(app, project: seated)
+        defer { offer.close(); selected.close() }
+        selected.selectedWordIDs = ["w2"]
+        func rows(_ model: EditorModel) -> [String] {
+            let actions = TimelineEditBar.menuGroups(model)[2]
+            return TimelineEditBar.menuRows(actions).map { row in
+                switch row {
+                case .action(let index): actions[index].enabled ? actions[index].title : "(\(actions[index].title))"
+                case .reason(let text): "— " + text
+                }
+            }
+        }
+        #expect(rows(offer) == ["Fix cut edges"])
+        #expect(rows(selected) == ["Use word edge", "(Fix cut edges)", "— All cut edges are in the quiet"])
+        offer.mediaResolved = false; selected.mediaResolved = false
+        #expect(!offer.capabilities.edit && !selected.capabilities.edit)
+        let notReady = "— " + EditorModel.timelineNotReadyReason
+        #expect(rows(offer) == ["(Fix cut edges)", notReady])
+        #expect(rows(selected) == ["(Use word edge)", "(Fix cut edges)", notReady])
+        // The bar's row gives the same reason: its action is off, and its help, VoiceOver label and inline line say why.
+        let row = try #require(offer.cutEdgeBarRow), reason = EditorModel.timelineNotReadyReason
+        #expect(row.action == "Fix cut edges" && row.reason == nil)
+        for (width, action, line) in [(1056.0, "off | Fix cut edges | \(reason)", reason as String?),
+                                      (160.0, "off | \(row.text), Fix cut edges, \(reason) | \(row.text). \(reason)", nil)] {
+            let host = NSHostingView(rootView: TimelineCutEdgeRow(model: offer, row: row))
+            host.frame = CGRect(x: 0, y: 0, width: width, height: 28)
+            for _ in 0..<20 where DebugRightColumn.texts(in: host)["timeline.cutEdges.action"] == nil { host.layoutSubtreeIfNeeded(); await Task.yield() }
+            let texts = DebugRightColumn.texts(in: host)
+            #expect(texts["timeline.cutEdges.action"] == action && texts["timeline.cutEdges.reason"] == line, "at \(width): \(texts)")
+        }
     }
 
     /// The row sits in the edit bar beside Cut selection and fits a narrow window: the hint and a reason give way first.

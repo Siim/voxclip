@@ -89,8 +89,15 @@ extension EditorModel {
             clearTimelineRange(); return false
         }
         let fps = timelineFrameRate, length = bounds.span.upperBound - bounds.offset
-        func frame(_ time: Double) -> Double { min(length, ((time.clamped(to: bounds.span) - bounds.offset) * fps).rounded() / fps) }
-        var start = frame(source.lowerBound), end = frame(source.upperBound)
+        // A story part's edge stays in its part: the nearest frame can lie in a part that touches it in the take.
+        let parts = storyTimeline?.parts.map(\.take) ?? [], sample = 1 / (renderTimeline?.sampleRate ?? 48_000)
+        func frame(_ time: Double, start: Bool) -> Double {
+            let rounded = min(length, ((time.clamped(to: bounds.span) - bounds.offset) * fps).rounded() / fps)
+            guard let part = parts.first(where: { start ? $0.lowerBound - sample <= time && time < $0.upperBound - sample
+                                                        : $0.lowerBound + sample < time && time <= $0.upperBound + sample }) else { return rounded }
+            return (bounds.offset + rounded).clamped(to: part.lowerBound...part.upperBound) - bounds.offset
+        }
+        var start = frame(source.lowerBound, start: true), end = frame(source.upperBound, start: false)
         if end <= start { if start + 1 / fps <= length { end = start + 1 / fps } else { start = max(0, end - 1 / fps) } }
         guard end > start else { clearTimelineRange(); return false }
         let range = TimelineRange(recording: bounds.key, start: start, end: end)
@@ -210,29 +217,44 @@ extension EditorModel {
     static let timelineCutRangeReason = "Exact cuts are coming. Turn Snapping on to cut words."
     static let timelineMakeClipHelp = "Clip edges follow words"
     static let timelinePlayRangeAllCutReason = "Everything in this range is cut, so nothing plays."
-    private static let notReady = "The timeline is not ready to edit."
+    static let timelineNotReadyReason = "The timeline is not ready to edit."
 
     /// Why Play range can't run, or nil: nothing to play, or a range (on Source) wholly inside cut words.
     var timelinePlayRangeReason: String? {
         guard let range = timelineActionRange else { return Self.timelineRangeHint }
         guard renderTimeline != nil else { return nil }
-        return timelinePieces.indices(overlapping: range.lowerBound..<range.upperBound, on: .source).isEmpty ? Self.timelinePlayRangeAllCutReason : nil
+        return timelinePlayedSpan(range) == nil ? Self.timelinePlayRangeAllCutReason : nil
+    }
+
+    /// The part of `range` (take time) that plays: from the first sample a piece keeps inside it to the last, or nil
+    /// when every piece lies outside it. In or Out in a cut maps to a seam, which in a reordered story can be the
+    /// end of a part that plays elsewhere; the kept samples map to where the range itself plays. A piece that only
+    /// touches the range, as a story part touching it in the take does, keeps none of it.
+    private func timelinePlayedSpan(_ range: ClosedRange<Double>) -> ClosedRange<Double>? {
+        let pieces = timelinePieces, sample = 1 / (renderTimeline?.sampleRate ?? 48_000)
+        let kept = pieces.pieces(on: .source)[pieces.indices(overlapping: range.lowerBound..<range.upperBound, on: .source)].filter {
+            min($0.source.upperBound, range.upperBound) - max($0.source.lowerBound, range.lowerBound) > sample
+        }
+        guard let lower = kept.map(\.source.lowerBound).min(), let upper = kept.map(\.source.upperBound).max() else { return nil }
+        return max(range.lowerBound, lower)...min(range.upperBound, upper)
     }
 
     /// Play range: from In, stopping where Out plays on the output (`previewStop`), so a story part
-    /// played before an earlier one stops at its end. The stop is set once the seek has landed,
-    /// so a time from playback past Out can't end the range before it starts.
+    /// played before an earlier one stops at its end. In and Out are the first and last kept samples
+    /// inside the range. The stop is set once the seek has landed, so a time from playback past Out
+    /// can't end the range before it starts.
     func playTimelineRange() {
-        guard timelinePlayRangeReason == nil, let range = timelineActionRange, let renderTimeline else { return }
+        guard timelinePlayRangeReason == nil, let range = timelineActionRange, let renderTimeline,
+              let played = timelinePlayedSpan(range) else { return }
         if recordingAuditionTask != nil { stopRecordingAudition() }
         storyPartPlaybackEnd = nil
         endCorrection()
-        let time = renderTimeline.mapTime(range.lowerBound), end = renderTimeline.mapEndTime(range.upperBound)
+        let time = renderTimeline.mapTime(played.lowerBound), end = renderTimeline.mapEndTime(played.upperBound)
         previewStop = nil
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await preview.seek(to: time, exact: true); playhead = time; sourceTime = range.lowerBound
+                try await preview.seek(to: time, exact: true); playhead = time; sourceTime = played.lowerBound
                 previewStop = end
                 preview.play(); isPlaying = preview.isPlaying
             } catch { previewError = await app.safeError(error, context: .preview) }
@@ -249,7 +271,7 @@ extension EditorModel {
 
     /// Why ✦ Ask Claude can't ask about the range or words, or nil.
     var timelineAskClaudeReason: String? {
-        guard capabilities.edit else { return Self.notReady }
+        guard capabilities.edit else { return Self.timelineNotReadyReason }
         guard canAskClaude else { return "Choose an AI connector in Settings \u{203A} AI." }
         if timelineRange != nil { return askClaude.timeRange == nil ? "Mark at least 0.1 s to ask Claude." : nil }
         return askClaudeWordSelection == nil && timelineAskClaudeTimeRange == nil ? Self.timelineRangeHint : nil
@@ -263,7 +285,7 @@ extension EditorModel {
 
     /// Why Add title can't run over the range, or nil.
     var timelineAddTitleReason: String? {
-        guard capabilities.edit else { return Self.notReady }
+        guard capabilities.edit else { return Self.timelineNotReadyReason }
         return timelineActionRange == nil ? Self.timelineRangeHint : nil
     }
 
@@ -297,7 +319,7 @@ extension EditorModel {
 
     /// Why Trim item to range can't run, or nil.
     var timelineTrimToRangeReason: String? {
-        guard capabilities.edit else { return Self.notReady }
+        guard capabilities.edit else { return Self.timelineNotReadyReason }
         guard let range = timelineActionRange else { return Self.timelineRangeHint }
         guard let target = timelineRangeTrimTarget else { return "Put the range over a title, picture, sound or song to trim it." }
         if range.lowerBound <= target.span.lowerBound + 1e-6, range.upperBound >= target.span.upperBound - 1e-6 {
@@ -334,7 +356,7 @@ extension EditorModel {
 
     /// Why Make clip can't run, or nil.
     var timelineMakeClipReason: String? {
-        guard capabilities.edit else { return Self.notReady }
+        guard capabilities.edit else { return Self.timelineNotReadyReason }
         if timelineRange != nil { return timelineRangeClipWords == nil ? "There are no words in this range to make a clip from." : nil }
         return selectedIDs.isEmpty ? Self.timelineRangeHint : nil
     }

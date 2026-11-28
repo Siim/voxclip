@@ -10,8 +10,18 @@
 //
 // Where two scopes count the same key, each scope's identity and plan read only the keys it counts, so the same toggles also run
 // with that scope held alone. A miss in the joint run whose counted keys match the scope's own run would be a rule bug; one whose
-// counted keys differ is the known limit (§5.10): any scope holding a key holds it for every scope that counts it. Layouts flagged
-// `meets` have two scopes that meet at a word boundary (one ends at word i−1, the next starts at word i), where the limit can show.
+// counted keys differ is the known limit (§5.10): any scope holding a key holds it for every scope that counts it. One scope
+// holding a key the other alone would drop happens in every layout where two scopes count a key (`holds` counts, with no seat,
+// the steps where it starts), but it shows as a miss only in two kinds of layout. Layouts flagged `meets` have two scopes that
+// meet at a word boundary (one ends at word i−1, the next starts at word i). Layouts flagged `sharesEdge` have two scopes with
+// different plans that share an edge word (a clip and a full-take selection from the same first word or to the same last word).
+// Every unflagged layout with two scopes (overlapping, a word apart, from the same word, a clip inside the full take) must have
+// no misses.
+//
+// The layouts have no cut pauses: a key needs a gap under 0.2 s (CutEdges.maxGap) and a pause needs a gap of at least
+// pauseThresholdSeconds. Import sets it to 0.8 or 1.0, the DEBUG harnesses to 0.5-0.8, and nothing changes it later
+// (setPauseThreshold has no caller), so no app path puts a cut pause at a keyed boundary. Validation accepts any value in
+// (0, 10], so a project file written outside the apps with a threshold under 0.2 s could; this check does not cover that.
 import * as ce from './cutedges.mjs'
 
 const SETUPS = [
@@ -21,8 +31,9 @@ const SETUPS = [
   { rate: 44100, words: [['w1', 0.30, 0.80], ['w2', 0.81, 1.20], ['w3', 1.21, 1.90], ['w4', 1.91, 2.40]] },
 ]
 // Word positions [first, last, plan]: 'clip' plans the clip alone, 'fullTake' is a selection outside every clip (or the full take).
-// `meets`: two of the scopes meet at a word boundary.
+// `meets`: two of the scopes meet at a word boundary. `sharesEdge`: two scopes with different plans share their first or last word.
 const MEETS = { meets: true }
+const SHARES_EDGE = { sharesEdge: true }
 const LAYOUTS = [
   ['clip start edge', [[2, 3, 'clip']]],
   ['clip end edge', [[0, 1, 'clip']]],
@@ -36,6 +47,13 @@ const LAYOUTS = [
   ['a clip overlapping a selection', [[0, 2, 'clip'], [1, 3, 'fullTake']]],
   ['overlapping selections', [[0, 2, 'fullTake'], [1, 3, 'fullTake']]],
   ['a clip and a selection a word apart', [[0, 0, 'clip'], [2, 3, 'fullTake']]],
+  ['a clip and a longer selection from its first word', [[1, 2, 'clip'], [1, 3, 'fullTake']], SHARES_EDGE],
+  ['a clip and a shorter selection from its first word', [[1, 3, 'clip'], [1, 2, 'fullTake']], SHARES_EDGE],
+  ['a longer selection and a clip to its last word', [[0, 2, 'fullTake'], [1, 2, 'clip']], SHARES_EDGE],
+  ['a clip and a shorter selection to its last word', [[0, 2, 'clip'], [1, 2, 'fullTake']], SHARES_EDGE],
+  ['clips from the same word', [[1, 2, 'clip'], [1, 3, 'clip']]],
+  ['selections from the same word', [[1, 2, 'fullTake'], [1, 3, 'fullTake']]],
+  ['a clip inside the full take', [[1, 2, 'clip'], [0, 3, 'fullTake']]],
   ['selection', [[1, 2, 'fullTake']]],
   ['selection to the end', [[2, 3, 'fullTake']]],
   ['full take', [[0, 3, 'fullTake']]],
@@ -49,11 +67,13 @@ const DURATION = 3
 
 /**
  * Runs the check: `misses` are rule bugs; `shared` are the steps a scope missed only through a key another scope held, each
- * `{ layout, meets, identity, plan, line }` with `identity` and `plan` 'kept' or 'changed' across the step.
+ * `{ layout, meets, sharesEdge, identity, plan, line }` with `identity` and `plan` 'kept' or 'changed' across the step. `holds`
+ * maps each layout to the steps, with no seat, where a scope's counted keys start to differ from its run held alone: another
+ * scope held a key it would drop.
  */
 export function holdSelfCheck({ buildMediaEditPlan, clipTimes, toReferenceSegments, stableByStart }) {
   let steps = 0
-  const misses = [], shared = []
+  const misses = [], shared = [], holds = new Map()
   for (const { rate, words: raw } of SETUPS) {
     const words = raw.map(([id, start, end]) => ({ id, start, end })), n = words.length
     const index = new Map(words.map((word, i) => [word.id, i]))
@@ -102,7 +122,7 @@ export function holdSelfCheck({ buildMediaEditPlan, clipTimes, toReferenceSegmen
       }
       return ce.normalize(words, next, { ...edges, ...seated }, { freeze, changed, sampleRate: rate })
     }
-    for (const [layout, scopes, { meets = false } = {}] of LAYOUTS) {
+    for (const [layout, scopes, { meets = false, sharesEdge = false } = {}] of LAYOUTS) {
       const held = list => ({ paidScopes: list.map(([lo, hi, plan]) => [words[lo].id, words[hi].id, plan]) })
       const joint = held(scopes), alone = scopes.length > 1 ? scopes.map(scope => held([scope])) : null
       const describe = (scope, seatAt, route, edges) => `${rate} Hz, ${layout}, scope ${words[scope[0]].id}-${words[scope[1]].id} (${scope[2]}), ` +
@@ -125,10 +145,11 @@ export function holdSelfCheck({ buildMediaEditPlan, clipTimes, toReferenceSegmen
           scopes.forEach((scope, s) => {
             const now = read(scope, next, after), ownNow = own && read(scope, next, ownAfter[s])
             if (own && missed(ownBefore[s], ownNow)) misses.push(describe(scope, seatAt, path(), own[s]) + ' (held alone)')
+            if (own && !seatAt && before[s][0] === ownBefore[s][0] && now[0] !== ownNow[0]) holds.set(layout, (holds.get(layout) ?? 0) + 1)
             if (!missed(before[s], now)) return
             const identity = before[s][0] === now[0] ? 'kept' : 'changed', plan = before[s][1] === now[1] ? 'kept' : 'changed'
             const line = `${describe(scope, seatAt, path(), edges)}: identity ${identity}, plan ${plan}`
-            if (own && (before[s][0] !== ownBefore[s][0] || now[0] !== ownNow[0])) shared.push({ layout, meets, identity, plan, line })
+            if (own && (before[s][0] !== ownBefore[s][0] || now[0] !== ownNow[0])) shared.push({ layout, meets, sharesEdge, identity, plan, line })
             else misses.push(line)
           })
           if (depth > 1) walk(seatAt, next, after, ownAfter, path(), depth - 1)
@@ -149,5 +170,5 @@ export function holdSelfCheck({ buildMediaEditPlan, clipTimes, toReferenceSegmen
       }
     }
   }
-  return { steps, misses, shared }
+  return { steps, misses, shared, holds }
 }

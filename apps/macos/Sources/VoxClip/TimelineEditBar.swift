@@ -170,11 +170,11 @@ enum TimelineEditMenuRow: Equatable {
         ]
         var edges: [TimelineEditMenuAction] = []
         if let choice = model.selectedCutEdge {
-            edges.append(TimelineEditMenuAction(title: choice.action, enabled: choice.reason == nil && model.capabilities.edit, reason: choice.reason) {
-                model.useSelectedCutEdge()
-            })
+            edges.append(action(choice.action, model.cutEdgeActionReason(choice.reason)) { model.useSelectedCutEdge() })
         }
-        edges.append(TimelineEditMenuAction(title: "Fix cut edges", enabled: model.canFixCutEdges, reason: model.fixCutEdgesReason) { model.fixCutEdges() })
+        edges.append(TimelineEditMenuAction(title: "Fix cut edges", enabled: model.canFixCutEdges, reason: model.cutEdgeActionReason(model.fixCutEdgesReason)) {
+            model.fixCutEdges()
+        })
         return [[cut], range, edges]
     }
 
@@ -263,21 +263,23 @@ enum TimelineEditMenuRow: Equatable {
     let model: EditorModel
     let row: CutEdgeBarRow
     var body: some View {
+        let reason = model.cutEdgeActionReason(row.reason)
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 6) {
                 Text(row.text).foregroundStyle(.secondary).lineLimit(1).fixedSize()
                 if let action = row.action {
                     Text("·").foregroundStyle(.tertiary).accessibilityHidden(true)
-                    button(action, help: row.reason ?? help(action), label: action)
-                    if let reason = row.reason {
+                    button(action, reason: reason, help: reason ?? help(action), label: action)
+                    if let reason {
                         // The reason gives way first in a narrow bar; its help keeps the whole of it.
                         Text(reason).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
+                            .columnLayoutEvidence("timeline.cutEdges.reason", text: reason)
                     }
                 }
             }
             if let action = row.action {
-                button(action, help: [row.text, row.reason ?? help(action)].joined(separator: ". "),
-                       label: [row.text, action, row.reason].compactMap { $0 }.joined(separator: ", "))
+                button(action, reason: reason, help: [row.text, reason ?? help(action)].joined(separator: ". "),
+                       label: [row.text, action, reason].compactMap { $0 }.joined(separator: ", "))
             } else {
                 Text(row.text).foregroundStyle(.secondary).lineLimit(1).truncationMode(.tail)
             }
@@ -287,14 +289,14 @@ enum TimelineEditMenuRow: Equatable {
         .columnLayoutEvidence("timeline.cutEdges")
     }
 
-    private func button(_ action: String, help: String, label: String) -> some View {
+    private func button(_ action: String, reason: String?, help: String, label: String) -> some View {
         Button(action) { model.runCutEdgeBarAction() }
             .fixedSize()
-            .disabled(row.reason != nil || !model.capabilities.edit)
+            .disabled(reason != nil)
             .help(help)
             .accessibilityLabel(label)
             .accessibilityIdentifier("voxclip.timeline.cutEdges.action")
-            .columnLayoutEvidence("timeline.cutEdges.action")
+            .columnLayoutEvidence("timeline.cutEdges.action", text: [reason == nil ? "on" : "off", label, help].joined(separator: " | "))
     }
 
     private func help(_ action: String) -> String {

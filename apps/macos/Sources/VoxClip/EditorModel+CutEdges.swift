@@ -195,6 +195,9 @@ extension EditorModel {
         return unloadedLevelsReason(key)
     }
 
+    /// A cut edge action's reason: while the timeline can't be edited the range actions' reason, else `reason`.
+    func cutEdgeActionReason(_ reason: String?) -> String? { capabilities.edit ? reason : Self.timelineNotReadyReason }
+
     /// Why a recording's levels aren't there to seat on: its video is missing or unreadable (its load read no levels), or
     /// they are still loading.
     func unloadedLevelsReason(_ key: String) -> String {
