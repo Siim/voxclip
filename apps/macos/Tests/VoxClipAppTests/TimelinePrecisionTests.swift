@@ -684,6 +684,40 @@ private actor PrecisionTestSettings: SettingsStore {
         #expect(engine.pauses == 1 && !engine.isPlaying && model.previewStop == nil, "Playback stops at the end of the part, not in the next one")
     }
 
+    /// In in a cut: Play range starts at the first sample the range keeps. In the story, words 20–29 play first with word
+    /// 20 cut, before words 10–13; In at the part's start (19.9 s) lies in the cut, where the take maps to the end of
+    /// words 10–13, which play last, past Out. On the plain clip In lies in the cut words 14 and 15.
+    @Test func playRangeFromACutStartsAtTheFirstSampleTheRangeKeeps() async throws {
+        var story = try project()
+        let clip = ClipRange(id: "story", startWordId: "t10", endWordId: "t29", parts: [
+            .init(id: "late", startWordId: "t20", endWordId: "t29"), .init(id: "early", startWordId: "t10", endWordId: "t13")
+        ])
+        story.edits.clips = [clip]; story.edits.activeClipId = clip.id
+        story.edits.cutWordIds.append("t20")
+        for (name, fixture, range) in [("story", story, 19.9...25.0), ("plain", try project(), 14.2...17.0)] {
+            let engine = ReportingPreview(), app = try app()
+            let model = EditorModel(document: VoxClipDocument(project: fixture, demo: true), app: app, preview: engine)
+            defer { model.close() }
+            model.showsCuts = true
+            await model.start()
+            let timeline = try #require(model.renderTimeline, "\(name): \(String(describing: model.previewError))")
+            engine.timeline = timeline
+            let first = try #require(model.timelinePieces.pieces(on: .source).first { $0.source.upperBound > range.lowerBound }, "\(name)")
+            #expect(first.source.lowerBound > range.lowerBound + 0.5 && first.source.lowerBound < range.upperBound, "\(name): In lies in a cut: \(first)")
+            model.setTimelineRange(source: range, anchor: (range.lowerBound + range.upperBound) / 2)
+            #expect(model.timelinePlayRangeReason == nil, "\(name)")
+            model.playTimelineRange(); await settle(); await settle()
+            let end = timeline.mapEndTime(range.upperBound)
+            #expect(abs(engine.editedTime - first.edited.lowerBound) < 1e-6 && engine.editedTime < end, "\(name): from the first kept sample: \(engine.editedTime)")
+            #expect(abs(model.sourceTime - first.source.lowerBound) < 1e-6, "\(name): \(model.sourceTime)")
+            #expect(model.previewStop == end && engine.isPlaying, "\(name)")
+            engine.reportEdited(end - 0.1); await settle()
+            #expect(engine.isPlaying, "\(name)")
+            engine.reportEdited(end + 0.05); await settle()
+            #expect(!engine.isPlaying && model.previewStop == nil, "\(name): stops at Out")
+        }
+    }
+
     @Test(arguments: [CGFloat(700), 1280]) func everyRangeActionShowsInTheEditBar(_ width: CGFloat) throws {
         let app = try app(), model = editor(app, project: try project()), shell = WorkspaceShell(app: app)
         defer { model.close() }

@@ -216,23 +216,35 @@ extension EditorModel {
     var timelinePlayRangeReason: String? {
         guard let range = timelineActionRange else { return Self.timelineRangeHint }
         guard renderTimeline != nil else { return nil }
-        return timelinePieces.indices(overlapping: range.lowerBound..<range.upperBound, on: .source).isEmpty ? Self.timelinePlayRangeAllCutReason : nil
+        return timelinePlayedSpan(range) == nil ? Self.timelinePlayRangeAllCutReason : nil
+    }
+
+    /// The part of `range` (take time) that plays: from the first sample a piece keeps inside it to the last, or nil
+    /// when every piece lies outside it. In or Out in a cut maps to a seam, which in a reordered story can be the
+    /// end of a part that plays elsewhere; the kept samples map to where the range itself plays.
+    private func timelinePlayedSpan(_ range: ClosedRange<Double>) -> ClosedRange<Double>? {
+        let pieces = timelinePieces
+        let kept = pieces.pieces(on: .source)[pieces.indices(overlapping: range.lowerBound..<range.upperBound, on: .source)]
+        guard let lower = kept.map(\.source.lowerBound).min(), let upper = kept.map(\.source.upperBound).max() else { return nil }
+        return max(range.lowerBound, lower)...min(range.upperBound, upper)
     }
 
     /// Play range: from In, stopping where Out plays on the output (`previewStop`), so a story part
-    /// played before an earlier one stops at its end. The stop is set once the seek has landed,
-    /// so a time from playback past Out can't end the range before it starts.
+    /// played before an earlier one stops at its end. In and Out are the first and last kept samples
+    /// inside the range. The stop is set once the seek has landed, so a time from playback past Out
+    /// can't end the range before it starts.
     func playTimelineRange() {
-        guard timelinePlayRangeReason == nil, let range = timelineActionRange, let renderTimeline else { return }
+        guard timelinePlayRangeReason == nil, let range = timelineActionRange, let renderTimeline,
+              let played = timelinePlayedSpan(range) else { return }
         if recordingAuditionTask != nil { stopRecordingAudition() }
         storyPartPlaybackEnd = nil
         endCorrection()
-        let time = renderTimeline.mapTime(range.lowerBound), end = renderTimeline.mapEndTime(range.upperBound)
+        let time = renderTimeline.mapTime(played.lowerBound), end = renderTimeline.mapEndTime(played.upperBound)
         previewStop = nil
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await preview.seek(to: time, exact: true); playhead = time; sourceTime = range.lowerBound
+                try await preview.seek(to: time, exact: true); playhead = time; sourceTime = played.lowerBound
                 previewStop = end
                 preview.play(); isPlaying = preview.isPlaying
             } catch { previewError = await app.safeError(error, context: .preview) }
