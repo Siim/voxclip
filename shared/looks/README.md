@@ -37,6 +37,23 @@ offline: a sky, a skin ramp through the spec's skin swatches, sixteen neutral gr
 beside the grade vectors' swatches. Goldens, mockups and screenshots use it too; footage never stands in for it. Regenerate
 it with `python3 tools/looks/make_test_card.py` (check_drift.py checks its decoded pixels). Do not edit it by hand.
 
+## Tuning
+
+Before the first release a look's values may change in place and its ID stays; after a release they are frozen (below).
+Check a change on faces before you make it:
+
+- `python3 tools/looks/contact_sheet.py --out DIR PORTRAIT --box x0,y0,x1,y1 [PORTRAIT --box ...]` renders every visible
+  look at the planner's amount and at 100% through `generate_clip_grade.py`'s chain, and measures a face patch: the change
+  in L*, chroma and hue, and the share of blown and crushed pixels. Judge skin on its faces sheet.
+- `python3 tools/looks/grain_check.py --out DIR VIDEO --crop NAME=x,y,w,h` encodes the first 3 s of a clip with and
+  without each grain look's grain at 8 Mbps H.264 and reports how much grain is left.
+
+Use synthetic, licensed or generated portraits, and keep them and the outputs outside the repository. After changing a
+value, run `python3 tools/fixtures/voice-lab/check_drift.py`, which regenerates the prompt's look list, the planner's
+look vectors, the prompt hashes, the look-rule cases and the grade vectors; then the Swift and C# look tests replay them.
+`generate_clip_grade.py` asserts the spec's skin table and the maths note's Matte Film numbers, so a retune of those looks
+updates them as well. The check of 2026-11-29 (looks spec T9) changed no value.
+
 ## Rules the Cores enforce
 
 - A look never sets the Fix: `exposure`, `temperature` and `tint` belong to the clip, never to a preset.
