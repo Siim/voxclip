@@ -78,12 +78,24 @@ public enum CutEdges {
         return result
     }
 
-    /// §3.4 for one recording: the keys still at a qualifying kept/cut boundary.
-    public static func normalized(_ edges: [String: Double], words: [TimedWord], cutWordIds: Set<String>) -> [String: Double] {
+    /// §3.4 for one recording: the keys still at a qualifying kept/cut boundary. A key no longer at one stays while a paid
+    /// scope of `freeze` counts it (word i−1 or word i inside the scope) and none of `changedWords` at that boundary lies
+    /// inside the scope: restoring the cut word outside the scope then leaves the scope's inputs, and its paid work, as they
+    /// were. The planner ignores such a key.
+    public static func normalized(_ edges: [String: Double], words: [TimedWord], cutWordIds: Set<String>, freeze: Freeze = Freeze(),
+                                  changedWords: Set<String> = []) -> [String: Double] {
         var result: [String: Double] = [:]
+        var positions: [String: Int]?
         for index in words.indices.dropFirst() {
-            if let edge = edges[words[index].id], qualifies(words[index - 1], words[index], cutWordIds: cutWordIds) {
+            guard let edge = edges[words[index].id] else { continue }
+            if qualifies(words[index - 1], words[index], cutWordIds: cutWordIds) {
                 result[words[index].id] = edge
+            } else if !freeze.paidScopes.isEmpty {
+                let lookup = positions ?? Dictionary(words.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+                positions = lookup
+                if held(words[index - 1], words[index], freeze: freeze, positions: lookup, changedWords: changedWords) {
+                    result[words[index].id] = edge
+                }
             }
         }
         return result
@@ -104,14 +116,16 @@ public enum CutEdges {
     }
 
     /// §3.4 on every commit: drops keys no longer at a qualifying kept/cut boundary, so a cut followed by a restore
-    /// leaves the edits as they were, and writes the version the fields now need (editing §10.1).
-    public static func normalize(_ project: Project) throws -> Project {
+    /// leaves the edits as they were, unless a paid scope in `freeze` counts the key and the commit changed none of its
+    /// words inside that scope (`normalized`); then writes the version the fields now need (editing §10.1).
+    public static func normalize(_ project: Project, freeze: [String: Freeze] = [:], changedWords: Set<String> = []) throws -> Project {
         var result = project
         if !project.edits.cutEdges.isEmpty {
             let cut = Set(project.edits.cutWordIds)
             var kept: [String: Double] = [:]
             for recording in recordings(project) {
-                kept.merge(normalized(project.edits.cutEdges, words: recording.words, cutWordIds: cut)) { first, _ in first }
+                kept.merge(normalized(project.edits.cutEdges, words: recording.words, cutWordIds: cut, freeze: freeze[recording.key] ?? Freeze(),
+                                      changedWords: changedWords)) { first, _ in first }
             }
             result.edits.cutEdges = kept
         }
@@ -133,7 +147,7 @@ public enum CutEdges {
                               changedWords: was.symmetricDifference(cut))
             result.edits.cutEdges.merge(seated.edges) { _, new in new }
         }
-        return try normalize(result)
+        return try normalize(result, freeze: freeze, changedWords: was.symmetricDifference(cut))
     }
 
     /// §6: what "Fix cut edges" would do now, over every qualifying boundary without a key.
@@ -156,7 +170,7 @@ public enum CutEdges {
         let (edges, offer) = fixing(project, envelopes: envelopes, freeze: freeze)
         var result = project
         result.edits.cutEdges.merge(edges) { _, new in new }
-        return (try normalize(result), offer)
+        return (try normalize(result, freeze: freeze), offer)
     }
 
     /// Editing §5.10 validation, strict and run before every commit: keys name a word at index 1 or later in the same
@@ -264,6 +278,18 @@ public enum CutEdges {
             guard keptInside || removedInside else { return false }
             if keptInside && !removedInside { return true }
             return !((keptInside && changedWords.contains(kept.id)) || (removedInside && changedWords.contains(removed.id)))
+        }
+    }
+
+    /// §3.4: whether a paid scope's inputs count the key between `a` and `b` (either word inside it) and none of
+    /// `changedWords` at this boundary lies inside it, so dropping the key would change them.
+    static func held(_ a: TimedWord, _ b: TimedWord, freeze: Freeze, positions: [String: Int], changedWords: Set<String>) -> Bool {
+        freeze.paidScopes.contains { scope in
+            guard let low = positions[scope.startWordId], let high = positions[scope.endWordId],
+                  let first = positions[a.id], let second = positions[b.id] else { return false }
+            let firstInside = low <= first && first <= high, secondInside = low <= second && second <= high
+            guard firstInside || secondInside else { return false }
+            return !((firstInside && changedWords.contains(a.id)) || (secondInside && changedWords.contains(b.id)))
         }
     }
 

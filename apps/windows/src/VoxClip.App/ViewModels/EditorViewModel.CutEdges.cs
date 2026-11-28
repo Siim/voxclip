@@ -208,7 +208,8 @@ public sealed partial class EditorViewModel
         var cutsChanged = !new HashSet<string>(before.Edits.CutWordIds, StringComparer.Ordinal).SetEquals(after.Edits.CutWordIds);
         if (!cutsChanged && after.Edits.CutEdges is not { Count: > 0 } && before.Edits.CutEdges is not { Count: > 0 }) return after;
         IReadOnlyDictionary<string, AudioEnvelope> levels = cutsChanged ? cutEdgeLevels : new Dictionary<string, AudioEnvelope>();
-        try { return CutEdges.Finalize(before, after, levels, levels.Count == 0 ? null : CutEdgeFreeze(after)); }
+        // The freeze even without levels: a key paid work counts stays when the commit leaves its words inside that work alone.
+        try { return CutEdges.Finalize(before, after, levels, CutEdgeFreeze(after)); }
         catch (Exception exception) when (exception is not OutOfMemoryException) { return after; }
     }
 

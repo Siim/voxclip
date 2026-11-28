@@ -72,14 +72,29 @@ public static class CutEdges
         return new(edges, frozen);
     }
 
-    /// <summary>§3.4 for one recording: the keys still at a qualifying kept/cut boundary, in word order.</summary>
+    /// <summary>§3.4 for one recording: the keys still at a qualifying kept/cut boundary, in word order. A key no longer at one stays
+    /// while a paid scope of <paramref name="freeze"/> counts it (word i−1 or word i inside the scope) and none of
+    /// <paramref name="changedWords"/> at that boundary lies inside the scope: restoring the cut word outside the scope then leaves the
+    /// scope's inputs, and its paid work, as they were. The planner ignores such a key.</summary>
     public static IReadOnlyDictionary<string, double> Normalized(IReadOnlyDictionary<string, double> edges, IReadOnlyList<TimedWord> words,
-        IReadOnlySet<string> cutWordIds)
+        IReadOnlySet<string> cutWordIds, Freeze? freeze = null, IReadOnlySet<string>? changedWords = null)
     {
         var result = new Dictionary<string, double>(StringComparer.Ordinal);
+        Dictionary<string, int>? positions = null;
         for (var index = 1; index < words.Count; index++)
-            if (edges.TryGetValue(words[index].Id, out var edge) && Qualifies(words[index - 1], words[index], cutWordIds))
-                result[words[index].Id] = edge;
+        {
+            if (!edges.TryGetValue(words[index].Id, out var edge)) continue;
+            if (Qualifies(words[index - 1], words[index], cutWordIds)) result[words[index].Id] = edge;
+            else if (freeze is { PaidScopes.Count: > 0 })
+            {
+                if (positions is null)
+                {
+                    positions = new(StringComparer.Ordinal);
+                    for (var at = 0; at < words.Count; at++) positions.TryAdd(words[at].Id, at);
+                }
+                if (Held(words[index - 1], words[index], freeze, positions, changedWords)) result[words[index].Id] = edge;
+            }
+        }
         return result;
     }
 
@@ -94,8 +109,9 @@ public static class CutEdges
     }
 
     /// <summary>§3.4 on every commit: drops keys no longer at a qualifying kept/cut boundary, so a cut followed by a restore leaves the
-    /// edits as they were, and writes the version the fields now need (editing §10.1).</summary>
-    public static Project Normalize(Project project)
+    /// edits as they were, unless a paid scope in <paramref name="freeze"/> counts the key and the commit changed none of its words
+    /// inside that scope (<see cref="Normalized"/>); then writes the version the fields now need (editing §10.1).</summary>
+    public static Project Normalize(Project project, IReadOnlyDictionary<string, Freeze>? freeze = null, IReadOnlySet<string>? changedWords = null)
     {
         var result = project;
         if (project.Edits.CutEdges is { } edges)
@@ -103,7 +119,7 @@ public static class CutEdges
             var cut = CutSet(project);
             var kept = new Dictionary<string, double>(StringComparer.Ordinal);
             foreach (var recording in Recordings(project))
-                foreach (var (id, edge) in Normalized(edges, recording.Words, cut)) kept.TryAdd(id, edge);
+                foreach (var (id, edge) in Normalized(edges, recording.Words, cut, freeze?.GetValueOrDefault(recording.Key), changedWords)) kept.TryAdd(id, edge);
             result = project with { Edits = project.Edits with { CutEdges = kept.Count > 0 ? kept : null } };
         }
         return ProjectSerialization.Framed(result);
@@ -128,7 +144,7 @@ public static class CutEdges
             var seated = Seat(recording.Words, cut, envelope, rate, freeze?.GetValueOrDefault(recording.Key), edges, changed, flipped);
             foreach (var (id, edge) in seated.Edges) edges[id] = edge;
         }
-        return Normalize(after with { Edits = after.Edits with { CutEdges = edges.Count > 0 ? edges : null } });
+        return Normalize(after with { Edits = after.Edits with { CutEdges = edges.Count > 0 ? edges : null } }, freeze, flipped);
     }
 
     /// <summary>§6: what "Fix cut edges" would do now, over every qualifying boundary without a key.</summary>
@@ -159,7 +175,7 @@ public static class CutEdges
         var (added, offer) = Fixing(project, envelopes, freeze);
         var edges = new Dictionary<string, double>(project.Edits.CutEdges ?? new Dictionary<string, double>(), StringComparer.Ordinal);
         foreach (var (id, edge) in added) edges[id] = edge;
-        return (Normalize(project with { Edits = project.Edits with { CutEdges = edges.Count > 0 ? edges : null } }), offer);
+        return (Normalize(project with { Edits = project.Edits with { CutEdges = edges.Count > 0 ? edges : null } }, freeze), offer);
     }
 
     /// <summary>Editing §5.10 validation, strict and run before every commit: keys name a word at index 1 or later in the same recording
@@ -295,6 +311,19 @@ public static class CutEdges
             return !(keptInside && changedWords?.Contains(kept.Id) == true || removedInside && changedWords?.Contains(removed.Id) == true);
         });
     }
+
+    /// <summary>§3.4: whether a paid scope's inputs count the key between <paramref name="a"/> and <paramref name="b"/> (either word inside
+    /// it) and none of <paramref name="changedWords"/> at this boundary lies inside it, so dropping the key would change them.</summary>
+    private static bool Held(TimedWord a, TimedWord b, Freeze freeze, IReadOnlyDictionary<string, int> positions, IReadOnlySet<string>? changedWords) =>
+        freeze.PaidScopes.Any(scope =>
+        {
+            if (!positions.TryGetValue(scope.StartWordId, out var low) || !positions.TryGetValue(scope.EndWordId, out var high) ||
+                !positions.TryGetValue(a.Id, out var first) || !positions.TryGetValue(b.Id, out var second)) return false;
+            var firstInside = low <= first && first <= high;
+            var secondInside = low <= second && second <= high;
+            if (!firstInside && !secondInside) return false;
+            return !(firstInside && changedWords?.Contains(a.Id) == true || secondInside && changedWords?.Contains(b.Id) == true);
+        });
 
     /// <summary>The boundaries whose kept/cut state differs between two cut sets, named by the later word.</summary>
     private static HashSet<string> ChangedBoundaries(IReadOnlyList<TimedWord> words, IReadOnlySet<string> before, IReadOnlySet<string> after)

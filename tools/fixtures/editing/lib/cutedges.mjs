@@ -97,13 +97,30 @@ export function seat({ words, cut, envelope, sampleRate, freeze = {}, existing =
   return { edges, frozen: kept }
 }
 
-/** §3.4: keep only keys at a qualifying kept/cut boundary, in word order. */
-export function normalize(words, cut, edges) {
+/**
+ * §3.4: keep the keys at a qualifying kept/cut boundary, in word order. A key no longer at one stays while a paid scope's
+ * identity counts it (word i-1 or word i inside the scope) and the commit changed no word of that boundary inside the scope
+ * (`changed`): restoring the cut word outside the scope then leaves the scope's inputs as they were. The planner ignores it.
+ */
+export function normalize(words, cut, edges, { freeze = {}, changed = new Set() } = {}) {
   const result = {}
+  const index = new Map(words.map((word, i) => [word.id, i]))
   for (let i = 1; i < words.length; i++) {
-    if (Object.hasOwn(edges, words[i].id) && qualifies(words[i - 1], words[i], cut)) result[words[i].id] = edges[words[i].id]
+    const A = words[i - 1], B = words[i]
+    if (Object.hasOwn(edges, B.id) && (qualifies(A, B, cut) || held(A, B, freeze, index, changed))) result[B.id] = edges[B.id]
   }
   return result
+}
+
+/** Whether a paid scope's identity counts the key between A and B and the commit changed neither of them inside that scope. */
+function held(A, B, freeze, index, changed) {
+  return (freeze.paidScopes ?? []).some(([first, last]) => {
+    const lo = index.get(first), hi = index.get(last)
+    if (lo === undefined || hi === undefined) return false
+    const inside = word => index.get(word.id) >= lo && index.get(word.id) <= hi
+    if (!inside(A) && !inside(B)) return false
+    return !((inside(A) && changed.has(A.id)) || (inside(B) && changed.has(B.id)))
+  })
 }
 
 /** The boundaries whose kept/cut state differs between two cut sets (§3.3), named by the later word. */

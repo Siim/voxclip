@@ -135,6 +135,31 @@ public sealed class VoiceTakeIdentityTests
             ProjectVoiceTakeIdentity.IdentityKey(legacy, RewriteScope.Clip("clip-main"), null));
     }
 
+    /// <summary>A cut w2 seated its w3 edge before paid work over the clip w3–w7 was bought, so the work counts that key. Restoring w2,
+    /// outside the clip, keeps the key (the planner ignores it): the work stays current and the full take has no cut.</summary>
+    [Fact]
+    public void RestoringACutBesidePaidWorkKeepsItCurrent()
+    {
+        JsonNode[] seated = [JsonNode.Parse("""{"path": "/schemaVersion", "value": 8}""")!, JsonNode.Parse("""{"path": "/edits/cutWordIds", "value": ["w2"]}""")!,
+            JsonNode.Parse("""{"path": "/edits/cutEdges", "value": {"w3": 1.04}}""")!];
+        var cut = Project(Rows("base").Concat(seated));
+        var scope = RewriteScope.Clip("clip-main");
+        var restored = EditingEngine.ApplyEditing(cut, new EditOperation.Toggle("w2"));
+        var paid = new Dictionary<string, CutEdges.Freeze>(StringComparer.Ordinal)
+        {
+            [cut.Media.Source.ContentKey] = new([], [new ClipWordRange("w3", "w7")]),
+        };
+        var held = CutEdges.Finalize(cut, restored, new Dictionary<string, VoxClip.Core.Domain.Transcript.AudioEnvelope>(), paid);
+        Assert.Empty(held.Edits.CutWordIds);
+        Assert.Equal(new Dictionary<string, double> { ["w3"] = 1.04 }, held.Edits.CutEdges);
+        Assert.Equal(ProjectVoiceTakeIdentity.IdentityKey(cut, scope, null), ProjectVoiceTakeIdentity.IdentityKey(held, scope, null));
+        Assert.Equal(ProjectVoiceTakeIdentity.RewriteInputsKey(cut, scope, null), ProjectVoiceTakeIdentity.RewriteInputsKey(held, scope, null));
+        var state = EditingEngine.FromProject(held)! with { ActiveClipId = null };
+        Assert.Empty(EditingEngine.BuildPlan(state, held.Media.Source.DurationSeconds, 48000).Cuts);
+        // With nothing paid there, the restore drops the key, so a cut and its restore leave the edits as they were.
+        Assert.Null(CutEdges.Finalize(cut, restored, new Dictionary<string, VoxClip.Core.Domain.Transcript.AudioEnvelope>()).Edits.CutEdges);
+    }
+
     private static Project Project(IEnumerable<JsonNode> sets)
     {
         var root = JsonNode.Parse(FixtureLoader.ReadText(Cases.Value["project"]!.GetValue<string>()))!;

@@ -31,8 +31,8 @@ shared/fixtures/editing/
 | `media/` | `content-key` | 1 | 10.3 |
 | `caption-text/` | `caption-text` | 1 | informative only |
 | `cut-edges/` | `cut-edges` | 16 | 5.10 |
-| `session/cut-edge-*` | `cut-edge-session` | 2 | 5.10 |
-| `projects/cut-edges-*` | `cut-edge-project` | 9 | 5.10, 10.4 |
+| `session/cut-edge-*` | `cut-edge-session` | 4 | 5.10 |
+| `projects/cut-edges-*` | `cut-edge-project` | 11 | 5.10, 10.4 |
 
 ## File format
 
@@ -89,8 +89,8 @@ Every file is one JSON object:
 | `join-fades` | as `edit-plan` | `kept`, `outputSamples`, `parts[{outputStart, length, fadeIn, fadeOut}]`, `gains[[outputSample, gain]]` (every non-unity sample, or probes when there are many), `tolerance` |
 | `edit-session` | `durationSeconds`, `sampleRate`, `hasDecodedAudio`, `words[{id, text, start, end}]`, `ops[]` | `steps[]`, one for the initial state and one after each op: `{after, cutWords[], cutPauses[], texts{}, activeClip [s,e] or null, ui{…}, durationSeconds, captions[{text, start, end}]}` |
 | `cut-edges` | `durationSeconds`, `sampleRate` (the clock rate R), `envelope` (`levels-v1`), `words[{id, start, end, kind?}]` (one recording, local seconds), `cutWordIds[]`, optional `existing{id: seconds}` (stored keys), `freeze{voiceRanges[[start, end]], paidScopes[[startWordId, endWordId]]}`, and either `mode: "fix"` (Fix cut edges and the offer: nothing is being cut) or `changedWordIds[]` (the words the commit cut or restored; absent means the cut words, just cut) | `cutEdges{id: seconds}` (existing keys plus the seat, normalized; compare exactly), `offerCount` (new keys), `frozen` (boundaries kept beside a voice patch or paid scope), `cuts[[sa,sb]]` (the full-take plan with the stored edges) |
-| `cut-edge-session` | `durationSeconds`, `sampleRate`, `startVersion`, `envelope`, `words[]`, `ops[{op: "toggle", id}]`; each op toggles one cut and the commit seats the boundaries it changed, then normalizes | `steps[]`, one for the initial state and one after each op: `{after, cutWords[], cutEdges{}, schemaVersion, editsEqualInitial}` (the encoded `edits` equal the initial ones) |
-| `cut-edge-project` | `projectPath`, `set[{path, value}]` (JSON pointers without escapes, applied in order) | `{valid: false, reason}` (load refuses the file), or `{valid: true, writtenVersion, edgeSamples[]}`: the version a save writes, and the clock samples where the full-take plan's cuts start or end at a stored edge |
+| `cut-edge-session` | `durationSeconds`, `sampleRate`, `startVersion`, `envelope`, `words[]`, `ops[{op: "toggle", id, freeze?}]`; each op toggles one cut and the commit seats the boundaries it changed, then normalizes, with the op's `freeze` (as in `cut-edges`: the paid scopes held at that commit) when given | `steps[]`, one for the initial state and one after each op: `{after, cutWords[], cutEdges{}, schemaVersion, editsEqualInitial}` (the encoded `edits` equal the initial ones) |
+| `cut-edge-project` | `projectPath`, `set[{path, value}]` (JSON pointers without escapes, applied in order), optional `clip` (a stored clip id) | `{valid: false, reason}` (load refuses the file), or `{valid: true, writtenVersion, edgeSamples[], clipCuts?}`: the version a save writes, the clock samples where the full-take plan's cuts start or end at a stored edge, and with `clip` that clip's plan cuts `[[sa, sb]]` (compare exactly) |
 | `project-plan` | `projectPath` (relative to the repository root) | `sampleRate`, `sourceDurationSeconds`, `pauses[{id, start, end, label}]`, `take{outputSamples, durationSeconds, kept, captions[{id, text, start, end}]}`, `clips[{id, startWord, endWord, sourceStart, sourceEnd, outputSamples, durationSeconds, kept, captions}]` |
 | `pause-detection` | `hasDecodedAudio`, `words[{id, start, end}]` | `pauses[{id, start, end, duration, label}]` |
 | `pause-label` | `durations[]` | `labels[]` |

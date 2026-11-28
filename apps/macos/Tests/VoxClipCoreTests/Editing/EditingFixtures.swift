@@ -303,19 +303,25 @@ struct FixtureValue {
     func runCutEdges(_ input: FixtureValue, _ expected: FixtureValue) throws {
         let items = words(input["words"]), rate = input["sampleRate"].number, duration = input["durationSeconds"].number
         let cut = Set(input["cutWordIds"].array.map(\.string)), existing = edges(input["existing"])
-        let freeze = CutEdges.Freeze(voiceRanges: input["freeze"]["voiceRanges"].array.map { TimeRange(start: $0.array[0].number, end: $0.array[1].number) },
-                                     paidScopes: input["freeze"]["paidScopes"].array.map { ClipWordRange(startWordId: $0.array[0].string, endWordId: $0.array[1].string) })
+        let freeze = self.freeze(input["freeze"])
         // Fix cut edges and the offer cut nothing; a commit changed `changedWordIds`, by default the cut words.
         let changed: Set<String> = input["mode"].string == "fix" ? [] : Set((input["changedWordIds"].isNull ? input["cutWordIds"] : input["changedWordIds"]).array.map(\.string))
         let seated = CutEdges.seat(words: items, cutWordIds: cut, envelope: levelsEnvelope(input["envelope"]), sampleRate: rate, freeze: freeze,
                                    existing: existing, changedWords: changed)
-        let stored = CutEdges.normalized(existing.merging(seated.edges) { _, new in new }, words: items, cutWordIds: cut)
+        let stored = CutEdges.normalized(existing.merging(seated.edges) { _, new in new }, words: items, cutWordIds: cut, freeze: freeze,
+                                         changedWords: changed)
         #expect(stored == edges(expected["cutEdges"]), "cutEdges")
         #expect(seated.edges.count == expected["offerCount"].int, "offerCount")
         #expect(seated.frozen == expected["frozen"].int, "frozen")
         let state = EditState(transcript: transcript(items, duration: duration), cutWordIds: cut, cutEdges: stored)
         let plan = try buildEditPlan(buildSegments(state, activeClip: nil), duration: duration, sampleRate: rate, pauseKeepSeconds: state.pauseKeepSeconds)
         compare(.init(intervals(plan.cuts)), expected["cuts"])
+    }
+
+    /// A fixture's `freeze` (voice ranges and paid scopes); absent is nothing frozen.
+    func freeze(_ value: FixtureValue) -> CutEdges.Freeze {
+        CutEdges.Freeze(voiceRanges: value["voiceRanges"].array.map { TimeRange(start: $0.array[0].number, end: $0.array[1].number) },
+                        paidScopes: value["paidScopes"].array.map { ClipWordRange(startWordId: $0.array[0].string, endWordId: $0.array[1].string) })
     }
 
     func runCutEdgeSession(_ input: FixtureValue, _ expected: FixtureValue) throws {
@@ -335,7 +341,9 @@ struct FixtureValue {
             if index > 0 {
                 var next = project
                 try next.applyEditing(.toggle(id: operations[index - 1]["id"].string))
-                project = try CutEdges.finalize(before: project, after: next, envelopes: envelopes)
+                // The paid scopes held at this commit, when the op names them.
+                let held = [initial.media.source.contentKey: freeze(operations[index - 1]["freeze"])]
+                project = try CutEdges.finalize(before: project, after: next, envelopes: envelopes, freeze: held)
             }
             #expect(project.edits.cutWordIds == step["cutWords"].array.map(\.string), "step \(index) cutWords")
             #expect(project.edits.cutEdges == edges(step["cutEdges"]), "step \(index) cutEdges")

@@ -520,7 +520,7 @@ function cutEdges({ id, description, words = edgeWords(), cut = ['w2'], runs, sa
   const cutSet = new Set(cut)
   const changed = new Set(mode === 'fix' ? [] : changedWordIds ?? cut)
   const seated = ce.seat({ words, cut: cutSet, envelope: makeLevels(envelope), sampleRate, freeze, existing: existing ?? {}, changed })
-  const edges = ce.normalize(words, cutSet, { ...(existing ?? {}), ...seated.edges })
+  const edges = ce.normalize(words, cutSet, { ...(existing ?? {}), ...seated.edges }, { freeze, changed })
   add({ id, kind: 'cut-edges', origin: 'voxclip', source: SEAT_SOURCE, description,
     input: { durationSeconds: 3, sampleRate, envelope, words, cutWordIds: cut, existing, freeze, mode, changedWordIds },
     expected: { cutEdges: edges, offerCount: Object.keys(seated.edges).length, frozen: seated.frozen, cuts: edgePlan(words, cutSet, edges, 3, sampleRate, edgeTimeline) } })
@@ -554,7 +554,8 @@ const v1 = dips([79, 81], [119, 121])
   const tie = cutEdges({ id: 'cut-edges/late-boundary-44k', runs: v1, sampleRate: 44100, description: 'V1 on a 44.1 kHz clock: t = 1.205 s is the half-sample 53140.5 in exact arithmetic, and jsRound in binary64 pins the stored value.' })
   assert(tie.w3 === Math.round(1.205 * 44100) / 44100, '44.1 kHz tie')
 }
-// Sessions: each op toggles one word's cut, then the commit seats the boundaries it changed and normalizes (§3.3, §3.4).
+// Sessions: each op toggles one word's cut, then the commit seats the boundaries it changed and normalizes (§3.3, §3.4),
+// with the op's `freeze` (the paid scopes held at that commit) when it has one.
 function edgeSession({ id, description, runs, ops, words = edgeWords(), startVersion = 6 }) {
   const envelope = levelsInput(300, FLOOR, [speechRun, ...runs])
   const levels = makeLevels(envelope)
@@ -564,9 +565,10 @@ function edgeSession({ id, description, runs, ops, words = edgeWords(), startVer
   for (const op of ops) {
     const next = new Set(cut)
     if (next.has(op.id)) next.delete(op.id); else next.add(op.id)
-    const seated = ce.seat({ words, cut: next, envelope: levels, sampleRate: 48000, existing: edges, only: ce.changed(words, cut, next), changed: new Set([op.id]) })
+    const changed = new Set([op.id])
+    const seated = ce.seat({ words, cut: next, envelope: levels, sampleRate: 48000, freeze: op.freeze, existing: edges, only: ce.changed(words, cut, next), changed })
     cut = next
-    edges = ce.normalize(words, cut, { ...edges, ...seated.edges })
+    edges = ce.normalize(words, cut, { ...edges, ...seated.edges }, { freeze: op.freeze, changed })
     version = ce.writtenVersion({ schemaVersion: version, edits: { cutEdges: edges }, media: {} })
     steps.push(step(op))
   }
@@ -582,6 +584,17 @@ function edgeSession({ id, description, runs, ops, words = edgeWords(), startVer
   const again = edgeSession({ id: 'session/cut-edge-neighbour-restore', runs: v3, ops: [{ op: 'toggle', id: 'w2' }, { op: 'toggle', id: 'w3' }, { op: 'toggle', id: 'w3' }],
     description: 'Cut w2, then w3, then restore w3: the w2|w3 key goes while both are cut and comes back with the same value.' })
   assert(again[3].cutEdges.w3 === again[1].cutEdges.w3 && again[2].cutEdges.w3 === undefined, 'the key comes back')
+  // Paid work bought after the cut, over a clip that starts at w3, counts the w3 key; restoring w2 outside it keeps the key.
+  const beside = { paidScopes: [['w3', 'w3']] }
+  const held = edgeSession({ id: 'session/cut-edge-restore-beside-paid-scope', runs: v3,
+    ops: [{ op: 'toggle', id: 'w2' }, { op: 'toggle', id: 'w2', freeze: beside }, { op: 'toggle', id: 'w2', freeze: beside }],
+    description: "Cut w2 and seat both edges; then, with paid work over w3 alone, restore w2: the w2|w3 key counts in that work's inputs and w2 lies outside it, so the key stays (ignored by the planner) and the work stays current, while the w1|w2 key goes. Cutting w2 again uses the kept key." })
+  assert(isDeepStrictEqual(held[2].cutEdges, { w3: held[1].cutEdges.w3 }) && held[2].schemaVersion === 8 && isDeepStrictEqual(held[3].cutEdges, held[1].cutEdges), 'a paid scope holds its key')
+  const inside = { paidScopes: [['w2', 'w3']] }
+  const dropped = edgeSession({ id: 'session/cut-edge-restore-inside-paid-scope', runs: v3,
+    ops: [{ op: 'toggle', id: 'w2', freeze: inside }, { op: 'toggle', id: 'w2', freeze: inside }],
+    description: 'With paid work over w2-w3, cutting w2 inside it seats both edges and restoring w2 drops them: the restore changes the work\'s own cuts, so its inputs return to what they were before the cut.' })
+  assert(dropped[2].editsEqualInitial && dropped[2].schemaVersion === 6, 'a restore inside a paid scope drops its keys')
 }
 await plan({ id: 'plan/cut-edge-override', origin: 'voxclip', source: SEAT_SOURCE, duration: 3, sampleRate: 48000,
   description: "V3's stored edges replace w2's padded start and end: the cut is [0.705, 1.205) instead of [0.80, 1.30), so w1's tail and w3's onset are kept, and captions, mapTime and the preview skip follow the same cut.",

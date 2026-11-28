@@ -78,6 +78,28 @@ struct RewriteTakeCurrencyTests {
         for changed in [cut, corrected, transcript, clean] { #expect(identity(changed) != identity(base)) }
     }
 
+    /// A cut w2 seated its w3 edge before paid work over the clip w3–w7 was bought, so the work counts that key. Restoring
+    /// w2, outside the clip, keeps the key (the planner ignores it): the work stays current and the full take has no cut.
+    @Test func restoringACutBesidePaidWorkKeepsItCurrent() throws {
+        let seated: [[String: Any]] = [["path": "/schemaVersion", "value": 8], ["path": "/edits/cutWordIds", "value": ["w2"]],
+                                       ["path": "/edits/cutEdges", "value": ["w3": 1.04]]]
+        let cut = try project(applying: try #require(raw["base"] as? [[String: Any]]) + seated)
+        var restored = cut
+        try restored.applyEditing(.toggle(id: "w2"))
+        let paid = [cut.media.source.contentKey: CutEdges.Freeze(paidScopes: [ClipWordRange(startWordId: "w3", endWordId: "w7")])]
+        let held = try CutEdges.finalize(before: cut, after: restored, envelopes: [:], freeze: paid)
+        #expect(held.edits.cutWordIds.isEmpty && held.edits.cutEdges == ["w3": 1.04])
+        let scope = RewriteScope.clip("clip-main")
+        #expect(held.voiceTakeIdentity(scope: scope, enclosingClipID: nil) == cut.voiceTakeIdentity(scope: scope, enclosingClipID: nil))
+        #expect(held.rewriteInputs(scope: scope, enclosingClipID: nil) == cut.rewriteInputs(scope: scope, enclosingClipID: nil))
+        let state = try #require(try EditState(project: held))
+        let plan = try EditPlan.build(transcript: state.transcript, editState: state, activeClip: nil, duration: held.media.source.durationSeconds,
+                                      sampleRate: 48_000)
+        #expect(plan.cuts.isEmpty)
+        // With nothing paid there, the restore drops the key, so a cut and its restore leave the edits as they were.
+        #expect(try CutEdges.finalize(before: cut, after: restored, envelopes: [:]).edits.cutEdges.isEmpty)
+    }
+
     private func project(applying sets: [[String: Any]]) throws -> Project {
         let data = try Data(contentsOf: shared.appendingPathComponent(cases.project))
         var root: Any = try JSONSerialization.jsonObject(with: data)

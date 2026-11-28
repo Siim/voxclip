@@ -143,7 +143,8 @@ extension EditorModel {
         let cutsChanged = before.edits.cutWordIds != after.edits.cutWordIds
         guard cutsChanged || !after.edits.cutEdges.isEmpty || before.edits.cutEdges != after.edits.cutEdges else { return after }
         let envelopes = cutsChanged ? cutEdgeEnvelopes : [:]
-        let freeze = envelopes.isEmpty ? [:] : cutEdgeFreeze(after)
+        // The freeze even without levels: a key paid work counts stays when the commit leaves its words inside that work alone.
+        let freeze = cutEdgeFreeze(after)
         return (try? CutEdges.finalize(before: before, after: after, envelopes: envelopes, freeze: freeze)) ?? after
     }
 
