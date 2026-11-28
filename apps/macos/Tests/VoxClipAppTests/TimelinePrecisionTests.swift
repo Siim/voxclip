@@ -36,6 +36,8 @@ private actor PrecisionTestSettings: SettingsStore {
     }
     /// Playback reached `source`.
     func report(_ source: Double) { continuation.yield(.time(edited: timeline?.mapTime(source) ?? source, source: source)) }
+    /// Playback reached `edited` on the output clock, the take time the plan plays there.
+    func reportEdited(_ edited: Double) { continuation.yield(.time(edited: edited, source: timeline?.sourceTime(edited) ?? edited)) }
     func play() { isPlaying = true; continuation.yield(.playing(true)) }
     func pause() { pauses += 1; isPlaying = false; continuation.yield(.playing(false)) }
     func close() { continuation.finish() }
@@ -127,6 +129,52 @@ private actor PrecisionTestSettings: SettingsStore {
         canvas.mouseUp(with: try mouse(.leftMouseUp, p(17.3), in: canvas)); await settle()
         #expect(model.selectedWordIDs == ["t20", "t21"] && model.askClaude.timeRange == nil, "A scrub keeps the selection it found")
         #expect(model.undoSteps == 0 && !model.document.isDocumentEdited)
+    }
+
+    /// Clip 1 plays 0.1 s before word 10 (from 9.9 s) and 0.1 s after word 29 (to 29.9 s): 18 s on Edited with words 14
+    /// and 15 cut. A frame step, a ruler scrub, I and O and an exact range reach those frames as the render plan maps
+    /// them; a word drag over the lead-in still selects word 10.
+    @Test func onEditedExactTimeReachesTheClipsLeadInAndTail() async throws {
+        let app = try app(), model = editor(app, project: try project())
+        defer { model.close() }
+        model.showsCuts = false
+        #expect(abs(model.duration - 18) < 1e-6 && abs(model.timelineTime(source: 10, on: .edited) - 0.1) < 1e-6)
+        // Frame steps from word 10's start into the lead-in, to the clip's first frame.
+        model.seek(source: 10); await settle()
+        model.stepTimelineFrame(-1); await settle()
+        #expect(abs(model.timelinePlayhead(on: .edited) - 2.0 / 30) < 1e-6 && abs(model.sourceTime - (9.9 + 2.0 / 30)) < 1e-6, "\(model.sourceTime)")
+        model.stepTimelineFrame(-1); await settle()
+        model.stepTimelineFrame(-1); await settle()
+        #expect(abs(model.timelinePlayhead(on: .edited)) < 1e-6 && abs(model.sourceTime - 9.9) < 1e-6, "\(model.sourceTime)")
+        // I there marks In at 9.9 s; Out defaults to the scope's last frame, 29.9 s.
+        model.setTimelineRangeEdge(start: true)
+        var range = try #require(model.timelineRange)
+        #expect(abs(range.start * 30 - 297) < 0.01 && abs(range.end * 30 - 897) < 0.01, "\(range)")
+        // Frame steps from word 29's end into the tail, to the clip's last frame.
+        model.clearTimelineRange()
+        model.seek(source: 29.8); await settle()
+        for _ in 0..<3 { model.stepTimelineFrame(1); await settle() }
+        #expect(abs(model.timelinePlayhead(on: .edited) - 18) < 1e-6 && abs(model.sourceTime - 29.9) < 1e-6, "\(model.sourceTime)")
+        // An exact range across the lead-in and one across the tail.
+        model.timelineSnapping = false
+        range = try #require(model.setTimelineRange(from: 0, to: 0.5, on: .edited).flatMap { _ in model.timelineRange })
+        #expect(abs(range.start * 30 - 297) < 0.01 && abs(range.end * 30 - 312) < 0.01, "\(range)")
+        range = try #require(model.setTimelineRange(from: 17.5, to: 18, on: .edited).flatMap { _ in model.timelineRange })
+        #expect(abs(range.start * 30 - 882) < 0.01 && abs(range.end * 30 - 897) < 0.01, "\(range)")
+        // A word drag keeps its word clamp.
+        model.clearTimelineRange()
+        _ = model.selectTimeline(from: 0, to: 0.5, on: .edited, snap: true)
+        #expect(model.selectedWordIDs == ["t10"])
+        // A ruler scrub from 2 s (a press within 12 pt of In grabs its bracket) into the lead-in.
+        let (canvas, window) = windowed(model)
+        defer { canvas.tearDown(); window.close() }
+        canvas.renderContent()
+        func p(_ edited: Double) -> NSPoint { NSPoint(x: canvas.headerWidth + canvas.viewport.x(edited), y: TimelineMetrics.ruler.y + 12) }
+        canvas.mouseDown(with: try mouse(.leftMouseDown, p(2), in: canvas)); await settle()
+        #expect(abs(model.sourceTime - 11.9) < 0.02, "\(model.sourceTime)")
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, p(0.05), in: canvas)); await settle()
+        canvas.mouseUp(with: try mouse(.leftMouseUp, p(0.05), in: canvas)); await settle()
+        #expect(abs(model.sourceTime - 9.95) < 0.02, "\(model.sourceTime)")
     }
 
     @Test func theRulerDrawsHalfSecondTicksBetweenTheSeconds() throws {
@@ -321,6 +369,44 @@ private actor PrecisionTestSettings: SettingsStore {
         #expect(model.activeClip?.startWordId == "t12")
     }
 
+    /// I with no range in a story clip: Out defaults to the end of the playhead's own part, never to the start of the
+    /// part that plays after it. Reordered, words 20–29 (19.9–29.9 s, 0–10) play before words 10–13 (9.9–13.9 s, 10–14);
+    /// in source order, words 10–13 (0–4) play before words 20–29 (4–14).
+    @Test(arguments: [TimelineAxis.edited, .source]) func iInAStoryPartEndsTheRangeAtThatPartsEnd(_ axis: TimelineAxis) async throws {
+        func story(_ parts: [ClipPart]) throws -> EditorModel {
+            var fixture = try project()
+            let clip = ClipRange(id: "story", startWordId: "t10", endWordId: "t29", parts: parts)
+            fixture.edits.clips = [clip]; fixture.edits.activeClipId = clip.id
+            let model = editor(try app(), project: fixture)
+            model.showsCuts = axis == .source
+            return model
+        }
+        let late = ClipPart(id: "late", startWordId: "t20", endWordId: "t29"), early = ClipPart(id: "early", startWordId: "t10", endWordId: "t13")
+        let reordered = try story([late, early])
+        defer { reordered.close() }
+        #expect(reordered.storyTimeline != nil && abs(reordered.timelineLength(on: axis) - 14) < 1e-6)
+        reordered.seekTimeline(5, on: axis); await settle()
+        reordered.setTimelineRangeEdge(start: true)
+        var range = try #require(reordered.timelineRange, "I in the first output part marks a range")
+        #expect(abs(range.start * 30 - 747) < 0.01 && abs(range.end * 30 - 897) < 0.01, "\(range)")
+        #expect(reordered.selectedWordIDs == Set((25...29).map { "t\($0)" }))
+        // At the seam the playhead shows the next part's first frame: I there ends at that part's end.
+        reordered.clearTimelineRange()
+        reordered.seekTimeline(10, on: axis); await settle()
+        reordered.setTimelineRangeEdge(start: true)
+        range = try #require(reordered.timelineRange, "I at the seam marks a range")
+        #expect(abs(range.start * 30 - 297) < 0.01 && abs(range.end * 30 - 417) < 0.01, "\(range)")
+        #expect(reordered.selectedWordIDs == Set((10...13).map { "t\($0)" }))
+
+        let inOrder = try story([early, late])
+        defer { inOrder.close() }
+        inOrder.seekTimeline(2, on: axis); await settle()
+        inOrder.setTimelineRangeEdge(start: true)
+        range = try #require(inOrder.timelineRange)
+        #expect(abs(range.start * 30 - 357) < 0.01 && abs(range.end * 30 - 417) < 0.01, "Not over the gap to the next part: \(range)")
+        #expect(inOrder.selectedWordIDs == ["t12", "t13"], "No word outside the story")
+    }
+
     // MARK: Range actions
 
     @Test func rangeActionsPlayTheRangeAndAddATitleTrimAnItemOrMakeAClipAsOrdinaryUndoSteps() async throws {
@@ -335,7 +421,7 @@ private actor PrecisionTestSettings: SettingsStore {
         let out = 512.0 / 30
         // Play range plays from In and stops at Out.
         model.playTimelineRange(); await settle()
-        #expect(model.previewStop == out && abs(model.sourceTime - 12.4) < 1e-6 && model.isPlaying)
+        #expect(model.previewStop == model.renderTimeline?.mapEndTime(out) && abs(model.sourceTime - 12.4) < 1e-6 && model.isPlaying)
         model.transport("k")
         // Cut range is shown but cuts nothing yet.
         #expect(!model.timelineCanCut)
@@ -389,6 +475,46 @@ private actor PrecisionTestSettings: SettingsStore {
         model.makeClip()
         #expect(model.project.edits.clips == clips && model.undoSteps == 0)
         #expect(model.timelinePlayRangeReason == nil)
+    }
+
+    /// Make clip snaps each edge to a word the range overlaps: word 21 ends at 21.2 here, so a range from 21.3 s is
+    /// nearer its start than word 22's but leaves it out.
+    @Test func makeClipSnapsOnlyToWordsTheRangeOverlaps() throws {
+        var fixture = try project()
+        fixture.transcript?.words[21].end = 21.2
+        let app = try app(), model = editor(app, project: fixture)
+        defer { model.close() }
+        _ = model.setTimelineRange(from: 21.3, to: 22.5, on: .source)
+        #expect(model.timelineRangeClipWords.map { [$0.start, $0.end] } == ["t22", "t22"])
+        _ = model.setTimelineRange(from: 21.1, to: 22.5, on: .source)
+        #expect(model.timelineRangeClipWords.map { [$0.start, $0.end] } == ["t21", "t22"], "Word 21's tail is in the range")
+    }
+
+    /// A shallow timeline's Edit menu has no tooltips VoiceOver reads, so each disabled range or cut edge action's
+    /// reason is a line of its own under it, once for a run of actions that share it.
+    @Test func theShallowEditMenuShowsTheReasonsOfItsDisabledActions() throws {
+        let app = try app(), model = editor(app, project: try project())
+        defer { model.close() }
+        model.showsCuts = true
+        func rows(_ group: Int) -> [String] {
+            let actions = TimelineEditBar.menuGroups(model)[group]
+            return TimelineEditBar.menuRows(actions).map { row in
+                switch row {
+                case .action(let index): actions[index].enabled ? actions[index].title : "(\(actions[index].title))"
+                case .reason(let text): "— " + text
+                }
+            }
+        }
+        let hint = "— " + EditorModel.timelineRangeHint
+        #expect(rows(0) == ["(Cut selection)"])
+        let connector = "— Choose an AI connector in Settings \u{203A} AI."
+        #expect(rows(1) == ["(Play range)", hint, "(\u{2726} Ask Claude)", connector, "(Add title)", "(Trim item to range)", "(Make clip)", hint])
+        #expect(rows(2) == ["(Fix cut edges)", "— Waveform still loading"], "No waveform is loaded in the test")
+        // A range wholly inside the cut words 14 and 15.
+        _ = model.setTimelineRange(from: 14.2, to: 15.5, on: .source)
+        #expect(rows(0) == ["(Cut range)", "— " + EditorModel.timelineCutRangeReason])
+        #expect(rows(1) == ["(Play range)", "— " + EditorModel.timelinePlayRangeAllCutReason, "(\u{2726} Ask Claude)", connector, "Add title", "(Trim item to range)",
+                            "— Put the range over a title, picture, sound or song to trim it.", "Make clip"])
     }
 
     @Test func editMenuCutAndRestoreSelectionAreOffWhileARangeIsSet() async throws {
@@ -445,6 +571,21 @@ private actor PrecisionTestSettings: SettingsStore {
         #expect(undo.undoActionName == "Trim to range" && model.timelineTrimToRangeReason == "The music already fits inside the range.")
     }
 
+    /// On Source a range can lie wholly inside cut words (14 and 15 here): nothing in it plays, so Play range says so
+    /// and does nothing. A range reaching a kept word plays.
+    @Test func playRangeIsOffWithItsReasonWhenEverythingInTheRangeIsCut() async throws {
+        let app = try app(), model = editor(app, project: try project())
+        defer { model.close() }
+        model.showsCuts = true
+        _ = model.setTimelineRange(from: 14.2, to: 15.5, on: .source)
+        #expect(model.timelineRange != nil)
+        #expect(model.timelinePlayRangeReason == "Everything in this range is cut, so nothing plays.")
+        model.playTimelineRange(); await settle()
+        #expect(model.previewStop == nil && !model.isPlaying)
+        _ = model.setTimelineRange(from: 13.5, to: 14.5, on: .source)
+        #expect(model.timelinePlayRangeReason == nil)
+    }
+
     @Test func playRangeStopsAtOutEvenFromPastItAndSpaceOrASeekEndsTheStop() async throws {
         let engine = ReportingPreview(), app = try app()
         let model = EditorModel(document: VoxClipDocument(project: try project(), demo: true), app: app, preview: engine)
@@ -458,7 +599,7 @@ private actor PrecisionTestSettings: SettingsStore {
         engine.whileSeeking = [20.5, 20.6]
         _ = model.setTimelineRange(from: 12.4, to: 17.06, on: .source)
         model.playTimelineRange(); await settle(); await settle()
-        #expect(engine.pauses == 0 && model.previewStop == out && engine.isPlaying, "Old times past Out don't end the range")
+        #expect(engine.pauses == 0 && model.previewStop == engine.timeline?.mapEndTime(out) && engine.isPlaying, "Old times past Out don't end the range")
         #expect(abs(model.sourceTime - 12.4) < 1e-6)
         engine.whileSeeking = []
         engine.report(16.9); await settle()
@@ -483,6 +624,32 @@ private actor PrecisionTestSettings: SettingsStore {
         model.playTimelineRange(); await settle(); await settle()
         model.seek(source: 14); engine.report(14.1); engine.report(17.3); await settle()
         #expect(engine.isPlaying && model.previewStop == nil)
+    }
+
+    /// A story clip that plays words 20–29 (19.9–29.9 s, Edited 0–10) before words 10–13 (9.9–13.9 s, Edited 10–14):
+    /// Play range over the end of the first part stops where that part ends on the output, though the take time
+    /// playing next (9.9 s) is before Out.
+    @Test func playRangeStopsAtOutOnTheEditedClockAcrossReorderedStoryParts() async throws {
+        var fixture = try project()
+        let story = ClipRange(id: "story", startWordId: "t10", endWordId: "t29", parts: [
+            .init(id: "late", startWordId: "t20", endWordId: "t29"), .init(id: "early", startWordId: "t10", endWordId: "t13")
+        ])
+        fixture.edits.clips = [story]; fixture.edits.activeClipId = story.id
+        let engine = ReportingPreview(), app = try app()
+        let model = EditorModel(document: VoxClipDocument(project: fixture, demo: true), app: app, preview: engine)
+        defer { model.close() }
+        model.showsCuts = true
+        await model.start()
+        let timeline = try #require(model.renderTimeline, "\(String(describing: model.previewError))")
+        engine.timeline = timeline
+        #expect(model.storyTimeline != nil && abs(timeline.duration - 14) < 1e-6 && abs(timeline.mapTime(28) - 8.1) < 1e-6)
+        model.setTimelineRange(source: 28...29.9, anchor: 28.5)
+        model.playTimelineRange(); await settle(); await settle()
+        #expect(engine.isPlaying && abs(model.sourceTime - 28) < 1e-6)
+        engine.reportEdited(9.9); await settle()
+        #expect(engine.isPlaying)
+        engine.reportEdited(10.05); await settle()
+        #expect(engine.pauses == 1 && !engine.isPlaying && model.previewStop == nil, "Playback stops at the end of the part, not in the next one")
     }
 
     @Test(arguments: [CGFloat(700), 1280]) func everyRangeActionShowsInTheEditBar(_ width: CGFloat) throws {

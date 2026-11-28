@@ -55,7 +55,7 @@ extension EditorModel {
     private func seekTimelineStep(_ time: Double, on axis: TimelineAxis) {
         let target = time.clamped(to: timelineDisplayRange(on: axis))
         timelineStep = (axis, timelinePlayhead(on: axis), target)
-        seekTimeline(target, on: axis)
+        seekTimeline(target, on: axis, exact: true)
     }
 
     // MARK: The exact range
@@ -113,11 +113,11 @@ extension EditorModel {
         }
         let start = anchor.clamped(to: limit), end = head.clamped(to: limit)
         let lower = min(start, end), upper = max(start, end)
-        let sourceLower = timelineSourceTime(lower, on: axis)
+        let sourceLower = timelineExactSourceTime(lower, on: axis)
         // An Edited seam is right-continuous: a range ending at it ends before the closed cut.
         let sample = 1 / (renderTimeline?.sampleRate ?? 48_000)
-        let sourceUpper = axis == .edited && upper > lower ? timelineSourceTime(max(lower, upper - sample), on: axis) + sample : timelineSourceTime(upper, on: axis)
-        guard setTimelineRange(source: min(sourceLower, sourceUpper)...max(sourceLower, sourceUpper), anchor: timelineSourceTime(start, on: axis)) else { return nil }
+        let sourceUpper = axis == .edited && upper > lower ? timelineExactSourceTime(max(lower, upper - sample), on: axis) + sample : timelineExactSourceTime(upper, on: axis)
+        guard setTimelineRange(source: min(sourceLower, sourceUpper)...max(sourceLower, sourceUpper), anchor: timelineExactSourceTime(start, on: axis)) else { return nil }
         return timelineSelection(on: axis)
     }
 
@@ -126,7 +126,8 @@ extension EditorModel {
     @discardableResult
     func extendTimelineSelection(to time: Double, on axis: TimelineAxis, exact: Bool) -> Bool {
         guard let base = timelineActionRange else { return false }
-        let point = timelineSourceTime(time.clamped(to: timelineDisplayRange(on: axis)), on: axis)
+        let shown = time.clamped(to: timelineDisplayRange(on: axis))
+        let point = exact ? timelineExactSourceTime(shown, on: axis) : timelineSourceTime(shown, on: axis)
         var lower = base.lowerBound, upper = base.upperBound
         if point < lower { lower = point }
         else if point > upper { upper = point }
@@ -145,12 +146,18 @@ extension EditorModel {
         let axis = timelineAxis
         var display = timelineDisplayRange(on: axis)
         let playhead = timelinePlayhead(on: axis).clamped(to: display)
-        if let story = storyTimeline, let span = story.parts.compactMap({ axis == .source ? $0.display : $0.edited })
-            .first(where: { $0.lowerBound <= playhead && playhead <= $0.upperBound }) {
+        // At a seam the playhead shows the next part's first frame, so that part is its part.
+        if let story = storyTimeline, case let spans = story.parts.compactMap({ axis == .source ? $0.display : $0.edited }),
+           let span = spans.first(where: { $0.contains(playhead) }) ?? spans.first(where: { $0.lowerBound <= playhead && playhead <= $0.upperBound }) {
             display = span.lowerBound...max(span.lowerBound, span.upperBound)
         }
-        let source = timelineSourceTime(playhead, on: axis)
-        let first = timelineSourceTime(display.lowerBound, on: axis), last = timelineSourceTime(display.upperBound, on: axis)
+        let source = timelineExactSourceTime(playhead, on: axis)
+        // The part's end is an end: mapped just after its last sample, not into the part that plays after it.
+        let sample = 1 / (renderTimeline?.sampleRate ?? 48_000)
+        let first = timelineExactSourceTime(display.lowerBound, on: axis)
+        let last = display.upperBound > display.lowerBound
+            ? timelineExactSourceTime(max(display.lowerBound, display.upperBound - sample), on: axis) + sample
+            : timelineExactSourceTime(display.upperBound, on: axis)
         let current = timelineRangeSource
         let lower = start ? source : current.map { $0.lowerBound < source ? $0.lowerBound : first } ?? first
         let upper = start ? current.map { $0.upperBound > source ? $0.upperBound : last } ?? last : source
@@ -202,25 +209,31 @@ extension EditorModel {
     static let timelineRangeHint = "Drag across the waveform to select words. Turn Snapping off for an exact range."
     static let timelineCutRangeReason = "Exact cuts are coming. Turn Snapping on to cut words."
     static let timelineMakeClipHelp = "Clip edges follow words"
+    static let timelinePlayRangeAllCutReason = "Everything in this range is cut, so nothing plays."
     private static let notReady = "The timeline is not ready to edit."
 
-    /// Why Play range can't run, or nil.
-    var timelinePlayRangeReason: String? { timelineActionRange == nil ? Self.timelineRangeHint : nil }
+    /// Why Play range can't run, or nil: nothing to play, or a range (on Source) wholly inside cut words.
+    var timelinePlayRangeReason: String? {
+        guard let range = timelineActionRange else { return Self.timelineRangeHint }
+        guard renderTimeline != nil else { return nil }
+        return timelinePieces.indices(overlapping: range.lowerBound..<range.upperBound, on: .source).isEmpty ? Self.timelinePlayRangeAllCutReason : nil
+    }
 
-    /// Play range: from In, stopping at Out (`previewStop`). The stop is set once the seek has
-    /// landed, so a time from playback past Out can't end the range before it starts.
+    /// Play range: from In, stopping where Out plays on the output (`previewStop`), so a story part
+    /// played before an earlier one stops at its end. The stop is set once the seek has landed,
+    /// so a time from playback past Out can't end the range before it starts.
     func playTimelineRange() {
-        guard let range = timelineActionRange, let renderTimeline else { return }
+        guard timelinePlayRangeReason == nil, let range = timelineActionRange, let renderTimeline else { return }
         if recordingAuditionTask != nil { stopRecordingAudition() }
         storyPartPlaybackEnd = nil
         endCorrection()
-        let time = renderTimeline.mapTime(range.lowerBound)
+        let time = renderTimeline.mapTime(range.lowerBound), end = renderTimeline.mapEndTime(range.upperBound)
         previewStop = nil
         Task { [weak self] in
             guard let self else { return }
             do {
                 try await preview.seek(to: time, exact: true); playhead = time; sourceTime = range.lowerBound
-                previewStop = range.upperBound
+                previewStop = end
                 preview.play(); isPlaying = preview.isPlaying
             } catch { previewError = await app.safeError(error, context: .preview) }
         }
@@ -327,14 +340,16 @@ extension EditorModel {
     }
 
     /// The words a clip from the range runs between: each edge snaps to the nearest word start
-    /// or end in the scope, as a drag with Snapping on does. Nil when no word reaches into the
-    /// range (a pause or music only).
+    /// or end among the scope's words the range overlaps, so a clip never takes in a word
+    /// outside it. Nil when no word reaches into the range (a pause or music only).
     var timelineRangeClipWords: (start: String, end: String)? {
         guard let range = timelineRangeSource, !words.isEmpty else { return nil }
         let words = words, scope = scopeBounds ?? 0...(words.count - 1)
         let region = hasSeveralRecordings ? recordingClock.flatMap { clock in clock.localTime((range.lowerBound + range.upperBound) / 2)?.key } : nil
-        let candidates = scope.filter { region == nil || recordingClock?.region(of: words[$0].id)?.key == region }
-        guard candidates.contains(where: { words[$0].start < range.upperBound && words[$0].end > range.lowerBound }) else { return nil }
+        let candidates = scope.filter {
+            (region == nil || recordingClock?.region(of: words[$0].id)?.key == region) && words[$0].start < range.upperBound && words[$0].end > range.lowerBound
+        }
+        guard !candidates.isEmpty else { return nil }
         guard let first = candidates.min(by: { abs(words[$0].start - range.lowerBound) < abs(words[$1].start - range.lowerBound) }),
               let last = candidates.min(by: { abs(words[$0].end - range.upperBound) < abs(words[$1].end - range.upperBound) }) else { return nil }
         if first <= last { return (words[first].id, words[last].id) }

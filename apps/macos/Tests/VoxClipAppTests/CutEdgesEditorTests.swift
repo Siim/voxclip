@@ -3,6 +3,7 @@ import AppKit
 import Foundation
 import Testing
 @testable import VoxClipCore
+@testable import VoxClipMedia
 @testable import VoxClip
 
 /// Settings for an editor in a temporary data folder: nothing loads or saves.
@@ -102,6 +103,28 @@ private actor CutEdgeTestSettings: SettingsStore {
         #expect(model.project.schemaVersion == 6)
     }
 
+    /// The editor reuses its planning segments when only cut words change, flipping their cut flags. A stored edge is on
+    /// the segment beside its boundary, so a step that keeps the keys and swaps the side that is cut plans as a fresh
+    /// editor does: here w2's two edges become w1's end and w3's start.
+    @Test func aSwapAroundStoredEdgesPlansAsAFreshEditorDoes() throws {
+        let app = try app()
+        let (model, undo) = editor(app, project: try Self.project())
+        defer { model.close(); try? FileManager.default.removeItem(at: app.locations.root) }
+        model.selectedWordIDs = ["w2"]
+        step(undo) { model.cutSelection() }
+        #expect(model.project.edits.cutEdges == ["w2": 0.705, "w3": 1.205])
+        // Without levels the swap seats nothing, and both keys stay at a kept/cut boundary.
+        model.waveform = nil
+        var swapped = model.project
+        swapped.edits.cutWordIds = ["w1", "w3"]
+        step(undo) { model.replace(swapped, name: "Swap cuts") }
+        #expect(model.project.edits.cutWordIds == ["w1", "w3"] && model.project.edits.cutEdges == ["w2": 0.705, "w3": 1.205])
+        #expect(model.plan?.cuts == [MediaInterval(startSample: 9_600, endSample: 33_840), MediaInterval(startSample: 57_840, endSample: 96_000)])
+        let (fresh, _) = editor(app, project: model.project, levels: nil)
+        defer { fresh.close() }
+        #expect(model.plan == fresh.plan)
+    }
+
     /// V1's levels: only the w2|w3 edge would move (to 1.205). Each kind of paid or open work keeps it where it is.
     static let lateBoundary = levels(dips: [79...81, 119...121])
 
@@ -148,10 +171,17 @@ private actor CutEdgeTestSettings: SettingsStore {
         record.clipId = "c3"
         whole.voiceLab.wholeClipRevoices = [record]
         #expect(try cutW2(app, whole).isEmpty, "whole-clip revoice")
-        // An open Rewrite on that clip, paid or not.
-        #expect(try cutW2(app, Self.projectWithClip()) { model in
-            model.rewrite = RewriteSession(editor: model, scope: .clip("c3"), envelope: nil, connector: nil)
-        }.isEmpty, "open Rewrite")
+        // An open Rewrite on that clip with paid takes (spec §3.2b); one with nothing paid yet keeps nothing.
+        for takes in [true, false] {
+            var paid: Bool?
+            let edges = try cutW2(app, Self.projectWithClip()) { model in
+                let session = RewriteSession(editor: model, scope: .clip("c3"), envelope: nil, connector: nil)
+                model.rewrite = session
+                if takes { try DebugRewriteGeneration.install("ready", in: session) }
+                paid = session.hasPaidWork
+            }
+            #expect(paid == takes && edges == (takes ? [:] : ["w3": 1.205]), "open Rewrite, paid takes \(takes)")
+        }
         // Paid takes saved beside the project for that clip; a saved proposal with nothing paid keeps nothing.
         for takes in [1, 0] {
             let project = try Self.projectWithClip()
@@ -200,7 +230,8 @@ private actor CutEdgeTestSettings: SettingsStore {
     /// 0.80), through the editor's commit. The key is held only where the editor gives the work its clip's plan: a clip's
     /// whole-clip revoice or saved proposal over w2-w3, and a Rewrite of a selection inside that clip, keep the key and their
     /// identity, because the clip's plan cut w1 and w2 both before the commit. A Rewrite of a selection outside every clip is
-    /// heard through the full take, where the key kept w2's head audible and the cut closes it, so the key goes.
+    /// heard through the full take, where the key kept w2's head audible and the cut closes it, so the key goes. An open
+    /// Rewrite with no takes yet is not paid work (spec §3.2b), so it holds nothing whatever its plan.
     @Test func cuttingBesideACutEdgeWordHoldsTheKeyOnlyForAClipPlan() throws {
         let app = try app()
         defer { try? FileManager.default.removeItem(at: app.locations.root) }
@@ -227,7 +258,7 @@ private actor CutEdgeTestSettings: SettingsStore {
             Case(name: "open selection outside every clip", clip: false, scope: .selection(1...2), enclosing: nil, held: false,
                  prepare: { $0.rewrite = RewriteSession(editor: $0, scope: .selection(1...2), envelope: nil, connector: nil) }),
             Case(name: "saved selection outside every clip", clip: false, scope: .selection(1...2), enclosing: nil, held: false, saved: "selection:1-2:"),
-            Case(name: "open selection inside the clip", clip: true, scope: .selection(1...1), enclosing: "c23", held: true,
+            Case(name: "open selection inside the clip, no takes yet", clip: true, scope: .selection(1...1), enclosing: "c23", held: false,
                  prepare: { $0.rewrite = RewriteSession(editor: $0, scope: .selection(1...1), envelope: nil, connector: nil, forClipID: "c23") }),
             Case(name: "saved selection inside the clip", clip: true, scope: .selection(1...1), enclosing: "c23", held: true, saved: "selection:1-1:c23"),
         ]
@@ -376,6 +407,63 @@ private actor CutEdgeTestSettings: SettingsStore {
         let (none, _) = editor(app, project: try Self.project())
         defer { none.close() }
         #expect(none.fixCutEdgesReason == "All cut edges are in the quiet" && none.cutEdgeBarRow == nil)
+    }
+
+    /// A video that is there but can't be read (W3): its load ends without levels, so its cuts say Reconnect rather than
+    /// "Waveform still loading" for good, as the only recording or as a later one beside a recording that loads.
+    @Test func aRecordingThatCannotBeReadSaysReconnect() async throws {
+        let app = try app()
+        defer { try? FileManager.default.removeItem(at: app.locations.root) }
+        let unreadable = app.locations.root.appendingPathComponent("unreadable.mov"), readable = app.locations.root.appendingPathComponent("readable.wav")
+        try Data("not a video".utf8).write(to: unreadable)
+        let pcm = try PCMFile(url: readable, rate: 48_000, channels: 1, float: false)
+        try pcm.append(Data(count: 48_000 * 2 * 3))
+        try pcm.finish()
+        func opened(_ project: Project) -> EditorModel {
+            let model = EditorModel(document: VoxClipDocument(project: project, demo: false), app: app, preview: DemoPreviewEngine())
+            model.mediaResolved = true
+            model.refresh()
+            return model
+        }
+        var single = try Self.project(cut: ["w2"])
+        single.media.source.absolutePath = unreadable.path
+        let one = opened(single)
+        defer { one.close() }
+        one.selectedWordIDs = ["w2"]
+        #expect(one.cutEdgeBarRow?.reason == "Waveform still loading")
+        await one.waveformTask?.value
+        let reconnect = "Reconnect \(ProjectClock.label(single.media.source)) to fix its cut edges"
+        #expect(one.waveform == nil && one.cutEdgeBarRow?.reason == reconnect, "\(String(describing: one.cutEdgeBarRow))")
+        #expect(one.fixCutEdgesReason == reconnect)
+        // Two recordings: the first loads; the second is the file recorded but can't be decoded, or isn't the file recorded.
+        let shared = try SharedResources.locate()
+        for recorded in [true, false] {
+            var two = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")))
+            var sources = try #require(two.media.spokenSources)
+            let companion = try #require(two.media.additionalSources.firstIndex { $0.contentKey == sources[0].sourceKey })
+            if recorded {
+                let key = try JSONProjectStore.contentKey(for: unreadable)
+                sources[0].sourceKey = key
+                two.media.additionalSources[companion].contentKey = key
+                two.media.additionalSources[companion].sizeBytes = Int64(try Data(contentsOf: unreadable).count)
+            }
+            sources[0].transcript.words = try #require(Self.project().transcript?.words)
+            two.media.spokenSources = sources
+            two.media.additionalSources[companion].durationSeconds = 3
+            two.media.additionalSources[companion].absolutePath = unreadable.path
+            two.media.source.absolutePath = readable.path
+            two.edits.cutWordIds = ["r2.w2"]; two.edits.cutPauseIds = []; two.edits.clips = []; two.edits.activeClipId = nil
+            let model = opened(two)
+            defer { model.close() }
+            await model.waveformTask?.value
+            let key = sources[0].sourceKey
+            #expect(model.waveform != nil && model.recordingWaveforms.keys.sorted() == [two.media.source.contentKey], "The first recording loads")
+            #expect(!model.recordingIsMissing(key))
+            model.selectedWordIDs = ["r2.w2"]
+            let later = "Reconnect \(model.recordingLabel(key)) to fix its cut edges"
+            #expect(model.recordingLabel(key) != ProjectClock.label(two.media.source))
+            #expect(model.cutEdgeBarRow?.reason == later && model.fixCutEdgesReason == later, "recorded \(recorded): \(String(describing: model.cutEdgeBarRow))")
+        }
     }
 
     // MARK: A selected cut

@@ -51,7 +51,8 @@ struct EditorRenderSnapshot {
             rewriteOpenTask?.cancel(); updateSelectionEnds(); refreshPendingSendScope()
         }
     }
-    /// Where Play range, P or an Ask Claude row's ▶ stops, in source seconds. Space and every seek end it.
+    /// Where Play range, P or an Ask Claude row's ▶ stops, on the output (Edited) clock: the take time after a story
+    /// part can play before an earlier one, so Out is where its end plays (`mapEndTime`). Space and every seek end it.
     var previewStop: Double? { didSet { previewStopArmed = false } }
     /// Whether playback has reported a time before `previewStop`: only then does reaching it stop, so a time
     /// queued from before the seek can't end the range at once.
@@ -666,28 +667,39 @@ struct EditorRenderSnapshot {
     #endif
     func loadWaveform() async {
         let key = waveformKey
+        // The key leaves out a recording whose file isn't there or isn't the one recorded: it has no levels to load.
+        var unreadable: Set<String> = []
+        if case .clock(_, _, let regions) = key {
+            unreadable = Set(ProjectClock.build(project).regions.map(\.key)).subtracting(regions.map(\.key.contentKey))
+        }
         #if DEBUG
         await beforeWaveformLoad()
         #endif
         let value = if let key { await WaveformCache.shared.load(key) } else { nil as WaveformData? }
         // Each recording's own levels too, in its local seconds, for the cut edge seat (editing §5.10); the clock load
-        // has just read them, so these come from the cache.
+        // has just read them, so these come from the cache. A recording whose load ends without levels can't be read.
         var recordings: [String: WaveformData] = [:]
         switch key {
-        case .single(let single): if let value { recordings[single.contentKey] = value }
+        case .single(let single): if let value { recordings[single.contentKey] = value } else { unreadable.insert(single.contentKey) }
         case .clock(_, _, let regions):
             for region in regions {
                 if let loaded = await WaveformCache.shared.load(region.key) { recordings[region.key.contentKey] = loaded }
+                else { unreadable.insert(region.key.contentKey) }
             }
         case nil: break
         }
         guard !Task.isCancelled, key == waveformKey else { return }
         waveform = value
         recordingWaveforms = recordings
+        unreadableWaveformKeys = unreadable
     }
     /// The loaded waveform of each recording by its key (the project's content key, a spoken recording's source key):
     /// what `CutEdges` seats a cut on. Empty until a load finishes.
     var recordingWaveforms: [String: WaveformData] = [:]
+    /// The recordings, by the same keys, that the last load read no levels for, because the file can't be read or isn't
+    /// the one recorded: their cut edges say Reconnect rather than "Waveform still loading". Empty while a load for a new
+    /// waveform key runs.
+    private(set) var unreadableWaveformKeys: Set<String> = []
     /// The inline offer as last counted, for the edits, waveforms and Rewrite it was counted over (EditorModel+CutEdges).
     @ObservationIgnored var cutEdgeOfferMemo: CutEdgeOfferMemo?
     /// The selected cut's edges as last read, for the selection, edits and waveforms they were read over.
@@ -703,6 +715,7 @@ struct EditorRenderSnapshot {
         let key = waveformKey
         guard key != requestedWaveformKey else { return }
         requestedWaveformKey = key
+        unreadableWaveformKeys = []
         waveformTask?.cancel()
         waveformTask = Task { [weak self] in await self?.loadWaveform() }
     }
@@ -911,7 +924,7 @@ struct EditorRenderSnapshot {
                     playhead = edited; sourceTime = source
                     if let stop = recordingAuditionEnd, edited >= stop { stopRecordingAudition() }
                     if let stop = previewStop {
-                        if source < stop { previewStopArmed = true } else if previewStopArmed { preview.pause(); previewStop = nil }
+                        if edited < stop { previewStopArmed = true } else if previewStopArmed { preview.pause(); previewStop = nil }
                     }
                     if let stop = storyPartPlaybackEnd, edited >= stop { preview.pause(); storyPartPlaybackEnd = nil }
                 case .playing(let playing): isPlaying = playing
@@ -1093,7 +1106,9 @@ struct EditorRenderSnapshot {
                 var comparable = edits
                 comparable.cutWordIds = renderedEdits?.cutWordIds ?? []
                 let segments: [EditSegment]
-                if !transcriptChanged, activeClip == nil, comparable == renderedEdits, var cached = planningSegments {
+                // The cache only flips cut flags, so it holds only while no cut edge is stored: an edge sits on the
+                // segment beside its kept/cut boundary, which a flip can move (editing §5.10).
+                if !transcriptChanged, activeClip == nil, edits.cutEdges.isEmpty, comparable == renderedEdits, var cached = planningSegments {
                     let changed = state.cutWordIds.symmetricDifference(renderedEdits.map { Set($0.cutWordIds) } ?? [])
                     for id in changed {
                         if let position = planningWordIndex[id] { cached[position].cut = state.cutWordIds.contains(id) }
@@ -1710,15 +1725,15 @@ struct EditorRenderSnapshot {
         while sentence && position > 0 && position < words.count - 1 && !words[max(0, position - 1)].text.hasSuffix(".")
         select(words[position].id, extend: extend)
     }
-    /// Seeks the preview. A seek ends any stop (`previewStop`); `stop` sets a new one once the seek has landed, so a
-    /// time from before the seek can't end it at once.
+    /// Seeks the preview. A seek ends any stop (`previewStop`); `stop` (take time) sets a new one once the seek has
+    /// landed, so a time from before the seek can't end it at once.
     func seek(source: Double, stop: Double? = nil) {
         guard let renderTimeline else { return }
         previewStop = nil
-        let time = renderTimeline.mapTime(source)
+        let time = renderTimeline.mapTime(source), end = stop.map(renderTimeline.mapEndTime)
         Task { [weak self] in
             guard let self else { return }
-            do { try await preview.seek(to: time, exact: true); playhead = time; sourceTime = source; if let stop { previewStop = stop } }
+            do { try await preview.seek(to: time, exact: true); playhead = time; sourceTime = source; if let end { previewStop = end } }
             catch { previewError = await app.safeError(error, context: .preview) }
         }
     }
