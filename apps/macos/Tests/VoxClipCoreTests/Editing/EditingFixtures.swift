@@ -308,8 +308,8 @@ struct FixtureValue {
         let changed: Set<String> = input["mode"].string == "fix" ? [] : Set((input["changedWordIds"].isNull ? input["cutWordIds"] : input["changedWordIds"]).array.map(\.string))
         let seated = CutEdges.seat(words: items, cutWordIds: cut, envelope: levelsEnvelope(input["envelope"]), sampleRate: rate, freeze: freeze,
                                    existing: existing, changedWords: changed)
-        let stored = CutEdges.normalized(existing.merging(seated.edges) { _, new in new }, words: items, cutWordIds: cut, freeze: freeze,
-                                         changedWords: changed)
+        let stored = CutEdges.normalized(existing.merging(seated.edges) { _, new in new }, words: items, cutWordIds: cut, sampleRate: rate,
+                                         freeze: freeze, changedWords: changed)
         #expect(stored == edges(expected["cutEdges"]), "cutEdges")
         #expect(seated.edges.count == expected["offerCount"].int, "offerCount")
         #expect(seated.frozen == expected["frozen"].int, "frozen")
@@ -318,10 +318,15 @@ struct FixtureValue {
         compare(.init(intervals(plan.cuts)), expected["cuts"])
     }
 
-    /// A fixture's `freeze` (voice ranges and paid scopes); absent is nothing frozen.
+    /// A fixture's `freeze` (voice ranges and paid scopes); absent is nothing frozen. A paid scope is [first, last] with a
+    /// third element "fullTake" when its work plans the full take; otherwise it plans its clip.
     func freeze(_ value: FixtureValue) -> CutEdges.Freeze {
         CutEdges.Freeze(voiceRanges: value["voiceRanges"].array.map { TimeRange(start: $0.array[0].number, end: $0.array[1].number) },
-                        paidScopes: value["paidScopes"].array.map { ClipWordRange(startWordId: $0.array[0].string, endWordId: $0.array[1].string) })
+                        paidScopes: value["paidScopes"].array.map { scope in
+                            let parts = scope.array
+                            let plan: CutEdges.PaidScope.Plan = parts.count > 2 && parts[2].string == "fullTake" ? .fullTake : .clip
+                            return CutEdges.PaidScope(startWordId: parts[0].string, endWordId: parts[1].string, plan: plan)
+                        })
     }
 
     func runCutEdgeSession(_ input: FixtureValue, _ expected: FixtureValue) throws {
@@ -377,6 +382,20 @@ struct FixtureValue {
             return
         }
         let project = try ProjectJSON.decode(data)
+        try checkCutEdgeProject(project, input, expected)
+        let commit = input["commit"]
+        guard !commit.isNull else { return }
+        // One commit toggling a word with the paid scopes held, as the editor makes it without levels, then the same checks.
+        var next = project
+        try next.applyEditing(.toggle(id: commit["toggle"].string))
+        let committed = try CutEdges.finalize(before: project, after: next, envelopes: [:],
+                                              freeze: [project.media.source.contentKey: freeze(commit["freeze"])])
+        #expect(committed.edits.cutEdges == edges(expected["committed"]["cutEdges"]), "committed cutEdges")
+        try checkCutEdgeProject(committed, input, expected["committed"])
+    }
+
+    /// A cut edge project's written version, its full-take plan at each stored edge and, with `clip`, that clip's plan.
+    func checkCutEdgeProject(_ project: Project, _ input: FixtureValue, _ expected: FixtureValue) throws {
         #expect(try ProjectJSON.decode(ProjectJSON.encode(project)).schemaVersion == expected["writtenVersion"].int)
         let state = try #require(try EditState(project: project))
         let rate = Double(project.media.source.audio?.sampleRate ?? 48000)

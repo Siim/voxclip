@@ -1,0 +1,52 @@
+{
+  "schema": "voxclip-editing-fixture/1",
+  "id": "session/cut-edge-restore-moves-paid-scope-edge",
+  "kind": "cut-edge-session",
+  "origin": "voxclip",
+  "source": "doc/spec/editing.md §5.10 (CutEdges.seat, normalize, the planner override)",
+  "description": "Cut w2 with its w2|w3 edge seated 0.105 s into w3; then, with paid work over w3 alone, restore w2. Applied, that key opened the work at 1.405; with w2 restored the work opens at its own edge, 1.30, so the restore changes what the work hears: the key goes with the w1|w2 one and the work is stale. Cutting w2 again leaves the w2|w3 edge at today's padding (rule b).",
+  "input": {
+    "durationSeconds": 3,
+    "sampleRate": 48000,
+    "startVersion": 6,
+    "envelope": {
+      "generator": "levels-v1",
+      "frames": 300,
+      "sampleRate": 16000,
+      "base": 0.001953125,
+      "runs": [[30, 189, 0.5], [69, 71, 0.0625], [139, 141, 0.0625]]
+    },
+    "words": [{"id": "w1", "start": 0.3, "end": 0.8}, {"id": "w2", "start": 0.8, "end": 1.3}, {"id": "w3", "start": 1.3, "end": 1.9}],
+    "ops": [
+      {"op": "toggle", "id": "w2"},
+      {"op": "toggle", "id": "w2", "freeze": {"paidScopes": [["w3", "w3"]]}},
+      {"op": "toggle", "id": "w2", "freeze": {"paidScopes": [["w3", "w3"]]}}
+    ]
+  },
+  "expected": {
+    "steps": [
+      {"after": {"op": "initial"}, "cutWords": [], "cutEdges": {}, "schemaVersion": 6, "editsEqualInitial": true},
+      {
+        "after": {"op": "toggle", "id": "w2"},
+        "cutWords": ["w2"],
+        "cutEdges": {"w2": 0.705, "w3": 1.405},
+        "schemaVersion": 8,
+        "editsEqualInitial": false
+      },
+      {
+        "after": {"op": "toggle", "id": "w2", "freeze": {"paidScopes": [["w3", "w3"]]}},
+        "cutWords": [],
+        "cutEdges": {},
+        "schemaVersion": 6,
+        "editsEqualInitial": true
+      },
+      {
+        "after": {"op": "toggle", "id": "w2", "freeze": {"paidScopes": [["w3", "w3"]]}},
+        "cutWords": ["w2"],
+        "cutEdges": {"w2": 0.705},
+        "schemaVersion": 8,
+        "editsEqualInitial": false
+      }
+    ]
+  }
+}

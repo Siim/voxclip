@@ -20,11 +20,29 @@ public enum CutEdges {
     /// the commit itself changes a word of it inside the scope.
     public struct Freeze: Sendable, Equatable {
         public var voiceRanges: [TimeRange]
-        public var paidScopes: [ClipWordRange]
+        public var paidScopes: [PaidScope]
 
-        public init(voiceRanges: [TimeRange] = [], paidScopes: [ClipWordRange] = []) {
+        public init(voiceRanges: [TimeRange] = [], paidScopes: [PaidScope] = []) {
             self.voiceRanges = voiceRanges
             self.paidScopes = paidScopes
+        }
+    }
+
+    /// A paid scope's words by clock id, and the plan its work is heard through (§3.4).
+    public struct PaidScope: Sendable, Equatable {
+        /// `clip` plans the scope's clip alone, with the words outside it cut: a clip's whole-clip revoice or lip sync, and a
+        /// Rewrite of a clip or of a selection inside one. `fullTake` plans the full take: the full take, a lip sync outside
+        /// every clip, and a Rewrite of a selection outside every clip.
+        public enum Plan: Sendable, Equatable { case clip, fullTake }
+
+        public var startWordId: String
+        public var endWordId: String
+        public var plan: Plan
+
+        public init(startWordId: String, endWordId: String, plan: Plan) {
+            self.startWordId = startWordId
+            self.endWordId = endWordId
+            self.plan = plan
         }
     }
 
@@ -79,11 +97,11 @@ public enum CutEdges {
     }
 
     /// §3.4 for one recording: the keys still at a qualifying kept/cut boundary. A key no longer at one stays while a paid
-    /// scope of `freeze` counts it (word i−1 or word i inside the scope) and none of `changedWords` at that boundary lies
-    /// inside the scope: restoring the cut word outside the scope then leaves the scope's inputs, and its paid work, as they
-    /// were. The planner ignores such a key.
-    public static func normalized(_ edges: [String: Double], words: [TimedWord], cutWordIds: Set<String>, freeze: Freeze = Freeze(),
-                                  changedWords: Set<String> = []) -> [String: Double] {
+    /// scope of `freeze` counts it and keeping it changes nothing the scope hears (`held`): cutting or restoring the word
+    /// just outside the scope then leaves the scope's inputs, and its paid work, as they were. The planner ignores such a
+    /// key. `sampleRate` is the clock rate R the keys are rounded to.
+    public static func normalized(_ edges: [String: Double], words: [TimedWord], cutWordIds: Set<String>, sampleRate: Double,
+                                  freeze: Freeze = Freeze(), changedWords: Set<String> = []) -> [String: Double] {
         var result: [String: Double] = [:]
         var positions: [String: Int]?
         for index in words.indices.dropFirst() {
@@ -93,7 +111,8 @@ public enum CutEdges {
             } else if !freeze.paidScopes.isEmpty {
                 let lookup = positions ?? Dictionary(words.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
                 positions = lookup
-                if held(words[index - 1], words[index], freeze: freeze, positions: lookup, changedWords: changedWords) {
+                if held(words[index - 1], words[index], key: edge, sampleRate: sampleRate, cutWordIds: cutWordIds, freeze: freeze,
+                        positions: lookup, changedWords: changedWords) {
                     result[words[index].id] = edge
                 }
             }
@@ -116,16 +135,16 @@ public enum CutEdges {
     }
 
     /// §3.4 on every commit: drops keys no longer at a qualifying kept/cut boundary, so a cut followed by a restore
-    /// leaves the edits as they were, unless a paid scope in `freeze` counts the key and the commit changed none of its
-    /// words inside that scope (`normalized`); then writes the version the fields now need (editing §10.1).
+    /// leaves the edits as they were, unless a paid scope in `freeze` counts the key and keeping it changes nothing that
+    /// scope hears (`normalized`); then writes the version the fields now need (editing §10.1).
     public static func normalize(_ project: Project, freeze: [String: Freeze] = [:], changedWords: Set<String> = []) throws -> Project {
         var result = project
         if !project.edits.cutEdges.isEmpty {
-            let cut = Set(project.edits.cutWordIds)
+            let cut = Set(project.edits.cutWordIds), rate = clockRate(project)
             var kept: [String: Double] = [:]
             for recording in recordings(project) {
-                kept.merge(normalized(project.edits.cutEdges, words: recording.words, cutWordIds: cut, freeze: freeze[recording.key] ?? Freeze(),
-                                      changedWords: changedWords)) { first, _ in first }
+                kept.merge(normalized(project.edits.cutEdges, words: recording.words, cutWordIds: cut, sampleRate: rate,
+                                      freeze: freeze[recording.key] ?? Freeze(), changedWords: changedWords)) { first, _ in first }
             }
             result.edits.cutEdges = kept
         }
@@ -281,15 +300,29 @@ public enum CutEdges {
         }
     }
 
-    /// §3.4: whether a paid scope's inputs count the key between `a` and `b` (either word inside it) and none of
-    /// `changedWords` at this boundary lies inside it, so dropping the key would change them.
-    static func held(_ a: TimedWord, _ b: TimedWord, freeze: Freeze, positions: [String: Int], changedWords: Set<String>) -> Bool {
+    /// §3.4: whether a paid scope counts `key`, the edge between `a` and `b` (either word inside the scope), and keeping it
+    /// changes nothing the scope hears. None of `changedWords` at this boundary lies inside the scope, and at the scope's own
+    /// edge (one word outside) either:
+    /// - the scope plans its clip alone and its own edge word is in `cutWordIds` after the commit. The clip's plan cuts the
+    ///   outside word whatever cutWordIds says, so with both words cut the key never applied to the clip, and it does not
+    ///   after the outside word is restored either;
+    /// - or the key lies on the outside word's side of the word edge, jsRound(key·R) ≤ jsRound(b·R) when `a` is outside and
+    ///   ≥ when `b` is. The scope's plan cuts its outside word up to that edge (a clip's always, the full take's while the
+    ///   word is cut), so such a key changes nothing there. A key on the kept word's side moved the scope's own edge while
+    ///   its word was cut, so it goes, and the scope's paid work is stale. A selection outside every clip plans the full
+    ///   take, where a key applies whenever exactly one of its words is cut, so it keeps this test alone.
+    static func held(_ a: TimedWord, _ b: TimedWord, key: Double, sampleRate: Double, cutWordIds: Set<String>, freeze: Freeze,
+                     positions: [String: Int], changedWords: Set<String>) -> Bool {
         freeze.paidScopes.contains { scope in
             guard let low = positions[scope.startWordId], let high = positions[scope.endWordId],
                   let first = positions[a.id], let second = positions[b.id] else { return false }
             let firstInside = low <= first && first <= high, secondInside = low <= second && second <= high
             guard firstInside || secondInside else { return false }
-            return !((firstInside && changedWords.contains(a.id)) || (secondInside && changedWords.contains(b.id)))
+            if (firstInside && changedWords.contains(a.id)) || (secondInside && changedWords.contains(b.id)) { return false }
+            if firstInside && secondInside { return true }
+            if scope.plan == .clip && cutWordIds.contains(firstInside ? a.id : b.id) { return true }
+            let keySample = EditingPrimitives.jsRound(key * sampleRate), edge = EditingPrimitives.jsRound((a.end + b.start) / 2 * sampleRate)
+            return firstInside ? keySample >= edge : keySample <= edge
         }
     }
 

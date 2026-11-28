@@ -1,0 +1,25 @@
+{
+  "schema": "voxclip-editing-fixture/1",
+  "id": "cut-edges/paid-scope-restore-word-edge-pin-44k",
+  "kind": "cut-edges",
+  "origin": "voxclip",
+  "source": "doc/spec/editing.md §5.10 (CutEdges.seat, normalize, the planner override)",
+  "description": "A Use word edge pin at a paid scope over w3, then w2 restored, on a 44.1 kHz clock: b = 1.205 s is the half-sample 53140.5, so the pin stores 53141/44100, a little past b. Keys are compared with b in samples, so the pin, on the same sample as the scope's own edge, stays.",
+  "input": {
+    "durationSeconds": 3,
+    "sampleRate": 44100,
+    "envelope": {
+      "generator": "levels-v1",
+      "frames": 300,
+      "sampleRate": 16000,
+      "base": 0.001953125,
+      "runs": [[30, 189, 0.5], [79, 81, 0.0625], [119, 121, 0.0625]]
+    },
+    "words": [{"id": "w1", "start": 0.3, "end": 0.8}, {"id": "w2", "start": 0.8, "end": 1.2}, {"id": "w3", "start": 1.21, "end": 1.9}],
+    "cutWordIds": [],
+    "existing": {"w3": 1.2050113378684808},
+    "freeze": {"paidScopes": [["w3", "w3"]]},
+    "changedWordIds": ["w2"]
+  },
+  "expected": {"cutEdges": {"w3": 1.2050113378684808}, "offerCount": 0, "frozen": 0, "cuts": []}
+}

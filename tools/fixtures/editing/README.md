@@ -10,7 +10,7 @@ npm run generate   # write every fixture and delete stale ones
 npm run check      # regenerate in memory; exit 1 if any committed file differs (for CI)
 ```
 
-The generator refuses to run under a Turkish, Azeri or Lithuanian default locale, because the reference lower-cases with the host locale. It also runs self-checks before writing: `toFixed1` against JavaScript `toFixed` on 200,000 values, the EditPlan invariants on 300 random plans, VoxClip and VoxConvo session agreement when no clip is involved, and the fade gains against the reference renderer.
+The generator refuses to run under a Turkish, Azeri or Lithuanian default locale, because the reference lower-cases with the host locale. It also runs self-checks before writing: `toFixed1` against JavaScript `toFixed` on 200,000 values, the EditPlan invariants on 300 random plans, the exhaustive cut edge hold check (`lib/holdcheck.mjs`: a paid scope's identity changes exactly when its planned cuts do, over every 1-3 toggle sequence on small projects), VoxClip and VoxConvo session agreement when no clip is involved, and the fade gains against the reference renderer.
 
 ## Layout
 
@@ -23,6 +23,7 @@ The generator refuses to run under a Turkish, Azeri or Lithuanian default locale
 | `lib/voxclip.mjs` | The VoxClip-defined rules in JavaScript: range-layer session reducer, `cleanWords`, `tightenIntoSound`, `findUnlabeledSpeech`, the import pipeline, project plans, and the VoxConvo session reducer used for comparison |
 | `lib/audio.mjs` | The `vox-take-v1` synthetic audio generator and the `levels-v1` envelope |
 | `lib/cutedges.mjs` | Cut edges seated in the quiet (editing §5.10): the seat, normalize, the planner override, the stored-edge validation rule and the v8 frame version |
+| `lib/holdcheck.mjs` | The exhaustive self-check of normalize's hold at paid scopes (editing §5.10 "Proof") |
 | `lib/format.mjs` | Deterministic JSON formatting (two-space indent; short arrays and objects inline) |
 
 ## Changing behaviour

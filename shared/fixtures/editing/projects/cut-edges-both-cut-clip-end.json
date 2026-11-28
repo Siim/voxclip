@@ -1,0 +1,26 @@
+{
+  "schema": "voxclip-editing-fixture/1",
+  "id": "projects/cut-edges-both-cut-clip-end",
+  "kind": "cut-edge-project",
+  "origin": "voxclip",
+  "source": "doc/spec/editing.md §5.10 and §10.1 (the v8 frame)",
+  "description": "The mirror at the clip's end: the clip ends at w2, which is cut with its w2|w3 key at 0.95, inside w2 before the word edge 1.05. With paid work over the clip, cutting w3 just outside it keeps the key and the clip's cuts stay the same.",
+  "input": {
+    "projectPath": "shared/fixtures/music/music-project.voxclip",
+    "set": [
+      {"path": "/edits/clips/0/endWordId", "value": "w2"},
+      {"path": "/schemaVersion", "value": 8},
+      {"path": "/edits/cutEdges", "value": {"w3": 0.95}},
+      {"path": "/edits/cutWordIds", "value": ["w2"]}
+    ],
+    "clip": "clip-main",
+    "commit": {"toggle": "w3", "freeze": {"paidScopes": [["w1", "w2"]]}}
+  },
+  "expected": {
+    "valid": true,
+    "writtenVersion": 8,
+    "edgeSamples": [45600],
+    "clipCuts": [[0, 8640], [31200, 336000]],
+    "committed": {"cutEdges": {"w3": 0.95}, "writtenVersion": 8, "edgeSamples": [], "clipCuts": [[0, 8640], [31200, 336000]]}
+  }
+}

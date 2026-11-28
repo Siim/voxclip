@@ -93,7 +93,7 @@ public sealed partial class EditorViewModel
     /// <summary>What keeps a boundary at today's padding (editing §5.10 "Frozen boundaries"), by recording key:
     /// - every Voice Lab segment's replace range, enabled or not, in its recording's local seconds;
     /// - the word ranges of paid or open work (<see cref="PaidCutEdgeScopes"/>) in the first recording, the one Rewrite voices, a full
-    ///   take as every word of it;
+    ///   take as every word of it, each with the plan its work is heard through;
     /// - while any of those is held, every later recording: its words have no position in Rewrite's scoped inputs, so its cuts and
     ///   edges count in every scope (<see cref="ProjectVoiceTakeIdentity.RewriteInputs"/>).</summary>
     internal IReadOnlyDictionary<string, CutEdges.Freeze> CutEdgeFreeze(Project project)
@@ -102,7 +102,7 @@ public sealed partial class EditorViewModel
         var result = new Dictionary<string, CutEdges.Freeze>(StringComparer.Ordinal);
         if (recordings.Count == 0) return result;
         var voice = new Dictionary<string, List<TimeRange>>(StringComparer.Ordinal);
-        var paid = new Dictionary<string, List<ClipWordRange>>(StringComparer.Ordinal);
+        var paid = new Dictionary<string, List<CutEdges.PaidScope>>(StringComparer.Ordinal);
         var clock = ProjectClock.Build(project);
         double rate = clock.SampleRate;
         foreach (var segment in project.VoiceLab.Segments)
@@ -113,9 +113,9 @@ public sealed partial class EditorViewModel
         }
         var primary = recordings[0];
         var scopes = PaidCutEdgeScopes(project);
-        foreach (var scope in scopes)
-            if (primary.Words.Count > 0 && (scope ?? (0, primary.Words.Count - 1)) is var range && range.Upper < primary.Words.Count)
-                Add(paid, primary.Key, new ClipWordRange(primary.Words[range.Lower].Id, primary.Words[range.Upper].Id));
+        foreach (var (words, plan) in scopes)
+            if (primary.Words.Count > 0 && (words ?? (0, primary.Words.Count - 1)) is var range && range.Upper < primary.Words.Count)
+                Add(paid, primary.Key, new CutEdges.PaidScope(primary.Words[range.Lower].Id, primary.Words[range.Upper].Id, plan));
         if (scopes.Count > 0)
             foreach (var recording in recordings.Skip(1)) Add(voice, recording.Key, new TimeRange(-double.MaxValue, double.MaxValue));
         foreach (var key in voice.Keys.Union(paid.Keys))
@@ -130,13 +130,14 @@ public sealed partial class EditorViewModel
     }
 
     /// <summary>The word ranges (positions in <c>project.Transcript</c>, as <see cref="ProjectVoiceTakeIdentity.RewriteInputs"/> reads
-    /// them) whose inputs paid or open work is made from; null is the full take. They are a clip with a whole-clip revoice or a lip
-    /// sync, an open Rewrite (paid or not: an edge moving at its scope's edge would set its proposal aside), and a Rewrite's paid
-    /// takes saved beside the project.</summary>
-    internal IReadOnlyList<(int Lower, int Upper)?> PaidCutEdgeScopes(Project project)
+    /// them) whose inputs paid or open work is made from, null for the full take, with the plan the work is heard through: its clip's
+    /// for a clip and a selection inside one, the full take's otherwise. They are a clip with a whole-clip revoice or a lip sync, an
+    /// open Rewrite (paid or not: an edge moving at its scope's edge would set its proposal aside), and a Rewrite's paid takes saved
+    /// beside the project.</summary>
+    internal IReadOnlyList<((int Lower, int Upper)? Words, CutEdges.ScopePlan Plan)> PaidCutEdgeScopes(Project project)
     {
         IReadOnlyList<TimedWord> words = project.Transcript?.Words ?? [];
-        var scopes = new List<(int Lower, int Upper)?>();
+        var scopes = new List<((int Lower, int Upper)? Words, CutEdges.ScopePlan Plan)>();
         if (words.Count == 0) return scopes;
         var positions = new Dictionary<string, int>(StringComparer.Ordinal);
         for (var index = 0; index < words.Count; index++) positions.TryAdd(words[index].Id, index);
@@ -144,26 +145,29 @@ public sealed partial class EditorViewModel
             id is not null && project.Edits.Clips.FirstOrDefault(clip => clip.Id == id) is { } clip &&
             positions.TryGetValue(clip.StartWordId, out var lower) && positions.TryGetValue(clip.EndWordId, out var upper) && lower <= upper
                 ? (lower, upper) : null;
-        // The scope's word range as rewriteInputs reads it: a selection takes in the clip it sits in. False when the clip is gone.
-        bool Bounds(RewriteScope scope, string? clipId, out (int Lower, int Upper)? range)
+        // The scope's word range as rewriteInputs reads it and its plan: a selection takes in the clip it sits in and is heard through
+        // that clip's plan. False when the clip is gone.
+        bool Bounds(RewriteScope scope, string? clipId, out ((int Lower, int Upper)? Words, CutEdges.ScopePlan Plan) range)
         {
-            range = null;
-            if (scope.ClipId is { } id) { range = ClipBounds(id); return range is not null; }
+            range = (null, CutEdges.ScopePlan.FullTake);
+            if (scope.ClipId is { } id) { range = (ClipBounds(id), CutEdges.ScopePlan.Clip); return range.Words is not null; }
             if (scope is not { First: int first, Last: int last }) return true;
             if (first < 0 || last < first || last >= words.Count) return false;
-            range = ClipBounds(clipId) is { } enclosing ? (Math.Min(first, enclosing.Lower), Math.Max(last, enclosing.Upper)) : (first, last);
+            range = ClipBounds(clipId) is { } enclosing
+                ? ((Math.Min(first, enclosing.Lower), Math.Max(last, enclosing.Upper)), CutEdges.ScopePlan.Clip)
+                : ((first, last), CutEdges.ScopePlan.FullTake);
             return true;
         }
         foreach (var record in project.VoiceLab.WholeClipRevoices ?? [])
-            if (record.ClipId == WholeClipRevoice.FullTakeId) scopes.Add(null);
-            else if (ClipBounds(record.ClipId) is { } range) scopes.Add(range);
+            if (record.ClipId == WholeClipRevoice.FullTakeId) scopes.Add((null, CutEdges.ScopePlan.FullTake));
+            else if (ClipBounds(record.ClipId) is { } range) scopes.Add((range, CutEdges.ScopePlan.Clip));
         var clipRanges = project.Edits.Clips.Select(clip => ClipBounds(clip.Id)).OfType<(int Lower, int Upper)>().ToArray();
         foreach (var segment in project.VoiceLab.Segments.Where(segment => segment.Candidates.Any(candidate => candidate.Recipe?.Video.Mode == VoiceLabVideoMode.Lipsync)))
         {
             if (!positions.TryGetValue(segment.Replace.FirstWordId, out var position)) continue;
             var holding = clipRanges.Where(range => range.Lower <= position && position <= range.Upper).ToArray();
-            if (holding.Length == 0) scopes.Add(null);
-            else foreach (var range in holding) scopes.Add(range);
+            if (holding.Length == 0) scopes.Add((null, CutEdges.ScopePlan.FullTake));
+            else foreach (var range in holding) scopes.Add((range, CutEdges.ScopePlan.Clip));
         }
         foreach (var session in openRewrites.Where(session => session.IsOpen))
             if (Bounds(session.IdentityScope, session.IdentityClipId, out var range)) scopes.Add(range);
