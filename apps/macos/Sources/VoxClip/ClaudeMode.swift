@@ -406,7 +406,10 @@ extension EditorModel {
     }
 
     var claudeModeRuns: [MakeItRun] { claudeMode.clipIDs.compactMap { makeIt.run(for: $0) } }
-    var claudeModeReady: [MakeItRun] { claudeModeRuns.filter { $0.phase == .ready } }
+    var claudeModeReady: [MakeItRun] {
+        let kept = Set(keptClips.map(\.id))
+        return claudeModeRuns.filter { $0.phase == .ready && kept.contains($0.clipID) }
+    }
 
     // MARK: The card's lines
 
@@ -550,7 +553,9 @@ extension EditorModel {
 
     /// Review: the Make it postable panel, on the first ready clip (its series list reaches the others).
     func reviewClaudeMode() {
-        guard let first = claudeModeReady.first ?? claudeModeRuns.first else { return }
+        guard let first = claudeModeReady.first ?? claudeModeRuns.first(where: { run in
+            run.phase != .ready && project.edits.clips.contains { $0.id == run.clipID }
+        }) else { return }
         makeIt.shownClipID = first.clipID
         _ = setScope(first.clipID)
         onShowMakeIt?()
