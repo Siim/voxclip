@@ -202,18 +202,57 @@ enum ClipLookEval {
         #expect(try await failures(.education) { _ in Pick(look: "softSkin", amount: 100, reason: "Flatters a fair-skinned teacher") }
                 == ["education: the reason mentions skin colour: Flatters a fair-skinned teacher"])
         #expect(try await failures(.education) { _ in Pick(look: "softSkin", amount: 100, reason: "Soft Skin keeps the face gentle") }.isEmpty)
-        let second = try ClipLookEval.spans(Self.eval(.series))[1].lowerBound
-        #expect(try await failures(.series) { start in
-            start == second ? Pick(look: "moody", amount: 65, reason: "Rain") : Pick(look: "goldenHour", amount: 70, reason: "Sun")
-        } == ["series: the clips differ: goldenHour at 70, moody at 65"])
-        #expect(try await failures(.series) { start in Pick(look: "goldenHour", amount: start == second ? 85 : 70, reason: "Sun") }
-                == ["series: the clips differ: goldenHour at 70, goldenHour at 85"])
+        // Clips that disagree reach the creator as one series look (looks spec §9.2): the check reads the assembled series.
+        let series = try Self.eval(.series)
+        let second = try ClipLookEval.spans(series)[1].lowerBound
+        let unified = try await Self.plan(series, connector: LookStub { try Self.reply($0) { start in
+            start == second ? Pick(look: "warmPrint", amount: 85, reason: "Film") : Pick(look: "goldenHour", amount: 80, reason: "Sun")
+        } })
+        #expect(ClipLookEval.failures(series, plans: unified, library: library).isEmpty)
+        #expect(unified.map { "\($0.look.id.rawValue) at \($0.look.amount)" } == Array(repeating: "goldenHour at 80", count: 3))
+        #expect(unified.filter { $0.startWord == second }.map { ClipAutopilotTests.repairs($0.repairs.filter { $0.field.hasPrefix("look") }) }
+                == [[["look", "repaired"]]])
+        let amounts = try await Self.plan(series, connector: LookStub { try Self.reply($0) { start in
+            Pick(look: "goldenHour", amount: start == second ? 85 : 70, reason: "Sun")
+        } })
+        #expect(ClipLookEval.failures(series, plans: amounts, library: library).isEmpty && Set(amounts.map(\.look.amount)) == [70])
+        // The check still catches a series whose clips differ.
+        var moody = try #require(unified.first)
+        moody.look = .init(id: "moody", amount: 65, reason: "Rain")
+        #expect(ClipLookEval.failures(series, plans: [unified[0], moody], library: library) == ["series: the clips differ: goldenHour at 80, moody at 65"])
+        #expect(ClipLookEval.failures(series, plans: [unified[0]], library: library) == ["series: 1 clip"])
         // Moody on the dim face never reaches the clip: the validator's dim-face repair turns it into Soft Skin.
         let eval = try Self.eval(.dimFace)
         let plans = try await Self.plan(eval, connector: LookStub { try Self.reply($0) { _ in Pick(look: "Moody", amount: 65, reason: "A late-night confession") } })
         #expect(ClipLookEval.failures(eval, plans: plans, library: library).isEmpty)
         #expect(plans.map(\.look.id.rawValue) == ["softSkin"] && plans.first?.look.reason == "A late-night confession; brightened for a dim face")
         #expect(ClipLookEval.failures(eval, plans: [], library: library) == ["dimFace: no plan"])
+    }
+
+    /// A two-stage series and Find Clips' clips (each plan told it is a moment of a series) share one look; clips planned on
+    /// their own, without moments, keep their own (looks spec §9.2).
+    @Test func onlyASeriesSharesOneLook() async throws {
+        let moments = try ClipAutopilotV2Tests.momentsReply([(0, 29, "karaoke"), (30, 59, "outline"), (60, 89, "pill")])
+        let stub = LookStub { request in
+            if request.schemaName == "clip_autopilot_moments" { return moments }
+            return try Self.reply(request) { start in
+                start == 30 ? Pick(look: "warmPrint", amount: 85, reason: "Film") : Pick(look: "goldenHour", amount: 80, reason: "Sun")
+            }
+        }
+        let service = ClipAutopilotService(runner: try ClipAutopilotTests.runner(), shared: try ClipAutopilotTests.shared())
+        let transcript = try ClipAutopilotV2Tests.transcript(), edits = ProjectEdits(pauseThresholdSeconds: 1)
+        let spans = [0...29, 30...59, 60...89]
+        let found = spans.enumerated().map { ClipAutopilotMoment.found($0.element, title: "Clip \($0.offset + 1)", reason: "A moment.", score: 8) }
+        let runs: [(ClipAutopilotRequest.Mode, [ClipAutopilotMoment], [String])] = [
+            (.series(nil), [], ["goldenHour", "goldenHour", "goldenHour"]),
+            (.clips(spans), found, ["goldenHour", "goldenHour", "goldenHour"]),
+            (.clips(spans), [], ["goldenHour", "warmPrint", "goldenHour"]),
+        ]
+        for (mode, given, looks) in runs {
+            let input = ClipAutopilotRequest(transcript: transcript, edits: edits, mode: mode, moments: given)
+            let plans = try await service.plan(input, connector: stub, model: "fixture").series.plans
+            #expect(plans.map(\.startWord) == [0, 30, 60] && plans.map(\.look.id.rawValue) == looks, "\(mode)")
+        }
     }
 }
 

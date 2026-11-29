@@ -222,8 +222,10 @@ public enum ClipAutopilotValidator {
 
     /// A series from its checked plans (nil where a plan failed, with the reason in `failures`): ranked by score, best
     /// first, ties in the moments' order. Only the best `postFirst` keeps that verdict; the others become `post`.
+    /// With `looks` (one series, not clips planned on their own) the clips share one look and amount (`sharingOneLook`);
+    /// `dimFaces` are the clips, by their index in `plans`, whose frames show a dim face.
     static func series(_ plans: [ClipAutopilotPlan?], moments: [ClipAutopilotMoment], failures: [Int: String],
-                       repairs: [ClipAutopilotPlan.Repair]) -> ClipAutopilotSeries {
+                       repairs: [ClipAutopilotPlan.Repair], oneLook looks: ClipLookLibrary? = nil, dimFaces: Set<Int> = []) -> ClipAutopilotSeries {
         var repairs = repairs
         for (index, plan) in plans.enumerated() where plan == nil {
             repairs.append(.init(field: "plans[\(index)]", action: .dropped, detail: failures[index] ?? "the plan has no words of the clip"))
@@ -234,6 +236,7 @@ public enum ClipAutopilotValidator {
             left.plan.score == right.plan.score ? left.order < right.order : left.plan.score > right.plan.score
         }
         var ranked: [ClipAutopilotPlan] = checked.map(\.plan)
+        if let looks { ranked = sharingOneLook(ranked, dimFaces: checked.map { dimFaces.contains($0.order) }, looks: looks) }
         var first = false
         for index in ranked.indices where ranked[index].verdict == .postFirst {
             if first {
@@ -243,6 +246,35 @@ public enum ClipAutopilotValidator {
             first = true
         }
         return ClipAutopilotSeries(plans: ranked, moments: moments, repairs: repairs)
+    }
+
+    /// One look and amount for a series' `ranked` plans (looks spec §9.2, ai.md §16.5): the look most clips chose, a tie
+    /// going to the best-ranked clip's, at the amount and with the reason of the best-ranked clip that chose it. A clip that
+    /// differs takes them (a repair on `look`, or on `lookAmount` when only the amount differs), keeps its own Fix, and keeps
+    /// only the alternatives from another category than its new look's. A dim-faced clip (`dimFaces`, in rank order) takes
+    /// Soft Skin in place of Moody or Teal & Amber, as `look` does. Clips that already agree are unchanged.
+    static func sharingOneLook(_ ranked: [ClipAutopilotPlan], dimFaces: [Bool], looks: ClipLookLibrary) -> [ClipAutopilotPlan] {
+        var votes: [ClipAutopilotPlan.LookPresetID: Int] = [:]
+        for plan in ranked { votes[plan.look.id, default: 0] += 1 }
+        guard let most = votes.values.max(), let pick = ranked.first(where: { votes[$0.look.id] == most })?.look else { return ranked }
+        let name = looks.look(pick.id.rawValue)?.label ?? pick.id.rawValue
+        return zip(ranked, dimFaces).map { plan, dimFace in
+            var target = ClipAutopilotPlan.Look(id: pick.id, amount: pick.amount, reason: pick.reason)
+            var detail = "the series shares one look; \(name) at \(pick.amount)"
+            if dimFace, dimFaceLooks.contains(pick.id), let soft = looks.look(dimFaceReplacement.rawValue) {
+                target = .init(id: dimFaceReplacement, amount: soft.plannerAmount, reason: brightened(pick.reason))
+                detail = "the series' \(name) darkens a dim face; \(soft.label)"
+            } else if plan.look.id == pick.id {
+                detail = "the series shares one amount; \(pick.amount)"
+            }
+            guard plan.look.id != target.id || plan.look.amount != target.amount else { return plan }
+            var changed = plan
+            let category = looks.look(target.id.rawValue)?.category
+            changed.look = .init(id: target.id, amount: target.amount, fix: plan.look.fix,
+                                 alternatives: plan.look.alternatives.filter { looks.look($0.rawValue)?.category != category }, reason: target.reason)
+            changed.repairs.append(.init(field: plan.look.id == target.id ? "lookAmount" : "look", action: .repaired, detail: detail))
+            return changed
+        }
     }
 
     struct Log {
@@ -562,15 +594,13 @@ public enum ClipAutopilotValidator {
         }
         var reason = text(value[ai: "lookReason"], limit: context.prompt.limits.maxReasonScalars, field: "lookReason", log: &log)
         let measured = (context.frames?.frames ?? []).compactMap(\.observation.light)
-        let faces = measured.compactMap(\.faceMedianLuma)
         var amount = 100
-        if dimFaceLooks.contains(.init(rawValue: look.id)), !faces.isEmpty,
-           ClipColorMeasure.median(faces) < library.measure.light.dimFaceLuma,
+        if dimFaceLooks.contains(.init(rawValue: look.id)), dimFace(context),
            let soft = library.visible.first(where: { $0.id == dimFaceReplacement.rawValue }) {
             log.repair("look", "\(look.label) darkens a dim face; \(soft.label)")
             look = soft
             amount = soft.plannerAmount
-            reason = reason.isEmpty ? "Brightened for a dim face" : reason + "; brightened for a dim face"
+            reason = brightened(reason)
         } else if look.id != ClipLook.original.rawValue, value[ai: "lookAmount"] != .null {
             if let given = value[ai: "lookAmount"].aiDouble, given.isFinite {
                 // Bounded before the Int conversion, which traps past Int.max; the result is the same within 40–100.
@@ -599,6 +629,17 @@ public enum ClipAutopilotValidator {
             alternatives.append(id)
         }
         return .init(id: .init(rawValue: look.id), amount: amount, fix: fix, alternatives: alternatives, reason: reason)
+    }
+
+    /// True when the median of the frames' measured face median lumas is under `Light.dimFaceLuma` (looks spec §9.5).
+    static func dimFace(_ context: ClipAutopilotContext) -> Bool {
+        let faces = (context.frames?.frames ?? []).compactMap(\.observation.light?.faceMedianLuma)
+        return !faces.isEmpty && ClipColorMeasure.median(faces) < context.prompt.library.measure.light.dimFaceLuma
+    }
+
+    /// The look's reason with the dim-face repair's words added.
+    static func brightened(_ reason: String) -> String {
+        reason.isEmpty ? "Brightened for a dim face" : reason + "; brightened for a dim face"
     }
 
     /// The visible look `name` names by its ID or label, ignoring case and non-letters, or by an alias.

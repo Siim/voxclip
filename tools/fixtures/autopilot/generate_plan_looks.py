@@ -21,6 +21,20 @@ shape or null when unmeasured), and the plan's look with the repairs the validat
 - lookAlternatives: each matched as the look is; an unknown one, one equal to the look, a repeat, or one past the second is
   dropped (lookAlternatives[i]). An absent or non-list value is no alternatives.
 
+seriesCases are a series' checked clip plans (looks spec section 9.2: a series shares one look and amount; the Fix is per
+clip). Each clip is its score, whether its frames show a dim face, and its checked look, in the moments' order; null is a
+clip plan that failed. oneSeries false is a 'clips' request without Find Clips' moments, whose clips are planned on their
+own and keep their looks. The expectation is the plans in rank order (score, best first, ties in the moments' order), each
+with its look and the repairs the series adds, as sorted [field, action] pairs. The rule:
+
+- The series look is the one most clips chose; a tie goes to the look of the best-ranked clip among the tied ones. Its
+  amount and reason are those of the best-ranked clip that chose it. A failed clip plan has no say.
+- A clip whose look or amount differs takes the series look, amount and reason (a repair on look, or on lookAmount when only
+  the amount differs), keeps its own lookFix, and keeps only those of its alternatives from another category than its new
+  look's (so the series look itself goes). A clip that already agrees keeps everything, its reason included.
+- A dim-faced clip never takes Moody or Teal & Amber from the series: it takes Soft Skin at its planner amount with the
+  series reason and the dim-face words added, as the dim-face repair does; a clip already there is unchanged.
+
 Swift ClipAutopilotLookTests and C# ClipAutopilotLookTests replay every case. Deterministic; run from anywhere.
 """
 import hashlib
@@ -151,21 +165,100 @@ CASES = [
 ]
 
 
+def brightened(reason):
+    return f'{reason}; {DIM_FACE_REASON}' if reason else DIM_FACE_REASON[0].upper() + DIM_FACE_REASON[1:]
+
+
+def series(clips, one_series):
+    """The plans of a series in rank order, each (clip index, look, repairs), by the rule in the docstring."""
+    checked = [(order, clip) for order, clip in enumerate(clips) if clip is not None]
+    ranked = sorted(checked, key=lambda item: (-item[1]['score'], item[0]))
+    if not one_series or not ranked:
+        return [(order, clip['look'], []) for order, clip in ranked]
+    votes = {}
+    for _, clip in ranked:
+        votes[clip['look']['id']] = votes.get(clip['look']['id'], 0) + 1
+    most = max(votes.values())
+    pick = next(clip['look'] for _, clip in ranked if votes[clip['look']['id']] == most)
+    plans = []
+    for order, clip in ranked:
+        own = clip['look']
+        target = {'id': pick['id'], 'amount': pick['amount'], 'reason': pick['reason']}
+        if clip['dimFace'] and target['id'] in DIM_FACE_LOOKS:
+            soft = BY_ID[DIM_FACE_REPLACEMENT]
+            target = {'id': soft['id'], 'amount': soft['planner']['amount'], 'reason': brightened(pick['reason'])}
+        if own['id'] == target['id'] and own['amount'] == target['amount']:
+            plans.append((order, own, []))
+            continue
+        category = BY_ID[target['id']]['category']
+        alternatives = [item for item in own['alternatives'] if BY_ID[item]['category'] != category]
+        look = {'id': target['id'], 'amount': target['amount'], 'fix': own['fix'], 'alternatives': alternatives, 'reason': target['reason']}
+        plans.append((order, look, [['look' if own['id'] != target['id'] else 'lookAmount', 'repaired']]))
+    return plans
+
+
+def clip(score, look, amount, reason, alternatives=(), fix=False, dim_face=False):
+    return {'score': score, 'dimFace': dim_face,
+            'look': {'id': look, 'amount': amount, 'fix': fix, 'alternatives': list(alternatives), 'reason': reason}}
+
+
+SERIES_CASES = [
+    # The lead's live run (2026-11-29): goldenHour 80, warmPrint 85, goldenHour 80 came back for a three-clip travel series.
+    ('a-series-that-disagrees-takes-the-look-most-clips-chose', True, [
+        clip(7, 'warmPrint', 85, 'A film memory of the trail', ['goldenHour', 'naturalBoost'], fix=True),
+        clip(8, 'goldenHour', 80, 'Warm morning light on the trail', ['warmPrint', 'cleanPop']),
+        clip(6, 'goldenHour', 70, 'Late sun over the valley', ['peachTone', 'cinematicSoft']),
+    ]),
+    ('a-tie-goes-to-the-best-ranked-clips-look', True, [
+        clip(9, 'goldenHour', 80, 'Sunlit', ['warmPrint']),
+        clip(9, 'moody', 65, 'Rain on the window', ['bw', 'tealAmber']),
+        clip(5, 'goldenHour', 75, 'Evening sun'),
+        clip(7, 'moody', 60, 'A grey morning', ['softBW']),
+    ]),
+    ('a-series-that-agrees-is-unchanged', True, [
+        clip(8, 'goldenHour', 80, 'Warm trail light', ['warmPrint']),
+        clip(7, 'goldenHour', 80, 'The same sun', ['cleanPop'], fix=True),
+        clip(6, 'goldenHour', 80, 'Late sun'),
+    ]),
+    ('a-failed-clip-plan-has-no-say', True, [
+        None,
+        clip(7, 'warmPrint', 85, 'A film memory', ['naturalBoost']),
+        clip(8, 'goldenHour', 80, 'Warm trail light'),
+    ]),
+    ('a-dim-faced-clip-never-takes-a-darkening-look', True, [
+        clip(9, 'moody', 65, 'A night story', ['softBW']),
+        clip(8, 'softSkin', 100, 'A quiet confession; brightened for a dim face', dim_face=True),
+        clip(7, 'warm', 100, 'Candlelight', ['bw', 'cinematicSoft'], dim_face=True),
+    ]),
+    ('clips-planned-on-their-own-keep-their-looks', False, [
+        clip(7, 'warmPrint', 85, 'A film memory'),
+        clip(8, 'goldenHour', 80, 'Warm trail light'),
+    ]),
+]
+
+
 def main():
     cases = []
     for identity, frames, reply in CASES:
         look, repairs = checked(reply, frames)
         cases.append({'id': identity, 'reply': reply, 'frames': frames, 'expect': {'look': look, 'repairs': repairs}})
+    series_cases = []
+    for identity, one_series, clips in SERIES_CASES:
+        plans = [{'clip': order, 'look': look, 'repairs': sorted(repairs)} for order, look, repairs in series(clips, one_series)]
+        series_cases.append({'id': identity, 'oneSeries': one_series, 'clips': clips, 'expect': {'plans': plans}})
     document = {
         'schema': 'voxclip-autopilot-look-cases/1',
         'description': 'How the planner validator reads the reply\'s look (looks spec 2026-11-28, sections 9.1, 9.4 and 9.5). '
                        'Generated by tools/fixtures/autopilot/generate_plan_looks.py from shared/looks/clip-looks.json; Swift '
                        'and C# ClipAutopilotLookTests replay every case. frames null: the request carried none; a null frame '
-                       'entry: a sheet frame without measured light. repairs are sorted [field, action] pairs.',
+                       'entry: a sheet frame without measured light. repairs are sorted [field, action] pairs. seriesCases: a '
+                       'series\' checked clip plans in the moments\' order (null: the plan failed) and the plans in rank order '
+                       'once the series shares one look and amount (section 9.2); oneSeries false: clips planned on their own.',
         'sources': {'shared/looks/clip-looks.json': hashlib.sha256(LOOKS_PATH.read_bytes().replace(b'\r\n', b'\n')).hexdigest()},
         'dimFaceLooks': list(DIM_FACE_LOOKS),
         'dimFaceReplacement': DIM_FACE_REPLACEMENT,
         'cases': cases,
+        'seriesCases': series_cases,
     }
     DESTINATION.write_text(json.dumps(document, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
 

@@ -83,6 +83,63 @@ import Testing
         }
     }
 
+    /// A series shares one look and amount, the Fix per clip (looks spec §9.2): every `seriesCases` case, each clip a checked
+    /// plan with the case's score and look, the clip's index in its start word.
+    @Test func aSeriesSharesOneLookAndAmount() throws {
+        let fixture = try Self.fixture()
+        let library = try ClipLookLibrary.load(shared: try ClipAutopilotTests.shared())
+        let base = try #require(ClipAutopilotValidator.plan(try ClipAutopilotV2Tests.vector("corrections")[ai: "reply"],
+                                                            context: try ClipAutopilotV2Tests.context(scope: 0...29)))
+        func look(_ value: JSONValue) -> ClipAutopilotPlan.Look {
+            .init(id: .init(rawValue: value[ai: "id"].aiString ?? ""), amount: value[ai: "amount"].aiInt ?? 0, fix: value[ai: "fix"].aiBool ?? false,
+                  alternatives: value[ai: "alternatives"].aiArray.compactMap(\.aiString).map(ClipAutopilotPlan.LookPresetID.init(rawValue:)),
+                  reason: value[ai: "reason"].aiString ?? "")
+        }
+        let cases = fixture[ai: "seriesCases"].aiArray
+        #expect(cases.count == 6)
+        for item in cases {
+            let id = item[ai: "id"].aiString ?? ""
+            let clips = item[ai: "clips"].aiArray
+            let plans: [ClipAutopilotPlan?] = clips.enumerated().map { index, clip in
+                guard clip != .null else { return nil }
+                var plan = base
+                plan.startWord = index * 10; plan.endWord = index * 10 + 9
+                plan.score = clip[ai: "score"].aiInt ?? 0; plan.verdict = .post; plan.repairs = []
+                plan.look = look(clip[ai: "look"])
+                return plan
+            }
+            let failures = Dictionary(uniqueKeysWithValues: plans.indices.filter { plans[$0] == nil }.map { ($0, "the plan failed: timeout") })
+            let dimFaces = Set(clips.indices.filter { clips[$0][ai: "dimFace"].aiBool == true })
+            let series = ClipAutopilotValidator.series(plans, moments: [], failures: failures, repairs: [],
+                                                       oneLook: item[ai: "oneSeries"].aiBool == true ? library : nil, dimFaces: dimFaces)
+            let expected = item[ai: "expect"][ai: "plans"].aiArray
+            #expect(series.plans.map { $0.startWord / 10 } == expected.compactMap { $0[ai: "clip"].aiInt }, "\(id)")
+            for (plan, want) in zip(series.plans, expected) {
+                #expect(plan.look == look(want[ai: "look"]), "\(id) clip \(plan.startWord / 10): \(plan.look)")
+                #expect(ClipAutopilotTests.repairs(plan.repairs) == ClipAutopilotTests.expected(want[ai: "repairs"]), "\(id) clip \(plan.startWord / 10)")
+            }
+        }
+    }
+
+    /// The series' repair lines name what the clip now has, as the look's other repairs do.
+    @Test func aClipTheSeriesChangesSaysSo() throws {
+        let library = try ClipLookLibrary.load(shared: try ClipAutopilotTests.shared())
+        var base = try #require(ClipAutopilotValidator.plan(try ClipAutopilotV2Tests.vector("corrections")[ai: "reply"],
+                                                            context: try ClipAutopilotV2Tests.context(scope: 0...29)))
+        base.verdict = .post; base.repairs = []
+        func plan(_ start: Int, _ score: Int, _ look: ClipAutopilotPlan.Look) -> ClipAutopilotPlan {
+            var plan = base; plan.startWord = start; plan.endWord = start + 9; plan.score = score; plan.look = look
+            return plan
+        }
+        let series = ClipAutopilotValidator.series([
+            plan(0, 9, .init(id: "moody", amount: 65, reason: "Night")), plan(10, 8, .init(id: "warmPrint", amount: 85, reason: "Film")),
+            plan(20, 7, .init(id: "moody", amount: 60, reason: "Rain")), plan(30, 6, .init(id: "warm", reason: "Candles")),
+        ], moments: [], failures: [:], repairs: [], oneLook: library, dimFaces: [3])
+        #expect(series.plans.map(\.repairs) == [[], [.init(field: "look", action: .repaired, detail: "the series shares one look; Moody at 65")],
+                                                [.init(field: "lookAmount", action: .repaired, detail: "the series shares one amount; 65")],
+                                                [.init(field: "look", action: .repaired, detail: "the series' Moody darkens a dim face; Soft Skin")]])
+    }
+
     /// Plan version 5 keeps the look's amount, Fix and alternatives; a version 4 plan reads with the whole look, no Fix and no
     /// alternatives, and its four look IDs are looks of the library.
     @Test func aVersionFourPlanReadsWithTheWholeLook() throws {
