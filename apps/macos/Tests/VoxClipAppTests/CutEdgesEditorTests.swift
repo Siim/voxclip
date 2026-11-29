@@ -1,6 +1,7 @@
 #if DEBUG
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import VoxClipCore
 @testable import VoxClipMedia
@@ -192,6 +193,94 @@ private actor CutEdgeTestSettings: SettingsStore {
             try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(saved), to: url)
             #expect(try cutW2(app, project) == (takes > 0 ? [:] : ["w3": 1.205]), "saved proposal with \(takes) paid takes")
             RewriteSavedProposalStore.remove(url)
+        }
+    }
+
+    /// Restoring cut w2 beside a whole-clip revoice of the clip over w3, through the editor's commit: a w3 key on w2's side
+    /// of the clip's edge 1.30 stays and the revoice stays current; one inside w3 moved the clip's edge, so it goes and the
+    /// revoice is stale. Undo brings the key back either way.
+    @Test func restoringACutBesidePaidWorkHoldsOnlyAnOutsideKey() throws {
+        let app = try app()
+        defer { try? FileManager.default.removeItem(at: app.locations.root) }
+        let shared = try SharedResources.locate()
+        let revoiced = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/voice-lab/whole-clip-revoice-project.voxclip")))
+        var record = try #require(revoiced.voiceLab.wholeClipRevoices?.first)
+        record.clipId = "c3"
+        let scope = RewriteScope.clip("c3")
+        for (key, held) in [(1.205, true), (1.405, false)] {
+            var project = try Self.projectWithClip()
+            project.edits.cutWordIds = ["w2"]
+            project.edits.cutEdges = ["w3": key]
+            project.schemaVersion = 8
+            project.voiceLab.wholeClipRevoices = [record]
+            let (model, undo) = editor(app, project: project, levels: Self.lateBoundary)
+            defer { model.close() }
+            let before = model.project
+            model.selectedWordIDs = ["w2"]
+            step(undo) { model.cutSelection(restore: true) }
+            #expect(model.project.edits.cutWordIds.isEmpty, "key \(key)")
+            #expect(model.project.edits.cutEdges == (held ? ["w3": key] : [:]), "key \(key)")
+            #expect((model.project.voiceTakeIdentity(scope: scope, enclosingClipID: nil) == before.voiceTakeIdentity(scope: scope, enclosingClipID: nil)) == held,
+                    "key \(key)")
+            undo.undo()
+            #expect(model.project.edits == before.edits, "key \(key)")
+        }
+    }
+
+    /// Cutting w1 just outside paid work that starts at cut w2, whose w1|w2 key 0.905 lies inside w2 (past the word edge
+    /// 0.80), through the editor's commit. The key is held only where the editor gives the work its clip's plan: a clip's
+    /// whole-clip revoice or saved proposal over w2-w3, and a Rewrite of a selection inside that clip, keep the key and their
+    /// identity, because the clip's plan cut w1 and w2 both before the commit. A Rewrite of a selection outside every clip is
+    /// heard through the full take, where the key kept w2's head audible and the cut closes it, so the key goes. An open
+    /// Rewrite with no takes yet is not paid work (spec §3.2b), so it holds nothing whatever its plan.
+    @Test func cuttingBesideACutEdgeWordHoldsTheKeyOnlyForAClipPlan() throws {
+        let app = try app()
+        defer { try? FileManager.default.removeItem(at: app.locations.root) }
+        let shared = try SharedResources.locate()
+        let revoiced = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/voice-lab/whole-clip-revoice-project.voxclip")))
+        var record = try #require(revoiced.voiceLab.wholeClipRevoices?.first)
+        record.clipId = "c23"
+        func project(clip: Bool) throws -> Project {
+            var project = try Self.project(cut: ["w2"])
+            if clip { project.edits.clips = [ClipRange(id: "c23", startWordId: "w2", endWordId: "w3")] }
+            project.edits.cutEdges = ["w2": 0.905]
+            project.schemaVersion = 8
+            return project
+        }
+        struct Case {
+            let name: String, clip: Bool, scope: RewriteScope, enclosing: String?, held: Bool
+            var revoiced = false
+            var prepare: @MainActor (EditorModel) -> Void = { _ in }
+            var saved: String?
+        }
+        let cases = [
+            Case(name: "whole-clip revoice", clip: true, scope: .clip("c23"), enclosing: nil, held: true, revoiced: true),
+            Case(name: "saved clip proposal", clip: true, scope: .clip("c23"), enclosing: nil, held: true, saved: "clip:c23"),
+            Case(name: "open selection outside every clip", clip: false, scope: .selection(1...2), enclosing: nil, held: false,
+                 prepare: { $0.rewrite = RewriteSession(editor: $0, scope: .selection(1...2), envelope: nil, connector: nil) }),
+            Case(name: "saved selection outside every clip", clip: false, scope: .selection(1...2), enclosing: nil, held: false, saved: "selection:1-2:"),
+            Case(name: "open selection inside the clip, no takes yet", clip: true, scope: .selection(1...1), enclosing: "c23", held: false,
+                 prepare: { $0.rewrite = RewriteSession(editor: $0, scope: .selection(1...1), envelope: nil, connector: nil, forClipID: "c23") }),
+            Case(name: "saved selection inside the clip", clip: true, scope: .selection(1...1), enclosing: "c23", held: true, saved: "selection:1-1:c23"),
+        ]
+        for test in cases {
+            var start = try project(clip: test.clip)
+            if test.revoiced { start.voiceLab.wholeClipRevoices = [record] }
+            let saved = try test.saved.map { try savePaidProposal(app, start, scope: $0, rewriteScope: test.scope, clip: test.enclosing) }
+            defer { saved.map { RewriteSavedProposalStore.remove($0.0) } }
+            let (model, undo) = editor(app, project: start, levels: Self.lateBoundary)
+            defer { model.close() }
+            test.prepare(model)
+            let before = model.project
+            model.selectedWordIDs = ["w1"]
+            step(undo) { model.cutSelection() }
+            #expect(model.project.edits.cutWordIds == ["w1", "w2"], "\(test.name)")
+            #expect(model.project.edits.cutEdges == (test.held ? ["w2": 0.905] : [:]), "\(test.name)")
+            #expect((model.project.voiceTakeIdentity(scope: test.scope, enclosingClipID: test.enclosing)
+                     == before.voiceTakeIdentity(scope: test.scope, enclosingClipID: test.enclosing)) == test.held, "\(test.name)")
+            if let digest = saved?.1 { #expect((digest(model.project) == digest(before)) == test.held, "\(test.name)") }
+            undo.undo()
+            #expect(model.project.edits == before.edits, "\(test.name)")
         }
     }
 
@@ -440,6 +529,45 @@ private actor CutEdgeTestSettings: SettingsStore {
         #expect(kept.cutEdgeBarRow == CutEdgeBarRow(text: "Cut edge: quiet point", action: "Use word edge", reason: "Kept beside a voice patch"))
         kept.runCutEdgeBarAction()
         #expect(kept.project.edits.cutEdges == ["w3": 1.205])
+    }
+
+    /// The shallow timeline's Edit menu keeps the cut edge rows while the timeline can't be edited, off with that reason.
+    @Test func theShallowMenuSaysWhyItsCutEdgeRowsAreOffWhileTheTimelineCannotBeEdited() async throws {
+        let app = try app()
+        defer { try? FileManager.default.removeItem(at: app.locations.root) }
+        var seated = try Self.project(cut: ["w2"])
+        seated.edits.cutEdges = ["w2": 0.705, "w3": 1.205]
+        seated.schemaVersion = 8
+        let (offer, _) = editor(app, project: try Self.project(cut: ["w2"])), (selected, _) = editor(app, project: seated)
+        defer { offer.close(); selected.close() }
+        selected.selectedWordIDs = ["w2"]
+        func rows(_ model: EditorModel) -> [String] {
+            let actions = TimelineEditBar.menuGroups(model)[2]
+            return TimelineEditBar.menuRows(actions).map { row in
+                switch row {
+                case .action(let index): actions[index].enabled ? actions[index].title : "(\(actions[index].title))"
+                case .reason(let text): "— " + text
+                }
+            }
+        }
+        #expect(rows(offer) == ["Fix cut edges"])
+        #expect(rows(selected) == ["Use word edge", "(Fix cut edges)", "— All cut edges are in the quiet"])
+        offer.mediaResolved = false; selected.mediaResolved = false
+        #expect(!offer.capabilities.edit && !selected.capabilities.edit)
+        let notReady = "— " + EditorModel.timelineNotReadyReason
+        #expect(rows(offer) == ["(Fix cut edges)", notReady])
+        #expect(rows(selected) == ["(Use word edge)", "(Fix cut edges)", notReady])
+        // The bar's row gives the same reason: its action is off, and its help, VoiceOver label and inline line say why.
+        let row = try #require(offer.cutEdgeBarRow), reason = EditorModel.timelineNotReadyReason
+        #expect(row.action == "Fix cut edges" && row.reason == nil)
+        for (width, action, line) in [(1056.0, "off | Fix cut edges | \(reason)", reason as String?),
+                                      (160.0, "off | \(row.text), Fix cut edges, \(reason) | \(row.text). \(reason)", nil)] {
+            let host = NSHostingView(rootView: TimelineCutEdgeRow(model: offer, row: row))
+            host.frame = CGRect(x: 0, y: 0, width: width, height: 28)
+            for _ in 0..<20 where DebugRightColumn.texts(in: host)["timeline.cutEdges.action"] == nil { host.layoutSubtreeIfNeeded(); await Task.yield() }
+            let texts = DebugRightColumn.texts(in: host)
+            #expect(texts["timeline.cutEdges.action"] == action && texts["timeline.cutEdges.reason"] == line, "at \(width): \(texts)")
+        }
     }
 
     /// The row sits in the edit bar beside Cut selection and fits a narrow window: the hint and a reason give way first.

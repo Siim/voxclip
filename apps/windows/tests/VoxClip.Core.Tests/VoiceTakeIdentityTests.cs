@@ -102,9 +102,9 @@ public sealed class VoiceTakeIdentityTests
         var root = Cases.Value;
         Assert.Equal(new[] { "schema", "caseCount", "project", "base", "cases" }, root.Select(pair => pair.Key));
         Assert.Equal("voxclip-voice-take-identity/1", root["schema"]!.GetValue<string>());
-        Assert.Equal(36, root["caseCount"]!.GetValue<int>());
-        Assert.Equal(36, Rows("cases").Count());
-        Assert.Equal(36, Rows("cases").Select(row => row["id"]!.GetValue<string>()).Distinct().Count());
+        Assert.Equal(37, root["caseCount"]!.GetValue<int>());
+        Assert.Equal(37, Rows("cases").Count());
+        Assert.Equal(37, Rows("cases").Select(row => row["id"]!.GetValue<string>()).Distinct().Count());
     }
 
     [Fact]
@@ -133,6 +133,91 @@ public sealed class VoiceTakeIdentityTests
         var legacy = project with { VoiceLab = project.VoiceLab with { CleanAudio = null } };
         Assert.Equal(ProjectVoiceTakeIdentity.IdentityKey(project, RewriteScope.Clip("clip-main"), null),
             ProjectVoiceTakeIdentity.IdentityKey(legacy, RewriteScope.Clip("clip-main"), null));
+    }
+
+    /// <summary>A cut w2 seated its w3 edge before paid work over the clip w3–w7 was bought, so the work counts that key. Restoring w2,
+    /// outside the clip, keeps the key (the planner ignores it): the work stays current and the full take has no cut.</summary>
+    [Fact]
+    public void RestoringACutBesidePaidWorkKeepsItCurrent()
+    {
+        JsonNode[] seated = [JsonNode.Parse("""{"path": "/schemaVersion", "value": 8}""")!, JsonNode.Parse("""{"path": "/edits/cutWordIds", "value": ["w2"]}""")!,
+            JsonNode.Parse("""{"path": "/edits/cutEdges", "value": {"w3": 1.04}}""")!];
+        var cut = Project(Rows("base").Concat(seated));
+        var scope = RewriteScope.Clip("clip-main");
+        var restored = EditingEngine.ApplyEditing(cut, new EditOperation.Toggle("w2"));
+        var paid = new Dictionary<string, CutEdges.Freeze>(StringComparer.Ordinal)
+        {
+            [cut.Media.Source.ContentKey] = new([], [new CutEdges.PaidScope("w3", "w7", CutEdges.ScopePlan.Clip)]),
+        };
+        var held = CutEdges.Finalize(cut, restored, new Dictionary<string, VoxClip.Core.Domain.Transcript.AudioEnvelope>(), paid);
+        Assert.Empty(held.Edits.CutWordIds);
+        Assert.Equal(new Dictionary<string, double> { ["w3"] = 1.04 }, held.Edits.CutEdges);
+        Assert.Equal(ProjectVoiceTakeIdentity.IdentityKey(cut, scope, null), ProjectVoiceTakeIdentity.IdentityKey(held, scope, null));
+        Assert.Equal(ProjectVoiceTakeIdentity.RewriteInputsKey(cut, scope, null), ProjectVoiceTakeIdentity.RewriteInputsKey(held, scope, null));
+        var state = EditingEngine.FromProject(held)! with { ActiveClipId = null };
+        Assert.Empty(EditingEngine.BuildPlan(state, held.Media.Source.DurationSeconds, 48000).Cuts);
+        // With nothing paid there, the restore drops the key, so a cut and its restore leave the edits as they were.
+        Assert.Null(CutEdges.Finalize(cut, restored, new Dictionary<string, VoxClip.Core.Domain.Transcript.AudioEnvelope>()).Edits.CutEdges);
+    }
+
+    /// <summary>The same restore with the w3 key at 1.15, inside w3 past the word edge 1.05: applied, it opened the clip at 1.15, and
+    /// with w2 restored the clip opens at its own edge. The restore changes what the paid work is made from, so the key goes and the
+    /// work is stale.</summary>
+    [Fact]
+    public void RestoringACutThatMovedPaidWorksEdgeMakesItStale()
+    {
+        JsonNode[] seated = [JsonNode.Parse("""{"path": "/schemaVersion", "value": 8}""")!, JsonNode.Parse("""{"path": "/edits/cutWordIds", "value": ["w2"]}""")!,
+            JsonNode.Parse("""{"path": "/edits/cutEdges", "value": {"w3": 1.15}}""")!];
+        var cut = Project(Rows("base").Concat(seated));
+        var scope = RewriteScope.Clip("clip-main");
+        var restored = EditingEngine.ApplyEditing(cut, new EditOperation.Toggle("w2"));
+        var paid = new Dictionary<string, CutEdges.Freeze>(StringComparer.Ordinal)
+        {
+            [cut.Media.Source.ContentKey] = new([], [new CutEdges.PaidScope("w3", "w7", CutEdges.ScopePlan.Clip)]),
+        };
+        var dropped = CutEdges.Finalize(cut, restored, new Dictionary<string, VoxClip.Core.Domain.Transcript.AudioEnvelope>(), paid);
+        Assert.Empty(dropped.Edits.CutWordIds);
+        Assert.Null(dropped.Edits.CutEdges);
+        Assert.NotEqual(ProjectVoiceTakeIdentity.IdentityKey(cut, scope, null), ProjectVoiceTakeIdentity.IdentityKey(dropped, scope, null));
+        Assert.NotEqual(ProjectVoiceTakeIdentity.RewriteInputsKey(cut, scope, null), ProjectVoiceTakeIdentity.RewriteInputsKey(dropped, scope, null));
+        long Opening(Project project) =>
+            EditingEngine.BuildPlan(EditingEngine.FromProject(project)! with { ActiveClipId = "clip-main" }, project.Media.Source.DurationSeconds, 48000).Cuts[0].EndSample;
+        Assert.Equal(55_200, Opening(cut));
+        Assert.Equal(50_400, Opening(dropped));
+    }
+
+    /// <summary>Both cut at the clip's own edge: w3, its first word, is cut from its key at 1.15 (inside w3), or w7, its last, up to its
+    /// key at 3.58 (inside w7), with paid work over the clip w3–w7. Cutting the word just outside the clip changes nothing the clip
+    /// hears, because its plan cut that word already and applied the key at neither step, so the key stays and the work stays current.
+    /// A selection over the same words outside every clip plans the full take, where the key kept part of the edge word: the same
+    /// cut closes it, so there the key goes.</summary>
+    [Fact]
+    public void CuttingTheWordBesideACutClipEdgeKeepsPaidWorkCurrent()
+    {
+        foreach (var (edgeWord, key, value, outside) in new[] { ("w3", "w3", 1.15, "w2"), ("w7", "w8", 3.58, "w8") })
+        {
+            var edge = new JsonObject { [key] = value };
+            JsonNode[] seated = [JsonNode.Parse("""{"path": "/schemaVersion", "value": 8}""")!,
+                new JsonObject { ["path"] = "/edits/cutWordIds", ["value"] = new JsonArray(edgeWord) }, new JsonObject { ["path"] = "/edits/cutEdges", ["value"] = edge }];
+            var cut = Project(Rows("base").Concat(seated));
+            var scope = RewriteScope.Clip("clip-main");
+            var both = EditingEngine.ApplyEditing(cut, new EditOperation.Toggle(outside));
+            Dictionary<string, CutEdges.Freeze> Paid(CutEdges.ScopePlan plan) => new(StringComparer.Ordinal)
+            {
+                [cut.Media.Source.ContentKey] = new([], [new CutEdges.PaidScope("w3", "w7", plan)]),
+            };
+            var held = CutEdges.Finalize(cut, both, new Dictionary<string, VoxClip.Core.Domain.Transcript.AudioEnvelope>(), Paid(CutEdges.ScopePlan.Clip));
+            Assert.Equal(new Dictionary<string, double> { [key] = value }, held.Edits.CutEdges);
+            Assert.Equal(ProjectVoiceTakeIdentity.IdentityKey(cut, scope, null), ProjectVoiceTakeIdentity.IdentityKey(held, scope, null));
+            Assert.Equal(ProjectVoiceTakeIdentity.RewriteInputsKey(cut, scope, null), ProjectVoiceTakeIdentity.RewriteInputsKey(held, scope, null));
+            IReadOnlyList<MediaInterval> ClipCuts(Project project) =>
+                EditingEngine.BuildPlan(EditingEngine.FromProject(project)! with { ActiveClipId = "clip-main" }, project.Media.Source.DurationSeconds, 48000).Cuts;
+            Assert.Equal(ClipCuts(cut), ClipCuts(held));
+            var selection = RewriteScope.Selection(2, 6);
+            var dropped = CutEdges.Finalize(cut, both, new Dictionary<string, VoxClip.Core.Domain.Transcript.AudioEnvelope>(), Paid(CutEdges.ScopePlan.FullTake));
+            Assert.Null(dropped.Edits.CutEdges);
+            Assert.NotEqual(ProjectVoiceTakeIdentity.IdentityKey(cut, selection, null), ProjectVoiceTakeIdentity.IdentityKey(dropped, selection, null));
+        }
     }
 
     private static Project Project(IEnumerable<JsonNode> sets)

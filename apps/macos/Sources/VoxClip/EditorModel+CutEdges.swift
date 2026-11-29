@@ -28,7 +28,7 @@ extension EditorModel {
     /// What keeps a boundary at today's padding (editing §5.10 "Frozen boundaries"), by recording key:
     /// - every Voice Lab segment's replace range, enabled or not, in its recording's local seconds;
     /// - the word ranges of paid work (`paidCutEdgeScopes`) in the first recording, the one Rewrite voices, a full take
-    ///   as every word of it;
+    ///   as every word of it, each with the plan its work is heard through;
     /// - while any paid work is held, every later recording: its words have no position in Rewrite's scoped inputs, so its
     ///   cuts and edges count in every scope (`Project.rewriteInputs`).
     func cutEdgeFreeze(_ project: Project) -> [String: CutEdges.Freeze] {
@@ -45,10 +45,11 @@ extension EditorModel {
         }
         let scopes = paidCutEdgeScopes(project)
         for scope in scopes {
-            guard let range = scope ?? (primary.words.isEmpty ? nil : 0...(primary.words.count - 1)),
+            guard let range = scope.words ?? (primary.words.isEmpty ? nil : 0...(primary.words.count - 1)),
                   range.upperBound < primary.words.count else { continue }
             result[primary.key, default: CutEdges.Freeze()].paidScopes.append(
-                ClipWordRange(startWordId: primary.words[range.lowerBound].id, endWordId: primary.words[range.upperBound].id))
+                CutEdges.PaidScope(startWordId: primary.words[range.lowerBound].id, endWordId: primary.words[range.upperBound].id,
+                                   plan: scope.plan))
         }
         if !scopes.isEmpty {
             for recording in recordings.dropFirst() {
@@ -60,10 +61,11 @@ extension EditorModel {
     }
 
     /// The word ranges (positions in `project.transcript`, as `rewriteInputs` reads them) whose inputs paid work is made
-    /// from; nil is the full take. They are a clip with a whole-clip revoice or a lip sync, the open Rewrite while it
+    /// from, nil for the full take, with the plan the work is heard through: its clip's for a clip and a selection inside
+    /// one, the full take's otherwise. They are a clip with a whole-clip revoice or a lip sync, the open Rewrite while it
     /// holds paid takes (spec §3.2b; `hasPaidWork`, a paid whole-clip voice too), and a Rewrite's paid takes saved beside
     /// the project.
-    func paidCutEdgeScopes(_ project: Project) -> [ClosedRange<Int>?] {
+    func paidCutEdgeScopes(_ project: Project) -> [(words: ClosedRange<Int>?, plan: CutEdges.PaidScope.Plan)] {
         let words = project.transcript?.words ?? []
         guard !words.isEmpty else { return [] }
         let positions = Dictionary(words.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
@@ -72,26 +74,31 @@ extension EditorModel {
                   let lower = positions[clip.startWordId], let upper = positions[clip.endWordId], lower <= upper else { return nil }
             return lower...upper
         }
-        /// `rewriteInputs`' word range: a selection takes in the clip it sits in. Nil when the clip is gone.
-        func bounds(_ scope: RewriteScope, clip: String?) -> ClosedRange<Int>?? {
+        /// `rewriteInputs`' word range and the plan: a selection takes in the clip it sits in and is heard through that clip's
+        /// plan. Nil when the clip is gone.
+        func bounds(_ scope: RewriteScope, clip: String?) -> (words: ClosedRange<Int>?, plan: CutEdges.PaidScope.Plan)? {
             switch scope {
-            case .fullTake: return .some(nil)
-            case .clip(let id): return clipBounds(id).map { .some($0) }
+            case .fullTake: return (nil, .fullTake)
+            case .clip(let id): return clipBounds(id).map { ($0, .clip) }
             case .selection(let selection):
                 guard selection.lowerBound >= 0, selection.upperBound < words.count else { return nil }
-                guard let enclosing = clipBounds(clip) else { return .some(selection) }
-                return .some(min(selection.lowerBound, enclosing.lowerBound)...max(selection.upperBound, enclosing.upperBound))
+                guard let enclosing = clipBounds(clip) else { return (selection, .fullTake) }
+                return (min(selection.lowerBound, enclosing.lowerBound)...max(selection.upperBound, enclosing.upperBound), .clip)
             }
         }
-        var scopes: [ClosedRange<Int>?] = []
+        var scopes: [(words: ClosedRange<Int>?, plan: CutEdges.PaidScope.Plan)] = []
         for record in project.voiceLab.wholeClipRevoices ?? [] {
-            if record.clipId == WholeClipRevoice.fullTakeID { scopes.append(nil) } else if let range = clipBounds(record.clipId) { scopes.append(range) }
+            if record.clipId == WholeClipRevoice.fullTakeID {
+                scopes.append((nil, .fullTake))
+            } else if let range = clipBounds(record.clipId) {
+                scopes.append((range, .clip))
+            }
         }
         let clipRanges = project.edits.clips.compactMap { clipBounds($0.id) }
         for segment in project.voiceLab.segments where segment.candidates.contains(where: { $0.recipe?.video.mode == .lipsync }) {
             guard let position = positions[segment.replace.firstWordId] else { continue }
             let holding = clipRanges.filter { $0.contains(position) }
-            scopes += holding.isEmpty ? [nil] : holding
+            scopes += holding.isEmpty ? [(nil, .fullTake)] : holding.map { ($0, .clip) }
         }
         if openRewritePaysCutEdgeScope, let session = openRewrite {
             let clip: String? = if case .clip(let id) = session.scope { id } else { nil }
@@ -100,9 +107,9 @@ extension EditorModel {
         for saved in savedPaidRewriteScopes(project) {
             let parts = saved.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false).map(String.init)
             switch parts.first {
-            case "full": scopes.append(nil)
+            case "full": scopes.append((nil, .fullTake))
             case "clip" where parts.count >= 2:
-                if let range = clipBounds(parts.dropFirst().joined(separator: ":")) { scopes.append(range) }
+                if let range = clipBounds(parts.dropFirst().joined(separator: ":")) { scopes.append((range, .clip)) }
             case "selection" where parts.count == 3:
                 let ends = parts[1].split(separator: "-").compactMap { Int($0) }
                 guard ends.count == 2, ends[0] <= ends[1] else { continue }
@@ -149,7 +156,8 @@ extension EditorModel {
         let cutsChanged = before.edits.cutWordIds != after.edits.cutWordIds
         guard cutsChanged || !after.edits.cutEdges.isEmpty || before.edits.cutEdges != after.edits.cutEdges else { return after }
         let envelopes = cutsChanged ? cutEdgeEnvelopes : [:]
-        let freeze = envelopes.isEmpty ? [:] : cutEdgeFreeze(after)
+        // The freeze even without levels: a key paid work counts stays when the commit leaves its words inside that work alone.
+        let freeze = cutEdgeFreeze(after)
         return (try? CutEdges.finalize(before: before, after: after, envelopes: envelopes, freeze: freeze)) ?? after
     }
 
@@ -186,6 +194,9 @@ extension EditorModel {
         guard let key = offer.unloaded.first else { return "All cut edges are in the quiet" }
         return unloadedLevelsReason(key)
     }
+
+    /// A cut edge action's reason: while the timeline can't be edited the range actions' reason, else `reason`.
+    func cutEdgeActionReason(_ reason: String?) -> String? { capabilities.edit ? reason : Self.timelineNotReadyReason }
 
     /// Why a recording's levels aren't there to seat on: its video is missing or unreadable (its load read no levels), or
     /// they are still loading.

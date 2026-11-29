@@ -335,10 +335,7 @@ public sealed class EditingFixtureTests
         var rate = Number(input.GetProperty("sampleRate"));
         var cut = input.GetProperty("cutWordIds").EnumerateArray().Select(id => id.GetString()!).ToHashSet(StringComparer.Ordinal);
         var existing = input.TryGetProperty("existing", out var pins) ? Edges(pins) : new Dictionary<string, double>(StringComparer.Ordinal);
-        var freeze = CutEdges.Freeze.None;
-        if (input.TryGetProperty("freeze", out var frozen))
-            freeze = new(frozen.TryGetProperty("voiceRanges", out var voice) ? voice.EnumerateArray().Select(range => new TimeRange(Number(range[0]), Number(range[1]))).ToArray() : [],
-                frozen.TryGetProperty("paidScopes", out var paid) ? paid.EnumerateArray().Select(scope => new ClipWordRange(scope[0].GetString()!, scope[1].GetString()!)).ToArray() : []);
+        var freeze = FreezeOf(input);
         // Fix cut edges and the offer cut nothing; a commit changed changedWordIds, by default the cut words.
         var changed = input.TryGetProperty("mode", out var mode) && mode.GetString() == "fix" ? new HashSet<string>(StringComparer.Ordinal)
             : (input.TryGetProperty("changedWordIds", out var flipped) ? flipped : input.GetProperty("cutWordIds")).EnumerateArray()
@@ -346,7 +343,7 @@ public sealed class EditingFixtureTests
         var seated = CutEdges.Seat(words, cut, Levels(input.GetProperty("envelope")), rate, freeze, existing, changedWords: changed);
         var merged = new Dictionary<string, double>(existing, StringComparer.Ordinal);
         foreach (var (id, edge) in seated.Edges) merged[id] = edge;
-        var stored = CutEdges.Normalized(merged, words, cut);
+        var stored = CutEdges.Normalized(merged, words, cut, rate, freeze, changed);
         AssertEdges(expected.GetProperty("cutEdges"), stored, "cutEdges");
         var state = State(words, duration) with { CutWordIds = cut, CutEdges = stored };
         var plan = EditingEngine.BuildEditPlan(EditingEngine.BuildSegments(state, duration), duration, rate, state.PauseKeepSeconds);
@@ -380,7 +377,9 @@ public sealed class EditingFixtureTests
                 var operation = operations[index - 1];
                 Assert.Equal("toggle", operation.GetProperty("op").GetString());
                 var next = EditingEngine.ApplyEditing(project, new EditOperation.Toggle(operation.GetProperty("id").GetString()!));
-                project = CutEdges.Finalize(project, next, envelopes);
+                // The paid scopes held at this commit, when the op names them.
+                var freeze = new Dictionary<string, CutEdges.Freeze>(StringComparer.Ordinal) { [project.Media.Source.ContentKey] = FreezeOf(operation) };
+                project = CutEdges.Finalize(project, next, envelopes, freeze);
             }
             AssertEdges(expectedSteps[index].GetProperty("cutEdges"), project.Edits.CutEdges, "step " + index + " cutEdges");
             steps.Add(new
@@ -409,12 +408,51 @@ public sealed class EditingFixtureTests
             return new { valid = false, reason = expected.GetProperty("reason").GetString() };
         }
         var project = ProjectSerialization.Deserialize(document.ToJsonString());
+        var planned = Planned(project, input, expected);
+        if (!input.TryGetProperty("commit", out var commit)) return planned;
+        // One commit toggling a word with the paid scopes held, as the editor makes it without levels, then the same checks.
+        var next = EditingEngine.ApplyEditing(project, new EditOperation.Toggle(commit.GetProperty("toggle").GetString()!));
+        var freeze = new Dictionary<string, CutEdges.Freeze>(StringComparer.Ordinal) { [project.Media.Source.ContentKey] = FreezeOf(commit) };
+        var committed = CutEdges.Finalize(project, next, new Dictionary<string, AudioEnvelope>(StringComparer.Ordinal), freeze);
+        var after = expected.GetProperty("committed");
+        AssertEdges(after.GetProperty("cutEdges"), committed.Edits.CutEdges, "committed cutEdges");
+        return planned with { Committed = Planned(committed, input, after) with { CutEdges = committed.Edits.CutEdges ?? new Dictionary<string, double>() } };
+    }
+
+    /// <summary>A cut edge project's written version, its full-take plan at each stored edge and, with <c>clip</c>, that clip's plan.</summary>
+    private static PlannedProject Planned(Project project, JsonElement input, JsonElement expected)
+    {
         var written = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(project)).SchemaVersion;
         var state = EditingEngine.FromProject(project)! with { ActiveClipId = null };
         var plan = EditingEngine.BuildPlan(state, project.Media.Source.DurationSeconds, project.Media.Source.Audio?.SampleRate ?? 48000);
         var boundaries = plan.Cuts.SelectMany(cut => new[] { cut.StartSample, cut.EndSample }).ToHashSet();
-        return new { valid = true, writtenVersion = written,
-            edgeSamples = expected.GetProperty("edgeSamples").EnumerateArray().Select(sample => sample.GetInt64()).Where(boundaries.Contains).ToArray() };
+        var edgeSamples = expected.GetProperty("edgeSamples").EnumerateArray().Select(sample => sample.GetInt64()).Where(boundaries.Contains).ToArray();
+        if (!input.TryGetProperty("clip", out var clip)) return new(written, edgeSamples);
+        // That clip's plan, its words outside cut, with the stored edges.
+        var duration = project.Media.Source.DurationSeconds;
+        var scoped = state with { ActiveClipId = clip.GetString() };
+        var clipPlan = EditingEngine.BuildEditPlan(EditingEngine.BuildSegments(scoped, duration), duration, project.Media.Source.Audio?.SampleRate ?? 48000, scoped.PauseKeepSeconds);
+        return new(written, edgeSamples) { ClipCuts = Ranges(clipPlan.Cuts) };
+    }
+
+    /// <summary>What a cut edge project fixture expects of a project, named as the fixture names it (camel case).</summary>
+    private sealed record PlannedProject(int WrittenVersion, long[] EdgeSamples)
+    {
+        public bool Valid { get; init; } = true;
+        public IReadOnlyDictionary<string, double>? CutEdges { get; init; }
+        public object? ClipCuts { get; init; }
+        public PlannedProject? Committed { get; init; }
+    }
+
+    /// <summary>A fixture's <c>freeze</c> (voice ranges and paid scopes), or nothing frozen.</summary>
+    private static CutEdges.Freeze FreezeOf(JsonElement owner)
+    {
+        if (!owner.TryGetProperty("freeze", out var frozen)) return CutEdges.Freeze.None;
+        return new(frozen.TryGetProperty("voiceRanges", out var voice) ? voice.EnumerateArray().Select(range => new TimeRange(Number(range[0]), Number(range[1]))).ToArray() : [],
+            frozen.TryGetProperty("paidScopes", out var paid) ? paid.EnumerateArray().Select(PaidScopeOf).ToArray() : []);
+        // [first, last], with a third element "fullTake" when the scope's work plans the full take; otherwise it plans its clip.
+        static CutEdges.PaidScope PaidScopeOf(JsonElement scope) => new(scope[0].GetString()!, scope[1].GetString()!,
+            scope.GetArrayLength() > 2 && scope[2].GetString() == "fullTake" ? CutEdges.ScopePlan.FullTake : CutEdges.ScopePlan.Clip);
     }
 
     /// <summary>levels-v1 (editing fixtures README): every frame at <c>base</c>, then each inclusive run in order, as exact float levels.</summary>

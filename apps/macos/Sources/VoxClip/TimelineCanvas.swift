@@ -406,8 +406,10 @@ struct TimelineContent: Equatable {
     /// The playhead's last times, kept by `followPlayhead`, so drawing reads no playhead.
     private var playheadEdited = 0.0
     private var playheadSource = 0.0
+    /// On Source in a story, in the part playing at the output time: a take time two parts share (one's end, the
+    /// other's start) is drawn where it plays.
     private var playheadTime: Double {
-        content.axis == .edited ? playheadEdited : content.story?.time(forSource: playheadSource) ?? playheadSource
+        content.axis == .edited ? playheadEdited : content.story?.time(forSource: playheadSource, edited: playheadEdited) ?? playheadSource
     }
 
     /// The viewport that fits the scope's output on Edited and its uncut span on Source.

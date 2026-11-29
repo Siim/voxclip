@@ -11,8 +11,9 @@ namespace VoxClip.Core.Domain.VoiceLab;
 /// its relative path, the pause settings and the Voice Lab segments, and scopes the clip, cuts, cut edges, pauses and corrections: a
 /// selection reads its enclosing clip's placement context and both edge pauses. <see cref="Of"/> adds back the clean-audio choice,
 /// which changes the source a take is fitted to. Save metadata (modified time, writer, relative path, title), the active tab,
-/// music, captions, the clip style, motion cues, clip controls and effects, export, share, the AI results, the Voice Lab asset and
-/// voice catalogs and VoxClip's own speaking-rate samples are in neither: takes never read them. The chosen voice and model are
+/// music, captions, the clip style, motion cues, clip controls and effects, export, share, the AI results, the agent thread, the
+/// Voice Lab asset and voice catalogs and VoxClip's own speaking-rate samples are in neither: takes never read them, and an agent
+/// turn's changes count by what they change. The chosen voice and model are
 /// checked beside the identity, by the caller.</summary>
 public static class ProjectVoiceTakeIdentity
 {
@@ -59,6 +60,7 @@ public static class ProjectVoiceTakeIdentity
             Title = null,
             Extensions = null,
             ContextDemo = null,
+            AgentThread = null,
             ClipStyle = null,
             MotionCues = [],
             Music = [],

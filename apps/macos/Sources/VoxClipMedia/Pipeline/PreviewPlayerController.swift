@@ -109,10 +109,11 @@ final class LeasedPlayerItem: AVPlayerItem {
         }
         try await Task.sleep(for: .milliseconds(150))
         guard current == revision else { return }
-        let sourceTime = old.timeline.sourceTime(old.speedTiming.edited(player.currentTime().seconds))
+        // The playhead stays on its take time, in its story part (RenderTimeline.carry).
+        let edited = old.speedTiming.edited(player.currentTime().seconds)
         let rate = player.rate
         guard try await apply(request, revision: current) else { return }
-        try await seek(to: request.timeline.mapTime(sourceTime), exact: true)
+        try await seek(to: old.timeline.carry(edited, to: request.timeline), exact: true)
         guard current == revision else { return }
         if rate != 0 { player.rate = rate; isPlaying = true }
     }

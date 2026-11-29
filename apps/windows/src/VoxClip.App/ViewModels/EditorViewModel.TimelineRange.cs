@@ -86,14 +86,21 @@ public sealed partial class EditorViewModel
     private IReadOnlyList<(int Start, int End)> TimelineScopeSpans() => Words.Count == 0 ? [] :
         ActiveClip is { } clip ? clip.PlayPartIndices(Words) ?? [] : [(0, Words.Count - 1)];
 
+    /// <summary>The open clip's parts on the project clock, in play order, or none without a clip.</summary>
+    private TimeRange[] TimelineScopeRanges()
+    {
+        var spans = TimelineScopeSpans();
+        if (ActiveClip is not { } clip || spans.Count == 0) return [];
+        return spans.Select((span, index) => EditingAlgorithms.ClipTimes(Words, span.Start, span.End, index == 0 ? clip.LeadInSeconds : null))
+            .Select(range => new TimeRange(range.Start, Math.Min(range.End, ProjectClockDuration))).ToArray();
+    }
+
     /// <summary>The scope on the project clock around <paramref name="time"/>: the story part there (else the nearest), the
     /// clip's play range, or the whole take.</summary>
     private TimeRange TimelineScopeBounds(double time)
     {
-        var spans = TimelineScopeSpans();
-        if (ActiveClip is not { } clip || spans.Count == 0) return new(0, ProjectClockDuration);
-        var ranges = spans.Select((span, index) => EditingAlgorithms.ClipTimes(Words, span.Start, span.End, index == 0 ? clip.LeadInSeconds : null))
-            .Select(range => new TimeRange(range.Start, Math.Min(range.End, ProjectClockDuration))).ToArray();
+        var ranges = TimelineScopeRanges();
+        if (ranges.Length == 0) return new(0, ProjectClockDuration);
         if (ranges.Length == 1) return ranges[0];
         return ranges.FirstOrDefault(range => range.Start <= time && time <= range.End) is { End: > 0 } inside ? inside
             : ranges.MinBy(range => Math.Min(Math.Abs(range.Start - time), Math.Abs(range.End - time)));
@@ -103,10 +110,12 @@ public sealed partial class EditorViewModel
 
     /// <summary>⇧, / ⇧. with nothing selected: the previous or next word start or end in the scope from <paramref name="source"/>,
     /// compared on the axis <paramref name="toAxis"/> maps to; with <paramref name="skipCuts"/> (Edited) folded words are skipped,
-    /// as ← and → skip them. Null when there is none.</summary>
-    internal double? TimelineWordBoundary(double source, int direction, Func<double, double> toAxis, bool skipCuts)
+    /// as ← and → skip them. <paramref name="from"/> is the playhead on the axis when the caller knows it (a story's Edited playhead,
+    /// where one source sample can end one part and start another), else <paramref name="toAxis"/> of the source. Null when there is
+    /// none.</summary>
+    internal double? TimelineWordBoundary(double source, int direction, Func<double, double> toAxis, bool skipCuts, double? from = null)
     {
-        var current = toAxis(source);
+        var current = from ?? toAxis(source);
         double? best = null;
         var bestAxis = 0.0;
         var cuts = state?.CutWordIds;
@@ -128,16 +137,20 @@ public sealed partial class EditorViewModel
     // MARK: The exact range
 
     /// <summary>Marks <paramref name="start"/>–<paramref name="end"/> (project clock) as the exact range, rounded to frames, kept
-    /// inside the recording (and the story part) at <paramref name="anchor"/>, at least one frame long, and selects the words
-    /// wholly inside it. Returns false, clearing the range, when it can't be kept.</summary>
-    internal bool SetExactRange(double start, double end, double anchor)
+    /// inside the recording at <paramref name="anchor"/> and the story part there (or <paramref name="part"/>, its index in play order,
+    /// when the caller knows it: a part's first sample can be the last of the part that touches it in the take), at least one frame
+    /// long, and selects the words wholly inside it. An edge at that part's start or end stays on it, though it is off the frame grid.
+    /// Returns false, clearing the range, when it can't be kept.</summary>
+    internal bool SetExactRange(double start, double end, double anchor, int? part = null)
     {
         if (!double.IsFinite(start) || !double.IsFinite(end) || !double.IsFinite(anchor) || Words.Count == 0) { ClearExactRange(); return false; }
-        if (IsStoryClip)
-        {
-            var part = TimelineScopeBounds(anchor);
-            start = Math.Clamp(start, part.Start, part.End); end = Math.Clamp(end, part.Start, part.End);
-        }
+        var parts = IsStoryClip ? TimelineScopeRanges() : [];
+        TimeRange? scope = parts.Length == 0 ? null : part is { } index && index >= 0 && index < parts.Length ? parts[index] : TimelineScopeBounds(anchor);
+        // Where the part's first or last word is cut, a range inside what it plays (as every range marked on Edited is) stays inside that,
+        // so a frame at the part's start or end holds sound rather than the cut before or after it.
+        if (scope is { } whole && TimelineKeptSpan(whole) is { } kept && kept.End - kept.Start >= 1 / TimelineFrameRate - 1e-9 &&
+            kept.Start - kept.Sample <= Math.Min(start, end) && Math.Max(start, end) <= kept.End + kept.Sample) scope = new(kept.Start, kept.End);
+        if (scope is { } bounds) { start = Math.Clamp(start, bounds.Start, bounds.End); end = Math.Clamp(end, bounds.Start, bounds.End); }
         string? key = null;
         double offset = 0, spanEnd = ProjectClockDuration;
         if (HasSeveralRecordings && RecordingClock is { } clock)
@@ -150,14 +163,98 @@ public sealed partial class EditorViewModel
         }
         var fps = TimelineFrameRate;
         var length = spanEnd - offset;
-        double Frame(double time) => Math.Min(length, Math.Round((Math.Clamp(time, offset, spanEnd) - offset) * fps, MidpointRounding.AwayFromZero) / fps);
-        var lower = Frame(Math.Min(start, end)); var upper = Frame(Math.Max(start, end));
-        if (upper <= lower) { if (lower + 1 / fps <= length) upper = lower + 1 / fps; else lower = Math.Max(0, upper - 1 / fps); }
-        if (upper <= lower) { ClearExactRange(); return false; }
+        // Both edges stay in the story part, in the recording's own seconds: the nearest frame can lie in a part that touches it in the
+        // take. An edge within a sample of the part's start or end stays on it, though it is off the frame grid, so Out at a part's end
+        // plays the part's last sample.
+        var low = scope is { } inPart ? Math.Clamp(inPart.Start - offset, 0, length) : 0;
+        var high = scope is { } toPart ? Math.Clamp(toPart.End - offset, low, length) : length;
+        var sampleLength = 1 / (TimelineScopePlan()?.SampleRate ?? 48000);
+        double Local(double time) => Math.Clamp(time, offset, spanEnd) - offset;
+        bool AtStart(double time) => scope is not null && Local(time) <= low + sampleLength;
+        bool AtEnd(double time) => scope is not null && Local(time) >= high - sampleLength;
+        double Frame(double time) => AtStart(time) ? low : AtEnd(time) ? high
+            : Math.Clamp(Math.Round(Local(time) * fps, MidpointRounding.AwayFromZero) / fps, low, high);
+        double first = Math.Min(start, end), last = Math.Max(start, end);
+        var lower = Frame(first); var upper = Frame(last);
+        // Shorter than a frame (rounding met, or the part's edge cut it short): the frame the marked stretch's middle is in, moved inside
+        // the part (or recording), so at a part's end In grows backward rather than Out into the next part, and an edge on the part's
+        // start or end stays there. Nothing when the part is shorter than a frame.
+        var step = 1 / fps;
+        if (upper - lower < step - 1e-9)
+        {
+            if (high - low < step - 1e-9) { ClearExactRange(); return false; }
+            var middle = Local((start + end) / 2);
+            lower = AtStart(first) ? low : Math.Clamp(Math.Floor(middle * fps + 1e-9) / fps, low, Math.Max(low, high - step));
+            upper = AtEnd(last) ? high : Math.Min(high, lower + step);
+        }
         exactRange = new(key, lower, upper);
         exactRangeScope = state?.ActiveClipId;
         SelectWordsInside(new(offset + lower, offset + upper));
         return true;
+    }
+
+    /// <summary>The stretch of story part <paramref name="part"/> (project clock) the scope's plan plays, from its first kept sample to
+    /// the end of its last (the part's own edge where that is within a sample of it), with the plan's sample length. Null when none of
+    /// it plays.</summary>
+    private (double Start, double End, double Sample)? TimelineKeptSpan(TimeRange part)
+    {
+        if (TimelineScopePlan() is not { } plan) return null;
+        var sample = 1 / plan.SampleRate;
+        double? lower = null, upper = null;
+        foreach (var kept in plan.Kept)
+        {
+            var start = Math.Max(part.Start, kept.StartSample * sample);
+            var end = Math.Min(part.End, kept.EndSample * sample);
+            if (end - start <= sample) continue;
+            lower = Math.Min(lower ?? start, start);
+            upper = Math.Max(upper ?? end, end);
+        }
+        if (lower is not { } low || upper is not { } high) return null;
+        return (low <= part.Start + sample ? part.Start : low, high >= part.End - sample ? part.End : high, sample);
+    }
+
+    /// <summary>The plan the preview plays the scope with, for the current edit state (null when it can't be built). Gestures ask on
+    /// every pointer move; the plan only changes with the edit state.</summary>
+    private EditPlan? TimelineScopePlan()
+    {
+        if (state is not { } current) return null;
+        if (scopePlanCache is { } cached && ReferenceEquals(cached.State, current)) return cached.Plan;
+        EditPlan? plan;
+        try { plan = ExportRenderInput.Plan(ExportRenderInput.Media(project), current); }
+        catch (VoxClipException) { plan = null; }
+        scopePlanCache = (current, plan);
+        return plan;
+    }
+    private (EditState State, EditPlan? Plan)? scopePlanCache;
+
+    /// <summary>A Ctrl+drag from <paramref name="anchor"/> to <paramref name="head"/> (times on the timeline's axis, kept within 0 to
+    /// <paramref name="duration"/>) as an exact range; <paramref name="toSource"/> maps an axis time to the project clock. On Edited
+    /// (<paramref name="edited"/>) a range ending at a seam ends before the closed cut, and in a story on either axis one ending at a
+    /// part's end ends in that part, not where the next part starts. A story's range stays in the part the drag began in, found just
+    /// inside the drag on the axis (<paramref name="story"/>'s band there): a part's first sample can be the last of the part that touches
+    /// it in the take. The drag stops at that band's edges before either end maps to the take, as the part beside it on the axis can lie
+    /// anywhere in the take.</summary>
+    internal bool SetExactRangeByDrag(double anchor, double head, double duration, Func<double, double> toSource, bool edited, double sampleRate,
+        TimelineStory? story)
+    {
+        anchor = Math.Clamp(anchor, 0, duration); head = Math.Clamp(head, 0, duration);
+        var lower = Math.Min(anchor, head);
+        var upper = Math.Max(anchor, head);
+        var inside = IsStoryClip ? anchor + Math.Sign(head - anchor) * Math.Min(1e-3, (upper - lower) / 2) : anchor;
+        int? part = null;
+        var sample = 1 / sampleRate;
+        if (IsStoryClip && story?.Bands(edited) is { Count: > 0 } bands)
+        {
+            var band = bands.FirstOrDefault(item => inside < item.Range.End) ?? bands[^1];
+            lower = Math.Clamp(lower, band.Range.Start, band.Range.End); upper = Math.Clamp(upper, band.Range.Start, band.Range.End);
+            // Nothing left at the band's end (the drag began there and ran on past it): from the sample before, so the frame is the
+            // part's last on the axis, not one in a cut that closes after it on Edited.
+            if (upper <= lower && upper >= band.Range.End) lower = Math.Max(band.Range.Start, upper - sample);
+            part = band.Part.Number - 1;
+        }
+        var start = toSource(lower);
+        var end = (edited || IsStoryClip) && upper > lower ? toSource(Math.Max(lower, upper - sample)) + sample : toSource(upper);
+        return SetExactRange(Math.Min(start, end), Math.Max(start, end), toSource(inside), part);
     }
 
     /// <summary>Esc on the timeline: the range and the words under it go. False when there was no range.</summary>
@@ -186,18 +283,33 @@ public sealed partial class EditorViewModel
         return true;
     }
 
-    /// <summary>⇧-click at <paramref name="point"/> (project clock): the range or word selection out to it. <paramref name="exact"/>
-    /// (Snap off, or Alt or N held) keeps an exact range at frame grain; otherwise the selection becomes whole words.</summary>
-    internal bool ExtendTimelineSelection(double point, bool exact)
+    /// <summary>⇧-click at <paramref name="point"/> (a time on the timeline's axis; <paramref name="toSource"/> maps it to the project
+    /// clock): the range or word selection out to it. <paramref name="exact"/> (Snap off, or Alt or N held) keeps an exact range at frame
+    /// grain; otherwise the selection becomes whole words. In a story an exact range stays in its part: the click stops at that part's
+    /// band on the axis (<paramref name="story"/>'s, Edited with <paramref name="edited"/>) before it maps to the take, as a drag does, since
+    /// the part beside it on the axis can lie anywhere in the take.</summary>
+    internal bool ExtendTimelineSelection(double point, bool exact, Func<double, double> toSource, bool edited, double sampleRate, TimelineStory? story)
     {
         if (TimelineActionRange is not { } current || !double.IsFinite(point)) return false;
+        var middle = (current.Start + current.End) / 2;
+        int? part = null;
+        var ranges = exact && IsStoryClip ? TimelineScopeRanges() : [];
+        var index = ranges.Length == 0 ? -1 : Array.IndexOf(ranges, TimelineScopeBounds(middle));
+        if (index >= 0 && story?.Bands(edited).FirstOrDefault(item => item.Part.Number - 1 == index) is { } band)
+        {
+            // At the band's end, from the sample before it: the part's last sample can be the first of the part that touches it.
+            var at = Math.Clamp(point, band.Range.Start, band.Range.End);
+            point = at >= band.Range.End && at > band.Range.Start ? toSource(at - 1 / sampleRate) + 1 / sampleRate : toSource(at);
+            part = index;
+        }
+        else point = toSource(point);
         point = ClampProjectTime(point);
         double lower = current.Start, upper = current.End;
         if (point < lower) lower = point;
         else if (point > upper) upper = point;
         else if (point - lower < upper - point) lower = point;
         else upper = point;
-        if (exact) return SetExactRange(lower, upper, (current.Start + current.End) / 2);
+        if (exact) return SetExactRange(lower, upper, middle, part);
         if (SnapToScopeWords(new(lower, upper)) is not { } words) return false;
         DropExactRange();
         SetSelectionIndices(words.First, words.Last);
@@ -205,17 +317,24 @@ public sealed partial class EditorViewModel
     }
 
     /// <summary>I or O with timeline focus: the range's In or Out at the playhead, on the frame grid. Without a range, or when
-    /// the new edge passes the other one, the other edge is the scope's start or end (the playhead's story part).</summary>
-    internal bool SetExactRangeEdge(bool start)
+    /// the new edge passes the other one, the other edge is the scope's start or end (the playhead's story part). <paramref name="part"/>
+    /// is that part's index in play order where the timeline shows the playhead (<see cref="TimelineStory.PartAt"/>): on a part's first
+    /// sample, which can end the part that touches it in the take, the source time alone can't tell them apart. On Edited
+    /// (<paramref name="edited"/>) that part runs from its first kept sample to its last, as its first or last word can be cut.</summary>
+    internal bool SetExactRangeEdge(bool start, int? part = null, bool edited = false)
     {
         if (Words.Count == 0) return false;
-        var scope = TimelineScopeBounds(ClampProjectTime(SourceTime));
+        var parts = IsStoryClip && part is not null ? TimelineScopeRanges() : [];
+        int? shown = part is { } index && index >= 0 && index < parts.Length ? index : null;
+        var scope = shown is { } at ? parts[at] : TimelineScopeBounds(ClampProjectTime(SourceTime));
+        if (edited && shown is not null && TimelineKeptSpan(scope) is { } kept) scope = new(kept.Start, kept.End);
         var playhead = Math.Clamp(SourceTime, scope.Start, scope.End);
         var current = ExactRangeSource;
         var lower = start ? playhead : current is { } before && before.Start < playhead ? before.Start : scope.Start;
         var upper = start ? current is { } after && after.End > playhead ? after.End : scope.End : playhead;
         if (upper <= lower) return false;
-        return SetExactRange(lower, upper, start ? playhead : playhead - Math.Min(1e-3, (upper - lower) / 2));
+        var inside = Math.Min(1e-3, (upper - lower) / 2);
+        return SetExactRange(lower, upper, start ? playhead + inside : playhead - inside, shown);
     }
 
     /// <summary>The words wholly inside <paramref name="range"/> in the scope, as a drag selects them, with the range kept.</summary>
@@ -338,14 +457,25 @@ public sealed partial class EditorViewModel
     }
     private (EditState State, TimeRange Range, bool Plays)? playRangeCache;
 
-    /// <summary>Where Play range seeks and stops on the preview's render <paramref name="timeline"/>, both on its edited clock: In
-    /// mapped as a start and Out as an end, so a stop at a story part's end is that part's end even when the next part plays earlier
-    /// source. Null when nothing of <paramref name="range"/> (project clock) plays.</summary>
+    /// <summary>Where Play range seeks and stops on the preview's render <paramref name="timeline"/>, both on its edited clock, from
+    /// the pieces that play inside <paramref name="range"/> (project clock): from the earliest output time of any kept sample in it to
+    /// the latest, each piece's share mapped within that piece. So an In cut at the head of a story part that plays first never lands on
+    /// the earlier source that plays last, a stop at a part's end is that part's end, and a word selection across story parts that play
+    /// out of source order plays from where it first plays on the output to where it last plays, whichever part that is. A piece that
+    /// only touches the range (one sample or less), as a story part touching it in the take does, holds none of it. Null when no piece
+    /// overlaps the range.</summary>
     internal static (double Start, double Stop)? TimelineRangePlayback(RenderTimeline timeline, TimeRange range)
     {
-        var start = timeline.MapTime(range.Start);
-        var stop = timeline.MapEndTime(range.End);
-        return stop > start ? (start, stop) : null;
+        var pieces = new TimelinePieces(timeline);
+        var inside = pieces.Indices(range, TimelineAxis.Source);
+        var bySource = pieces.OnAxis(TimelineAxis.Source);
+        var sample = 1 / timeline.SampleRate;
+        var shares = Enumerable.Range(inside.Start.Value, inside.End.Value - inside.Start.Value).Select(index => bySource[index])
+            .Where(piece => Math.Min(piece.Source.End, range.End) - Math.Max(piece.Source.Start, range.Start) > sample)
+            .Select(piece => (Start: Math.Clamp(timeline.MapTime(Math.Max(range.Start, piece.Source.Start)), piece.Edited.Start, piece.Edited.End),
+                Stop: Math.Clamp(timeline.MapEndTime(Math.Min(range.End, piece.Source.End)), piece.Edited.Start, piece.Edited.End)))
+            .Where(share => share.Stop > share.Start).ToArray();
+        return shares.Length == 0 ? null : (shares.Min(share => share.Start), shares.Max(share => share.Stop));
     }
 
     /// <summary>Play range: from In, stopping at Out.</summary>

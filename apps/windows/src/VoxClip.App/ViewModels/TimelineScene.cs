@@ -37,7 +37,7 @@ internal sealed class TimelineScene
         var exact = model.ExactRangeSource;
         if (story is not null)
         {
-            if (exact is { } range) MarkBand(story.Display(range.Start, edited), story.Display(range.End, edited), 8);
+            if (exact is { } range) { if (story.Span(range, edited) is { } span) MarkBand(span.Start, span.End, 8); }
             else if (model.HasSelection) MarkStoryBand(model.SelectionStart, model.SelectionEnd, 8);
             MarkStoryBand(model.RewriteStart, model.RewriteEnd, 10);
             return;

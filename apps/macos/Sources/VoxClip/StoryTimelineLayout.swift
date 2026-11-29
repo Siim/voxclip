@@ -39,6 +39,8 @@ struct StoryTimelineLayout: Equatable {
 
     let parts: [Part]
     private let clockLength: Double?
+    /// One sample of the output: how far a sample-rounded take time can sit from a part's edge.
+    private let sample: Double
     var usesRecordingClock: Bool { clockLength != nil }
     var length: Double { clockLength ?? parts.last?.display.upperBound ?? 0 }
 
@@ -48,6 +50,7 @@ struct StoryTimelineLayout: Equatable {
         let clock = model.hasSeveralRecordings ? model.recordingClock : nil
         let colored = model.storyRecordingRegions.count > 1
         let rate = Double(clock?.sampleRate ?? 48_000)
+        sample = 1 / (model.renderTimeline?.sampleRate ?? 48_000)
         clockLength = clock.map { Double($0.totalSamples) / Double($0.sampleRate) }
         let pieces = model.timelinePieces
         let restarts = model.recordingTakeMatches?.beats.flatMap(\.takes).compactMap { take -> ClosedRange<Int>? in
@@ -111,6 +114,20 @@ struct StoryTimelineLayout: Equatable {
         if usesRecordingClock { return time.clamped(to: 0...length) }
         let part = parts.first { $0.take.contains(time) } ?? parts.min { distance(time, $0.take) < distance(time, $1.take) }
         guard let part else { return time }
+        return (time - part.offset).clamped(to: part.display.lowerBound...part.display.upperBound)
+    }
+
+    /// `time` (take time) as it plays at `edited` on the output: in the part playing there when its take holds `time`,
+    /// as at the end of a part that ends where another, played earlier, starts. Within a sample, since the plan's
+    /// edges are sample-rounded and a part's need not be. Otherwise a time is in the one part playing at `edited`: the
+    /// preview reports the take's end at the output's end, which is the end of the last part, wherever it lies, also when
+    /// the part latest in the take, played earlier, ends at the recording's end and so holds that time too.
+    func time(forSource time: Double, edited: Double?) -> Double {
+        guard !usesRecordingClock, let edited else { return self.time(forSource: time) }
+        func holds(_ part: Part) -> Bool { part.take.lowerBound - sample <= time && time <= part.take.upperBound + sample }
+        let playing = parts.filter { part in part.edited.map { $0.lowerBound - sample <= edited && edited <= $0.upperBound + sample } == true }
+        guard let part = playing.first(where: holds) ?? (playing.count == 1 ? playing.first : nil)
+        else { return self.time(forSource: time) }
         return (time - part.offset).clamped(to: part.display.lowerBound...part.display.upperBound)
     }
 

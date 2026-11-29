@@ -806,6 +806,34 @@ private actor TimelineTestSettings: SettingsStore {
         #expect(model.playhead == 0)
     }
 
+    /// Show cuts on in a story whose parts touch in the take and play in reverse (words 25–29, then 20–24): at the
+    /// output's end the take time (24.9 s) is also where the first part starts, and the drawn playhead stays at the
+    /// axis's right edge, where the model reads it, instead of jumping to 0.
+    @Test func theSourcePlayheadAtTheEndOfAReversedStoryStaysAtTheRightEdge() throws {
+        let app = try app()
+        var story = try project()
+        story.edits.clips = [ClipRange(id: "clip-1", startWordId: "t20", endWordId: "t29", parts: [
+            ClipPart(id: "later", startWordId: "t25", endWordId: "t29"),
+            ClipPart(id: "earlier", startWordId: "t20", endWordId: "t24")
+        ])]
+        let model = editor(app, project: story)
+        defer { model.close() }
+        model.showsCuts = true
+        let canvas = TimelineCanvasView(model: model)
+        defer { canvas.tearDown() }
+        canvas.frame = NSRect(x: 0, y: 0, width: 1056, height: TimelineMetrics.height)
+        canvas.layoutSubtreeIfNeeded()
+        canvas.renderContent()
+        let parts = try #require(model.storyTimeline?.parts)
+        #expect(parts.count == 2 && abs(parts[1].take.upperBound - parts[0].take.lowerBound) < 1e-6, "\(parts)")
+        model.playhead = model.duration
+        model.sourceTime = parts[1].take.upperBound
+        canvas.followPlayhead()
+        let end = model.timelineLength(on: .source)
+        #expect(abs(model.timelinePlayhead(on: .source) - end) < 1e-6)
+        #expect(abs(Double(canvas.overlay.playhead.transform.m41) - canvas.viewport.x(end)) < 1e-6, "Drawn at \(canvas.overlay.playhead.transform.m41)")
+    }
+
     @Test func storyTimelineLabelsBackwardJoinsAndOpensCutsInsideEachPart() throws {
         let app = try app()
         var story = try project()

@@ -1,0 +1,26 @@
+{
+  "schema": "voxclip-editing-fixture/1",
+  "id": "projects/cut-edges-both-cut-clip-start",
+  "kind": "cut-edge-project",
+  "origin": "voxclip",
+  "source": "doc/spec/editing.md §5.10 and §10.1 (the v8 frame)",
+  "description": "The clip starts at w3, which is cut with its w2|w3 key at 1.15, inside w3 past the word edge 1.05. With paid work over the clip, cutting w2 just outside it keeps the key: neither plan of the clip applied it, and the clip's cuts stay the same.",
+  "input": {
+    "projectPath": "shared/fixtures/music/music-project.voxclip",
+    "set": [
+      {"path": "/edits/clips/0/startWordId", "value": "w3"},
+      {"path": "/schemaVersion", "value": 8},
+      {"path": "/edits/cutEdges", "value": {"w3": 1.15}},
+      {"path": "/edits/cutWordIds", "value": ["w3"]}
+    ],
+    "clip": "clip-main",
+    "commit": {"toggle": "w2", "freeze": {"paidScopes": [["w3", "w9"]]}}
+  },
+  "expected": {
+    "valid": true,
+    "writtenVersion": 8,
+    "edgeSamples": [55200],
+    "clipCuts": [[0, 76800], [295200, 336000]],
+    "committed": {"cutEdges": {"w3": 1.15}, "writtenVersion": 8, "edgeSamples": [], "clipCuts": [[0, 76800], [295200, 336000]]}
+  }
+}

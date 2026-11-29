@@ -57,13 +57,13 @@ import Testing
         let key = project.media.source.contentKey
         let voice = [key: CutEdges.Freeze(voiceRanges: [TimeRange(start: 1.30, end: 1.90)])]
         #expect(CutEdges.offer(project, envelopes: [key: Self.v1Envelope()], freeze: voice) == CutEdges.Offer(count: 0, frozen: 1, unloaded: []))
-        let paid = [key: CutEdges.Freeze(paidScopes: [ClipWordRange(startWordId: "w3", endWordId: "w3")])]
+        let paid = [key: CutEdges.Freeze(paidScopes: [CutEdges.PaidScope(startWordId: "w3", endWordId: "w3", plan: .clip)])]
         #expect(try CutEdges.fix(project, envelopes: [key: Self.v1Envelope()], freeze: paid).project.edits.cutEdges.isEmpty)
         // An old cut inside a paid scope: nothing is being cut, so a key at w3 would change the scope's inputs.
-        let inside = [key: CutEdges.Freeze(paidScopes: [ClipWordRange(startWordId: "w2", endWordId: "w3")])]
+        let inside = [key: CutEdges.Freeze(paidScopes: [CutEdges.PaidScope(startWordId: "w2", endWordId: "w3", plan: .clip)])]
         #expect(CutEdges.offer(project, envelopes: [key: Self.v1Envelope()], freeze: inside) == CutEdges.Offer(count: 0, frozen: 1, unloaded: []))
         #expect(try CutEdges.fix(project, envelopes: [key: Self.v1Envelope()], freeze: inside).project.edits.cutEdges.isEmpty)
-        let cutWord = [key: CutEdges.Freeze(paidScopes: [ClipWordRange(startWordId: "w2", endWordId: "w2")])]
+        let cutWord = [key: CutEdges.Freeze(paidScopes: [CutEdges.PaidScope(startWordId: "w2", endWordId: "w2", plan: .clip)])]
         #expect(try CutEdges.fix(project, envelopes: [key: Self.v1Envelope()], freeze: cutWord).project.edits.cutEdges.isEmpty)
         // The commit that cuts w2 inside that scope changes its cuts anyway, so it seats the edge.
         let before = try Self.project(cut: [])
@@ -77,11 +77,11 @@ import Testing
         #expect(CutEdges.isFrozen(words: words, at: 2, cutWordIds: ["w2"], freeze: voice))
         // w1|w2's window is 0.65–0.95 s, clear of the patch.
         #expect(!CutEdges.isFrozen(words: words, at: 1, cutWordIds: ["w2"], freeze: voice))
-        #expect(CutEdges.isFrozen(words: words, at: 2, cutWordIds: ["w2"], freeze: CutEdges.Freeze(paidScopes: [ClipWordRange(startWordId: "w3", endWordId: "w3")])))
+        #expect(CutEdges.isFrozen(words: words, at: 2, cutWordIds: ["w2"], freeze: CutEdges.Freeze(paidScopes: [CutEdges.PaidScope(startWordId: "w3", endWordId: "w3", plan: .clip)])))
         // Both words inside a paid scope, or only the cut word: the key would count in it, and nothing is being cut.
-        #expect(CutEdges.isFrozen(words: words, at: 2, cutWordIds: ["w2"], freeze: CutEdges.Freeze(paidScopes: [ClipWordRange(startWordId: "w2", endWordId: "w3")])))
-        #expect(CutEdges.isFrozen(words: words, at: 2, cutWordIds: ["w2"], freeze: CutEdges.Freeze(paidScopes: [ClipWordRange(startWordId: "w2", endWordId: "w2")])))
-        #expect(!CutEdges.isFrozen(words: words, at: 2, cutWordIds: ["w2"], freeze: CutEdges.Freeze(paidScopes: [ClipWordRange(startWordId: "w1", endWordId: "w1")])))
+        #expect(CutEdges.isFrozen(words: words, at: 2, cutWordIds: ["w2"], freeze: CutEdges.Freeze(paidScopes: [CutEdges.PaidScope(startWordId: "w2", endWordId: "w3", plan: .clip)])))
+        #expect(CutEdges.isFrozen(words: words, at: 2, cutWordIds: ["w2"], freeze: CutEdges.Freeze(paidScopes: [CutEdges.PaidScope(startWordId: "w2", endWordId: "w2", plan: .clip)])))
+        #expect(!CutEdges.isFrozen(words: words, at: 2, cutWordIds: ["w2"], freeze: CutEdges.Freeze(paidScopes: [CutEdges.PaidScope(startWordId: "w1", endWordId: "w1", plan: .clip)])))
         #expect(!CutEdges.isFrozen(words: words, at: 0, cutWordIds: ["w2"], freeze: voice))
         #expect(!CutEdges.isFrozen(words: words, at: 3, cutWordIds: ["w2"], freeze: voice))
     }

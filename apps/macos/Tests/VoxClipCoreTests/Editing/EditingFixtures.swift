@@ -303,19 +303,30 @@ struct FixtureValue {
     func runCutEdges(_ input: FixtureValue, _ expected: FixtureValue) throws {
         let items = words(input["words"]), rate = input["sampleRate"].number, duration = input["durationSeconds"].number
         let cut = Set(input["cutWordIds"].array.map(\.string)), existing = edges(input["existing"])
-        let freeze = CutEdges.Freeze(voiceRanges: input["freeze"]["voiceRanges"].array.map { TimeRange(start: $0.array[0].number, end: $0.array[1].number) },
-                                     paidScopes: input["freeze"]["paidScopes"].array.map { ClipWordRange(startWordId: $0.array[0].string, endWordId: $0.array[1].string) })
+        let freeze = self.freeze(input["freeze"])
         // Fix cut edges and the offer cut nothing; a commit changed `changedWordIds`, by default the cut words.
         let changed: Set<String> = input["mode"].string == "fix" ? [] : Set((input["changedWordIds"].isNull ? input["cutWordIds"] : input["changedWordIds"]).array.map(\.string))
         let seated = CutEdges.seat(words: items, cutWordIds: cut, envelope: levelsEnvelope(input["envelope"]), sampleRate: rate, freeze: freeze,
                                    existing: existing, changedWords: changed)
-        let stored = CutEdges.normalized(existing.merging(seated.edges) { _, new in new }, words: items, cutWordIds: cut)
+        let stored = CutEdges.normalized(existing.merging(seated.edges) { _, new in new }, words: items, cutWordIds: cut, sampleRate: rate,
+                                         freeze: freeze, changedWords: changed)
         #expect(stored == edges(expected["cutEdges"]), "cutEdges")
         #expect(seated.edges.count == expected["offerCount"].int, "offerCount")
         #expect(seated.frozen == expected["frozen"].int, "frozen")
         let state = EditState(transcript: transcript(items, duration: duration), cutWordIds: cut, cutEdges: stored)
         let plan = try buildEditPlan(buildSegments(state, activeClip: nil), duration: duration, sampleRate: rate, pauseKeepSeconds: state.pauseKeepSeconds)
         compare(.init(intervals(plan.cuts)), expected["cuts"])
+    }
+
+    /// A fixture's `freeze` (voice ranges and paid scopes); absent is nothing frozen. A paid scope is [first, last] with a
+    /// third element "fullTake" when its work plans the full take; otherwise it plans its clip.
+    func freeze(_ value: FixtureValue) -> CutEdges.Freeze {
+        CutEdges.Freeze(voiceRanges: value["voiceRanges"].array.map { TimeRange(start: $0.array[0].number, end: $0.array[1].number) },
+                        paidScopes: value["paidScopes"].array.map { scope in
+                            let parts = scope.array
+                            let plan: CutEdges.PaidScope.Plan = parts.count > 2 && parts[2].string == "fullTake" ? .fullTake : .clip
+                            return CutEdges.PaidScope(startWordId: parts[0].string, endWordId: parts[1].string, plan: plan)
+                        })
     }
 
     func runCutEdgeSession(_ input: FixtureValue, _ expected: FixtureValue) throws {
@@ -335,7 +346,9 @@ struct FixtureValue {
             if index > 0 {
                 var next = project
                 try next.applyEditing(.toggle(id: operations[index - 1]["id"].string))
-                project = try CutEdges.finalize(before: project, after: next, envelopes: envelopes)
+                // The paid scopes held at this commit, when the op names them.
+                let held = [initial.media.source.contentKey: freeze(operations[index - 1]["freeze"])]
+                project = try CutEdges.finalize(before: project, after: next, envelopes: envelopes, freeze: held)
             }
             #expect(project.edits.cutWordIds == step["cutWords"].array.map(\.string), "step \(index) cutWords")
             #expect(project.edits.cutEdges == edges(step["cutEdges"]), "step \(index) cutEdges")
@@ -369,12 +382,32 @@ struct FixtureValue {
             return
         }
         let project = try ProjectJSON.decode(data)
+        try checkCutEdgeProject(project, input, expected)
+        let commit = input["commit"]
+        guard !commit.isNull else { return }
+        // One commit toggling a word with the paid scopes held, as the editor makes it without levels, then the same checks.
+        var next = project
+        try next.applyEditing(.toggle(id: commit["toggle"].string))
+        let committed = try CutEdges.finalize(before: project, after: next, envelopes: [:],
+                                              freeze: [project.media.source.contentKey: freeze(commit["freeze"])])
+        #expect(committed.edits.cutEdges == edges(expected["committed"]["cutEdges"]), "committed cutEdges")
+        try checkCutEdgeProject(committed, input, expected["committed"])
+    }
+
+    /// A cut edge project's written version, its full-take plan at each stored edge and, with `clip`, that clip's plan.
+    func checkCutEdgeProject(_ project: Project, _ input: FixtureValue, _ expected: FixtureValue) throws {
         #expect(try ProjectJSON.decode(ProjectJSON.encode(project)).schemaVersion == expected["writtenVersion"].int)
         let state = try #require(try EditState(project: project))
         let rate = Double(project.media.source.audio?.sampleRate ?? 48000)
         let plan = try EditPlan.build(transcript: state.transcript, editState: state, activeClip: nil, duration: project.media.source.durationSeconds, sampleRate: rate)
         let boundaries = Set(plan.cuts.flatMap { [$0.startSample, $0.endSample] })
         for sample in expected["edgeSamples"].array { #expect(boundaries.contains(Int64(sample.int)), "edge sample \(sample.int)") }
+        guard !input["clip"].isNull else { return }
+        // That clip's plan, its words outside cut, with the stored edges.
+        let clip = try #require(project.edits.clips.first { $0.id == input["clip"].string })
+        let clipPlan = try buildEditPlan(buildSegments(state, activeClip: clip), duration: project.media.source.durationSeconds, sampleRate: rate,
+                                         pauseKeepSeconds: state.pauseKeepSeconds)
+        compare(.init(intervals(clipPlan.cuts)), expected["clipCuts"])
     }
 
     func syntheticEnvelope(_ audio: FixtureValue) -> AudioEnvelope {

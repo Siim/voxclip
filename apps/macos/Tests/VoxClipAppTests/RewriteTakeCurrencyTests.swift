@@ -30,7 +30,7 @@ struct RewriteTakeCurrencyTests {
 
     @Test func casesHaveTheirSchemaAndCount() {
         #expect(Swift.Set(raw.keys) == ["schema", "caseCount", "project", "base", "cases"])
-        #expect(cases.schema == "voxclip-voice-take-identity/1" && cases.caseCount == 36 && cases.cases.count == cases.caseCount)
+        #expect(cases.schema == "voxclip-voice-take-identity/1" && cases.caseCount == 37 && cases.cases.count == cases.caseCount)
         #expect(Swift.Set(cases.cases.map(\.id)).count == cases.caseCount)
     }
 
@@ -76,6 +76,86 @@ struct RewriteTakeCurrencyTests {
         var transcript = base; transcript.transcript?.words[4].text = "shipped"
         var clean = base; clean.voiceLab.cleanAudio = VoiceLabCleanAudio(mode: .on, assetId: nil, mix: 1)
         for changed in [cut, corrected, transcript, clean] { #expect(identity(changed) != identity(base)) }
+    }
+
+    /// A cut w2 seated its w3 edge before paid work over the clip w3–w7 was bought, so the work counts that key. Restoring
+    /// w2, outside the clip, keeps the key (the planner ignores it): the work stays current and the full take has no cut.
+    @Test func restoringACutBesidePaidWorkKeepsItCurrent() throws {
+        let seated: [[String: Any]] = [["path": "/schemaVersion", "value": 8], ["path": "/edits/cutWordIds", "value": ["w2"]],
+                                       ["path": "/edits/cutEdges", "value": ["w3": 1.04]]]
+        let cut = try project(applying: try #require(raw["base"] as? [[String: Any]]) + seated)
+        var restored = cut
+        try restored.applyEditing(.toggle(id: "w2"))
+        let paid = [cut.media.source.contentKey: CutEdges.Freeze(paidScopes: [CutEdges.PaidScope(startWordId: "w3", endWordId: "w7", plan: .clip)])]
+        let held = try CutEdges.finalize(before: cut, after: restored, envelopes: [:], freeze: paid)
+        #expect(held.edits.cutWordIds.isEmpty && held.edits.cutEdges == ["w3": 1.04])
+        let scope = RewriteScope.clip("clip-main")
+        #expect(held.voiceTakeIdentity(scope: scope, enclosingClipID: nil) == cut.voiceTakeIdentity(scope: scope, enclosingClipID: nil))
+        #expect(held.rewriteInputs(scope: scope, enclosingClipID: nil) == cut.rewriteInputs(scope: scope, enclosingClipID: nil))
+        let state = try #require(try EditState(project: held))
+        let plan = try EditPlan.build(transcript: state.transcript, editState: state, activeClip: nil, duration: held.media.source.durationSeconds,
+                                      sampleRate: 48_000)
+        #expect(plan.cuts.isEmpty)
+        // With nothing paid there, the restore drops the key, so a cut and its restore leave the edits as they were.
+        #expect(try CutEdges.finalize(before: cut, after: restored, envelopes: [:]).edits.cutEdges.isEmpty)
+    }
+
+    /// The same restore with the w3 key at 1.15, inside w3 past the word edge 1.05: applied, it opened the clip at 1.15, and
+    /// with w2 restored the clip opens at its own edge. The restore changes what the paid work is made from, so the key goes
+    /// and the work is stale.
+    @Test func restoringACutThatMovedPaidWorksEdgeMakesItStale() throws {
+        let seated: [[String: Any]] = [["path": "/schemaVersion", "value": 8], ["path": "/edits/cutWordIds", "value": ["w2"]],
+                                       ["path": "/edits/cutEdges", "value": ["w3": 1.15]]]
+        let cut = try project(applying: try #require(raw["base"] as? [[String: Any]]) + seated)
+        var restored = cut
+        try restored.applyEditing(.toggle(id: "w2"))
+        let paid = [cut.media.source.contentKey: CutEdges.Freeze(paidScopes: [CutEdges.PaidScope(startWordId: "w3", endWordId: "w7", plan: .clip)])]
+        let dropped = try CutEdges.finalize(before: cut, after: restored, envelopes: [:], freeze: paid)
+        #expect(dropped.edits.cutWordIds.isEmpty && dropped.edits.cutEdges.isEmpty)
+        let scope = RewriteScope.clip("clip-main")
+        #expect(dropped.voiceTakeIdentity(scope: scope, enclosingClipID: nil) != cut.voiceTakeIdentity(scope: scope, enclosingClipID: nil))
+        #expect(dropped.rewriteInputs(scope: scope, enclosingClipID: nil) != cut.rewriteInputs(scope: scope, enclosingClipID: nil))
+        func opening(_ project: Project) throws -> Int64? {
+            let state = try #require(try EditState(project: project))
+            let clip = try #require(project.edits.clips.first { $0.id == "clip-main" })
+            return try EditPlan.build(transcript: state.transcript, editState: state, activeClip: clip, duration: project.media.source.durationSeconds,
+                                      sampleRate: 48_000).cuts.first?.endSample
+        }
+        #expect(try opening(cut) == 55_200 && opening(dropped) == 50_400)
+    }
+
+    /// Both cut at the clip's own edge: w3, its first word, is cut from its key at 1.15 (inside w3), or w7, its last, up to its
+    /// key at 3.58 (inside w7), with paid work over the clip w3–w7. Cutting the word just outside the clip changes nothing the
+    /// clip hears, because its plan cut that word already and applied the key at neither step, so the key stays and the work
+    /// stays current. A selection over the same words outside every clip plans the full take, where the key kept part of the
+    /// edge word: the same cut closes it, so there the key goes.
+    @Test func cuttingTheWordBesideACutClipEdgeKeepsPaidWorkCurrent() throws {
+        for (edgeWord, key, value, outside) in [("w3", "w3", 1.15, "w2"), ("w7", "w8", 3.58, "w8")] {
+            let seated: [[String: Any]] = [["path": "/schemaVersion", "value": 8], ["path": "/edits/cutWordIds", "value": [edgeWord]],
+                                           ["path": "/edits/cutEdges", "value": [key: value]]]
+            let cut = try project(applying: try #require(raw["base"] as? [[String: Any]]) + seated)
+            var both = cut
+            try both.applyEditing(.toggle(id: outside))
+            func paid(_ plan: CutEdges.PaidScope.Plan) -> [String: CutEdges.Freeze] {
+                [cut.media.source.contentKey: CutEdges.Freeze(paidScopes: [CutEdges.PaidScope(startWordId: "w3", endWordId: "w7", plan: plan)])]
+            }
+            let held = try CutEdges.finalize(before: cut, after: both, envelopes: [:], freeze: paid(.clip))
+            #expect(held.edits.cutEdges == [key: value])
+            let scope = RewriteScope.clip("clip-main")
+            #expect(held.voiceTakeIdentity(scope: scope, enclosingClipID: nil) == cut.voiceTakeIdentity(scope: scope, enclosingClipID: nil))
+            #expect(held.rewriteInputs(scope: scope, enclosingClipID: nil) == cut.rewriteInputs(scope: scope, enclosingClipID: nil))
+            func clipCuts(_ project: Project) throws -> [MediaInterval] {
+                let state = try #require(try EditState(project: project))
+                let clip = try #require(project.edits.clips.first { $0.id == "clip-main" })
+                return try EditPlan.build(transcript: state.transcript, editState: state, activeClip: clip, duration: project.media.source.durationSeconds,
+                                          sampleRate: 48_000).cuts
+            }
+            #expect(try clipCuts(held) == clipCuts(cut))
+            let selection = RewriteScope.selection(2...6)
+            let dropped = try CutEdges.finalize(before: cut, after: both, envelopes: [:], freeze: paid(.fullTake))
+            #expect(dropped.edits.cutEdges.isEmpty)
+            #expect(dropped.voiceTakeIdentity(scope: selection, enclosingClipID: nil) != cut.voiceTakeIdentity(scope: selection, enclosingClipID: nil))
+        }
     }
 
     private func project(applying sets: [[String: Any]]) throws -> Project {

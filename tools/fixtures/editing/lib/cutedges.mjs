@@ -62,7 +62,7 @@ export function quietPoint(A, B, a, sampleRate) {
  * word i-1 or word i lies in it). Frozen when the kept word is inside and the cut word outside (rule b), and otherwise unless a
  * word at this boundary whose kept/cut state the commit changed (`changed`) lies inside the scope.
  */
-function frozen(A, B, cut, window, freeze, index, changed) {
+export function frozen(A, B, cut, window, freeze, index, changed) {
   const [loT, hiT] = window
   if ((freeze.voiceRanges ?? []).some(([start, end]) => start < hiT && loT < end)) return true
   const [kept, removed] = cut.has(A.id) ? [B, A] : [A, B]
@@ -97,13 +97,48 @@ export function seat({ words, cut, envelope, sampleRate, freeze = {}, existing =
   return { edges, frozen: kept }
 }
 
-/** §3.4: keep only keys at a qualifying kept/cut boundary, in word order. */
-export function normalize(words, cut, edges) {
+/**
+ * §3.4: keep the keys at a qualifying kept/cut boundary, in word order. A key no longer at one stays while a paid scope's
+ * identity counts it and keeping it cannot change what the scope hears (`held`): cutting or restoring the word outside the scope
+ * then leaves the scope's inputs as they were. The planner ignores it. `sampleRate` is the clock rate R the keys are rounded to.
+ * A paid scope is [first, last] by clock id, with a third element 'fullTake' when its work plans the full take (a selection
+ * outside every clip, or the full take); otherwise it plans its clip alone.
+ */
+export function normalize(words, cut, edges, { freeze = {}, changed = new Set(), sampleRate } = {}) {
   const result = {}
+  const index = new Map(words.map((word, i) => [word.id, i]))
   for (let i = 1; i < words.length; i++) {
-    if (Object.hasOwn(edges, words[i].id) && qualifies(words[i - 1], words[i], cut)) result[words[i].id] = edges[words[i].id]
+    const A = words[i - 1], B = words[i]
+    if (!Object.hasOwn(edges, B.id)) continue
+    if (qualifies(A, B, cut) || held(A, B, edges[B.id], cut, freeze, index, changed, sampleRate)) result[B.id] = edges[B.id]
   }
   return result
+}
+
+/**
+ * Whether a paid scope counts the key `value` between A and B (either word inside it) and keeping it changes nothing the scope
+ * hears. The commit changed no word of the boundary inside the scope, and at the scope's own edge (one word outside) either:
+ * - the scope plans its clip alone and its own edge word is in `cut` after the commit: the clip's plan cuts the outside word
+ *   whatever `cut` says, so with both cut the key never applied to the clip and it does not after a restore of the outside word;
+ * - or the key lies on the outside word's side of the word edge b, jsRound(v·R) <= jsRound(b·R) when A is outside and >= when
+ *   B is. The scope's plan cuts its outside word up to b (a clip's always, the full take's while the word is cut), so such a key
+ *   is covered; a key past b inside the scope's kept word moved the scope's own edge, so it goes and the scope's paid work is
+ *   stale. A selection outside every clip plans the full take, where the key applies whenever exactly one word is cut, so it
+ *   keeps this test alone.
+ */
+function held(A, B, value, cut, freeze, index, changed, sampleRate) {
+  return (freeze.paidScopes ?? []).some(([first, last, plan = 'clip']) => {
+    const lo = index.get(first), hi = index.get(last)
+    if (lo === undefined || hi === undefined) return false
+    const inside = word => index.get(word.id) >= lo && index.get(word.id) <= hi
+    if (!inside(A) && !inside(B)) return false
+    if ((inside(A) && changed.has(A.id)) || (inside(B) && changed.has(B.id))) return false
+    if (inside(A) && inside(B)) return true
+    if (plan === 'clip' && cut.has((inside(A) ? A : B).id)) return true
+    if (!(sampleRate > 0)) throw new Error('normalize needs the clock rate for a key at a paid scope edge')
+    const key = Math.round(value * sampleRate), edge = Math.round((A.end + B.start) / 2 * sampleRate)
+    return inside(A) ? key >= edge : key <= edge
+  })
 }
 
 /** The boundaries whose kept/cut state differs between two cut sets (§3.3), named by the later word. */
@@ -116,12 +151,16 @@ export function changed(words, before, after) {
   return ids
 }
 
-/** §4 buildSegments for one recording: cutStart on a cut word after a kept one, cutEnd on a cut word before a kept one. */
-export function segments(words, cut, edges) {
-  const result = words.map(word => ({ id: word.id, kind: 'word', wordKind: word.kind ?? 'word', text: word.id, start: word.start, end: word.end, cut: cut.has(word.id) }))
+/**
+ * §4 buildSegments for one recording: cutStart on a cut word after a kept one, cutEnd on a cut word before a kept one. `outside`
+ * marks the words a clip leaves out, which are cut in its plan; a key applies only where cutWordIds itself changes between
+ * the two words, so a key no longer at a kept/cut boundary never comes back at a clip's edge.
+ */
+export function segments(words, cut, edges, outside = () => false) {
+  const result = words.map((word, i) => ({ id: word.id, kind: 'word', wordKind: word.kind ?? 'word', text: word.id, start: word.start, end: word.end, cut: cut.has(word.id) || outside(i) }))
   for (let i = 1; i < words.length; i++) {
     const edge = edges[words[i].id]
-    if (edge === undefined) continue
+    if (edge === undefined || cut.has(words[i - 1].id) === cut.has(words[i].id)) continue
     if (result[i].cut && !result[i - 1].cut) result[i].cutStart = edge
     if (!result[i].cut && result[i - 1].cut) result[i - 1].cutEnd = edge
   }

@@ -266,6 +266,97 @@ public sealed class CutEdgesEditorTests
         finally { Directory.Delete(root, true); }
     }
 
+    /// <summary>Restoring cut w2 beside a whole-clip revoice of the clip over w3, through the editor's commit: a w3 key on w2's side of
+    /// the clip's edge 1.30 stays and the revoice stays current; one inside w3 moved the clip's edge, so it goes and the revoice is
+    /// stale. Undo brings the key back either way.</summary>
+    [Fact]
+    public void RestoringACutBesidePaidWorkHoldsOnlyAnOutsideKey()
+    {
+        var revoiced = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Shared, "fixtures", "voice-lab", "whole-clip-revoice-project.voxclip")));
+        var record = revoiced.VoiceLab.WholeClipRevoices![0] with { ClipId = "c3" };
+        var scope = RewriteScope.Clip("c3");
+        foreach (var (key, held) in new[] { (1.205, true), (1.405, false) })
+        {
+            var clipped = WithClip(Fixture("w2"));
+            var project = clipped with
+            {
+                SchemaVersion = 8,
+                Edits = clipped.Edits with { CutEdges = Edges(("w3", key)) },
+                VoiceLab = clipped.VoiceLab with { WholeClipRevoices = [record] },
+            };
+            var model = Editor(project, LateBoundary());
+            var before = model.Project;
+            model.Select(1);
+            model.CutSelection(restore: true);
+            Assert.Empty(model.Project.Edits.CutWordIds);
+            if (held) Assert.Equal(Sorted(Edges(("w3", key))), Sorted(model.Project.Edits.CutEdges));
+            else Assert.Null(model.Project.Edits.CutEdges);
+            Assert.Equal(held, ProjectVoiceTakeIdentity.IdentityKey(model.Project, scope, null) == ProjectVoiceTakeIdentity.IdentityKey(before, scope, null));
+            model.Undo();
+            Assert.Equal(EditsJson(before), EditsJson(model.Project));
+        }
+    }
+
+    /// <summary>Cutting w1 just outside paid work that starts at cut w2, whose w1|w2 key 0.905 lies inside w2 (past the word edge
+    /// 0.80), through the editor's commit. The key is held only where the editor gives the work its clip's plan: a clip's whole-clip
+    /// revoice or saved proposal over w2–w3, and a Rewrite of a selection inside that clip, keep the key and their identity, because the
+    /// clip's plan cut w1 and w2 both before the commit. A Rewrite of a selection outside every clip is heard through the full take,
+    /// where the key kept w2's head audible and the cut closes it, so the key goes. An open Rewrite with no takes yet is not paid work
+    /// (spec §3.2 b), so it holds nothing whatever its plan.</summary>
+    [Fact]
+    public void CuttingBesideACutEdgeWordHoldsTheKeyOnlyForAClipPlan()
+    {
+        var root = Directory.CreateTempSubdirectory("voxclip-cut-edges-").FullName;
+        try
+        {
+            var revoiced = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Shared, "fixtures", "voice-lab", "whole-clip-revoice-project.voxclip")));
+            var record = revoiced.VoiceLab.WholeClipRevoices![0] with { ClipId = "c23" };
+            var clip = RewriteScope.Clip("c23");
+            var outside = RewriteScope.Selection(1, 2);
+            var inside = RewriteScope.Selection(1, 1);
+            var cases = new (string Name, bool Clip, RewriteScope Scope, string? Enclosing, bool Held, bool Revoiced, bool Saved, Func<EditorViewModel, RewriteSession>? Open)[]
+            {
+                ("whole-clip revoice", true, clip, null, true, true, false, null),
+                ("saved clip proposal", true, clip, null, true, false, true, null),
+                ("open selection outside every clip", false, outside, null, false, false, false, model => new RewriteSession(model, 1, 2, null, null)),
+                ("saved selection outside every clip", false, outside, null, false, false, true, null),
+                ("open selection inside the clip, no takes yet", true, inside, "c23", false, false, false, model => new RewriteSession(model, 1, 1, null, null, forClipId: "c23")),
+                ("saved selection inside the clip", true, inside, "c23", true, false, true, null),
+            };
+            foreach (var test in cases)
+            {
+                var cut = Fixture("w2");
+                var project = cut with
+                {
+                    SchemaVersion = 8,
+                    Edits = cut.Edits with
+                    {
+                        CutEdges = Edges(("w2", 0.905)),
+                        Clips = test.Clip ? [new ClipRange("c23", "w2", "w3", null, ClipOrigin.Manual, null, null, true)] : [],
+                    },
+                    VoiceLab = test.Revoiced ? cut.VoiceLab with { WholeClipRevoices = [record] } : cut.VoiceLab,
+                };
+                var store = test.Saved ? SavePaidProposal(root, project, test.Scope, test.Enclosing) : null;
+                var model = Editor(project, LateBoundary());
+                model.SetCutEdgePaidRoot(root);
+                using var session = test.Open?.Invoke(model);
+                var before = model.Project;
+                model.Select(0);
+                model.CutSelection();
+                Assert.Equal(["w1", "w2"], model.Project.Edits.CutWordIds.Order(StringComparer.Ordinal));
+                if (test.Held) Assert.Equal(Sorted(Edges(("w2", 0.905))), Sorted(model.Project.Edits.CutEdges));
+                else Assert.Null(model.Project.Edits.CutEdges);
+                Assert.Equal(test.Held, ProjectVoiceTakeIdentity.IdentityKey(model.Project, test.Scope, test.Enclosing) ==
+                    ProjectVoiceTakeIdentity.IdentityKey(before, test.Scope, test.Enclosing));
+                if (store is not null) Assert.Equal(test.Held, store.Load(model.Project, DateTimeOffset.UtcNow) is not null);
+                model.Undo();
+                Assert.Equal(EditsJson(before), EditsJson(model.Project));
+                store?.Remove();
+            }
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     /// <summary>An open Rewrite keeps its scope's edges once it has takes (spec §3.2 b, "an open Rewrite plan with takes"), and the
     /// offer and the ClipBar read again when they arrive.</summary>
     [Fact]
@@ -285,7 +376,8 @@ public sealed class CutEdgesEditorTests
         await session.GenerateWindowsAsync((_, _, _, _) => Task.FromResult(true), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
         Assert.True(session.HasPaidTakes);
         var freeze = Assert.Single(model.CutEdgeFreeze(model.Project)).Value;
-        Assert.Equal([new ClipWordRange("w10", "w12")], freeze.PaidScopes);
+        var scope = Assert.Single(freeze.PaidScopes);
+        Assert.Equal(("w10", "w12"), (scope.StartWordId, scope.EndWordId));
         Assert.True(changes > 0);
     }
 
@@ -338,10 +430,10 @@ public sealed class CutEdgesEditorTests
 
     /// <summary>Saves a Rewrite proposal with one paid take beside <paramref name="project"/> for <paramref name="scope"/>, with the inputs
     /// digest it is restored by.</summary>
-    private static SavedRewriteProposalStore SavePaidProposal(string root, Project project, RewriteScope scope)
+    private static SavedRewriteProposalStore SavePaidProposal(string root, Project project, RewriteScope scope, string? enclosingClipId = null)
     {
         var change = new SavedRewriteChange(new(VoiceLabDiffHunkKind.Voice, ["w3"], ["New"], [], [], [], 0, 1, null), null, false, [], [], "pending");
-        var store = new SavedRewriteProposalStore(root, project.Id, scope, null);
+        var store = new SavedRewriteProposalStore(root, project.Id, scope, enclosingClipId);
         store.Save(new(store.Inputs(project), "", [change], [], [], null, 1, 0, []), DateTimeOffset.UtcNow);
         Assert.NotNull(store.Load(project, DateTimeOffset.UtcNow));
         return store;

@@ -6904,6 +6904,7 @@ member VoxClip.Core.Domain.Editing.CutEdges :: method private ClockRate(VoxClip.
 member VoxClip.Core.Domain.Editing.CutEdges :: method private CutSet(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.CutEdges :: method private Fixing(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyDictionary`2<string,VoxClip.Core.Domain.Transcript.AudioEnvelope>,System.Collections.Generic.IReadOnlyDictionary`2<string,VoxClip.Core.Domain.Editing.CutEdges+Freeze>)
 member VoxClip.Core.Domain.Editing.CutEdges :: method private Frozen(VoxClip.Core.Domain.Shared.TimedWord,VoxClip.Core.Domain.Shared.TimedWord,System.Collections.Generic.IReadOnlySet`1<string>,VoxClip.Core.Domain.Shared.TimeRange,VoxClip.Core.Domain.Editing.CutEdges+Freeze,System.Collections.Generic.IReadOnlyDictionary`2<string,int>,System.Collections.Generic.IReadOnlySet`1<string>)
+member VoxClip.Core.Domain.Editing.CutEdges :: method private Held(VoxClip.Core.Domain.Shared.TimedWord,VoxClip.Core.Domain.Shared.TimedWord,double,double,System.Collections.Generic.IReadOnlySet`1<string>,VoxClip.Core.Domain.Editing.CutEdges+Freeze,System.Collections.Generic.IReadOnlyDictionary`2<string,int>,System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.Core.Domain.Editing.CutEdges :: method private IsSpeech(VoxClip.Core.Domain.Shared.TimedWord)
 member VoxClip.Core.Domain.Editing.CutEdges :: method private QuietPoint(VoxClip.Core.Domain.Shared.TimedWord,VoxClip.Core.Domain.Shared.TimedWord,VoxClip.Core.Domain.Editing.EditingAlgorithms+Analysis,double)
 member VoxClip.Core.Domain.Editing.CutEdges :: method private Require(bool,string)
@@ -6911,8 +6912,8 @@ member VoxClip.Core.Domain.Editing.CutEdges :: method private Window(VoxClip.Cor
 member VoxClip.Core.Domain.Editing.CutEdges :: method public Finalize(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyDictionary`2<string,VoxClip.Core.Domain.Transcript.AudioEnvelope>,System.Collections.Generic.IReadOnlyDictionary`2<string,VoxClip.Core.Domain.Editing.CutEdges+Freeze>)
 member VoxClip.Core.Domain.Editing.CutEdges :: method public Fix(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyDictionary`2<string,VoxClip.Core.Domain.Transcript.AudioEnvelope>,System.Collections.Generic.IReadOnlyDictionary`2<string,VoxClip.Core.Domain.Editing.CutEdges+Freeze>)
 member VoxClip.Core.Domain.Editing.CutEdges :: method public IsFrozen(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,int,System.Collections.Generic.IReadOnlySet`1<string>,VoxClip.Core.Domain.Editing.CutEdges+Freeze)
-member VoxClip.Core.Domain.Editing.CutEdges :: method public Normalize(VoxClip.Core.Domain.Shared.Project)
-member VoxClip.Core.Domain.Editing.CutEdges :: method public Normalized(System.Collections.Generic.IReadOnlyDictionary`2<string,double>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlySet`1<string>)
+member VoxClip.Core.Domain.Editing.CutEdges :: method public Normalize(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyDictionary`2<string,VoxClip.Core.Domain.Editing.CutEdges+Freeze>,System.Collections.Generic.IReadOnlySet`1<string>)
+member VoxClip.Core.Domain.Editing.CutEdges :: method public Normalized(System.Collections.Generic.IReadOnlyDictionary`2<string,double>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlySet`1<string>,double,VoxClip.Core.Domain.Editing.CutEdges+Freeze,System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.Core.Domain.Editing.CutEdges :: method public Offer(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyDictionary`2<string,VoxClip.Core.Domain.Transcript.AudioEnvelope>,System.Collections.Generic.IReadOnlyDictionary`2<string,VoxClip.Core.Domain.Editing.CutEdges+Freeze>)
 member VoxClip.Core.Domain.Editing.CutEdges :: method public Qualifies(VoxClip.Core.Domain.Shared.TimedWord,VoxClip.Core.Domain.Shared.TimedWord,System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.Core.Domain.Editing.CutEdges :: method public Recordings(VoxClip.Core.Domain.Shared.Project)
@@ -6922,8 +6923,8 @@ member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method private .cctor()
 member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method private .ctor(VoxClip.Core.Domain.Editing.CutEdges+Freeze)
 member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method private get_EqualityContract()
-member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public .ctor(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipWordRange>)
-member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public Deconstruct(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipWordRange>&)
+member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public .ctor(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.CutEdges+PaidScope>)
+member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public Deconstruct(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.CutEdges+PaidScope>&)
 member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public Equals(VoxClip.Core.Domain.Editing.CutEdges+Freeze)
 member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public GetHashCode()
@@ -6933,7 +6934,7 @@ member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public get_PaidScop
 member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public get_VoiceRanges()
 member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public op_Equality(VoxClip.Core.Domain.Editing.CutEdges+Freeze,VoxClip.Core.Domain.Editing.CutEdges+Freeze)
 member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public op_Inequality(VoxClip.Core.Domain.Editing.CutEdges+Freeze,VoxClip.Core.Domain.Editing.CutEdges+Freeze)
-member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public set_PaidScopes(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipWordRange>)
+member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public set_PaidScopes(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.CutEdges+PaidScope>)
 member VoxClip.Core.Domain.Editing.CutEdges+Freeze :: method public set_VoiceRanges(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>)
 member VoxClip.Core.Domain.Editing.CutEdges+OfferSummary :: method private .ctor(VoxClip.Core.Domain.Editing.CutEdges+OfferSummary)
 member VoxClip.Core.Domain.Editing.CutEdges+OfferSummary :: method private PrintMembers(System.Text.StringBuilder)
@@ -6952,6 +6953,23 @@ member VoxClip.Core.Domain.Editing.CutEdges+OfferSummary :: method public op_Ine
 member VoxClip.Core.Domain.Editing.CutEdges+OfferSummary :: method public set_Count(int)
 member VoxClip.Core.Domain.Editing.CutEdges+OfferSummary :: method public set_Frozen(int)
 member VoxClip.Core.Domain.Editing.CutEdges+OfferSummary :: method public set_Unloaded(System.Collections.Generic.IReadOnlyList`1<string>)
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method private .ctor(VoxClip.Core.Domain.Editing.CutEdges+PaidScope)
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public .ctor(string,string,VoxClip.Core.Domain.Editing.CutEdges+ScopePlan)
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public Deconstruct(string&,string&,VoxClip.Core.Domain.Editing.CutEdges+ScopePlan&)
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public Equals(VoxClip.Core.Domain.Editing.CutEdges+PaidScope)
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public ToString()
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public get_EndWordId()
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public get_Plan()
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public get_StartWordId()
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public op_Equality(VoxClip.Core.Domain.Editing.CutEdges+PaidScope,VoxClip.Core.Domain.Editing.CutEdges+PaidScope)
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public op_Inequality(VoxClip.Core.Domain.Editing.CutEdges+PaidScope,VoxClip.Core.Domain.Editing.CutEdges+PaidScope)
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public set_EndWordId(string)
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public set_Plan(VoxClip.Core.Domain.Editing.CutEdges+ScopePlan)
+member VoxClip.Core.Domain.Editing.CutEdges+PaidScope :: method public set_StartWordId(string)
 member VoxClip.Core.Domain.Editing.CutEdges+Point :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.CutEdges+Point :: method public .ctor(double,VoxClip.Core.Domain.Shared.TimeRange)
 member VoxClip.Core.Domain.Editing.CutEdges+Point :: method public Deconstruct(double&,VoxClip.Core.Domain.Shared.TimeRange&)
@@ -6980,6 +6998,9 @@ member VoxClip.Core.Domain.Editing.CutEdges+Recording :: method public op_Equali
 member VoxClip.Core.Domain.Editing.CutEdges+Recording :: method public op_Inequality(VoxClip.Core.Domain.Editing.CutEdges+Recording,VoxClip.Core.Domain.Editing.CutEdges+Recording)
 member VoxClip.Core.Domain.Editing.CutEdges+Recording :: method public set_Key(string)
 member VoxClip.Core.Domain.Editing.CutEdges+Recording :: method public set_Words(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>)
+member VoxClip.Core.Domain.Editing.CutEdges+ScopePlan :: field public Clip
+member VoxClip.Core.Domain.Editing.CutEdges+ScopePlan :: field public FullTake
+member VoxClip.Core.Domain.Editing.CutEdges+ScopePlan :: field public value__
 member VoxClip.Core.Domain.Editing.CutEdges+Seating :: method private .ctor(VoxClip.Core.Domain.Editing.CutEdges+Seating)
 member VoxClip.Core.Domain.Editing.CutEdges+Seating :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.CutEdges+Seating :: method private get_EqualityContract()
@@ -22597,8 +22618,10 @@ type VoxClip.Core.Domain.Editing.ClipWordRange
 type VoxClip.Core.Domain.Editing.CutEdges
 type VoxClip.Core.Domain.Editing.CutEdges+Freeze
 type VoxClip.Core.Domain.Editing.CutEdges+OfferSummary
+type VoxClip.Core.Domain.Editing.CutEdges+PaidScope
 type VoxClip.Core.Domain.Editing.CutEdges+Point
 type VoxClip.Core.Domain.Editing.CutEdges+Recording
+type VoxClip.Core.Domain.Editing.CutEdges+ScopePlan
 type VoxClip.Core.Domain.Editing.CutEdges+Seating
 type VoxClip.Core.Domain.Editing.EditHistory
 type VoxClip.Core.Domain.Editing.EditOperation

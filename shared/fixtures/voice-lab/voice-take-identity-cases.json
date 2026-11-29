@@ -1,6 +1,6 @@
 {
   "schema": "voxclip-voice-take-identity/1",
-  "caseCount": 36,
+  "caseCount": 37,
   "project": "fixtures/music/music-project.voxclip",
   "base": [
     {
@@ -754,6 +754,75 @@
       "sameIdentity": true,
       "sameRewriteInputs": true,
       "why": "Cutting a word and restoring it leaves the edits as they were; only the written version moved, from 4 through 8 to 6."
+    },
+    {
+      "id": "agent-thread",
+      "scope": {
+        "kind": "clip",
+        "clipId": "clip-main"
+      },
+      "set": [
+        {
+          "path": "/schemaVersion",
+          "value": 8
+        },
+        {
+          "path": "/agentThread",
+          "value": {
+            "id": "th-example",
+            "mode": "propose",
+            "turns": [
+              {
+                "id": "t1",
+                "kind": "agent",
+                "createdAt": "2026-11-27T14:12:03Z",
+                "request": {
+                  "text": "Try bold captions",
+                  "context": []
+                },
+                "connector": "claude-code",
+                "model": "default",
+                "summary": "Switched captions to Vox Bold.",
+                "steps": [
+                  {
+                    "tool": "propose_timeline",
+                    "ok": true,
+                    "digest": "Changed caption style",
+                    "ms": 120
+                  }
+                ],
+                "state": "pending",
+                "changes": [
+                  {
+                    "id": "captions",
+                    "label": "Captions \u00b7 Vox Bold",
+                    "undoName": "Change caption style",
+                    "state": "applied",
+                    "patch": [
+                      {
+                        "path": "/captions/styleId",
+                        "before": "vox-highlight",
+                        "after": "vox-bold"
+                      }
+                    ]
+                  }
+                ],
+                "offers": [],
+                "check": {
+                  "ok": true,
+                  "lines": [
+                    "Caption style is installed"
+                  ]
+                },
+                "events": []
+              }
+            ]
+          }
+        }
+      ],
+      "sameIdentity": true,
+      "sameRewriteInputs": true,
+      "why": "The agent thread is the chat beside the edits: a turn's changes count by what they change, never by the thread that records them."
     }
   ]
 }

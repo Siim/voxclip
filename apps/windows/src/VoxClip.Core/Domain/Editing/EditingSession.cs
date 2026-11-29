@@ -31,10 +31,12 @@ internal static class EditingSession
         var scope = Scope(state);
         var words = state.Transcript.Words;
         var segments = words.Select((word, index) => new EditSegment(word.Id, EditSegmentKind.Word, word.Kind, Text(state, word), word.Start, word.End, state.CutWordIds.Contains(word.Id) || !InScope(index, scope))).ToList();
-        // Stored cut edges (editing §5.10) replace the padded edge at a kept/cut boundary, converted from local to clock time.
+        // Stored cut edges (editing §5.10) replace the padded edge at a kept/cut boundary, converted from local to clock time. The
+        // boundary must be one in cutWordIds itself: a key between two kept words stays inactive when a clip leaves the first out.
         for (var index = 1; index < words.Count && state.CutEdges.Count > 0; index++)
         {
-            if (!state.CutEdges.TryGetValue(words[index].Id, out var edge)) continue;
+            if (!state.CutEdges.TryGetValue(words[index].Id, out var edge) ||
+                state.CutWordIds.Contains(words[index - 1].Id) == state.CutWordIds.Contains(words[index].Id)) continue;
             var clock = CutEdges.ClockTime(state, edge, words[index].Id);
             if (segments[index].Cut && !segments[index - 1].Cut) segments[index] = segments[index] with { CutStart = clock };
             if (!segments[index].Cut && segments[index - 1].Cut) segments[index - 1] = segments[index - 1] with { CutEnd = clock };
