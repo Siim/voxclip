@@ -20,7 +20,9 @@ from pathlib import Path
 TOLERANT = ['shared/fixtures/voice-lab/audio-math-cases.json',
             'shared/fixtures/voice-lab/accept-all-cases.json',
             # The tone match (voice-lab section 8.7 item 2b): libm tan/pow/cos/sin/log10 in its coefficients and FFT.
-            'shared/fixtures/voice-lab/tilt-cases.json']
+            'shared/fixtures/voice-lab/tilt-cases.json',
+            # The colour grade and Auto (looks spec 2026-11-28, section 11.1): pow in the Fix's gains, log2 in Auto.
+            'shared/fixtures/clip-render/clip-grade-cases.json']
 EXACT = ['shared/fixtures/voice-lab/pace-cases.json', 'shared/fixtures/voice-lab/dialogue-cases.json', 'shared/fixtures/voice-lab/continuity-cases.json', 'shared/fixtures/voice-lab/scope-rewrite-plan-cases.json',
          'shared/fixtures/voice-lab/autofit-cases.json',
          'shared/fixtures/voice-lab/lipsync-window-cases.json',
@@ -62,6 +64,7 @@ EXACT = ['shared/fixtures/voice-lab/pace-cases.json', 'shared/fixtures/voice-lab
          'shared/fixtures/clip-effects/effects-project.voxclip', 'shared/fixtures/clip-effects/effects-wire-cases.json',
          'shared/fixtures/ask-claude/ask-claude-cases.json',
          'shared/fixtures/clip-controls/clip-controls-project.voxclip', 'shared/fixtures/clip-controls/clip-controls-wire-cases.json',
+         'shared/fixtures/clip-controls/clip-controls-color-grade-cases.json', 'shared/fixtures/looks/look-cases.json',
          'shared/fixtures/clip-frames/clip-frames-project.voxclip', 'shared/fixtures/clip-frames/clip-frames-wire-cases.json',
          'shared/fixtures/clip-frames/face-facing-cases.json', 'shared/fixtures/clip-frames/decision-cases.json',
          'shared/fixtures/clip-frames/frame-face-fields-cases.json',
@@ -70,6 +73,7 @@ EXACT = ['shared/fixtures/voice-lab/pace-cases.json', 'shared/fixtures/voice-lab
          'shared/fixtures/clip-frames/autopilot-picture-cases.json',
          'shared/fixtures/autopilot/plan-frames-cases.json', 'shared/fixtures/autopilot/plan-validation-cases.json',
          'shared/fixtures/autopilot/plan-v2-cases.json', 'shared/fixtures/autopilot/plan-tone-cases.json',
+         'shared/prompts/clip-autopilot.json', 'shared/fixtures/autopilot/plan-look-cases.json',
          'shared/schemas/clip-proposal.schema.json', 'shared/schemas/harness-timeline.schema.json',
          'shared/schemas/harness-proposal.schema.json',
          'shared/fixtures/clip-render/clip-render-cases.json',
@@ -130,6 +134,8 @@ def main():
     # The clip-controls schema field and its shared vectors (doc/design.md section 6.9).
     subprocess.run([sys.executable, str(root / "tools/schemas/generate_clip_controls_schema.py")], check=True)
     subprocess.run([sys.executable, str(root / "tools/fixtures/clip-controls/generate_clip_controls.py")], check=True)
+    # The look rules both Cores replay on shared/looks/clip-looks.json (looks spec 2026-11-28, sections 8.3 and 9.6).
+    subprocess.run([sys.executable, str(root / "tools/fixtures/looks/generate_look_cases.py")], check=True)
     subprocess.run([sys.executable, str(root / "tools/schemas/generate_clip_frames_schema.py")], check=True)
     subprocess.run([sys.executable, str(root / "tools/fixtures/clip-frames/generate_clip_frames.py")], check=True)
     # Facing the camera from Vision's continuous yaw and pitch against the recording's typical pitch (ai.md section 19.2).
@@ -144,6 +150,10 @@ def main():
     subprocess.run([sys.executable, str(root / "tools/fixtures/clip-frames/generate_analyze_frames.py")], check=True)
     # autopilot's frames and picture objects on fabricated decisions (ADR-R48 part 2, W6), replayed by the Windows CLI; pure IEEE.
     subprocess.run([sys.executable, str(root / "tools/fixtures/clip-frames/generate_autopilot_picture.py")], check=True)
+    # The planner's look list (looks spec 2026-11-28, section 9.2) is written into the prompt from shared/looks before the
+    # autopilot fixtures pin the prompt's hash, and the validator's look vectors (sections 9.4 and 9.5) follow the same file.
+    subprocess.run([sys.executable, str(root / "tools/looks/generate_prompt_looks.py")], check=True)
+    subprocess.run([sys.executable, str(root / "tools/fixtures/autopilot/generate_plan_looks.py")], check=True)
     subprocess.run([sys.executable, str(root / "tools/fixtures/autopilot/generate_plan_frames.py")], check=True)
     # The clip style's tone (doc/design.md section 6.6) and the Rewrite tone catalog (section 6.3.1).
     subprocess.run([sys.executable, str(root / "tools/schemas/generate_clip_style_tone_schema.py")], check=True)
@@ -158,6 +168,8 @@ def main():
     subprocess.run([sys.executable, str(root / "tools/schemas/generate_tone_match_schema.py")], check=True)
     # The renderer decisions both platforms reproduce for clip controls and effects (design.md sections 6.8, 6.9).
     subprocess.run([sys.executable, str(root / "tools/fixtures/clip-render/generate_clip_render.py")], check=True)
+    # The colour grade, the finish and Auto both Cores replay (looks spec 2026-11-28, section 11.1), from shared/looks.
+    subprocess.run([sys.executable, str(root / "tools/fixtures/clip-render/generate_clip_grade.py")], check=True)
     # Claude mode's settings vectors (doc/design.md section 6.6), replayed by both Cores.
     subprocess.run([sys.executable, str(root / "tools/fixtures/clips-mode/generate_clips_mode.py")], check=True)
     # The export self-check's rules on measured inputs (ADR-R49), replayed by the Mac Core; the Windows twin is owed.
@@ -174,6 +186,9 @@ def main():
     failed = sounds.returncode != 0
     if failed:
         print('::error::shared/data/sfx differs from tools/media/sfx/gen_sfx.py; run it and commit the files')
+    # The looks test card (looks spec section 7): decoded pixels, since zlib builds compress differently.
+    if subprocess.run([sys.executable, str(root / "tools/looks/make_test_card.py"), "--check"]).returncode != 0:
+        failed = True
     for path in EXACT:
         committed_bytes = subprocess.run(['git', 'show', f'HEAD:{path}'], check=True, capture_output=True).stdout
         with open(path, 'rb') as file:

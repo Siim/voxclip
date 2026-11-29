@@ -1,5 +1,35 @@
 # Windows fixed contracts
 
+### 2026-11-29 — A series shares one look (looks spec §9.2, track/looks-preview)
+
+- Twin of the Mac: `ClipAutopilotValidator.Series(…, oneLook, dimFaces)` and `SharingOneLook`, with `DimFace` collected by `PlanAllAsync`; `ClipAutopilotLookTests` replays `seriesCases` and runs a `clips` request with and without moments. Rule in ai.md §16.5 Series look.
+- `EditorViewModel.MakeIt`'s `PerformSeriesAsync` and `CliAutopilot` apply each plan from `ClipAutopilotProgress.Ready` before the series is assembled, so they still apply each clip's own look, and the row's unavailable test (`Repairs.Any(repair => repair.Field == "look")` on As filmed) would also match a series move to As filmed.
+
+### 2026-11-29 — The looks are checked on faces and at 8 Mbps (issue #40, T9, track/looks-preview)
+
+- No C# code and no look value changed; the shared file, prompt and vectors are as T2–T8 left them (design.md §6.9, Tuning). The Python tools `tools/looks/contact_sheet.py` and `grain_check.py` are described in apps/macos/CONTRACTS.md.
+- `MakeItServices.PictureTab` is true in the app (`EditorPage.MakeIt`), so Make it's look row offers "All looks in Picture ›" (the T8 entry below predates the tab).
+- When a look value changes, these replay the regenerated vectors or render the looks: Core `ClipGradeVectorTests`, `ClipLookLibraryTests`, `ClipLookRuleTests`, `ClipAutopilotLookTests`, `FrameDecisionVectorTests`, `HarnessProposalTests`, `CaptionLookVectorTests`, `MakeItPostableTests`; Media `ClipGradeMediaTests`, `ClipGradeComposeTests`, `ClipGradeStillTests`, `ClipGradeExportTests`.
+
+### 2026-11-28 — The Picture tab (issue #40, T7, track/looks-win-ui)
+
+- `PicturePanelModel` (ViewModels, no `App.Services`) is the Picture tab's state and its only writer: `Apply`, `SetAmount`, `SetValue`, `ResetValue`, `ResetGroup`, `BackTo`, `RemoveToning`, `Clear`, `Auto`, `UseClaudeLook` and `RemoveTimedLook` are one named undo step each through `EditorViewModel.ReplaceProject`; `PreviewLook`, `BeginCompare`/`EndCompare`, `PreviewValue`/`PreviewAmount`, the chip and the fold are view state. `PicturePanelServices(Looks)` carries Auto's `Measure` (default: the frame pass's sheet frames through `FrameLightSampling.Fix`) and the remembered fold (`ui.pictureFineTuneOpen`, not yet in the shared settings schema). Make it hands Claude's pick to `NoteClaudePick`.
+- `PicturePanel` renders it; `RightColumn.ShowPicture()` opens it, `EditorPage.Picture.cs` gives it `IPreviewEngine.StillBeforeGradeAsync` for tiles (centred square: the face anchor isn't mapped into the output frame yet) and draws `StillAsync` previews over the paused player. `MakeItServices.PictureTab` is on.
+- Portable coverage: `PicturePanelTests` (20; the panel's event wiring, the pinned header, PreviewKeyDown steps, the grid's pointer bounds, the kept tile items and the disabled tiles are source checks). Owed on the VM: the tab at 300/348/560 epx and 1280 × 800, the header pinned at 300 epx and the column header's look and ◐ Compare below it, tiles redrawn after Auto, a Fix slider and Reset fix, previews back after a relink, one undo step of ten for Shift+→, Enter on a Suggested starter keeping focus, hover held between tiles, disabled tiles while blocked, tiles' thumbnails against the export, hover timing, Compare hold with pointer, Space and backslash (and that backslash is free on non-US layouts), Narrator names, toggle and announcements, keyboard order, high contrast, and drag previews.
+
+### 2026-11-28 — Claude picks one of the 24 looks (issue #40, T8, track/looks-planner)
+
+- Twin of the Mac planner look: plan v5 `Look(Id, Reason) { Amount, Fix, Alternatives }` (`ToJson`/`FromJson`, v4 reads whole), prompt v14 checked against `ClipLookLibrary`, `ClipAutopilotValidator.Look` replaying `plan-look-cases.json`, `FrameObservation.Light` in analysis cache v3, and the frames summary's light line.
+- `EditorViewModel.MakeIt` applies the look via `ClipControlsProject.SettingLookPreset` with the Fix from `FrameLightSampling.Fix` on the sent sheet frames; `MakeItInverse.Look` holds a `ClipColorState`, so Undo restores look, `ColorAdjustments` and `ColorGrade` (`UndoAfterClaudesLookRestoresTheWholeColourState`).
+- Change chips match the Mac except "All looks in Picture ›", which shows only when `MakeItServices.PictureTab` is true (false until the Picture tab lands; it raises `MakeItShowPictureRequested`). The original look's chip reads "As filmed".
+
+### 2026-11-28 — The looks' grade in preview and export, and Picture's stills (track/looks-win-render, looks spec T5)
+
+- Media `ClipPicture.Grade(frame, ClipGradeRecipe, ct)` replaces the look-and-adjustments overload: the Fix folds into the nine per-byte tables, stage T and Amount's mix over the Fix's output run four pixels at a time with `Vector128`. `ClipPicture.Finish` is the vignette and grain (`ClipGrainField`, the shared integer field) on the output frame. `FrameComposer.FinishClipFrame` grades with the clip's whole grade, then finishes after the motion crop and footage with `RenderedFrameIndex` (⌊rendered time × fps + 0.5⌋), leaving grain out of a context demo. See design.md §6.9 and the looks spec §5–§7.
+- Core `HasColorGrade`/`ChangesPicture` follow `ClipGradeRecipe`: a Fix at any amount, or above amount 0 a look, adjustments or a grade value.
+- Public additions for Picture (win-ui consumes them in T7): `IPreviewEngine.StillAsync(ProjectClipControls colour, ct)` and `StillBeforeGradeAsync(ct)`, with defaults that fail with `NotSupportedException` so `DemoPreviewEngine` compiles unchanged; `PreviewEngine` implements both on its owner thread for a paused preview only (`InvalidOperationException` while playing), presenting nothing. `ClipLookTiles.Render(still, square, edge, colour, ct)` cuts and grades a tile with the vignette at its size and no grain.
+- Portable coverage: `ClipGradeMediaTests` (vectors, every colour, legacy bytes, grain field), `ClipGradeComposeTests`, `ClipGradeStillTests` and Core `ClipGradeGateTests`. Windows and FFmpeg only: `ClipGradeExportTests` (§11.2) and `PreviewStillsAreTheExportCompositorsFrames` (§11.3). The opt-in budget `ClipGradePerformanceTests` (`VOXCLIP_PERF_TESTS=1`) is run on the reference x64 machine.
+
 ### 2026-11-28 — Exact timeline range, frame steps and range actions (issue #41 step 1, track/tl-step1)
 
 Twin of the Mac change on the same branch (design.md §5.2 Interaction, Exact range and Range actions rows; §11.2).

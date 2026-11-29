@@ -145,8 +145,10 @@ import VoxClipCore
                         .buttonStyle(.borderedProminent).disabled(!model.canMakeItPostable(run.clipID))
                         .columnLayoutEvidence("makeIt.tryAgain", text: "Try Again")
                 } else if !run.proposalUndone {
+                    let reason = run.seriesColourPending ? EditorModel.seriesColourPendingReason : model.exportUnavailable
                     Button { model.makeItExport(run) } label: { Text(exportTitle).frame(maxWidth: .infinity) }
-                        .buttonStyle(.borderedProminent).disabled(!model.canExport || !model.mediaExportable || model.exporting)
+                        .buttonStyle(.borderedProminent).disabled(!model.canMakeItExport(run))
+                        .help(reason ?? "").accessibilityHint(reason ?? "")
                         .accessibilityLabel(exportTitle)
                         .columnLayoutEvidence("makeIt.export", text: exportTitle)
                     if run.phase != .ready, run.rows.contains(where: { $0.undoable && !$0.undone }) {
@@ -222,11 +224,11 @@ import VoxClipCore
                 actions
             }
             if row.change == .look || row.change == .speed, run.openChoice == row.id, !row.options.isEmpty, !row.undone {
-                // The other looks or speeds; a chip applies at once, as one undo step.
-                HStack(spacing: VCTokens.spacingChipGap) {
+                // The other looks and amounts (wrapping, looks spec §9.6) or speeds; a chip applies at once, as one undo step.
+                ClipStyleFlowLayout(spacing: VCTokens.spacingChipGap) {
                     ForEach(row.options, id: \.self) { option in
                         Button(option) { model.makeItChoose(option, rowID: row.id, run: run) }.buttonStyle(.bordered).controlSize(.small)
-                            .accessibilityLabel(row.change == .look ? "Use the \(option) look" : "Play at \(option)")
+                            .accessibilityLabel(row.change == .look ? EditorModel.makeItLookChipLabel(option) : "Play at \(option)")
                             .columnLayoutEvidence("makeIt.choice.\(row.id).\(option)", text: option)
                     }
                 }

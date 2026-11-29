@@ -30,30 +30,8 @@ extension EditorModel {
         updateClipControls(clipID, name: "Change look", announcing: "Look \(look.label)") { $0.look = look }
     }
 
-    @discardableResult func setColorPreset(_ preset: ClipColorPreset, clipID: String? = nil) -> Bool {
-        guard project.media.source.video != nil else { return false }
-        return updateClipControls(clipID, name: "Change look", announcing: "Look \(preset.label)") { controls in
-            controls.look = preset.baseLook
-            controls.colorAdjustments = preset.adjustments
-        }
-    }
-
-    @discardableResult func setColorAdjustment(_ control: ClipColorAdjustments.Control, value: Int, clipID: String? = nil) -> Bool {
-        guard project.media.source.video != nil else { return false }
-        let bounds = ClipColorAdjustments.range
-        let point = min(bounds.upperBound, max(bounds.lowerBound, value))
-        return updateClipControls(clipID, name: "Change \(control.label.lowercased())", announcing: "\(control.label) \(point)") { controls in
-            guard control != .saturation || controls.look != .bw else { return }
-            var adjustments = controls.colorAdjustments ?? .neutral
-            adjustments[control] = point
-            controls.colorAdjustments = adjustments == .neutral ? nil : adjustments
-        }
-    }
-
-    @discardableResult func resetColorAdjustments(clipID: String? = nil) -> Bool {
-        updateClipControls(clipID, name: "Reset color adjustments", announcing: "Color adjustments reset") { $0.colorAdjustments = nil }
-    }
-
+    /// A look from shared/looks/clip-looks.json by ID (`ClipControlsProject.settingLookPreset`'s rule): its base,
+    /// adjustments and grade, keeping the clip's Fix.
     /// The clip's own frame, or nil for the project's frame.
     @discardableResult func setShape(_ shape: ClipShape?, clipID: String? = nil) -> Bool {
         updateClipControls(clipID, name: "Change clip shape", announcing: "Shape \(shape?.rawValue ?? "as the project")") { $0.shape = shape }
@@ -87,9 +65,14 @@ extension EditorModel {
         return updateClipControls(clipID, name: "Rotate", announcing: "Rotated \(rotation) degrees") { $0.rotationDegrees = rotation }
     }
 
-    /// The planner's look ("Claude chose Warm"), as one undo step.
-    @discardableResult func apply(look: ClipAutopilotPlan.Look, clipID: String? = nil) -> Bool {
-        setLook(look.id, clipID: clipID)
+    /// The planner's look ("Claude chose Warm Print at 70%"), as one undo step: the look of shared/looks/clip-looks.json at
+    /// its amount (`ClipControlsProject.settingLookPreset`'s rule, looks spec §9.6), with `fix` as the clip's Fix when given
+    /// and the clip's own Fix otherwise. False for a look this build doesn't know.
+    @discardableResult func apply(look: ClipAutopilotPlan.Look, fix: ClipColorFix? = nil, clipID: String? = nil) -> Bool {
+        guard let preset = ClipLookLibrary.app?.look(look.id.rawValue) else { return false }
+        return updateClipControls(clipID, name: "Change look", announcing: "Look \(EditorModel.makeItLookName(preset, amount: look.amount))") {
+            $0.applyLook(preset, amount: look.amount, fix: fix)
+        }
     }
 
     /// The planner's speed ("Claude chose 1.1×"), as one undo step.
@@ -104,7 +87,7 @@ extension EditorModel {
         }
     }
 
-    @discardableResult private func updateClipControls(_ clipID: String?, name: String, announcing message: String,
+    @discardableResult func updateClipControls(_ clipID: String?, name: String, announcing message: String,
                                                        _ change: (inout ProjectClipControls) -> Void) -> Bool {
         guard capabilities.edit, let id = clipID ?? renderedActiveClipID,
               var controls = ClipControlsProject.controls(for: id, in: project),

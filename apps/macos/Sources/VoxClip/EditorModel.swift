@@ -149,6 +149,8 @@ struct EditorRenderSnapshot {
     let makeIt = MakeItController()
     /// "✦ Claude does it all" on a newly opened video: the automatic run, its card and Export all (ClaudeMode.swift).
     let claudeMode = ClaudeModeState()
+    /// The Picture panel's chosen category, Claude's picks, Auto's measurements, tiles and viewer previews (EditorModel+Looks.swift).
+    let looks = ClipLookState()
     /// The next plan's note to Claude (a question's other answer), sent once.
     @ObservationIgnored var makeItNote: String?
     /// The window shows the Make it postable job, a panel job, or a clip's inline rename.
@@ -169,6 +171,7 @@ struct EditorRenderSnapshot {
     /// One undo step over several project changes (Make it postable's run): `replace` registers nothing while a group
     /// owns the edits, and the group registers one step back to where it began.
     @ObservationIgnored var undoGroup: EditorUndoGroup?
+    @ObservationIgnored var seriesLookHistory: MakeItSeriesLookHistory?
     var voiceChange: VoiceChangeSession?
     var correctionID: String?
     var correctionText = ""
@@ -963,6 +966,7 @@ struct EditorRenderSnapshot {
         resetTimelineEditor()
         motionCueEditing = nil
         musicPanel.reset()
+        looks.reset()
         app.voiceLabSession.leaveVoiceControls(owner: self)
         contextDemoSession?.close(); contextDemoSession = nil
         voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }
@@ -983,6 +987,7 @@ struct EditorRenderSnapshot {
         resetTimelineEditor()
         motionCueEditing = nil
         musicPanel.reset()
+        looks.reset()
         app.voiceLabSession.leaveVoiceControls(owner: self)
         contextDemoSession?.close(); contextDemoSession = nil
         voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }
@@ -1170,7 +1175,8 @@ struct EditorRenderSnapshot {
         let total = Int64(max(0, duration) * 48_000)
         return EditPlan(sampleRate: 48_000, totalSamples: total, cuts: [], kept: total > 0 ? [MediaInterval(startSample: 0, endSample: total)] : [])
     }
-    func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false) {
+    func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false,
+                 joinsEarlierUndo: Bool = false) {
         // A Versions-browser version is read-only.
         guard capabilities.writable, capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return }
         // The title follows the document's name, not the edit history (design §2), so
@@ -1191,17 +1197,22 @@ struct EditorRenderSnapshot {
             // ⌘Z or ⌘⇧Z while a group is open: what it changed so far is in the restored snapshot's redo; the run stops.
             group.interrupted = true; group.base = nil
         }
-        if !restoringSnapshot, let group = undoGroup, group.ownsEdits {
-            if group.base == nil { group.base = previous }
-        } else {
-            if !restoringSnapshot, let group = undoGroup { flush(group) }
-            undoManager?.registerUndo(withTarget: self) { model in
-                model.replace(previous, name: name, restoringSnapshot: true, restoresRecordingScope: restoresRecordingScope)
+        if !joinsEarlierUndo {
+            if !restoringSnapshot, let group = undoGroup, group.ownsEdits {
+                if group.base == nil {
+                    group.base = EditorUndoSnapshot(project: previous, history: seriesLookHistory)
+                    if let look = group.deferredLook, !look.hasUndoStep {
+                        look.hasUndoStep = true
+                        seriesLookHistory?.active.append(look)
+                    }
+                }
+            } else {
+                if !restoringSnapshot, let group = undoGroup { flush(group) }
+                registerUndo(EditorUndoSnapshot(project: previous, history: seriesLookHistory), name: name, restoresRecordingScope: restoresRecordingScope)
+                #if DEBUG
+                undoSteps += 1
+                #endif
             }
-            undoManager?.setActionName(name)
-            #if DEBUG
-            undoSteps += 1
-            #endif
         }
         var changed = newProject
         if !restoringSnapshot {

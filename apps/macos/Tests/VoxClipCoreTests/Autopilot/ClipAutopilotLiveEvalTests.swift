@@ -8,6 +8,14 @@ import Testing
 /// /tmp/voxclip-autopilot-eval, and it refuses to send when Claude Code would bill an API key. Its output stays in /tmp.
 private let liveEval = ProcessInfo.processInfo.environment["VOXCLIP_AUTOPILOT_LIVE_EVAL"] == "1"
 
+/// A Claude Code plan sign-in as ai.md §6.8 defines it (the app's rule in AppModel): `claude.ai`, or the `oauth_token`
+/// newer Claude Code versions report, after lowercasing and turning `-` and `.` into `_`. Never an API key or an unknown
+/// method.
+func isClaudePlanSignIn(_ method: String?) -> Bool {
+    let normalized = (method ?? "").lowercased().replacingOccurrences(of: "-", with: "_").replacingOccurrences(of: ".", with: "_")
+    return ["claude_ai", "claudeai", "oauth", "oauth_token"].contains(normalized)
+}
+
 @Test("Live three-recording best-take evaluation",
       .enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_LIVE_TESTS"] == "1", "Requires VOXCLIP_LIVE_TESTS=1 and Claude Code plan sign-in"))
 func threeRecordingLiveEvaluation() async throws {
@@ -19,7 +27,7 @@ func threeRecordingLiveEvaluation() async throws {
     let log = RedactingLogger(homeDirectory: FileManager.default.homeDirectoryForCurrentUser.path)
     let cli = CLIConnector(id: .claudeCode, catalog: catalog, log: log)
     let detection = try await cli.detection()
-    try #require(detection.authMethod == "claude.ai", "A Claude Code plan sign-in is required; nothing was sent.")
+    try #require(isClaudePlanSignIn(detection.authMethod), "A Claude Code plan sign-in is required; nothing was sent.")
 
     let vector = try ClipAutopilotTests.recordingsVector()
     var input = try ClipAutopilotTests.recordingsInput(vector)

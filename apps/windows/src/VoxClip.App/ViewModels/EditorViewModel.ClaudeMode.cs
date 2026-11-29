@@ -207,7 +207,17 @@ public sealed partial class EditorViewModel
     public void ContinueClaudeMode() => ClaudeMode.Budget?.ApproveNeeded();
 
     public IReadOnlyList<MakeItRun> ClaudeModeRuns => ClaudeMode.ClipIds.Select(MakeIt.Run).OfType<MakeItRun>().ToArray();
-    public IReadOnlyList<MakeItRun> ClaudeModeReady => ClaudeModeRuns.Where(run => run.Phase == MakeItPhase.Ready).ToArray();
+    public IReadOnlyList<MakeItRun> ClaudeModeReady
+    {
+        get
+        {
+            var kept = KeptClips.Select(clip => clip.Id).ToHashSet();
+            return ClaudeModeRuns.Where(run => run.Phase == MakeItPhase.Ready && kept.Contains(run.ClipId)).ToArray();
+        }
+    }
+    internal MakeItRun? ClaudeModeReviewTarget => ClaudeModeReady.FirstOrDefault();
+    internal string? ClaudeModeReviewUnavailable => ClaudeModeReviewTarget is not null ? null
+        : ClaudeMode.Running ? "Available when the first clip is ready." : "No ready clips to review.";
 
     // MARK: The card's lines
 
@@ -317,12 +327,13 @@ public sealed partial class EditorViewModel
     public string ClaudeExportAllTitle => $"Export all {ClaudeModeReady.Count} · " + string.Join(" + ", MakeItStyle.Shapes.Select(ShapeName));
 
     public bool CanClaudeExportAll => ClaudeModeReady.Count > 0 && !ClaudeExporting && MakeIt.Services?.Export is not null &&
-        ClaudeModeReady.All(run => ExportBlocked(false, false, run.ClipId) is null);
+        ClaudeModeReady.All(run => MakeItExportBlocked(run) is null);
 
     /// <summary>Card D's next step.</summary>
-    public string ClaudeModeNextStep => ClaudeExporting ? "Next: wait for the export."
+    public string ClaudeModeNextStep => ClaudeModeReviewTarget is null ? "Next: ✦ Make it postable on a clip."
+        : ClaudeExporting ? "Next: wait for the export."
+        : ClaudeModeReady.Any(run => run.SeriesColourPending) ? "Next: wait for the series colour before exporting."
         : ClaudeExported.Count > 0 ? "Next: post them. The first post text is copied; each is beside its video."
-        : ClaudeModeReady.Count == 0 ? "Next: Review, or ✦ Make it postable on a clip."
         : "Next: Export. Each post text is copied beside its video.";
 
     // MARK: Export all
@@ -374,10 +385,12 @@ public sealed partial class EditorViewModel
     /// <summary>Review: the Make it postable panel on the first ready clip (its series list reaches the others).</summary>
     public void ReviewClaudeMode()
     {
-        if ((ClaudeModeReady.FirstOrDefault() ?? ClaudeModeRuns.FirstOrDefault()) is not { } first) return;
+        if (ClaudeModeReviewTarget is not { } first) return;
+        var targetChanged = MakeIt.ShownClipId != first.ClipId;
         MakeIt.ShownClipId = first.ClipId;
         SetScope(first.ClipId);
         MakeItShownRequest();
+        if (targetChanged) MakeItNotify();
     }
 
     // MARK: Status bar

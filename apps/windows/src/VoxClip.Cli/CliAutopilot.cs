@@ -8,12 +8,14 @@ using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
+using VoxClip.Media.Frames;
 
 namespace VoxClip.Cli;
 
 /// <summary><c>voxclip-cli autopilot</c>: ✦ Claude does it all, headless (design §6.7, ai.md §16.12), twin of the Mac command. Probe,
 /// transcription, Find Clips, then the top clips planned at once (at most three in flight; Claude Code and Codex get two more lanes) and
-/// each applied and, with <c>--out-dir</c>, exported as soon as its plan is ready. Paid steps never run here: rewrites in the creator's
+/// each applied as soon as its plan is ready, except colour. With <c>--out-dir</c>, exports use the assembled series look. Paid steps
+/// never run here: rewrites in the creator's
 /// voice and music without a matching saved track are listed as pending. Where this PC has the face models, the whole video's frame pass runs beside Find Clips and each
 /// clip carries the Mac's <c>frames</c> and <c>picture</c> (<see cref="CliAutopilotFrames"/>); without them plans go as text and no clip
 /// carries either.</summary>
@@ -141,8 +143,8 @@ internal static class CliAutopilot
         return -1;
     }
 
-    /// <summary>The top clips planned at once on <paramref name="main"/> and <paramref name="lanes"/>, each applied (and handed to
-    /// <paramref name="export"/>) the moment its plan is ready, one at a time. A clip whose plan failed is
+    /// <summary>The top clips planned at once on <paramref name="main"/> and <paramref name="lanes"/>. Each clip's edits are applied
+    /// as they are ready; <paramref name="export"/> waits for the assembled series look. A clip whose plan failed is
     /// listed with the reason; the others go on. With <paramref name="frames"/> each request takes its clip's frames from the pass
     /// (<paramref name="images"/> sends them as pictures, else the text summary) and its opening scan starts beside it; a clip whose request
     /// carried frames gets the picture decisions for <paramref name="shapes"/> after the plan's own edits, and its JSON <c>frames</c> and
@@ -163,6 +165,8 @@ internal static class CliAutopilot
         var service = new ClipAutopilotService(runner, catalog, root);
         var fonts = ClipAutopilotFonts.Load(root);
         var stickers = AskClaudePrompt.Load(root).Stickers;
+        // A plan picks any look of the looks file at its amount, as on the Mac (looks spec §9.6).
+        var looks = ClipLookLibrary.Load(root);
         var ready = Channel.CreateUnbounded<(int Clip, ClipAutopilotPlan Plan)>();
         void Progress(ClipAutopilotProgress progress)
         {
@@ -181,6 +185,7 @@ internal static class CliAutopilot
         }
         var planning = PlanAsync();
         var clips = new SortedDictionary<int, JsonNode>();
+        var exportOrder = new List<(int Index, string ClipId)>();
         try
         {
             await foreach (var (index, plan) in ready.Reader.ReadAllAsync(ct).ConfigureAwait(false))
@@ -191,7 +196,8 @@ internal static class CliAutopilot
                 if (sent.Of(index) is { } scanning) await scanning.Opening.ConfigureAwait(false);
                 var clipId = Guid.NewGuid().ToString("D");
                 var applyStart = clock.Elapsed;
-                var (applied, pending) = ClipAutopilotMapping.Apply(ClipAutopilotMapping.Operations(plan, clipId, project, fonts, stickers), project);
+                var operations = ClipAutopilotMapping.Operations(plan, clipId, project, fonts, stickers);
+                var (applied, pending) = ClipAutopilotMapping.Apply(operations.Where(item => item.Decision != ClipAutopilotDecision.Look).ToArray(), project, looks: looks);
                 project = applied;
                 var music = CliMusic.AutopilotTrack(plan, clipId, project, start.Music, dataRoot);
                 if (music is not null) project = MusicProject.Setting(music, clipId, project);
@@ -206,15 +212,14 @@ internal static class CliAutopilot
                 }
                 clock.Record(ClaudeModeStage.Apply, index + 1, applyStart);
                 line($"Clip {index + 1} ready: score {plan.Score}/10.");
-                var outputs = await export(project, clipId, index + 1).ConfigureAwait(false);
+                exportOrder.Add((index, clipId));
                 clips[index] = new JsonObject
                 {
                     ["rank"] = index + 1, ["clipId"] = clipId, ["title"] = plan.Title, ["score"] = plan.Score, ["verdict"] = plan.Verdict.Name(),
                     ["startWordId"] = transcript.Words[plan.StartWord].Id, ["endWordId"] = transcript.Words[plan.EndWord].Id,
                     ["music"] = (JsonNode?)CliMusic.Json(music) ?? JsonValue.Create("pending"),
                     ["pending"] = new JsonArray(pending.Where(item => music is null || item.Action is not ClipAutopilotAction.Music)
-                        .Select(item => (JsonNode)JsonValue.Create(Decision(item.Decision))!).ToArray()),
-                    ["outputs"] = new JsonArray(outputs.Select(path => (JsonNode)JsonValue.Create(path)!).ToArray())
+                        .Select(item => (JsonNode)JsonValue.Create(Decision(item.Decision))!).ToArray())
                 };
                 if (sent.Of(index) is { } carried)
                 {
@@ -231,6 +236,19 @@ internal static class CliAutopilot
         }
         var outcome = await planning.ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
+        foreach (var (index, clipId) in exportOrder)
+        {
+            var plan = outcome.Series.PlanAtInputIndex(index) ?? throw new InvalidOperationException("A streamed clip is missing from its series.");
+            var look = plan.ClipLookChoice;
+            var fix = look.Fix && sent.Of(index) is { } carried ? FrameLightSampling.Fix(carried.Frames.Frames, looks.Measure) : null;
+            project = ClipControlsProject.SettingLookPreset(look.Id, look.Amount, fix, clipId, project, looks);
+        }
+        foreach (var (index, clipId) in exportOrder)
+        {
+            ct.ThrowIfCancellationRequested();
+            var outputs = await export(project, clipId, index + 1).ConfigureAwait(false);
+            clips[index]["outputs"] = new JsonArray(outputs.Select(path => (JsonNode)JsonValue.Create(path)!).ToArray());
+        }
         for (var index = 0; index < ranked.Count; index++)
             if (!clips.ContainsKey(index)) clips[index] = new JsonObject { ["rank"] = index + 1, ["error"] = "planFailed" };
         return (new JsonArray(clips.Values.ToArray()), outcome.Model, project);

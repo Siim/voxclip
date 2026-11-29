@@ -65,6 +65,10 @@ public sealed class MakeItPostableTests
         internal string? Copied { get; private set; }
         internal List<(string Clip, IReadOnlyList<ExportAspect> Shapes)> Exports { get; } = [];
         internal string ExportFolder { get; } = Path.Combine(Path.GetTempPath(), "voxclip-make-it-" + Guid.NewGuid().ToString("N"));
+        /// <summary>The looks the look row applies and offers (shared/looks/clip-looks.json).</summary>
+        internal ClipLookLibrary Looks { get; set; } = ClipLookLibrary.Load(Root);
+        /// <summary>Whether the editor has a Picture tab for the "All looks in Picture ›" chip; not yet on Windows.</summary>
+        internal bool PictureTab { get; set; }
 
         /// <summary>The frames each plan was handed (null: text only, as before the picture).</summary>
         internal List<MakeItFrameSources?> FrameSources { get; } = [];
@@ -100,7 +104,7 @@ public sealed class MakeItPostableTests
                 return Task.FromResult<IReadOnlyList<string>>(files);
             },
             text => Copied = text)
-        { SharedRoot = Root, Prices = VoxClip.Core.Services.VoiceLab.VoiceLabPrices.Load(Root), Tones = RewriteToneCatalog.Load(Root) };
+        { SharedRoot = Root, Prices = VoxClip.Core.Services.VoiceLab.VoiceLabPrices.Load(Root), Tones = RewriteToneCatalog.Load(Root), Looks = Looks, PictureTab = PictureTab };
     }
 
     internal static async Task<MakeItRun> RunAsync(EditorViewModel editor, Stub stub, string clip = "c1")
@@ -135,7 +139,7 @@ public sealed class MakeItPostableTests
         Assert.Contains("Cut “word12”", texts);
         Assert.Contains("Corrected “word14” → “Coffee”", texts);
         Assert.Contains("Claude chose the title “Sleep wins”", texts);
-        Assert.Contains("Claude chose the warm look", texts);
+        Assert.Contains("Claude chose Warm", texts);
         Assert.Contains("Claude chose 1.1× speed", texts);
         Assert.Contains(texts, text => text.StartsWith("Claude chose vox-bold captions, UPPER, 3 per line", StringComparison.Ordinal));
         Assert.Contains("“much clearer” needs you", texts);
@@ -378,17 +382,90 @@ public sealed class MakeItPostableTests
         Assert.Equal("Change speed", editor.UndoActionName);
         Assert.Equal("You chose 1.25× speed", run.Rows.Single(row => row.Id == speed.Id).Text);
         var look = run.Rows.Single(row => row.Change == MakeItChange.Look);
-        Assert.Equal(["original", "muted", "black and white"], look.Options);
-        Assert.True(editor.MakeItChoose("black and white", look.Id, run));
-        Assert.Equal(ClipLook.Bw, ClipControlsProject.Controls("c1", editor.Project)!.Look);
+        // Looks spec §9.6: same-category looks, As filmed (its one name on both platforms) and the other amounts; no Picture tab yet.
+        Assert.Equal(["Golden Hour", "Peach Tone", "As filmed", "50%", "70%", "85%"], look.Options);
+        Assert.True(editor.MakeItChoose("70%", look.Id, run));
+        Assert.Equal(("warm", 70), (ClipControlsProject.Controls("c1", editor.Project)!.ColorGrade?.Preset, ClipControlsProject.Controls("c1", editor.Project)!.ColorGrade?.Amount));
+        Assert.Equal("You chose Warm at 70%", run.Rows.Single(row => row.Id == look.Id).Text);
+        Assert.False(editor.MakeItChoose("Neon Dream", look.Id, run), "a look the library doesn't have is no choice");
+        Assert.True(editor.MakeItChoose("Golden Hour", look.Id, run));
+        Assert.Equal("goldenHour", ClipControlsProject.Controls("c1", editor.Project)!.ColorGrade?.Preset);
+        Assert.Equal(["Warm", "Peach Tone", "As filmed", "50%", "70%", "85%"], run.Rows.Single(row => row.Id == look.Id).Options);
         Assert.True(editor.MakeItUndo(speed.Id, run));
         Assert.Equal(1, ClipControlsProject.Controls("c1", editor.Project)!.Speed);
-        Assert.Equal(ClipLook.Bw, ClipControlsProject.Controls("c1", editor.Project)!.Look);
+        Assert.Equal("goldenHour", ClipControlsProject.Controls("c1", editor.Project)!.ColorGrade?.Preset);
         // The original look at 1× adds no row.
         var plain = Editor();
         var stub = new Stub { Series = _ => new([Plan() with { ClipLookChoice = ClipAutopilotPlan.Look.Original, SpeedChoice = new(1, "fine") }], [], []) };
         var quiet = await RunAsync(plain, stub);
         Assert.DoesNotContain(quiet.Rows, row => row.Change is MakeItChange.Look or MakeItChange.Speed);
+    }
+
+    /// <summary>Looks spec §9.6 and §11.6, the regression (twin of the Mac test): Claude's Warm Print at 70% with the Fix replaces the
+    /// clip's whole colour state, the row names it with Claude's alternatives first under Change, and the row's Undo puts back the
+    /// clip's look, fine-tuning and grade byte for byte. With no frames there is no measurement, so the clip's own Fix stays.</summary>
+    [Fact]
+    public async Task UndoAfterClaudesLookRestoresTheWholeColourState()
+    {
+        var editor = Editor();
+        var tuned = ClipControlsProject.Controls("c1", editor.Project)! with
+        {
+            Look = ClipLook.Muted, ColorAdjustments = new(12, -8, 0, 20),
+            ColorGrade = new() { Amount = 80, Exposure = 15, Temperature = -10, Highlights = -20, Vibrance = 30, Fade = 10 },
+        };
+        Assert.True(editor.ReplaceProject(ClipControlsProject.Setting(tuned, editor.Project), "Fine-tune"));
+        var before = ClipColorState.Of(ClipControlsProject.Controls("c1", editor.Project)!);
+        var saved = ProjectSerialization.Serialize(editor.Project);
+        var stub = new Stub
+        {
+            PictureTab = true,
+            Series = _ => new([Plan() with
+            {
+                ClipLookChoice = new("warmPrint", "Soft window light suits a memory") { Amount = 70, Fix = true, Alternatives = ["goldenHour", "bw"] },
+            }], [], []),
+        };
+        var run = await RunAsync(editor, stub);
+        var after = ClipControlsProject.Controls("c1", editor.Project)!;
+        Assert.Equal(new ClipLookMatch(stub.Looks.Look("warmPrint")!, false), stub.Looks.Match(after));
+        Assert.Equal(("warmPrint", 70), (after.ColorGrade?.Preset, after.ColorGrade?.Amount));
+        Assert.Equal(new ClipColorFix(15, -10, 0), after.ColorGrade!.Fix);
+        var row = run.Rows.Single(item => item.Change == MakeItChange.Look);
+        Assert.Equal(("Claude chose Warm Print at 70%", "Soft window light suits a memory", true), (row.Text, row.Detail, row.Undoable));
+        Assert.Equal(["✦ Golden Hour", "✦ B&W", "Vintage Fade"], row.Options.Take(3));
+        Assert.Equal(MakeItController.AllLooks, row.Options[^1]);
+        Assert.Contains("As filmed", row.Options);
+        Assert.Contains("100%", row.Options);
+        Assert.DoesNotContain("70%", row.Options);
+        var ran = editor.Project;
+        Assert.True(editor.MakeItUndo(row.Id, run));
+        // Only the colour goes back, and it is the clip's colour before the run, byte for byte.
+        var expected = ClipControlsProject.Setting(before.Applied(ClipControlsProject.Controls("c1", ran)!), ran) with { ModifiedAt = editor.Project.ModifiedAt };
+        Assert.Equal(ProjectSerialization.Serialize(expected), ProjectSerialization.Serialize(editor.Project));
+        var original = ClipControlsProject.Controls("c1", ProjectSerialization.Deserialize(saved))!;
+        var restored = ClipControlsProject.Controls("c1", editor.Project)!;
+        Assert.Equal(ClipColorState.Of(original), ClipColorState.Of(restored));
+        Assert.Equal(before, ClipColorState.Of(restored));
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(original.ColorAdjustments), System.Text.Json.JsonSerializer.Serialize(restored.ColorAdjustments));
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(original.ColorGrade), System.Text.Json.JsonSerializer.Serialize(restored.ColorGrade));
+    }
+
+    /// <summary>Looks spec §9.4: a look this build doesn't have comes back as As filmed, and the row says so.</summary>
+    [Fact]
+    public async Task AnUnavailableLookIsKeptAsFilmedAndSaysSo()
+    {
+        var editor = Editor();
+        var stub = new Stub
+        {
+            Series = _ => new([Plan() with
+            {
+                ClipLookChoice = ClipAutopilotPlan.Look.Original,
+                Repairs = [new("lookUnavailable", false, "unknown look “Neon”; original")],
+            }], [], []),
+        };
+        var run = await RunAsync(editor, stub);
+        var row = run.Rows.Single(item => item.Change == MakeItChange.Look);
+        Assert.Equal(("Claude's look wasn't available; kept as filmed", false), (row.Text, row.Undoable));
+        Assert.Equal(new ClipColorState(), ClipColorState.Of(ClipControlsProject.Controls("c1", editor.Project)!));
     }
 
     [Fact]
@@ -439,6 +516,96 @@ public sealed class MakeItPostableTests
         pinned.MakeIt.Services = new Stub().Services();
         var tone = Assert.IsType<ClipAutopilotTone.Fixed>(pinned.MakeItRequest("c1")!.Tone);
         Assert.Equal("viral-youtuber", tone.Tone.Id);
+    }
+
+    private sealed class SeriesLookConnector(string winner, string other) : ILlmConnector
+    {
+        public ConnectorId Id => ConnectorId.Ollama;
+        public Task<ConnectorStatus> GetStatusAsync(CancellationToken ct) => Task.FromResult<ConnectorStatus>(new ConnectorStatus.Ready());
+        public Task<IReadOnlyList<LlmModel>> GetModelsAsync(bool refresh, CancellationToken ct) => Task.FromResult<IReadOnlyList<LlmModel>>([]);
+        public Task<int?> GetContextTokensAsync(string model, CancellationToken ct) => Task.FromResult<int?>(128_000);
+        public Task<RawCompletion> SendAsync(LlmRequest request, string model, CancellationToken ct)
+        {
+            var span = System.Text.RegularExpressions.Regex.Match(request.Instruction, @"from word (\d+) to word (\d+)");
+            var start = int.Parse(span.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            var end = int.Parse(span.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+            var middle = start == 20;
+            var reply = $$"""
+                {"parts":[{"startWord":{{start}},"endWord":{{end}}}],"kind":"stretch","not_in_take":"",
+                 "title":"Series clip","hook":"","postText":"Series clip.","score":{{9 - start / 20}},"verdict":"post","scoreReason":"",
+                 "captionStyle":"vox-bold","captionReason":"","captionFont":"Roboto","captionWeight":900,"captionCase":"upper","wordsPerCaption":3,
+                 "look":"{{(middle ? other : winner)}}","lookAmount":{{(middle ? 85 : 80)}},"lookFix":false,
+                 "lookReason":"{{(middle ? "The film look" : "The series light")}}","lookAlternatives":["airy"],
+                 "corrections":[],"cuts":[],"pauseCuts":[],"rewrites":[],"tone":"none","toneSummary":"","lengthReason":"",
+                 "speed":1,"speedReason":"","zooms":[],"music":[],"musicPick":0,"musicTrackId":"","questions":[],
+                 "frames":{"blur":[],"cover":{"id":"","reason":""} } }
+                """;
+            return Task.FromResult(new RawCompletion(reply, null, model, new StopKind.Complete(), null, null));
+        }
+    }
+
+    private sealed class NoSeriesKeys : IKeyProvider
+    {
+        public Task<string?> GetKeyAsync(string account, CancellationToken ct) => throw new InvalidOperationException("No key reads allowed");
+    }
+
+    [Theory]
+    [InlineData("goldenHour", "Claude chose Golden Hour at 80%")]
+    [InlineData("original", "Claude chose As filmed")]
+    [InlineData("originalWithUnknown", "Claude chose As filmed")]
+    public async Task StreamedSeriesUsesTheAssembledLookAndItsUndo(string choice, string label)
+    {
+        var winner = choice == "goldenHour" ? choice : "original";
+        var source = RewriteAutoFixTests.Editor().Project;
+        var ids = new[] { "s1", "s2", "s3" };
+        var clips = new[] { 0, 20, 40 }.Select((start, index) =>
+            new ClipRange(ids[index], "w" + start, "w" + (start + 9), null, ClipOrigin.Ai, "r1", index, false)).ToArray();
+        var project = source with
+        {
+            Ai = new([Result(clips.Select((clip, index) => new AiClip("Clip", "", 9 - index, clip.StartWordId, clip.EndWordId)).ToArray())]),
+            Edits = source.Edits with { Clips = clips },
+        };
+        var before = ids.Select((_, index) => new ClipColorState(ClipLook.Warm, new(0, 0, 0, 15 + index),
+            new() { Preset = "warmPrint", Amount = 40 + index, Exposure = 12 + index })).ToArray();
+        for (var index = 0; index < ids.Length; index++) project = before[index].SettingOn(ids[index], project);
+        var editor = new EditorViewModel(project);
+        var catalog = LlmCatalog.Load(Root);
+        var connector = new SeriesLookConnector(winner, choice == "originalWithUnknown" ? "not-a-look" : "warmPrint");
+        var planner = new ClipAutopilotService(new LlmRunner(new NoSeriesKeys(), catalog, new Redactor()), catalog, Root);
+        var services = new Stub().Services();
+        editor.MakeIt.Services = services with
+        {
+            Plan = async (request, progress, _, ct) =>
+                (await planner.PlanAsync(request, connector, "fixture", progress: progress.Report, ct: ct)).Series,
+        };
+        Assert.True(editor.MakeTopPostable(3));
+        await editor.MakeIt.WaitForSeriesAsync();
+        Assert.All(ids, id => Assert.Equal(MakeItPhase.Ready, editor.MakeIt.Run(id)?.Phase));
+
+        ClipColorState Colour(string id) => ClipColorState.Of(ClipControlsProject.Controls(id, editor.Project)!);
+        var expected = ids.Select(id => ClipColorState.Of(ClipControlsProject.Controls(id, project)!.WithLook(services.Looks!.Look(winner)!, 80))).ToArray();
+        Assert.Equal(expected, ids.Select(Colour));
+        for (var index = 0; index < ids.Length; index++)
+        {
+            Assert.True(editor.SetScope(ids[index]) || editor.Picture.ClipId == ids[index]);
+            Assert.Equal(winner, editor.Picture.Pick?.LookId);
+            var run = editor.MakeIt.Run(ids[index])!;
+            var row = Assert.Single(run.Rows, item => item.Change == MakeItChange.Look);
+            Assert.Equal((label, "The series light", true), (row.Text, row.Detail, row.Undoable));
+            Assert.NotEmpty(row.Options);
+            Assert.Equal(winner != "original", row.Options.Contains("70%"));
+            Assert.True(editor.MakeItUndo(row.Id, run));
+            Assert.Equal(before[index], Colour(ids[index]));
+        }
+        foreach (var _ in ids) editor.Undo();
+        Assert.Equal(expected, ids.Select(Colour));
+        for (var count = ids.Length - 1; count >= 0; count--)
+        {
+            editor.Undo();
+            Assert.Equal(count, ids.Select((id, index) => Colour(id) == expected[index]).Count(matches => matches));
+        }
+        Assert.Equal(before, ids.Select(Colour));
+        Assert.False(editor.CanUndo);
     }
 
     [Fact]

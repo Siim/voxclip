@@ -406,7 +406,15 @@ extension EditorModel {
     }
 
     var claudeModeRuns: [MakeItRun] { claudeMode.clipIDs.compactMap { makeIt.run(for: $0) } }
-    var claudeModeReady: [MakeItRun] { claudeModeRuns.filter { $0.phase == .ready } }
+    var claudeModeReady: [MakeItRun] {
+        let kept = Set(keptClips.map(\.id))
+        return claudeModeRuns.filter { $0.phase == .ready && kept.contains($0.clipID) }
+    }
+    var claudeModeReviewTarget: MakeItRun? { claudeModeReady.first }
+    var claudeModeReviewUnavailable: String? {
+        guard claudeModeReviewTarget == nil else { return nil }
+        return claudeMode.running ? "Available when the first clip is ready." : "No ready clips to review."
+    }
 
     // MARK: The card's lines
 
@@ -510,10 +518,17 @@ extension EditorModel {
         return "Export all \(count) · " + claudeModeShapes.map(\.rawValue).joined(separator: " + ")
     }
 
-    var canClaudeExportAll: Bool { !claudeModeReady.isEmpty && canExport && mediaExportable && !exporting }
+    var claudeExportAllUnavailable: String? {
+        claudeModeReady.contains(where: \.seriesColourPending) ? Self.seriesColourPendingReason : exportUnavailable
+    }
+
+    var canClaudeExportAll: Bool {
+        !claudeModeReady.isEmpty && !claudeModeReady.contains(where: \.seriesColourPending) && canExport && mediaExportable && !exporting
+    }
 
     /// Card D's next step.
     var claudeModeNextStep: String {
+        guard claudeModeReviewTarget != nil else { return "Next: ✦ Make it postable on a clip." }
         if exporting { return "Next: wait for the export." }
         if !exports.isEmpty, claudeModeExported { return "Next: post them. The first post text is copied; each is beside its video." }
         return "Next: Export. Each post text is copied beside its video."
@@ -544,7 +559,7 @@ extension EditorModel {
 
     /// Review: the Make it postable panel, on the first ready clip (its series list reaches the others).
     func reviewClaudeMode() {
-        guard let first = claudeModeReady.first ?? claudeModeRuns.first else { return }
+        guard let first = claudeModeReviewTarget else { return }
         makeIt.shownClipID = first.clipID
         _ = setScope(first.clipID)
         onShowMakeIt?()

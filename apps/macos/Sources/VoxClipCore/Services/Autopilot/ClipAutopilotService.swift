@@ -117,7 +117,9 @@ public actor ClipAutopilotService {
             let briefs: [ClipAutopilotMomentBrief?] = input.moments.isEmpty ? spans.map { _ in nil } : Self.briefs(input.moments)
             let items = try zip(spans, briefs).map { try Self.prepare(input.clip($0.0), resources: resources, connector: connector.id, moment: $0.1) }
             let outcome = try await Self.planAll(items, lanes: all, model: model, resources: resources, frames: frames, progress: progress)
-            let series = ClipAutopilotValidator.series(outcome.plans, moments: [], failures: outcome.failures, repairs: [])
+            // Told they are moments of one series, Find Clips' clips share one look (looks spec §9.2); spans alone are planned on their own.
+            let series = ClipAutopilotValidator.series(outcome.plans, moments: [], failures: outcome.failures, repairs: [],
+                                                       oneLook: input.moments.isEmpty ? nil : resources.prompt.library, dimFaces: outcome.dimFaces)
             return Self.result(series, replies: outcome.replies, model: outcome.replies.first?.model ?? model, resources: resources)
         case .series:
             let prepared = try Self.prepare(input, resources: resources, connector: connector.id)
@@ -132,7 +134,8 @@ public actor ClipAutopilotService {
                 try Self.prepare(input.clip($0.moment.startWord...$0.moment.endWord), resources: resources, connector: connector.id, moment: $0)
             }
             let outcome = try await Self.planAll(items, lanes: all, model: model, resources: resources, frames: frames, progress: progress)
-            let series = ClipAutopilotValidator.series(outcome.plans, moments: moments, failures: outcome.failures, repairs: repairs)
+            let series = ClipAutopilotValidator.series(outcome.plans, moments: moments, failures: outcome.failures, repairs: repairs,
+                                                       oneLook: resources.prompt.library, dimFaces: outcome.dimFaces)
             return Self.result(series, replies: [reply] + outcome.replies, model: outcome.replies.first?.model ?? reply.model, resources: resources)
         }
     }
@@ -201,11 +204,12 @@ public actor ClipAutopilotService {
     /// its reason is in `failures`; when every plan fails the first error is thrown. Cancellation always throws.
     static func planAll(_ items: [Prepared], lanes: [Lane], model: String, resources: Resources, frames: ClipAutopilotFrameSource?,
                         progress: (@Sendable (ClipAutopilotProgress) -> Void)?) async throws
-        -> (plans: [ClipAutopilotPlan?], replies: [LLMResult], failures: [Int: String]) {
-        typealias Finished = (lane: Int, item: Int, outcome: Result<(LLMResult, ClipAutopilotPlan?), any Error>)
+        -> (plans: [ClipAutopilotPlan?], replies: [LLMResult], failures: [Int: String], dimFaces: Set<Int>) {
+        typealias Finished = (lane: Int, item: Int, outcome: Result<(LLMResult, ClipAutopilotPlan?, Bool), any Error>)
         var plans = [ClipAutopilotPlan?](repeating: nil, count: items.count)
         var replies: [LLMResult?] = Array(repeating: nil, count: items.count)
         var failures: [Int: String] = [:]
+        var dimFaces: Set<Int> = []
         var firstError: (any Error)?
         try await withThrowingTaskGroup(of: Finished.self) { group in
             var next = 0
@@ -217,7 +221,8 @@ public actor ClipAutopilotService {
                     do {
                         let shown = try await prepared.showing(frames, clip: item, resources: resources)
                         let reply = try await send(shown, lane: chosen, model: model, catalog: resources.catalog)
-                        return (lane, item, .success((reply, ClipAutopilotValidator.plan(reply.object, context: shown.context))))
+                        return (lane, item, .success((reply, ClipAutopilotValidator.plan(reply.object, context: shown.context),
+                                                      ClipAutopilotValidator.dimFace(shown.context))))
                     } catch {
                         return (lane, item, .failure(error))
                     }
@@ -226,9 +231,12 @@ public actor ClipAutopilotService {
             for lane in lanes.indices where next < items.count { start(lane) }
             while let finished = try await group.next() {
                 switch finished.outcome {
-                case .success(let (reply, plan)):
+                case .success(let (reply, checked, dimFace)):
+                    var plan = checked
+                    plan?.hasDimFace = dimFace
                     replies[finished.item] = reply
                     plans[finished.item] = plan
+                    if dimFace { dimFaces.insert(finished.item) }
                     if plan == nil { failures[finished.item] = "the plan has no words of the clip" }
                     if let plan { progress?(.ready(clip: finished.item, of: items.count, plan)) }
                     progress?(plan == nil ? .failed(clip: finished.item, of: items.count) : .planned(clip: finished.item, of: items.count))
@@ -245,7 +253,7 @@ public actor ClipAutopilotService {
             }
         }
         if plans.allSatisfy({ $0 == nil }), let firstError { throw firstError }
-        return (plans, replies.compactMap { $0 }, failures)
+        return (plans, replies.compactMap { $0 }, failures, dimFaces)
     }
 
     static func result(_ series: ClipAutopilotSeries, replies: [LLMResult], model: String, resources: Resources) -> ClipAutopilotResult {

@@ -120,7 +120,7 @@ internal sealed class MakeItPanel : InlineEditorJob
         body.Children.Add(Secondary(EditorViewModel.MakeItNextStep(run)));
         PrimaryButtonVisible = true;
         PrimaryButtonText = run.Running ? "Stop" : run.Phase == MakeItPhase.Failed ? "Try again" : Editor.MakeItExportTitle;
-        IsPrimaryButtonEnabled = run.Running || (run.Phase == MakeItPhase.Failed ? Editor.CanMakeItPostable(run.ClipId) : !run.Exporting && Editor.ExportBlocked(false, false, run.ClipId) is null);
+        IsPrimaryButtonEnabled = run.Running || (run.Phase == MakeItPhase.Failed ? Editor.CanMakeItPostable(run.ClipId) : !run.Exporting && Editor.MakeItExportBlocked(run) is null);
     }
 
     /// <summary>"✦ Make top 3 postable": one line per clip of the series; a click shows that clip's review.</summary>
@@ -185,13 +185,13 @@ internal sealed class MakeItPanel : InlineEditorJob
             field.Loaded += (_, _) => field.Focus(FocusState.Programmatic);
             return field;
         }
-        var chips = new VariableSizedWrapGrid { Orientation = Orientation.Horizontal, ItemHeight = 32 };
+        // Each chip at its own width (design §6.8's flow layout): a wrap grid sizes every cell from its first chip and clips the wider ones.
+        var chips = new FlowPanel { Spacing = 4 };
         foreach (var option in row.Options)
         {
             var chip = row.Change == MakeItChange.Question
                 ? Ui.Button(option, () => Editor.MakeItAnswer(option, row.Question, run))
                 : Ui.Button(option, () => Editor.MakeItChoose(option, row.Id, run));
-            chip.Margin = new(0, 0, 4, 4);
             chips.Children.Add(chip);
         }
         return chips;
