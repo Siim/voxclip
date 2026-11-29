@@ -11,7 +11,9 @@ private actor MatrixSettings: SettingsStore {
     func flush() async throws {}
 }
 
-/// A preview that only keeps where the model seeks it. Its seek never suspends, so a seek lands in one turn.
+/// A preview that only keeps where the model seeks it. Its seek never suspends, so a seek lands in one turn. `report`
+/// sends where the last seek landed as the app's previews do once it lands: the output time, and the take time
+/// `timeline` plays there (at the output's end, the take's end).
 @MainActor private final class MatrixPreview: PreviewEngine {
     let events: AsyncStream<PreviewEvent>
     private let continuation: AsyncStream<PreviewEvent>.Continuation
@@ -21,7 +23,9 @@ private actor MatrixSettings: SettingsStore {
     init() { (events, continuation) = AsyncStream.makeStream() }
     func load(_ request: RenderRequest) async throws {}
     func update(_ request: RenderRequest) async throws {}
+    var timeline: RenderTimeline?
     func seek(to editedTime: Double, exact: Bool) async throws { self.editedTime = editedTime; seeks += 1 }
+    func report() { continuation.yield(.time(edited: editedTime, source: timeline?.sourceTime(editedTime) ?? editedTime)) }
     func play() { isPlaying = true }
     func pause() { isPlaying = false }
     func close() { continuation.finish() }
@@ -77,16 +81,15 @@ private struct MatrixPart {
     let pieces: [(source: Range<Double>, edited: Range<Double>)]
 }
 
-/// Drives one editor through every gesture on one axis and keeps the first failures.
+/// Drives one editor through every gesture on one axis and counts its failures by kind, with each kind's first.
 @MainActor private final class StoryRangeProbe {
     let model: EditorModel, engine: MatrixPreview, layout: MatrixLayout, axis: TimelineAxis
     let parts: [MatrixPart]
     let frame: Double, sample: Double
     private(set) var cases = 0
-    private(set) var failures: [String] = []
     private(set) var failureCount = 0
-    /// Failures by kind: the text with its numbers taken out.
-    private(set) var kinds: [String: Int] = [:]
+    /// Failures by kind (the text with its numbers taken out): how many, and the first in full.
+    private(set) var kinds: [String: (count: Int, first: String)] = [:]
 
     init(model: EditorModel, engine: MatrixPreview, layout: MatrixLayout, axis: TimelineAxis) {
         self.model = model; self.engine = engine; self.layout = layout; self.axis = axis
@@ -120,8 +123,8 @@ private struct MatrixPart {
 
     private func fail(_ text: String) {
         failureCount += 1
-        if failures.count < 30 { failures.append("\(layout) \(axis): \(text)") }
-        kinds["\(axis) " + text.replacingOccurrences(of: "-?[0-9][0-9.e+-]*", with: "#", options: .regularExpression), default: 0] += 1
+        let kind = "\(axis) " + text.replacingOccurrences(of: "-?[0-9][0-9.e+-]*", with: "#", options: .regularExpression)
+        kinds[kind] = ((kinds[kind]?.count ?? 0) + 1, kinds[kind]?.first ?? "\(layout) \(axis): \(text)")
     }
 
     /// The parts abut in play order from 0 on both clocks, and each plays its whole take once, less up to a second (a
@@ -375,7 +378,8 @@ private struct MatrixPart {
         }
     }
 
-    /// End, Home, a frame step onto either end, and a click at or past either end land at the output's ends.
+    /// End, Home, a frame step onto either end, and a click at or past either end land at the output's ends, also once
+    /// the preview reports where it landed; I and O there then mark the frame at that end or the whole part.
     func ends() async {
         let length = model.timelineLength(on: axis), duration = model.duration
         // On Source, Home and End show where the output's ends play: past a cut first word of the first part, or before
@@ -389,19 +393,48 @@ private struct MatrixPart {
                 fail("\(name): output \(model.playhead), axis \(model.timelinePlayhead(on: axis)); expected \(edited), \(shown)")
             }
         }
+        // At the output's end or start, the playhead between where its sound ends or starts on the axis and the axis's
+        // end or start: in the first or last part.
+        func within(_ name: String, end: Bool) {
+            cases += 1
+            let edited = end ? duration : 0, shown = model.timelinePlayhead(on: axis)
+            let window = axis == .edited ? (end ? length...length : 0...0) : (end ? min(last, length)...length : 0...max(0, first))
+            if abs(model.playhead - edited) > 2 * sample || shown < window.lowerBound - 2 * sample || shown > window.upperBound + 2 * sample {
+                fail("\(name): output \(model.playhead), axis \(shown); expected \(edited), \(window)")
+            }
+        }
+        // Once the preview reports where it landed.
+        func reported(_ name: String, end: Bool) async {
+            engine.report()
+            for _ in 0..<8 { await Task.yield() }
+            within("\(name), reported", end: end)
+        }
         for end in [true, false] {
             var before = engine.seeks
             model.seekTimelineBoundary(end: end)
-            if await landed(after: before) { at(end ? "End" : "Home", end: end, boundary: true) } else { fail("\(end ? "End" : "Home") did not seek") }
-            // From the last frame before the end (the output's length need not be whole frames), or the first after 0.
+            let name = end ? "End" : "Home", index = end ? parts.count - 1 : 0, span = parts[index].span
+            if await landed(after: before) { at(name, end: end, boundary: true) } else { fail("\(name) did not seek") }
+            await reported(name, end: end)
+            for start in [true, false] {
+                model.clearTimelineRange()
+                let shown = model.timelinePlayhead(on: axis)
+                model.setTimelineRangeEdge(start: start)
+                await verify("\(start ? "I" : "O") after \(name)", part: index, exact: start ? shown...max(shown, span.upperBound) : min(shown, span.lowerBound)...shown)
+            }
+            // From the last frame before the end (the output's length need not be whole frames), or the first after 0,
+            // once the preview reports it (on Source, past a cut there).
             let fps = 1 / frame
             guard await seek(end ? ((length * fps - 1e-6).rounded(.up) - 1) / fps : frame) else { continue }
+            engine.report()
+            for _ in 0..<8 { await Task.yield() }
             before = engine.seeks
             model.stepTimelineFrame(end ? 1 : -1)
-            if await landed(after: before) { at("A frame step to the \(end ? "end" : "start")", end: end) } else { fail("A frame step did not seek") }
+            if await landed(after: before) { within("A frame step to the \(end ? "end" : "start")", end: end) } else { fail("A frame step did not seek") }
+            await reported("A frame step to the \(end ? "end" : "start")", end: end)
             for click in end ? [length, length + 1] : [0, -1] {
                 guard await seek(length / 2, exact: false), await seek(click, exact: false) else { continue }
                 at("A click at \(click)", end: end)
+                await reported("A click at \(click)", end: end)
             }
         }
     }
@@ -437,11 +470,13 @@ private struct MatrixPart {
 @MainActor struct StoryRangeMatrixTests {
     @Test func everyGestureStaysInItsPartIsAFrameOrMoreAndPlaysWhatItMarks() async throws {
         let began = Date(), app = try app(), base = try project()
-        var cases = 0, failureCount = 0, failures: [String] = [], kinds: [String: Int] = [:]
+        var cases = 0, failureCount = 0, kinds: [String: (count: Int, first: String)] = [:]
         for layout in MatrixLayout.all {
             let engine = MatrixPreview()
             let model = EditorModel(document: VoxClipDocument(project: project(base, layout), demo: true), app: app, preview: engine)
             defer { model.close() }
+            await model.start()
+            engine.timeline = model.renderTimeline
             for axis in [TimelineAxis.edited, .source] {
                 model.showsCuts = axis == .source
                 let probe = StoryRangeProbe(model: model, engine: engine, layout: layout, axis: axis)
@@ -452,14 +487,13 @@ private struct MatrixPart {
                     if axis == .edited { await probe.wordSelections() }
                 }
                 cases += probe.cases; failureCount += probe.failureCount
-                failures += probe.failures.prefix(max(0, 30 - failures.count))
-                kinds.merge(probe.kinds, uniquingKeysWith: +)
+                kinds.merge(probe.kinds) { ($0.count + $1.count, $0.first) }
             }
         }
         let seconds = Date().timeIntervalSince(began)
         print("Story range matrix: \(cases) cases in \(MatrixLayout.all.count) layouts, \(String(format: "%.2f", seconds)) s")
-        let common = kinds.sorted { $0.value > $1.value }.prefix(30).map { "\($0.value)× \($0.key)" }
-        #expect(failureCount == 0, "\(failureCount) failures in \(cases) cases. By kind:\n\(common.joined(separator: "\n"))\nFirst:\n\(failures.joined(separator: "\n"))")
+        let common = kinds.sorted { $0.value.count > $1.value.count }.prefix(30).map { "\($0.value.count)× \($0.key)\n    e.g. \($0.value.first)" }
+        #expect(failureCount == 0, "\(failureCount) failures in \(cases) cases. By kind:\n\(common.joined(separator: "\n"))")
     }
 
     private func app() throws -> AppModel {

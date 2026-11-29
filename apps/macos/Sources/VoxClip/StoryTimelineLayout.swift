@@ -119,12 +119,14 @@ struct StoryTimelineLayout: Equatable {
 
     /// `time` (take time) as it plays at `edited` on the output: in the part playing there when its take holds `time`,
     /// as at the end of a part that ends where another, played earlier, starts. Within a sample, since the plan's
-    /// edges are sample-rounded and a part's need not be.
+    /// edges are sample-rounded and a part's need not be. A time no part holds is in the one part playing at `edited`:
+    /// the preview reports the take's end at the output's end, which is the end of the last part, wherever it lies.
     func time(forSource time: Double, edited: Double?) -> Double {
-        guard !usesRecordingClock, let edited, let part = parts.first(where: { part in
-            part.edited.map { $0.lowerBound - sample <= edited && edited <= $0.upperBound + sample } == true
-                && part.take.lowerBound - sample <= time && time <= part.take.upperBound + sample
-        }) else { return self.time(forSource: time) }
+        guard !usesRecordingClock, let edited else { return self.time(forSource: time) }
+        func holds(_ part: Part) -> Bool { part.take.lowerBound - sample <= time && time <= part.take.upperBound + sample }
+        let playing = parts.filter { part in part.edited.map { $0.lowerBound - sample <= edited && edited <= $0.upperBound + sample } == true }
+        guard let part = playing.first(where: holds) ?? (playing.count == 1 && !parts.contains(where: holds) ? playing.first : nil)
+        else { return self.time(forSource: time) }
         return (time - part.offset).clamped(to: part.display.lowerBound...part.display.upperBound)
     }
 

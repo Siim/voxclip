@@ -19,11 +19,13 @@ extension EditorModel {
         return fps > 0 ? fps : 30
     }
 
-    /// , / . with nothing selected: the playhead to the previous or next frame on the axis.
+    /// , / . with nothing selected: the playhead to the previous or next frame on the axis. A playhead within a sample
+    /// of a frame is on it: the preview reports a sample-rounded take time, which a story part's offset can put a
+    /// hair off the frame the playhead was sent to.
     func stepTimelineFrame(_ direction: Int) {
         let axis = timelineAxis, fps = timelineFrameRate
-        let frame = timelineStepOrigin(on: axis) * fps
-        let next = direction < 0 ? (frame - 1e-6).rounded(.up) - 1 : (frame + 1e-6).rounded(.down) + 1
+        let frame = timelineStepOrigin(on: axis) * fps, grain = max(1e-6, fps / (renderTimeline?.sampleRate ?? 48_000))
+        let next = direction < 0 ? (frame - grain).rounded(.up) - 1 : (frame + grain).rounded(.down) + 1
         seekTimelineStep(next / fps, on: axis)
     }
 
