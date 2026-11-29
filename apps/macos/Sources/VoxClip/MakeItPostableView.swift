@@ -145,8 +145,10 @@ import VoxClipCore
                         .buttonStyle(.borderedProminent).disabled(!model.canMakeItPostable(run.clipID))
                         .columnLayoutEvidence("makeIt.tryAgain", text: "Try Again")
                 } else if !run.proposalUndone {
+                    let reason = run.seriesColourPending ? EditorModel.seriesColourPendingReason : model.exportUnavailable
                     Button { model.makeItExport(run) } label: { Text(exportTitle).frame(maxWidth: .infinity) }
-                        .buttonStyle(.borderedProminent).disabled(!model.canExport || !model.mediaExportable || model.exporting)
+                        .buttonStyle(.borderedProminent).disabled(!model.canMakeItExport(run))
+                        .help(reason ?? "").accessibilityHint(reason ?? "")
                         .accessibilityLabel(exportTitle)
                         .columnLayoutEvidence("makeIt.export", text: exportTitle)
                     if run.phase != .ready, run.rows.contains(where: { $0.undoable && !$0.undone }) {

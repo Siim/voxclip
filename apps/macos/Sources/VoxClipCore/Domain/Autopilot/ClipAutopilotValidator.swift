@@ -236,7 +236,7 @@ public enum ClipAutopilotValidator {
             left.plan.score == right.plan.score ? left.order < right.order : left.plan.score > right.plan.score
         }
         var ranked: [ClipAutopilotPlan] = checked.map(\.plan)
-        if let looks { ranked = sharingOneLook(ranked, dimFaces: checked.map { dimFaces.contains($0.order) }, looks: looks) }
+        if let looks { ranked = sharingOneLook(ranked, dimFaces: checked.map { $0.plan.hasDimFace || dimFaces.contains($0.order) }, looks: looks) }
         var first = false
         for index in ranked.indices where ranked[index].verdict == .postFirst {
             if first {
@@ -250,6 +250,10 @@ public enum ClipAutopilotValidator {
         return series
     }
 
+    package static func retainedSeries(_ plans: [ClipAutopilotPlan?], looks: ClipLookLibrary) -> ClipAutopilotSeries {
+        series(plans, moments: [], failures: [:], repairs: [], oneLook: looks)
+    }
+
     /// One look and amount for a series' `ranked` plans (looks spec §9.2, ai.md §16.5): the look most clips chose, a tie
     /// going to the best-ranked clip's, at the amount and with the reason of the best-ranked clip that chose it. A clip that
     /// differs takes them (a repair on `look`, or on `lookAmount` when only the amount differs), keeps its own Fix, and keeps
@@ -258,7 +262,8 @@ public enum ClipAutopilotValidator {
     static func sharingOneLook(_ ranked: [ClipAutopilotPlan], dimFaces: [Bool], looks: ClipLookLibrary) -> [ClipAutopilotPlan] {
         var votes: [ClipAutopilotPlan.LookPresetID: Int] = [:]
         for plan in ranked { votes[plan.look.id, default: 0] += 1 }
-        guard let most = votes.values.max(), let pick = ranked.first(where: { votes[$0.look.id] == most })?.look else { return ranked }
+        guard let most = votes.values.max(), let winner = ranked.first(where: { votes[$0.look.id] == most }) else { return ranked }
+        let pick = winner.look
         let name = looks.look(pick.id.rawValue)?.label ?? pick.id.rawValue
         return zip(ranked, dimFaces).map { plan, dimFace in
             var target = ClipAutopilotPlan.Look(id: pick.id, amount: pick.amount, reason: pick.reason)
@@ -269,8 +274,13 @@ public enum ClipAutopilotValidator {
             } else if plan.look.id == pick.id {
                 detail = "the series shares one amount; \(pick.amount)"
             }
-            guard plan.look.id != target.id || plan.look.amount != target.amount else { return plan }
             var changed = plan
+            let unavailable = target.id == .original && winner.lookWasUnavailable
+            if unavailable != plan.lookWasUnavailable {
+                changed.seriesLookUnavailable = unavailable
+                changed.look.reason = target.reason
+            }
+            guard plan.look.id != target.id || plan.look.amount != target.amount else { return changed }
             let category = looks.look(target.id.rawValue)?.category
             changed.look = .init(id: target.id, amount: target.amount, fix: plan.look.fix,
                                  alternatives: plan.look.alternatives.filter { looks.look($0.rawValue)?.category != category }, reason: target.reason)

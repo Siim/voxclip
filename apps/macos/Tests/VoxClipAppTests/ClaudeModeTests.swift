@@ -29,7 +29,7 @@ private final class ClaudeCalls: Sendable {
 
     /// The fixture's words: 0 So · 1 um, · 2 today · (pause) · 3 we · 4 ship · 5 uh · 6 the · 7 clipper. · 8 Thanks. Two
     /// suggestions: "clip-early" (0…1, score 9) and "clip-main" (2…7, score 7).
-    private func fixture(mode: ClipsMode? = .claude, cap: Int = 2,
+    private func fixture(mode: ClipsMode? = .claude, cap: Int = 2, demo: Bool = true,
                          voice: @escaping @MainActor (MakeItRewriteRequest, Int) -> MakeItRewriteOutcome = { _, _ in
                              MakeItRewriteOutcome(result: .voiced(segments: []), spent: Decimal(string: "0.10")!) }) throws -> Fixture {
         _ = NSApplication.shared
@@ -49,7 +49,7 @@ private final class ClaudeCalls: Sendable {
             ClipRange(id: "clip-main", startWordId: "w3", endWordId: "w8", title: "Suggested", origin: .ai, aiResultId: "result-1", aiClipIndex: 0, selected: false),
             ClipRange(id: "clip-early", startWordId: "w1", endWordId: "w2", title: "Early", origin: .ai, aiResultId: "result-1", aiClipIndex: 1, selected: false),
         ]
-        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: demo), app: app, preview: DemoPreviewEngine())
         editor.mediaResolved = true
         editor.refresh()
         let undo = UndoManager(); undo.groupsByEvent = false; editor.undoManager = undo
@@ -828,13 +828,14 @@ extension ClaudeModeTests {
     private struct SeriesLookConnector: LLMConnector {
         let id: ConnectorID = .ollama
         let winner: String
+        let other: String
         func status() -> ConnectorStatus { .ready }
         func models(refresh: Bool) -> [LLMModel] { [.init(id: "fixture", name: "Fixture", contextTokens: 128_000, source: .curated)] }
         func contextTokens(model: String) -> Int? { 128_000 }
         func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
             let span = try #require(request.instruction.firstMatch(of: #/Plan the clip from word (\d+) to word (\d+)/#))
             let first = span.1 == "0"
-            let look = first ? winner : "warmPrint"
+            let look = first ? winner : other
             let reply = """
                 {"parts":[{"startWord":\(span.1),"endWord":\(span.2)}],"kind":"stretch","not_in_take":"",
                  "title":"Series clip","hook":"","postText":"Series clip.","score":\(first ? 9 : 8),"verdict":"post","scoreReason":"",
@@ -848,8 +849,9 @@ extension ClaudeModeTests {
         }
     }
 
-    @Test(arguments: ["goldenHour", "original"])
-    func streamedSeriesUsesTheAssembledLookAndItsUndo(winner: String) async throws {
+    @Test(arguments: ["goldenHour", "original", "originalWithUnknown"])
+    func streamedSeriesUsesTheAssembledLookAndItsUndo(choice: String) async throws {
+        let winner = choice == "goldenHour" ? choice : "original"
         let fixture = try fixture()
         defer { close(fixture) }
         let editor = fixture.editor
@@ -868,7 +870,7 @@ extension ClaudeModeTests {
         let catalog = try LLMCatalog(shared: shared)
         let runner = LLMRunner(keys: LLMEnvironmentKeyProvider(catalog: catalog), catalog: catalog, log: RedactingLogger(homeDirectory: NSHomeDirectory()))
         let planner = ClipAutopilotService(runner: runner, shared: shared)
-        let connector = SeriesLookConnector(winner: winner)
+        let connector = SeriesLookConnector(winner: winner, other: choice == "originalWithUnknown" ? "not-a-look" : "warmPrint")
         editor.makeIt.services?.plan = { request, _, _, progress in
             try await planner.plan(request, connector: connector, model: "fixture", progress: progress).series
         }
@@ -915,17 +917,24 @@ extension ClaudeModeTests {
     }
 
     /// The planner as the service streams it: clip 1 ("clip-early", the best) is ready at once; clip 2 waits at `gate`.
-    private func streamingPlanner(_ fixture: Fixture, gate: StreamGate, failSecond: Bool = false, failFirst: Bool = false) {
+    private func streamingPlanner(_ fixture: Fixture, gate: StreamGate, failSecond: Bool = false, failFirst: Bool = false,
+                                  abort: Bool = false, earlyLook: ClipAutopilotPlan.Look = .original,
+                                  mainLook: ClipAutopilotPlan.Look? = nil) {
         fixture.editor.makeIt.services?.plan = { request, _, _, progress in
             fixture.calls.record("plan \(request.mode) moments \(request.moments.map(\.title))")
             guard case .clips(let spans) = request.mode, spans.count == 2 else { return ClipAutopilotSeries(plans: []) }
             progress(.planning(clip: 0, of: 2)); progress(.planning(clip: 1, of: 2))
-            if failFirst { progress(.failed(clip: 0, of: 2)) } else { progress(.ready(clip: 0, of: 2, Self.early)); progress(.planned(clip: 0, of: 2)) }
+            var early = Self.early
+            early.look = earlyLook
+            if failFirst { progress(.failed(clip: 0, of: 2)) } else { progress(.ready(clip: 0, of: 2, early)); progress(.planned(clip: 0, of: 2)) }
             await withTaskCancellationHandler { await gate.wait() } onCancel: { Task { await gate.cancel() } }
             if Task.isCancelled { throw CancellationError() }
-            if failSecond { progress(.failed(clip: 1, of: 2)); return ClipAutopilotSeries(plans: failFirst ? [] : [Self.early]) }
-            progress(.ready(clip: 1, of: 2, MakeItPostableTestsPlan.main)); progress(.planned(clip: 1, of: 2))
-            return ClipAutopilotSeries(plans: (failFirst ? [] : [Self.early]) + [MakeItPostableTestsPlan.main])
+            if abort { throw CocoaError(.fileReadCorruptFile) }
+            if failSecond { progress(.failed(clip: 1, of: 2)); return ClipAutopilotSeries(plans: failFirst ? [] : [early]) }
+            var main = MakeItPostableTestsPlan.main
+            if let mainLook { main.look = mainLook }
+            progress(.ready(clip: 1, of: 2, main)); progress(.planned(clip: 1, of: 2))
+            return ClipAutopilotSeries(plans: (failFirst ? [] : [early]) + [main])
         }
     }
 
@@ -1001,6 +1010,71 @@ extension ClaudeModeTests {
         #expect(editor.makeIt.run(for: "clip-early")?.phase == .ready, "what was done is kept")
         #expect(editor.makeIt.run(for: "clip-main")?.phase == .stopped)
         #expect(editor.claudeMode.phase == .stopped && editor.makeIt.running.isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aPlannerInterruptionFinishesTheReadyClipsColour(abort: Bool) async throws {
+        let fixture = try fixture()
+        defer { close(fixture) }
+        let editor = fixture.editor
+        let gate = StreamGate()
+        let id = "clip-early"
+        let before = ClipControlsProject.controls(for: id, in: editor.project)?.colorState
+        streamingPlanner(fixture, gate: gate, abort: abort, earlyLook: .init(id: "goldenHour", amount: 80, reason: "The early light"))
+        editor.makeTopPostable(2)
+        await until { editor.makeIt.run(for: id)?.phase == .ready }
+        let run = try #require(editor.makeIt.run(for: id))
+        #expect(run.phase == .ready && run.rows.allSatisfy { $0.change != .look })
+        let task = run.task
+        if abort { await gate.open() } else { editor.stopMakeIt() }
+        await task?.value
+        #expect(run.phase == .ready)
+        #expect(run.rows.first { $0.change == .look }?.text == "Claude chose Golden Hour at 80%")
+        #expect(ClipControlsProject.controls(for: id, in: editor.project)?.colorState.grade?.preset == "goldenHour")
+        fixture.undo.undo()
+        #expect(ClipControlsProject.controls(for: id, in: editor.project)?.colorState == before)
+        #expect(editor.isSuggestion(id), "the original edits and colour are one undo step")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func aStreamedReviewWaitsForColourBeforeExporting() async throws {
+        let fixture = try fixture(demo: false)
+        defer { close(fixture) }
+        #expect(fixture.app.set("export.folder", .string(fixture.root.path)))
+        #expect(fixture.app.set("export.openFolderAfter", .bool(false)))
+        let editor = fixture.editor
+        let gate = StreamGate()
+        streamingPlanner(fixture, gate: gate)
+        await editor.makeIt.refreshVoiceReady(editor)
+        editor.armClaudeMode()
+        editor.claudeModeTranscribed(started: false)
+        await until { editor.makeIt.run(for: "clip-early")?.phase == .ready }
+        let run = try #require(editor.makeIt.run(for: "clip-early"))
+        #expect(editor.canExport && editor.mediaExportable)
+        #expect(!editor.canClaudeExportAll)
+        #expect(editor.makeItNextStep(run) == "Next: wait for the series colour before exporting.")
+        editor.makeItExport(run)
+        #expect(!fixture.calls.all.contains { $0.hasPrefix("copied ") })
+        await gate.open()
+        await editor.claudeMode.task?.value
+        #expect(editor.canClaudeExportAll)
+        #expect(editor.makeItNextStep(run) == "Next: Export. The post text is copied with it.")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func removingAStreamedClipDoesNotStopTheOtherClipsColour() async throws {
+        let fixture = try fixture()
+        defer { close(fixture) }
+        let editor = fixture.editor
+        let gate = StreamGate()
+        streamingPlanner(fixture, gate: gate, earlyLook: .init(id: "goldenHour", amount: 80), mainLook: .init(id: "warmPrint", amount: 85))
+        editor.makeTopPostable(2)
+        await until { editor.makeIt.run(for: "clip-early")?.phase == .ready }
+        fixture.undo.beginUndoGrouping()
+        editor.removeClip("clip-early")
+        fixture.undo.endUndoGrouping()
+        await gate.open()
+        await editor.makeIt.waitForQueue()
+        #expect(!editor.project.edits.clips.contains { $0.id == "clip-early" })
+        #expect(editor.makeIt.run(for: "clip-main")?.rows.contains { $0.change == .look } == true)
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])

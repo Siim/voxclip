@@ -271,6 +271,7 @@ struct MakeItRow: Identifiable, Equatable {
     /// Progress lines, newest last: "Reading the clip…", "Cutting 6 fillers…", "Voicing 2 fixes…", "Picking music…".
     var lines: [String] = []
     var plan: ClipAutopilotPlan?
+    var seriesColourPending = false
     var rows: [MakeItRow] = []
     var illustrationSuggestions: [EditorialIllustrationSuggestion] = []
     var spent: Decimal = 0
@@ -358,7 +359,8 @@ struct MakeItRow: Identifiable, Equatable {
     func forget(_ clipID: String) { runs[clipID] = nil; scores[clipID] = nil; if shownClipID == clipID { shownClipID = nil } }
     func insert(_ run: MakeItRun) { runs[run.clipID] = run; shownClipID = run.clipID }
     func setSeries(_ ids: [String], budget: MakeItBudget? = nil) { series = ids; queue = ids; self.budget = budget }
-    func clearQueue() { queue = []; queueTask?.cancel(); queueTask = nil }
+    func cancelQueue() { queueTask?.cancel() }
+    func finishQueue() { queue = []; queueTask = nil }
     func holdQueue(_ task: Task<Void, Never>) { queueTask = task }
     /// Waits until the series' queue has run (the smoke and tests).
     func waitForQueue() async { await queueTask?.value }
@@ -502,7 +504,14 @@ extension EditorModel {
         let services = makeIt.services ?? .live
         let lookHistory = MakeItSeriesLookHistory()
         seriesLookHistory = lookHistory
-        defer { seriesLookHistory = nil; makeIt.clearQueue(); for run in runs where run.running { run.phase = .stopped } }
+        defer {
+            seriesLookHistory = nil
+            for run in runs {
+                run.seriesColourPending = false
+                if run.running { run.phase = .stopped }
+            }
+            makeIt.finishQueue()
+        }
         let (ready, plans) = AsyncStream.makeStream(of: (Int, ClipAutopilotPlan).self)
         let lines = progress(runs)
         let report: @Sendable (ClipAutopilotProgress) -> Void = { event in
@@ -529,21 +538,23 @@ extension EditorModel {
                 let run = runs[index]
                 let look = ClipControlsProject.controls(for: run.clipID, in: project).map { MakeItDeferredLook(clipID: run.clipID, before: $0.colorState) }
                 deferredLooks[index] = look
+                run.seriesColourPending = look != nil
                 stopped = await applyPlanned(runs[index], plan: plan, span: spans[index], words: request.transcript.words,
                                              services: services, clock: clock, clip: index + 1, deferredLook: look)
                 if stopped { planning.cancel() }
             }
         } onCancel: { planning.cancel() }
         let outcome = await planning.value
-        guard !stopped else { for later in runs where later.running { later.phase = .stopped }; return }
+        if stopped || Task.isCancelled {
+            finalizeRetainedSeries(runs, deferredLooks: deferredLooks, history: lookHistory)
+            return
+        }
         let series: ClipAutopilotSeries
         switch outcome {
         case .success(let value): series = value
         case .failure(let error):
-            if error is CancellationError || (error as? LLMError) == .cancelled || Task.isCancelled {
-                for run in runs where run.running { run.phase = .stopped }
-                return
-            }
+            finalizeRetainedSeries(runs, deferredLooks: deferredLooks, history: lookHistory)
+            if error is CancellationError || (error as? LLMError) == .cancelled { return }
             let message = await app.safeError(error, context: .makeIt, messageContext: "ai:make-it")
             for (index, run) in runs.enumerated() where !applied.contains(index) {
                 run.phase = .failed(message.isEmpty ? "Claude couldn't plan these clips. Nothing was changed." : message)
@@ -564,6 +575,20 @@ extension EditorModel {
                                   services: services, clock: clock, clip: index + 1) {
                 for later in runs where later.running { later.phase = .stopped }
                 break
+            }
+        }
+    }
+
+    private func finalizeRetainedSeries(_ runs: [MakeItRun], deferredLooks: [Int: MakeItDeferredLook], history: MakeItSeriesLookHistory) {
+        guard let looks = ClipLookLibrary.app else { return }
+        let retained = runs.enumerated().map { index, run -> ClipAutopilotPlan? in
+            guard run.phase == .ready, deferredLooks[index] != nil, canEditForMakeIt(run.clipID) else { return nil }
+            return run.plan
+        }
+        let series = ClipAutopilotValidator.retainedSeries(retained, looks: looks)
+        for (index, run) in runs.enumerated() {
+            if let plan = series.plan(atInputIndex: index), let look = deferredLooks[index] {
+                applySeriesLook(plan, run: run, look: look, history: history)
             }
         }
     }
@@ -594,6 +619,7 @@ extension EditorModel {
     }
 
     private func applySeriesLook(_ plan: ClipAutopilotPlan, run: MakeItRun, look: MakeItDeferredLook, history: MakeItSeriesLookHistory) {
+        defer { run.seriesColourPending = false }
         guard run.phase == .ready, canEditForMakeIt(run.clipID),
               !look.hasUndoStep || history.active.contains(where: { $0 === look }),
               ClipControlsProject.controls(for: run.clipID, in: project)?.colorState == look.before,
@@ -658,7 +684,7 @@ extension EditorModel {
         guard !running.isEmpty else { return }
         for run in running { run.cancelled = true; run.line("Stopping after this step…") }
         makeIt.budget?.decline()
-        makeIt.clearQueue()
+        makeIt.cancelQueue()
     }
 
     var canMakeTopPostable: Bool { !suggestedClips.isEmpty && makeIt.active == nil && capabilities.ai && capabilities.edit }
@@ -1002,7 +1028,7 @@ extension EditorModel {
             // Claude asked for it (looks spec §9.6), set by the clip controls' own rule in this same step.
             guard let looks = ClipLookLibrary.app, let preset = looks.look(look.id.rawValue),
                   let before = ClipControlsProject.controls(for: clipID, in: project) else { return (nil, nil) }
-            let unavailable = look.id == .original && plan.repairs.contains { $0.field == "lookUnavailable" }
+            let unavailable = plan.lookWasUnavailable
             let fix = plan.look.fix ? run.frames.flatMap { FrameLightSampling.fix($0.sent.frames, measure: looks.measure) } : nil
             guard let changed = try? ClipControlsProject.settingLookPreset(id: preset.id, amount: look.amount, fix: fix, clipId: clipID,
                                                                            in: project, looks: looks),
@@ -1638,10 +1664,16 @@ extension EditorModel {
 
     /// Export: one click, in the style's shapes, with the post text (and the music credit) copied beside it.
     func makeItExport(_ run: MakeItRun) {
-        guard canExport, mediaExportable, !exporting else { return }
+        guard canMakeItExport(run) else { return }
         let folder = ExportSelection.folder(project.export.folder ?? app.string("export.folder", fallback: "~/Movies/VoxClip"))
         copyMakeItPostText(run)
         beginExport(targets: [.clip(run.clipID)], folder: folder, aspects: makeItStyle.shapes)
+    }
+
+    static let seriesColourPendingReason = "Wait for the series colour before exporting."
+
+    func canMakeItExport(_ run: MakeItRun) -> Bool {
+        !run.running && !run.seriesColourPending && canExport && mediaExportable && !exporting
     }
 
     /// The review's headline: "Ready to post · 0:46 · score 8/10".
@@ -1665,6 +1697,7 @@ extension EditorModel {
             return "Next: wait, or Stop to keep what's done."
         case .failed: return "Next: try again, or edit the clip yourself."
         case .stopped, .ready:
+            if run.seriesColourPending { return "Next: wait for the series colour before exporting." }
             if exporting { return "Next: wait for the export." }
             if !run.exported.isEmpty { return "Next: paste the post text where you post." }
             return "Next: Export. The post text is copied with it."
@@ -1718,7 +1751,8 @@ extension Array {
     var resolved: Project {
         var result = project
         for look in looks {
-            guard let after = look.after, ClipControlsProject.controls(for: look.clipID, in: result)?.colorState == look.before else { continue }
+            guard let after = look.after, result.edits.clips.contains(where: { $0.id == look.clipID }),
+                  ClipControlsProject.controls(for: look.clipID, in: result)?.colorState == look.before else { continue }
             result = (try? ClipControlsProject.settingColorState(after, clipId: look.clipID, in: result)) ?? result
         }
         return result

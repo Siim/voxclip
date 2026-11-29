@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Make it postable keeps the shared look on clips already ready when you press Stop or planning fails, and waits for that look before letting you export from the review.
 - Make top clips postable and CLI exports now use the series' chosen look and amount on Mac and Windows, with a separate Fix and Undo for each clip.
 - On Mac, Picture now shows the 24 looks as tiles of your clip's own frame with Suggested first, an Amount, a Compare button (or hold the backslash key) to see the clip as filmed, previews on the paused viewer, and Fine-tune with Fix and Auto, Light, Color and Effects; the Clip section keeps a compact Look row with a link into Picture.
 - Windows now has a Picture tab beside Voice: the 24 looks as tiles of your own frame, Amount, hold-to-compare with As filmed, and Fine-tune with Fix (Exposure, Temperature, Tint, Auto), Light, Color and Effects, each change one undo step; Make it postable's All looks in Picture opens it.

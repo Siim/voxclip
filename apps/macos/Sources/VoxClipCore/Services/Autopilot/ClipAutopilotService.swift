@@ -231,7 +231,9 @@ public actor ClipAutopilotService {
             for lane in lanes.indices where next < items.count { start(lane) }
             while let finished = try await group.next() {
                 switch finished.outcome {
-                case .success(let (reply, plan, dimFace)):
+                case .success(let (reply, checked, dimFace)):
+                    var plan = checked
+                    plan?.hasDimFace = dimFace
                     replies[finished.item] = reply
                     plans[finished.item] = plan
                     if dimFace { dimFaces.insert(finished.item) }

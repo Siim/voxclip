@@ -510,7 +510,13 @@ extension EditorModel {
         return "Export all \(count) · " + claudeModeShapes.map(\.rawValue).joined(separator: " + ")
     }
 
-    var canClaudeExportAll: Bool { !claudeModeReady.isEmpty && canExport && mediaExportable && !exporting }
+    var claudeExportAllUnavailable: String? {
+        claudeModeReady.contains(where: \.seriesColourPending) ? Self.seriesColourPendingReason : exportUnavailable
+    }
+
+    var canClaudeExportAll: Bool {
+        !claudeModeReady.isEmpty && !claudeModeReady.contains(where: \.seriesColourPending) && canExport && mediaExportable && !exporting
+    }
 
     /// Card D's next step.
     var claudeModeNextStep: String {

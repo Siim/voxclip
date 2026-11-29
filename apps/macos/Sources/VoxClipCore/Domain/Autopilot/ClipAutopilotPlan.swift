@@ -323,6 +323,11 @@ public struct ClipAutopilotPlan: Codable, Sendable, Equatable {
     public var seconds: Double
     public var questions: [Question]
     public var repairs: [Repair]
+    var hasDimFace = false
+    var seriesLookUnavailable: Bool?
+    package var lookWasUnavailable: Bool {
+        look.id == .original && (seriesLookUnavailable ?? repairs.contains { $0.field == "lookUnavailable" })
+    }
     public var flags: [Flag]
     /// The tone its words were written in; nil keeps the creator's own (version 3).
     public var tone: Tone?
