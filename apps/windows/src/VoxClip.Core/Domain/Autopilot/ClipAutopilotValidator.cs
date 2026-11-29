@@ -225,15 +225,20 @@ public static partial class ClipAutopilotValidator
     }
 
     /// <summary>A series from its checked plans (null where a plan failed): ranked by score, best first, ties in order. Only the
-    /// best <c>postFirst</c> keeps that verdict.</summary>
+    /// best <c>postFirst</c> keeps that verdict. With <paramref name="oneLook"/> (one series, not clips planned on their own) the clips
+    /// share one look and amount (<see cref="SharingOneLook"/>); <paramref name="dimFaces"/> are the clips, by their index in
+    /// <paramref name="plans"/>, whose frames show a dim face.</summary>
     internal static ClipAutopilotSeries Series(IReadOnlyList<ClipAutopilotPlan?> plans, IReadOnlyList<ClipAutopilotMoment> moments,
-        IReadOnlyDictionary<int, string> failures, IReadOnlyList<ClipAutopilotPlan.Repair> repairs)
+        IReadOnlyDictionary<int, string> failures, IReadOnlyList<ClipAutopilotPlan.Repair> repairs, ClipLookLibrary? oneLook = null,
+        IReadOnlySet<int>? dimFaces = null)
     {
         var all = repairs.ToList();
         for (var index = 0; index < plans.Count; index++)
             if (plans[index] is null) all.Add(new("plans[" + N(index) + "]", true, failures.TryGetValue(index, out var reason) ? reason : "the plan has no words of the clip"));
-        var ranked = plans.Select((plan, order) => (plan, order)).Where(item => item.plan is not null)
-            .OrderByDescending(item => item.plan!.Score).ThenBy(item => item.order).Select(item => item.plan!).ToList();
+        var checkedPlans = plans.Select((plan, order) => (plan, order)).Where(item => item.plan is not null)
+            .OrderByDescending(item => item.plan!.Score).ThenBy(item => item.order).ToList();
+        var ranked = checkedPlans.Select(item => item.plan!).ToList();
+        if (oneLook is not null) ranked = SharingOneLook(ranked, checkedPlans.Select(item => dimFaces?.Contains(item.order) == true).ToArray(), oneLook);
         var first = false;
         for (var index = 0; index < ranked.Count; index++)
         {
@@ -242,6 +247,41 @@ public static partial class ClipAutopilotValidator
             first = true;
         }
         return new(ranked, moments, all);
+    }
+
+    /// <summary>One look and amount for a series' <paramref name="ranked"/> plans (looks spec §9.2, ai.md §16.5), twin of the Mac
+    /// <c>sharingOneLook</c>: the look most clips chose, a tie going to the best-ranked clip's, at the amount and with the reason of the
+    /// best-ranked clip that chose it. A clip that differs takes them (a repair on look, or on lookAmount when only the amount differs),
+    /// keeps its own Fix, and keeps only the alternatives from another category than its new look's. A dim-faced clip
+    /// (<paramref name="dimFaces"/>, in rank order) takes Soft Skin in place of Moody or Teal &amp; Amber, as <see cref="Look"/> does.
+    /// Clips that already agree are unchanged.</summary>
+    internal static List<ClipAutopilotPlan> SharingOneLook(IReadOnlyList<ClipAutopilotPlan> ranked, IReadOnlyList<bool> dimFaces, ClipLookLibrary looks)
+    {
+        if (ranked.Count == 0) return [.. ranked];
+        var votes = ranked.GroupBy(plan => plan.ClipLookChoice.Id).ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+        var most = votes.Values.Max();
+        var pick = ranked.First(plan => votes[plan.ClipLookChoice.Id] == most).ClipLookChoice;
+        var name = looks.Look(pick.Id)?.Label ?? pick.Id;
+        return ranked.Select((plan, index) =>
+        {
+            var own = plan.ClipLookChoice;
+            var target = new ClipAutopilotPlan.Look(pick.Id, pick.Reason) { Amount = pick.Amount };
+            var detail = "the series shares one look; " + name + " at " + N(pick.Amount);
+            if (dimFaces[index] && DimFaceLooks.Contains(pick.Id) && looks.Look(DimFaceReplacement) is { } soft)
+            {
+                target = new ClipAutopilotPlan.Look(DimFaceReplacement, Brightened(pick.Reason)) { Amount = soft.PlannerAmount };
+                detail = "the series' " + name + " darkens a dim face; " + soft.Label;
+            }
+            else if (own.Id == pick.Id)
+            {
+                detail = "the series shares one amount; " + N(pick.Amount);
+            }
+            if (own.Id == target.Id && own.Amount == target.Amount) return plan;
+            var category = looks.Look(target.Id)?.Category;
+            var look = target with { Fix = own.Fix, Alternatives = own.Alternatives.Where(item => looks.Look(item)?.Category != category).ToArray() };
+            var repair = new ClipAutopilotPlan.Repair(own.Id == target.Id ? "lookAmount" : "look", false, detail);
+            return plan with { ClipLookChoice = look, Repairs = plan.Repairs.Append(repair).ToArray() };
+        }).ToList();
     }
 
     /// <summary>Text shown to the creator: trimmed, without control characters other than newlines, cut to <paramref name="limit"/>
@@ -583,15 +623,13 @@ public static partial class ClipAutopilotValidator
         }
         var reason = Text(AiJson.Get(value, "lookReason"), context.Prompt.Limits.MaxReasonScalars, "lookReason", log);
         var measured = (context.Frames?.Frames ?? []).Select(frame => frame.Observation.Light).OfType<FrameLight>().ToArray();
-        var faces = measured.Select(light => light.FaceMedianLuma).OfType<double>().ToArray();
         var amount = 100;
-        if (DimFaceLooks.Contains(look.Id) && faces.Length > 0 && ClipColorMeasure.Median(faces) < library.Measure.Light.DimFaceLuma
-            && library.Visible.FirstOrDefault(item => item.Id == DimFaceReplacement) is { } soft)
+        if (DimFaceLooks.Contains(look.Id) && DimFace(context) && library.Visible.FirstOrDefault(item => item.Id == DimFaceReplacement) is { } soft)
         {
             log.Repair("look", look.Label + " darkens a dim face; " + soft.Label);
             look = soft;
             amount = soft.PlannerAmount;
-            reason = reason.Length == 0 ? "Brightened for a dim face" : reason + "; brightened for a dim face";
+            reason = Brightened(reason);
         }
         else if (look.Id != ClipLook.Original.Name() && AiJson.Get(value, "lookAmount") is { } given)
         {
@@ -627,6 +665,16 @@ public static partial class ClipAutopilotValidator
         }
         return new(look.Id, reason) { Amount = amount, Fix = fix, Alternatives = alternatives };
     }
+
+    /// <summary>True when the median of the frames' measured face median lumas is under <c>Light.DimFaceLuma</c> (looks spec §9.5).</summary>
+    internal static bool DimFace(ClipAutopilotContext context)
+    {
+        var faces = (context.Frames?.Frames ?? []).Select(frame => frame.Observation.Light?.FaceMedianLuma).OfType<double>().ToArray();
+        return faces.Length > 0 && ClipColorMeasure.Median(faces) < context.Prompt.Library.Measure.Light.DimFaceLuma;
+    }
+
+    /// <summary>The look's reason with the dim-face repair's words added.</summary>
+    private static string Brightened(string reason) => reason.Length == 0 ? "Brightened for a dim face" : reason + "; brightened for a dim face";
 
     /// <summary>The visible look <paramref name="name"/> names by its ID or label, ignoring case and non-letters, or by an alias.</summary>
     internal static ClipLookPreset? LookPreset(string name, ClipLookLibrary library)
