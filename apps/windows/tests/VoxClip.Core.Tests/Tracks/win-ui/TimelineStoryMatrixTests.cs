@@ -16,8 +16,9 @@ namespace VoxClip.Ui.Tests;
 /// corner of the same area, so this drives the model's real entry points across all of it: stories of 2 and 3 parts in every play
 /// order, parts touching in the take or separated by cut words, at 44.1 and 48 kHz, with word times shifted off the 30 fps grid; on
 /// both axes, drags inside a part, across every seam both ways and past the story's ends, I and O at the start, middle and end of
-/// every part and so at every seam, drags shorter than a frame at each part's edges, word selections across parts, and Home, End,
-/// frame steps and clicks at either end. Pure model, no UI.</summary>
+/// every part and so at every seam, drags shorter than a frame at each part's edges, Shift-click extends with Snap off into every
+/// part, word selections across parts, and Home, End, frame steps and clicks at either end, on the preview's clock and on the plan's
+/// (right after a project change). Pure model, no UI.</summary>
 public sealed class TimelineStoryMatrixTests(ITestOutputHelper output)
 {
     private const double Fps = 30;
