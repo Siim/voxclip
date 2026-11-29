@@ -1,0 +1,401 @@
+#if DEBUG
+import Foundation
+import Testing
+@testable import VoxClipCore
+@testable import VoxClip
+
+/// Settings for an editor in a temporary data folder: nothing loads or saves.
+private actor MatrixSettings: SettingsStore {
+    func load() async throws -> SettingsDocument { SettingsDocument(values: ["update.autoCheck": .bool(false)]) }
+    func save(_ settings: SettingsDocument) async throws {}
+    func flush() async throws {}
+}
+
+/// A preview that only keeps where the model seeks it. Its seek never suspends, so a seek lands in one turn.
+@MainActor private final class MatrixPreview: PreviewEngine {
+    let events: AsyncStream<PreviewEvent>
+    private let continuation: AsyncStream<PreviewEvent>.Continuation
+    private(set) var isPlaying = false
+    private(set) var editedTime = 0.0
+    private(set) var seeks = 0
+    init() { (events, continuation) = AsyncStream.makeStream() }
+    func load(_ request: RenderRequest) async throws {}
+    func update(_ request: RenderRequest) async throws {}
+    func seek(to editedTime: Double, exact: Bool) async throws { self.editedTime = editedTime; seeks += 1 }
+    func play() { isPlaying = true }
+    func pause() { isPlaying = false }
+    func close() { continuation.finish() }
+}
+
+/// One story clip: source parts played in `order`, touching in the take or apart (the words between them cut), with the
+/// audio at `rate` and every word `shift` seconds later, so part edges fall off the 30 fps grid.
+private struct MatrixLayout: CustomStringConvertible {
+    let order: [Int]
+    let touching: Bool
+    let rate: Int
+    let shift: Double
+    var description: String { "order \(order.map(String.init).joined()) \(touching ? "touching" : "apart") \(rate) Hz +\(shift) s" }
+
+    /// Source part `index`'s first and last word: five words each when touching, four with two cut words between.
+    func words(_ index: Int) -> (first: Int, last: Int) { touching ? (10 + 5 * index, 14 + 5 * index) : (10 + 6 * index, 13 + 6 * index) }
+    var cutWords: [Int] { touching ? [] : (0..<(order.count - 1)).flatMap { [14 + 6 * $0, 15 + 6 * $0] } }
+
+    static let all: [MatrixLayout] = {
+        let orders = [[0, 1], [1, 0], [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
+        var layouts: [MatrixLayout] = []
+        for order in orders {
+            for touching in [true, false] {
+                for rate in [44_100, 48_000] {
+                    for shift in [0, 0.01, 0.025, 0.0123457] { layouts.append(MatrixLayout(order: order, touching: touching, rate: rate, shift: shift)) }
+                }
+            }
+        }
+        return layouts
+    }()
+}
+
+/// A story part on one axis, in play order: its take range, its span on the axis and on the output, and the output
+/// pieces inside it (take and output ranges of the same length).
+private struct MatrixPart {
+    let take: Range<Double>
+    let span: ClosedRange<Double>
+    let edited: ClosedRange<Double>
+    let offset: Double
+    let pieces: [(source: Range<Double>, edited: Range<Double>)]
+}
+
+/// Drives one editor through every gesture on one axis and keeps the first failures.
+@MainActor private final class StoryRangeProbe {
+    let model: EditorModel, engine: MatrixPreview, layout: MatrixLayout, axis: TimelineAxis
+    let parts: [MatrixPart]
+    let frame: Double, sample: Double
+    private(set) var cases = 0
+    private(set) var failures: [String] = []
+    private(set) var failureCount = 0
+    /// Failures by kind: the text with its numbers taken out.
+    private(set) var kinds: [String: Int] = [:]
+
+    init(model: EditorModel, engine: MatrixPreview, layout: MatrixLayout, axis: TimelineAxis) {
+        self.model = model; self.engine = engine; self.layout = layout; self.axis = axis
+        frame = 1 / model.timelineFrameRate
+        sample = 1 / Double(layout.rate)
+        parts = Self.layoutParts(model, layout, axis)
+        if parts.count != layout.order.count { fail("the story's parts are not the layout's: \(String(describing: model.storyTimeline?.parts))") }
+    }
+
+    private static func layoutParts(_ model: EditorModel, _ layout: MatrixLayout, _ axis: TimelineAxis) -> [MatrixPart] {
+        guard let story = model.storyTimeline, story.parts.count == layout.order.count else { return [] }
+        let sample = 1 / Double(layout.rate), pieces = model.timelinePieces.pieces
+        var parts: [MatrixPart] = []
+        for (position, part) in story.parts.enumerated() {
+            let bounds = layout.words(layout.order[position])
+            guard let edited = part.edited, part.take.lowerBound <= model.words[bounds.first].start,
+                  model.words[bounds.last].end <= part.take.upperBound else { return [] }
+            var inside: [(source: Range<Double>, edited: Range<Double>)] = []
+            for piece in pieces {
+                let lower = max(piece.edited.lowerBound, edited.lowerBound), upper = min(piece.edited.upperBound, edited.upperBound)
+                guard upper - lower > sample else { continue }
+                let shift = piece.source.lowerBound - piece.edited.lowerBound
+                inside.append(((lower + shift)..<(upper + shift), lower..<upper))
+            }
+            let span = axis == .source ? part.display.lowerBound...part.display.upperBound : edited.lowerBound...edited.upperBound
+            parts.append(MatrixPart(take: part.take, span: span, edited: edited.lowerBound...edited.upperBound,
+                                    offset: part.take.lowerBound - part.display.lowerBound, pieces: inside))
+        }
+        return parts
+    }
+
+    private func fail(_ text: String) {
+        failureCount += 1
+        if failures.count < 30 { failures.append("\(layout) \(axis): \(text)") }
+        kinds["\(axis) " + text.replacingOccurrences(of: "-?[0-9][0-9.e+-]*", with: "#", options: .regularExpression), default: 0] += 1
+    }
+
+    /// The parts abut in play order from 0 on both clocks, and each plays its whole take once.
+    func checkLayout() {
+        cases += 1
+        for (index, part) in parts.enumerated() {
+            let start = index == 0 ? 0 : parts[index - 1].span.upperBound
+            if abs(part.span.lowerBound - start) > sample { fail("part \(index) starts at \(part.span.lowerBound), not \(start)") }
+            let played = part.pieces.reduce(0) { $0 + ($1.edited.upperBound - $1.edited.lowerBound) }
+            if abs(played - (part.take.upperBound - part.take.lowerBound)) > 2 * sample { fail("part \(index) plays \(played) s of \(part.take)") }
+        }
+        if let last = parts.last, abs(last.span.upperBound - model.timelineLength(on: axis)) > sample {
+            fail("the axis is \(model.timelineLength(on: axis)) s, the parts end at \(last.span.upperBound)")
+        }
+    }
+
+    /// `time` (take time, inside `part`) on the axis.
+    private func shown(_ time: Double, in part: MatrixPart) -> Double {
+        if axis == .source { return time - part.offset }
+        let piece = part.pieces.first { $0.source.lowerBound - 1e-9 <= time && time <= $0.source.upperBound + 1e-9 }
+            ?? part.pieces.min { abs($0.source.lowerBound - time) < abs($1.source.lowerBound - time) }
+        guard let piece else { return .nan }
+        return min(max(piece.edited.lowerBound + time - piece.source.lowerBound, piece.edited.lowerBound), piece.edited.upperBound)
+    }
+
+    /// Where the take range `range` plays: the earliest output time of a sample `pieces` keep inside it (and that
+    /// sample's take time) and the latest. A piece that only touches it, within a sample, keeps none of it.
+    static func played(_ range: ClosedRange<Double>, _ pieces: [(source: Range<Double>, edited: Range<Double>)], sample: Double)
+        -> (start: Double, stop: Double, source: Double)? {
+        var result: (start: Double, stop: Double, source: Double)?
+        for piece in pieces {
+            let lower = max(range.lowerBound, piece.source.lowerBound), upper = min(range.upperBound, piece.source.upperBound)
+            guard upper - lower > sample else { continue }
+            let start = piece.edited.lowerBound + lower - piece.source.lowerBound
+            let stop = piece.edited.lowerBound + upper - piece.source.lowerBound
+            if result == nil || start < result!.start { result = (start, max(stop, result?.stop ?? stop), lower) }
+            else if stop > result!.stop { result!.stop = stop }
+        }
+        return result
+    }
+
+    private func landed(after seeks: Int) async -> Bool {
+        for _ in 0..<200 {
+            if engine.seeks > seeks { return true }
+            await Task.yield()
+        }
+        return false
+    }
+
+    /// Play range: it seeks to `expected.start` and stops at `expected.stop` on the output, both inside `within`.
+    func play(_ label: String, expected: (start: Double, stop: Double, source: Double)?, within: ClosedRange<Double>?) async {
+        guard let expected else { fail("\(label): nothing to play"); return }
+        model.playTimelineRange()
+        var stop = model.previewStop
+        for _ in 0..<200 where stop == nil { await Task.yield(); stop = model.previewStop }
+        guard let stop else { fail("\(label): Play range did not start (\(model.timelinePlayRangeReason ?? "no reason"))"); return }
+        let start = engine.editedTime, tolerance = 2 * sample
+        if abs(start - expected.start) > tolerance || abs(stop - expected.stop) > tolerance {
+            fail("\(label): Play range \(start)–\(stop), expected \(expected.start)–\(expected.stop)")
+        }
+        if abs(model.sourceTime - expected.source) > tolerance { fail("\(label): Play range starts at take \(model.sourceTime), expected \(expected.source)") }
+        if let within, start < within.lowerBound - tolerance || stop > within.upperBound + tolerance {
+            fail("\(label): Play range \(start)–\(stop) leaves its part \(within)")
+        }
+    }
+
+    /// The range after a gesture in part `index` whose exact stretch on the axis is `exact`.
+    private func verify(_ name: String, part index: Int, exact: ClosedRange<Double>) async {
+        cases += 1
+        let label = "part \(index) \(name) \(exact)", part = parts[index]
+        guard let range = model.timelineRangeSource else { fail("\(label): no range"); return }
+        if range.lowerBound < part.take.lowerBound - 1e-7 || range.upperBound > part.take.upperBound + 1e-7 {
+            fail("\(label): range \(range) leaves its part \(part.take)")
+        }
+        if range.upperBound - range.lowerBound < frame - 1e-9 { fail("\(label): range \(range) is shorter than a frame") }
+        let band = shown(range.lowerBound, in: part)...max(shown(range.lowerBound, in: part), shown(range.upperBound, in: part))
+        let edge = 2 * sample
+        if band.lowerBound < part.span.lowerBound - edge || band.upperBound > part.span.upperBound + edge {
+            fail("\(label): band \(band) leaves its part \(part.span)")
+        }
+        if let drawn = model.timelineSelection(on: axis) {
+            if abs(drawn.lowerBound - band.lowerBound) > edge || abs(drawn.upperBound - band.upperBound) > edge { fail("\(label): draws \(drawn), not \(band)") }
+        } else { fail("\(label): draws no band") }
+        let reach = exact.upperBound - exact.lowerBound >= 2 * frame ? frame / 2 + edge : 2 * frame + edge
+        if abs(band.lowerBound - exact.lowerBound) > reach || abs(band.upperBound - exact.upperBound) > reach {
+            fail("\(label): band \(band) does not cover \(exact)")
+        }
+        if exact.upperBound >= part.span.upperBound - sample, abs(band.upperBound - part.span.upperBound) > edge {
+            fail("\(label): Out \(band.upperBound) is not the part's end \(part.span.upperBound)")
+        }
+        if exact.lowerBound <= part.span.lowerBound + sample, abs(band.lowerBound - part.span.lowerBound) > edge {
+            fail("\(label): In \(band.lowerBound) is not the part's start \(part.span.lowerBound)")
+        }
+        await play(label, expected: Self.played(range, part.pieces, sample: sample), within: part.edited)
+    }
+
+    private func drag(_ name: String, part index: Int, from anchor: Double, to head: Double) async {
+        model.clearTimelineRange()
+        model.setTimelineRange(from: anchor, to: head, on: axis)
+        let span = parts[index].span, end = min(max(head, span.lowerBound), span.upperBound)
+        await verify("drag \(name) \(anchor)→\(head)", part: index, exact: min(anchor, end)...max(anchor, end))
+    }
+
+    private func seek(_ time: Double, exact: Bool = true) async -> Bool {
+        let before = engine.seeks
+        model.seekTimeline(time, on: axis, exact: exact)
+        guard await landed(after: before) else { fail("a seek to \(time) did not land"); return false }
+        return true
+    }
+
+    /// I (`true`) or O at each time in turn.
+    private func mark(_ name: String, part index: Int, _ presses: [(start: Bool, at: Double)], exact: ClosedRange<Double>, clear: Bool = true) async {
+        if clear { model.clearTimelineRange() }
+        for press in presses {
+            guard await seek(press.at) else { return }
+            if abs(model.timelinePlayhead(on: axis) - press.at) > 2 * sample {
+                fail("part \(index) \(name): the playhead shows \(model.timelinePlayhead(on: axis)) after a seek to \(press.at)")
+            }
+            model.setTimelineRangeEdge(start: press.start)
+        }
+        await verify(name, part: index, exact: exact)
+    }
+
+    /// Exact drags, I and O in every part.
+    func gestures() async {
+        let length = model.timelineLength(on: axis), f = frame
+        for (index, part) in parts.enumerated() {
+            let s = part.span, mid = (s.lowerBound + s.upperBound) / 2 + 0.0071
+            let q1 = s.lowerBound + 0.383, q2 = s.upperBound - 0.41
+            let drags: [(String, Double, Double)] = [
+                ("inside", q1, q2), ("inside backward", q2, q1), ("short", mid, mid + 0.5), ("short backward", mid, mid - 0.5),
+                ("to its end", q1, s.upperBound), ("to its start", q2, s.lowerBound),
+                ("over the seam after", q2, s.upperBound + 0.6), ("far over the seam after", q1, s.upperBound + 3.3),
+                ("over the seam before", q1, s.lowerBound - 0.6), ("far over the seam before", q2, s.lowerBound - 3.3),
+                ("past the story's end", mid, length + 5), ("past the story's start", mid, -5),
+                ("sub-frame from its start", s.lowerBound, s.lowerBound + 0.4 * f), ("sub-frame to its start", s.lowerBound + 0.4 * f, s.lowerBound),
+                ("sub-frame near its start", s.lowerBound + 0.15 * f, s.lowerBound + 0.55 * f),
+                ("sub-frame from its end", s.upperBound, s.upperBound - 0.4 * f), ("sub-frame to its end", s.upperBound - 0.12 * f, s.upperBound),
+                ("sub-frame near its end", s.upperBound - 0.55 * f, s.upperBound - 0.15 * f)
+            ]
+            for (name, anchor, head) in drags { await drag(name, part: index, from: anchor, to: head) }
+            // ⇧-click with Snapping off: the range grows toward the click on the axis and stays in its part.
+            for (name, click, exact) in [("past the seam after", s.upperBound + 0.6, q1...s.upperBound), ("past the seam before", s.lowerBound - 0.6, s.lowerBound...q2),
+                                         ("far past the story's end", length + 5, q1...s.upperBound), ("inside, near In", q1 + 0.2, (q1 + 0.2)...q2)] {
+                model.clearTimelineRange()
+                model.setTimelineRange(from: q1, to: q2, on: axis)
+                model.extendTimelineSelection(to: click, on: axis, exact: true)
+                await verify("⇧-click \(name) \(click)", part: index, exact: exact)
+            }
+
+            for (name, time) in [("start", s.lowerBound), ("middle", mid), ("end", s.upperBound - 0.5 * f)] {
+                await mark("I at its \(name)", part: index, [(true, time)], exact: time...s.upperBound)
+                await mark("O at its \(name)", part: index, [(false, time)], exact: s.lowerBound...time)
+            }
+            // At a seam the playhead shows the next part's first frame; at the story's end, the last part's last.
+            let next = index + 1 < parts.count ? index + 1 : index, seam = s.upperBound, shown = parts[next].span
+            await mark("I at the seam after", part: next, [(true, seam)], exact: seam...max(seam, shown.upperBound))
+            await mark("O at the seam after", part: next, [(false, seam)], exact: min(seam, shown.lowerBound)...seam)
+            await mark("I then O", part: index, [(true, q1), (false, q2)], exact: q1...q2)
+            await mark("O then I", part: index, [(false, q2), (true, q1)], exact: q1...q2)
+            await mark("I past O", part: index, [(false, q1), (true, q2)], exact: q2...s.upperBound)
+            await mark("O before I", part: index, [(true, q2), (false, q1)], exact: s.lowerBound...q1)
+            if parts.count > 1 {
+                let other = parts[(index + 1) % parts.count].span
+                for start in [true, false] {
+                    model.clearTimelineRange()
+                    model.setTimelineRange(from: other.lowerBound + 0.383, to: other.upperBound - 0.41, on: axis)
+                    await mark("\(start ? "I" : "O") after a range in another part", part: index, [(start, mid)],
+                               exact: start ? mid...s.upperBound : s.lowerBound...mid, clear: false)
+                }
+            }
+        }
+    }
+
+    /// End, Home, a frame step onto either end, and a click at or past either end land at the output's ends.
+    func ends() async {
+        let length = model.timelineLength(on: axis), duration = model.duration
+        func at(_ name: String, end: Bool) {
+            cases += 1
+            let edited = end ? duration : 0, shown = end ? length : 0
+            if abs(model.playhead - edited) > 2 * sample || abs(model.timelinePlayhead(on: axis) - shown) > 2 * sample {
+                fail("\(name): output \(model.playhead), axis \(model.timelinePlayhead(on: axis)); expected \(edited), \(shown)")
+            }
+        }
+        for end in [true, false] {
+            var before = engine.seeks
+            model.seekTimelineBoundary(end: end)
+            if await landed(after: before) { at(end ? "End" : "Home", end: end) } else { fail("\(end ? "End" : "Home") did not seek") }
+            // From the last frame before the end (the output's length need not be whole frames), or the first after 0.
+            let fps = 1 / frame
+            guard await seek(end ? ((length * fps - 1e-6).rounded(.up) - 1) / fps : frame) else { continue }
+            before = engine.seeks
+            model.stepTimelineFrame(end ? 1 : -1)
+            if await landed(after: before) { at("A frame step to the \(end ? "end" : "start")", end: end) } else { fail("A frame step did not seek") }
+            for click in end ? [length, length + 1] : [0, -1] {
+                guard await seek(length / 2, exact: false), await seek(click, exact: false) else { continue }
+                at("A click at \(click)", end: end)
+            }
+        }
+    }
+
+    /// Play range over words from the middle of one source part to the middle of a later one, and over every word:
+    /// from the earliest output time of a selected kept sample to the latest.
+    func wordSelections() async {
+        let count = layout.order.count, allPieces = parts.flatMap(\.pieces)
+        var spans: [(first: Int, last: Int)] = [(layout.words(0).first, layout.words(count - 1).last)]
+        for first in 0..<count {
+            for last in (first + 1)..<max(first + 1, count) { spans.append((layout.words(first).first + 2, layout.words(last).first + 1)) }
+        }
+        for span in spans {
+            cases += 1
+            model.clearTimelineRange()
+            model.select(model.words[span.first].id)
+            model.select(model.words[span.last].id, extend: true)
+            let hull = model.words[span.first].start...model.words[span.last].end
+            await play("words \(span.first)–\(span.last)", expected: Self.played(hull, allPieces, sample: sample), within: nil)
+        }
+    }
+}
+
+/// Story-clip ranges across layouts (issue #41; PR #43 review rounds 2 and 3): 2 and 3 parts in every play order,
+/// touching in the take or apart, at 44.1 and 48 kHz, with part edges on and off the 30 fps grid. On both axes every
+/// exact drag, I and O stays in the part it began in, is at least a frame long and plays from its first kept sample to
+/// its last; a word selection across parts plays from its earliest output time to its latest; and the ends of each
+/// axis land at the output's ends. Pure model: no window, a preview that only records seeks.
+@Suite("Story range matrix", .serialized, .offlineFixtures)
+@MainActor struct StoryRangeMatrixTests {
+    @Test func everyGestureStaysInItsPartIsAFrameOrMoreAndPlaysWhatItMarks() async throws {
+        let began = Date(), app = try app(), base = try project()
+        var cases = 0, failureCount = 0, failures: [String] = [], kinds: [String: Int] = [:]
+        for layout in MatrixLayout.all {
+            let engine = MatrixPreview()
+            let model = EditorModel(document: VoxClipDocument(project: project(base, layout), demo: true), app: app, preview: engine)
+            defer { model.close() }
+            for axis in [TimelineAxis.edited, .source] {
+                model.showsCuts = axis == .source
+                let probe = StoryRangeProbe(model: model, engine: engine, layout: layout, axis: axis)
+                if probe.parts.count == layout.order.count {
+                    probe.checkLayout()
+                    await probe.gestures()
+                    await probe.ends()
+                    if axis == .edited { await probe.wordSelections() }
+                }
+                cases += probe.cases; failureCount += probe.failureCount
+                failures += probe.failures.prefix(max(0, 30 - failures.count))
+                kinds.merge(probe.kinds, uniquingKeysWith: +)
+            }
+        }
+        let seconds = Date().timeIntervalSince(began)
+        print("Story range matrix: \(cases) cases in \(MatrixLayout.all.count) layouts, \(String(format: "%.2f", seconds)) s")
+        let common = kinds.sorted { $0.value > $1.value }.prefix(30).map { "\($0.value)× \($0.key)" }
+        #expect(failureCount == 0, "\(failureCount) failures in \(cases) cases. By kind:\n\(common.joined(separator: "\n"))\nFirst:\n\(failures.joined(separator: "\n"))")
+    }
+
+    private func app() throws -> AppModel {
+        let parent = ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"].map { URL(fileURLWithPath: $0, isDirectory: true) } ?? FileManager.default.temporaryDirectory
+        let root = parent.appendingPathComponent("voxclip-story-matrix-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("Cache"), withIntermediateDirectories: true)
+        return AppModel(settingsStore: MatrixSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+    }
+
+    /// A 60-second, 30 fps take of 0.8-second words a second apart.
+    private func project() throws -> Project {
+        let shared = try SharedResources.locate()
+        var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        project.media.source.durationSeconds = 60
+        project.transcript?.durationSeconds = 60
+        project.transcript?.words = (0..<60).map { index in
+            TimedWord(id: "t\(index)", text: index % 10 == 9 ? "word." : "word", start: Double(index), end: Double(index) + 0.8)
+        }
+        return project
+    }
+
+    private func project(_ base: Project, _ layout: MatrixLayout) -> Project {
+        var project = base
+        project.media.source.audio?.sampleRate = layout.rate
+        for index in project.transcript?.words.indices ?? 0..<0 {
+            project.transcript?.words[index].start += layout.shift
+            project.transcript?.words[index].end += layout.shift
+        }
+        let parts = layout.order.map { index -> ClipPart in
+            let words = layout.words(index)
+            return ClipPart(id: "part-\(index)", startWordId: "t\(words.first)", endWordId: "t\(words.last)")
+        }
+        let story = ClipRange(id: "story", startWordId: "t\(layout.words(0).first)", endWordId: "t\(layout.words(layout.order.count - 1).last)", parts: parts)
+        project.edits = ProjectEdits(cutWordIds: layout.cutWords.map { "t\($0)" }, clips: [story], activeClipId: story.id)
+        return project
+    }
+}
+#endif
