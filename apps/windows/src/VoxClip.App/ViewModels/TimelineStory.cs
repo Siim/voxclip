@@ -182,14 +182,23 @@ internal sealed class TimelineStory
     /// <summary>An exact seek to <paramref name="position"/> on the axis (Home and End, a frame step, the slider, an exact scrub). On
     /// Edited it goes to that edited time, clamped to the story, with its source kept only as the editor's source time: a part can end
     /// on the source sample another part starts on, so mapping back through source can land in that part (the end of a story whose
-    /// touching parts play in reverse would wrap to 0). Show cuts goes by the source there, and so does Edited until the story runs on
-    /// the preview's clock (<see cref="PreviewClock"/>): an edited time on the plan's clock would put the preview off by a take's
-    /// change in length.</summary>
+    /// touching parts play in reverse would wrap to 0). Show cuts goes to the source there, with the edited time where it plays in the
+    /// part shown there (where a cut there closes), so neither the preview nor the playhead lands in a part that shares that source
+    /// sample or plays the source before a cut. Both go by source alone until the story runs on the preview's clock
+    /// (<see cref="PreviewClock"/>): an edited time on the plan's clock would put the preview off by a take's change in length. At or past
+    /// the right edge on Show cuts, or on Edited off the preview's clock, the seek is End's (<see cref="Boundary"/>).</summary>
     internal (double Source, double? Edited) Seek(double position, bool closesCuts)
     {
-        if (!closesCuts) return (SourceAt(position, false), null);
-        var edited = Math.Clamp(double.IsFinite(position) ? position : 0, 0, Duration(true));
-        return (SourceAt(edited, true), PreviewClock is null ? null : edited);
+        if (double.IsNaN(position)) position = 0;
+        if (position >= Duration(closesCuts) && (!closesCuts || PreviewClock is null)) return Boundary(true);
+        if (!closesCuts)
+        {
+            var source = SourceAt(position, false);
+            var shown = PreviewClock is null || PartAt(position, false) is not { } part ? -1 : Array.FindIndex(edited, band => band.Part.Number - 1 == part);
+            return (source, shown < 0 ? null : Display(shown, source, true));
+        }
+        var at = Math.Clamp(position, 0, Duration(true));
+        return (SourceAt(at, true), PreviewClock is null ? null : at);
     }
 
     /// <summary>Home and End, Go to In and Go to Out: the output's own ends on either axis. The end's edited time is past every clock,

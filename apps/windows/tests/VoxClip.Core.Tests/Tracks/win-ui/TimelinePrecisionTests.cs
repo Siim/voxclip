@@ -96,8 +96,10 @@ public sealed class TimelinePrecisionTests
         Assert.Equal(timeline.SourceTime(1.5), inside.Source, 9);
         Assert.Equal(1.5, story.Playhead(inside.Source, true, inside.Edited), 9);
         Assert.Equal(story.Display(inside.Source, true), story.Playhead(inside.Source, true, end), 9);
-        // Show cuts seeks by source.
-        Assert.Null(story.Seek(1.5, false).Edited);
+        // Show cuts seeks to the source there, with the edited time where it plays in the part shown there.
+        var open = story.Seek(1.5, false);
+        Assert.Equal(story.SourceAt(1.5, false), open.Source, 9);
+        Assert.Equal(1.5, Assert.NotNull(open.Edited), 9);
         // Steps start from the playhead where it stands: ⇧, at the end goes to the last word's end, not nowhere from 0.
         double Shown(double time) => story.Display(time, true);
         Assert.Null(model.TimelineWordBoundary(pieces[^1].Source.End, -1, Shown, true));
@@ -139,9 +141,17 @@ public sealed class TimelinePrecisionTests
         var story = new TimelineStory(model, plan, timeline);
         var pieces = new TimelinePieces(timeline).Pieces;
         var openEnd = story.Duration(false);
-        // Show cuts draws that sample at part 1's start, and the source clock seeks it to the story's start.
+        // Show cuts draws that sample at part 1's start, and the source clock seeks it to the story's start, so a click at Show cuts'
+        // far right (or past it), or a frame step there, goes where End goes.
         Assert.Equal(0, story.Display(pieces[^1].Source.End, false), 9);
-        Assert.Equal(0, PageSeek(timeline, story.Seek(openEnd, false)), 9);
+        Assert.Equal(0, timeline.MapTime(story.SourceAt(openEnd, false)), 9);
+        foreach (var position in new[] { openEnd, openEnd + Frame })
+        {
+            var seek = story.Seek(position, false);
+            Assert.Equal(story.Boundary(true), (seek.Source, Assert.NotNull(seek.Edited)));
+            Assert.Equal(timeline.Duration, PageSeek(timeline, seek), 9);
+            Assert.Equal(openEnd, story.Playhead(seek.Source, false, seek.Edited), 9);
+        }
         // Go to Out went by source: the take's end lands at the end of part 1, the latest source, mid-story. Go to In's source 0 drew
         // the playhead at part 2, the earliest source, while the preview went to 0.
         Assert.InRange(timeline.MapTime(model.ProjectClockDuration), Frame, timeline.Duration - Frame);
