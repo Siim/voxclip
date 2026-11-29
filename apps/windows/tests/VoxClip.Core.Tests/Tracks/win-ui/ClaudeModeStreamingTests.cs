@@ -221,6 +221,28 @@ public sealed class ClaudeModeStreamingTests
         Assert.Equal(editor.ClaudeModeRuns[1].ClipId, editor.MakeIt.ShownClipId);
     }
 
+    [Fact]
+    public async Task ReviewRetargetsAnOpenPanelAfterItsClipIsRemoved()
+    {
+        var (editor, claude, _) = Streaming((plans, progress, _) =>
+        {
+            for (var index = 0; index < plans.Count; index++) Ready(progress, plans, index);
+            return Task.CompletedTask;
+        });
+        await StartAsync(editor, claude);
+        await editor.ClaudeMode.WaitAsync();
+        editor.ReviewClaudeMode();
+
+        string? panelHeadline = null;
+        void RenderPanel() => panelHeadline = editor.MakeIt.Shown is { } shown ? editor.MakeItHeadline(shown) : null;
+        RenderPanel();
+        editor.MakeItChanged += (_, _) => RenderPanel();
+        Assert.EndsWith("score 9/10", panelHeadline);
+        Assert.True(editor.Remove(editor.ClaudeModeReady[0].ClipId));
+        editor.ReviewClaudeMode();
+        Assert.EndsWith("score 8/10", panelHeadline);
+    }
+
     [Theory]
     [InlineData(1, 1)]
     [InlineData(2, 1)]
@@ -284,11 +306,68 @@ public sealed class ClaudeModeStreamingTests
         Assert.Contains(editor.KeptClips, clip => clip.Id == run.ClipId);
         Assert.Contains("w21", editor.State!.CutWordIds);
         AssertReadyColour(editor, run);
+        var row = Assert.Single(run.Rows, item => item.Change == MakeItChange.Look);
+        Assert.True(run.Inverses.ContainsKey(row.Id));
         Assert.Equal(8, editor.Project.SchemaVersion);
         Assert.False(editor.CanRedo);
         editor.Undo();
         Assert.Contains(editor.SuggestedClips, clip => clip.Id == run.ClipId);
         Assert.Null(ClipControlsProject.Controls(run.ClipId, editor.Project)?.ColorGrade);
+        Assert.DoesNotContain(run.Rows, item => item.Change == MakeItChange.Look);
+        Assert.False(run.Inverses.ContainsKey(row.Id));
+        editor.Redo();
+        AssertReadyColour(editor, run);
+        Assert.True(run.Inverses.ContainsKey(row.Id));
+    }
+
+    [Fact]
+    public async Task UndoingAHandLookRestoresTheSeriesColourAndReview()
+    {
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (editor, claude, stub) = Streaming(async (plans, progress, ct) =>
+        {
+            Ready(progress, plans, 0);
+            await finish.Task.WaitAsync(ct);
+        }, series: plans => new([plans[0]], [], []));
+        editor.Picture.Services = new(stub.Looks);
+        await StartAsync(editor, claude);
+        await When(editor, () => editor.ClaudeModeRuns is [{ Phase: MakeItPhase.Ready }, ..]);
+        var run = editor.ClaudeModeRuns[0];
+        Assert.True(run.SeriesColourPending);
+        var applied = editor.Picture.Apply("warmPrint");
+        finish.SetResult();
+        await editor.ClaudeMode.WaitAsync();
+        Assert.Equal(PictureApplyOutcome.Applied, applied);
+        Assert.Equal("warmPrint", ClipControlsProject.Controls(run.ClipId, editor.Project)?.ColorGrade?.Preset);
+        Assert.DoesNotContain(run.Rows, row => row.Change == MakeItChange.Look);
+        editor.Undo();
+        AssertReadyColour(editor, run);
+        editor.Redo();
+        Assert.Equal("warmPrint", ClipControlsProject.Controls(run.ClipId, editor.Project)?.ColorGrade?.Preset);
+        Assert.DoesNotContain(run.Rows, row => row.Change == MakeItChange.Look);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FinishedCardDoesNotOfferReviewWithoutATarget(bool remove)
+    {
+        var (editor, claude, _) = Streaming((plans, progress, _) =>
+        {
+            Ready(progress, plans, 0);
+            return Task.CompletedTask;
+        }, series: plans => new([plans[0]], [], []));
+        await StartAsync(editor, claude);
+        await editor.ClaudeMode.WaitAsync();
+        var ready = Assert.Single(editor.ClaudeModeReady);
+        if (remove) Assert.True(editor.Remove(ready.ClipId));
+        else editor.Undo();
+        Assert.Empty(editor.ClaudeModeReady);
+        Assert.Equal("No ready clips to review.", editor.ClaudeModeReviewUnavailable);
+        Assert.Equal("Next: ✦ Make it postable on a clip.", editor.ClaudeModeNextStep);
+        editor.MakeIt.ShownClipId = null;
+        editor.ReviewClaudeMode();
+        Assert.Null(editor.MakeIt.Shown);
     }
 
     [Fact]

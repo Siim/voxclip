@@ -32,14 +32,16 @@ internal sealed class MakeItDeferredLook(string clipId, ClipColorState before)
     internal Project? ReadyProject { get; set; }
     internal ClipColorState? After { get; set; }
     internal ClipAutopilotOperation? Operation { get; set; }
-    internal Action? RestoreReview { get; set; }
+    internal Func<bool, bool>? UpdateReview { get; set; }
     internal bool HasUndoStep { get; set; }
 
     internal bool IsActive(MakeItSeriesLookHistory history) => !HasUndoStep || history.Active.Contains(this);
 
-    internal bool CanReplay(Project snapshot) =>
+    internal bool CanReplay(Project snapshot) => HasColor(Before, snapshot);
+
+    internal bool HasColor(ClipColorState color, Project snapshot) =>
         snapshot.Edits.Clips.Any(clip => clip.Id == ClipId && (clip.Origin == ClipOrigin.Manual || clip.Selected)) &&
-        ClipControlsProject.Controls(ClipId, snapshot) is { } controls && ClipColorState.Of(controls) == Before;
+        ClipControlsProject.Controls(ClipId, snapshot) is { } controls && ClipColorState.Of(controls) == color;
 }
 
 /// <summary>Snapshots taken after a streamed clip's undo step inherit its final colour, but not over a later hand edit.</summary>
@@ -237,8 +239,7 @@ public sealed partial class EditorViewModel
     private async Task PerformSeriesAsync(MakeItRun[] runs, WordSpan[] spans, ClipAutopilotRequest request, MakeItServices services, ClaudeModeClock? clock)
     {
         var applied = new HashSet<int>();
-        var lookHistory = new MakeItSeriesLookHistory();
-        seriesLookHistory = lookHistory;
+        var lookHistory = seriesLookHistory ??= new MakeItSeriesLookHistory();
         var deferredLooks = new Dictionary<int, MakeItDeferredLook>();
         var stopped = false;
         // Each clip's frames, from the whole video's pass, just before its send (null without faces: text only, as before).
@@ -321,7 +322,6 @@ public sealed partial class EditorViewModel
         }
         finally
         {
-            seriesLookHistory = null;
             foreach (var look in deferredLooks.Values) look.ReadyProject = null;
             foreach (var run in runs)
             {
@@ -375,28 +375,47 @@ public sealed partial class EditorViewModel
     private void ApplySeriesLook(ClipAutopilotPlan plan, MakeItRun run, MakeItDeferredLook look, MakeItSeriesLookHistory history)
     {
         if (run.Phase != MakeItPhase.Ready || isLeaving || IsReadOnly || look.Operation is not { } prior) return;
-        var isCurrent = look.IsActive(history) && KeptClips.Any(clip => clip.Id == run.ClipId);
+        var isCurrent = look.IsActive(history) && look.CanReplay(project);
         if ((isCurrent ? project : look.HasUndoStep ? look.ReadyProject : null) is not { } next || !look.CanReplay(next)) return;
         var operation = prior with { Action = new ClipAutopilotAction.Look(run.ClipId, plan.ClipLookChoice), Reason = plan.ClipLookChoice.Reason };
         PictureClaudePick? pick = null;
         var (inverse, row) = MakeItStep(operation, plan, run, ref next, MakeItStyle, showOriginalLook: true, recordLookPick: value => pick = value);
         if (row is null) return;
-        if (inverse is not null)
+        if (inverse is not null && isCurrent)
         {
-            if (isCurrent && !ReplaceProject(next, "Make it postable", joinsEarlierUndo: look.HasUndoStep)) return;
-            if (look.HasUndoStep && ClipControlsProject.Controls(run.ClipId, next) is { } after) look.After = ClipColorState.Of(after);
+            if (look.HasUndoStep)
+            {
+                if (!ReplaceProject(next, "Make it postable", joinsEarlierUndo: true)) return;
+            }
+            else
+            {
+                BeginUndoGroup("Make it postable");
+                undoGroup!.DeferredLook = look;
+                try { if (!ReplaceProject(next, "Make it postable")) return; }
+                finally { EndUndoGroup(); }
+            }
         }
-        void PublishReview()
+        if (ClipControlsProject.Controls(run.ClipId, next) is { } after) look.After = ClipColorState.Of(after);
+        var weakRun = new WeakReference<MakeItRun>(run);
+        look.UpdateReview = visible =>
         {
-            if (MakeIt.Run(run.ClipId) != run) return;
-            if (pick is not null) Picture.NoteClaudePick(run.ClipId, pick);
-            if (inverse is not null) run.Inverses[operation.Id] = inverse;
-            run.Plan = plan;
-            var hookIndex = run.Rows.FindIndex(item => item.Change == MakeItChange.Hook);
-            run.Rows.Insert(hookIndex < 0 ? run.Rows.Count : hookIndex, row);
-        }
-        if (isCurrent) PublishReview();
-        else look.RestoreReview = PublishReview;
+            if (!weakRun.TryGetTarget(out var currentRun) || MakeIt.Run(currentRun.ClipId) != currentRun) return false;
+            var rowIndex = currentRun.Rows.FindIndex(item => item.Id == row.Id);
+            if (!visible)
+            {
+                if (rowIndex >= 0) currentRun.Rows.RemoveAt(rowIndex);
+                return currentRun.Inverses.Remove(operation.Id) || rowIndex >= 0;
+            }
+            if (rowIndex >= 0 && !currentRun.Rows[rowIndex].Undone) return false;
+            if (rowIndex >= 0) currentRun.Rows.RemoveAt(rowIndex);
+            if (pick is not null) Picture.NoteClaudePick(currentRun.ClipId, pick);
+            if (inverse is not null) currentRun.Inverses[operation.Id] = inverse;
+            currentRun.Plan = plan;
+            var hookIndex = currentRun.Rows.FindIndex(item => item.Change == MakeItChange.Hook);
+            currentRun.Rows.Insert(hookIndex < 0 ? currentRun.Rows.Count : hookIndex, row);
+            return true;
+        };
+        if (isCurrent) look.UpdateReview(true);
     }
 
     private static bool Cancelled(Exception exception) =>

@@ -17,7 +17,7 @@ public sealed partial class EditorViewModel : ObservableObject
     private readonly Func<EditState, EditSummary> summarize;
     private readonly Func<DateTimeOffset> now;
     private sealed record History(EditState? State, Project Project, bool IsDirty, string? ActionName = null,
-        Guid? LookSeriesId = null, IReadOnlyList<MakeItDeferredLook>? DeferredLooks = null);
+        Guid? LookSeriesId = null, IReadOnlyList<(MakeItDeferredLook Look, bool Pending)>? DeferredLooks = null);
     private readonly Stack<History> undo = new();
     private readonly Stack<History> redo = new();
     private Project project;
@@ -147,7 +147,7 @@ public sealed partial class EditorViewModel : ObservableObject
         OnPropertyChanged(nameof(IsDirty));
     }
     private History CaptureHistory(string? actionName = null) => new(state, project, IsDirty, actionName,
-        seriesLookHistory?.Id, seriesLookHistory?.Active.ToArray());
+        seriesLookHistory?.Id, seriesLookHistory?.Active.Select(look => (look, look.After is null)).ToArray());
     internal IReadOnlySet<string> VoiceLabAssetReferences(IEnumerable<Project>? otherDocuments = null)
         => new[] { project, savedProject }.Concat(undo.Select(entry => entry.Project)).Concat(redo.Select(entry => entry.Project))
             .Concat(otherDocuments ?? []).SelectMany(VoiceLabAssetRetention.References).ToHashSet(StringComparer.Ordinal);
@@ -654,14 +654,9 @@ public sealed partial class EditorViewModel : ObservableObject
         if (undoGroup is not null) undoGroup.Interrupted = true;
         var next = from.Pop();
         to.Push(CaptureHistory(next.ActionName));
-        if (seriesLookHistory is { } history)
-        {
-            history.Active.Clear();
-            if (next.LookSeriesId == history.Id && next.DeferredLooks is { } deferred) history.Active.AddRange(deferred);
-        }
         var restored = next.Project;
-        foreach (var look in next.DeferredLooks ?? [])
-            if (look.After is { } after && look.CanReplay(restored))
+        foreach (var (look, pending) in next.DeferredLooks ?? [])
+            if (pending && look.After is { } after && look.CanReplay(restored))
                 restored = after.SettingOn(look.ClipId, restored);
         state = next.State;
         var sameSource = next.Project.Media.Source.ContentKey == project.Media.Source.ContentKey &&
@@ -671,16 +666,19 @@ public sealed partial class EditorViewModel : ObservableObject
             ContextDemo = sameSource ? next.Project.ContextDemo : null, MotionCues = sameSource ? next.Project.MotionCues : [],
             Music = next.Project.Music, ClipEffects = next.Project.ClipEffects, ClipControls = restored.ClipControls,
             CaptionTranslations = next.Project.CaptionTranslations, SchemaVersion = restored.SchemaVersion, ModifiedAt = next.Project.ModifiedAt };
-        var reviewRestored = false;
-        foreach (var look in next.DeferredLooks ?? [])
+        var reviewChanged = false;
+        if (seriesLookHistory is { } history)
         {
-            if (look.RestoreReview is not { } restore || !look.CanReplay(next.Project)) continue;
-            look.RestoreReview = null;
-            restore();
-            reviewRestored = true;
+            var active = next.LookSeriesId == history.Id ? next.DeferredLooks?.Select(entry => entry.Look).ToArray() ?? [] : [];
+            foreach (var look in history.Active)
+                if (!active.Contains(look)) reviewChanged |= look.UpdateReview?.Invoke(false) == true;
+            history.Active.Clear();
+            history.Active.AddRange(active);
+            foreach (var look in active)
+                if (look.After is { } after) reviewChanged |= look.UpdateReview?.Invoke(look.HasColor(after, project)) == true;
         }
         Refresh();
-        if (reviewRestored) MakeItNotify();
+        if (reviewChanged) MakeItNotify();
     }
 
     public void SetCaptionStyle(string id)
@@ -780,7 +778,7 @@ public sealed partial class EditorViewModel : ObservableObject
             project = EditingEngine.ApplyToProject(project, state);
         }
         else project = ProjectStore.ReplaceTranscript(project, value);
-        undo.Clear(); redo.Clear(); selectionAnchor = -1; selectionEnd = -1; DropExactRange();
+        undo.Clear(); redo.Clear(); seriesLookHistory = null; selectionAnchor = -1; selectionEnd = -1; DropExactRange();
         InitializeState(); Refresh();
         Transcribed?.Invoke(this, EventArgs.Empty);
     }
