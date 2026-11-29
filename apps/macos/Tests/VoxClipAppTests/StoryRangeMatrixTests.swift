@@ -20,12 +20,26 @@ private actor MatrixSettings: SettingsStore {
     private(set) var isPlaying = false
     private(set) var editedTime = 0.0
     private(set) var seeks = 0
-    init() { (events, continuation) = AsyncStream.makeStream() }
+    /// Unbuffered: an event is taken only while the model waits for one, so once a later event is taken the model has
+    /// handled the one before it. A fixed number of turns was not enough on a loaded CI runner (run 46225335666): a
+    /// report handled late overwrote the playhead a later seek had set.
+    init() { (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(0)) }
     func load(_ request: RenderRequest) async throws {}
     func update(_ request: RenderRequest) async throws {}
     var timeline: RenderTimeline?
     func seek(to editedTime: Double, exact: Bool) async throws { self.editedTime = editedTime; seeks += 1 }
-    func report() { continuation.yield(.time(edited: editedTime, source: timeline?.sourceTime(editedTime) ?? editedTime)) }
+    /// Sends the report and returns once the model has handled it: a no-op frame after it is taken only then.
+    func report() async {
+        await deliver(.time(edited: editedTime, source: timeline?.sourceTime(editedTime) ?? editedTime))
+        await deliver(.frame(PreviewFrame(size: PixelSize(width: 1, height: 1), rgba: Data(count: 4), time: editedTime)))
+    }
+    private func deliver(_ event: PreviewEvent) async {
+        for _ in 0..<1_000_000 {
+            if case .enqueued = continuation.yield(event) { return }
+            await Task.yield()
+        }
+        Issue.record("the model never took a preview event")
+    }
     func play() { isPlaying = true }
     func pause() { isPlaying = false }
     func close() { continuation.finish() }
@@ -423,8 +437,7 @@ private struct MatrixPart {
         }
         // Once the preview reports where it landed.
         func reported(_ name: String, end: Bool) async {
-            engine.report()
-            for _ in 0..<8 { await Task.yield() }
+            await engine.report()
             within("\(name), reported", end: end)
         }
         for end in [true, false] {
@@ -443,8 +456,7 @@ private struct MatrixPart {
             // once the preview reports it (on Source, past a cut there).
             let fps = 1 / frame
             guard await seek(end ? ((length * fps - 1e-6).rounded(.up) - 1) / fps : frame) else { continue }
-            engine.report()
-            for _ in 0..<8 { await Task.yield() }
+            await engine.report()
             before = engine.seeks
             model.stepTimelineFrame(end ? 1 : -1)
             if await landed(after: before) { within("A frame step to the \(end ? "end" : "start")", end: end) } else { fail("A frame step did not seek") }
