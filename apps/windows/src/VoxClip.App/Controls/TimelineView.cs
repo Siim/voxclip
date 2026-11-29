@@ -750,7 +750,7 @@ public sealed partial class TimelineView : UserControl
         }
         if (!scrubbing) return;
         Scrub(args);
-        if (extendPending && model is not null) { extendPending = false; model.ExtendTimelineSelection(PointerTime(args), exact: !SnapsSelection); Draw(); }
+        if (extendPending && model is not null) { extendPending = false; model.ExtendTimelineSelection(view.Time(args.GetCurrentPoint(track).Position.X, track.ActualWidth), exact: !SnapsSelection, FromDisplay, Edited, plan?.SampleRate ?? 48000, story); Draw(); }
         scrubbing = selecting = false; slider.ReleasePointerCapture(args.Pointer); args.Handled = true;
     }
     private void RestoreCut(object sender, DoubleTappedRoutedEventArgs args)

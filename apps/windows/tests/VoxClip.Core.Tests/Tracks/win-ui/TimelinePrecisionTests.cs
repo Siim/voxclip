@@ -285,12 +285,12 @@ public sealed class TimelinePrecisionTests
     {
         var model = Model();
         model.SetExactRange(12.4, 13.5, 12.4);
-        Assert.True(model.ExtendTimelineSelection(16.42, exact: true));
+        Assert.True(model.ExtendTimelineSelection(16.42, exact: true, time => time, false, 48000, null));
         var range = Assert.IsType<TimelineExactRange>(model.ExactRange);
         Assert.Equal(12.4, range.Start, 6);
         Assert.Equal(493, range.End * 30, 6);
         Assert.Equal((model.Index("t13"), model.Index("t15")), (model.SelectionStart, model.SelectionEnd));
-        Assert.True(model.ExtendTimelineSelection(18.7, exact: false));
+        Assert.True(model.ExtendTimelineSelection(18.7, exact: false, time => time, false, 48000, null));
         Assert.Null(model.ExactRange);
         // Word grain: In snaps to word 12's start, Out to word 18's end.
         Assert.Equal((model.Index("t12"), model.Index("t18")), (model.SelectionStart, model.SelectionEnd));

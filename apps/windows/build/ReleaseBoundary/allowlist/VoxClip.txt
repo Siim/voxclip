@@ -4214,7 +4214,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal DescribeHarness
 member VoxClip.App.ViewModels.EditorViewModel :: method internal DismissHarnessProposal(VoxClip.Core.Services.Project.HarnessProposal,string,int)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal EndUndoGroup()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ExportStatus(string)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal ExtendTimelineSelection(double,bool)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal ExtendTimelineSelection(double,bool,System.Func`2<double,double>,bool,double,VoxClip.App.ViewModels.TimelineStory)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal FinishPartPick()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal FollowRecording(int)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal HandleRecordingVersionKey(VoxClip.App.ViewModels.RecordingVersionKey,System.Action`1<VoxClip.App.ViewModels.RecordingAudition>,System.Action)

@@ -156,11 +156,44 @@ public sealed class TimelineStoryMatrixTests(ITestOutputHelper output)
             {
                 Drags(part);
                 ShortDrags(part);
+                Extends(part);
                 InAndOut(part);
             }
-            Ends();
+            Ends(Story);
+            // After a project change, until the preview hands the story its timeline (the plan's clock).
+            Ends(new TimelineStory(Model, layout.Plan));
             if (edited) WordSelections();
         }
+
+        /// <summary>⇧-click with Snap off after a drag in the part (inside it, or out to its end) at every point the drags reach: from
+        /// the edge that stays to the click on the axis, stopped at the part's edge on the click's side, wherever the part beside it
+        /// lies in the take.</summary>
+        private void Extends(int part)
+        {
+            var (start, end) = Band(part);
+            (double Anchor, double Head)[] seeds = [(start + 0.3, (start + end) / 2 + 0.0371), ((start + end) / 2 - 0.2, end)];
+            var clicks = new List<double> { -1, duration + 1 };
+            foreach (var band in bands)
+                clicks.AddRange([band.Range.Start, band.Range.Start + 0.2, (band.Range.Start + band.Range.End) / 2 + 0.013, band.Range.End - 0.07, band.Range.End]);
+            foreach (var (anchor, head) in seeds)
+                foreach (var click in clicks)
+                {
+                    Cases++;
+                    var name = $"⇧-click at {Show(click)} after a drag {Show(anchor)}→{Show(head)} in part {part + 1}";
+                    Model.ClearExactRange();
+                    if (!Model.SetExactRangeByDrag(anchor, head, Math.Max(.001, duration), Source, edited, layout.Plan.SampleRate, Story)
+                        || Model.ExactRangeSource is not { } seed || Story.Span(seed, edited) is not var (lower, upper)) { Fail($"{name}: no range to extend"); continue; }
+                    var at = Math.Clamp(click, 0, duration);
+                    if (at < lower) lower = at;
+                    else if (at > upper) upper = at;
+                    else if (at - lower < upper - at) lower = at;
+                    else upper = at;
+                    var marked = Model.ExtendTimelineSelection(click, exact: true, Source, edited, layout.Plan.SampleRate, Story);
+                    Expect(name, marked, part, Math.Clamp(lower, start, end), Math.Clamp(upper, start, end));
+                }
+        }
+
+        private double Source(double time) => Story.SourceAt(time, edited);
 
         /// <summary>From inside the part to points in it, to its edges, into every other part and past the story's ends: the range
         /// covers the stretch from the anchor to the head, stopped at the anchor's part on the axis.</summary>
@@ -187,6 +220,10 @@ public sealed class TimelineStoryMatrixTests(ITestOutputHelper output)
                 (start, start + reach), (start + reach, start), (start + 0.1 * Frame, start + 0.6 * Frame), (start + reach, start - reach),
                 (end, end - reach), (end - reach, end), (end - 0.6 * Frame, end - 0.1 * Frame), (end - reach, end + reach),
             ];
+            // From the story's outer edge outward: nothing once both ends are clamped to the axis, so the range is the frame at that edge
+            // of the part the band names, though the last part's end sample can start a part that plays earlier.
+            if (part == 0) drags = [.. drags, (start, start - reach)];
+            if (part == bands.Count - 1) drags = [.. drags, (end, end + reach)];
             foreach (var (anchor, head) in drags) Drag(part, anchor, head, "short drag");
         }
 
@@ -299,35 +336,37 @@ public sealed class TimelineStoryMatrixTests(ITestOutputHelper output)
                         }
         }
 
-        /// <summary>Home, End, frame steps to either end, and clicks at the far left and right (and beyond): the preview seeks to the
-        /// output's start or end, and the playhead draws in the first or last part, where that output plays.</summary>
-        private void Ends()
+        /// <summary>Home, End, frame steps to either end, and clicks at the far left and right (and beyond) on <paramref name="story"/>
+        /// (the preview's clock, or the plan's after a project change): the preview seeks to the output's start or end, and the playhead
+        /// draws in the first or last part, where that output plays.</summary>
+        private void Ends(TimelineStory story)
         {
+            var clock = story.PreviewClock is null ? " (plan's clock)" : "";
             var gestures = new (string Name, bool End, Func<(double Source, double? Edited)> Seek)[]
             {
-                ("Home", false, () => { var (source, at) = Story.Boundary(false); return (source, at); }),
-                ("End", true, () => { var (source, at) = Story.Boundary(true); return (source, at); }),
-                ("a click at the far left", false, () => Story.Seek(0, edited)),
-                ("a click before the start", false, () => Story.Seek(-Frame, edited)),
-                ("a click at the far right", true, () => Story.Seek(duration, edited)),
-                ("a click past the end", true, () => Story.Seek(duration + Frame, edited)),
-                ("frame steps to the start", false, () => Step(-1)),
-                ("frame steps to the end", true, () => Step(1)),
+                ("Home", false, () => { var (source, at) = story.Boundary(false); return (source, at); }),
+                ("End", true, () => { var (source, at) = story.Boundary(true); return (source, at); }),
+                ("a click at the far left", false, () => story.Seek(0, edited)),
+                ("a click before the start", false, () => story.Seek(-Frame, edited)),
+                ("a click at the far right", true, () => story.Seek(duration, edited)),
+                ("a click past the end", true, () => story.Seek(duration + Frame, edited)),
+                ("frame steps to the start", false, () => Step(story, -1)),
+                ("frame steps to the end", true, () => Step(story, 1)),
             };
             foreach (var (name, end, seek) in gestures)
             {
                 Cases++;
                 var target = seek();
                 var preview = PageSeek(target);
-                if (Math.Abs(preview - (end ? layout.Timeline.Duration : 0)) > 1e-6) Fail($"{name}: the preview seeks to {Show(preview)} of {Show(layout.Timeline.Duration)}");
-                var shown = Story.Playhead(Model.ClampProjectTime(target.Source), edited, target.Edited);
+                if (Math.Abs(preview - (end ? layout.Timeline.Duration : 0)) > 1e-6) Fail($"{name}{clock}: the preview seeks to {Show(preview)} of {Show(layout.Timeline.Duration)}");
+                var shown = story.Playhead(Model.ClampProjectTime(target.Source), edited, target.Edited);
                 var (low, high) = end ? (lastSound, duration) : (0, firstSound);
-                if (shown < low - 2 * sample || shown > high + 2 * sample) Fail($"{name}: the playhead draws at {Show(shown)}, not {Show(low)}–{Show(high)}");
+                if (shown < low - 2 * sample || shown > high + 2 * sample) Fail($"{name}{clock}: the playhead draws at {Show(shown)}, not {Show(low)}–{Show(high)}");
             }
         }
 
         /// <summary>, or . held from 2.5 frames inside the end, as TimelineView.StepPlayhead steps: the last seek.</summary>
-        private (double Source, double? Edited) Step(int direction)
+        private (double Source, double? Edited) Step(TimelineStory story, int direction)
         {
             var from = direction > 0 ? duration - 2.5 * Frame : 2.5 * Frame;
             (double From, double To)? last = null;
@@ -336,9 +375,9 @@ public sealed class TimelineStoryMatrixTests(ITestOutputHelper output)
             {
                 var next = Math.Clamp(TimelinePrecision.FrameStep(TimelinePrecision.StepOrigin(from, Fps, last), Fps, direction), 0, duration);
                 last = (from, next);
-                seek = Story.Seek(next, edited);
+                seek = story.Seek(next, edited);
                 Model.SourceTime = Model.ClampProjectTime(seek.Source);
-                from = Story.Playhead(Model.SourceTime, edited, seek.Edited);
+                from = story.Playhead(Model.SourceTime, edited, seek.Edited);
                 if (next is 0 || next >= duration) break;
             }
             return seek;

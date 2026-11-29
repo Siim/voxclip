@@ -196,13 +196,16 @@ public sealed partial class EditorViewModel
         var upper = Math.Max(anchor, head);
         var inside = IsStoryClip ? anchor + Math.Sign(head - anchor) * Math.Min(1e-3, (upper - lower) / 2) : anchor;
         int? part = null;
+        var sample = 1 / sampleRate;
         if (IsStoryClip && story?.Bands(edited) is { Count: > 0 } bands)
         {
             var band = bands.FirstOrDefault(item => inside < item.Range.End) ?? bands[^1];
             lower = Math.Clamp(lower, band.Range.Start, band.Range.End); upper = Math.Clamp(upper, band.Range.Start, band.Range.End);
+            // Nothing left at the band's end (the drag began there and ran on past it): from the sample before, so the frame is the
+            // part's last on the axis, not one in a cut that closes after it on Edited.
+            if (upper <= lower && upper >= band.Range.End) lower = Math.Max(band.Range.Start, upper - sample);
             part = band.Part.Number - 1;
         }
-        var sample = 1 / sampleRate;
         var start = toSource(lower);
         var end = (edited || IsStoryClip) && upper > lower ? toSource(Math.Max(lower, upper - sample)) + sample : toSource(upper);
         return SetExactRange(Math.Min(start, end), Math.Max(start, end), toSource(inside), part);
@@ -234,18 +237,33 @@ public sealed partial class EditorViewModel
         return true;
     }
 
-    /// <summary>⇧-click at <paramref name="point"/> (project clock): the range or word selection out to it. <paramref name="exact"/>
-    /// (Snap off, or Alt or N held) keeps an exact range at frame grain; otherwise the selection becomes whole words.</summary>
-    internal bool ExtendTimelineSelection(double point, bool exact)
+    /// <summary>⇧-click at <paramref name="point"/> (a time on the timeline's axis; <paramref name="toSource"/> maps it to the project
+    /// clock): the range or word selection out to it. <paramref name="exact"/> (Snap off, or Alt or N held) keeps an exact range at frame
+    /// grain; otherwise the selection becomes whole words. In a story an exact range stays in its part: the click stops at that part's
+    /// band on the axis (<paramref name="story"/>'s, Edited with <paramref name="edited"/>) before it maps to the take, as a drag does, since
+    /// the part beside it on the axis can lie anywhere in the take.</summary>
+    internal bool ExtendTimelineSelection(double point, bool exact, Func<double, double> toSource, bool edited, double sampleRate, TimelineStory? story)
     {
         if (TimelineActionRange is not { } current || !double.IsFinite(point)) return false;
+        var middle = (current.Start + current.End) / 2;
+        int? part = null;
+        var ranges = exact && IsStoryClip ? TimelineScopeRanges() : [];
+        var index = ranges.Length == 0 ? -1 : Array.IndexOf(ranges, TimelineScopeBounds(middle));
+        if (index >= 0 && story?.Bands(edited).FirstOrDefault(item => item.Part.Number - 1 == index) is { } band)
+        {
+            // At the band's end, from the sample before it: the part's last sample can be the first of the part that touches it.
+            var at = Math.Clamp(point, band.Range.Start, band.Range.End);
+            point = at >= band.Range.End && at > band.Range.Start ? toSource(at - 1 / sampleRate) + 1 / sampleRate : toSource(at);
+            part = index;
+        }
+        else point = toSource(point);
         point = ClampProjectTime(point);
         double lower = current.Start, upper = current.End;
         if (point < lower) lower = point;
         else if (point > upper) upper = point;
         else if (point - lower < upper - point) lower = point;
         else upper = point;
-        if (exact) return SetExactRange(lower, upper, (current.Start + current.End) / 2);
+        if (exact) return SetExactRange(lower, upper, middle, part);
         if (SnapToScopeWords(new(lower, upper)) is not { } words) return false;
         DropExactRange();
         SetSelectionIndices(words.First, words.Last);

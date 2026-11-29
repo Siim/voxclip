@@ -185,8 +185,10 @@ internal sealed class TimelineStory
     /// touching parts play in reverse would wrap to 0). Show cuts goes to the source there, with the edited time where it plays in the
     /// part shown there (where a cut there closes), so neither the preview nor the playhead lands in a part that shares that source
     /// sample or plays the source before a cut. Both go by source alone until the story runs on the preview's clock
-    /// (<see cref="PreviewClock"/>): an edited time on the plan's clock would put the preview off by a take's change in length. At or past
-    /// the right edge on Show cuts, or on Edited off the preview's clock, the seek is End's (<see cref="Boundary"/>).</summary>
+    /// (<see cref="PreviewClock"/>): an edited time on the plan's clock would put the preview off by a take's change in length. The output's
+    /// start is the one edited time every clock shares, so Show cuts keeps it off the preview's clock (a click in a cut at the story's head
+    /// would map through source to where that source plays, which can be the story's end). At or past the right edge on Show cuts, or on
+    /// Edited off the preview's clock, the seek is End's (<see cref="Boundary"/>).</summary>
     internal (double Source, double? Edited) Seek(double position, bool closesCuts)
     {
         if (double.IsNaN(position)) position = 0;
@@ -194,8 +196,9 @@ internal sealed class TimelineStory
         if (!closesCuts)
         {
             var source = SourceAt(position, false);
-            var shown = PreviewClock is null || PartAt(position, false) is not { } part ? -1 : Array.FindIndex(edited, band => band.Part.Number - 1 == part);
-            return (source, shown < 0 ? null : Display(shown, source, true));
+            var shown = PartAt(position, false) is not { } part ? -1 : Array.FindIndex(edited, band => band.Part.Number - 1 == part);
+            double? plays = shown < 0 ? null : Display(shown, source, true);
+            return (source, PreviewClock is not null || plays <= 0 ? plays : null);
         }
         var at = Math.Clamp(position, 0, Duration(true));
         return (SourceAt(at, true), PreviewClock is null ? null : at);
