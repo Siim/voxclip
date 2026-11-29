@@ -210,17 +210,21 @@ internal sealed class TimelineStory
         end ? (SourceAt(Duration(true), true), double.PositiveInfinity) : (SourceAt(0, true), 0);
 
     /// <summary>Where the playhead draws for <paramref name="source"/>: at <paramref name="edited"/> (the last exact seek's or the
-    /// preview's edited time, clamped to the story) while that time still plays <paramref name="source"/>, on Show cuts in the part
-    /// that plays there, else where the source shows.</summary>
+    /// preview's edited time, clamped to the story) while that time still plays <paramref name="source"/>, or is where a cut holding it
+    /// in the part playing there closes (a Show cuts click in a cut first word, whose source can end the part that touches it in the
+    /// take), on Show cuts in that part; else where the source shows.</summary>
     internal double Playhead(double source, bool closesCuts, double? edited)
     {
-        if (edited is { } value && !double.IsNaN(value) && Bands(true).Count > 0)
+        if (edited is { } value && !double.IsNaN(value) && this.edited.Length > 0)
         {
             var at = Math.Clamp(value, 0, Duration(true));
-            if (Math.Abs(SourceAt(at, true) - source) < 1e-3)
+            var shown = Array.FindIndex(this.edited, band => at < band.Range.End) is var found and >= 0 ? found : this.edited.Length - 1;
+            var index = this.edited[shown].Part.Number - 1;
+            var sample = 1 / rendering.SampleRate;
+            if (Math.Abs(SourceAt(at, true) - source) < 1e-3 ||
+                sources[index].Start - sample <= source && source <= sources[index].End + sample && Math.Abs(Display(shown, source, true) - at) <= sample)
             {
                 if (closesCuts) return at;
-                var index = (Bands(true).FirstOrDefault(band => at < band.Range.End) ?? Bands(true)[^1]).Part.Number - 1;
                 return open[index].Range.Start + Math.Clamp(source - sources[index].Start, 0, sources[index].End - sources[index].Start);
             }
         }
