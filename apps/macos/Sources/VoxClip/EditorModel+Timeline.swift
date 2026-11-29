@@ -146,9 +146,7 @@ extension EditorModel {
                 let lower = max(source.lowerBound, part.take.lowerBound), upper = min(source.upperBound, part.take.upperBound)
                 guard point ? lower <= upper : upper - lower > sample else { return nil }
                 if axis == .source { return (lower - part.offset)...(upper - part.offset) }
-                guard let edited = part.edited else { return nil }
-                let start = lower <= part.take.lowerBound ? edited.lowerBound : timelineTime(source: lower, on: .edited)
-                let end = upper >= part.take.upperBound ? edited.upperBound : timelineTime(source: upper, on: .edited)
+                guard let start = storyOutputTime(lower, in: part), let end = storyOutputTime(upper, in: part) else { return nil }
                 return min(start, end)...max(start, end)
             }
             return spans.first.flatMap { first in spans.last.map { first.lowerBound...max(first.lowerBound, $0.upperBound) } }
@@ -200,12 +198,29 @@ extension EditorModel {
     /// axis's end), so a time at a part's end plays at that part's end on the output, never where a part that touches
     /// it in the take starts. Nil on the project clock, whose Source axis is the take itself.
     private func storyEditedTime(_ time: Double, layout: StoryTimelineLayout) -> Double? {
-        guard !layout.usesRecordingClock, let renderTimeline,
-              let part = layout.parts.first(where: { time < $0.display.upperBound }) ?? layout.parts.last, let edited = part.edited else { return nil }
+        guard !layout.usesRecordingClock,
+              let part = layout.parts.first(where: { time < $0.display.upperBound }) ?? layout.parts.last else { return nil }
+        return storyOutputTime((time + part.offset).clamped(to: part.take.lowerBound...part.take.upperBound), in: part)
+    }
+
+    /// The take span story `part` plays from start to end on the output: its take, or from its first kept sample to the
+    /// end of its last where its first or last word is cut.
+    func storyKeptSpan(_ part: StoryTimelineLayout.Part) -> ClosedRange<Double>? {
+        guard let edited = part.edited, let renderTimeline else { return nil }
+        let sample = 1 / renderTimeline.sampleRate, take = part.take
+        let first = renderTimeline.sourceTime(edited.lowerBound)
+        let last = renderTimeline.sourceTime(max(edited.lowerBound, edited.upperBound - sample)) + sample
+        let lower = first <= take.lowerBound + sample ? take.lowerBound : min(first, take.upperBound)
+        return lower...max(lower, last >= take.upperBound - sample ? take.upperBound : last)
+    }
+
+    /// Where the take time `take` in story `part` plays on the output, inside the part: its start or end at or past its
+    /// first or last kept sample (a time in a cut first or last word maps to a seam the plan may play in another part).
+    func storyOutputTime(_ take: Double, in part: StoryTimelineLayout.Part) -> Double? {
+        guard let edited = part.edited, let renderTimeline, let kept = storyKeptSpan(part) else { return nil }
         let sample = 1 / renderTimeline.sampleRate
-        let take = (time + part.offset).clamped(to: part.take.lowerBound...part.take.upperBound)
-        if take >= part.take.upperBound - sample { return edited.upperBound }
-        if take <= part.take.lowerBound + sample { return edited.lowerBound }
+        if take >= kept.upperBound - sample { return edited.upperBound }
+        if take <= kept.lowerBound + sample { return edited.lowerBound }
         return renderTimeline.mapTime(take).clamped(to: edited.lowerBound...edited.upperBound)
     }
 

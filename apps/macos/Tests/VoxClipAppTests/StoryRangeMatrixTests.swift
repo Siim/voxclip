@@ -28,17 +28,26 @@ private actor MatrixSettings: SettingsStore {
 }
 
 /// One story clip: source parts played in `order`, touching in the take or apart (the words between them cut), with the
-/// audio at `rate` and every word `shift` seconds later, so part edges fall off the 30 fps grid.
+/// audio at `rate` and every word `shift` seconds later, so part edges fall off the 30 fps grid. `edges` cuts each
+/// part's first or last word, so the part plays less than its take and its first or last kept sample is not its edge.
 private struct MatrixLayout: CustomStringConvertible {
+    enum EdgeCut: String { case none, heads, tails }
     let order: [Int]
     let touching: Bool
     let rate: Int
     let shift: Double
-    var description: String { "order \(order.map(String.init).joined()) \(touching ? "touching" : "apart") \(rate) Hz +\(shift) s" }
+    var edges = EdgeCut.none
+    var description: String {
+        "order \(order.map(String.init).joined()) \(touching ? "touching" : "apart") \(rate) Hz +\(shift) s" + (edges == .none ? "" : " \(edges) cut")
+    }
 
     /// Source part `index`'s first and last word: five words each when touching, four with two cut words between.
     func words(_ index: Int) -> (first: Int, last: Int) { touching ? (10 + 5 * index, 14 + 5 * index) : (10 + 6 * index, 13 + 6 * index) }
-    var cutWords: [Int] { touching ? [] : (0..<(order.count - 1)).flatMap { [14 + 6 * $0, 15 + 6 * $0] } }
+    /// The words cut inside source part `index`: its first or last.
+    func edgeCuts(_ index: Int) -> [Int] { edges == .heads ? [words(index).first] : edges == .tails ? [words(index).last] : [] }
+    var cutWords: [Int] {
+        (touching ? [] : (0..<(order.count - 1)).flatMap { [14 + 6 * $0, 15 + 6 * $0] }) + order.indices.flatMap(edgeCuts)
+    }
 
     static let all: [MatrixLayout] = {
         let orders = [[0, 1], [1, 0], [0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
@@ -46,7 +55,11 @@ private struct MatrixLayout: CustomStringConvertible {
         for order in orders {
             for touching in [true, false] {
                 for rate in [44_100, 48_000] {
-                    for shift in [0, 0.01, 0.025, 0.0123457] { layouts.append(MatrixLayout(order: order, touching: touching, rate: rate, shift: shift)) }
+                    for shift in [0, 0.01, 0.025, 0.0123457, 0.0333] {
+                        for edges in [EdgeCut.none, .heads, .tails] where edges == .none || [0, 0.0123457, 0.0333].contains(shift) {
+                            layouts.append(MatrixLayout(order: order, touching: touching, rate: rate, shift: shift, edges: edges))
+                        }
+                    }
                 }
             }
         }
@@ -111,14 +124,16 @@ private struct MatrixPart {
         kinds["\(axis) " + text.replacingOccurrences(of: "-?[0-9][0-9.e+-]*", with: "#", options: .regularExpression), default: 0] += 1
     }
 
-    /// The parts abut in play order from 0 on both clocks, and each plays its whole take once.
+    /// The parts abut in play order from 0 on both clocks, and each plays its whole take once, less up to a second (a
+    /// word and its pause) for each of its words cut.
     func checkLayout() {
         cases += 1
         for (index, part) in parts.enumerated() {
             let start = index == 0 ? 0 : parts[index - 1].span.upperBound
             if abs(part.span.lowerBound - start) > sample { fail("part \(index) starts at \(part.span.lowerBound), not \(start)") }
             let played = part.pieces.reduce(0) { $0 + ($1.edited.upperBound - $1.edited.lowerBound) }
-            if abs(played - (part.take.upperBound - part.take.lowerBound)) > 2 * sample { fail("part \(index) plays \(played) s of \(part.take)") }
+            let take = part.take.upperBound - part.take.lowerBound, cut = Double(layout.edgeCuts(layout.order[index]).count)
+            if played > take + 2 * sample || played < take - cut - 2 * sample { fail("part \(index) plays \(played) s of \(part.take)") }
         }
         if let last = parts.last, abs(last.span.upperBound - model.timelineLength(on: axis)) > sample {
             fail("the axis is \(model.timelineLength(on: axis)) s, the parts end at \(last.span.upperBound)")
@@ -160,11 +175,20 @@ private struct MatrixPart {
 
     /// Play range: it seeks to `expected.start` and stops at `expected.stop` on the output, both inside `within`.
     func play(_ label: String, expected: (start: Double, stop: Double, source: Double)?, within: ClosedRange<Double>?) async {
-        guard let expected else { fail("\(label): nothing to play"); return }
+        // A range only a cut word holds (on Source, inside a part's cut first or last word) plays nothing, and says so.
+        guard let expected else {
+            if axis == .edited || model.timelinePlayRangeReason != EditorModel.timelinePlayRangeAllCutReason {
+                fail("\(label): nothing to play (\(model.timelinePlayRangeReason ?? "no reason"))")
+            }
+            return
+        }
+        // Neither the last case's stop nor its seek may stand in for this one's.
+        model.previewStop = nil
+        let seeks = engine.seeks
         model.playTimelineRange()
         var stop = model.previewStop
         for _ in 0..<200 where stop == nil { await Task.yield(); stop = model.previewStop }
-        guard let stop else { fail("\(label): Play range did not start (\(model.timelinePlayRangeReason ?? "no reason"))"); return }
+        guard let stop, engine.seeks > seeks else { fail("\(label): Play range did not start (\(model.timelinePlayRangeReason ?? "no reason"))"); return }
         let start = engine.editedTime, tolerance = 2 * sample
         if abs(start - expected.start) > tolerance || abs(stop - expected.stop) > tolerance {
             fail("\(label): Play range \(start)–\(stop), expected \(expected.start)–\(expected.stop)")
@@ -192,6 +216,12 @@ private struct MatrixPart {
         if let drawn = model.timelineSelection(on: axis) {
             if abs(drawn.lowerBound - band.lowerBound) > edge || abs(drawn.upperBound - band.upperBound) > edge { fail("\(label): draws \(drawn), not \(band)") }
         } else { fail("\(label): draws no band") }
+        // The other axis draws it in the same part.
+        let other = axis == .source ? part.edited : (part.take.lowerBound - part.offset)...(part.take.upperBound - part.offset)
+        if let drawn = model.timelineSelection(on: axis == .source ? .edited : .source),
+           drawn.lowerBound < other.lowerBound - edge || drawn.upperBound > other.upperBound + edge {
+            fail("\(label): the other axis draws \(drawn), outside its part \(other)")
+        }
         let reach = exact.upperBound - exact.lowerBound >= 2 * frame ? frame / 2 + edge : 2 * frame + edge
         if abs(band.lowerBound - exact.lowerBound) > reach || abs(band.upperBound - exact.upperBound) > reach {
             fail("\(label): band \(band) does not cover \(exact)")
@@ -227,6 +257,13 @@ private struct MatrixPart {
             if abs(model.timelinePlayhead(on: axis) - press.at) > 2 * sample {
                 fail("part \(index) \(name): the playhead shows \(model.timelinePlayhead(on: axis)) after a seek to \(press.at)")
             }
+            // On Source the output plays from the take time there: from the next kept sample in the part, its end past them.
+            let part = parts[index], take = min(max(press.at + part.offset, part.take.lowerBound), part.take.upperBound)
+            let output = axis == .edited ? press.at : part.pieces.first { take < $0.source.upperBound }
+                .map { $0.edited.lowerBound + max(0, take - $0.source.lowerBound) } ?? part.edited.upperBound
+            if abs(model.playhead - output) > 2 * sample {
+                fail("part \(index) \(name): a seek to \(press.at) plays the output at \(model.playhead), not \(output)")
+            }
             model.setTimelineRangeEdge(start: press.start)
         }
         await verify(name, part: index, exact: exact)
@@ -250,11 +287,20 @@ private struct MatrixPart {
                 ("sub-frame near its end", s.upperBound - 0.55 * f, s.upperBound - 0.15 * f)
             ]
             for (name, anchor, head) in drags { await drag(name, part: index, from: anchor, to: head) }
-            // ⇧-click with Snapping off: the range grows toward the click on the axis and stays in its part.
-            for (name, click, exact) in [("past the seam after", s.upperBound + 0.6, q1...s.upperBound), ("past the seam before", s.lowerBound - 0.6, s.lowerBound...q2),
-                                         ("far past the story's end", length + 5, q1...s.upperBound), ("inside, near In", q1 + 0.2, (q1 + 0.2)...q2)] {
+            // ⇧-click with Snapping off: the range grows toward the click on the axis and stays in its part, also from a
+            // range at the part's start or end, whose edge on the axis can sit a rounding error outside the part.
+            // (name, drag from, drag to, click, the range it marks)
+            let clicks: [(String, Double, Double, Double, ClosedRange<Double>)] = [
+                ("past the seam after", q1, q2, s.upperBound + 0.6, q1...s.upperBound), ("past the seam before", q1, q2, s.lowerBound - 0.6, s.lowerBound...q2),
+                ("far past the story's end", q1, q2, length + 5, q1...s.upperBound), ("inside, near In", q1, q2, q1 + 0.2, (q1 + 0.2)...q2),
+                ("inside a range to its end, near In", q1, s.upperBound, q1 + 0.1, (q1 + 0.1)...s.upperBound),
+                ("past Out of a range from its start", q1, s.lowerBound, q2, s.lowerBound...q2),
+                ("past the seam after a range to its end", q1, s.upperBound, s.upperBound + 0.6, q1...s.upperBound),
+                ("past the seam before a range from its start", q2, s.lowerBound, s.lowerBound - 0.6, s.lowerBound...q2)
+            ]
+            for (name, anchor, head, click, exact) in clicks {
                 model.clearTimelineRange()
-                model.setTimelineRange(from: q1, to: q2, on: axis)
+                model.setTimelineRange(from: anchor, to: head, on: axis)
                 model.extendTimelineSelection(to: click, on: axis, exact: true)
                 await verify("⇧-click \(name) \(click)", part: index, exact: exact)
             }
@@ -286,9 +332,13 @@ private struct MatrixPart {
     /// End, Home, a frame step onto either end, and a click at or past either end land at the output's ends.
     func ends() async {
         let length = model.timelineLength(on: axis), duration = model.duration
-        func at(_ name: String, end: Bool) {
+        // On Source, Home and End show where the output's ends play: past a cut first word of the first part, or before
+        // a cut last word of the last. A click or a step shows where it lands.
+        let first = parts.first.flatMap { part in part.pieces.first.map { $0.source.lowerBound - part.offset } } ?? 0
+        let last = parts.last.flatMap { part in part.pieces.last.map { $0.source.upperBound - part.offset } } ?? length
+        func at(_ name: String, end: Bool, boundary: Bool = false) {
             cases += 1
-            let edited = end ? duration : 0, shown = end ? length : 0
+            let edited = end ? duration : 0, shown = axis == .source && boundary ? (end ? last : first) : end ? length : 0
             if abs(model.playhead - edited) > 2 * sample || abs(model.timelinePlayhead(on: axis) - shown) > 2 * sample {
                 fail("\(name): output \(model.playhead), axis \(model.timelinePlayhead(on: axis)); expected \(edited), \(shown)")
             }
@@ -296,7 +346,7 @@ private struct MatrixPart {
         for end in [true, false] {
             var before = engine.seeks
             model.seekTimelineBoundary(end: end)
-            if await landed(after: before) { at(end ? "End" : "Home", end: end) } else { fail("\(end ? "End" : "Home") did not seek") }
+            if await landed(after: before) { at(end ? "End" : "Home", end: end, boundary: true) } else { fail("\(end ? "End" : "Home") did not seek") }
             // From the last frame before the end (the output's length need not be whole frames), or the first after 0.
             let fps = 1 / frame
             guard await seek(end ? ((length * fps - 1e-6).rounded(.up) - 1) / fps : frame) else { continue }

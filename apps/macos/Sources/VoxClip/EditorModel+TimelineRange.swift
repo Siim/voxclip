@@ -90,13 +90,15 @@ extension EditorModel {
 
     /// The story part a gesture at `time` on `axis` is in, with its span there. At a seam it is the part the gesture
     /// heads into toward `head`: the one on the right for a drag to the right (and for the playhead, which shows the
-    /// next part's first frame), the one on the left for a drag to the left.
+    /// next part's first frame), the one on the left for a drag to the left. A time within a sample of a seam is at it:
+    /// a range's edge drawn at its part's start or end can sit a rounding error over it.
     private func storyPart(at time: Double, toward head: Double, on axis: TimelineAxis) -> (part: StoryTimelineLayout.Part, span: Range<Double>)? {
+        let sample = 1 / (renderTimeline?.sampleRate ?? 48_000)
         let holding = (storyTimeline?.parts ?? []).compactMap { part -> (part: StoryTimelineLayout.Part, span: Range<Double>)? in
-            guard let span = axis == .source ? part.display : part.edited, span.lowerBound <= time, time <= span.upperBound else { return nil }
+            guard let span = axis == .source ? part.display : part.edited, span.lowerBound - sample <= time, time <= span.upperBound + sample else { return nil }
             return (part, span)
         }
-        return holding.first { head > time ? time < $0.span.upperBound : $0.span.lowerBound < time } ?? holding.first
+        return holding.first { head > time ? time < $0.span.upperBound - sample : $0.span.lowerBound + sample < time } ?? holding.first
     }
 
     /// The take time of `time` on `axis` inside a story `part` whose span there is `span`. An `end` maps just after the
@@ -114,13 +116,19 @@ extension EditorModel {
     /// Marks `source` (take time) as the exact range, rounded to frames and kept inside the recording at `anchor`, at
     /// least one frame long, and selects the words wholly inside it. In a story clip it stays in one part, `part` or
     /// else the one at `anchor`, and an edge at that part's start or end stays on it, though it is off the frame grid.
+    /// Where the part's first or last word is cut, a range inside what it plays (as every range marked on Edited is)
+    /// stays inside that, so its first or last kept sample is the start or end an edge stays on.
     @discardableResult
     func setTimelineRange(source: ClosedRange<Double>, anchor: Double, part: StoryTimelineLayout.Part? = nil) -> Bool {
         guard source.lowerBound.isFinite, source.upperBound.isFinite, let bounds = timelineRangeBounds(anchor: anchor) else {
             clearTimelineRange(); return false
         }
         let fps = timelineFrameRate, frame = 1 / fps, sample = 1 / (renderTimeline?.sampleRate ?? 48_000)
-        let take = (part ?? storyPart(containing: anchor))?.take
+        let held = part ?? storyPart(containing: anchor)
+        let kept = held.flatMap(storyKeptSpan).flatMap { kept in
+            kept.upperBound - kept.lowerBound >= frame && kept.lowerBound - sample <= source.lowerBound && source.upperBound <= kept.upperBound + sample ? kept : nil
+        }
+        let take = kept.map { $0.lowerBound..<$0.upperBound } ?? held?.take
         let span = take.map { max(bounds.span.lowerBound, $0.lowerBound)...max(bounds.span.lowerBound, min(bounds.span.upperBound, $0.upperBound)) } ?? bounds.span
         // In the recording's own seconds.
         let lowest = span.lowerBound - bounds.offset, highest = span.upperBound - bounds.offset
