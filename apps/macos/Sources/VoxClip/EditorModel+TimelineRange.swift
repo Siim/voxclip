@@ -226,36 +226,52 @@ extension EditorModel {
         return timelinePlayedSpan(range) == nil ? Self.timelinePlayRangeAllCutReason : nil
     }
 
-    /// The part of `range` (take time) that plays: from the first sample a piece keeps inside it to the last, or nil
-    /// when every piece lies outside it. In or Out in a cut maps to a seam, which in a reordered story can be the
-    /// end of a part that plays elsewhere; the kept samples map to where the range itself plays. A piece that only
-    /// touches the range, as a story part touching it in the take does, keeps none of it.
-    private func timelinePlayedSpan(_ range: ClosedRange<Double>) -> ClosedRange<Double>? {
+    /// Where `range` (take time) plays, or nil when every piece lies outside it: `start` and `stop` are the earliest and
+    /// latest output times of a sample a piece keeps inside it, and `source` the take time playing at `start`. In or Out
+    /// in a cut maps to a seam, which in a reordered story can be the end of a part that plays elsewhere; the kept
+    /// samples map to where the range itself plays. A word selection across reordered parts (A–C played B–A–C) starts
+    /// where B plays. A piece that only touches the range, as a story part touching it in the take does, keeps none of it.
+    private func timelinePlayedSpan(_ range: ClosedRange<Double>) -> (start: Double, stop: Double, source: Double)? {
         let pieces = timelinePieces, sample = 1 / (renderTimeline?.sampleRate ?? 48_000)
-        let kept = pieces.pieces(on: .source)[pieces.indices(overlapping: range.lowerBound..<range.upperBound, on: .source)].filter {
-            min($0.source.upperBound, range.upperBound) - max($0.source.lowerBound, range.lowerBound) > sample
+        // A take time inside `piece` on the output: the plan's own mapping where it lands in that piece (a Voice Lab
+        // piece need not play at the take's pace), else in proportion; a piece's ends are its own.
+        func output(_ time: Double, in piece: TimelinePiece, end: Bool) -> Double {
+            if time <= piece.source.lowerBound { return piece.edited.lowerBound }
+            if time >= piece.source.upperBound { return piece.edited.upperBound }
+            let mapped = renderTimeline.map { end ? $0.mapEndTime(time) : $0.mapTime(time) }
+            if let mapped, piece.edited.lowerBound - sample <= mapped, mapped <= piece.edited.upperBound + sample {
+                return mapped.clamped(to: piece.edited.lowerBound...piece.edited.upperBound)
+            }
+            let fraction = (time - piece.source.lowerBound) / (piece.source.upperBound - piece.source.lowerBound)
+            return piece.edited.lowerBound + fraction * (piece.edited.upperBound - piece.edited.lowerBound)
         }
-        guard let lower = kept.map(\.source.lowerBound).min(), let upper = kept.map(\.source.upperBound).max() else { return nil }
-        return max(range.lowerBound, lower)...min(range.upperBound, upper)
+        var played: (start: Double, stop: Double, source: Double)?
+        for piece in pieces.pieces(on: .source)[pieces.indices(overlapping: range.lowerBound..<range.upperBound, on: .source)] {
+            let lower = max(piece.source.lowerBound, range.lowerBound), upper = min(piece.source.upperBound, range.upperBound)
+            guard upper - lower > sample else { continue }
+            let start = output(lower, in: piece, end: false), stop = output(upper, in: piece, end: true)
+            if start < played?.start ?? .infinity { played = (start, max(stop, played?.stop ?? stop), lower) }
+            else if let current = played, stop > current.stop { played = (current.start, stop, current.source) }
+        }
+        return played
     }
 
-    /// Play range: from In, stopping where Out plays on the output (`previewStop`), so a story part
-    /// played before an earlier one stops at its end. In and Out are the first and last kept samples
-    /// inside the range. The stop is set once the seek has landed, so a time from playback past Out
-    /// can't end the range before it starts.
+    /// Play range: from where the range first plays on the output to where it last plays (`previewStop`), so a story
+    /// part played before an earlier one stops at its end, and words across reordered parts play from the first of them
+    /// to play. The stop is set once the seek has landed, so a time from playback past Out can't end the range before
+    /// it starts.
     func playTimelineRange() {
-        guard timelinePlayRangeReason == nil, let range = timelineActionRange, let renderTimeline,
+        guard timelinePlayRangeReason == nil, let range = timelineActionRange, renderTimeline != nil,
               let played = timelinePlayedSpan(range) else { return }
         if recordingAuditionTask != nil { stopRecordingAudition() }
         storyPartPlaybackEnd = nil
         endCorrection()
-        let time = renderTimeline.mapTime(played.lowerBound), end = renderTimeline.mapEndTime(played.upperBound)
         previewStop = nil
         Task { [weak self] in
             guard let self else { return }
             do {
-                try await preview.seek(to: time, exact: true); playhead = time; sourceTime = played.lowerBound
-                previewStop = end
+                try await preview.seek(to: played.start, exact: true); playhead = played.start; sourceTime = played.source
+                previewStop = played.stop
                 preview.play(); isPlaying = preview.isPlaying
             } catch { previewError = await app.safeError(error, context: .preview) }
         }

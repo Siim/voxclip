@@ -807,6 +807,30 @@ private actor PrecisionTestSettings: SettingsStore {
         }
     }
 
+    /// Words 10–14 (A), 15–19 (B) and 20–24 (C) played B–A–C: Play range over words 12–21 starts where B plays (Edited 0,
+    /// take 14.9 s), not at word 12 in A, and stops where word 21 ends in C (Edited 11.9).
+    @Test func playRangeOverWordsAcrossReorderedPartsStartsWhereTheFirstOfThemPlays() async throws {
+        var fixture = try project()
+        let story = ClipRange(id: "story", startWordId: "t10", endWordId: "t24", parts: [
+            .init(id: "b", startWordId: "t15", endWordId: "t19"), .init(id: "a", startWordId: "t10", endWordId: "t14"),
+            .init(id: "c", startWordId: "t20", endWordId: "t24")
+        ])
+        fixture.edits.cutWordIds = []
+        fixture.edits.clips = [story]; fixture.edits.activeClipId = story.id
+        let engine = ReportingPreview(), app = try app()
+        let model = EditorModel(document: VoxClipDocument(project: fixture, demo: true), app: app, preview: engine)
+        defer { model.close() }
+        await model.start()
+        engine.timeline = try #require(model.renderTimeline)
+        #expect(abs(model.duration - 15) < 1e-6)
+        model.select("t12")
+        model.select("t21", extend: true); await settle()
+        model.playTimelineRange(); await settle(); await settle()
+        let stop = try #require(model.previewStop)
+        #expect(abs(engine.editedTime) < 1e-6 && abs(stop - 11.9) < 1e-6, "\(engine.editedTime)–\(stop)")
+        #expect(abs(model.sourceTime - 14.9) < 1e-6, "\(model.sourceTime)")
+    }
+
     @Test(arguments: [CGFloat(700), 1280]) func everyRangeActionShowsInTheEditBar(_ width: CGFloat) throws {
         let app = try app(), model = editor(app, project: try project()), shell = WorkspaceShell(app: app)
         defer { model.close() }
