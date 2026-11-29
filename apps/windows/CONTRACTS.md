@@ -1,5 +1,10 @@
 # Windows fixed contracts
 
+### 2026-11-29 — A series shares one look (looks spec §9.2, track/looks-preview)
+
+- Twin of the Mac: `ClipAutopilotValidator.Series(…, oneLook, dimFaces)` and `SharingOneLook`, with `DimFace` collected by `PlanAllAsync`; `ClipAutopilotLookTests` replays `seriesCases` and runs a `clips` request with and without moments. Rule in ai.md §16.5 Series look.
+- `EditorViewModel.MakeIt`'s `PerformSeriesAsync` and `CliAutopilot` apply each plan from `ClipAutopilotProgress.Ready` before the series is assembled, so they still apply each clip's own look, and the row's unavailable test (`Repairs.Any(repair => repair.Field == "look")` on As filmed) would also match a series move to As filmed.
+
 ### 2026-11-29 — The looks are checked on faces and at 8 Mbps (issue #40, T9, track/looks-preview)
 
 - No C# code and no look value changed; the shared file, prompt and vectors are as T2–T8 left them (design.md §6.9, Tuning). The Python tools `tools/looks/contact_sheet.py` and `grain_check.py` are described in apps/macos/CONTRACTS.md.

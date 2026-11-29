@@ -1,5 +1,10 @@
 # macOS implementation contracts
 
+### 2026-11-29 — A series shares one look (looks spec §9.2, track/looks-preview)
+
+- `ClipAutopilotValidator.series(_:moments:failures:repairs:oneLook:dimFaces:)` with the looks file (a `series` request, or `clips` with Find Clips' moments; nil for spans planned on their own) runs `sharingOneLook`: the look most clips chose, ties to the best-ranked clip's, at the amount and with the reason of the best-ranked clip that chose it; a changed clip gets a `look` or `lookAmount` repair, keeps its Fix and its alternatives from other categories, and a dim-faced clip (`ClipAutopilotValidator.dimFace`, collected by `planAll`) takes Soft Skin in place of Moody or Teal & Amber. ai.md §16.5 Series look has the rule; `plan-look-cases.json` `seriesCases` pins it on both platforms.
+- Only `ClipAutopilotResult.series` carries it. Make it's `performSeries` and `voxclip-cli`'s autopilot apply each plan from `ClipAutopilotProgress.ready` before the series is assembled, so they still apply each clip's own look. A `look` repair on a clip moved to As filmed also meets the row's "Claude's look wasn't available" test (`plan.repairs.contains { $0.field == "look" }`), which only the unknown-look repair should.
+
 ### 2026-11-29 — The looks are checked on faces and at 8 Mbps (issue #40, T9, track/looks-preview)
 
 - No Swift code and no look value changed. `shared/looks/clip-looks.json`, the prompt's look list and every look vector are as T2–T8 left them; the check and its numbers are in design.md §6.9 (Tuning) and `shared/looks/README.md`.
