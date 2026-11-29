@@ -2187,6 +2187,8 @@ A suggestion is kept first, in the same undo step as everything the run applies.
 
 Both CLIs also apply the other edits as plans arrive and wait for the assembled colour before exporting.
 
+If you undo a clip's Make it postable step before the series finishes, Redo restores that clip's edits, its look and the "Claude chose …" row together once the series finishes. If you press Stop or planning fails, only Ready clips you still have kept and haven't undone choose and receive the shared look. If none remain, no shared look is added. **Review** starts on the first Ready clip still kept, and **Export all** only counts those clips.
+
 **Revoice the whole clip** (2026-11-07, ADR-R46). When a clip's planned rewrites would sound stitched (40% of its spoken words re-voiced, or 2 phrases that can't fit), Claude revoices the whole clip in place of patching if the price fits what is left of the cap. The review row reads "Revoiced the whole clip in your voice, lip synced", with the rule's line, "video matched (−1.3%) · sync-3 · {spent}", and Undo. Over the cap it patches as before. A choice row "Patched your phrases in your voice" then says why and "Revoicing the whole clip passes this video's cap; nothing is spent until you click it." Its action is **[Revoice the Whole Clip · ≈ $x]**, and that click approves exactly that price.
 
 **Paid work is handed back** (Mac, 2026-11-21; voice-lab §8.17, amends ADR-R46's "Claude mode patches on its own"). Claude never discards paid work and never pays for the patch on top of a paid whole clip.
