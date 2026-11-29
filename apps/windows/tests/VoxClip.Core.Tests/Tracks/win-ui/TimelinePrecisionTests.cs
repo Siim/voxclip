@@ -96,8 +96,10 @@ public sealed class TimelinePrecisionTests
         Assert.Equal(timeline.SourceTime(1.5), inside.Source, 9);
         Assert.Equal(1.5, story.Playhead(inside.Source, true, inside.Edited), 9);
         Assert.Equal(story.Display(inside.Source, true), story.Playhead(inside.Source, true, end), 9);
-        // Show cuts seeks by source.
-        Assert.Null(story.Seek(1.5, false).Edited);
+        // Show cuts seeks to the source there, with the edited time where it plays in the part shown there.
+        var open = story.Seek(1.5, false);
+        Assert.Equal(story.SourceAt(1.5, false), open.Source, 9);
+        Assert.Equal(1.5, Assert.NotNull(open.Edited), 9);
         // Steps start from the playhead where it stands: ⇧, at the end goes to the last word's end, not nowhere from 0.
         double Shown(double time) => story.Display(time, true);
         Assert.Null(model.TimelineWordBoundary(pieces[^1].Source.End, -1, Shown, true));
@@ -139,9 +141,17 @@ public sealed class TimelinePrecisionTests
         var story = new TimelineStory(model, plan, timeline);
         var pieces = new TimelinePieces(timeline).Pieces;
         var openEnd = story.Duration(false);
-        // Show cuts draws that sample at part 1's start, and the source clock seeks it to the story's start.
+        // Show cuts draws that sample at part 1's start, and the source clock seeks it to the story's start, so a click at Show cuts'
+        // far right (or past it), or a frame step there, goes where End goes.
         Assert.Equal(0, story.Display(pieces[^1].Source.End, false), 9);
-        Assert.Equal(0, PageSeek(timeline, story.Seek(openEnd, false)), 9);
+        Assert.Equal(0, timeline.MapTime(story.SourceAt(openEnd, false)), 9);
+        foreach (var position in new[] { openEnd, openEnd + Frame })
+        {
+            var seek = story.Seek(position, false);
+            Assert.Equal(story.Boundary(true), (seek.Source, Assert.NotNull(seek.Edited)));
+            Assert.Equal(timeline.Duration, PageSeek(timeline, seek), 9);
+            Assert.Equal(openEnd, story.Playhead(seek.Source, false, seek.Edited), 9);
+        }
         // Go to Out went by source: the take's end lands at the end of part 1, the latest source, mid-story. Go to In's source 0 drew
         // the playhead at part 2, the earliest source, while the preview went to 0.
         Assert.InRange(timeline.MapTime(model.ProjectClockDuration), Frame, timeline.Duration - Frame);
@@ -275,12 +285,12 @@ public sealed class TimelinePrecisionTests
     {
         var model = Model();
         model.SetExactRange(12.4, 13.5, 12.4);
-        Assert.True(model.ExtendTimelineSelection(16.42, exact: true));
+        Assert.True(model.ExtendTimelineSelection(16.42, exact: true, time => time, false, 48000, null));
         var range = Assert.IsType<TimelineExactRange>(model.ExactRange);
         Assert.Equal(12.4, range.Start, 6);
         Assert.Equal(493, range.End * 30, 6);
         Assert.Equal((model.Index("t13"), model.Index("t15")), (model.SelectionStart, model.SelectionEnd));
-        Assert.True(model.ExtendTimelineSelection(18.7, exact: false));
+        Assert.True(model.ExtendTimelineSelection(18.7, exact: false, time => time, false, 48000, null));
         Assert.Null(model.ExactRange);
         // Word grain: In snaps to word 12's start, Out to word 18's end.
         Assert.Equal((model.Index("t12"), model.Index("t18")), (model.SelectionStart, model.SelectionEnd));
@@ -605,10 +615,10 @@ public sealed class TimelinePrecisionTests
         {
             ("O in the first part", 0, 0, 3, (model, story, _) => { model.SourceTime = story.SourceAt(3, true); Assert.True(model.SetExactRangeEdge(false)); }),
             ("A drag from the first part's start", 0, 0, 3, (model, story, plan) =>
-                Assert.True(model.SetExactRangeByDrag(0, 3, story.Duration(true), time => story.SourceAt(time, true), true, plan.SampleRate))),
+                Assert.True(model.SetExactRangeByDrag(0, 3, story.Duration(true), time => story.SourceAt(time, true), true, plan.SampleRate, story))),
             ("I in the second part", 1, 8, 10, (model, story, _) => { model.SourceTime = story.SourceAt(8, true); Assert.True(model.SetExactRangeEdge(true)); }),
             ("A drag to the second part's end", 1, 8, 10, (model, story, plan) =>
-                Assert.True(model.SetExactRangeByDrag(8, 10, story.Duration(true), time => story.SourceAt(time, true), true, plan.SampleRate))),
+                Assert.True(model.SetExactRangeByDrag(8, 10, story.Duration(true), time => story.SourceAt(time, true), true, plan.SampleRate, story))),
         };
         foreach (var (caseName, index, from, to, mark) in cases)
         {
@@ -685,7 +695,7 @@ public sealed class TimelinePrecisionTests
         }
 
         static bool Drag(EditorViewModel model, TimelineStory story, double anchor, double head, bool edited, double rate) =>
-            model.SetExactRangeByDrag(anchor, head, story.Duration(edited), time => story.SourceAt(time, edited), edited, rate);
+            model.SetExactRangeByDrag(anchor, head, story.Duration(edited), time => story.SourceAt(time, edited), edited, rate, story);
     }
 
     /// <summary>With the playhead on a part's first sample, which ends the part that touches it in the take (Home, or a seam where
@@ -716,6 +726,62 @@ public sealed class TimelinePrecisionTests
             Assert.True(range.Start >= part.Start - 1e-6 && range.Start - part.Start < Frame && range.End <= part.End + 1e-6 && part.End - range.End < Frame,
                 $"{name}: {range} for {part}");
         }
+    }
+
+    /// <summary>Words 25–29 (B, take 24.9–29.9) play before words 20–24 (A, 19.9–24.9). A drag across the seam keeps the anchor's side
+    /// of it on the axis: from Edited 4 into A it marks B from the anchor to B's end, never B's start to the anchor, which is where the
+    /// head lies in the take.</summary>
+    [Fact]
+    public void ADragAcrossABackwardSeamKeepsTheAnchorsSideOfThePart()
+    {
+        foreach (var edited in new[] { true, false })
+        {
+            var (model, plan, _, story, parts) = Story(0, 48000, "BA");
+            Assert.True(model.SetExactRangeByDrag(4, 6, story.Duration(edited), time => story.SourceAt(time, edited), edited, plan.SampleRate, story));
+            var range = Assert.IsType<TimeRange>(model.ExactRangeSource);
+            Assert.Equal(28.9, range.Start, 6);
+            Assert.Equal(parts[0].End, range.End, 6);
+            Assert.True(model.SetExactRangeByDrag(6, 4, story.Duration(edited), time => story.SourceAt(time, edited), edited, plan.SampleRate, story));
+            range = Assert.IsType<TimeRange>(model.ExactRangeSource);
+            Assert.Equal(parts[1].Start, range.Start, 6);
+            Assert.Equal(20.9, range.End, 6);
+        }
+    }
+
+    /// <summary>At 30 fps the parts meet at 24.925 s, off the frame grid. A drag shorter than a frame at A's end (Edited 10) grows In
+    /// backward inside A rather than Out into B, and at B's start (Edited 0) grows Out forward inside B.</summary>
+    [Fact]
+    public void ADragShorterThanAFrameAtAPartsEdgeGrowsInsideThePart()
+    {
+        var (model, plan, _, story, parts) = Story(0.025, 48000, "BA");
+        Assert.Equal(24.925, parts[1].End, 6);
+        double Source(double time) => story.SourceAt(time, true);
+        Assert.True(model.SetExactRangeByDrag(9.996, 10, story.Duration(true), Source, true, plan.SampleRate, story));
+        var range = Assert.IsType<TimeRange>(model.ExactRangeSource);
+        Assert.Equal(24.925, range.End, 6);
+        Assert.Equal(24.925 - Frame, range.Start, 6);
+        Assert.True(model.SetExactRangeByDrag(0, 0.004, story.Duration(true), Source, true, plan.SampleRate, story));
+        range = Assert.IsType<TimeRange>(model.ExactRangeSource);
+        Assert.Equal(24.925, range.Start, 6);
+        Assert.Equal(24.925 + Frame, range.End, 6);
+    }
+
+    /// <summary>Parts A (words 10–12), B (20–22) and C (30–32) play B, A, C: a word selection from A to C keeps B too, which plays first,
+    /// so Play range starts at the story's start rather than at A.</summary>
+    [Fact]
+    public void PlayRangeForWordsAcrossReorderedPartsStartsWhereTheFirstOfThemPlays()
+    {
+        var model = Model();
+        var story = model.Project.Edits.Clips[0] with
+        {
+            StartWordId = "t10", EndWordId = "t32", Parts = [new("B", "t20", "t22"), new("A", "t10", "t12"), new("C", "t30", "t32")]
+        };
+        model = new(model.Project with { Edits = model.Project.Edits with { Clips = [story], CutWordIds = [] } });
+        model.Select(model.Index("t10")); model.Select(model.Index("t32"), true);
+        var timeline = new RenderTimeline.Legacy(TimelineLayout.Plan(model));
+        var play = Assert.IsType<(double Start, double Stop)>(EditorViewModel.TimelineRangePlayback(timeline, Assert.IsType<TimeRange>(model.TimelineActionRange)));
+        Assert.Equal(0, play.Start, 9);
+        Assert.Equal(timeline.MapEndTime(model.Words[model.Index("t32")].End), play.Stop, 9);
     }
 
     /// <summary>A story of the parts <paramref name="layout"/> names in play order (A is words 20–24, B 25–29, C 30–34, D 35–39),

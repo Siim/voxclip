@@ -182,14 +182,26 @@ internal sealed class TimelineStory
     /// <summary>An exact seek to <paramref name="position"/> on the axis (Home and End, a frame step, the slider, an exact scrub). On
     /// Edited it goes to that edited time, clamped to the story, with its source kept only as the editor's source time: a part can end
     /// on the source sample another part starts on, so mapping back through source can land in that part (the end of a story whose
-    /// touching parts play in reverse would wrap to 0). Show cuts goes by the source there, and so does Edited until the story runs on
-    /// the preview's clock (<see cref="PreviewClock"/>): an edited time on the plan's clock would put the preview off by a take's
-    /// change in length.</summary>
+    /// touching parts play in reverse would wrap to 0). Show cuts goes to the source there, with the edited time where it plays in the
+    /// part shown there (where a cut there closes), so neither the preview nor the playhead lands in a part that shares that source
+    /// sample or plays the source before a cut. Both go by source alone until the story runs on the preview's clock
+    /// (<see cref="PreviewClock"/>): an edited time on the plan's clock would put the preview off by a take's change in length. The output's
+    /// start is the one edited time every clock shares, so Show cuts keeps it off the preview's clock (a click in a cut at the story's head
+    /// would map through source to where that source plays, which can be the story's end). At or past the right edge on Show cuts, or on
+    /// Edited off the preview's clock, the seek is End's (<see cref="Boundary"/>).</summary>
     internal (double Source, double? Edited) Seek(double position, bool closesCuts)
     {
-        if (!closesCuts) return (SourceAt(position, false), null);
-        var edited = Math.Clamp(double.IsFinite(position) ? position : 0, 0, Duration(true));
-        return (SourceAt(edited, true), PreviewClock is null ? null : edited);
+        if (double.IsNaN(position)) position = 0;
+        if (position >= Duration(closesCuts) && (!closesCuts || PreviewClock is null)) return Boundary(true);
+        if (!closesCuts)
+        {
+            var source = SourceAt(position, false);
+            var shown = PartAt(position, false) is not { } part ? -1 : Array.FindIndex(edited, band => band.Part.Number - 1 == part);
+            double? plays = shown < 0 ? null : Display(shown, source, true);
+            return (source, PreviewClock is not null || plays <= 0 ? plays : null);
+        }
+        var at = Math.Clamp(position, 0, Duration(true));
+        return (SourceAt(at, true), PreviewClock is null ? null : at);
     }
 
     /// <summary>Home and End, Go to In and Go to Out: the output's own ends on either axis. The end's edited time is past every clock,
@@ -198,17 +210,21 @@ internal sealed class TimelineStory
         end ? (SourceAt(Duration(true), true), double.PositiveInfinity) : (SourceAt(0, true), 0);
 
     /// <summary>Where the playhead draws for <paramref name="source"/>: at <paramref name="edited"/> (the last exact seek's or the
-    /// preview's edited time, clamped to the story) while that time still plays <paramref name="source"/>, on Show cuts in the part
-    /// that plays there, else where the source shows.</summary>
+    /// preview's edited time, clamped to the story) while that time still plays <paramref name="source"/>, or is where a cut holding it
+    /// in the part playing there closes (a Show cuts click in a cut first word, whose source can end the part that touches it in the
+    /// take), on Show cuts in that part; else where the source shows.</summary>
     internal double Playhead(double source, bool closesCuts, double? edited)
     {
-        if (edited is { } value && !double.IsNaN(value) && Bands(true).Count > 0)
+        if (edited is { } value && !double.IsNaN(value) && this.edited.Length > 0)
         {
             var at = Math.Clamp(value, 0, Duration(true));
-            if (Math.Abs(SourceAt(at, true) - source) < 1e-3)
+            var shown = Array.FindIndex(this.edited, band => at < band.Range.End) is var found and >= 0 ? found : this.edited.Length - 1;
+            var index = this.edited[shown].Part.Number - 1;
+            var sample = 1 / rendering.SampleRate;
+            if (Math.Abs(SourceAt(at, true) - source) < 1e-3 ||
+                sources[index].Start - sample <= source && source <= sources[index].End + sample && Math.Abs(Display(shown, source, true) - at) <= sample)
             {
                 if (closesCuts) return at;
-                var index = (Bands(true).FirstOrDefault(band => at < band.Range.End) ?? Bands(true)[^1]).Part.Number - 1;
                 return open[index].Range.Start + Math.Clamp(source - sources[index].Start, 0, sources[index].End - sources[index].Start);
             }
         }

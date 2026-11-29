@@ -4170,6 +4170,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private reduce
 member VoxClip.App.ViewModels.EditorViewModel :: field private savedJson
 member VoxClip.App.ViewModels.EditorViewModel :: field private savedPaidScopesMemo
 member VoxClip.App.ViewModels.EditorViewModel :: field private savedProject
+member VoxClip.App.ViewModels.EditorViewModel :: field private scopePlanCache
 member VoxClip.App.ViewModels.EditorViewModel :: field private selectedPartId
 member VoxClip.App.ViewModels.EditorViewModel :: field private selectionAnchor
 member VoxClip.App.ViewModels.EditorViewModel :: field private selectionEnd
@@ -4214,7 +4215,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal DescribeHarness
 member VoxClip.App.ViewModels.EditorViewModel :: method internal DismissHarnessProposal(VoxClip.Core.Services.Project.HarnessProposal,string,int)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal EndUndoGroup()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ExportStatus(string)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal ExtendTimelineSelection(double,bool)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal ExtendTimelineSelection(double,bool,System.Func`2<double,double>,bool,double,VoxClip.App.ViewModels.TimelineStory)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal FinishPartPick()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal FollowRecording(int)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal HandleRecordingVersionKey(VoxClip.App.ViewModels.RecordingVersionKey,System.Action`1<VoxClip.App.ViewModels.RecordingAudition>,System.Action)
@@ -4284,9 +4285,9 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal SelectPart(stri
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SelectRecordingVersion(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetCutEdgeLevels(string,VoxClip.Core.Domain.Transcript.AudioEnvelope)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetCutEdgePaidRoot(string)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExactRange(double,double,double)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExactRangeByDrag(double,double,double,System.Func`2<double,double>,bool,double)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExactRangeEdge(bool,System.Nullable`1<int>)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExactRange(double,double,double,System.Nullable`1<int>)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExactRangeByDrag(double,double,double,System.Func`2<double,double>,bool,double,VoxClip.App.ViewModels.TimelineStory)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExactRangeEdge(bool,System.Nullable`1<int>,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExportActivity(VoxClip.Core.Domain.Shared.ExportTarget,VoxClip.App.ViewModels.ClipExportState,System.Nullable`1<double>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExportRecords(System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.ExportRecord>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetOtherRecordingLinesExpanded(bool)
@@ -4464,8 +4465,10 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private SetSelectionIndi
 member VoxClip.App.ViewModels.EditorViewModel :: method private SnapToScopeWords(VoxClip.Core.Domain.Shared.TimeRange,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method private StartClaudeMode()
 member VoxClip.App.ViewModels.EditorViewModel :: method private SyncProject()
+member VoxClip.App.ViewModels.EditorViewModel :: method private TimelineKeptSpan(VoxClip.Core.Domain.Shared.TimeRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method private TimelineRangePlays(VoxClip.Core.Domain.Shared.TimeRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method private TimelineScopeBounds(double)
+member VoxClip.App.ViewModels.EditorViewModel :: method private TimelineScopePlan()
 member VoxClip.App.ViewModels.EditorViewModel :: method private TimelineScopeRanges()
 member VoxClip.App.ViewModels.EditorViewModel :: method private TimelineScopeSpans()
 member VoxClip.App.ViewModels.EditorViewModel :: method private TrackedAsync(VoxClip.Core.Domain.Autopilot.AskClaudeAnswer,VoxClip.Core.Domain.Autopilot.IAskClaudeVision,System.Threading.CancellationToken)
