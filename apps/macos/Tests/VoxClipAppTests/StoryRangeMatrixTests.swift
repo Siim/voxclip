@@ -56,7 +56,13 @@ private struct MatrixLayout: CustomStringConvertible {
     /// The words cut inside source part `index`: its first or last.
     func edgeCuts(_ index: Int) -> [Int] { edges == .heads ? [words(index).first] : edges == .tails ? [words(index).last] : [] }
     var cutWords: [Int] {
-        (touching ? [] : (0..<(order.count - 1)).flatMap { [14 + 6 * $0, 15 + 6 * $0] }) + order.indices.flatMap(edgeCuts)
+        // Plain loops: hosted Xcode 26 could not type-check the one-expression form in time.
+        var result: [Int] = []
+        if !touching {
+            for gap in 0..<(order.count - 1) { result += [14 + 6 * gap, 15 + 6 * gap] }
+        }
+        for index in order.indices { result += edgeCuts(index) }
+        return result
     }
 
     static let all: [MatrixLayout] = {
