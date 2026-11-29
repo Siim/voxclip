@@ -4254,10 +4254,12 @@ member VoxClip.App.ViewModels.EditorTabs :: method public Pin(string)
 member VoxClip.App.ViewModels.EditorTabs :: method public Reconcile(System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.ClipRow>)
 member VoxClip.App.ViewModels.EditorTabs :: method public get_ActiveClipId()
 member VoxClip.App.ViewModels.EditorTabs :: method public get_Items()
+member VoxClip.App.ViewModels.EditorUndoGroup :: method internal get_DeferredLook()
 member VoxClip.App.ViewModels.EditorUndoGroup :: method internal get_Interrupted()
 member VoxClip.App.ViewModels.EditorUndoGroup :: method internal get_Name()
 member VoxClip.App.ViewModels.EditorUndoGroup :: method internal get_OwnsEdits()
 member VoxClip.App.ViewModels.EditorUndoGroup :: method internal get_Top()
+member VoxClip.App.ViewModels.EditorUndoGroup :: method internal set_DeferredLook(VoxClip.App.ViewModels.MakeItDeferredLook)
 member VoxClip.App.ViewModels.EditorUndoGroup :: method internal set_Interrupted(bool)
 member VoxClip.App.ViewModels.EditorUndoGroup :: method internal set_OwnsEdits(bool)
 member VoxClip.App.ViewModels.EditorUndoGroup :: method internal set_Top(object)
@@ -4334,6 +4336,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private scopePlanCache
 member VoxClip.App.ViewModels.EditorViewModel :: field private selectedPartId
 member VoxClip.App.ViewModels.EditorViewModel :: field private selectionAnchor
 member VoxClip.App.ViewModels.EditorViewModel :: field private selectionEnd
+member VoxClip.App.ViewModels.EditorViewModel :: field private seriesLookHistory
 member VoxClip.App.ViewModels.EditorViewModel :: field private sourceTime
 member VoxClip.App.ViewModels.EditorViewModel :: field private speechProject
 member VoxClip.App.ViewModels.EditorViewModel :: field private speechState
@@ -4433,7 +4436,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingVoiceR
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RemovePart(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RemoveRecording(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RemoveRecordingReason(string)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal ReplaceProject(VoxClip.Core.Domain.Shared.Project,string)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal ReplaceProject(VoxClip.Core.Domain.Shared.Project,string,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RequireLegacyRendering(VoxClip.Core.Domain.Editing.EditState)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RestoreExactRange(VoxClip.App.ViewModels.TimelineExactRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ResumeEditing()
@@ -4539,9 +4542,10 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private AddRecordingPart
 member VoxClip.App.ViewModels.EditorViewModel :: method private AfterFindAsync(System.Threading.Tasks.Task,int)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Announce(bool,System.Func`1<string>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ApplyBatch(System.Collections.Generic.IEnumerable`1<VoxClip.Core.Domain.Editing.EditOperation>,string)
-member VoxClip.App.ViewModels.EditorViewModel :: method private ApplyPlanAsync(VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItRun,VoxClip.App.ViewModels.MakeItServices)
-member VoxClip.App.ViewModels.EditorViewModel :: method private ApplyPlannedAsync(VoxClip.App.ViewModels.MakeItRun,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.Core.Domain.Autopilot.WordSpan,VoxClip.App.ViewModels.MakeItServices,VoxClip.Core.Domain.Autopilot.ClaudeModeClock,int)
+member VoxClip.App.ViewModels.EditorViewModel :: method private ApplyPlanAsync(VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItRun,VoxClip.App.ViewModels.MakeItServices,bool)
+member VoxClip.App.ViewModels.EditorViewModel :: method private ApplyPlannedAsync(VoxClip.App.ViewModels.MakeItRun,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.Core.Domain.Autopilot.WordSpan,VoxClip.App.ViewModels.MakeItServices,VoxClip.Core.Domain.Autopilot.ClaudeModeClock,int,VoxClip.App.ViewModels.MakeItDeferredLook)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ApplyRecordingEdit(VoxClip.Core.Domain.Editing.RecordingEdit,string,string,VoxClip.Core.Domain.Shared.Project,System.Func`2<VoxClip.Core.Domain.Editing.RecordingEditResult+Applied,string>)
+member VoxClip.App.ViewModels.EditorViewModel :: method private ApplySeriesLook(VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItRun,VoxClip.App.ViewModels.MakeItDeferredLook,VoxClip.App.ViewModels.MakeItSeriesLookHistory)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ApplyVoiceLabCore(VoxClip.Core.Domain.VoiceLab.VoiceLabEditCommand,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.EditOperation>,VoxClip.Core.Domain.VoiceLab.VoiceLabOutputScope,string,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.VoiceLab.VoiceLabRateSample>>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private AskClaudeEffectEntry(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private AskClaudeNotify()
@@ -4564,7 +4568,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private EffectLabel(Syst
 member VoxClip.App.ViewModels.EditorViewModel :: method private Element(System.Text.Json.Nodes.JsonObject)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Fail(VoxClip.App.ViewModels.MakeItRun,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FindTrimTarget(VoxClip.Core.Domain.Shared.TimeRange)
-member VoxClip.App.ViewModels.EditorViewModel :: method private FinishAsync(VoxClip.App.ViewModels.MakeItRun,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItServices)
+member VoxClip.App.ViewModels.EditorViewModel :: method private FinishAsync(VoxClip.App.ViewModels.MakeItRun,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItServices,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FinishClaudeModeAsync()
 member VoxClip.App.ViewModels.EditorViewModel :: method private Followed(VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation)
 member VoxClip.App.ViewModels.EditorViewModel :: method private IndexOfSpeechStart(int)
@@ -4586,7 +4590,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private MakeItParts(VoxC
 member VoxClip.App.ViewModels.EditorViewModel :: method private MakeItPictureRowsAsync(VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItRun)
 member VoxClip.App.ViewModels.EditorViewModel :: method private MakeItScreenOptions(VoxClip.App.ViewModels.MakeItFrameRecord,VoxClip.App.ViewModels.MakeItRun)
 member VoxClip.App.ViewModels.EditorViewModel :: method private MakeItShownRequest()
-member VoxClip.App.ViewModels.EditorViewModel :: method private MakeItStep(VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItRun,VoxClip.Core.Domain.Shared.Project&,VoxClip.App.ViewModels.MakeItStyle)
+member VoxClip.App.ViewModels.EditorViewModel :: method private MakeItStep(VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItRun,VoxClip.Core.Domain.Shared.Project&,VoxClip.App.ViewModels.MakeItStyle,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method private MakeItStopped(VoxClip.App.ViewModels.MakeItRun)
 member VoxClip.App.ViewModels.EditorViewModel :: method private MakeItToneRow(VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItRun,System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.MakeItRow>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private MakeItVoiceCap(string)
@@ -4958,20 +4962,24 @@ member VoxClip.App.ViewModels.EditorViewModel :: method public set_Tones(VoxClip
 member VoxClip.App.ViewModels.EditorViewModel+History :: method private .ctor(VoxClip.App.ViewModels.EditorViewModel+History)
 member VoxClip.App.ViewModels.EditorViewModel+History :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.ViewModels.EditorViewModel+History :: method private get_EqualityContract()
-member VoxClip.App.ViewModels.EditorViewModel+History :: method public .ctor(VoxClip.Core.Domain.Editing.EditState,VoxClip.Core.Domain.Shared.Project,bool,string)
-member VoxClip.App.ViewModels.EditorViewModel+History :: method public Deconstruct(VoxClip.Core.Domain.Editing.EditState&,VoxClip.Core.Domain.Shared.Project&,bool&,string&)
+member VoxClip.App.ViewModels.EditorViewModel+History :: method public .ctor(VoxClip.Core.Domain.Editing.EditState,VoxClip.Core.Domain.Shared.Project,bool,string,System.Nullable`1<System.Guid>,System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.MakeItDeferredLook>)
+member VoxClip.App.ViewModels.EditorViewModel+History :: method public Deconstruct(VoxClip.Core.Domain.Editing.EditState&,VoxClip.Core.Domain.Shared.Project&,bool&,string&,System.Nullable`1<System.Guid>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.MakeItDeferredLook>&)
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public Equals(VoxClip.App.ViewModels.EditorViewModel+History)
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public Equals(object)
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public GetHashCode()
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public ToString()
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public get_ActionName()
+member VoxClip.App.ViewModels.EditorViewModel+History :: method public get_DeferredLooks()
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public get_IsDirty()
+member VoxClip.App.ViewModels.EditorViewModel+History :: method public get_LookSeriesId()
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public get_Project()
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public get_State()
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public op_Equality(VoxClip.App.ViewModels.EditorViewModel+History,VoxClip.App.ViewModels.EditorViewModel+History)
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public op_Inequality(VoxClip.App.ViewModels.EditorViewModel+History,VoxClip.App.ViewModels.EditorViewModel+History)
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public set_ActionName(string)
+member VoxClip.App.ViewModels.EditorViewModel+History :: method public set_DeferredLooks(System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.MakeItDeferredLook>)
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public set_IsDirty(bool)
+member VoxClip.App.ViewModels.EditorViewModel+History :: method public set_LookSeriesId(System.Nullable`1<System.Guid>)
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public set_Project(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public set_State(VoxClip.Core.Domain.Editing.EditState)
 member VoxClip.App.ViewModels.EditorViewModel+InlineProgress`1 :: method public .ctor(System.Action`1<!0>)
@@ -5394,6 +5402,15 @@ member VoxClip.App.ViewModels.MakeItController :: method public get_ToneOverride
 member VoxClip.App.ViewModels.MakeItController :: method public set_Services(VoxClip.App.ViewModels.MakeItServices)
 member VoxClip.App.ViewModels.MakeItController :: method public set_ShownClipId(string)
 member VoxClip.App.ViewModels.MakeItController :: method public set_ToneOverride(string)
+member VoxClip.App.ViewModels.MakeItDeferredLook :: method internal get_After()
+member VoxClip.App.ViewModels.MakeItDeferredLook :: method internal get_Before()
+member VoxClip.App.ViewModels.MakeItDeferredLook :: method internal get_ClipId()
+member VoxClip.App.ViewModels.MakeItDeferredLook :: method internal get_HasUndoStep()
+member VoxClip.App.ViewModels.MakeItDeferredLook :: method internal get_Operation()
+member VoxClip.App.ViewModels.MakeItDeferredLook :: method internal set_After(VoxClip.Core.Domain.Clips.ClipColorState)
+member VoxClip.App.ViewModels.MakeItDeferredLook :: method internal set_HasUndoStep(bool)
+member VoxClip.App.ViewModels.MakeItDeferredLook :: method internal set_Operation(VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation)
+member VoxClip.App.ViewModels.MakeItDeferredLook :: method public .ctor(string,VoxClip.Core.Domain.Clips.ClipColorState)
 member VoxClip.App.ViewModels.MakeItFrameAi :: method private .ctor(VoxClip.App.ViewModels.MakeItFrameAi)
 member VoxClip.App.ViewModels.MakeItFrameAi :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.ViewModels.MakeItFrameAi :: method private get_EqualityContract()
@@ -5931,6 +5948,9 @@ member VoxClip.App.ViewModels.MakeItRun :: method public get_Running()
 member VoxClip.App.ViewModels.MakeItRun :: method public get_Seconds()
 member VoxClip.App.ViewModels.MakeItRun :: method public get_Spent()
 member VoxClip.App.ViewModels.MakeItRun :: method public get_VoiceSpent()
+member VoxClip.App.ViewModels.MakeItSeriesLookHistory :: method internal get_Active()
+member VoxClip.App.ViewModels.MakeItSeriesLookHistory :: method internal get_Id()
+member VoxClip.App.ViewModels.MakeItSeriesLookHistory :: method public .ctor()
 member VoxClip.App.ViewModels.MakeItServices :: method internal get_Assets()
 member VoxClip.App.ViewModels.MakeItServices :: method internal set_Assets(VoxClip.App.ViewModels.PlanAssetServices)
 member VoxClip.App.ViewModels.MakeItServices :: method private .ctor(VoxClip.App.ViewModels.MakeItServices)
@@ -10783,6 +10803,7 @@ type VoxClip.App.ViewModels.LocalTranscriptionRoute
 type VoxClip.App.ViewModels.MakeItBudget
 type VoxClip.App.ViewModels.MakeItChange
 type VoxClip.App.ViewModels.MakeItController
+type VoxClip.App.ViewModels.MakeItDeferredLook
 type VoxClip.App.ViewModels.MakeItFrameAi
 type VoxClip.App.ViewModels.MakeItFrameBilling
 type VoxClip.App.ViewModels.MakeItFrameBilling+Free
@@ -10818,6 +10839,7 @@ type VoxClip.App.ViewModels.MakeItRewriteResult+Voiced
 type VoxClip.App.ViewModels.MakeItRow
 type VoxClip.App.ViewModels.MakeItRowKind
 type VoxClip.App.ViewModels.MakeItRun
+type VoxClip.App.ViewModels.MakeItSeriesLookHistory
 type VoxClip.App.ViewModels.MakeItServices
 type VoxClip.App.ViewModels.MakeItStyle
 type VoxClip.App.ViewModels.MediaTile

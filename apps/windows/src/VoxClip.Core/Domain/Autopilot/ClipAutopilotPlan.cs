@@ -477,6 +477,17 @@ public sealed record ClipAutopilotMoment(int StartWord, int EndWord, string Titl
 /// <summary>A whole video made into a series, or the plans of a <c>clips</c> request: ranked best first, never overlapping.</summary>
 public sealed record ClipAutopilotSeries(IReadOnlyList<ClipAutopilotPlan> Plans, IReadOnlyList<ClipAutopilotMoment> Moments, IReadOnlyList<ClipAutopilotPlan.Repair> Repairs)
 {
+    [System.Text.Json.Serialization.JsonIgnore]
+    internal IReadOnlyList<int> InputIndices { get; init; } = [];
+
+    /// <summary>The final plan for the same input index used by the streaming progress events.</summary>
+    public ClipAutopilotPlan? PlanAtInputIndex(int index)
+    {
+        for (var rank = 0; rank < InputIndices.Count && rank < Plans.Count; rank++)
+            if (InputIndices[rank] == index) return Plans[rank];
+        return null;
+    }
+
     /// <summary>One plan, no moments, no repairs.</summary>
     public ClipAutopilotSeries(IReadOnlyList<ClipAutopilotPlan> plans) : this(plans, [], []) { }
 }

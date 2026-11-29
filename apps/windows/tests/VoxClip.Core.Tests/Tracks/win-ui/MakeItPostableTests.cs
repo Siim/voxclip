@@ -459,7 +459,7 @@ public sealed class MakeItPostableTests
             Series = _ => new([Plan() with
             {
                 ClipLookChoice = ClipAutopilotPlan.Look.Original,
-                Repairs = [new("look", false, "unknown look “Neon”; original")],
+                Repairs = [new("lookUnavailable", false, "unknown look “Neon”; original")],
             }], [], []),
         };
         var run = await RunAsync(editor, stub);
@@ -516,6 +516,94 @@ public sealed class MakeItPostableTests
         pinned.MakeIt.Services = new Stub().Services();
         var tone = Assert.IsType<ClipAutopilotTone.Fixed>(pinned.MakeItRequest("c1")!.Tone);
         Assert.Equal("viral-youtuber", tone.Tone.Id);
+    }
+
+    private sealed class SeriesLookConnector(string winner) : ILlmConnector
+    {
+        public ConnectorId Id => ConnectorId.Ollama;
+        public Task<ConnectorStatus> GetStatusAsync(CancellationToken ct) => Task.FromResult<ConnectorStatus>(new ConnectorStatus.Ready());
+        public Task<IReadOnlyList<LlmModel>> GetModelsAsync(bool refresh, CancellationToken ct) => Task.FromResult<IReadOnlyList<LlmModel>>([]);
+        public Task<int?> GetContextTokensAsync(string model, CancellationToken ct) => Task.FromResult<int?>(128_000);
+        public Task<RawCompletion> SendAsync(LlmRequest request, string model, CancellationToken ct)
+        {
+            var span = System.Text.RegularExpressions.Regex.Match(request.Instruction, @"from word (\d+) to word (\d+)");
+            var start = int.Parse(span.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            var end = int.Parse(span.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+            var middle = start == 20;
+            var reply = $$"""
+                {"parts":[{"startWord":{{start}},"endWord":{{end}}}],"kind":"stretch","not_in_take":"",
+                 "title":"Series clip","hook":"","postText":"Series clip.","score":{{9 - start / 20}},"verdict":"post","scoreReason":"",
+                 "captionStyle":"vox-bold","captionReason":"","captionFont":"Roboto","captionWeight":900,"captionCase":"upper","wordsPerCaption":3,
+                 "look":"{{(middle ? "warmPrint" : winner)}}","lookAmount":{{(middle ? 85 : 80)}},"lookFix":false,
+                 "lookReason":"{{(middle ? "The film look" : "The series light")}}","lookAlternatives":["airy"],
+                 "corrections":[],"cuts":[],"pauseCuts":[],"rewrites":[],"tone":"none","toneSummary":"","lengthReason":"",
+                 "speed":1,"speedReason":"","zooms":[],"music":[],"musicPick":0,"musicTrackId":"","questions":[],
+                 "frames":{"blur":[],"cover":{"id":"","reason":""} } }
+                """;
+            return Task.FromResult(new RawCompletion(reply, null, model, new StopKind.Complete(), null, null));
+        }
+    }
+
+    private sealed class NoSeriesKeys : IKeyProvider
+    {
+        public Task<string?> GetKeyAsync(string account, CancellationToken ct) => throw new InvalidOperationException("No key reads allowed");
+    }
+
+    [Theory]
+    [InlineData("goldenHour", "Claude chose Golden Hour at 80%")]
+    [InlineData("original", "Claude chose As filmed")]
+    public async Task StreamedSeriesUsesTheAssembledLookAndItsUndo(string winner, string label)
+    {
+        var source = RewriteAutoFixTests.Editor().Project;
+        var ids = new[] { "s1", "s2", "s3" };
+        var clips = new[] { 0, 20, 40 }.Select((start, index) =>
+            new ClipRange(ids[index], "w" + start, "w" + (start + 9), null, ClipOrigin.Ai, "r1", index, false)).ToArray();
+        var project = source with
+        {
+            Ai = new([Result(clips.Select((clip, index) => new AiClip("Clip", "", 9 - index, clip.StartWordId, clip.EndWordId)).ToArray())]),
+            Edits = source.Edits with { Clips = clips },
+        };
+        var before = ids.Select((_, index) => new ClipColorState(ClipLook.Warm, new(0, 0, 0, 15 + index),
+            new() { Preset = "warmPrint", Amount = 40 + index, Exposure = 12 + index })).ToArray();
+        for (var index = 0; index < ids.Length; index++) project = before[index].SettingOn(ids[index], project);
+        var editor = new EditorViewModel(project);
+        var catalog = LlmCatalog.Load(Root);
+        var connector = new SeriesLookConnector(winner);
+        var planner = new ClipAutopilotService(new LlmRunner(new NoSeriesKeys(), catalog, new Redactor()), catalog, Root);
+        var services = new Stub().Services();
+        editor.MakeIt.Services = services with
+        {
+            Plan = async (request, progress, _, ct) =>
+                (await planner.PlanAsync(request, connector, "fixture", progress: progress.Report, ct: ct)).Series,
+        };
+        Assert.True(editor.MakeTopPostable(3));
+        await editor.MakeIt.WaitForSeriesAsync();
+        Assert.All(ids, id => Assert.Equal(MakeItPhase.Ready, editor.MakeIt.Run(id)?.Phase));
+
+        ClipColorState Colour(string id) => ClipColorState.Of(ClipControlsProject.Controls(id, editor.Project)!);
+        var expected = ids.Select(id => ClipColorState.Of(ClipControlsProject.Controls(id, project)!.WithLook(services.Looks!.Look(winner)!, 80))).ToArray();
+        Assert.Equal(expected, ids.Select(Colour));
+        for (var index = 0; index < ids.Length; index++)
+        {
+            Assert.True(editor.SetScope(ids[index]) || editor.Picture.ClipId == ids[index]);
+            Assert.Equal(winner, editor.Picture.Pick?.LookId);
+            var run = editor.MakeIt.Run(ids[index])!;
+            var row = Assert.Single(run.Rows, item => item.Change == MakeItChange.Look);
+            Assert.Equal((label, "The series light", true), (row.Text, row.Detail, row.Undoable));
+            Assert.NotEmpty(row.Options);
+            Assert.Equal(winner != "original", row.Options.Contains("70%"));
+            Assert.True(editor.MakeItUndo(row.Id, run));
+            Assert.Equal(before[index], Colour(ids[index]));
+        }
+        foreach (var _ in ids) editor.Undo();
+        Assert.Equal(expected, ids.Select(Colour));
+        for (var count = ids.Length - 1; count >= 0; count--)
+        {
+            editor.Undo();
+            Assert.Equal(count, ids.Select((id, index) => Colour(id) == expected[index]).Count(matches => matches));
+        }
+        Assert.Equal(before, ids.Select(Colour));
+        Assert.False(editor.CanUndo);
     }
 
     [Fact]

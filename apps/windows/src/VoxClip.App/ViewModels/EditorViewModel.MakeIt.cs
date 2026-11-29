@@ -19,15 +19,33 @@ internal sealed class EditorUndoGroup(string name)
     internal string Name { get; } = name;
     /// <summary>The history entry the group pushed; later changes merge into it while it is still on top.</summary>
     internal object? Top { get; set; }
+    internal MakeItDeferredLook? DeferredLook { get; set; }
     internal bool OwnsEdits { get; set; } = true;
     /// <summary>An undo or redo landed while it was open.</summary>
     internal bool Interrupted { get; set; }
+}
+
+internal sealed class MakeItDeferredLook(string clipId, ClipColorState before)
+{
+    internal string ClipId { get; } = clipId;
+    internal ClipColorState Before { get; } = before;
+    internal ClipColorState? After { get; set; }
+    internal ClipAutopilotOperation? Operation { get; set; }
+    internal bool HasUndoStep { get; set; }
+}
+
+/// <summary>Snapshots taken after a streamed clip's undo step inherit its final colour, but not over a later hand edit.</summary>
+internal sealed class MakeItSeriesLookHistory
+{
+    internal Guid Id { get; } = Guid.NewGuid();
+    internal List<MakeItDeferredLook> Active { get; } = [];
 }
 
 /// <summary>✦ Make it postable (design §6.7), twin of the Mac <c>EditorModel</c> Make it postable extension.</summary>
 public sealed partial class EditorViewModel
 {
     private EditorUndoGroup? undoGroup;
+    private MakeItSeriesLookHistory? seriesLookHistory;
     /// <summary>The runs, the series and the services.</summary>
     public MakeItController MakeIt { get; } = new();
     /// <summary>A run or its review changed: the panel redraws.</summary>
@@ -65,19 +83,24 @@ public sealed partial class EditorViewModel
             var entry = CaptureHistory(group.Name);
             group.Top = entry;
             undo.Push(entry);
+            if (group.DeferredLook is { HasUndoStep: false } look)
+            {
+                look.HasUndoStep = true;
+                seriesLookHistory?.Active.Add(look);
+            }
             return;
         }
         undo.Push(CaptureHistory(actionName));
     }
 
     /// <summary>Replaces the project as one step named <paramref name="name"/> (or the open group's), rebuilding the edit state.</summary>
-    internal bool ReplaceProject(Project next, string name)
+    internal bool ReplaceProject(Project next, string name, bool joinsEarlierUndo = false)
     {
         if (isLeaving || IsReadOnly || state is null || ReferenceEquals(next, project)) return false;
         next = CommittingCutEdges(project, next);
         if (EditingEngine.FromProject(next) is not { } nextState) return false;
         CaptionDrag.Cancel();
-        PushHistory(name);
+        if (!joinsEarlierUndo) PushHistory(name);
         var modifiedAt = now();
         state = nextState;
         project = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
@@ -206,6 +229,9 @@ public sealed partial class EditorViewModel
     private async Task PerformSeriesAsync(MakeItRun[] runs, WordSpan[] spans, ClipAutopilotRequest request, MakeItServices services, ClaudeModeClock? clock)
     {
         var applied = new HashSet<int>();
+        var lookHistory = new MakeItSeriesLookHistory();
+        seriesLookHistory = lookHistory;
+        var deferredLooks = new Dictionary<int, MakeItDeferredLook>();
         var stopped = false;
         // Each clip's frames, from the whole video's pass, just before its send (null without faces: text only, as before).
         var frames = MakeItFrameSource(runs.Select(run => run.ClipId).ToArray());
@@ -244,7 +270,14 @@ public sealed partial class EditorViewModel
                     if (runs[index].Phase == MakeItPhase.Planning) Fail(runs[index], "Claude couldn't plan this clip. Nothing was changed.");
                     continue;
                 }
-                stopped = await ApplyPlannedAsync(runs[index], plan, spans[index], services, clock, index + 1);
+                var run = runs[index];
+                MakeItDeferredLook? look = null;
+                if (ClipControlsProject.Controls(run.ClipId, project) is { } controls)
+                {
+                    look = new(run.ClipId, ClipColorState.Of(controls));
+                    deferredLooks.Add(index, look);
+                }
+                stopped = await ApplyPlannedAsync(run, plan, spans[index], services, clock, index + 1, look);
                 if (stopped) await linked.CancelAsync();
             }
             var (series, error) = await planning;
@@ -260,15 +293,20 @@ public sealed partial class EditorViewModel
             for (var index = 0; index < runs.Length; index++)
             {
                 var run = runs[index];
-                if (applied.Contains(index) || !run.Running) continue;
-                // A plan may tighten its span; it stays inside the span it was asked for.
-                var plan = series!.Plans.FirstOrDefault(plan => spans[index].Contains(plan.StartWord) && spans[index].Contains(plan.EndWord));
+                var plan = series!.PlanAtInputIndex(index) ?? series.Plans.FirstOrDefault(plan => spans[index].Contains(plan.StartWord) && spans[index].Contains(plan.EndWord));
+                if (applied.Contains(index))
+                {
+                    if (plan is not null && deferredLooks.TryGetValue(index, out var look)) ApplySeriesLook(plan, run, look, lookHistory);
+                    continue;
+                }
+                if (!run.Running) continue;
                 if (plan is null) { Fail(run, "Claude couldn't plan this clip. Nothing was changed."); continue; }
                 if (await ApplyPlannedAsync(run, plan, spans[index], services, clock, index + 1)) break;
             }
         }
         finally
         {
+            seriesLookHistory = null;
             foreach (var run in runs.Where(run => run.Running)) run.Phase = MakeItPhase.Stopped;
             MakeIt.SeriesTask = null;
             MakeItNotify();
@@ -277,7 +315,8 @@ public sealed partial class EditorViewModel
 
     /// <summary>Applies one planned clip of a series as its own undo step, kept first, sharing the planner's AI lease with its own Rewrite
     /// steps while the other clips are still planned. True when the run was stopped.</summary>
-    private async Task<bool> ApplyPlannedAsync(MakeItRun run, ClipAutopilotPlan plan, WordSpan span, MakeItServices services, ClaudeModeClock? clock, int clip)
+    private async Task<bool> ApplyPlannedAsync(MakeItRun run, ClipAutopilotPlan plan, WordSpan span, MakeItServices services, ClaudeModeClock? clock, int clip,
+        MakeItDeferredLook? deferredLook = null)
     {
         if (run.Cancelled) { run.Phase = MakeItPhase.Stopped; return true; }
         // A plan may tighten its span; it stays inside the span it was asked for.
@@ -287,15 +326,36 @@ public sealed partial class EditorViewModel
         var reveal = run.Budget is null || ClaudeModeReady.Count == 0;
         if (reveal) MakeIt.ShownClipId = run.ClipId;
         BeginUndoGroup("Make it postable");
+        undoGroup!.DeferredLook = deferredLook;
         try
         {
             if (Clips.FirstOrDefault(item => item.Id == run.ClipId)?.IsSuggested == true) KeepForRowAction(run.ClipId);
             if (reveal) SetScope(run.ClipId);
-            await LlmRuns.SharingAsync(() => FinishAsync(run, plan, services));
+            await LlmRuns.SharingAsync(() => FinishAsync(run, plan, services, series: true));
         }
         finally { EndUndoGroup(); }
         if (run.Phase == MakeItPhase.Ready && clock is not null && started is { } since) clock.Record(ClaudeModeStage.Apply, clip, since);
         return run.Phase == MakeItPhase.Stopped;
+    }
+
+    private void ApplySeriesLook(ClipAutopilotPlan plan, MakeItRun run, MakeItDeferredLook look, MakeItSeriesLookHistory history)
+    {
+        if (run.Phase != MakeItPhase.Ready || isLeaving || IsReadOnly || (look.HasUndoStep && !history.Active.Contains(look))
+            || ClipControlsProject.Controls(run.ClipId, project) is not { } controls || ClipColorState.Of(controls) != look.Before
+            || look.Operation is not { } prior) return;
+        var operation = prior with { Action = new ClipAutopilotAction.Look(run.ClipId, plan.ClipLookChoice), Reason = plan.ClipLookChoice.Reason };
+        var next = project;
+        var (inverse, row) = MakeItStep(operation, plan, run, ref next, MakeItStyle, showOriginalLook: true);
+        if (row is null) return;
+        if (inverse is not null)
+        {
+            if (!ReplaceProject(next, "Make it postable", joinsEarlierUndo: look.HasUndoStep)) return;
+            if (look.HasUndoStep && ClipControlsProject.Controls(run.ClipId, next) is { } after) look.After = ClipColorState.Of(after);
+            run.Inverses[operation.Id] = inverse;
+        }
+        run.Plan = plan;
+        var hookIndex = run.Rows.FindIndex(item => item.Change == MakeItChange.Hook);
+        run.Rows.Insert(hookIndex < 0 ? run.Rows.Count : hookIndex, row);
     }
 
     private static bool Cancelled(Exception exception) =>
@@ -366,7 +426,7 @@ public sealed partial class EditorViewModel
     }
 
     /// <summary>Applies a checked plan as the run's step, inside the undo group the caller opened.</summary>
-    private async Task FinishAsync(MakeItRun run, ClipAutopilotPlan plan, MakeItServices services)
+    private async Task FinishAsync(MakeItRun run, ClipAutopilotPlan plan, MakeItServices services, bool series = false)
     {
         run.Plan = plan;
         MakeIt.Record(plan.Score, plan.Verdict, run.ClipId);
@@ -374,7 +434,7 @@ public sealed partial class EditorViewModel
         run.Phase = MakeItPhase.Applying;
         if (undoGroup is { } group) group.OwnsEdits = true;
         MakeItNotify();
-        await ApplyPlanAsync(plan, run, services);
+        await ApplyPlanAsync(plan, run, services, series);
         if (run.Phase != MakeItPhase.Applying) return;
         var stopped = MakeItStopped(run);
         run.Phase = stopped ? MakeItPhase.Stopped : MakeItPhase.Ready;
@@ -435,7 +495,7 @@ public sealed partial class EditorViewModel
 
     /// <summary>Applies a plan: cuts, corrections, captions, look, speed, hook and post text in one change; then each rewrite in the
     /// creator's voice; then the music. Zooms are notes: Windows renders none yet. Every step stops early once the run is cancelled.</summary>
-    private async Task ApplyPlanAsync(ClipAutopilotPlan plan, MakeItRun run, MakeItServices services)
+    private async Task ApplyPlanAsync(ClipAutopilotPlan plan, MakeItRun run, MakeItServices services, bool series)
     {
         IReadOnlyList<ClipAutopilotOperation> operations;
         try
@@ -462,9 +522,14 @@ public sealed partial class EditorViewModel
         MakeItRow? hookRow = null;
         foreach (var operation in operations)
         {
+            if (operation.Decision == ClipAutopilotDecision.Look && undoGroup?.DeferredLook is { } look)
+            {
+                look.Operation = operation;
+                continue;
+            }
             MakeItRow? row;
             MakeItInverse? inverse;
-            try { (inverse, row) = MakeItStep(operation, plan, run, ref next, style); }
+            try { (inverse, row) = MakeItStep(operation, plan, run, ref next, style, showOriginalLook: series); }
             catch (Exception exception) when (exception is VoxClipException or VoiceLabException or HarnessException) { continue; }
             if (inverse is not null) run.Inverses[operation.Id] = inverse;
             if (operation.Decision == ClipAutopilotDecision.Hook) hookRow = row;
@@ -527,7 +592,8 @@ public sealed partial class EditorViewModel
 
     /// <summary>One pure operation applied to <paramref name="next"/>, with how to take it back and its review row; nothing for the
     /// operations a later step owns (rewrites, music).</summary>
-    private (MakeItInverse? Inverse, MakeItRow? Row) MakeItStep(ClipAutopilotOperation operation, ClipAutopilotPlan plan, MakeItRun run, ref Project next, MakeItStyle style)
+    private (MakeItInverse? Inverse, MakeItRow? Row) MakeItStep(ClipAutopilotOperation operation, ClipAutopilotPlan plan, MakeItRun run, ref Project next,
+        MakeItStyle style, bool showOriginalLook = false)
     {
         var clipId = run.ClipId;
         var words = next.Transcript?.Words ?? [];
@@ -631,14 +697,14 @@ public sealed partial class EditorViewModel
                 // asked for it (looks spec §9.6), set by the clip controls' own rule in this same step.
                 if (MakeIt.Services?.Looks is not { } looks || looks.Look(look.Choice.Id) is not { } preset
                     || ClipControlsProject.Controls(look.ClipId, next) is not { } before) return (null, null);
-                var unavailable = look.Choice.Id == ClipLook.Original.Name() && plan.Repairs.Any(repair => repair.Field == "look");
+                var unavailable = look.Choice.Id == ClipLook.Original.Name() && plan.Repairs.Any(repair => repair.Field == "lookUnavailable");
                 var fix = plan.ClipLookChoice.Fix && run.Frames is { } frames ? FrameLightSampling.Fix(frames.Sent.Frames, looks.Measure) : null;
                 var changed = ClipControlsProject.SettingLookPreset(preset.Id, look.Choice.Amount, fix, look.ClipId, next, looks);
                 if (ClipControlsProject.Controls(look.ClipId, changed) is not { } after) return (null, null);
                 // Picture shows Claude's pick and its alternatives for the session, and keeps Use it after a hand change.
                 if (!unavailable) Picture.NoteClaudePick(look.ClipId, new(preset.Id, look.Choice.Amount, look.Choice.Reason, plan.ClipLookChoice.Alternatives, fix));
                 var applied = ClipColorState.Of(after) != ClipColorState.Of(before);
-                if (!applied && !unavailable && preset.Id == ClipLook.Original.Name()) return (null, null);
+                if (!applied && !unavailable && !showOriginalLook && preset.Id == ClipLook.Original.Name()) return (null, null);
                 next = changed;
                 var fixLine = fix is { } measured && measured.Summary() is { Length: > 0 } summary ? "Fix: " + summary : null;
                 return (applied ? new MakeItInverse.Look(look.ClipId, ClipColorState.Of(before)) : null,

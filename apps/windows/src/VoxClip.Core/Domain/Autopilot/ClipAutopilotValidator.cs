@@ -246,7 +246,7 @@ public static partial class ClipAutopilotValidator
             if (first) ranked[index] = ranked[index] with { Verdict = ClipAutopilotVerdict.Post, Repairs = ranked[index].Repairs.Append(new("verdict", false, "another clip posts first; post")).ToArray() };
             first = true;
         }
-        return new(ranked, moments, all);
+        return new(ranked, moments, all) { InputIndices = checkedPlans.Select(item => item.order).ToArray() };
     }
 
     /// <summary>One look and amount for a series' <paramref name="ranked"/> plans (looks spec §9.2, ai.md §16.5), twin of the Mac
@@ -618,7 +618,7 @@ public static partial class ClipAutopilotValidator
         var library = context.Prompt.Library;
         if (LookPreset(AiJson.String(node) ?? "", library) is not { } look)
         {
-            log.Repair("look", "unknown look “" + (AiJson.String(node) ?? "") + "”; original");
+            log.Repair("lookUnavailable", "unknown look “" + (AiJson.String(node) ?? "") + "”; original");
             return ClipAutopilotPlan.Look.Original;
         }
         var reason = Text(AiJson.Get(value, "lookReason"), context.Prompt.Limits.MaxReasonScalars, "lookReason", log);

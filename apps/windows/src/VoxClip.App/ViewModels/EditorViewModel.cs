@@ -16,7 +16,8 @@ public sealed partial class EditorViewModel : ObservableObject
     private readonly Func<EditState, EditOperation, EditState> reduce;
     private readonly Func<EditState, EditSummary> summarize;
     private readonly Func<DateTimeOffset> now;
-    private sealed record History(EditState? State, Project Project, bool IsDirty, string? ActionName = null);
+    private sealed record History(EditState? State, Project Project, bool IsDirty, string? ActionName = null,
+        Guid? LookSeriesId = null, IReadOnlyList<MakeItDeferredLook>? DeferredLooks = null);
     private readonly Stack<History> undo = new();
     private readonly Stack<History> redo = new();
     private Project project;
@@ -145,7 +146,8 @@ public sealed partial class EditorViewModel : ObservableObject
         savedJson = DirtyIdentity(snapshot);
         OnPropertyChanged(nameof(IsDirty));
     }
-    private History CaptureHistory(string? actionName = null) => new(state, project, IsDirty, actionName);
+    private History CaptureHistory(string? actionName = null) => new(state, project, IsDirty, actionName,
+        seriesLookHistory?.Id, seriesLookHistory?.Active.ToArray());
     internal IReadOnlySet<string> VoiceLabAssetReferences(IEnumerable<Project>? otherDocuments = null)
         => new[] { project, savedProject }.Concat(undo.Select(entry => entry.Project)).Concat(redo.Select(entry => entry.Project))
             .Concat(otherDocuments ?? []).SelectMany(VoiceLabAssetRetention.References).ToHashSet(StringComparer.Ordinal);
@@ -652,13 +654,22 @@ public sealed partial class EditorViewModel : ObservableObject
         if (undoGroup is not null) undoGroup.Interrupted = true;
         var next = from.Pop();
         to.Push(CaptureHistory(next.ActionName));
+        if (seriesLookHistory is { } history)
+        {
+            history.Active.Clear();
+            if (next.LookSeriesId == history.Id && next.DeferredLooks is { } deferred) history.Active.AddRange(deferred);
+        }
+        var restored = next.Project;
+        foreach (var look in next.DeferredLooks ?? [])
+            if (look.After is { } after && ClipControlsProject.Controls(look.ClipId, restored) is { } controls && ClipColorState.Of(controls) == look.Before)
+                restored = after.SettingOn(look.ClipId, restored);
         state = next.State;
         var sameSource = next.Project.Media.Source.ContentKey == project.Media.Source.ContentKey &&
             next.Project.Media.Source.SizeBytes == project.Media.Source.SizeBytes;
         project = project with { Edits = next.Project.Edits, Captions = next.Project.Captions, ClipStyle = next.Project.ClipStyle, VoiceLab = next.Project.VoiceLab,
             Media = sameSource ? next.Project.Media with { Source = project.Media.Source } : project.Media,
             ContextDemo = sameSource ? next.Project.ContextDemo : null, MotionCues = sameSource ? next.Project.MotionCues : [],
-            Music = next.Project.Music, ClipEffects = next.Project.ClipEffects, ClipControls = next.Project.ClipControls,
+            Music = next.Project.Music, ClipEffects = next.Project.ClipEffects, ClipControls = restored.ClipControls,
             CaptionTranslations = next.Project.CaptionTranslations, SchemaVersion = next.Project.SchemaVersion, ModifiedAt = next.Project.ModifiedAt };
         Refresh();
     }
