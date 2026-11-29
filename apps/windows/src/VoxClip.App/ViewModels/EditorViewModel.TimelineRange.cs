@@ -392,27 +392,20 @@ public sealed partial class EditorViewModel
     private (EditState State, TimeRange Range, bool Plays)? playRangeCache;
 
     /// <summary>Where Play range seeks and stops on the preview's render <paramref name="timeline"/>, both on its edited clock, from
-    /// the pieces that play inside <paramref name="range"/> (project clock): In moves to the first kept source sample inside the range
-    /// and Out to the last, each mapped within its own piece, so an In cut at the head of a story part that plays first never lands on
-    /// the earlier source that plays last, and a stop at a part's end is that part's end. A word selection across story parts that play
-    /// out of source order plays from where it first plays on the output to where it last plays. A piece that only touches the range
-    /// (one sample or less), as a story part touching it in the take does, holds none of it. Null when no piece overlaps the range.</summary>
+    /// the pieces that play inside <paramref name="range"/> (project clock): from the earliest output time of any kept sample in it to
+    /// the latest, each piece's share mapped within that piece. So an In cut at the head of a story part that plays first never lands on
+    /// the earlier source that plays last, a stop at a part's end is that part's end, and a word selection across story parts that play
+    /// out of source order plays from where it first plays on the output to where it last plays, whichever part that is. A piece that
+    /// only touches the range (one sample or less), as a story part touching it in the take does, holds none of it. Null when no piece
+    /// overlaps the range.</summary>
     internal static (double Start, double Stop)? TimelineRangePlayback(RenderTimeline timeline, TimeRange range)
     {
         var pieces = new TimelinePieces(timeline);
         var inside = pieces.Indices(range, TimelineAxis.Source);
         var bySource = pieces.OnAxis(TimelineAxis.Source);
         var sample = 1 / timeline.SampleRate;
-        var kept = Enumerable.Range(inside.Start.Value, inside.End.Value - inside.Start.Value).Select(index => bySource[index])
-            .Where(piece => Math.Min(piece.Source.End, range.End) - Math.Max(piece.Source.Start, range.Start) > sample).ToArray();
-        if (kept.Length == 0) return null;
-        var first = kept[0];
-        var last = kept[^1];
-        var start = Math.Clamp(timeline.MapTime(Math.Max(range.Start, first.Source.Start)), first.Edited.Start, first.Edited.End);
-        var stop = Math.Clamp(timeline.MapEndTime(Math.Min(range.End, last.Source.End)), last.Edited.Start, last.Edited.End);
-        if (stop > start) return (start, stop);
-        // Parts that play out of source order: from the first piece's share of the range on the output to the last one's.
-        var shares = kept
+        var shares = Enumerable.Range(inside.Start.Value, inside.End.Value - inside.Start.Value).Select(index => bySource[index])
+            .Where(piece => Math.Min(piece.Source.End, range.End) - Math.Max(piece.Source.Start, range.Start) > sample)
             .Select(piece => (Start: Math.Clamp(timeline.MapTime(Math.Max(range.Start, piece.Source.Start)), piece.Edited.Start, piece.Edited.End),
                 Stop: Math.Clamp(timeline.MapEndTime(Math.Min(range.End, piece.Source.End)), piece.Edited.Start, piece.Edited.End)))
             .Where(share => share.Stop > share.Start).ToArray();

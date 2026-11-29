@@ -756,6 +756,24 @@ public sealed class TimelinePrecisionTests
         Assert.Equal(24.925 + Frame, range.End, 6);
     }
 
+    /// <summary>Parts A (words 10–12), B (20–22) and C (30–32) play B, A, C: a word selection from A to C keeps B too, which plays first,
+    /// so Play range starts at the story's start rather than at A.</summary>
+    [Fact]
+    public void PlayRangeForWordsAcrossReorderedPartsStartsWhereTheFirstOfThemPlays()
+    {
+        var model = Model();
+        var story = model.Project.Edits.Clips[0] with
+        {
+            StartWordId = "t10", EndWordId = "t32", Parts = [new("B", "t20", "t22"), new("A", "t10", "t12"), new("C", "t30", "t32")]
+        };
+        model = new(model.Project with { Edits = model.Project.Edits with { Clips = [story], CutWordIds = [] } });
+        model.Select(model.Index("t10")); model.Select(model.Index("t32"), true);
+        var timeline = new RenderTimeline.Legacy(TimelineLayout.Plan(model));
+        var play = Assert.IsType<(double Start, double Stop)>(EditorViewModel.TimelineRangePlayback(timeline, Assert.IsType<TimeRange>(model.TimelineActionRange)));
+        Assert.Equal(0, play.Start, 9);
+        Assert.Equal(timeline.MapEndTime(model.Words[model.Index("t32")].End), play.Stop, 9);
+    }
+
     /// <summary>A story of the parts <paramref name="layout"/> names in play order (A is words 20–24, B 25–29, C 30–34, D 35–39),
     /// every word <paramref name="shift"/> s later, with <paramref name="rate"/> Hz audio; the parts' take ranges in play order.</summary>
     private static (EditorViewModel Model, EditPlan Plan, RenderTimeline Timeline, TimelineStory Story, TimeRange[] Parts) Story(double shift, int rate, string layout)
