@@ -207,7 +207,14 @@ public sealed partial class EditorViewModel
     public void ContinueClaudeMode() => ClaudeMode.Budget?.ApproveNeeded();
 
     public IReadOnlyList<MakeItRun> ClaudeModeRuns => ClaudeMode.ClipIds.Select(MakeIt.Run).OfType<MakeItRun>().ToArray();
-    public IReadOnlyList<MakeItRun> ClaudeModeReady => ClaudeModeRuns.Where(run => run.Phase == MakeItPhase.Ready).ToArray();
+    public IReadOnlyList<MakeItRun> ClaudeModeReady
+    {
+        get
+        {
+            var kept = KeptClips.Select(clip => clip.Id).ToHashSet();
+            return ClaudeModeRuns.Where(run => run.Phase == MakeItPhase.Ready && kept.Contains(run.ClipId)).ToArray();
+        }
+    }
 
     // MARK: The card's lines
 
@@ -375,7 +382,9 @@ public sealed partial class EditorViewModel
     /// <summary>Review: the Make it postable panel on the first ready clip (its series list reaches the others).</summary>
     public void ReviewClaudeMode()
     {
-        if ((ClaudeModeReady.FirstOrDefault() ?? ClaudeModeRuns.FirstOrDefault()) is not { } first) return;
+        var first = ClaudeModeReady.FirstOrDefault() ?? ClaudeModeRuns.FirstOrDefault(run =>
+            run.Phase != MakeItPhase.Ready && project.Edits.Clips.Any(clip => clip.Id == run.ClipId));
+        if (first is null) return;
         MakeIt.ShownClipId = first.ClipId;
         SetScope(first.ClipId);
         MakeItShownRequest();

@@ -661,8 +661,7 @@ public sealed partial class EditorViewModel : ObservableObject
         }
         var restored = next.Project;
         foreach (var look in next.DeferredLooks ?? [])
-            if (look.After is { } after && restored.Edits.Clips.Any(clip => clip.Id == look.ClipId) &&
-                ClipControlsProject.Controls(look.ClipId, restored) is { } controls && ClipColorState.Of(controls) == look.Before)
+            if (look.After is { } after && look.CanReplay(restored))
                 restored = after.SettingOn(look.ClipId, restored);
         state = next.State;
         var sameSource = next.Project.Media.Source.ContentKey == project.Media.Source.ContentKey &&
@@ -671,8 +670,17 @@ public sealed partial class EditorViewModel : ObservableObject
             Media = sameSource ? next.Project.Media with { Source = project.Media.Source } : project.Media,
             ContextDemo = sameSource ? next.Project.ContextDemo : null, MotionCues = sameSource ? next.Project.MotionCues : [],
             Music = next.Project.Music, ClipEffects = next.Project.ClipEffects, ClipControls = restored.ClipControls,
-            CaptionTranslations = next.Project.CaptionTranslations, SchemaVersion = next.Project.SchemaVersion, ModifiedAt = next.Project.ModifiedAt };
+            CaptionTranslations = next.Project.CaptionTranslations, SchemaVersion = restored.SchemaVersion, ModifiedAt = next.Project.ModifiedAt };
+        var reviewRestored = false;
+        foreach (var look in next.DeferredLooks ?? [])
+        {
+            if (look.RestoreReview is not { } restore || !look.CanReplay(next.Project)) continue;
+            look.RestoreReview = null;
+            restore();
+            reviewRestored = true;
+        }
         Refresh();
+        if (reviewRestored) MakeItNotify();
     }
 
     public void SetCaptionStyle(string id)

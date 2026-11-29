@@ -197,7 +197,7 @@ public sealed class ClaudeModeStreamingTests
     }
 
     [Fact]
-    public async Task RemovingAStreamedClipDoesNotStopTheOtherClipsColour()
+    public async Task RemovingAStreamedClipLeavesOnlyTheOtherClipsReady()
     {
         var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var (editor, claude, _) = Streaming(async (plans, progress, ct) =>
@@ -215,6 +215,80 @@ public sealed class ClaudeModeStreamingTests
         await editor.ClaudeMode.WaitAsync();
         Assert.DoesNotContain(editor.Project.Edits.Clips, clip => clip.Id == id);
         AssertReadyColour(editor, editor.ClaudeModeRuns[1]);
+        Assert.Equal(editor.ClaudeModeRuns.Skip(1).Select(run => run.ClipId), editor.ClaudeModeReady.Select(run => run.ClipId));
+        Assert.True(editor.CanClaudeExportAll);
+        editor.ReviewClaudeMode();
+        Assert.Equal(editor.ClaudeModeRuns[1].ClipId, editor.MakeIt.ShownClipId);
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 1)]
+    [InlineData(2, 2)]
+    public async Task StopOnlyFinishesColourForReadyClipsStillKept(int readyCount, int undoCount)
+    {
+        var (editor, claude, _) = Streaming(async (plans, progress, ct) =>
+        {
+            var choices = plans.ToArray();
+            choices[1] = choices[1] with { ClipLookChoice = new("warmPrint", "The film look") { Amount = 85 } };
+            if (readyCount == 2) Ready(progress, choices, 1);
+            Ready(progress, choices, 0);
+            await Task.Delay(Timeout.Infinite, ct);
+        });
+        await StartAsync(editor, claude);
+        await When(editor, () => editor.ClaudeModeRuns.Count(run => run.Phase == MakeItPhase.Ready) == readyCount);
+        var best = editor.ClaudeModeRuns[0];
+        var retained = editor.ClaudeModeRuns[1];
+        for (var step = 0; step < undoCount; step++) editor.Undo();
+        Assert.Contains(editor.SuggestedClips, clip => clip.Id == best.ClipId);
+        editor.StopClaudeMode();
+        await editor.ClaudeMode.WaitAsync();
+
+        Assert.Null(ClipControlsProject.Controls(best.ClipId, editor.Project)?.ColorGrade);
+        Assert.DoesNotContain(best.Rows, row => row.Change == MakeItChange.Look);
+        var retainedReady = readyCount > undoCount;
+        Assert.Equal(retainedReady ? "warmPrint" : null, ClipControlsProject.Controls(retained.ClipId, editor.Project)?.ColorGrade?.Preset);
+        Assert.Equal(retainedReady ? "Claude chose Warm Print at 85%" : null, retained.Rows.SingleOrDefault(row => row.Change == MakeItChange.Look)?.Text);
+        Assert.Equal(retainedReady ? new[] { retained.ClipId } : [], editor.ClaudeModeReady.Select(run => run.ClipId));
+        Assert.True(editor.CanRedo);
+        if (!retainedReady)
+        {
+            editor.Redo();
+            Assert.Null(ClipControlsProject.Controls(best.ClipId, editor.Project)?.ColorGrade);
+            Assert.Null(ClipControlsProject.Controls(retained.ClipId, editor.Project)?.ColorGrade);
+        }
+    }
+
+    [Fact]
+    public async Task RedoingAnUndoneStreamedClipRestoresItsAssembledColourAndReview()
+    {
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (editor, claude, _) = Streaming(async (plans, progress, ct) =>
+        {
+            Ready(progress, plans, 0);
+            await finish.Task.WaitAsync(ct);
+        }, series: plans => new([plans[0]], [], []));
+        await StartAsync(editor, claude);
+        await When(editor, () => editor.ClaudeModeRuns is [{ Phase: MakeItPhase.Ready }, ..]);
+        var run = editor.ClaudeModeRuns[0];
+        editor.Undo();
+        finish.SetResult();
+        await editor.ClaudeMode.WaitAsync();
+        Assert.Contains(editor.SuggestedClips, clip => clip.Id == run.ClipId);
+        Assert.DoesNotContain("w21", editor.State!.CutWordIds);
+        Assert.Null(ClipControlsProject.Controls(run.ClipId, editor.Project)?.ColorGrade);
+        Assert.DoesNotContain(run.Rows, row => row.Change == MakeItChange.Look);
+        Assert.Equal("Make it postable", editor.RedoActionName);
+
+        editor.Redo();
+        Assert.Contains(editor.KeptClips, clip => clip.Id == run.ClipId);
+        Assert.Contains("w21", editor.State!.CutWordIds);
+        AssertReadyColour(editor, run);
+        Assert.Equal(8, editor.Project.SchemaVersion);
+        Assert.False(editor.CanRedo);
+        editor.Undo();
+        Assert.Contains(editor.SuggestedClips, clip => clip.Id == run.ClipId);
+        Assert.Null(ClipControlsProject.Controls(run.ClipId, editor.Project)?.ColorGrade);
     }
 
     [Fact]

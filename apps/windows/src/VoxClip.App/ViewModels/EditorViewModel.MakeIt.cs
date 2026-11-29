@@ -29,9 +29,17 @@ internal sealed class MakeItDeferredLook(string clipId, ClipColorState before)
 {
     internal string ClipId { get; } = clipId;
     internal ClipColorState Before { get; } = before;
+    internal Project? ReadyProject { get; set; }
     internal ClipColorState? After { get; set; }
     internal ClipAutopilotOperation? Operation { get; set; }
+    internal Action? RestoreReview { get; set; }
     internal bool HasUndoStep { get; set; }
+
+    internal bool IsActive(MakeItSeriesLookHistory history) => !HasUndoStep || history.Active.Contains(this);
+
+    internal bool CanReplay(Project snapshot) =>
+        snapshot.Edits.Clips.Any(clip => clip.Id == ClipId && (clip.Origin == ClipOrigin.Manual || clip.Selected)) &&
+        ClipControlsProject.Controls(ClipId, snapshot) is { } controls && ClipColorState.Of(controls) == Before;
 }
 
 /// <summary>Snapshots taken after a streamed clip's undo step inherit its final colour, but not over a later hand edit.</summary>
@@ -314,6 +322,7 @@ public sealed partial class EditorViewModel
         finally
         {
             seriesLookHistory = null;
+            foreach (var look in deferredLooks.Values) look.ReadyProject = null;
             foreach (var run in runs)
             {
                 run.SeriesColourPending = false;
@@ -328,8 +337,9 @@ public sealed partial class EditorViewModel
         MakeItSeriesLookHistory history, ClipLookLibrary? looks)
     {
         if (looks is null || isLeaving || IsReadOnly) return;
-        var retained = runs.Select((run, index) => run.Phase == MakeItPhase.Ready && deferredLooks.ContainsKey(index)
-            && project.Edits.Clips.Any(clip => clip.Id == run.ClipId) ? run.Plan : null).ToArray();
+        var kept = KeptClips.Select(clip => clip.Id).ToHashSet();
+        var retained = runs.Select((run, index) => run.Phase == MakeItPhase.Ready && kept.Contains(run.ClipId)
+            && deferredLooks.TryGetValue(index, out var look) && look.IsActive(history) ? run.Plan : null).ToArray();
         var series = ClipAutopilotValidator.RetainedSeries(retained, looks);
         for (var index = 0; index < runs.Length; index++)
             if (series.PlanAtInputIndex(index) is { } plan && deferredLooks.TryGetValue(index, out var look))
@@ -357,29 +367,36 @@ public sealed partial class EditorViewModel
             await LlmRuns.SharingAsync(() => FinishAsync(run, plan, services, series: true));
         }
         finally { EndUndoGroup(); }
+        if (run.Phase == MakeItPhase.Ready && deferredLook is not null) deferredLook.ReadyProject = project;
         if (run.Phase == MakeItPhase.Ready && clock is not null && started is { } since) clock.Record(ClaudeModeStage.Apply, clip, since);
         return run.Phase == MakeItPhase.Stopped;
     }
 
     private void ApplySeriesLook(ClipAutopilotPlan plan, MakeItRun run, MakeItDeferredLook look, MakeItSeriesLookHistory history)
     {
-        if (run.Phase != MakeItPhase.Ready || isLeaving || IsReadOnly || (look.HasUndoStep && !history.Active.Contains(look))
-            || !project.Edits.Clips.Any(clip => clip.Id == run.ClipId)
-            || ClipControlsProject.Controls(run.ClipId, project) is not { } controls || ClipColorState.Of(controls) != look.Before
-            || look.Operation is not { } prior) return;
+        if (run.Phase != MakeItPhase.Ready || isLeaving || IsReadOnly || look.Operation is not { } prior) return;
+        var isCurrent = look.IsActive(history) && KeptClips.Any(clip => clip.Id == run.ClipId);
+        if ((isCurrent ? project : look.HasUndoStep ? look.ReadyProject : null) is not { } next || !look.CanReplay(next)) return;
         var operation = prior with { Action = new ClipAutopilotAction.Look(run.ClipId, plan.ClipLookChoice), Reason = plan.ClipLookChoice.Reason };
-        var next = project;
-        var (inverse, row) = MakeItStep(operation, plan, run, ref next, MakeItStyle, showOriginalLook: true);
+        PictureClaudePick? pick = null;
+        var (inverse, row) = MakeItStep(operation, plan, run, ref next, MakeItStyle, showOriginalLook: true, recordLookPick: value => pick = value);
         if (row is null) return;
         if (inverse is not null)
         {
-            if (!ReplaceProject(next, "Make it postable", joinsEarlierUndo: look.HasUndoStep)) return;
+            if (isCurrent && !ReplaceProject(next, "Make it postable", joinsEarlierUndo: look.HasUndoStep)) return;
             if (look.HasUndoStep && ClipControlsProject.Controls(run.ClipId, next) is { } after) look.After = ClipColorState.Of(after);
-            run.Inverses[operation.Id] = inverse;
         }
-        run.Plan = plan;
-        var hookIndex = run.Rows.FindIndex(item => item.Change == MakeItChange.Hook);
-        run.Rows.Insert(hookIndex < 0 ? run.Rows.Count : hookIndex, row);
+        void PublishReview()
+        {
+            if (MakeIt.Run(run.ClipId) != run) return;
+            if (pick is not null) Picture.NoteClaudePick(run.ClipId, pick);
+            if (inverse is not null) run.Inverses[operation.Id] = inverse;
+            run.Plan = plan;
+            var hookIndex = run.Rows.FindIndex(item => item.Change == MakeItChange.Hook);
+            run.Rows.Insert(hookIndex < 0 ? run.Rows.Count : hookIndex, row);
+        }
+        if (isCurrent) PublishReview();
+        else look.RestoreReview = PublishReview;
     }
 
     private static bool Cancelled(Exception exception) =>
@@ -617,7 +634,7 @@ public sealed partial class EditorViewModel
     /// <summary>One pure operation applied to <paramref name="next"/>, with how to take it back and its review row; nothing for the
     /// operations a later step owns (rewrites, music).</summary>
     private (MakeItInverse? Inverse, MakeItRow? Row) MakeItStep(ClipAutopilotOperation operation, ClipAutopilotPlan plan, MakeItRun run, ref Project next,
-        MakeItStyle style, bool showOriginalLook = false)
+        MakeItStyle style, bool showOriginalLook = false, Action<PictureClaudePick>? recordLookPick = null)
     {
         var clipId = run.ClipId;
         var words = next.Transcript?.Words ?? [];
@@ -726,7 +743,12 @@ public sealed partial class EditorViewModel
                 var changed = ClipControlsProject.SettingLookPreset(preset.Id, look.Choice.Amount, fix, look.ClipId, next, looks);
                 if (ClipControlsProject.Controls(look.ClipId, changed) is not { } after) return (null, null);
                 // Picture shows Claude's pick and its alternatives for the session, and keeps Use it after a hand change.
-                if (!unavailable) Picture.NoteClaudePick(look.ClipId, new(preset.Id, look.Choice.Amount, look.Choice.Reason, plan.ClipLookChoice.Alternatives, fix));
+                if (!unavailable)
+                {
+                    var pick = new PictureClaudePick(preset.Id, look.Choice.Amount, look.Choice.Reason, plan.ClipLookChoice.Alternatives, fix);
+                    if (recordLookPick is null) Picture.NoteClaudePick(look.ClipId, pick);
+                    else recordLookPick(pick);
+                }
                 var applied = ClipColorState.Of(after) != ClipColorState.Of(before);
                 if (!applied && !unavailable && !showOriginalLook && preset.Id == ClipLook.Original.Name()) return (null, null);
                 next = changed;
