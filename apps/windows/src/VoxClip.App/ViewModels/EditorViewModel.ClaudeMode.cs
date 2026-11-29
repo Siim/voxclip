@@ -317,10 +317,11 @@ public sealed partial class EditorViewModel
     public string ClaudeExportAllTitle => $"Export all {ClaudeModeReady.Count} · " + string.Join(" + ", MakeItStyle.Shapes.Select(ShapeName));
 
     public bool CanClaudeExportAll => ClaudeModeReady.Count > 0 && !ClaudeExporting && MakeIt.Services?.Export is not null &&
-        ClaudeModeReady.All(run => ExportBlocked(false, false, run.ClipId) is null);
+        ClaudeModeReady.All(run => MakeItExportBlocked(run) is null);
 
     /// <summary>Card D's next step.</summary>
     public string ClaudeModeNextStep => ClaudeExporting ? "Next: wait for the export."
+        : ClaudeModeReady.Any(run => run.SeriesColourPending) ? "Next: wait for the series colour before exporting."
         : ClaudeExported.Count > 0 ? "Next: post them. The first post text is copied; each is beside its video."
         : ClaudeModeReady.Count == 0 ? "Next: Review, or ✦ Make it postable on a clip."
         : "Next: Export. Each post text is copied beside its video.";

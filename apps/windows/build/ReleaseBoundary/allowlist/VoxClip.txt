@@ -4266,6 +4266,7 @@ member VoxClip.App.ViewModels.EditorUndoGroup :: method internal set_Top(object)
 member VoxClip.App.ViewModels.EditorUndoGroup :: method public .ctor(string)
 member VoxClip.App.ViewModels.EditorViewModel :: field internal AddPartReason
 member VoxClip.App.ViewModels.EditorViewModel :: field internal LastPartReason
+member VoxClip.App.ViewModels.EditorViewModel :: field internal SeriesColourPendingReason
 member VoxClip.App.ViewModels.EditorViewModel :: field internal StoryRewriteReason
 member VoxClip.App.ViewModels.EditorViewModel :: field internal TimelineAlreadyCutReason
 member VoxClip.App.ViewModels.EditorViewModel :: field internal TimelineCutRangeReason
@@ -4388,6 +4389,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal KeepHarnessProp
 member VoxClip.App.ViewModels.EditorViewModel :: method internal KeepHarnessTimeline(VoxClip.Core.Services.Project.HarnessProposal,string,string,int,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>&,VoxClip.Core.Domain.Transcript.Transcript,System.Nullable`1<double>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal LocateSpokenRecording(VoxClip.Core.Domain.Shared.MediaReference,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeClipsOfParts(string)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeItExportBlocked(VoxClip.App.ViewModels.MakeItRun)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeItFrameSource(System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeItPostable(string,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeItScreenRows(VoxClip.App.ViewModels.MakeItFrameRecord,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItRun,bool)
@@ -4567,6 +4569,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private DropExactRange()
 member VoxClip.App.ViewModels.EditorViewModel :: method private EffectLabel(System.Text.Json.JsonElement)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Element(System.Text.Json.Nodes.JsonObject)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Fail(VoxClip.App.ViewModels.MakeItRun,string)
+member VoxClip.App.ViewModels.EditorViewModel :: method private FinalizeRetainedSeries(VoxClip.App.ViewModels.MakeItRun[],System.Collections.Generic.IReadOnlyDictionary`2<int,VoxClip.App.ViewModels.MakeItDeferredLook>,VoxClip.App.ViewModels.MakeItSeriesLookHistory,VoxClip.Core.Domain.Clips.ClipLookLibrary)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FindTrimTarget(VoxClip.Core.Domain.Shared.TimeRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FinishAsync(VoxClip.App.ViewModels.MakeItRun,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItServices,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FinishClaudeModeAsync()
@@ -5909,6 +5912,7 @@ member VoxClip.App.ViewModels.MakeItRowKind :: field public Question
 member VoxClip.App.ViewModels.MakeItRowKind :: field public value__
 member VoxClip.App.ViewModels.MakeItRun :: method internal get_Cancellation()
 member VoxClip.App.ViewModels.MakeItRun :: method internal get_Inverses()
+member VoxClip.App.ViewModels.MakeItRun :: method internal get_SeriesColourPending()
 member VoxClip.App.ViewModels.MakeItRun :: method internal get_Task()
 member VoxClip.App.ViewModels.MakeItRun :: method internal set_Cancelled(bool)
 member VoxClip.App.ViewModels.MakeItRun :: method internal set_Copied(bool)
@@ -5921,6 +5925,7 @@ member VoxClip.App.ViewModels.MakeItRun :: method internal set_Phase(VoxClip.App
 member VoxClip.App.ViewModels.MakeItRun :: method internal set_Plan(VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan)
 member VoxClip.App.ViewModels.MakeItRun :: method internal set_PostText(string)
 member VoxClip.App.ViewModels.MakeItRun :: method internal set_Seconds(double)
+member VoxClip.App.ViewModels.MakeItRun :: method internal set_SeriesColourPending(bool)
 member VoxClip.App.ViewModels.MakeItRun :: method internal set_Task(System.Threading.Tasks.Task)
 member VoxClip.App.ViewModels.MakeItRun :: method internal set_VoiceSpent(System.Decimal)
 member VoxClip.App.ViewModels.MakeItRun :: method private set_Spent(System.Decimal)

@@ -518,7 +518,7 @@ public sealed class MakeItPostableTests
         Assert.Equal("viral-youtuber", tone.Tone.Id);
     }
 
-    private sealed class SeriesLookConnector(string winner) : ILlmConnector
+    private sealed class SeriesLookConnector(string winner, string other) : ILlmConnector
     {
         public ConnectorId Id => ConnectorId.Ollama;
         public Task<ConnectorStatus> GetStatusAsync(CancellationToken ct) => Task.FromResult<ConnectorStatus>(new ConnectorStatus.Ready());
@@ -534,7 +534,7 @@ public sealed class MakeItPostableTests
                 {"parts":[{"startWord":{{start}},"endWord":{{end}}}],"kind":"stretch","not_in_take":"",
                  "title":"Series clip","hook":"","postText":"Series clip.","score":{{9 - start / 20}},"verdict":"post","scoreReason":"",
                  "captionStyle":"vox-bold","captionReason":"","captionFont":"Roboto","captionWeight":900,"captionCase":"upper","wordsPerCaption":3,
-                 "look":"{{(middle ? "warmPrint" : winner)}}","lookAmount":{{(middle ? 85 : 80)}},"lookFix":false,
+                 "look":"{{(middle ? other : winner)}}","lookAmount":{{(middle ? 85 : 80)}},"lookFix":false,
                  "lookReason":"{{(middle ? "The film look" : "The series light")}}","lookAlternatives":["airy"],
                  "corrections":[],"cuts":[],"pauseCuts":[],"rewrites":[],"tone":"none","toneSummary":"","lengthReason":"",
                  "speed":1,"speedReason":"","zooms":[],"music":[],"musicPick":0,"musicTrackId":"","questions":[],
@@ -552,8 +552,10 @@ public sealed class MakeItPostableTests
     [Theory]
     [InlineData("goldenHour", "Claude chose Golden Hour at 80%")]
     [InlineData("original", "Claude chose As filmed")]
-    public async Task StreamedSeriesUsesTheAssembledLookAndItsUndo(string winner, string label)
+    [InlineData("originalWithUnknown", "Claude chose As filmed")]
+    public async Task StreamedSeriesUsesTheAssembledLookAndItsUndo(string choice, string label)
     {
+        var winner = choice == "goldenHour" ? choice : "original";
         var source = RewriteAutoFixTests.Editor().Project;
         var ids = new[] { "s1", "s2", "s3" };
         var clips = new[] { 0, 20, 40 }.Select((start, index) =>
@@ -568,7 +570,7 @@ public sealed class MakeItPostableTests
         for (var index = 0; index < ids.Length; index++) project = before[index].SettingOn(ids[index], project);
         var editor = new EditorViewModel(project);
         var catalog = LlmCatalog.Load(Root);
-        var connector = new SeriesLookConnector(winner);
+        var connector = new SeriesLookConnector(winner, choice == "originalWithUnknown" ? "not-a-look" : "warmPrint");
         var planner = new ClipAutopilotService(new LlmRunner(new NoSeriesKeys(), catalog, new Redactor()), catalog, Root);
         var services = new Stub().Services();
         editor.MakeIt.Services = services with

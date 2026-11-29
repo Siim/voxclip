@@ -193,12 +193,14 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                     var shown = await ShowingAsync(items[item], frames, item, resources, linked.Token).ConfigureAwait(false);
                     var reply = await SendAsync(shown, connector, model, linked.Token).ConfigureAwait(false);
                     var plan = ClipAutopilotValidator.Plan(reply.Object, shown.Context);
+                    var dimFace = ClipAutopilotValidator.DimFace(shown.Context);
+                    if (plan is not null && dimFace) plan = plan with { HasDimFace = true };
                     lock (gate)
                     {
                         if (cancelled) return;
                         replies[item] = reply;
                         plans[item] = plan;
-                        if (ClipAutopilotValidator.DimFace(shown.Context)) dimFaces.Add(item);
+                        if (dimFace) dimFaces.Add(item);
                         if (plan is null) failures[item] = "the plan has no words of the clip";
                         if (plan is not null) progress?.Invoke(new ClipAutopilotProgress.Ready(item, items.Count, plan));
                         progress?.Invoke(plan is null ? new ClipAutopilotProgress.Failed(item, items.Count) : new ClipAutopilotProgress.Planned(item, items.Count));

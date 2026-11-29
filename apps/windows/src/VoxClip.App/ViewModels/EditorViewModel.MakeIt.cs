@@ -276,14 +276,20 @@ public sealed partial class EditorViewModel
                 {
                     look = new(run.ClipId, ClipColorState.Of(controls));
                     deferredLooks.Add(index, look);
+                    run.SeriesColourPending = true;
                 }
                 stopped = await ApplyPlannedAsync(run, plan, spans[index], services, clock, index + 1, look);
                 if (stopped) await linked.CancelAsync();
             }
             var (series, error) = await planning;
-            if (stopped) return;
+            if (stopped || linked.IsCancellationRequested)
+            {
+                FinalizeRetainedSeries(runs, deferredLooks, lookHistory, services.Looks);
+                return;
+            }
             if (error is not null)
             {
+                FinalizeRetainedSeries(runs, deferredLooks, lookHistory, services.Looks);
                 if (Cancelled(error)) return;
                 var message = UiError.Message(error, "Make it postable");
                 foreach (var (run, index) in runs.Select((run, index) => (run, index)).Where(item => !applied.Contains(item.index) && item.run.Running))
@@ -297,6 +303,7 @@ public sealed partial class EditorViewModel
                 if (applied.Contains(index))
                 {
                     if (plan is not null && deferredLooks.TryGetValue(index, out var look)) ApplySeriesLook(plan, run, look, lookHistory);
+                    run.SeriesColourPending = false;
                     continue;
                 }
                 if (!run.Running) continue;
@@ -307,10 +314,26 @@ public sealed partial class EditorViewModel
         finally
         {
             seriesLookHistory = null;
-            foreach (var run in runs.Where(run => run.Running)) run.Phase = MakeItPhase.Stopped;
+            foreach (var run in runs)
+            {
+                run.SeriesColourPending = false;
+                if (run.Running) run.Phase = MakeItPhase.Stopped;
+            }
             MakeIt.SeriesTask = null;
             MakeItNotify();
         }
+    }
+
+    private void FinalizeRetainedSeries(MakeItRun[] runs, IReadOnlyDictionary<int, MakeItDeferredLook> deferredLooks,
+        MakeItSeriesLookHistory history, ClipLookLibrary? looks)
+    {
+        if (looks is null || isLeaving || IsReadOnly) return;
+        var retained = runs.Select((run, index) => run.Phase == MakeItPhase.Ready && deferredLooks.ContainsKey(index)
+            && project.Edits.Clips.Any(clip => clip.Id == run.ClipId) ? run.Plan : null).ToArray();
+        var series = ClipAutopilotValidator.RetainedSeries(retained, looks);
+        for (var index = 0; index < runs.Length; index++)
+            if (series.PlanAtInputIndex(index) is { } plan && deferredLooks.TryGetValue(index, out var look))
+                ApplySeriesLook(plan, runs[index], look, history);
     }
 
     /// <summary>Applies one planned clip of a series as its own undo step, kept first, sharing the planner's AI lease with its own Rewrite
@@ -341,6 +364,7 @@ public sealed partial class EditorViewModel
     private void ApplySeriesLook(ClipAutopilotPlan plan, MakeItRun run, MakeItDeferredLook look, MakeItSeriesLookHistory history)
     {
         if (run.Phase != MakeItPhase.Ready || isLeaving || IsReadOnly || (look.HasUndoStep && !history.Active.Contains(look))
+            || !project.Edits.Clips.Any(clip => clip.Id == run.ClipId)
             || ClipControlsProject.Controls(run.ClipId, project) is not { } controls || ClipColorState.Of(controls) != look.Before
             || look.Operation is not { } prior) return;
         var operation = prior with { Action = new ClipAutopilotAction.Look(run.ClipId, plan.ClipLookChoice), Reason = plan.ClipLookChoice.Reason };
@@ -697,7 +721,7 @@ public sealed partial class EditorViewModel
                 // asked for it (looks spec §9.6), set by the clip controls' own rule in this same step.
                 if (MakeIt.Services?.Looks is not { } looks || looks.Look(look.Choice.Id) is not { } preset
                     || ClipControlsProject.Controls(look.ClipId, next) is not { } before) return (null, null);
-                var unavailable = look.Choice.Id == ClipLook.Original.Name() && plan.Repairs.Any(repair => repair.Field == "lookUnavailable");
+                var unavailable = plan.LookWasUnavailable;
                 var fix = plan.ClipLookChoice.Fix && run.Frames is { } frames ? FrameLightSampling.Fix(frames.Sent.Frames, looks.Measure) : null;
                 var changed = ClipControlsProject.SettingLookPreset(preset.Id, look.Choice.Amount, fix, look.ClipId, next, looks);
                 if (ClipControlsProject.Controls(look.ClipId, changed) is not { } after) return (null, null);
@@ -1139,7 +1163,7 @@ public sealed partial class EditorViewModel
     /// <summary>Export: one click, in the style's shapes, with the post text copied and saved beside each file.</summary>
     public async Task<bool> MakeItExportAsync(MakeItRun run)
     {
-        if (run.Running || run.Exporting || MakeIt.Services?.Export is not { } export || ExportBlocked(false, false, run.ClipId) is not null) return false;
+        if (run.Running || run.Exporting || MakeIt.Services?.Export is not { } export || MakeItExportBlocked(run) is not null) return false;
         CopyMakeItPostText(run);
         run.Exporting = true;
         run.Line("Exporting " + string.Join(" and ", MakeItStyle.Shapes.Select(ShapeName)) + "…");
@@ -1168,6 +1192,11 @@ public sealed partial class EditorViewModel
             MakeItNotify();
         }
     }
+
+    internal const string SeriesColourPendingReason = "Wait for the series colour before exporting.";
+
+    internal string? MakeItExportBlocked(MakeItRun run) =>
+        run.SeriesColourPending ? SeriesColourPendingReason : ExportBlocked(false, false, run.ClipId);
 
     /// <summary>"16:9", "9:16", "1:1".</summary>
     public static string ShapeName(ExportAspect aspect) => aspect switch
@@ -1205,6 +1234,7 @@ public sealed partial class EditorViewModel
     {
         MakeItPhase.Planning or MakeItPhase.Applying => "Next: wait, or Stop to keep what's done.",
         MakeItPhase.Failed => "Next: try again, or edit the clip yourself.",
+        _ when run.SeriesColourPending => "Next: wait for the series colour before exporting.",
         _ when run.Exporting => "Next: wait for the export.",
         _ when run.Exported.Count > 0 => "Next: paste the post text where you post.",
         _ => "Next: Export. The post text is copied with it."

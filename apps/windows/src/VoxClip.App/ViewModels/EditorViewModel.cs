@@ -661,7 +661,8 @@ public sealed partial class EditorViewModel : ObservableObject
         }
         var restored = next.Project;
         foreach (var look in next.DeferredLooks ?? [])
-            if (look.After is { } after && ClipControlsProject.Controls(look.ClipId, restored) is { } controls && ClipColorState.Of(controls) == look.Before)
+            if (look.After is { } after && restored.Edits.Clips.Any(clip => clip.Id == look.ClipId) &&
+                ClipControlsProject.Controls(look.ClipId, restored) is { } controls && ClipColorState.Of(controls) == look.Before)
                 restored = after.SettingOn(look.ClipId, restored);
         state = next.State;
         var sameSource = next.Project.Media.Source.ContentKey == project.Media.Source.ContentKey &&

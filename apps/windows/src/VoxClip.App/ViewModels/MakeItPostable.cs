@@ -315,6 +315,7 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
     /// <summary>Progress lines, newest last: "Reading the clip…", "Cutting 6 fillers…", "Voicing 2 fixes…".</summary>
     public List<string> Lines { get; } = [];
     public ClipAutopilotPlan? Plan { get; internal set; }
+    internal bool SeriesColourPending { get; set; }
     /// <summary>What the clip's plan request carried of the picture; null when it went as text only without frames.</summary>
     public MakeItFrameRecord? Frames { get; internal set; }
     public List<MakeItRow> Rows { get; } = [];

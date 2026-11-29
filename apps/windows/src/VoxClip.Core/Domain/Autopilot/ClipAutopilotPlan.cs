@@ -306,6 +306,12 @@ public sealed record ClipAutopilotPlan
     public IReadOnlyList<Question> Questions { get; init; } = [];
     /// <summary>Validator repairs.</summary>
     public IReadOnlyList<Repair> Repairs { get; init; } = [];
+    internal bool HasDimFace { get; init; }
+    internal bool? SeriesLookUnavailable { get; init; }
+    /// <summary>Whether the effective look falls back to As filmed because the chosen look was unavailable.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool LookWasUnavailable => ClipLookChoice.Id == ClipLook.Original.Name() &&
+        (SeriesLookUnavailable ?? Repairs.Any(repair => repair.Field == "lookUnavailable"));
     /// <summary>Length flags.</summary>
     public IReadOnlyList<Flag> Flags { get; init; } = [];
     /// <summary>The tone the words were written in; null keeps the creator's own.</summary>

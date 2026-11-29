@@ -120,7 +120,7 @@ internal sealed class MakeItPanel : InlineEditorJob
         body.Children.Add(Secondary(EditorViewModel.MakeItNextStep(run)));
         PrimaryButtonVisible = true;
         PrimaryButtonText = run.Running ? "Stop" : run.Phase == MakeItPhase.Failed ? "Try again" : Editor.MakeItExportTitle;
-        IsPrimaryButtonEnabled = run.Running || (run.Phase == MakeItPhase.Failed ? Editor.CanMakeItPostable(run.ClipId) : !run.Exporting && Editor.ExportBlocked(false, false, run.ClipId) is null);
+        IsPrimaryButtonEnabled = run.Running || (run.Phase == MakeItPhase.Failed ? Editor.CanMakeItPostable(run.ClipId) : !run.Exporting && Editor.MakeItExportBlocked(run) is null);
     }
 
     /// <summary>"✦ Make top 3 postable": one line per clip of the series; a click shows that clip's review.</summary>

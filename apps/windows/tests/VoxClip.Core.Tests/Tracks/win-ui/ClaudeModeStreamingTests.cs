@@ -1,6 +1,7 @@
 #if WIN_UI_TESTS
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Autopilot;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Settings;
 using Xunit;
@@ -19,7 +20,8 @@ public sealed class ClaudeModeStreamingTests
     private static ClipAutopilotPlan PlanFor(WordSpan span, int index) => Plan(span.Start, span.End, 9 - index) with
     {
         Corrections = [], Zooms = [], Questions = [], Cuts = [new(span.Start + 1, span.Start + 1, ClipAutopilotCutKind.Filler, "um")],
-        Rewrites = [new(span.Start + 3, span.Start + 4, "much clearer", "a stumble")]
+        Rewrites = [new(span.Start + 3, span.Start + 4, "much clearer", "a stumble")],
+        ClipLookChoice = new("goldenHour", "The early light") { Amount = 80 }
     };
 
     /// <summary>A planner that reports each clip as the test's <paramref name="script"/> says, as the live service does.</summary>
@@ -134,6 +136,113 @@ public sealed class ClaudeModeStreamingTests
         Assert.Equal([MakeItPhase.Ready, MakeItPhase.Stopped, MakeItPhase.Stopped], editor.ClaudeModeRuns.Select(run => run.Phase));
         Assert.Contains("w21", editor.State!.CutWordIds);
         Assert.DoesNotContain("w61", editor.State.CutWordIds);
+        AssertReadyColour(editor, editor.ClaudeModeRuns[0]);
+        editor.Undo();
+        Assert.DoesNotContain("w21", editor.State.CutWordIds);
+        Assert.Null(ClipControlsProject.Controls(editor.ClaudeModeRuns[0].ClipId, editor.Project)?.ColorGrade);
+    }
+
+    [Fact]
+    public async Task APlannerAbortFinishesTheReadyClipsColour()
+    {
+        var abort = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (editor, claude, _) = Streaming(async (plans, progress, ct) =>
+        {
+            Ready(progress, plans, 0);
+            await abort.Task.WaitAsync(ct);
+            throw new IOException("Planner aborted.");
+        });
+        await StartAsync(editor, claude);
+        await When(editor, () => editor.ClaudeModeRuns is [{ Phase: MakeItPhase.Ready }, ..]);
+        abort.SetResult();
+        await editor.ClaudeMode.WaitAsync();
+        Assert.Equal([MakeItPhase.Ready, MakeItPhase.Failed, MakeItPhase.Failed], editor.ClaudeModeRuns.Select(run => run.Phase));
+        AssertReadyColour(editor, editor.ClaudeModeRuns[0]);
+        editor.Undo();
+        Assert.DoesNotContain("w21", editor.State!.CutWordIds);
+        Assert.Null(ClipControlsProject.Controls(editor.ClaudeModeRuns[0].ClipId, editor.Project)?.ColorGrade);
+    }
+
+    [Fact]
+    public async Task AStreamedReviewWaitsForColourBeforeExporting()
+    {
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (editor, claude, stub) = Streaming(async (plans, progress, ct) =>
+        {
+            Ready(progress, plans, 0);
+            await finish.Task.WaitAsync(ct);
+            Ready(progress, plans, 1);
+            Ready(progress, plans, 2);
+        });
+        try
+        {
+            await StartAsync(editor, claude);
+            await When(editor, () => editor.ClaudeModeRuns is [{ Phase: MakeItPhase.Ready }, ..]);
+            var run = editor.ClaudeModeRuns[0];
+            Assert.False(editor.CanClaudeExportAll);
+            Assert.Equal("Next: wait for the series colour before exporting.", EditorViewModel.MakeItNextStep(run));
+            Assert.False(await editor.MakeItExportAsync(run));
+            Assert.Empty(stub.Exports);
+            finish.SetResult();
+            await editor.ClaudeMode.WaitAsync();
+            Assert.True(editor.CanClaudeExportAll);
+            Assert.True(await editor.MakeItExportAsync(run));
+        }
+        finally
+        {
+            finish.TrySetResult();
+            await editor.ClaudeMode.WaitAsync();
+            if (Directory.Exists(stub.ExportFolder)) Directory.Delete(stub.ExportFolder, true);
+        }
+    }
+
+    [Fact]
+    public async Task RemovingAStreamedClipDoesNotStopTheOtherClipsColour()
+    {
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (editor, claude, _) = Streaming(async (plans, progress, ct) =>
+        {
+            Ready(progress, plans, 0);
+            await finish.Task.WaitAsync(ct);
+            Ready(progress, plans, 1);
+            Ready(progress, plans, 2);
+        });
+        await StartAsync(editor, claude);
+        await When(editor, () => editor.ClaudeModeRuns is [{ Phase: MakeItPhase.Ready }, ..]);
+        var id = editor.ClaudeModeRuns[0].ClipId;
+        Assert.True(editor.Remove(id));
+        finish.SetResult();
+        await editor.ClaudeMode.WaitAsync();
+        Assert.DoesNotContain(editor.Project.Edits.Clips, clip => clip.Id == id);
+        AssertReadyColour(editor, editor.ClaudeModeRuns[1]);
+    }
+
+    [Fact]
+    public async Task RedoingAStreamedClipsRemovalDoesNotReplayItsColour()
+    {
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (editor, claude, _) = Streaming(async (plans, progress, ct) =>
+        {
+            Ready(progress, plans, 0);
+            await finish.Task.WaitAsync(ct);
+        }, series: plans => new([plans[0]], [], []));
+        await StartAsync(editor, claude);
+        await When(editor, () => editor.ClaudeModeRuns is [{ Phase: MakeItPhase.Ready }, ..]);
+        var run = editor.ClaudeModeRuns[0];
+        Assert.True(editor.Remove(run.ClipId));
+        editor.Undo();
+        finish.SetResult();
+        await editor.ClaudeMode.WaitAsync();
+        AssertReadyColour(editor, run);
+        editor.Redo();
+        Assert.DoesNotContain(editor.Project.Edits.Clips, clip => clip.Id == run.ClipId);
+    }
+
+    private static void AssertReadyColour(EditorViewModel editor, MakeItRun run)
+    {
+        Assert.Equal(MakeItPhase.Ready, run.Phase);
+        Assert.Equal("Claude chose Golden Hour at 80%", Assert.Single(run.Rows, row => row.Change == MakeItChange.Look).Text);
+        Assert.Equal("goldenHour", ClipControlsProject.Controls(run.ClipId, editor.Project)?.ColorGrade?.Preset);
     }
 
     [Fact]

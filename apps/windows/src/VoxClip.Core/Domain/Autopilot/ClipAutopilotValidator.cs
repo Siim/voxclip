@@ -238,7 +238,7 @@ public static partial class ClipAutopilotValidator
         var checkedPlans = plans.Select((plan, order) => (plan, order)).Where(item => item.plan is not null)
             .OrderByDescending(item => item.plan!.Score).ThenBy(item => item.order).ToList();
         var ranked = checkedPlans.Select(item => item.plan!).ToList();
-        if (oneLook is not null) ranked = SharingOneLook(ranked, checkedPlans.Select(item => dimFaces?.Contains(item.order) == true).ToArray(), oneLook);
+        if (oneLook is not null) ranked = SharingOneLook(ranked, checkedPlans.Select(item => item.plan!.HasDimFace || dimFaces?.Contains(item.order) == true).ToArray(), oneLook);
         var first = false;
         for (var index = 0; index < ranked.Count; index++)
         {
@@ -248,6 +248,10 @@ public static partial class ClipAutopilotValidator
         }
         return new(ranked, moments, all) { InputIndices = checkedPlans.Select(item => item.order).ToArray() };
     }
+
+    /// <summary>Assembles only the retained plans after an interruption; null slots keep their input indices.</summary>
+    public static ClipAutopilotSeries RetainedSeries(IReadOnlyList<ClipAutopilotPlan?> plans, ClipLookLibrary looks) =>
+        Series(plans, [], new Dictionary<int, string>(), [], looks);
 
     /// <summary>One look and amount for a series' <paramref name="ranked"/> plans (looks spec §9.2, ai.md §16.5), twin of the Mac
     /// <c>sharingOneLook</c>: the look most clips chose, a tie going to the best-ranked clip's, at the amount and with the reason of the
@@ -260,7 +264,8 @@ public static partial class ClipAutopilotValidator
         if (ranked.Count == 0) return [.. ranked];
         var votes = ranked.GroupBy(plan => plan.ClipLookChoice.Id).ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
         var most = votes.Values.Max();
-        var pick = ranked.First(plan => votes[plan.ClipLookChoice.Id] == most).ClipLookChoice;
+        var winner = ranked.First(plan => votes[plan.ClipLookChoice.Id] == most);
+        var pick = winner.ClipLookChoice;
         var name = looks.Look(pick.Id)?.Label ?? pick.Id;
         return ranked.Select((plan, index) =>
         {
@@ -276,11 +281,17 @@ public static partial class ClipAutopilotValidator
             {
                 detail = "the series shares one amount; " + N(pick.Amount);
             }
-            if (own.Id == target.Id && own.Amount == target.Amount) return plan;
+            var unavailable = target.Id == ClipLook.Original.Name() && winner.LookWasUnavailable;
+            var changed = unavailable == plan.LookWasUnavailable ? plan : plan with
+            {
+                SeriesLookUnavailable = unavailable,
+                ClipLookChoice = own with { Reason = target.Reason },
+            };
+            if (own.Id == target.Id && own.Amount == target.Amount) return changed;
             var category = looks.Look(target.Id)?.Category;
             var look = target with { Fix = own.Fix, Alternatives = own.Alternatives.Where(item => looks.Look(item)?.Category != category).ToArray() };
             var repair = new ClipAutopilotPlan.Repair(own.Id == target.Id ? "lookAmount" : "look", false, detail);
-            return plan with { ClipLookChoice = look, Repairs = plan.Repairs.Append(repair).ToArray() };
+            return changed with { ClipLookChoice = look, Repairs = plan.Repairs.Append(repair).ToArray() };
         }).ToList();
     }
 
