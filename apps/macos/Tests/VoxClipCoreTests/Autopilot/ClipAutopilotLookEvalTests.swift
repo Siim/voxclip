@@ -231,7 +231,7 @@ func clipLookLiveEvaluation() async throws {
     let cli = CLIConnector(id: .claudeCode, catalog: catalog, log: log)
     let detection = try await cli.detection()
     // A plan costs nothing extra only on the creator's Claude plan: refuse anything else before any send.
-    try #require(detection.authMethod == "claude.ai", "A Claude Code plan sign-in is required; nothing was sent.")
+    try #require(isClaudePlanSignIn(detection.authMethod), "A Claude Code plan sign-in is required; nothing was sent.")
     let output = URL(fileURLWithPath: "/tmp/voxclip-autopilot-eval/looks-\(Int(Date().timeIntervalSince1970))", isDirectory: true)
     try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     let runner = LLMRunner(keys: LLMEnvironmentKeyProvider(catalog: catalog), catalog: catalog, log: log)
