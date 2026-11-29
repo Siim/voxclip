@@ -502,10 +502,9 @@ extension EditorModel {
     /// stops every plan in flight and the clip being applied at its next safe point.
     private func performSeries(_ runs: [MakeItRun], spans: [ClosedRange<Int>], request: ClipAutopilotRequest, clock: ClaudeModeClock?) async {
         let services = makeIt.services ?? .live
-        let lookHistory = MakeItSeriesLookHistory()
+        let lookHistory = seriesLookHistory ?? MakeItSeriesLookHistory()
         seriesLookHistory = lookHistory
         defer {
-            seriesLookHistory = nil
             for run in runs {
                 run.seriesColourPending = false
                 if run.running { run.phase = .stopped }
@@ -625,7 +624,7 @@ extension EditorModel {
         defer { run.seriesColourPending = false }
         guard run.phase == .ready, capabilities.edit,
               let index = run.proposalOperations.firstIndex(where: { $0.decision == .look }) else { return }
-        let isCurrent = look.isActive(in: history) && keptClips.contains { $0.id == run.clipID }
+        let isCurrent = look.isActive(in: history) && look.canReplay(in: project)
         guard var next = isCurrent ? project : (look.hasUndoStep ? look.readyProject : nil), look.canReplay(in: next) else { return }
         let operation = ClipAutopilotOperation(id: run.proposalOperations[index].id, decision: .look,
                                                action: .look(clipID: run.clipID, look: plan.look), reason: plan.look.reason)
@@ -634,23 +633,31 @@ extension EditorModel {
                                               recordLookPick: { pick = $0 }), let row else { return }
         if inverse != nil {
             if look.hasUndoStep {
-                look.after = ClipControlsProject.controls(for: run.clipID, in: next)?.colorState
                 if isCurrent { replace(next, name: "Make it postable", joinsEarlierUndo: true) }
             } else {
                 beginUndoGroup("Make it postable")
+                undoGroup?.deferredLook = look
                 replace(next, name: "Make it postable")
                 endUndoGroup()
             }
         }
-        let publishReview: @MainActor () -> Void = { [weak self, weak run, pick] in
+        look.after = ClipControlsProject.controls(for: run.clipID, in: next)?.colorState
+        look.updateReview = { [weak self, weak run, pick] visible in
             guard let self, let run, self.makeIt.run(for: run.clipID) === run else { return }
+            if !visible {
+                run.rows.removeAll { $0.id == row.id }
+                run.inverses[operation.id] = nil
+                return
+            }
+            guard !run.rows.contains(where: { $0.id == row.id && !$0.undone }) else { return }
+            run.rows.removeAll { $0.id == row.id }
             if let pick { self.looks.picks[run.clipID] = pick }
             if let inverse { run.inverses[operation.id] = inverse }
             run.plan = plan
             run.proposalOperations[index] = operation
             run.rows.insert(row, at: run.rows.firstIndex { $0.change == .hook } ?? run.rows.endIndex)
         }
-        if isCurrent { publishReview() } else { look.restoreReview = publishReview }
+        if isCurrent { look.updateReview?(true) }
     }
 
     private func canEditForMakeIt(_ clipID: String) -> Bool {
@@ -1738,7 +1745,7 @@ extension Array {
     let before: ClipColorState
     var readyProject: Project?
     var after: ClipColorState?
-    var restoreReview: (@MainActor () -> Void)?
+    var updateReview: (@MainActor (Bool) -> Void)?
     var hasUndoStep = false
 
     init(clipID: String, before: ClipColorState) { self.clipID = clipID; self.before = before }
@@ -1747,9 +1754,11 @@ extension Array {
         !hasUndoStep || history.active.contains { $0 === self }
     }
 
-    func canReplay(in project: Project) -> Bool {
+    func canReplay(in project: Project) -> Bool { hasColor(before, in: project) }
+
+    func hasColor(_ color: ClipColorState, in project: Project) -> Bool {
         project.edits.clips.contains { $0.id == clipID && ($0.origin == .manual || $0.selected) }
-            && ClipControlsProject.controls(for: clipID, in: project)?.colorState == before
+            && ClipControlsProject.controls(for: clipID, in: project)?.colorState == color
     }
 }
 
@@ -1763,14 +1772,16 @@ extension Array {
     let project: Project
     let seriesID: UUID?
     let looks: [MakeItDeferredLook]
+    let pendingLooks: [MakeItDeferredLook]
 
     init(project: Project, history: MakeItSeriesLookHistory?) {
         self.project = project; seriesID = history?.id; looks = history?.active ?? []
+        pendingLooks = looks.filter { $0.after == nil }
     }
 
     var resolved: Project {
         var result = project
-        for look in looks {
+        for look in pendingLooks {
             guard let after = look.after, look.canReplay(in: result) else { continue }
             result = (try? ClipControlsProject.settingColorState(after, clipId: look.clipID, in: result)) ?? result
         }
@@ -1806,11 +1817,12 @@ extension EditorModel {
         undoManager?.registerUndo(withTarget: self) { model in
             model.replace(snapshot.resolved, name: name, restoringSnapshot: true, restoresRecordingScope: restoresRecordingScope)
             if let history = model.seriesLookHistory {
-                history.active = snapshot.seriesID == history.id ? snapshot.looks : []
-            }
-            for look in snapshot.looks where look.canReplay(in: snapshot.project) {
-                look.restoreReview?()
-                look.restoreReview = nil
+                let restored = snapshot.seriesID == history.id ? snapshot.looks : []
+                for look in history.active where !restored.contains(where: { $0 === look }) { look.updateReview?(false) }
+                history.active = restored
+                for look in restored {
+                    if let after = look.after { look.updateReview?(look.hasColor(after, in: model.project)) }
+                }
             }
         }
         undoManager?.setActionName(name)

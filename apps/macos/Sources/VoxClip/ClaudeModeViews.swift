@@ -121,9 +121,7 @@ import VoxClipCore
                 .accessibilityElement().accessibilityLabel("Progress").accessibilityValue("\(Int(progress * 100)) percent")
             }
             CapContinueBlock(editor: editor, id: "claudeMode.continue")
-            PanelButton(action: PanelAction(id: "claudeMode.review", title: "Review") { editor.reviewClaudeMode() }, kind: .ghost)
-                .disabled(editor.claudeModeReady.isEmpty)
-                .help(editor.claudeModeReady.isEmpty ? "Available when the first clip is ready." : "Review the ready clips.")
+            reviewButton
             footer(editor.claudeMode.running ? editor.claudeModeFooter : "Next: wait. Claude starts once the clips are found.")
         }
     }
@@ -177,7 +175,7 @@ import VoxClipCore
             if ready > 0, !editor.canClaudeExportAll, !editor.exporting, let reason = editor.claudeExportAllUnavailable {
                 Text(reason).font(.system(size: 11)).foregroundStyle(DesignValues.color("text.secondary")).fixedSize(horizontal: false, vertical: true)
             }
-            footer(ready > 0 ? editor.claudeModeNextStep : "Next: Review, or ✦ Make it postable on a clip.")
+            footer(editor.claudeModeNextStep)
             Text("Drop the next video: Claude starts on its own.")
                 .font(.system(size: 11)).foregroundStyle(DesignValues.color("text.tertiary"))
                 .frame(maxWidth: .infinity).padding(VCTokens.spacingRowGap)
@@ -195,9 +193,15 @@ import VoxClipCore
                 Text(editor.claudeModeShapes.map(\.rawValue).joined(separator: " + ")).font(.system(size: 11)).foregroundStyle(DesignValues.color("text.secondary"))
             }
         }
-        if !editor.claudeModeRuns.isEmpty {
-            PanelButton(action: PanelAction(id: "claudeMode.review", title: "Review") { editor.reviewClaudeMode() }, kind: .ghost)
-        }
+        reviewButton
+    }
+
+    private var reviewButton: some View {
+        let unavailable = editor.claudeModeReviewUnavailable
+        return PanelButton(action: PanelAction(id: "claudeMode.review", title: "Review") { editor.reviewClaudeMode() }, kind: .ghost)
+            .disabled(unavailable != nil)
+            .help(unavailable ?? "Review the ready clips.")
+            .accessibilityHint(unavailable ?? "")
     }
 
     private func stepRow(_ step: EditorModel.ClaudeStep) -> some View {

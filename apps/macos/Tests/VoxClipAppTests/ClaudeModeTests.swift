@@ -1132,10 +1132,73 @@ extension ClaudeModeTests {
         fixture.undo.redo()
         #expect(!editor.isSuggestion(id))
         #expect(ClipControlsProject.controls(for: id, in: editor.project)?.colorState.grade?.preset == "goldenHour")
-        #expect(run.rows.first { $0.change == .look }?.text == "Claude chose Golden Hour at 80%")
+        let row = try #require(run.rows.first { $0.change == .look })
+        #expect(row.text == "Claude chose Golden Hour at 80%")
+        #expect(run.inverses[row.id] != nil)
         fixture.undo.undo()
         #expect(editor.isSuggestion(id))
         #expect(ClipControlsProject.controls(for: id, in: editor.project)?.colorState == before)
+        #expect(run.rows.allSatisfy { $0.change != .look })
+        #expect(run.inverses[row.id] == nil)
+        fixture.undo.redo()
+        #expect(ClipControlsProject.controls(for: id, in: editor.project)?.colorState.grade?.preset == "goldenHour")
+        #expect(run.rows.filter { $0.change == .look }.map(\.text) == ["Claude chose Golden Hour at 80%"])
+        #expect(run.inverses[row.id] != nil)
+    }
+
+    @Test(.timeLimit(.minutes(1))) func undoingAHandLookRestoresTheSeriesColourAndReview() async throws {
+        let fixture = try fixture()
+        defer { close(fixture) }
+        let editor = fixture.editor
+        let gate = StreamGate()
+        let id = "clip-early"
+        streamingPlanner(fixture, gate: gate, failSecond: true, earlyLook: .init(id: "goldenHour", amount: 80))
+        editor.makeTopPostable(2)
+        await until { editor.makeIt.run(for: id)?.phase == .ready }
+        let run = try #require(editor.makeIt.run(for: id))
+        try #require(run.seriesColourPending)
+        fixture.undo.beginUndoGrouping()
+        let choice = editor.chooseLook("warmPrint", clipID: id)
+        fixture.undo.endUndoGrouping()
+        await gate.open()
+        await editor.makeIt.waitForQueue()
+
+        #expect(choice == .changed)
+        #expect(ClipControlsProject.controls(for: id, in: editor.project)?.colorState.grade?.preset == "warmPrint")
+        #expect(run.rows.allSatisfy { $0.change != .look })
+        fixture.undo.undo()
+        #expect(ClipControlsProject.controls(for: id, in: editor.project)?.colorState.grade?.preset == "goldenHour")
+        #expect(run.rows.first { $0.change == .look }?.text == "Claude chose Golden Hour at 80%")
+        fixture.undo.redo()
+        #expect(ClipControlsProject.controls(for: id, in: editor.project)?.colorState.grade?.preset == "warmPrint")
+        #expect(run.rows.allSatisfy { $0.change != .look })
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func finishedCardDoesNotOfferReviewWithoutATarget(remove: Bool) async throws {
+        let fixture = try fixture(demo: false)
+        defer { close(fixture) }
+        let editor = fixture.editor
+        let gate = StreamGate()
+        await gate.open()
+        streamingPlanner(fixture, gate: gate, failSecond: true)
+        await editor.makeIt.refreshVoiceReady(editor)
+        editor.armClaudeMode()
+        editor.claudeModeTranscribed(started: false)
+        await editor.claudeMode.task?.value
+        let ready = try #require(editor.claudeModeReady.first)
+        if remove {
+            fixture.undo.beginUndoGrouping()
+            editor.removeClip(ready.clipID)
+            fixture.undo.endUndoGrouping()
+        } else {
+            fixture.undo.undo()
+        }
+        #expect(editor.claudeModeReady.isEmpty)
+        #expect(editor.claudeModeNextStep == "Next: ✦ Make it postable on a clip.")
+        editor.makeIt.shownClipID = nil
+        editor.reviewClaudeMode()
+        #expect(editor.makeIt.shownClipID == nil)
     }
 
     @Test(.timeLimit(.minutes(1))) func removingAStreamedClipLeavesOnlyTheOtherClipReady() async throws {
