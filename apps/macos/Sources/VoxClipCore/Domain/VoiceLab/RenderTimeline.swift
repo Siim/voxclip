@@ -23,13 +23,13 @@ public enum RenderTimeline: Sendable, Equatable {
 
     /// Where a playhead at `edited` on this output plays on `next`, the output after a project change (the preview
     /// carries its playhead over): at the same take time, in the story part it played in. The output's start and end
-    /// stay its start and end, and a take time the change cut plays from the next sample that part keeps (its end past
-    /// them), never where a part earlier in the take ends.
+    /// (the end within half a sample, as the plan rounds) stay its start and end, and a take time the change cut plays
+    /// from the next sample that part keeps (its end past them), never where a part earlier in the take ends.
     public func carry(_ edited: Double, to next: RenderTimeline) -> Double {
         guard edited > 0 else { return 0 }
-        guard edited < duration else { return next.duration }
-        let source = sourceTime(edited), mapped = next.mapTime(source)
         let sample = Int64(EditingPrimitives.jsRound(edited * sampleRate))
+        guard sample < outputSamples else { return next.duration }
+        let source = sourceTime(edited), mapped = next.mapTime(source)
         guard let part = partSpans.first(where: { $0.output.contains(sample) }) else { return mapped }
         // The part after the change is the one whose take span shares most with it (parts never overlap in the take).
         func shared(_ take: ClosedRange<Double>) -> Double { min(take.upperBound, part.take.upperBound) - max(take.lowerBound, part.take.lowerBound) }

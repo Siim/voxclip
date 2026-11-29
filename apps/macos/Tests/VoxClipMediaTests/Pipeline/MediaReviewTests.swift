@@ -270,6 +270,28 @@ func cancellationAtExportPhaseBoundariesLeavesNoStaging(_ phase: ExportPhase) as
     #expect(!preview.isPlaying)
 }
 
+/// A story plays part B (1–2 s of the take) before part A (0–1 s); cutting B's first quarter second, the preview
+/// carries a playhead at the output's start, in the cut, or at its end to the start, B's next kept sample (also the
+/// start) or the end (RenderTimeline.carry, PR #43 round 3). The take time alone would map the first two to where A
+/// ends and the last to where B ends.
+@Test(.timeLimit(.minutes(1)), arguments: zip([0.0, 0.1, 2.0], [0.0, 0.0, 1.75]))
+@MainActor func previewUpdatesKeepAStoryPlayheadInItsPart(_ time: Double, _ expected: Double) async throws {
+    let source = try await NativeMediaFixtures.shared.file()
+    let before = EditPlan(sampleRate: 48000, totalSamples: 96000,
+        kept: [MediaInterval(startSample: 48000, endSample: 96000), MediaInterval(startSample: 0, endSample: 48000)], partSeams: [48000])
+    let after = EditPlan(sampleRate: 48000, totalSamples: 96000, cuts: [MediaInterval(startSample: 48000, endSample: 60000)],
+        kept: [MediaInterval(startSample: 60000, endSample: 96000), MediaInterval(startSample: 0, endSample: 48000)], partSeams: [36000])
+    #expect(abs(after.mapTime(before.sourceTime(time)) - expected) > 0.5)
+    let output = OutputSpec(size: PixelSize(width: 320, height: 180), fps: 30, videoBitrate: 2_000_000)
+    let preview = PreviewPlayerController()
+    defer { preview.close() }
+    try await preview.load(RenderRequest(sourceURL: source, plan: before, output: output))
+    try await preview.seek(to: time, exact: true)
+    try await preview.update(RenderRequest(sourceURL: source, plan: after, output: output))
+    #expect(abs(preview.editedTime - expected) < 1 / 48000)
+    #expect(!preview.isPlaying)
+}
+
 @Test(arguments: ["right-only.mov", "six-channel.mov"])
 func extractionDownmixesEveryChannelWithoutShiftingSampleZero(_ name: String) async throws {
     let directory = try reviewDirectory()

@@ -459,7 +459,8 @@ private struct MatrixPart {
     func carries() {
         guard axis == .edited, let old = model.renderTimeline else { return }
         let project = model.project, before = parts
-        var times = [0, old.duration]
+        // Also within half a sample of the end, which the plan rounds to the end.
+        var times = [0, old.duration, old.duration - 1e-9]
         for part in before {
             let span = part.edited
             times += [span.lowerBound, span.lowerBound + 0.2, (span.lowerBound + span.upperBound) / 2 + 0.013, span.upperBound - 0.07]
