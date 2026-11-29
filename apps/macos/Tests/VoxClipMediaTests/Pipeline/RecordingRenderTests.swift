@@ -103,8 +103,12 @@ extension HeavyMediaTests {
         try await preview.update(quieter)
         let item = try #require(preview.player.currentItem as? LeasedPlayerItem)
         #expect(item !== first)
+        // Read the mix only after the item leaves the player: an AVAssetReader on the mix the live, tapped player item
+        // still uses can deadlock inside MediaToolbox (CI run 46272503240 hung in startReading).
+        let graph = item.renderGraph
+        preview.close()
         let count = quieter.timeline.outputSamples
-        let previewPCM = try await Self.interleavedPCM(item.renderGraph, count: count)
+        let previewPCM = try await Self.interleavedPCM(graph, count: count)
         let exportPCM = try await Self.interleavedPCM(try await CompositionBuilder().build(quieter), count: count)
         let matches = previewPCM == exportPCM
         #expect(matches, "the preview plays the old gain")
