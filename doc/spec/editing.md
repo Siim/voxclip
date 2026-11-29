@@ -139,6 +139,7 @@ EditState {
   corrections: Map<wordId, String>     // only kind == word; value != the transcribed text
   clips: [ClipRange]                   // the clip range layer
   activeClipId: String?                // the selected clip, or null for the full take
+  cutEdges: Map<wordId, Double>        // §5.10: later word's clock id -> that recording's local seconds; v8 only
 }
 ClipRange { id, startWordId, endWordId, title?, origin: manual | ai, aiResultId?, aiClipIndex?, selected: Bool, parts?, kind? }
 ```
@@ -176,6 +177,8 @@ EditSegment {
   start: Double
   end: Double
   cut: Bool                            // kind == range is always cut
+  cutStart: Double?                    // kind == word, cut: a stored cut edge (§5.10) that replaces the padded start
+  cutEnd: Double?                      // kind == word, cut: a stored cut edge that replaces the padded end
 }
 ```
 
@@ -226,7 +229,7 @@ All values are exact decimal literals parsed to binary64.
 
 | Name | Value | Use | Reference |
 |---|---|---|---|
-| `WORD_REACH` | 0.1 s | Silence a cut word takes on each side, at most half the gap | mediaTimeline.ts:20 |
+| `WORD_REACH` | 0.1 s | Silence a cut word takes on each side, at most half the gap, unless a stored cut edge replaces it (§5.10) | mediaTimeline.ts:20 |
 | `pauseKeepSeconds` default | 0.15 s | Breath kept next to each kept word in a cut pause (both sides) | mediaTimeline.ts:21-22 |
 | `NEIGHBOUR_EPSILON` | 1e-6 s | Pause neighbour search tolerance | mediaTimeline.ts:30-31 |
 | `DEFAULT_SAMPLE_RATE` | 48000 | Sources without audio | mediaTimeline.ts:51 |
@@ -248,6 +251,10 @@ All values are exact decimal literals parsed to binary64.
 | `UNLABELED_MIN_GAP` | 0.25 s | Shortest gap searched for untranscribed speech | VoxClip (local-models research 7.4) |
 | `UNLABELED_MIN_FRAMES` | 10 | Shortest reported run, bridged frames included | VoxClip |
 | `UNLABELED_PEAK_FACTOR` | 0.25 | A run's loudest frame must reach this fraction of the median speech level | VoxClip |
+| `CUT_EDGE_REACH` | 0.15 s | How far a cut edge may move from the word edge (§5.10) | VoxClip |
+| `CUT_EDGE_MAX_GAP` | 0.2 s (exclusive) | Gaps this wide or wider keep the padded edge, which already lands in the gap | VoxClip |
+| `CUT_EDGE_MIN_RUN` | 2 | Quiet frames (20 ms) a cut edge's run needs | VoxClip |
+| Cut edge quiet levels | 0.35, ×0.5 | `Q0 = max(T, 0.35·S)`; run threshold `Q = max(T, min(0.5·Lb, 0.35·S))` | VoxClip |
 | Filler rule | `^(um+\|uh+\|erm+\|hmm+)[,.!?]?$`, ASCII case-insensitive | Cut fillers | VoiceRecorder.tsx:1054 |
 
 The VoxClip-only values (`TIGHTEN_*`, `UNLABELED_*`) were chosen on synthetic audio. Tune them on the bilingual test set before 0.1.0 ships. Any change goes through the generator and the fixture diff (11.3).
@@ -569,6 +576,65 @@ findUnlabeledSpeech(items, audio):        // items sorted by start
 
 A breath is usually audible but well below speech, so it fails the peak test. Fixtures: `gaps/*` (2).
 
+### 5.10 Cut edges in the quiet (VoxClip)
+
+Inside a phrase, words touch, so a cut word's padding is `min(0.1, gap/2) = 0` (§7.3) and the cut lands exactly on the stored word edge. Any timing error is then heard: the cut word's head or tail stays audible, or the next word loses its onset. When a cut is made, VoxClip moves each such edge to the nearest quiet point near the word edge and stores it in `edits.cutEdges`. Word times, captions and every other word keep their stored times. The design is `planning/specs/2026-11-28-cut-edges.md` (issue #42).
+
+**Stored form.** `edits.cutEdges` maps the **later** word at a kept/cut boundary, by clock id (so later recordings carry their `wordIdPrefix`), to the edge in that recording's **local** seconds, rounded to the clock sample rate R: `v = jsRound(t · R) / R`. Local seconds survive changes to clock offsets. The map is omitted when empty, and its first key makes the file schema v8 (§10.1). Cutting `w2` between `w1` and `w3` can give `{"w2": 0.705, "w3": 1.205}`.
+
+**Qualifying boundary.** Between `A = words[i−1]` and `B = words[i]` of one recording:
+
+- both are `word` or `unlabeledSpeech`;
+- exactly one of them is in `cutWordIds`;
+- the gap `g = B.start − A.end` satisfies `0 ≤ g < CUT_EDGE_MAX_GAP`. At 0.2 s or more the 0.1 s pad already lands in the gap.
+
+**Seat** (`CutEdges.seat`, pure). Its inputs are one recording's words in local seconds, the cut set after the change, that recording's cached envelope (10 ms frames at 16 kHz; the frame length always comes from the envelope rate, never the media rate), R, and the frozen ranges. `analyze` (§5.1) runs over all of that recording's words and gives the speech level `S` and the threshold `T`. For each qualifying boundary without a key:
+
+```text
+b  = (A.end + B.start) / 2                                  // today's edge for g < 0.2
+fb = frameAt(b); Lb = Double(level[fb])
+if Lb <= Q0 = max(T, 0.35·S): stop                           // b already sits in quiet; no key
+Q    = max(T, min(0.5·Lb, 0.35·S))                           // quiet(f) = Double(level[f]) <= Q
+lo_t = max(b − 0.15, A.start + max(0.04, 0.5·(A.end − A.start)))
+hi_t = min(b + 0.15, B.end − max(0.04, 0.5·(B.end − B.start)))   // never more than half of either word
+lo = max(0, ceil(lo_t / frameLength)); hi = min(frames − 1, floor(hi_t / frameLength) − 1)
+if lo > hi: stop
+runs = maximal runs [a, e] of quiet frames inside [lo, hi], at least CUT_EDGE_MIN_RUN frames long
+pick the run nearest fb by integer distance (a − fb after fb, fb − e before it);
+  ties: the lower minimum level, then the earlier run
+t = ((a + e + 1) / 2) · frameLength;  cutEdges[B.id] = jsRound(t · R) / R
+```
+
+No run means no key, so nothing is stored when nothing moves. Nearest beats deepest because a stop closure inside a word is deeper than the real junction. Numbers follow §2.6: binary64 in the written order, Float32 levels converted to Double before comparing, frame choices in integers.
+
+**Frozen boundaries** get no key and keep today's padding:
+
+- **Voice Lab overlap:** `[lo_t, hi_t]` overlaps the `replace` range of any `voiceLab` segment, enabled or not.
+- **Paid scope:** word i−1 or word i lies inside a paid scope's word range, so a key there would count in its identity (below), and the step does not itself cut or restore a word of this boundary inside that scope. Paid scopes are a clip with a whole-clip revoice or lip sync (a lip sync outside every clip, like a full-take scope, holds every word of the first recording), an open Rewrite holding paid takes (or a paid whole-clip voice), and a saved Rewrite proposal with paid takes. So a commit that cuts a word *inside* a paid scope seats it, because the cut already changes `cutWordIds` there and its undo or restore drops the key with it; a boundary whose kept word is inside and cut word outside is always frozen; and Fix cut edges, the offer and the per-cut actions, which cut nothing, freeze every boundary touching a paid scope.
+
+**When it runs.** Only for the boundaries whose kept/cut state changed in the commit, in the same undo step (`CutEdges.finalize` / `Finalize` from the before and after projects). The Mac editor calls it where every edit is committed (`EditorModel.replace`, never on Undo or Redo, which restore snapshots), so cut, fillers, tighten, Ask Claude, autopilot jump cuts and agent changes all seat; the Windows view model calls it where it takes the next project (`EditorViewModel` `ApplyBatch`, `ReplaceProject` and the Voice Lab accept with its local cuts; never Undo or Redo), with the same freeze, read from the levels the page's waveform load hands it, the open Rewrites and the paid proposals saved beside the project (`SavedRewriteProposalStore.PaidScopes`). The Mac editor reads each recording's loaded waveform as a 16 kHz envelope, so the frame length is exactly 0.01 s. Its freeze (`EditorModel.cutEdgeFreeze`) is built from every Voice Lab segment's replace range in its recording's local seconds; from the word ranges, in the first recording as Rewrite reads them, of a clip with a whole-clip revoice or a lip sync, of the open Rewrite while it holds paid work (`RewriteSession.hasPaidWork`: its takes, a running or paid whole-clip voice, a lip sync; a proposal with nothing paid freezes nothing), and of Rewrite proposals with paid takes saved beside the project; and, while any of those exists, from every later recording whole, because a later recording's words have no position in Rewrite's scoped inputs and its keys count in every scope. A recording without a loaded envelope gets no key, so today's padding applies; there is no asynchronous fill. A stored key is never recomputed, so a pin stays and a saved file plans the same wherever it is opened.
+
+**Normalize** (`CutEdges.normalize`, every commit) drops any key that is no longer at a qualifying boundary, so a cut followed by a restore leaves `edits` byte-identical, and writes the version the fields now need (§10.1). One key is kept: one a paid scope's identity counts (word i−1 or word i inside it, below) whose keeping changes nothing the scope hears. That needs the commit to cut or restore no word of that boundary inside the scope, and at the scope's own edge, where one of the two words lies outside it, one of:
+
+- **the edge word is cut in a clip scope.** The scope plans its clip alone (a clip's whole-clip revoice or lip sync, a Rewrite of a clip or of a selection inside one) and its own edge word, the one inside, is in `cutWordIds` after the commit. The clip's plan cuts the outside word whatever `cutWordIds` says, so with the edge word cut the key never applied to the clip (§7.1 sets a key only on a cut word beside a kept one, and in the clip's plan both are cut), and cutting the outside word changes nothing: the key is kept whichever side of the word edge it lies on, and the clip's cuts stay the same. A w3 key at 1.15 with w3 cut, at a clip from w3, stays when w2 is cut too;
+- **the key is on the outside word's side** of the word edge `b = (A.end + B.start) / 2`, compared in clock samples: `jsRound(v · R) ≤ jsRound(b · R)` when A is outside (the scope starts at B), `≥` when B is outside (the scope ends at A). A word-edge pin, `jsRound(b · R) / R`, is on both sides. This is the test when the outside word is restored, and the only test for a scope that plans the full take (the full take, a lip sync outside every clip, a Rewrite of a selection outside every clip), where a key applies whenever exactly one of its words is cut.
+
+On the outside side the scope's own plan already cuts its outside word up to `b` (a clip's always, the full take's while the word is cut), so the key never changed the scope's sound, and holding it keeps the scope's inputs, and the paid work, current when the cut word outside is restored. A held key stays inactive, the planner ignores it, and a later cut of the same word uses it again. A key on the kept word's side moved the scope's own edge into its first or last word while the word outside was cut (a w3 key at 1.15 inside w3 opens a clip from w3 at 1.15, not at its edge 1.05), so restoring that word really changes what the scope hears: the key goes and the paid work is stale. In a full-take scope the same holds when the outside word is cut beside a cut edge word: the key kept part of the edge word audible, the cut closes it, and the key goes. A restore inside the scope drops its key too, so the scope's inputs return to what they were before the cut. Paid scopes carry the plan their work is heard through (`CutEdges.PaidScope`), and the editors pass the same freeze on every commit, with or without loaded levels; Fix cut edges passes it too.
+
+**Known limit: a key two scopes count.** Any scope that holds a key holds it for every scope that counts it. So wherever two paid scopes count the same boundary's key, one can hold it while the other alone would drop it. Outside two layouts that is harmless, because the other scope's identity still changes whenever its plan does: with the words of the examples below, a clip over w2–w3 inside the full take, w2 cut and the w2 key at 0.85, cutting w1 holds the key for the clip although the full take alone would drop it, and the same cut changes the full take's own identity, so its paid work goes stale as it should. In those two it shows as a false current. The scopes meet at the boundary: one ends at word i−1 and the next starts at word i, whatever their plans (two clips, a clip and a selection outside every clip, or two selections). Or they share the edge word with different plans: a clip and a selection heard through the full take that start or end on the same word. The effect is the same in both. The other scope's paid work stays current while its edge moves by at most 0.15 s. It is never a false stale. Example where two scopes meet, with w1 0.30–0.80, w2 0.80–1.30, w3 1.30–1.90 and w4 1.90–2.40: scopes over w1–w2 and w3–w4, w2 cut, and the w3 key at 1.25 inside w2. A key on one scope's outside side lies on the other's kept side. Restoring w2 holds the key for the w3–w4 scope, rightly, because its work stays current. Cutting w3 afterwards makes the key live again: the w1–w2 scope now ends at 1.25, not 1.30, and its identity, which counted the key all along, does not change. Example where two scopes share an edge word, with the same words: a clip over w2–w3 and a selection over w2–w4 heard through the full take, w2 cut, and the w2 key at 0.85 inside w2. Cutting w1 holds the key for the clip, whose plan cuts w1 anyway. The selection alone would drop it, because the cut closes the 0.80–0.85 of w2 the key kept audible. Held for both, the selection loses that 0.05 s and its paid work is still called current. Dropping the key instead would make the holding scope's work stale for nothing, so this stays a known limit for now. Issue #44 tracks the principled fix, an identity that counts only the keys the scope's own plan applies. The generator's exhaustive check (below) finds a scope holding a key for another in every layout where two scopes count one, but a miss only in layouts where two scopes meet or share an edge word, and only as a step that keeps a scope's identity while its plan changes.
+
+**Proof.** `tools/fixtures/editing/lib/holdcheck.mjs`, run by the fixture generator, starts small one-recording projects from every cut set and every placement of the keys at their kept/cut boundaries (0.05 s into either word, on `b`'s sample, a sample either side, at 48 kHz and on 44.1 kHz half-sample edges) and makes every sequence of 1–3 cut and restore commits, seating a key where the freeze allows. Over clip start and end edges, an interior boundary, overlapping clips and selections, a clip and a selection a word apart, selections, the full take, clips from the same word, selections from the same word, a clip inside the full take, the layouts where two scopes meet (two clips, at a word edge and at a gap, a clip then a selection, a selection then a clip, two selections), and the layouts where a clip and a full-take selection share their first or last word, a scope's identity changes at a step exactly when its planned cuts change: its clip's plan, or for a selection outside every clip the full-take plan over its span from word edge to word edge. Where two scopes count a key, the same commits also run with each scope held alone, which tells the known limit apart from a rule bug; the generator fails if the limit shows anywhere but where two scopes meet or share an edge word, or as anything but an identity kept while the plan changes.
+
+**Planner.** `buildSegments` (§7.1) sets `cutStart` on a cut word after a kept one and `cutEnd` on a cut word before a kept one from the later word's key, converted to clock time as words are. The key applies only where `cutWordIds` itself changes between the two words: a word outside the active clip is cut in the clip's plan, but that never turns a key between two kept words into a clip edge. `cutRange` (§7.3) uses them in place of the padding; pauses, ranges and clip edges are unchanged. The scoped planner localizes them with the words. Preview, export, captions, the Voice Lab kept source and the CLI all read the same stored seconds.
+
+**Existing projects.** Opening a project changes nothing. For old cuts, `CutEdges.offer` counts N, the qualifying boundaries without a key that the seat would move after the freeze rules, and K, those kept beside voice patches; `CutEdges.fix` applies them as one step (design.md §6.8 "Cut edges on Mac": "N cuts can land in the quiet · Fix cut edges", and Edit ▸ Fix Cut Edges). With a cut word selected, **Use word edge** pins each of its edges at a kept neighbour to the word edge, `jsRound(b · R) / R`, and **Use quiet point** seats them again; both skip a frozen edge (`CutEdges.isFrozen`, the same rules read without levels), and a pin stays because a seat never recomputes a key. The CLI and out-of-app writers have no envelope and write no keys.
+
+**Validation** (strict, before every commit). Cut edges need schema v8. Each key names a word at index 1 or later in the same recording as the word before it, with `0 ≤ g < 0.2`. Each value is finite, within `b ± (0.15 + 1/R)`, and strictly inside `(A.start, B.end)`. A key at a boundary that is no longer kept/cut is accepted and ignored by the planner, as unknown cut ids are, and the next normalize drops it unless paid work counts it and keeping it changes nothing that work hears ("Normalize"): the edge word is cut in a clip scope, or the key lies on the outside word's side of that work's edge.
+
+**Identity.** A key counts in a Rewrite's `rewriteInputs` and voice-take identity when word i−1 or word i lies in the scope's word range: the `cutWordIds` rule plus one neighbour (voice-lab.md §8.15).
+
+**Parity.** Envelopes differ by decoder, so the same cut made on each platform can store values one frame apart; the stored file then plans identically on both. Fixtures: `cut-edges/*` (the seat, normalize and the planner on `levels-v1` envelopes), `session/cut-edge-*` (finalize and normalize across commits, with the paid scopes held at each commit, a key held on the outside word's side and one dropped on the kept word's side), `plan/cut-edge-override`, `projects/cut-edges-*` (the v8 frame, validation, a clip's plan around a stored key at its edge, and the both-cut commit at a clip's start and end, key held and cuts unchanged, and at a selection, key dropped), and the `cut-edge-*` cases in `voice-lab/voice-take-identity-cases.json`.
+
 ## 6. Edit operations
 
 ### 6.1 Scope
@@ -665,6 +731,9 @@ buildSegments(state, activeClip?):        // activeClip = resolved indices or no
   for i, item in transcript.words:
     segs += { id: item.id, kind: word, wordKind: item.kind, text: textOf(item), start: item.start, end: item.end,
               cut: item.id in cutWordIds or !inScope(i) }
+  for i in 1 ..< count where cutEdges[words[i].id] exists:                // §5.10, in clock time
+    if segs[i].cut and !segs[i-1].cut: segs[i].cutStart = clock(cutEdges[words[i].id])
+    if !segs[i].cut and segs[i-1].cut: segs[i-1].cutEnd = clock(cutEdges[words[i].id])
   for p in pauses (derived order) where p.id in cutPauseIds:            // out-of-scope pause cuts are included
     segs += { id: p.id, kind: pause, start: p.start, end: p.end, cut: true }
   if activeClip:
@@ -707,7 +776,7 @@ cutRange(s):
   if earlierEnd >= s.end: return [s.start, s.end]                 // nested in an earlier word: exact
   nextStart = k + 1 < speech.count ? speech[k+1].start : duration
   reach(gap) = min(0.1, max(0, gap) / 2)
-  return [ s.start - reach(s.start - earlierEnd), s.end + reach(nextStart - s.end) ]
+  return [ s.cutStart ?? (s.start - reach(s.start - earlierEnd)), s.cutEnd ?? (s.end + reach(nextStart - s.end)) ]
 ```
 
 `before.cut`/`after.cut` are the segment flags, so out-of-scope words count as cut. Consequences:
@@ -915,14 +984,14 @@ On Windows, steps 1 and 2 probe a candidate only if it has one of two forms, che
 ### 10.4 Loading and validation
 
 - Schema-pattern checks have no wall-clock deadline: a valid project must not fail to open because the machine is busy. Windows uses non-backtracking regexes with an explicit infinite match timeout on both raw and model validation paths, preserving the schema's accepted patterns. Untyped load failures become `projectUnreadable`; cancellation and existing typed project and Voice Lab errors keep their meaning.
-- `format` must be `voxclip-project`. A file with a higher `schemaVersion` MUST NOT be edited ("made with a newer VoxClip"). Writers preserve the version unless the features in the project require another one. V7 is used only with `media.spokenSources`.
+- `format` must be `voxclip-project`. A file with a higher `schemaVersion` MUST NOT be edited ("made with a newer VoxClip"). Writers preserve the version unless the features in the project require another one. V7 is used only with `media.spokenSources`. V8 is the frame shared by `edits.cutEdges` (§5.10) and `agentThread` (§14): one `requiredVersion` decides it from the fields present, 8 with either, 7 with spoken recordings, otherwise none. A project whose v8 or v7 fields are gone is written at 7 with spoken recordings and otherwise at 6. Migration 8 is a no-op, and a v7 reader refuses v8 as too new.
 - The file must decode strictly into the typed project model, and the transcript invariants (2.2) must hold. Otherwise it is rejected as damaged (`projectUnreadable`). Strict decoding is the runtime form of schema validation (architecture 2.1): unknown keys are rejected except under `extensions`, required keys must be present (explicit `null` included), and the schema's enum, pattern, range and uniqueness rules are checked in code. No JSON Schema engine runs in the apps; the test suites validate every file the apps write with a real JSON Schema 2020-12 validator.
 - References are then checked against the transcript and the derived pauses. Unknown ids in `cutWordIds`, `cutPauseIds` or `corrections` are dropped. So are clips with an unknown word id or with start after end, corrections on non-`word` items, corrections equal to the transcribed text, an `activeClipId` that names no clip (set to null), `aiResultId` values that resolve to nothing (set to null together with `aiClipIndex`), and `share.captions` entries whose key is neither `full` nor an existing clip id. Each drop is reported in the open log, and the cleaned state is what the next save writes.
 - `media.source.durationSeconds` and `audio.sampleRate` feed `buildEditPlan`. A null `audio` means rate 48000.
 
 ### 10.5 Transcript replacement
 
-Re-transcribing ("Transcribe Again…", design 11.3) replaces `transcript` and assigns new ids. It MUST clear `edits.cutWordIds`, `cutPauseIds`, `corrections`, `clips` and `activeClipId`, `ai.results` and `share.captions`, after a confirmation that names what will be lost (copy in design 13). `pauseThresholdSeconds` is reset from the new `refined` flag.
+Re-transcribing ("Transcribe Again…", design 11.3) replaces `transcript` and assigns new ids. It MUST clear `edits.cutWordIds`, `cutPauseIds`, `corrections`, `cutEdges`, `clips` and `activeClipId`, `ai.results` and `share.captions`, after a confirmation that names what will be lost (copy in design 13). `pauseThresholdSeconds` is reset from the new `refined` flag.
 
 ### 10.6 AI results
 
@@ -1068,3 +1137,15 @@ On Mac, **Play in Place** and **Play There** audition a temporary edit without c
 A shortcut that would stop paid lip-sync or a whole-clip revoice from playing selects a copy instead. The original clip and voice data stay intact. A copy plays source speech where a part no longer includes the whole paid lip-sync window.
 
 Regenerate `shared/fixtures/recordings/command-cases.json` with `python3 tools/fixtures/recordings/generate_commands.py`. Its expected five-part ranges and sample plan come from `plan-cases.json`.
+
+## 14. Agent turns
+
+[ADR-R55](../adr/R55-the-agent-thread-is-part-of-the-project.md) stores one `agentThread` in the same file as the edits. The writer promotes to v8 only when a thread or cut edges exist (§10.4); the thread is optional at v8, and v8 can have zero or more spoken companions. A v7 reader refuses a v8 file. Pending turns are persisted applied, so reopening does not replay them. The project loader marks interrupted running turns stopped and leaves any applied changes available to Keep or Undo.
+
+`AgentTurns.change` / `Change` captures one user-visible change from the before/after pair of an existing Core reducer. Call it for each independently undoable result, not for each field. `record` / `Record` stores the resulting change rows on the project that already contains the edits; it does not apply them a second time. A revision replaces a pending card using the original checkpoint as its basis. Writer metadata, source media and transcripts, caches, and paid Voice Lab asset catalogs are outside the patch surface. Removing a track or another placement does not delete its saved file.
+
+Each patch has `path`, `before` and `after`. A field path like `/edits/clips[id=clip-1]/parts[id=part-3]/endWordId` selects by ID, never array index. Clip controls use their `clipId` as the selector ID. Escape `~`, `/`, `[` and `]` with `~0` through `~3`. A missing value uses JSON `null` with the matching `beforeMissing` or `afterMissing` flag; an actual null has no flag. Membership changes record the old or new index and optional neighbour IDs for reinsertion; `@order` records reordering separately. An array without stable IDs (for example the cut-word set) is one field. A map is diffed by key, and a missing `edits.cutEdges` counts as an empty map, so a turn's first or last cut edge is the patch `/edits/cutEdges/<id>` and undoing it never touches another turn's edge; the file still omits an empty map.
+
+Keep and Keep All leave the edited content untouched. Undo planning lists overlapping later change rows and logged hand edits, including overlaps between a whole item and a field inside it. Disjoint edits stay as they are. Confirming an overlap unwinds just the dependent rows and touched hand fields, most recent first. A change's ✕ restores its own before values; if an after value has since changed the plan requires confirmation. Redo checks that the original before values still hold. A failed or declined action leaves the project unchanged. The host puts each explicit Keep, ✕, Redo or Undo action on the manual undo stack as one step; the arrival of a proposal is not a manual undo step.
+
+The thread holds at most 200 turns and about 2 MiB of compact JSON. Keep checkpoints for pending turns and the newest 30 kept turns. Older cards keep their text and lose their checkpoints (and can no longer be undone from the thread). At the size limit, older step logs and eligible checkpoints are dropped first. Both Cores replay `shared/fixtures/agent-chat/patch-cases.json` and `undo-cases.json`; the project schema is generated by `tools/schemas/generate_agent_thread_schema.py`.

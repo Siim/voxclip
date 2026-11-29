@@ -12,8 +12,10 @@ import { readFileSync, writeFileSync, mkdirSync, readdirSync, rmSync, existsSync
 import { isDeepStrictEqual } from 'node:util'
 import { timeline, timelineWith, timing, clips, boundaries, audioEditor, StubAudioBuffer } from './lib/reference.mjs'
 import { formatJson } from './lib/format.mjs'
-import { makeTake, takeInput } from './lib/audio.mjs'
+import { makeTake, takeInput, makeLevels, levelsInput } from './lib/audio.mjs'
 import * as vc from './lib/voxclip.mjs'
+import * as ce from './lib/cutedges.mjs'
+import { holdSelfCheck } from './lib/holdcheck.mjs'
 
 const CHECK = process.argv.includes('--check')
 const ROOT = new URL('../../../', import.meta.url)
@@ -48,7 +50,9 @@ const p = (id, start, end, cut = true) => ({ id, kind: 'pause', start, end, cut 
 const r = (id, start, end) => ({ id, kind: 'range', start, end, cut: true })
 
 async function plan({ id, origin = 'voxconvo', source, description, notes, duration, sampleRate = 48000, segments, pauseKeepSeconds, mapProbes = [], sourceProbes = [] }) {
-  const mod = pauseKeepSeconds === undefined ? timeline : await timelineWith({ pauseKeep: pauseKeepSeconds })
+  const edged = segments.some(s => s.cutStart !== undefined || s.cutEnd !== undefined)
+  const mod = pauseKeepSeconds === undefined && !edged ? timeline
+    : await timelineWith({ ...(pauseKeepSeconds === undefined ? {} : { pauseKeep: pauseKeepSeconds }), ...(edged ? { cutEdges: true } : {}) })
   const refSegs = vc.toReferenceSegments(segments.map(s => ({ ...s, start: fromJson(s.start), end: fromJson(s.end) })))
   const built = mod.buildMediaEditPlan(refSegs, duration, sampleRate)
   const isValid = s => Number.isFinite(s.start) && Number.isFinite(s.end) && s.end > s.start
@@ -497,7 +501,240 @@ for (const name of ['interview-take', 'clip-from-long-take', 'five-questions']) 
     input: { projectPath: rel }, expected: await vc.projectPlans(project, timelineWith) })
 }
 
+// ---------- cut edges (spec §5.10) ----------
+// Touching words w1 0.30-0.80, w2 0.80-1.30 and w3 1.30-1.90; speech at 0.5 from frame 30 to 189 over a 2^-9 floor, so
+// S = 0.5, T = 0.04 and Q0 = 0.175. The clock runs at 48 kHz, the envelope at 16 kHz (10 ms frames), and w2 is cut.
+const QUIET = 0.0625, FLOOR = 2 ** -9
+const edgeWords = (w3Start = 1.30) => [{ id: 'w1', start: 0.30, end: 0.80 }, { id: 'w2', start: 0.80, end: 1.30 }, { id: 'w3', start: w3Start, end: 1.90 }]
+const speechRun = [30, 189, 0.5]
+const dips = (...frames) => frames.map(([from, to, level = QUIET]) => [from, to, level])
+const SEAT_SOURCE = 'doc/spec/editing.md §5.10 (CutEdges.seat, normalize, the planner override)'
+const edgePlan = (words, cut, edges, duration, sampleRate, mod) => {
+  const built = mod.buildMediaEditPlan(vc.toReferenceSegments(ce.segments(words, cut, edges)), duration, sampleRate)
+  return built.cuts.map(c => [c.startSample, c.endSample])
+}
+const edgeTimeline = await timelineWith({ cutEdges: true })
+// `mode: 'fix'` seats as Fix cut edges and the offer do, with nothing being cut; otherwise as the commit that changed
+// `changedWordIds` (by default the cut words, just cut).
+function cutEdges({ id, description, words = edgeWords(), cut = ['w2'], runs, sampleRate = 48000, freeze, existing, mode, changedWordIds }) {
+  const envelope = levelsInput(300, FLOOR, [speechRun, ...runs])
+  const cutSet = new Set(cut)
+  const changed = new Set(mode === 'fix' ? [] : changedWordIds ?? cut)
+  const seated = ce.seat({ words, cut: cutSet, envelope: makeLevels(envelope), sampleRate, freeze, existing: existing ?? {}, changed })
+  const edges = ce.normalize(words, cutSet, { ...(existing ?? {}), ...seated.edges }, { freeze, changed, sampleRate })
+  add({ id, kind: 'cut-edges', origin: 'voxclip', source: SEAT_SOURCE, description,
+    input: { durationSeconds: 3, sampleRate, envelope, words, cutWordIds: cut, existing, freeze, mode, changedWordIds },
+    expected: { cutEdges: edges, offerCount: Object.keys(seated.edges).length, frozen: seated.frozen, cuts: edgePlan(words, cutSet, edges, 3, sampleRate, edgeTimeline) } })
+  return edges
+}
+const v1 = dips([79, 81], [119, 121])
+{
+  const seats = [
+    cutEdges({ id: 'cut-edges/late-boundary-next-onset', runs: v1, description: "V1. Today the cut runs to w3's start and takes its onset; the w2|w3 edge moves back into the dip at frames 119-121. The w1|w2 edge is already quiet at fb = 80, so it keeps no key." }),
+    cutEdges({ id: 'cut-edges/late-boundary-head-heard', runs: dips([69, 71], [129, 131]), description: "V2. Today w2's head is heard after w1; the w1|w2 edge moves forward into the dip at frames 69-71." }),
+    cutEdges({ id: 'cut-edges/both-seams', runs: dips([69, 71], [119, 121]), description: 'V3. Both edges move into their dips.' }),
+    cutEdges({ id: 'cut-edges/closure-decoy', runs: dips([79, 81], [124, 125], [137, 142, FLOOR]), description: 'V4. Nearest beats deepest: the shallow dip 5 frames away wins over a deeper stop closure 7 frames away (a deepest-in-window rule would pick 1.40).' }),
+    cutEdges({ id: 'cut-edges/coarticulated', runs: dips([79, 81, 0.3], [129, 131, 0.3]), description: 'V5. Coarticulated speech: the edges sit at 0.3 > Q0, so Q = 0.15 and no frame is quiet; nothing moves.' }),
+    cutEdges({ id: 'cut-edges/voice-lab-freeze', runs: v1, freeze: { voiceRanges: [[1.30, 1.90]] }, description: 'V6. A Voice Lab replace range over kept w3 overlaps the w2|w3 window, so that edge keeps today\'s padding and counts as kept beside a voice patch.' }),
+  ]
+  assert(isDeepStrictEqual(seats, [{ w3: 1.205 }, { w2: 0.705 }, { w2: 0.705, w3: 1.205 }, { w3: 1.25 }, {}, {}]), 'the spec table V1-V6')
+  cutEdges({ id: 'cut-edges/gap-too-wide', words: edgeWords(1.55), runs: v1, description: 'A gap of 0.25 s: the 0.1 s pad already lands in the gap, so the boundary does not qualify.' })
+  cutEdges({ id: 'cut-edges/one-frame-run', runs: dips([79, 81], [120, 120]), description: 'A quiet run of one frame is ignored; runs need at least 2 frames (20 ms).' })
+  cutEdges({ id: 'cut-edges/contiguous-cut', cut: ['w2', 'w3'], runs: dips([69, 71], [129, 131], [184, 186]), words: [...edgeWords().slice(0, 2), { id: 'w3', start: 1.30, end: 1.80 }, { id: 'w4', start: 1.80, end: 2.30 }],
+    description: 'Cutting w2 and w3 together: keys only at the outer boundaries (w2 and w4); the w2|w3 boundary is cut on both sides.' })
+  cutEdges({ id: 'cut-edges/existing-pin', runs: v1, existing: { w3: 1.30 }, description: 'A stored key is never recomputed: the word-edge pin at b = 1.30 stays against an envelope that has a dip, and the offer counts nothing.' })
+  cutEdges({ id: 'cut-edges/paid-scope-edge', runs: v1, freeze: { paidScopes: [['w3', 'w3']] }, description: 'Rule (b): kept w3 is inside a paid scope and cut w2 outside it, so the w2|w3 edge keeps today\'s padding.' })
+  // A key counts in a scope's inputs when word i-1 or word i lies in it: only a commit that cuts or restores a word of the
+  // boundary inside the scope may seat there, because that commit changes the scope's cuts anyway.
+  const inside = { paidScopes: [['w2', 'w3']] }
+  const seatedInside = cutEdges({ id: 'cut-edges/paid-scope-new-cut-inside', runs: v1, freeze: inside, description: 'Cutting w2 inside a paid scope over w2-w3 changes its cuts anyway, so the commit seats the w2|w3 edge.' })
+  const fixInside = cutEdges({ id: 'cut-edges/paid-scope-old-cut-fix', runs: v1, freeze: inside, mode: 'fix', description: 'Fix cut edges on an old cut w2 inside a paid scope over w2-w3: nothing is being cut, so a key at w3 would change the scope\'s inputs and make its paid work stale; the edge keeps today\'s padding.' })
+  const fixCutWord = cutEdges({ id: 'cut-edges/paid-scope-cut-word-fix', runs: v1, freeze: { paidScopes: [['w2', 'w2']] }, mode: 'fix', description: 'Fix cut edges where the old cut w2 is the paid scope and kept w3 lies outside it: the w2|w3 key would count in the scope, so it is frozen.' })
+  const restored = cutEdges({ id: 'cut-edges/paid-scope-restore-beside', runs: v1, freeze: { paidScopes: [['w1', 'w2']] }, changedWordIds: ['w3'], description: 'Restoring w3 just outside a paid scope over w1-w2 whose last word w2 stays cut: the commit changes nothing inside the scope, so the w2|w3 edge keeps today\'s padding.' })
+  assert(isDeepStrictEqual([seatedInside, fixInside, fixCutWord, restored], [{ w3: 1.205 }, {}, {}, {}]), 'paid scopes freeze what the commit does not change')
+  // A restore just outside a paid scope keeps a key the scope counts only on the outside word's side of the word edge b, where
+  // the scope's own edge already cuts: here the scope over w1 ends at b = 0.80 and w2, after it, has been restored.
+  const after = { paidScopes: [['w1', 'w1']] }
+  const heldAfter = cutEdges({ id: 'cut-edges/paid-scope-restore-after-held', runs: v1, cut: [], existing: { w2: 0.905 }, freeze: after, changedWordIds: ['w2'],
+    description: "Restoring w2 just after a paid scope over w1: the w1|w2 key at 0.905 lies in w2, past the scope's own edge b = 0.80, which the scope's plan cuts w2 from anyway, so the key stays (ignored by the planner) and the work stays current." })
+  const droppedAfter = cutEdges({ id: 'cut-edges/paid-scope-restore-after-dropped', runs: v1, cut: [], existing: { w2: 0.705 }, freeze: after, changedWordIds: ['w2'],
+    description: "Restoring w2 just after a paid scope over w1: the w1|w2 key at 0.705 lies inside w1, before b = 0.80, so applied it ended the scope 0.095 s early; restored, the scope ends at b, which changes what it hears, so the key goes and the work is stale." })
+  const pinWords = [{ id: 'w1', start: 0.30, end: 0.80 }, { id: 'w2', start: 0.80, end: 1.20 }, { id: 'w3', start: 1.21, end: 1.90 }]
+  const pin = Math.round((1.20 + 1.21) / 2 * 44100) / 44100
+  const heldPin = cutEdges({ id: 'cut-edges/paid-scope-restore-word-edge-pin-44k', words: pinWords, runs: v1, sampleRate: 44100, cut: [], existing: { w3: pin },
+    freeze: { paidScopes: [['w3', 'w3']] }, changedWordIds: ['w2'],
+    description: 'A Use word edge pin at a paid scope over w3, then w2 restored, on a 44.1 kHz clock: b = 1.205 s is the half-sample 53140.5, so the pin stores 53141/44100, a little past b. Keys are compared with b in samples, so the pin, on the same sample as the scope\'s own edge, stays.' })
+  assert(isDeepStrictEqual([heldAfter, droppedAfter, heldPin], [{ w2: 0.905 }, {}, { w3: pin }]) && pin > (1.20 + 1.21) / 2, 'a scope edge holds only an outside-side key')
+  const tie = cutEdges({ id: 'cut-edges/late-boundary-44k', runs: v1, sampleRate: 44100, description: 'V1 on a 44.1 kHz clock: t = 1.205 s is the half-sample 53140.5 in exact arithmetic, and jsRound in binary64 pins the stored value.' })
+  assert(tie.w3 === Math.round(1.205 * 44100) / 44100, '44.1 kHz tie')
+}
+// Sessions: each op toggles one word's cut, then the commit seats the boundaries it changed and normalizes (§3.3, §3.4),
+// with the op's `freeze` (the paid scopes held at that commit) when it has one.
+function edgeSession({ id, description, runs, ops, words = edgeWords(), startVersion = 6 }) {
+  const envelope = levelsInput(300, FLOOR, [speechRun, ...runs])
+  const levels = makeLevels(envelope)
+  let cut = new Set(), edges = {}, version = startVersion
+  const step = after => ({ after, cutWords: words.filter(w => cut.has(w.id)).map(w => w.id), cutEdges: edges, schemaVersion: version, editsEqualInitial: cut.size === 0 && !Object.keys(edges).length })
+  const steps = [step({ op: 'initial' })]
+  for (const op of ops) {
+    const next = new Set(cut)
+    if (next.has(op.id)) next.delete(op.id); else next.add(op.id)
+    const changed = new Set([op.id])
+    const seated = ce.seat({ words, cut: next, envelope: levels, sampleRate: 48000, freeze: op.freeze, existing: edges, only: ce.changed(words, cut, next), changed })
+    cut = next
+    edges = ce.normalize(words, cut, { ...edges, ...seated.edges }, { freeze: op.freeze, changed, sampleRate: 48000 })
+    version = ce.writtenVersion({ schemaVersion: version, edits: { cutEdges: edges }, media: {} })
+    steps.push(step(op))
+  }
+  add({ id, kind: 'cut-edge-session', origin: 'voxclip', source: SEAT_SOURCE, description,
+    input: { durationSeconds: 3, sampleRate: 48000, startVersion, envelope, words, ops }, expected: { steps } })
+  return steps
+}
+{
+  const v3 = dips([69, 71], [119, 121])
+  const restore = edgeSession({ id: 'session/cut-edge-cut-restore', runs: v3, ops: [{ op: 'toggle', id: 'w2' }, { op: 'toggle', id: 'w2' }],
+    description: 'V3: cutting w2 seats both edges and opens the v8 frame; restoring it drops both keys, so the edits equal the original and the file leaves v8.' })
+  assert(restore[2].editsEqualInitial && restore[2].schemaVersion === 6 && restore[1].schemaVersion === 8, 'cut then restore')
+  const again = edgeSession({ id: 'session/cut-edge-neighbour-restore', runs: v3, ops: [{ op: 'toggle', id: 'w2' }, { op: 'toggle', id: 'w3' }, { op: 'toggle', id: 'w3' }],
+    description: 'Cut w2, then w3, then restore w3: the w2|w3 key goes while both are cut and comes back with the same value.' })
+  assert(again[3].cutEdges.w3 === again[1].cutEdges.w3 && again[2].cutEdges.w3 === undefined, 'the key comes back')
+  // Paid work bought after the cut, over a clip that starts at w3, counts the w3 key; restoring w2 outside it keeps the key.
+  const beside = { paidScopes: [['w3', 'w3']] }
+  const held = edgeSession({ id: 'session/cut-edge-restore-beside-paid-scope', runs: v3,
+    ops: [{ op: 'toggle', id: 'w2' }, { op: 'toggle', id: 'w2', freeze: beside }, { op: 'toggle', id: 'w2', freeze: beside }],
+    description: "Cut w2 and seat both edges; then, with paid work over w3 alone, restore w2: the w2|w3 key counts in that work's inputs and w2 lies outside it, so the key stays (ignored by the planner) and the work stays current, while the w1|w2 key goes. Cutting w2 again uses the kept key." })
+  assert(isDeepStrictEqual(held[2].cutEdges, { w3: held[1].cutEdges.w3 }) && held[2].schemaVersion === 8 && isDeepStrictEqual(held[3].cutEdges, held[1].cutEdges), 'a paid scope holds its key')
+  const inside = { paidScopes: [['w2', 'w3']] }
+  const dropped = edgeSession({ id: 'session/cut-edge-restore-inside-paid-scope', runs: v3,
+    ops: [{ op: 'toggle', id: 'w2', freeze: inside }, { op: 'toggle', id: 'w2', freeze: inside }],
+    description: 'With paid work over w2-w3, cutting w2 inside it seats both edges and restoring w2 drops them: the restore changes the work\'s own cuts, so its inputs return to what they were before the cut.' })
+  assert(dropped[2].editsEqualInitial && dropped[2].schemaVersion === 6, 'a restore inside a paid scope drops its keys')
+  // The same restore with the w2|w3 key 0.105 s into w3, the scope's own first word: applied it opened the scope at 1.405, and
+  // with w2 restored the scope opens at its own edge 1.30, so the restore changes what it hears and the key goes.
+  const moved = edgeSession({ id: 'session/cut-edge-restore-moves-paid-scope-edge', runs: dips([69, 71], [139, 141]),
+    ops: [{ op: 'toggle', id: 'w2' }, { op: 'toggle', id: 'w2', freeze: beside }, { op: 'toggle', id: 'w2', freeze: beside }],
+    description: "Cut w2 with its w2|w3 edge seated 0.105 s into w3; then, with paid work over w3 alone, restore w2. Applied, that key opened the work at 1.405; with w2 restored the work opens at its own edge, 1.30, so the restore changes what the work hears: the key goes with the w1|w2 one and the work is stale. Cutting w2 again leaves the w2|w3 edge at today's padding (rule b)." })
+  assert(isDeepStrictEqual(moved[1].cutEdges, { w2: 0.705, w3: 1.405 }) && moved[2].editsEqualInitial && moved[2].schemaVersion === 6 &&
+    isDeepStrictEqual(moved[3].cutEdges, { w2: 0.705 }), 'a key inside the scope\'s own word is not held')
+}
+await plan({ id: 'plan/cut-edge-override', origin: 'voxclip', source: SEAT_SOURCE, duration: 3, sampleRate: 48000,
+  description: "V3's stored edges replace w2's padded start and end: the cut is [0.705, 1.205) instead of [0.80, 1.30), so w1's tail and w3's onset are kept, and captions, mapTime and the preview skip follow the same cut.",
+  segments: [w('w1', 0.30, 0.80), { ...w('w2', 0.80, 1.30, true), cutStart: 0.705, cutEnd: 1.205 }, w('w3', 1.30, 1.90)] })
+// One stored clip's plan cuts with the project's stored edges (§4 buildSegments in a clip scope): the words outside the clip
+// are cut in its plan, and a key applies only where cutWordIds itself changes, on the side the clip keeps. One recording.
+function edgeClipCuts(project, clipId) {
+  const words = project.transcript.words, e = project.edits, clip = e.clips.find(c => c.id === clipId)
+  const index = new Map(words.map((x, i) => [x.id, i]))
+  const [first, last] = [index.get(clip.startWordId), index.get(clip.endWordId)]
+  assert(!project.media.spokenSources && !clip.parts && !clip.leadInSeconds, 'one recording, one part, no lead-in')
+  const cut = new Set(e.cutWordIds)
+  const segs = ce.segments(words, cut, e.cutEdges ?? {}, i => i < first || i > last)
+    .map(s => ({ ...s, text: e.corrections[s.id] ?? words[index.get(s.id)].text }))
+  for (const pause of vc.detectPauses(words, e.pauseThresholdSeconds)) if (e.cutPauseIds.includes(pause.id)) segs.push({ id: pause.id, kind: 'pause', start: pause.start, end: pause.end, cut: true })
+  const { start, end } = clipTimes(words.map(x => ({ word: e.corrections[x.id] ?? x.text, start: x.start, end: x.end })), first, last)
+  segs.push({ id: 'clip-head', kind: 'range', start: 0, end: start, cut: true })
+  segs.push({ id: 'clip-tail', kind: 'range', start: end, end: Math.max(end, words.at(-1).end) + 3600, cut: true })
+  assert(e.pauseKeepSeconds === 0.15, 'default pause keep')
+  const ordered = vc.stableByStart(segs.filter(s => s.kind !== 'range' || s.end > s.start))
+  const built = edgeTimeline.buildMediaEditPlan(vc.toReferenceSegments(ordered), project.media.source.durationSeconds, project.media.source.audio?.sampleRate ?? 48000)
+  return built.cuts.map(c => [c.startSample, c.endSample])
+}
+// Project files: the v8 frame and the §5 validation rule on stored edges; with `clip`, that clip's plan too. With `commit`, the
+// editor's commit that toggles one word while `commit.freeze` holds paid scopes, made without levels (normalize only), and the
+// same expectations after it.
+function edgeProject({ id, description, base, ops, clip, commit }) {
+  const rel = `shared/fixtures/${base}`
+  const project = JSON.parse(readFileSync(new URL(rel, ROOT), 'utf8'))
+  for (const { path, value } of ops) {
+    const keys = path.split('/').slice(1)
+    let parent = project
+    for (const key of keys.slice(0, -1)) parent = parent[key]
+    parent[keys.at(-1)] = structuredClone(value)
+  }
+  const reason = ce.invalidReason(project)
+  const planned = state => ({ writtenVersion: ce.writtenVersion(state), edgeSamples: ce.edgeSamples(state), ...(clip ? { clipCuts: edgeClipCuts(state, clip) } : {}) })
+  let committed
+  if (commit && !reason) {
+    assert(!project.media.spokenSources, 'one recording')
+    const after = structuredClone(project), words = project.transcript.words, toggled = new Set(project.edits.cutWordIds)
+    if (toggled.has(commit.toggle)) toggled.delete(commit.toggle); else toggled.add(commit.toggle)
+    after.edits.cutWordIds = words.map(word => word.id).filter(word => toggled.has(word))
+    after.edits.cutEdges = ce.normalize(words, toggled, project.edits.cutEdges ?? {}, { freeze: commit.freeze, changed: new Set([commit.toggle]), sampleRate: project.media.source.audio?.sampleRate ?? 48000 })
+    committed = { cutEdges: after.edits.cutEdges, ...planned(after) }
+  }
+  add({ id, kind: 'cut-edge-project', origin: 'voxclip', source: 'doc/spec/editing.md §5.10 and §10.1 (the v8 frame)', description,
+    input: { projectPath: rel, set: ops, clip, commit },
+    expected: reason ? { valid: false, reason } : { valid: true, ...planned(project), ...(committed ? { committed } : {}) } })
+  return fixtures.at(-1).expected
+}
+{
+  const music = 'music/music-project.voxclip', two = 'recordings/two-recordings.voxclip'
+  const v8 = edges => [{ path: '/schemaVersion', value: 8 }, { path: '/edits/cutWordIds', value: ['w2'] }, { path: '/edits/cutEdges', value: edges }]
+  edgeProject({ id: 'projects/cut-edges-v8', base: music, ops: v8({ w2: 0.66, w3: 1.04 }), description: 'A v8 file with cut edges and no agent thread is valid and stays v8.' })
+  edgeProject({ id: 'projects/cut-edges-stale-key', base: music, ops: [...v8({ w2: 0.66 }), { path: '/edits/cutWordIds', value: [] }],
+    description: 'A key at a boundary that is no longer kept/cut is accepted and ignored by the planner (the next normalize drops it).' })
+  // A clip that starts at w3: w2 lies outside it, so w2 is cut in its plan whatever cutWordIds says. The w3 key at 1.15 lies
+  // past the word edge 1.05, so applied it would take 0.1 s off the clip's first word.
+  const fromW3 = [{ path: '/edits/clips/0/startWordId', value: 'w3' }, { path: '/schemaVersion', value: 8 }, { path: '/edits/cutEdges', value: { w3: 1.15 } }]
+  const stale = edgeProject({ id: 'projects/cut-edges-stale-key-at-clip-edge', base: music, clip: 'clip-main', ops: [...fromW3, { path: '/edits/cutWordIds', value: [] }],
+    description: "A key between two kept words, w2 and w3, where the clip starts at w3: w2 is cut in the clip's plan only because the clip leaves it out, so the key is still not at a kept/cut boundary and the clip opens at its own edge." })
+  const live = edgeProject({ id: 'projects/cut-edges-key-at-clip-edge', base: music, clip: 'clip-main', ops: [...fromW3, { path: '/edits/cutWordIds', value: ['w2'] }],
+    description: "The same key with w2 cut: it is at a kept/cut boundary, so the clip's plan cuts w2 up to it and the clip opens at 1.15." })
+  assert(stale.clipCuts[0][1] === 50400 && live.clipCuts[0][1] === 55200, 'a clip edge uses only a live key')
+  // Both cut at a clip's own edge: the clip's edge word is cut, so its plan cuts through the outside word whatever cutWordIds says
+  // and the key never applies to the clip. Cutting the outside word changes nothing the clip hears, so paid work over the clip
+  // keeps the key (§5.10 "Normalize") and stays current, whichever side of the word edge the key is on.
+  const bothStart = edgeProject({ id: 'projects/cut-edges-both-cut-clip-start', base: music, clip: 'clip-main',
+    ops: [...fromW3, { path: '/edits/cutWordIds', value: ['w3'] }], commit: { toggle: 'w2', freeze: { paidScopes: [['w3', 'w9']] } },
+    description: "The clip starts at w3, which is cut with its w2|w3 key at 1.15, inside w3 past the word edge 1.05. With paid work over the clip, cutting w2 just outside it keeps the key: neither plan of the clip applied it, and the clip's cuts stay the same." })
+  const bothEnd = edgeProject({ id: 'projects/cut-edges-both-cut-clip-end', base: music, clip: 'clip-main',
+    ops: [{ path: '/edits/clips/0/endWordId', value: 'w2' }, { path: '/schemaVersion', value: 8 }, { path: '/edits/cutEdges', value: { w3: 0.95 } }, { path: '/edits/cutWordIds', value: ['w2'] }],
+    commit: { toggle: 'w3', freeze: { paidScopes: [['w1', 'w2']] } },
+    description: "The mirror at the clip's end: the clip ends at w2, which is cut with its w2|w3 key at 0.95, inside w2 before the word edge 1.05. With paid work over the clip, cutting w3 just outside it keeps the key and the clip's cuts stay the same." })
+  for (const both of [bothStart, bothEnd]) {
+    assert(isDeepStrictEqual(both.committed.clipCuts, both.clipCuts) && Object.keys(both.committed.cutEdges).length === 1, 'both cut at a clip edge holds the key')
+  }
+  // A selection outside every clip plans the full take, where the key applies while one word is cut: there the same commit
+  // closes the w3 head the key kept, so the key goes and the selection's paid work is stale.
+  const selection = edgeProject({ id: 'projects/cut-edges-both-cut-selection', base: music,
+    ops: [{ path: '/edits/clips/0/endWordId', value: 'w1' }, { path: '/schemaVersion', value: 8 }, { path: '/edits/cutEdges', value: { w3: 1.15 } }, { path: '/edits/cutWordIds', value: ['w3'] }],
+    commit: { toggle: 'w2', freeze: { paidScopes: [['w3', 'w5', 'fullTake']] } },
+    description: "A selection w3-w5 outside every clip (the clip is w1 alone), with w3 cut from its key at 1.15: the full take keeps 1.05-1.15 before the cut. Cutting w2 cuts through it, which changes what the selection hears, so the key goes." })
+  assert(isDeepStrictEqual(selection.committed.cutEdges, {}) && selection.committed.writtenVersion === 6, 'a selection keeps the side test alone')
+  edgeProject({ id: 'projects/cut-edges-out-of-window', base: music, ops: v8({ w2: 0.85 }), description: 'A value more than 0.15 s + one sample from the word edge is refused.' })
+  edgeProject({ id: 'projects/cut-edges-first-word', base: music, ops: v8({ w1: 0.2 }), description: 'A key on word index 0 is refused.' })
+  edgeProject({ id: 'projects/cut-edges-wide-gap', base: music, ops: v8({ w4: 1.6 }), description: 'A key where the gap is 0.2 s or more is refused.' })
+  const touching = [{ path: '/transcript/words/1/start', value: 0.5 }, { path: '/edits/cutWordIds', value: ['w2', 'r2.w2'] }, { path: '/edits/cutPauseIds', value: [] }]
+  edgeProject({ id: 'projects/cut-edges-v7-refused', base: two, ops: [...touching, { path: '/edits/cutEdges', value: { w2: 0.48 } }], description: 'A v7 file with cut edges is refused: they need v8.' })
+  edgeProject({ id: 'projects/cut-edges-v7-round-trip', base: two, ops: [], description: 'A v7 multi-recording project without cut edges or a thread round-trips at v7.' })
+  const second = [{ path: '/schemaVersion', value: 8 }, { path: '/media/spokenSources/0/transcript/words/1/start', value: 0.2 }, { path: '/edits/cutPauseIds', value: [] }]
+  edgeProject({ id: 'projects/cut-edges-second-recording', base: two, ops: [...second, { path: '/edits/cutEdges', value: { 'r2.w2': 0.15 } }],
+    description: "A key in the second recording names the clock id r2.w2 and stores r2's local seconds; the cut starts at the clock sample offset + 0.15 s." })
+  edgeProject({ id: 'projects/cut-edges-across-recordings', base: two, ops: [...second, { path: '/edits/cutWordIds', value: ['r2.w1'] }, { path: '/edits/cutEdges', value: { 'r2.w1': 0.05 } }],
+    description: "A key on a recording's first word, at the boundary with the previous recording, is refused." })
+}
+
 // ---------- self-checks ----------
+{
+  // Normalize's hold (§5.10 "Normalize"), exhaustively over small projects: at every step of every 1-3 toggle sequence, a paid
+  // scope's identity changes exactly when what it plans changes (lib/holdcheck.mjs). The one known exception is a key two scopes
+  // count. One scope holding it while the other would drop it happens wherever two scopes count it, and is harmless in most
+  // layouts. It shows as a false current only where they meet at its word boundary, or share the edge word with different plans
+  // (a clip and a full-take selection from the same first word or to the same last word): the held key moves the other's edge,
+  // at that step or a later one, while its identity stays.
+  const { steps, misses, shared, holds } = holdSelfCheck({ buildMediaEditPlan: edgeTimeline.buildMediaEditPlan, clipTimes, toReferenceSegments: vc.toReferenceSegments, stableByStart: vc.stableByStart })
+  assert(!misses.length, `${misses.length} of ${steps} commits change a paid scope's identity and its plan apart, first: ${misses[0]}`)
+  const odd = shared.find(miss => !(miss.meets || miss.sharesEdge) || miss.identity !== 'kept' || miss.plan !== 'changed')
+  assert(!odd, `a key two scopes count misses outside the known limit: ${odd?.line}`)
+  // Holding for another scope is not enough to show the limit: it also happens where the scopes overlap or share an edge word
+  // with the same plan, and those layouts have no misses (the assertion above).
+  const harmless = ['overlapping clips', 'a clip overlapping a selection', 'overlapping selections', 'clips from the same word',
+    'selections from the same word', 'a clip inside the full take'].filter(layout => !holds.get(layout))
+  assert(!harmless.length, `no scope holds a key for another in ${harmless.join(', ')}`)
+  console.log(`hold self-check: ${steps} steps, ${misses.length} rule misses, ${shared.length} known-limit misses ` +
+    `(${shared.filter(miss => miss.meets).length} where scopes meet, ${shared.filter(miss => miss.sharesEdge).length} where they share an edge word), ` +
+    `${[...holds.values()].reduce((sum, count) => sum + count, 0)} holds for another scope in ${holds.size} layouts`)
+}
 {
   let seed = 99
   const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647

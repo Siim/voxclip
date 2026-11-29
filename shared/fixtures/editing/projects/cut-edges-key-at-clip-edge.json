@@ -1,0 +1,19 @@
+{
+  "schema": "voxclip-editing-fixture/1",
+  "id": "projects/cut-edges-key-at-clip-edge",
+  "kind": "cut-edge-project",
+  "origin": "voxclip",
+  "source": "doc/spec/editing.md §5.10 and §10.1 (the v8 frame)",
+  "description": "The same key with w2 cut: it is at a kept/cut boundary, so the clip's plan cuts w2 up to it and the clip opens at 1.15.",
+  "input": {
+    "projectPath": "shared/fixtures/music/music-project.voxclip",
+    "set": [
+      {"path": "/edits/clips/0/startWordId", "value": "w3"},
+      {"path": "/schemaVersion", "value": 8},
+      {"path": "/edits/cutEdges", "value": {"w3": 1.15}},
+      {"path": "/edits/cutWordIds", "value": ["w2"]}
+    ],
+    "clip": "clip-main"
+  },
+  "expected": {"valid": true, "writtenVersion": 8, "edgeSamples": [55200], "clipCuts": [[0, 55200], [295200, 336000]]}
+}

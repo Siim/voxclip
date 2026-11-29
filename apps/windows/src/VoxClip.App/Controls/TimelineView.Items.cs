@@ -59,6 +59,9 @@ public sealed partial class TimelineView
     private bool trimMoved;
     private double trimOriginX;
     private double scrubOrigin;
+    /// <summary>Where the playhead stood on a story's Edited axis when the scrub began, with the preview's clock it stood on, so Esc
+    /// puts it back there while the story still runs on that clock.</summary>
+    private (double Edited, VoxClip.Core.Domain.VoiceLab.RenderTimeline Clock)? scrubOriginEdited;
     private (int Start, int End)? scrubSelection;
     private (double Start, double End)? priorAskRange;
     private TimelineWindow overviewOrigin;
@@ -73,6 +76,7 @@ public sealed partial class TimelineView
         track.Children.Add(itemFeedback);
         AutomationProperties.SetLiveSetting(itemFeedback, AutomationLiveSetting.Polite);
         InitializeItemBar(layout);
+        InitializeEditBar(layout);
         slider.PointerExited += (_, _) => UpdateItemHover(null);
         KeyDown += (_, args) =>
         {
@@ -382,7 +386,7 @@ public sealed partial class TimelineView
         }
         else
         {
-            var layout = itemLayout! with { SnapTargets = [.. itemLayout.SnapTargets, new(ScreenToItem(ToDisplay(model.SourceTime)), TimelineSnapKind.Playhead, null)] };
+            var layout = itemLayout! with { SnapTargets = [.. itemLayout.SnapTargets, new(ScreenToItem(DisplayedPlayhead), TimelineSnapKind.Playhead, null)] };
             var scale = track.ActualWidth / view.Duration;
             var snappingNow = snapping.IsChecked == true && !InputState.Down(VirtualKey.Menu) && !InputState.Down(VirtualKey.N);
             // As on the Mac, the pointer moves on the displayed clock. A move or trim maps its displaced edge back to item
@@ -464,7 +468,7 @@ public sealed partial class TimelineView
         if (itemDrag is { Band: true } band) { audioBand = band.PreviousBand; audioBandItem = band.PreviousBandItem; }
         itemDrag?.Session.Cancel(); itemDrag = null; marquee = null; marqueeSelection = [];
         previousMarqueeSelection = [];
-        scrubbing = selecting = ranging = false; gestureReadout = null; itemGuide = null; itemFeedbackOrigin = null;
+        scrubbing = selecting = ranging = extendPending = false; gestureReadout = null; itemGuide = null; itemFeedbackOrigin = null;
         if (active) RedrawItems();
     }
 
@@ -544,11 +548,18 @@ public sealed partial class TimelineView
                     if (overviewDragging) { overviewDragging = false; view = overviewOrigin; overview.ReleasePointerCaptures(); scrollRange.ReleasePointerCaptures(); VisibleRangeChanged?.Invoke(this, VisibleRange); }
                     CancelTrim(); EndTimelineCapture(); slider.ReleasePointerCaptures(); Draw(); return true;
                 }
-                if (selectedItems.Count == 0) return false;
+                // Esc clears the item selection, then the exact range and the words under it (issue #41).
+                if (selectedItems.Count == 0) { if (!model.ClearExactRange()) return false; Draw(); return true; }
                 ClearItemSelection(); Draw(); return true;
             case TimelineShortcut.Snapping:
-                if (itemDrag is null) snapping.IsChecked = snapping.IsChecked != true;
+                // Held during a drag, N suspends snapping rather than toggling it.
+                if (itemDrag is null && !scrubbing) snapping.IsChecked = snapping.IsChecked != true;
                 return true;
+            case TimelineShortcut.RangeIn or TimelineShortcut.RangeOut:
+                // With timeline focus I and O set the exact range's In and Out at the playhead (issue #41).
+                model.SetExactRangeEdge(shortcut == TimelineShortcut.RangeIn, story?.PartAt(DisplayedPlayhead, Edited), Edited); Draw(); return true;
+            case TimelineShortcut.EarlierFrame or TimelineShortcut.LaterFrame or TimelineShortcut.EarlierWord or TimelineShortcut.LaterWord when selectedItems.Count == 0:
+                StepPlayhead(shortcut); return true;
             case TimelineShortcut.ZoomIn or TimelineShortcut.ZoomOut or TimelineShortcut.Fit:
                 ZoomItems(shortcut); return true;
             case TimelineShortcut.Split:
@@ -556,7 +567,7 @@ public sealed partial class TimelineView
             case TimelineShortcut.SplitAll:
                 CommitItems(new TimelineEdit.SplitAll(model.SourceTime)); return true;
             case TimelineShortcut.Select:
-                var head = ToDisplay(model.SourceTime);
+                var head = DisplayedPlayhead;
                 if (itemLayout?.Items.FirstOrDefault(item => TimelineItemEditing.Connected(item) && !item.Hidden && item.AxisIntervals.Any(range =>
                     ItemToScreen(range.Start) <= head && head < ItemToScreen(range.End))) is not { } target) return false;
                 SelectItem(target.Id, true, false); return true;
@@ -600,6 +611,34 @@ public sealed partial class TimelineView
         return true;
     }
 
+    /// <summary>, and . with nothing selected move the playhead one frame on the clock's grid; with Shift to the previous or next
+    /// word start or end in the scope, skipping folded words on Edited (issue #41). No undo step.</summary>
+    private void StepPlayhead(TimelineShortcut shortcut)
+    {
+        if (model is null || renderingBlocked || model.IsReadOnly) return;
+        var direction = shortcut is TimelineShortcut.LaterFrame or TimelineShortcut.LaterWord ? 1 : -1;
+        var fps = model.TimelineFrameRate;
+        if (shortcut is TimelineShortcut.EarlierFrame or TimelineShortcut.LaterFrame)
+        {
+            var origin = Edited && ClipBounds() is { } bounds ? ToDisplay(bounds.Start) : 0;
+            var from = DisplayedPlayhead;
+            var next = TimelinePrecision.FrameStep(TimelinePrecision.StepOrigin(from, fps, frameStep) - origin, fps, direction) + origin;
+            next = Math.Clamp(next, 0, AxisDuration);
+            frameStep = (from, next); wordStep = null;
+            SeekDisplay(next);
+        }
+        else
+        {
+            var from = model.SourceTime;
+            var origin = TimelinePrecision.StepOrigin(from, fps, wordStep);
+            if (model.TimelineWordBoundary(origin, direction, ToDisplay, Edited, origin == from ? DisplayedPlayhead : null) is not { } boundary) return;
+            wordStep = (from, boundary); frameStep = null;
+            Seek(boundary);
+        }
+    }
+    /// <summary>The last frame or word step, where it began and where it went, so a held key steps on (display and source time).</summary>
+    private (double From, double To)? frameStep, wordStep;
+
     internal void ZoomItems(TimelineShortcut shortcut)
     {
         if (shortcut == TimelineShortcut.Fit)
@@ -607,15 +646,16 @@ public sealed partial class TimelineView
             ChangeWindow(story is null && ClipBounds() is { } bounds ? new(ToDisplay(bounds.Start), ToDisplay(bounds.End)) : new(0, AxisDuration));
             return;
         }
-        var anchor = Math.Clamp(view.X(ToDisplay(model?.SourceTime ?? 0), 1), 0, 1);
+        var anchor = Math.Clamp(view.X(DisplayedPlayhead, 1), 0, 1);
         ChangeWindow(TimelineLayout.Zoom(view, AxisDuration, shortcut == TimelineShortcut.ZoomIn ? 1.5 : 1 / 1.5, anchor));
     }
 
     private void RestoreScrub()
     {
         if (model is null) return;
-        if (scrubSelection is { } selection) { model.Select(selection.Start); model.Select(selection.End, true); }
+        if (scrubRange is { } range) model.RestoreExactRange(range);
+        else if (scrubSelection is { } selection) { model.Select(selection.Start); model.Select(selection.End, true); }
         else model.ClearSelection();
-        Seek(scrubOrigin);
+        Seek(scrubOrigin, scrubOriginEdited is { } origin && ReferenceEquals(origin.Clock, story?.PreviewClock) ? origin.Edited : null);
     }
 }

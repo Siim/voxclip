@@ -69,10 +69,21 @@ extension EditorModel {
         return mapped.clamped(to: words[scope.lowerBound].start...words[scope.upperBound].end)
     }
 
+    /// The take time at `time` on `axis` for an exact position (issue #41: the frame step, the ruler scrub, I and O and
+    /// the exact range). On Edited it is the render plan's own mapping, without `timelineSourceTime`'s word clamp, so the
+    /// open clip's lead-in before its first word and its tail after its last are reachable; the scope's end is just
+    /// after the last sample it plays. Word selection keeps the clamp.
+    func timelineExactSourceTime(_ time: Double, on axis: TimelineAxis) -> Double {
+        guard axis == .edited, let renderTimeline, duration > 0 else { return timelineSourceTime(time, on: axis) }
+        let sample = 1 / renderTimeline.sampleRate
+        if time >= duration { return renderTimeline.sourceTime(max(0, duration - sample)) + sample }
+        return renderTimeline.sourceTime(max(0, time))
+    }
+
     /// The time on `axis` of the take time `source`: itself on Source, its place in the
-    /// scope's output on Edited.
+    /// scope's output on Edited. `edited`, where it plays, picks the story part a take time two parts share belongs to.
     func timelineTime(source: Double, on axis: TimelineAxis, edited: Double? = nil) -> Double {
-        axis == .edited ? edited ?? renderTimeline?.mapTime(source) ?? source : storyTimeline?.time(forSource: source) ?? source
+        axis == .edited ? edited ?? renderTimeline?.mapTime(source) ?? source : storyTimeline?.time(forSource: source, edited: edited) ?? source
     }
 
     /// The open clip's opening lead-in (ADR-R48), if it has one.
@@ -124,17 +135,18 @@ extension EditorModel {
         return lower <= upper ? lower...upper : nil
     }
 
-    /// The selection on `axis`, or nil when nothing is selected.
+    /// The selection on `axis`: the exact range when there is one, else the selected words and
+    /// pauses, or nil when nothing is selected.
     func timelineSelection(on axis: TimelineAxis) -> ClosedRange<Double>? {
-        guard let source = selectionSourceRange else { return nil }
+        guard let source = timelineRangeSource ?? selectionSourceRange else { return nil }
         if let storyTimeline {
+            // A part the selection only touches, as one touching it in the take does, holds none of it.
+            let sample = 1 / (renderTimeline?.sampleRate ?? 48_000), point = source.upperBound - source.lowerBound <= sample
             let spans = storyTimeline.parts.compactMap { part -> ClosedRange<Double>? in
                 let lower = max(source.lowerBound, part.take.lowerBound), upper = min(source.upperBound, part.take.upperBound)
-                guard lower <= upper else { return nil }
+                guard point ? lower <= upper : upper - lower > sample else { return nil }
                 if axis == .source { return (lower - part.offset)...(upper - part.offset) }
-                guard let edited = part.edited else { return nil }
-                let start = lower <= part.take.lowerBound ? edited.lowerBound : timelineTime(source: lower, on: .edited)
-                let end = upper >= part.take.upperBound ? edited.upperBound : timelineTime(source: upper, on: .edited)
+                guard let start = storyOutputTime(lower, in: part), let end = storyOutputTime(upper, in: part) else { return nil }
                 return min(start, end)...max(start, end)
             }
             return spans.first.flatMap { first in spans.last.map { first.lowerBound...max(first.lowerBound, $0.upperBound) } }
@@ -152,10 +164,10 @@ extension EditorModel {
         }
     }
 
-    /// The scope's start and end as the timeline seeks to them (Home and End).
+    /// The scope's start and end as the timeline seeks to them (Home and End). A story's are its output's own ends.
     func seekTimelineBoundary(end: Bool) {
         if storyTimeline != nil {
-            seekTimeline(end ? duration : 0, on: .edited)
+            seekTimeline(end ? duration : 0, on: .edited, exact: true)
             return
         }
         let source: Double
@@ -164,15 +176,63 @@ extension EditorModel {
         seek(source: source)
     }
 
-    /// Seeks to `time` on the displayed axis.
-    func seekTimeline(_ time: Double, on axis: TimelineAxis) {
-        let source = timelineSourceTime(time, on: axis)
+    /// Seeks to `time` on the displayed axis: `exact` (a frame step, the ruler) without the word clamp on Edited. An
+    /// exact Edited seek goes to that output time itself; the take time only names what plays there. Mapped back from
+    /// the take, the end of a story part that ends where another, played earlier, starts would land in that other part.
+    /// A story's Edited time has no word clamp, so every seek there is exact, and a time on its Source axis, with the
+    /// parts in play order, plays in the part shown there, so the axis ends where the output ends.
+    func seekTimeline(_ time: Double, on axis: TimelineAxis, exact: Bool = false) {
+        let exact = exact || storyTimeline != nil
+        let sourceEdited = axis == .source ? storyTimeline.flatMap { storyEditedTime(time, layout: $0) } : nil
+        let source = exact ? timelineExactSourceTime(time, on: axis) : timelineSourceTime(time, on: axis)
         if hasSeveralRecordings, let clock = recordingClock,
            let local = clock.localTime(source), transcriptRecordingScope != .recording(local.key) {
             let word = words.first { $0.end > source && clock.region(of: $0.id)?.key == local.key }
             chooseRecordingTranscript(.recording(local.key), scrollTo: word?.id)
         }
-        seek(source: source)
+        if renderTimeline != nil, exact && axis == .edited || sourceEdited != nil { seek(edited: sourceEdited ?? time, source: source) }
+        else { seek(source: source) }
+    }
+
+    /// Where `time` on a story's Source axis plays on the output: in the part shown there (the last one at or past the
+    /// axis's end), so a time at a part's end plays at that part's end on the output, never where a part that touches
+    /// it in the take starts. Nil on the project clock, whose Source axis is the take itself.
+    private func storyEditedTime(_ time: Double, layout: StoryTimelineLayout) -> Double? {
+        guard !layout.usesRecordingClock,
+              let part = layout.parts.first(where: { time < $0.display.upperBound }) ?? layout.parts.last else { return nil }
+        return storyOutputTime((time + part.offset).clamped(to: part.take.lowerBound...part.take.upperBound), in: part)
+    }
+
+    /// The take span story `part` plays from start to end on the output: its take, or from its first kept sample to the
+    /// end of its last where its first or last word is cut.
+    func storyKeptSpan(_ part: StoryTimelineLayout.Part) -> ClosedRange<Double>? {
+        guard let edited = part.edited, let renderTimeline else { return nil }
+        let sample = 1 / renderTimeline.sampleRate, take = part.take
+        let first = renderTimeline.sourceTime(edited.lowerBound)
+        let last = renderTimeline.sourceTime(max(edited.lowerBound, edited.upperBound - sample)) + sample
+        let lower = first <= take.lowerBound + sample ? take.lowerBound : min(first, take.upperBound)
+        return lower...max(lower, last >= take.upperBound - sample ? take.upperBound : last)
+    }
+
+    /// Where the take time `take` in story `part` plays on the output, inside the part: its start or end at or past its
+    /// first or last kept sample (a time in a cut first or last word maps to a seam the plan may play in another part).
+    func storyOutputTime(_ take: Double, in part: StoryTimelineLayout.Part) -> Double? {
+        guard let edited = part.edited, let renderTimeline, let kept = storyKeptSpan(part) else { return nil }
+        let sample = 1 / renderTimeline.sampleRate
+        if take >= kept.upperBound - sample { return edited.upperBound }
+        if take <= kept.lowerBound + sample { return edited.lowerBound }
+        return renderTimeline.mapTime(take).clamped(to: edited.lowerBound...edited.upperBound)
+    }
+
+    /// Seeks the preview to `edited` on the output clock (clamped to it), where the take time `source` plays.
+    private func seek(edited: Double, source: Double) {
+        previewStop = nil
+        let time = edited.clamped(to: 0...max(0, duration))
+        Task { [weak self] in
+            guard let self else { return }
+            do { try await preview.seek(to: time, exact: true); playhead = time; sourceTime = source }
+            catch { previewError = await app.safeError(error, context: .preview) }
+        }
     }
 
     /// Shared word selection with the transcript. Edited endpoints map through the render
