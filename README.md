@@ -31,7 +31,7 @@ The rest follow while you watch the first. Every choice shows up as a row you ca
 ## What it does
 
 ### Edit video by editing words
-VoxClip transcribes your take with word timestamps, so cutting is just deleting text. Fillers and long pauses come out in one click. Cuts follow word timings, so a cut can't clip a word.
+VoxClip transcribes your take with word timestamps, so cutting is just deleting text. Fillers and long pauses come out in one click. Each cut edge moves to the nearest quiet point, so cutting one word out never leaves half of it or clips the next, and paid voice work stays as it was. Turn Snapping off to mark exact moments and ranges on the timeline, down to the frame.
 
 ### Say it again, in your own voice
 Misspoke a number, or want a punchier line? Rewrite the sentence. VoxClip says it again in your cloned voice, fits it to the gap and lip-syncs it, or revoices the whole clip with no seams. Every paid step shows its price first.
@@ -53,6 +53,12 @@ One small frame per sentence goes to Claude with each plan, measured on your mac
 - **Loudness:** −14 LUFS with a transparent true-peak limiter, so clips sound right next to everything else.
 - **Captions and titles:** they stay clear of TikTok and Reels buttons in every shape. Pick from 26 caption styles.
 - **Cover:** written next to the MP4 and embedded in it.
+
+### Looks that suit faces
+
+<img src="doc/media/readme/looks.jpg" alt="A portrait split between As filmed and Warm Print at 70%, next to VoxClip's Picture panel with the look tiles, Amount and Fine-tune." width="100%">
+
+Pick from 24 looks tuned on faces and set how much of each to apply with Amount. In Fine-tune, adjust the picture yourself or let Auto fix the light and colour first. Claude can pick a look that suits the clip, and clips in a series share one look and Amount while each keeps its own light fix.
 
 ### Checks its own work
 
