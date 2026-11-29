@@ -249,21 +249,28 @@ private struct MatrixPart {
         return true
     }
 
+    /// A seek to `time` in part `index` (at a seam, the part shown there): the playhead draws there, and the output
+    /// plays the part from there, never another part that shares the take time.
+    private func click(_ name: String, part index: Int, at time: Double, exact: Bool = true) async -> Bool {
+        guard await seek(time, exact: exact) else { return false }
+        if abs(model.timelinePlayhead(on: axis) - time) > 2 * sample {
+            fail("part \(index) \(name): the playhead shows \(model.timelinePlayhead(on: axis)) after a seek to \(time)")
+        }
+        // On Source the output plays from the take time there: from the next kept sample in the part, its end past them.
+        let part = parts[index], take = min(max(time + part.offset, part.take.lowerBound), part.take.upperBound)
+        let output = axis == .edited ? time : part.pieces.first { take < $0.source.upperBound }
+            .map { $0.edited.lowerBound + max(0, take - $0.source.lowerBound) } ?? part.edited.upperBound
+        if abs(model.playhead - output) > 2 * sample {
+            fail("part \(index) \(name): a seek to \(time) plays the output at \(model.playhead), not \(output)")
+        }
+        return true
+    }
+
     /// I (`true`) or O at each time in turn.
     private func mark(_ name: String, part index: Int, _ presses: [(start: Bool, at: Double)], exact: ClosedRange<Double>, clear: Bool = true) async {
         if clear { model.clearTimelineRange() }
         for press in presses {
-            guard await seek(press.at) else { return }
-            if abs(model.timelinePlayhead(on: axis) - press.at) > 2 * sample {
-                fail("part \(index) \(name): the playhead shows \(model.timelinePlayhead(on: axis)) after a seek to \(press.at)")
-            }
-            // On Source the output plays from the take time there: from the next kept sample in the part, its end past them.
-            let part = parts[index], take = min(max(press.at + part.offset, part.take.lowerBound), part.take.upperBound)
-            let output = axis == .edited ? press.at : part.pieces.first { take < $0.source.upperBound }
-                .map { $0.edited.lowerBound + max(0, take - $0.source.lowerBound) } ?? part.edited.upperBound
-            if abs(model.playhead - output) > 2 * sample {
-                fail("part \(index) \(name): a seek to \(press.at) plays the output at \(model.playhead), not \(output)")
-            }
+            guard await click(name, part: index, at: press.at) else { return }
             model.setTimelineRangeEdge(start: press.start)
         }
         await verify(name, part: index, exact: exact)
@@ -284,9 +291,15 @@ private struct MatrixPart {
                 ("sub-frame from its start", s.lowerBound, s.lowerBound + 0.4 * f), ("sub-frame to its start", s.lowerBound + 0.4 * f, s.lowerBound),
                 ("sub-frame near its start", s.lowerBound + 0.15 * f, s.lowerBound + 0.55 * f),
                 ("sub-frame from its end", s.upperBound, s.upperBound - 0.4 * f), ("sub-frame to its end", s.upperBound - 0.12 * f, s.upperBound),
-                ("sub-frame near its end", s.upperBound - 0.55 * f, s.upperBound - 0.15 * f)
+                ("sub-frame near its end", s.upperBound - 0.55 * f, s.upperBound - 0.15 * f),
+                ("sub-frame over the seam before", s.lowerBound + 0.4 * f, s.lowerBound - 0.4 * f),
+                ("sub-frame over the seam after", s.upperBound - 0.4 * f, s.upperBound + 0.4 * f)
             ]
-            for (name, anchor, head) in drags { await drag(name, part: index, from: anchor, to: head) }
+            // From the story's outer edge outward: nothing once both ends are clamped to the axis, so the range is the
+            // frame at that edge of the part, though the last part's end can be the take time a part played earlier starts at.
+            let edges: [(String, Double, Double)] = (index == 0 ? [("out of the story's start", s.lowerBound, s.lowerBound - 0.4 * f)] : [])
+                + (index == parts.count - 1 ? [("out of the story's end", s.upperBound, s.upperBound + 0.4 * f)] : [])
+            for (name, anchor, head) in drags + edges { await drag(name, part: index, from: anchor, to: head) }
             // ⇧-click with Snapping off: the range grows toward the click on the axis and stays in its part, also from a
             // range at the part's start or end, whose edge on the axis can sit a rounding error outside the part.
             // (name, drag from, drag to, click, the range it marks)
@@ -304,13 +317,46 @@ private struct MatrixPart {
                 model.extendTimelineSelection(to: click, on: axis, exact: true)
                 await verify("⇧-click \(name) \(click)", part: index, exact: exact)
             }
+            // ⇧-click after a drag inside the part or out to its end, at every part's start, middle and end and past both
+            // of the story's ends: from the band's edge that stays to the click, stopped at this part's edge on the click's
+            // side, wherever the part beside it lies in the take.
+            let half = (s.lowerBound + s.upperBound) / 2
+            let targets = [-1, length + 1] + parts.flatMap { other -> [Double] in
+                let o = other.span
+                return [o.lowerBound, o.lowerBound + 0.2, (o.lowerBound + o.upperBound) / 2 + 0.013, o.upperBound - 0.07, o.upperBound]
+            }
+            for (anchor, head) in [(s.lowerBound + 0.3, half + 0.0371), (half - 0.2, s.upperBound)] {
+                for click in targets {
+                    model.clearTimelineRange()
+                    model.setTimelineRange(from: anchor, to: head, on: axis)
+                    guard let seed = model.timelineSelection(on: axis) else {
+                        cases += 1; fail("part \(index) ⇧-click at \(click): no range after a drag \(anchor)→\(head)"); continue
+                    }
+                    let at = min(max(click, 0), length)
+                    var lower = seed.lowerBound, upper = seed.upperBound
+                    if at < lower { lower = at } else if at > upper { upper = at } else if at - lower < upper - at { lower = at } else { upper = at }
+                    model.extendTimelineSelection(to: click, on: axis, exact: true)
+                    await verify("⇧-click at \(click) after a drag \(anchor)→\(head)", part: index,
+                                 exact: min(max(lower, s.lowerBound), s.upperBound)...min(max(upper, s.lowerBound), s.upperBound))
+                }
+            }
 
+            // A click on the tracks and on the ruler at the part's start (a seam another part's end may share the take time
+            // of, or in its cut first word), inside it, and at its end (the next part's start at a seam).
+            let next = index + 1 < parts.count ? index + 1 : index
+            for (name, time, shows) in [("start", s.lowerBound, index), ("head", s.lowerBound + 0.2, index), ("middle", mid, index),
+                                        ("tail", s.upperBound - 0.07, index), ("end", s.upperBound, next)] {
+                for exact in [false, true] {
+                    cases += 1
+                    _ = await click("\(exact ? "ruler" : "track") click at its \(name)", part: shows, at: time, exact: exact)
+                }
+            }
             for (name, time) in [("start", s.lowerBound), ("middle", mid), ("end", s.upperBound - 0.5 * f)] {
                 await mark("I at its \(name)", part: index, [(true, time)], exact: time...s.upperBound)
                 await mark("O at its \(name)", part: index, [(false, time)], exact: s.lowerBound...time)
             }
             // At a seam the playhead shows the next part's first frame; at the story's end, the last part's last.
-            let next = index + 1 < parts.count ? index + 1 : index, seam = s.upperBound, shown = parts[next].span
+            let seam = s.upperBound, shown = parts[next].span
             await mark("I at the seam after", part: next, [(true, seam)], exact: seam...max(seam, shown.upperBound))
             await mark("O at the seam after", part: next, [(false, seam)], exact: min(seam, shown.lowerBound)...seam)
             await mark("I then O", part: index, [(true, q1), (false, q2)], exact: q1...q2)
@@ -381,9 +427,12 @@ private struct MatrixPart {
 
 /// Story-clip ranges across layouts (issue #41; PR #43 review rounds 2 and 3): 2 and 3 parts in every play order,
 /// touching in the take or apart, at 44.1 and 48 kHz, with part edges on and off the 30 fps grid. On both axes every
-/// exact drag, I and O stays in the part it began in, is at least a frame long and plays from its first kept sample to
-/// its last; a word selection across parts plays from its earliest output time to its latest; and the ends of each
-/// axis land at the output's ends. Pure model: no window, a preview that only records seeks.
+/// exact drag (also from the story's outer edges outward), I and O, and ⇧-click with Snapping off (after a drag, into
+/// every part's start, middle and end and past both of the story's ends) stays in the part it began in, is at least a
+/// frame long and plays from its first kept sample to its last; a click on the tracks or the ruler at a part's start,
+/// inside it and at its end draws the playhead there and plays that part; a word selection across parts plays from
+/// its earliest output time to its latest; and the ends of each axis land at the output's ends. Pure model: no
+/// window, a preview that only records seeks.
 @Suite("Story range matrix", .serialized, .offlineFixtures)
 @MainActor struct StoryRangeMatrixTests {
     @Test func everyGestureStaysInItsPartIsAFrameOrMoreAndPlaysWhatItMarks() async throws {
