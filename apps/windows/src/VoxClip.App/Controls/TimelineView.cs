@@ -736,7 +736,7 @@ public sealed partial class TimelineView : UserControl
     /// at a seam ends before the closed cut.</summary>
     private void SelectExactRange(double head)
     {
-        model?.SetExactRangeByDrag(selectAnchor, head, AxisDuration, FromDisplay, Edited, plan?.SampleRate ?? 48000);
+        model?.SetExactRangeByDrag(selectAnchor, head, AxisDuration, FromDisplay, Edited, plan?.SampleRate ?? 48000, story);
     }
     private static (double, double) Ordered(double a, double b) => (Math.Min(a, b), Math.Max(a, b));
     private void ScrubReleased(object sender, PointerRoutedEventArgs args)

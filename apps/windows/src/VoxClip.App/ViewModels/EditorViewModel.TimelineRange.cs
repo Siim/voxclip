@@ -137,16 +137,15 @@ public sealed partial class EditorViewModel
     // MARK: The exact range
 
     /// <summary>Marks <paramref name="start"/>–<paramref name="end"/> (project clock) as the exact range, rounded to frames, kept
-    /// inside the recording (and the story part) at <paramref name="anchor"/>, at least one frame long, and selects the words
-    /// wholly inside it. Returns false, clearing the range, when it can't be kept.</summary>
-    internal bool SetExactRange(double start, double end, double anchor)
+    /// inside the recording at <paramref name="anchor"/> and the story part there (or <paramref name="part"/>, its index in play order,
+    /// when the caller knows it: a part's first sample can be the last of the part that touches it in the take), at least one frame
+    /// long, and selects the words wholly inside it. Returns false, clearing the range, when it can't be kept.</summary>
+    internal bool SetExactRange(double start, double end, double anchor, int? part = null)
     {
         if (!double.IsFinite(start) || !double.IsFinite(end) || !double.IsFinite(anchor) || Words.Count == 0) { ClearExactRange(); return false; }
-        if (IsStoryClip)
-        {
-            var part = TimelineScopeBounds(anchor);
-            start = Math.Clamp(start, part.Start, part.End); end = Math.Clamp(end, part.Start, part.End);
-        }
+        var parts = IsStoryClip ? TimelineScopeRanges() : [];
+        TimeRange? scope = parts.Length == 0 ? null : part is { } index && index >= 0 && index < parts.Length ? parts[index] : TimelineScopeBounds(anchor);
+        if (scope is { } bounds) { start = Math.Clamp(start, bounds.Start, bounds.End); end = Math.Clamp(end, bounds.Start, bounds.End); }
         string? key = null;
         double offset = 0, spanEnd = ProjectClockDuration;
         if (HasSeveralRecordings && RecordingClock is { } clock)
@@ -159,21 +158,23 @@ public sealed partial class EditorViewModel
         }
         var fps = TimelineFrameRate;
         var length = spanEnd - offset;
-        // A story part's edge stays in its part: the nearest frame can lie in a part that touches it in the take. In belongs to the
-        // part whose take starts there and Out to the one whose take ends there, within a sample.
-        var parts = IsStoryClip ? TimelineScopeRanges() : [];
-        var tolerance = 1.0 / (RecordingClock?.SampleRate ?? 48000);
-        double Frame(double time, bool isStart)
+        // Both edges stay in the story part, in the recording's own seconds: the nearest frame can lie in a part that touches it in the
+        // take.
+        var low = scope is { } inPart ? Math.Clamp(inPart.Start - offset, 0, length) : 0;
+        var high = scope is { } toPart ? Math.Clamp(toPart.End - offset, low, length) : length;
+        double Frame(double time) => Math.Clamp(Math.Round((Math.Clamp(time, offset, spanEnd) - offset) * fps, MidpointRounding.AwayFromZero) / fps, low, high);
+        var lower = Frame(Math.Min(start, end)); var upper = Frame(Math.Max(start, end));
+        // Shorter than a frame (rounding met, or the part's edge cut it short): the frame the marked stretch's middle is in, moved inside
+        // the part (or recording), so at a part's end In grows backward rather than Out into the next part. Nothing when the part is
+        // shorter than a frame.
+        var step = 1 / fps;
+        if (upper - lower < step - 1e-9)
         {
-            var rounded = Math.Min(length, Math.Round((Math.Clamp(time, offset, spanEnd) - offset) * fps, MidpointRounding.AwayFromZero) / fps);
-            foreach (var part in parts)
-                if (isStart ? part.Start - tolerance <= time && time < part.End - tolerance : part.Start + tolerance < time && time <= part.End + tolerance)
-                    return Math.Clamp(offset + rounded, part.Start, part.End) - offset;
-            return rounded;
+            if (high - low < step - 1e-9) { ClearExactRange(); return false; }
+            var middle = Math.Clamp((start + end) / 2, offset, spanEnd) - offset;
+            lower = Math.Clamp(Math.Floor(middle * fps + 1e-9) / fps, low, Math.Max(low, high - step));
+            upper = Math.Min(high, lower + step);
         }
-        var lower = Frame(Math.Min(start, end), true); var upper = Frame(Math.Max(start, end), false);
-        if (upper <= lower) { if (lower + 1 / fps <= length) upper = lower + 1 / fps; else lower = Math.Max(0, upper - 1 / fps); }
-        if (upper <= lower) { ClearExactRange(); return false; }
         exactRange = new(key, lower, upper);
         exactRangeScope = state?.ActiveClipId;
         SelectWordsInside(new(offset + lower, offset + upper));
@@ -184,17 +185,27 @@ public sealed partial class EditorViewModel
     /// <paramref name="duration"/>) as an exact range; <paramref name="toSource"/> maps an axis time to the project clock. On Edited
     /// (<paramref name="edited"/>) a range ending at a seam ends before the closed cut, and in a story on either axis one ending at a
     /// part's end ends in that part, not where the next part starts. A story's range stays in the part the drag began in, found just
-    /// inside the drag: a part's first sample can be the last of the part that touches it in the take.</summary>
-    internal bool SetExactRangeByDrag(double anchor, double head, double duration, Func<double, double> toSource, bool edited, double sampleRate)
+    /// inside the drag on the axis (<paramref name="story"/>'s band there): a part's first sample can be the last of the part that touches
+    /// it in the take. The drag stops at that band's edges before either end maps to the take, as the part beside it on the axis can lie
+    /// anywhere in the take.</summary>
+    internal bool SetExactRangeByDrag(double anchor, double head, double duration, Func<double, double> toSource, bool edited, double sampleRate,
+        TimelineStory? story)
     {
         anchor = Math.Clamp(anchor, 0, duration); head = Math.Clamp(head, 0, duration);
         var lower = Math.Min(anchor, head);
         var upper = Math.Max(anchor, head);
+        var inside = IsStoryClip ? anchor + Math.Sign(head - anchor) * Math.Min(1e-3, (upper - lower) / 2) : anchor;
+        int? part = null;
+        if (IsStoryClip && story?.Bands(edited) is { Count: > 0 } bands)
+        {
+            var band = bands.FirstOrDefault(item => inside < item.Range.End) ?? bands[^1];
+            lower = Math.Clamp(lower, band.Range.Start, band.Range.End); upper = Math.Clamp(upper, band.Range.Start, band.Range.End);
+            part = band.Part.Number - 1;
+        }
         var sample = 1 / sampleRate;
         var start = toSource(lower);
         var end = (edited || IsStoryClip) && upper > lower ? toSource(Math.Max(lower, upper - sample)) + sample : toSource(upper);
-        var inside = IsStoryClip ? anchor + Math.Sign(head - anchor) * Math.Min(1e-3, (upper - lower) / 2) : anchor;
-        return SetExactRange(Math.Min(start, end), Math.Max(start, end), toSource(inside));
+        return SetExactRange(Math.Min(start, end), Math.Max(start, end), toSource(inside), part);
     }
 
     /// <summary>Esc on the timeline: the range and the words under it go. False when there was no range.</summary>
@@ -249,14 +260,15 @@ public sealed partial class EditorViewModel
     {
         if (Words.Count == 0) return false;
         var parts = IsStoryClip && part is not null ? TimelineScopeRanges() : [];
-        var scope = part is { } index && index >= 0 && index < parts.Length ? parts[index] : TimelineScopeBounds(ClampProjectTime(SourceTime));
+        int? shown = part is { } index && index >= 0 && index < parts.Length ? index : null;
+        var scope = shown is { } at ? parts[at] : TimelineScopeBounds(ClampProjectTime(SourceTime));
         var playhead = Math.Clamp(SourceTime, scope.Start, scope.End);
         var current = ExactRangeSource;
         var lower = start ? playhead : current is { } before && before.Start < playhead ? before.Start : scope.Start;
         var upper = start ? current is { } after && after.End > playhead ? after.End : scope.End : playhead;
         if (upper <= lower) return false;
         var inside = Math.Min(1e-3, (upper - lower) / 2);
-        return SetExactRange(lower, upper, start ? playhead + inside : playhead - inside);
+        return SetExactRange(lower, upper, start ? playhead + inside : playhead - inside, shown);
     }
 
     /// <summary>The words wholly inside <paramref name="range"/> in the scope, as a drag selects them, with the range kept.</summary>
