@@ -881,6 +881,37 @@ private actor PrecisionTestSettings: SettingsStore {
         #expect(abs(model.sourceTime - 14.9) < 1e-6, "\(model.sourceTime)")
     }
 
+    /// Show cuts on, the parts touching in the take and played in reverse, the words 0.0123457 s off the frame grid and
+    /// the audio at 44.1 kHz: End, a frame step onto the end and Home land at the axis's ends, where the output ends and
+    /// starts, though the take time at the end is (within a sample) where the first part starts.
+    @Test(arguments: [44_100, 48_000]) func theSourceAxisEndsOfAReversedStoryOffTheGridAreTheOutputsEnds(_ rate: Int) async throws {
+        var fixture = try project()
+        fixture.media.source.audio?.sampleRate = rate
+        for index in fixture.transcript?.words.indices ?? 0..<0 {
+            fixture.transcript?.words[index].start += 0.0123457; fixture.transcript?.words[index].end += 0.0123457
+        }
+        let story = ClipRange(id: "story", startWordId: "t20", endWordId: "t29", parts: [
+            .init(id: "late", startWordId: "t25", endWordId: "t29"), .init(id: "early", startWordId: "t20", endWordId: "t24")
+        ])
+        fixture.edits.clips = [story]; fixture.edits.activeClipId = story.id
+        let model = editor(try app(), project: fixture)
+        defer { model.close() }
+        model.showsCuts = true
+        let length = model.timelineLength(on: .source), sample = 1 / Double(rate)
+        func at(_ shown: Double, _ edited: Double, _ note: String) {
+            #expect(abs(model.timelinePlayhead(on: .source) - shown) < 2 * sample && abs(model.playhead - edited) < 2 * sample,
+                    "\(note): Source \(model.timelinePlayhead(on: .source)), Edited \(model.playhead)")
+        }
+        model.seekTimeline(3, on: .source); await settle()
+        model.seekTimelineBoundary(end: true); await settle()
+        at(length, model.duration, "End")
+        model.seekTimeline(((length * 30 - 1e-6).rounded(.up) - 1) / 30, on: .source, exact: true); await settle()
+        model.stepTimelineFrame(1); await settle()
+        at(length, model.duration, "A frame step onto the end")
+        model.seekTimelineBoundary(end: false); await settle()
+        at(0, 0, "Home")
+    }
+
     @Test(arguments: [CGFloat(700), 1280]) func everyRangeActionShowsInTheEditBar(_ width: CGFloat) throws {
         let app = try app(), model = editor(app, project: try project()), shell = WorkspaceShell(app: app)
         defer { model.close() }

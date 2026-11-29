@@ -181,19 +181,32 @@ extension EditorModel {
     /// Seeks to `time` on the displayed axis: `exact` (a frame step, the ruler) without the word clamp on Edited. An
     /// exact Edited seek goes to that output time itself; the take time only names what plays there. Mapped back from
     /// the take, the end of a story part that ends where another, played earlier, starts would land in that other part.
-    /// A story's Edited time has no word clamp, so every seek there is exact, and its Source axis, with the parts in play
-    /// order, ends where the output ends.
+    /// A story's Edited time has no word clamp, so every seek there is exact, and a time on its Source axis, with the
+    /// parts in play order, plays in the part shown there, so the axis ends where the output ends.
     func seekTimeline(_ time: Double, on axis: TimelineAxis, exact: Bool = false) {
         let exact = exact || storyTimeline != nil
-        let sourceEnd = axis == .source && storyTimeline.map { !$0.usesRecordingClock && time >= $0.length } == true
+        let sourceEdited = axis == .source ? storyTimeline.flatMap { storyEditedTime(time, layout: $0) } : nil
         let source = exact ? timelineExactSourceTime(time, on: axis) : timelineSourceTime(time, on: axis)
         if hasSeveralRecordings, let clock = recordingClock,
            let local = clock.localTime(source), transcriptRecordingScope != .recording(local.key) {
             let word = words.first { $0.end > source && clock.region(of: $0.id)?.key == local.key }
             chooseRecordingTranscript(.recording(local.key), scrollTo: word?.id)
         }
-        if renderTimeline != nil, exact && axis == .edited || sourceEnd { seek(edited: sourceEnd ? duration : time, source: source) }
+        if renderTimeline != nil, exact && axis == .edited || sourceEdited != nil { seek(edited: sourceEdited ?? time, source: source) }
         else { seek(source: source) }
+    }
+
+    /// Where `time` on a story's Source axis plays on the output: in the part shown there (the last one at or past the
+    /// axis's end), so a time at a part's end plays at that part's end on the output, never where a part that touches
+    /// it in the take starts. Nil on the project clock, whose Source axis is the take itself.
+    private func storyEditedTime(_ time: Double, layout: StoryTimelineLayout) -> Double? {
+        guard !layout.usesRecordingClock, let renderTimeline,
+              let part = layout.parts.first(where: { time < $0.display.upperBound }) ?? layout.parts.last, let edited = part.edited else { return nil }
+        let sample = 1 / renderTimeline.sampleRate
+        let take = (time + part.offset).clamped(to: part.take.lowerBound...part.take.upperBound)
+        if take >= part.take.upperBound - sample { return edited.upperBound }
+        if take <= part.take.lowerBound + sample { return edited.lowerBound }
+        return renderTimeline.mapTime(take).clamped(to: edited.lowerBound...edited.upperBound)
     }
 
     /// Seeks the preview to `edited` on the output clock (clamped to it), where the take time `source` plays.
