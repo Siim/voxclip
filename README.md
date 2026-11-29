@@ -31,6 +31,9 @@ The rest follow while you watch the first. Every choice shows up as a row you ca
 ## What it does
 
 ### Edit video by editing words
+
+<img src="doc/media/readme/quiet-cuts.jpg" alt="VoxClip's timeline with one word cut: both cut edges sit in quiet dips of the waveform, with an exact 0.82 s range selected." width="100%">
+
 VoxClip transcribes your take with word timestamps, so cutting is just deleting text. Fillers and long pauses come out in one click. Each cut edge moves to the nearest quiet point, so cutting one word out never leaves half of it or clips the next, and paid voice work stays as it was. Turn Snapping off to mark exact moments and ranges on the timeline, down to the frame.
 
 ### Say it again, in your own voice
