@@ -439,6 +439,43 @@ private struct MatrixPart {
         }
     }
 
+    /// After a project change the preview carries its playhead onto the new output (`RenderTimeline.carry`, as
+    /// PreviewPlayerController.update does). Cutting each part's first or last kept word, a playhead at the output's
+    /// start or end stays there, and one in a part stays in it: at the same take time or, where that is cut now, at
+    /// the next sample the part keeps (its end past them), never where a part earlier in the take ends. Leaves the
+    /// model on the last change.
+    func carries() {
+        guard axis == .edited, let old = model.renderTimeline else { return }
+        let project = model.project, before = parts
+        var times = [0, old.duration]
+        for part in before {
+            let span = part.edited
+            times += [span.lowerBound, span.lowerBound + 0.2, (span.lowerBound + span.upperBound) / 2 + 0.013, span.upperBound - 0.07]
+        }
+        for index in layout.order {
+            let words = layout.words(index), cuts = layout.edgeCuts(index)
+            for word in [words.first + (cuts.contains(words.first) ? 1 : 0), words.last - (cuts.contains(words.last) ? 1 : 0)] {
+                var changed = project
+                changed.edits.cutWordIds.append("t\(word)")
+                model.document.replaceProject(changed)
+                model.refresh()
+                let after = Self.layoutParts(model, layout, .edited)
+                guard let next = model.renderTimeline, after.count == before.count else { cases += 1; fail("cutting t\(word) leaves no story"); continue }
+                for time in times {
+                    cases += 1
+                    let expected: Double
+                    if time <= 0 { expected = 0 } else if time >= old.duration { expected = next.duration } else {
+                        let part = after[before.firstIndex { time < $0.edited.upperBound } ?? before.count - 1], take = old.sourceTime(time)
+                        expected = part.pieces.first { take < $0.source.upperBound }
+                            .map { $0.edited.lowerBound + max(0, take - $0.source.lowerBound) } ?? part.edited.upperBound
+                    }
+                    let carried = old.carry(time, to: next)
+                    if abs(carried - expected) > 2 * sample { fail("cutting t\(word), a playhead at \(time) carries to \(carried), not \(expected)") }
+                }
+            }
+        }
+    }
+
     /// Play range over words from the middle of one source part to the middle of a later one, and over every word:
     /// from the earliest output time of a selected kept sample to the latest.
     func wordSelections() async {
@@ -464,8 +501,9 @@ private struct MatrixPart {
 /// every part's start, middle and end and past both of the story's ends) stays in the part it began in, is at least a
 /// frame long and plays from its first kept sample to its last; a click on the tracks or the ruler at a part's start,
 /// inside it and at its end draws the playhead there and plays that part; a word selection across parts plays from
-/// its earliest output time to its latest; and the ends of each axis land at the output's ends. Pure model: no
-/// window, a preview that only records seeks.
+/// its earliest output time to its latest; the ends of each axis land at the output's ends, also once the preview
+/// reports where it landed; and after a cut the preview carries its playhead into the part it was in. Pure model: no
+/// window, a preview that only records seeks and reports where they landed.
 @Suite("Story range matrix", .serialized, .offlineFixtures)
 @MainActor struct StoryRangeMatrixTests {
     @Test func everyGestureStaysInItsPartIsAFrameOrMoreAndPlaysWhatItMarks() async throws {
@@ -489,6 +527,11 @@ private struct MatrixPart {
                 cases += probe.cases; failureCount += probe.failureCount
                 kinds.merge(probe.kinds) { ($0.count + $1.count, $0.first) }
             }
+            model.showsCuts = false
+            let probe = StoryRangeProbe(model: model, engine: engine, layout: layout, axis: .edited)
+            probe.carries()
+            cases += probe.cases; failureCount += probe.failureCount
+            kinds.merge(probe.kinds) { ($0.count + $1.count, $0.first) }
         }
         let seconds = Date().timeIntervalSince(began)
         print("Story range matrix: \(cases) cases in \(MatrixLayout.all.count) layouts, \(String(format: "%.2f", seconds)) s")
