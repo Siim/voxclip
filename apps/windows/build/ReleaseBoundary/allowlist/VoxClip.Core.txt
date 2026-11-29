@@ -2683,13 +2683,16 @@ member VoxClip.Core.Domain.Autopilot.ClipAutopilotTone+Fixed :: method public op
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotTone+Fixed :: method public set_Tone(VoxClip.Core.Domain.Clips.RewriteTone)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: field internal DimFaceLooks
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: field internal DimFaceReplacement
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method internal DimFace(VoxClip.Core.Domain.Autopilot.ClipAutopilotContext)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method internal Flags(double,string,VoxClip.Core.Domain.Autopilot.ClipAutopilotLimits)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method internal Look(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method internal LookPreset(string,VoxClip.Core.Domain.Clips.ClipLookLibrary)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method internal Punctuated(string,string)
-member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method internal Series(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>,System.Collections.Generic.IReadOnlyDictionary`2<int,string>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan+Repair>)
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method internal Series(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>,System.Collections.Generic.IReadOnlyDictionary`2<int,string>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan+Repair>,VoxClip.Core.Domain.Clips.ClipLookLibrary,System.Collections.Generic.IReadOnlySet`1<int>)
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method internal SharingOneLook(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan>,System.Collections.Generic.IReadOnlyList`1<bool>,VoxClip.Core.Domain.Clips.ClipLookLibrary)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private .cctor()
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Bounds(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.WordSpan>)
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Brightened(string)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private CanonicalParts(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.WordSpan>,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,System.Collections.Generic.IReadOnlySet`1<string>,System.Func`2<VoxClip.Core.Domain.Autopilot.WordSpan,string>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private CaptionStyle(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,string,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Captions(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
