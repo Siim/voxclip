@@ -807,6 +807,56 @@ private actor PrecisionTestSettings: SettingsStore {
         }
     }
 
+    /// The story above with every word 0.025 s later: words 25–29 (24.925–29.925 s, Edited 0–5) before words 20–24
+    /// (19.925–24.925 s, Edited 5–10). A drag shorter than a frame at a part's end grows In back inside the part, and
+    /// one at a part's start grows Out forward inside it, instead of reaching a frame into the part touching it.
+    @Test(arguments: [TimelineAxis.edited, .source]) func aRangeShorterThanAFrameAtAPartsEdgeGrowsInsideThatPart(_ axis: TimelineAxis) throws {
+        var fixture = try project()
+        for index in fixture.transcript?.words.indices ?? 0..<0 {
+            fixture.transcript?.words[index].start += 0.025; fixture.transcript?.words[index].end += 0.025
+        }
+        let story = ClipRange(id: "story", startWordId: "t20", endWordId: "t29", parts: [
+            .init(id: "late", startWordId: "t25", endWordId: "t29"), .init(id: "early", startWordId: "t20", endWordId: "t24")
+        ])
+        fixture.edits.clips = [story]; fixture.edits.activeClipId = story.id
+        let model = editor(try app(), project: fixture)
+        defer { model.close() }
+        model.showsCuts = axis == .source
+        let parts = try #require(model.storyTimeline?.parts)
+        #expect(parts.count == 2 && abs(parts[1].take.upperBound - 24.925) < 1e-6 && abs(parts[0].take.lowerBound - 24.925) < 1e-6, "\(parts)")
+        // 24.921 → 24.925 s, the end of words 20–24: Out stays at 24.925 and In moves back to 24.8667 (frame 746).
+        model.setTimelineRange(from: 10 - 0.004, to: 10, on: axis)
+        var range = try #require(model.timelineRangeSource)
+        #expect(abs(range.upperBound - 24.925) < 1e-6 && abs(range.lowerBound * 30 - 746) < 1e-6, "Inside words 20–24: \(range)")
+        var band = try #require(model.timelineSelection(on: axis))
+        #expect(band.lowerBound >= 5 && abs(band.upperBound - 10) < 1e-6, "\(band)")
+        // 24.925 → 24.928 s, the start of words 25–29: In stays at 24.925 and Out moves on to 24.9667 (frame 749).
+        model.setTimelineRange(from: 0, to: 0.003, on: axis)
+        range = try #require(model.timelineRangeSource)
+        #expect(abs(range.lowerBound - 24.925) < 1e-6 && abs(range.upperBound * 30 - 749) < 1e-6, "Inside words 25–29: \(range)")
+        band = try #require(model.timelineSelection(on: axis))
+        #expect(abs(band.lowerBound) < 1e-6 && band.upperBound <= 5, "\(band)")
+    }
+
+    /// Words 20–24 (19.9–24.9 s) and 25–29 (24.9–29.9 s) touch in the take; the story plays 25–29 (Edited and Show cuts
+    /// 0–5) before 20–24 (5–10). A drag over the seam keeps the side it began on: from 4 to 6 the last second of words
+    /// 25–29 (28.9–29.9 s), from 6 to 4 the first second of words 20–24 (19.9–20.9 s), on either axis.
+    @Test(arguments: [TimelineAxis.edited, .source]) func aDragOverABackwardSeamKeepsThePartItBeganIn(_ axis: TimelineAxis) throws {
+        var fixture = try project()
+        let story = ClipRange(id: "story", startWordId: "t20", endWordId: "t29", parts: [
+            .init(id: "late", startWordId: "t25", endWordId: "t29"), .init(id: "early", startWordId: "t20", endWordId: "t24")
+        ])
+        fixture.edits.clips = [story]; fixture.edits.activeClipId = story.id
+        let model = editor(try app(), project: fixture)
+        defer { model.close() }
+        model.showsCuts = axis == .source
+        for (anchor, head, expected) in [(4.0, 6.0, 28.9...29.9), (6.0, 4.0, 19.9...20.9)] {
+            model.setTimelineRange(from: anchor, to: head, on: axis)
+            let range = try #require(model.timelineRangeSource, "\(anchor)→\(head)")
+            #expect(abs(range.lowerBound - expected.lowerBound) < 1e-6 && abs(range.upperBound - expected.upperBound) < 1e-6, "\(anchor)→\(head): \(range)")
+        }
+    }
+
     /// Words 10–14 (A), 15–19 (B) and 20–24 (C) played B–A–C: Play range over words 12–21 starts where B plays (Edited 0,
     /// take 14.9 s), not at word 12 in A, and stops where word 21 ends in C (Edited 11.9).
     @Test func playRangeOverWordsAcrossReorderedPartsStartsWhereTheFirstOfThemPlays() async throws {
