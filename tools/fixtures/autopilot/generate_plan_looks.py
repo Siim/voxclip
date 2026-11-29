@@ -10,7 +10,7 @@ shape or null when unmeasured), and the plan's look with the repairs the validat
 
 - The look is matched by its letters only, lowercased, against the IDs and labels of the looks the pickers offer (not
   hidden), with the aliases blackandwhite, blackwhite and monochrome for bw and none and asfilmed for original. An unknown
-  look becomes original without its reason (a repair on look). A reply with no look keeps original.
+  look becomes original without its reason (a lookUnavailable repair). A reply with no look keeps original.
 - lookAmount: missing keeps 100; a number from 0 to 1 is a fraction; it is rounded to the nearest 5 (half away from zero),
   kept within 40-100, and a strong look within 85. A changed or unreadable value is a repair on lookAmount. As filmed has
   no look to blend, so its amount is 100 and never a repair.
@@ -86,7 +86,7 @@ def checked(reply, frames):
         return {'id': 'original', 'amount': 100, 'fix': False, 'alternatives': [], 'reason': ''}, repairs
     look = match(reply['look'])
     if look is None:
-        repairs.append(['look', 'repaired'])
+        repairs.append(['lookUnavailable', 'repaired'])
         return {'id': 'original', 'amount': 100, 'fix': False, 'alternatives': [], 'reason': ''}, repairs
     reason = (reply.get('lookReason') or '').strip()
     measured = [light for light in (frames or []) if light is not None]

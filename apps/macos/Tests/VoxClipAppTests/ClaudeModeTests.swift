@@ -825,6 +825,90 @@ private actor StreamGate {
 }
 
 extension ClaudeModeTests {
+    private struct SeriesLookConnector: LLMConnector {
+        let id: ConnectorID = .ollama
+        let winner: String
+        func status() -> ConnectorStatus { .ready }
+        func models(refresh: Bool) -> [LLMModel] { [.init(id: "fixture", name: "Fixture", contextTokens: 128_000, source: .curated)] }
+        func contextTokens(model: String) -> Int? { 128_000 }
+        func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
+            let span = try #require(request.instruction.firstMatch(of: #/Plan the clip from word (\d+) to word (\d+)/#))
+            let first = span.1 == "0"
+            let look = first ? winner : "warmPrint"
+            let reply = """
+                {"parts":[{"startWord":\(span.1),"endWord":\(span.2)}],"kind":"stretch","not_in_take":"",
+                 "title":"Series clip","hook":"","postText":"Series clip.","score":\(first ? 9 : 8),"verdict":"post","scoreReason":"",
+                 "captionStyle":"vox-bold","captionReason":"","captionFont":"Roboto","captionWeight":900,"captionCase":"upper","wordsPerCaption":3,
+                 "look":"\(look)","lookAmount":\(first ? 80 : 85),"lookFix":false,"lookReason":"\(first ? "The series light" : "The film look")","lookAlternatives":["airy"],
+                 "corrections":[],"cuts":[],"pauseCuts":[],"rewrites":[],"tone":"none","toneSummary":"","lengthReason":"",
+                 "speed":1,"speedReason":"","zooms":[],"music":[],"musicPick":0,"musicTrackId":"","questions":[],
+                 "frames":{"blur":[],"cover":{"id":"","reason":""}}}
+                """
+            return RawCompletion(text: reply, model: model, stop: .complete)
+        }
+    }
+
+    @Test(arguments: ["goldenHour", "original"])
+    func streamedSeriesUsesTheAssembledLookAndItsUndo(winner: String) async throws {
+        let fixture = try fixture()
+        defer { close(fixture) }
+        let editor = fixture.editor
+        let ids = ["clip-early", "clip-main"]
+        let before = ids.enumerated().map { index, _ in
+            ClipColorState(look: .warm, adjustments: .init(warmth: 15 + index),
+                           grade: .init(preset: "warmPrint", amount: 40 + index, exposure: 12 + index))
+        }
+        var project = editor.project
+        for (id, colour) in zip(ids, before) { project = try ClipControlsProject.settingColorState(colour, clipId: id, in: project) }
+        fixture.undo.beginUndoGrouping()
+        editor.replace(project, name: "Set initial colour")
+        fixture.undo.endUndoGrouping()
+        fixture.undo.removeAllActions()
+        let shared = try SharedResources.locate()
+        let catalog = try LLMCatalog(shared: shared)
+        let runner = LLMRunner(keys: LLMEnvironmentKeyProvider(catalog: catalog), catalog: catalog, log: RedactingLogger(homeDirectory: NSHomeDirectory()))
+        let planner = ClipAutopilotService(runner: runner, shared: shared)
+        let connector = SeriesLookConnector(winner: winner)
+        editor.makeIt.services?.plan = { request, _, _, progress in
+            try await planner.plan(request, connector: connector, model: "fixture", progress: progress).series
+        }
+        editor.makeTopPostable(2)
+        await editor.makeIt.waitForQueue()
+
+        func colour(_ id: String) -> ClipColorState? { ClipControlsProject.controls(for: id, in: editor.project)?.colorState }
+        let expected = try ids.map { id in
+            let library = try #require(ClipLookLibrary.app)
+            let graded = try ClipControlsProject.settingLookPreset(id: winner, amount: 80, clipId: id, in: project, looks: library)
+            return try #require(ClipControlsProject.controls(for: id, in: graded)).colorState
+        }
+        let text = winner == "original" ? "Claude chose As filmed" : "Claude chose Golden Hour at 80%"
+        #expect(ids.map(colour) == expected.map(Optional.some))
+        for (index, id) in ids.enumerated() {
+            let run = try #require(editor.makeIt.run(for: id))
+            #expect(run.phase == .ready)
+            let row = try #require(run.rows.first { $0.change == .look })
+            #expect(row.text == text)
+            #expect(row.detail == "The series light")
+            #expect(row.undoable && !row.options.isEmpty)
+            #expect(row.options.contains("70%") == (winner != "original"))
+            #expect(editor.looks.picks[id]?.look.id.rawValue == winner)
+            fixture.undo.beginUndoGrouping()
+            editor.makeItUndo(row.id, in: run)
+            fixture.undo.endUndoGrouping()
+            #expect(colour(id) == before[index])
+        }
+        fixture.undo.undo()
+        fixture.undo.undo()
+        let last = try #require(editor.makeIt.shownClipID)
+        let other = try #require(ids.first { $0 != last })
+        fixture.undo.undo()
+        #expect(colour(last) == before[ids.firstIndex(of: last)!])
+        #expect(colour(other) == expected[ids.firstIndex(of: other)!], "undoing one clip keeps the other clip's final colour")
+        fixture.undo.undo()
+        #expect(ids.map(colour) == before.map(Optional.some))
+        #expect(!fixture.undo.canUndo)
+    }
+
     private static var early: ClipAutopilotPlan {
         ClipAutopilotPlan(startWord: 0, endWord: 1, title: "Early", hook: "", rewrites: [.init(startWord: 0, endWord: 1, text: "so today", reason: "Clearer")],
                           captions: MakeItPostableTestsPlan.captions, postText: "Early.", score: 9, verdict: .postFirst)

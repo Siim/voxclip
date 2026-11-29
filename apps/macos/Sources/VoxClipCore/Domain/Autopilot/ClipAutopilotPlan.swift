@@ -446,6 +446,12 @@ public struct ClipAutopilotSeries: Codable, Sendable, Equatable {
     public var moments: [ClipAutopilotMoment]
     /// Moments and clips left out (overlap, length, an unreadable span, a plan that failed).
     public var repairs: [ClipAutopilotPlan.Repair]
+    var inputIndices: [Int] = []
+
+    /// The final plan for the same input index used by the streaming progress events.
+    public func plan(atInputIndex index: Int) -> ClipAutopilotPlan? {
+        inputIndices.firstIndex(of: index).flatMap { plans.indices.contains($0) ? plans[$0] : nil }
+    }
     public init(version: Int = ClipAutopilotPlan.currentVersion, plans: [ClipAutopilotPlan], moments: [ClipAutopilotMoment] = [],
                 repairs: [ClipAutopilotPlan.Repair] = []) {
         self.version = version; self.plans = plans; self.moments = moments; self.repairs = repairs

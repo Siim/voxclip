@@ -679,7 +679,7 @@ private struct RefusingAssetHTTP: MusicHTTP {
     @Test func anUnavailableLookIsKeptAsFilmedAndSaysSo() async throws {
         var plan = Self.plan(music: false, rewrite: false)
         plan.look = .original
-        plan.repairs = [.init(field: "look", action: .repaired, detail: "unknown look “Neon”; original")]
+        plan.repairs = [.init(field: "lookUnavailable", action: .repaired, detail: "unknown look “Neon”; original")]
         let fixture = try fixture(plan: plan)
         defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
         let run = try await run(fixture)

@@ -111,7 +111,7 @@
         },
         "repairs": [
           [
-            "look",
+            "lookUnavailable",
             "repaired"
           ]
         ]

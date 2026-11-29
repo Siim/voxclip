@@ -12,12 +12,12 @@ private actor Timeline {
     private(set) var now = 0.0
     private var pending: [(finish: Double, tag: String, wake: CheckedContinuation<Void, Never>)] = []
     private var waiters: [(count: Int, wake: CheckedContinuation<Void, Never>)] = []
-    private var used: [(count: Int, wake: CheckedContinuation<Void, Never>)] = []
     private(set) var mostPlansAtOnce = 0
     /// Each send's tag and finish time, in the order they finished.
     private(set) var finished: [(tag: String, at: Double)] = []
-    /// The virtual time at which the pipeline took each clip (applied it and handed it to export), in that order.
+    /// The virtual time at which the pipeline handed each clip to export, in that order.
     private(set) var taken: [Double] = []
+    private(set) var exportedGrades: [ClipColorGrade?] = []
 
     func sleep(_ seconds: Double, tag: String) async {
         await withCheckedContinuation { continuation in
@@ -26,16 +26,11 @@ private actor Timeline {
             wake()
         }
     }
-    func take() { taken.append(now); wake() }
+    func take(_ grade: ClipColorGrade?) { taken.append(now); exportedGrades.append(grade) }
     /// Returns once `count` sends wait.
     func waitForSends(_ count: Int) async {
         guard pending.count < count else { return }
         await withCheckedContinuation { waiters.append((count, $0)) }
-    }
-    /// Returns once the pipeline took `count` clips.
-    func waitForTaken(_ count: Int) async {
-        guard taken.count < count else { return }
-        await withCheckedContinuation { used.append((count, $0)) }
     }
     /// Moves to the earliest finish and lets that send return.
     func advance() {
@@ -46,9 +41,9 @@ private actor Timeline {
         next.wake.resume()
     }
     private func wake() {
-        let sends = waiters.filter { pending.count >= $0.count }, clips = used.filter { taken.count >= $0.count }
-        waiters.removeAll { pending.count >= $0.count }; used.removeAll { taken.count >= $0.count }
-        for waiter in sends + clips { waiter.wake.resume() }
+        let sends = waiters.filter { pending.count >= $0.count }
+        waiters.removeAll { pending.count >= $0.count }
+        for waiter in sends { waiter.wake.resume() }
     }
 }
 
@@ -104,10 +99,12 @@ private actor LatencyStub: LLMConnector {
                                        "postText": "Post \(rank).", "verdict": "post", "scoreReason": "Clear.", "tone": "none", "toneSummary": ""]
         let lists = ["corrections", "cuts", "pauseCuts", "rewrites", "zooms", "music", "questions"]
         for (key, value) in numbers { reply[key] = value }
-        reply["lookAmount"] = 100; reply["lookFix"] = false; reply["lookAlternatives"] = [String]()
+        reply["lookFix"] = false; reply["lookAlternatives"] = [String]()
         reply["parts"] = [["startWord": start, "endWord": end]]
         reply["not_in_take"] = ""; reply["musicTrackId"] = ""
         for (key, value) in texts { reply[key] = value }
+        reply["look"] = rank == 2 ? "warmPrint" : "goldenHour"
+        reply["lookAmount"] = rank == 2 ? 85 : 80
         for key in lists { reply[key] = [Any]() }
         reply["music"] = [["title": "Pulse", "mood": "driven", "prompt": "Instrumental, 120 BPM", "reason": "pace", "underVoiceDb": 18]]
         reply["frames"] = ["blur": [Any](), "cover": ["id": "", "reason": ""]]
@@ -203,6 +200,7 @@ struct CLIAutopilotTests {
         let timings: JSONValue
         let clips: [JSONValue]
         let music: [ProjectMusic]
+        let exportedGrades: [ClipColorGrade?]
         /// When the frame pass finished, or -1 without one.
         var frames = -1.0
         var frameCount = 0
@@ -242,8 +240,8 @@ struct CLIAutopilotTests {
         let run = Task {
             try await CLIWorkflow.autopilot(project: start, connector: main, lanes: lanes, model: "fixture", preset: .best, count: 3,
                                             shared: shared, catalog: catalog, clock: clock, report: AutopilotReport(quiet: true),
-                                            frames: pass, images: true, dataRoot: dataRoot) { _, _, _ in
-                await timeline.take()
+                                            frames: pass, images: true, dataRoot: dataRoot) { project, clipID, _ in
+                await timeline.take(ClipControlsProject.controls(for: clipID, in: project)?.colorGrade)
                 return []
             }
         }
@@ -254,11 +252,10 @@ struct CLIAutopilotTests {
         }
         await timeline.waitForSends(1)
         await timeline.advance()
-        // The three plans start together; each one released waits until the pipeline took its clip.
+        // The three plans start together; the export waits for them all.
         for done in 0..<3 {
             await timeline.waitForSends(3 - done)
             await timeline.advance()
-            await timeline.waitForTaken(done + 1)
         }
         let made = try await run.value
         let finished = await timeline.finished
@@ -269,7 +266,17 @@ struct CLIAutopilotTests {
         for stub in [main] + lanes { findImages += await stub.findImages }
         return Run(find: finished.first { $0.tag == "find" }?.at ?? -1, plans: plans, taken: await timeline.taken,
                    mostPlansAtOnce: await timeline.mostPlansAtOnce, timings: clock.json(), clips: made.clips, music: made.project.music,
+                   exportedGrades: await timeline.exportedGrades,
                    frames: finished.first { $0.tag == "frames" }?.at ?? -1, frameCount: pass?.frameCount ?? 0, shown: shown, findImages: findImages)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func exportsEveryClipWithTheSeriesLookAndAmount() async throws {
+        let run = try await benchmark()
+        #expect(run.exportedGrades.count == 3)
+        for grade in run.exportedGrades {
+            #expect(grade?.preset == "goldenHour" && grade?.amount == 80)
+        }
     }
 
     /// The whole video's frame pass starts with Find Clips and does not delay it (ADR-R48 part 2): on virtual time it runs
@@ -325,18 +332,18 @@ struct CLIAutopilotTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func eachClipIsTakenTheMomentItsPlanIsReadyAndTheBenchmarkShowsTheGain() async throws {
+    func thePlansOverlapButExportWaitsForTheSeries() async throws {
         let shape = LatencyShape()
         let run = try await benchmark(shape: shape)
         #expect(run.mostPlansAtOnce == 3, "the top three plan at once")
-        // Streaming: a clip is taken at its own plan's finish, quickest first, not after the slowest.
-        #expect(run.taken == run.plans.sorted(), "\(run.taken) vs \(run.plans)")
+        let slowest = try #require(run.plans.max())
+        #expect(run.taken == Array(repeating: slowest, count: 3), "\(run.taken) vs \(run.plans)")
         #expect(abs(run.find - shape.seconds(shape.findTokens)) < 1e-9 && abs(run.find - 77) < 0.01)
         #expect(run.clips.count == 3 && run.clips.allSatisfy { $0[ai: "error"] == .null })
         // The numbers. Before (until 2026-11-07) every clip waited for the slowest plan and then applied one after another;
         // now each applies at its own plan's finish. `plans` are finish times from the start; apply is about a second.
         let apply = 1.0, transcription = 53.0
-        let slowest = run.plans.max() ?? 0, quickest = run.plans.min() ?? 0
+        let quickest = run.plans.min() ?? 0
         let before = (first: slowest + apply, all: slowest + 3 * apply)
         let after = (first: quickest + apply, best: run.plans[0] + apply, all: slowest + apply)
         let warm = LatencyShape(startup: 0.5)

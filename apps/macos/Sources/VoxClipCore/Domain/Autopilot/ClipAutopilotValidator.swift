@@ -245,7 +245,9 @@ public enum ClipAutopilotValidator {
             }
             first = true
         }
-        return ClipAutopilotSeries(plans: ranked, moments: moments, repairs: repairs)
+        var series = ClipAutopilotSeries(plans: ranked, moments: moments, repairs: repairs)
+        series.inputIndices = checked.map(\.order)
+        return series
     }
 
     /// One look and amount for a series' `ranked` plans (looks spec §9.2, ai.md §16.5): the look most clips chose, a tie
@@ -589,7 +591,7 @@ public enum ClipAutopilotValidator {
         guard value[ai: "look"] != .null else { return .original }
         let library = context.prompt.library
         guard var look = lookPreset(value[ai: "look"].aiString ?? "", in: library) else {
-            log.repair("look", "unknown look “\(value[ai: "look"].aiString ?? "")”; original")
+            log.repair("lookUnavailable", "unknown look “\(value[ai: "look"].aiString ?? "")”; original")
             return .original
         }
         var reason = text(value[ai: "lookReason"], limit: context.prompt.limits.maxReasonScalars, field: "lookReason", log: &log)

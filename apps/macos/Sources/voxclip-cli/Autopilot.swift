@@ -132,8 +132,8 @@ extension CLIWorkflow {
                               contentKey: project.media.source.contentKey, words: words) { line in report.line(line) }
     }
 
-    /// Find Clips, then the top `count` clips planned at once on `connector` and `lanes`, each applied (and handed to
-    /// `export`) the moment its plan is ready, one at a time. `frames` starts as Find Clips
+    /// Find Clips, then the top `count` clips planned at once on `connector` and `lanes`. Each clip's edits are applied
+    /// as they are ready; `export` waits for the assembled series look. `frames` starts as Find Clips
     /// does and never waits for it; each clip's request takes its frames from the pass (`images` sends them as pictures,
     /// else as a text summary) and starts its opening scan beside the request. A clip whose request carried frames gets
     /// the picture decisions for `shapes` (`ClipPicture.apply`) after the plan's own edits, and its JSON a `picture`. With
@@ -169,6 +169,7 @@ extension CLIWorkflow {
         let request = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .clips(ranked.map(\.span)), moments: ranked.map(\.moment))
         let service = ClipAutopilotService(runner: runner, shared: shared)
         let fonts = try ClipAutopilotFonts.load(shared: shared)
+        let looks = try ClipLookLibrary.load(shared: shared)
         let (ready, plans) = AsyncStream.makeStream(of: (Int, ClipAutopilotPlan).self)
         let progress: @Sendable (ClipAutopilotProgress) -> Void = { event in
             switch event {
@@ -187,6 +188,7 @@ extension CLIWorkflow {
             catch { return .failure(error) }
         }
         var clips: [Int: JSONValue] = [:]
+        var exportOrder: [(index: Int, clipID: String)] = []
         try await withTaskCancellationHandler {
             for await (index, plan) in ready where clips[index] == nil {
                 try Task.checkCancellation()
@@ -196,7 +198,7 @@ extension CLIWorkflow {
                 let applyStart = clock.elapsed
                 let stickers = try AskClaudePrompt.load(shared: shared).stickers
                 let operations = try ClipAutopilotMapping.operations(for: plan, clipID: clipID, project: project, fonts: fonts, stickers: stickers)
-                let applied = try ClipAutopilotMapping.apply(operations, to: project)
+                let applied = try ClipAutopilotMapping.apply(operations.filter { $0.decision != .look }, to: project)
                 project = applied.project
                 let music = CLIMusic.autopilotTrack(for: plan, clipID: clipID, in: project, saved: start.music, dataRoot: dataRoot)
                 if let music { project = try MusicProject.setting(music, clipId: clipID, in: project) }
@@ -213,13 +215,13 @@ extension CLIWorkflow {
                 }
                 clock.record(.apply, clip: index + 1, since: applyStart)
                 report.line("Clip \(index + 1) ready: score \(plan.score)/10.")
-                let outputs = try await export(project, clipID, index + 1)
+                exportOrder.append((index, clipID))
                 let pending = applied.pending.filter { music == nil || $0.decision != .music }
                 var fields: [String: JSONValue] = ["rank": .number(Double(index + 1)), "clipId": .string(clipID), "title": .string(plan.title),
                     "score": .number(Double(plan.score)), "verdict": .string(plan.verdict.rawValue),
                     "startWordId": .string(transcript.words[plan.startWord].id), "endWordId": .string(transcript.words[plan.endWord].id),
                     "music": music.map { CLIMusic.json($0) } ?? .string("pending"),
-                    "pending": .array(pending.map { .string($0.decision.rawValue) }), "outputs": .array(outputs.map(JSONValue.string))]
+                    "pending": .array(pending.map { .string($0.decision.rawValue) })]
                 if let shown = sent.record(index) {
                     fields["frames"] = Self.framesJSON(shown.frames, plan: plan)
                     if let picture { fields["picture"] = Self.pictureJSON(picture, sentences: shown.sentences, shapes: shapes) }
@@ -229,6 +231,21 @@ extension CLIWorkflow {
         } onCancel: { planning.cancel() }
         let outcome = try await planning.value.get()
         try Task.checkCancellation()
+        for (index, clipID) in exportOrder {
+            guard let plan = outcome.series.plan(atInputIndex: index) else {
+                throw LLMError.invalidOutput(reason: "A streamed clip is missing from its series.")
+            }
+            let fix = plan.look.fix ? sent.record(index).flatMap { FrameLightSampling.fix($0.frames.frames, measure: looks.measure) } : nil
+            project = try ClipControlsProject.settingLookPreset(id: plan.look.id.rawValue, amount: plan.look.amount, fix: fix,
+                                                                 clipId: clipID, in: project, looks: looks)
+        }
+        for (index, clipID) in exportOrder {
+            try Task.checkCancellation()
+            guard case .object(var fields)? = clips[index] else { continue }
+            let outputs = try await export(project, clipID, index + 1)
+            fields["outputs"] = .array(outputs.map(JSONValue.string))
+            clips[index] = .object(fields)
+        }
         // A clip whose plan failed is listed with the reason; the others went on.
         for index in ranked.indices where clips[index] == nil {
             clips[index] = .object(["rank": .number(Double(index + 1)), "error": .string("planFailed")])

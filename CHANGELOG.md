@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- Make top clips postable and CLI exports now use the series' chosen look and amount on Mac and Windows, with a separate Fix and Undo for each clip.
 - On Mac, Picture now shows the 24 looks as tiles of your clip's own frame with Suggested first, an Amount, a Compare button (or hold the backslash key) to see the clip as filmed, previews on the paused viewer, and Fine-tune with Fix and Auto, Light, Color and Effects; the Clip section keeps a compact Look row with a link into Picture.
 - Windows now has a Picture tab beside Voice: the 24 looks as tiles of your own frame, Amount, hold-to-compare with As filmed, and Fine-tune with Fix (Exposure, Temperature, Tint, Auto), Light, Color and Effects, each change one undo step; Make it postable's All looks in Picture opens it.
 - On Mac, preview and export now render the new looks with their Amount, the Fix (Exposure, Temperature, Tint) and the new Light, Color and Effects adjustments, vignette and film grain included; the classic looks render exactly as before.

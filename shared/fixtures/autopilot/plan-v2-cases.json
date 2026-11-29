@@ -1471,7 +1471,7 @@
         "flags": [],
         "repairs": [
           [
-            "look",
+            "lookUnavailable",
             "repaired"
           ],
           [
