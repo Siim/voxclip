@@ -34,6 +34,8 @@ private actor MatrixSettings: SettingsStore {
 /// One story clip: source parts played in `order`, touching in the take or apart (the words between them cut), with the
 /// audio at `rate` and every word `shift` seconds later, so part edges fall off the 30 fps grid. `edges` cuts each
 /// part's first or last word, so the part plays less than its take and its first or last kept sample is not its edge.
+/// `endsTake` ends the recording 0.1 s after the last word of the part latest in the take, which is the transcript's last:
+/// that part's take ends at the take's end, the take time the preview reports at the output's end.
 private struct MatrixLayout: CustomStringConvertible {
     enum EdgeCut: String { case none, heads, tails }
     let order: [Int]
@@ -41,9 +43,13 @@ private struct MatrixLayout: CustomStringConvertible {
     let rate: Int
     let shift: Double
     var edges = EdgeCut.none
+    var endsTake = false
     var description: String {
         "order \(order.map(String.init).joined()) \(touching ? "touching" : "apart") \(rate) Hz +\(shift) s" + (edges == .none ? "" : " \(edges) cut")
+            + (endsTake ? " ending the take" : "")
     }
+    /// The transcript's last word: the take's, or with `endsTake` the last of the part latest in the take.
+    var lastWord: Int { endsTake ? words(order.count - 1).last : 59 }
 
     /// Source part `index`'s first and last word: five words each when touching, four with two cut words between.
     func words(_ index: Int) -> (first: Int, last: Int) { touching ? (10 + 5 * index, 14 + 5 * index) : (10 + 6 * index, 13 + 6 * index) }
@@ -62,6 +68,9 @@ private struct MatrixLayout: CustomStringConvertible {
                     for shift in [0, 0.01, 0.025, 0.0123457, 0.0333] {
                         for edges in [EdgeCut.none, .heads, .tails] where edges == .none || [0, 0.0123457, 0.0333].contains(shift) {
                             layouts.append(MatrixLayout(order: order, touching: touching, rate: rate, shift: shift, edges: edges))
+                        }
+                        for edges in [EdgeCut.none, .heads, .tails] where shift == 0.0123457 || edges == .none && shift == 0 {
+                            layouts.append(MatrixLayout(order: order, touching: touching, rate: rate, shift: shift, edges: edges, endsTake: true))
                         }
                     }
                 }
@@ -140,6 +149,9 @@ private struct MatrixPart {
         }
         if let last = parts.last, abs(last.span.upperBound - model.timelineLength(on: axis)) > sample {
             fail("the axis is \(model.timelineLength(on: axis)) s, the parts end at \(last.span.upperBound)")
+        }
+        if layout.endsTake, let latest = parts.map(\.take.upperBound).max(), abs(latest - model.sourceDuration) > sample {
+            fail("no part ends at the take's end: the latest ends at \(latest)")
         }
     }
 
@@ -496,7 +508,9 @@ private struct MatrixPart {
 }
 
 /// Story-clip ranges across layouts (issue #41; PR #43 review rounds 2 and 3): 2 and 3 parts in every play order,
-/// touching in the take or apart, at 44.1 and 48 kHz, with part edges on and off the 30 fps grid. On both axes every
+/// touching in the take or apart, at 44.1 and 48 kHz, with part edges on and off the 30 fps grid, and with the part
+/// latest in the take ending at the recording's end (PR #43 round 3: it holds the take time reported at the output's
+/// end even when another part plays last). On both axes every
 /// exact drag (also from the story's outer edges outward), I and O, and ⇧-click with Snapping off (after a drag, into
 /// every part's start, middle and end and past both of the story's ends) stays in the part it began in, is at least a
 /// frame long and plays from its first kept sample to its last; a click on the tracks or the ruler at a part's start,
@@ -564,6 +578,11 @@ private struct MatrixPart {
         for index in project.transcript?.words.indices ?? 0..<0 {
             project.transcript?.words[index].start += layout.shift
             project.transcript?.words[index].end += layout.shift
+        }
+        if layout.endsTake, let words = project.transcript?.words.prefix(layout.lastWord + 1), let end = words.last?.end {
+            project.transcript?.words = Array(words)
+            project.media.source.durationSeconds = end + 0.1
+            project.transcript?.durationSeconds = end + 0.1
         }
         let parts = layout.order.map { index -> ClipPart in
             let words = layout.words(index)
