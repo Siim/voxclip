@@ -288,6 +288,9 @@ def edit_vectors(project, templates, asset, track):
     edit("sound", "addGainPoint", refusal="There is already a volume keyframe here.", label="sound/reject-duplicate-keyframe",
          item=["effect", "sound"], source=2.25, db=-6)
     sound = bases["sound"]["clipEffects"][0]
+    edit("sound", "dipGainOnItem", dict(clipEffects=[dict(sound, gainPoints=[
+        dict(t=0, db=-8), dict(t=0.05, db=-20), dict(t=0.95, db=-24), dict(t=1, db=-12),
+    ])]), "Dip volume", item=["effect", "sound"], start=0, end=1, byDb=-12)
     edit("sound", "dipGain", dict(clipEffects=[dict(sound, gainPoints=[
         dict(t=0.125, db=-8), dict(t=0.175, db=-14), dict(t=0.825, db=-18), dict(t=0.875, db=-12),
     ])]), "Dip volume", item=["effect", "sound"], fromSource=2.125005, toSource=2.875005, byDb=-6)

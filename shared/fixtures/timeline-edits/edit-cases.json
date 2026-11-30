@@ -28636,6 +28636,71 @@
       "refusal": "There is already a volume keyframe here."
     },
     {
+      "name": "sound/dipGainOnItem",
+      "base": "sound",
+      "scope": "clip-main",
+      "plan": {
+        "kept": [
+          [
+            0,
+            384000
+          ]
+        ],
+        "seams": [],
+        "total": 384000
+      },
+      "edit": {
+        "op": "dipGainOnItem",
+        "item": [
+          "effect",
+          "sound"
+        ],
+        "start": 0,
+        "end": 1,
+        "byDb": -12
+      },
+      "expected": {
+        "schemaVersion": 6,
+        "clipEffects": [
+          {
+            "id": "sound",
+            "clipId": "clip-main",
+            "kind": "sound",
+            "start": 2,
+            "end": 3,
+            "gainDb": -6,
+            "sound": {
+              "source": "bundled",
+              "id": "whoosh",
+              "durationSeconds": 2,
+              "title": "Whoosh",
+              "license": "cc0"
+            },
+            "mediaOffsetSeconds": 0.125,
+            "gainPoints": [
+              {
+                "t": 0,
+                "db": -8
+              },
+              {
+                "t": 0.05,
+                "db": -20
+              },
+              {
+                "t": 0.95,
+                "db": -24
+              },
+              {
+                "t": 1,
+                "db": -12
+              }
+            ]
+          }
+        ]
+      },
+      "undo": "Dip volume"
+    },
+    {
       "name": "sound/dipGain",
       "base": "sound",
       "scope": "clip-main",

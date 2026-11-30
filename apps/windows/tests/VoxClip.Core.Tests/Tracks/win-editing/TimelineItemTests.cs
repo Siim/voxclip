@@ -172,6 +172,7 @@ public sealed class TimelineItemTests
             "setGain" => new TimelineEdit.SetGain(Item(), db),
             "setTrackGain" => new TimelineEdit.SetTrackGain(Text(row, "track"), db),
             "dipGain" => new TimelineEdit.DipGain(Item(), Number(row, "fromSource"), Number(row, "toSource"), Number(row, "byDb")),
+            "dipGainOnItem" => new TimelineEdit.DipGainOnItem(Item(), Number(row, "start"), Number(row, "end"), Number(row, "byDb")),
             "addGainPoint" => new TimelineEdit.AddGainPoint(Item(), source, db),
             "moveGainPoint" => new TimelineEdit.MoveGainPoint(Item(), old, source, db),
             "removeGainPoint" => new TimelineEdit.RemoveGainPoint(Item(), old),

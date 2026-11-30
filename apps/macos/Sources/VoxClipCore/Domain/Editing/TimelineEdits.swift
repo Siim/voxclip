@@ -14,6 +14,7 @@ public enum TimelineEdit: Sendable {
     case setTrackGain(track: String, db: Double)
     case addGainPoint(item: TimelineItemID, atSource: Double, db: Double)
     case dipGain(item: TimelineItemID, fromSource: Double, toSource: Double, byDb: Double)
+    case dipGainOnItem(item: TimelineItemID, start: Double, end: Double, byDb: Double)
     case moveGainPoint(item: TimelineItemID, from: Double, toSource: Double, db: Double)
     case moveGainPointOnItem(item: TimelineItemID, from: Double, to: Double, db: Double)
     case removeGainPoint(item: TimelineItemID, at: Double)
@@ -162,7 +163,11 @@ private struct TimelineReducer {
             try gainPoint(id, removing: nil, adding: (.source(source), db))
             return "Add volume keyframe"
         case .dipGain(let id, let from, let to, let db):
-            try dipGain(id, from: from, to: to, by: db)
+            let item = try audio(id)
+            try dipGain(item, start: local(time(from), for: item), end: local(time(to), for: item), by: db)
+            return "Dip volume"
+        case .dipGainOnItem(let id, let start, let end, let db):
+            try dipGain(audio(id), start: time(start), end: time(end), by: db)
             return "Dip volume"
         case .moveGainPoint(let id, let from, let source, let db):
             try gainPoint(id, removing: from, adding: (.source(source), db))
@@ -443,9 +448,7 @@ private struct TimelineReducer {
         try write(item, draft)
     }
 
-    mutating func dipGain(_ id: TimelineItemID, from: Double, to: Double, by db: Double) throws {
-        let item = try audio(id)
-        let start = local(try time(from), for: item), end = local(try time(to), for: item)
+    mutating func dipGain(_ item: TimelineEntry, start: Double, end: Double, by db: Double) throws {
         let ramp = min(0.05, (end - start) / 3)
         let innerStart = clock.round(start + ramp), innerEnd = clock.round(end - ramp)
         guard start >= 0, end <= length(item, item.span), start < innerStart, innerStart < innerEnd, innerEnd < end else {
