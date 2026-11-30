@@ -67,16 +67,14 @@ public sealed partial class EditorViewModel
     private bool CanEditTimeline => HasTranscript && !IsReadOnly && !Busy && !isLeaving;
 
     /// <summary>The exact range on the project clock, or null.</summary>
-    internal TimeRange? ExactRangeSource
+    internal TimeRange? ExactRangeSource => exactRange is { } range ? OnProjectClock(range) : null;
+
+    private TimeRange? OnProjectClock(TimelineExactRange range)
     {
-        get
-        {
-            if (exactRange is not { } range) return null;
-            if (range.Recording is not { } key) return new(range.Start, range.End);
-            if (RecordingClock is not { } clock || clock.Regions.FirstOrDefault(region => region.Key == key) is not { } region) return null;
-            var offset = (double)region.OffsetSamples / clock.SampleRate;
-            return new(offset + range.Start, offset + range.End);
-        }
+        if (range.Recording is not { } key) return new(range.Start, range.End);
+        if (RecordingClock is not { } clock || clock.Regions.FirstOrDefault(region => region.Key == key) is not { } region) return null;
+        var offset = (double)region.OffsetSamples / clock.SampleRate;
+        return new(offset + range.Start, offset + range.End);
     }
 
     /// <summary>What the edit bar's range actions act on, on the project clock: the exact range, else the selected words.</summary>
@@ -187,10 +185,15 @@ public sealed partial class EditorViewModel
             lower = AtStart(first) ? low : Math.Clamp(Math.Floor(middle * fps + 1e-9) / fps, low, Math.Max(low, high - step));
             upper = AtEnd(last) ? high : Math.Min(high, lower + step);
         }
-        exactRange = new(key, lower, upper);
-        exactRangeScope = state?.ActiveClipId;
-        SelectWordsInside(new(offset + lower, offset + upper));
+        StoreExactRange(new(key, lower, upper), new(offset + lower, offset + upper));
         return true;
+    }
+
+    private void StoreExactRange(TimelineExactRange range, TimeRange source)
+    {
+        exactRange = range;
+        exactRangeScope = state?.ActiveClipId;
+        SelectWordsInside(source);
     }
 
     /// <summary>The stretch of story part <paramref name="part"/> (project clock) the scope's plan plays, from its first kept sample to
@@ -266,12 +269,10 @@ public sealed partial class EditorViewModel
         return true;
     }
 
-    /// <summary>Puts back a range the timeline had before a gesture that Esc cancels.</summary>
+    /// <summary>Puts back the stored range without rounding its edges again.</summary>
     internal void RestoreExactRange(TimelineExactRange range)
     {
-        var offset = range.Recording is { } key && RecordingClock is { } clock && clock.Regions.FirstOrDefault(region => region.Key == key) is { } region
-            ? (double)region.OffsetSamples / clock.SampleRate : 0;
-        SetExactRange(offset + range.Start, offset + range.End, offset + (range.Start + range.End) / 2);
+        if (Words.Count != 0 && OnProjectClock(range) is { } source) StoreExactRange(range, source);
     }
 
     /// <summary>Forgets the range (and the Ask Claude range it set) without touching the words.</summary>

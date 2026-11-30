@@ -772,6 +772,23 @@ public sealed class TimelinePrecisionTests
         Assert.Equal(24.925 + Frame, range.End, 6);
     }
 
+    [Fact]
+    public void EscAfterAScrubRestoresAnOffGridOneFrameRangeExactly()
+    {
+        var (model, plan, _, story, parts) = Story(0.025, 48000, "BA");
+        Assert.True(model.SetExactRangeByDrag(0, 0.004, story.Duration(true), time => story.SourceAt(time, true), true, plan.SampleRate, story));
+        var saved = Assert.IsType<TimelineExactRange>(model.ExactRange);
+        var original = Assert.NotNull(model.ExactRangeSource);
+        Assert.Equal(parts[0].Start, original.Start, 9);
+        Assert.Equal(Frame, original.End - original.Start, 9);
+
+        Assert.True(model.ClearExactRange());
+        model.RestoreExactRange(saved);
+
+        Assert.Equal(saved, model.ExactRange);
+        Assert.Equal(original, model.ExactRangeSource);
+    }
+
     /// <summary>Parts A (words 10–12), B (20–22) and C (30–32) play B, A, C: a word selection from A to C keeps B too, which plays first,
     /// so Play range starts at the story's start rather than at A.</summary>
     [Fact]

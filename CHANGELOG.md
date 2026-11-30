@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- On Windows, Esc after a scrub restores the exact range without shifting an edge.
 - On Windows, Show cuts clicks and I/O stay in the intended story part while the preview catches up after an edit.
 - On Mac, clicks and Home or End just after a cut wait for the updated preview so they land where expected.
 - On Mac and Windows, Outline offers Locate… when a spoken recording changes on disk, and uses the original from a relocated path even if a different file sits at the old path.
