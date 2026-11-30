@@ -684,6 +684,7 @@ import Testing
         shell.choose(.clip(companion.id))
         await editor.waitForPendingPreviewForAudit()
         try #require(preview.recordings.contains(url))
+        let region = try #require(editor.recordingRegions.first { $0.label == "0010" })
 
         try Data("replacement".utf8).write(to: url, options: .atomic)
         let verification = AsyncStream<Void>.makeStream()
@@ -700,6 +701,7 @@ import Testing
         editor.cancelPendingPreviewUpdate()
         await editor.waitForPendingPreviewForAudit()
         #expect(preview.recordings.contains(url))
+        #expect(editor.recordingMissingReason(region) == nil)
         let finishBinding = AsyncStream<Void>.makeStream()
         defer { finishBinding.continuation.finish() }
         preview.beforeNextLoad = { for await _ in finishBinding.stream { break } }
@@ -707,7 +709,6 @@ import Testing
         finishVerification.signal()
         await refresh.value
 
-        let region = try #require(editor.recordingRegions.first { $0.label == "0010" })
         try #require(editor.recordingMissingReason(region) != nil && editor.recordingRenderReason() == nil)
         try #require(preview.recordings.contains(url))
         #expect(editor.playbackRecordingHold == editor.recordingMissingReason(region))
