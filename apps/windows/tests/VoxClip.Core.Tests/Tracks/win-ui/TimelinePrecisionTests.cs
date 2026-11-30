@@ -130,6 +130,15 @@ public sealed class TimelinePrecisionTests
         var page = File.ReadAllText(Path.Combine(AppRoot, "Pages", "EditorPage.xaml.cs"));
         Assert.Contains("SeekSourceAsync(seek)", page, StringComparison.Ordinal);
         Assert.Contains("TrySetPreviewPosition(sourceTime, position.EditedTime)", page, StringComparison.Ordinal);
+        var seekStart = page.IndexOf("private Task SeekSourceAsync(TimelineSeek seek)", StringComparison.Ordinal);
+        var coreStart = page.IndexOf("private async Task<double?> SeekSourceCoreAsync(TimelineSeek seek,", StringComparison.Ordinal);
+        Assert.True(seekStart >= 0 && coreStart > seekStart);
+        Assert.Contains("SeekSourceCoreAsync(seek, token)", page[seekStart..coreStart], StringComparison.Ordinal);
+        var coreEnd = page.IndexOf("\n    private ", coreStart + 1, StringComparison.Ordinal);
+        Assert.True(coreEnd > coreStart);
+        var seekCore = page[coreStart..coreEnd];
+        Assert.Contains("var (source, edited, showCutsPosition) = seek;", seekCore, StringComparison.Ordinal);
+        Assert.Contains("await ViewModel.SeekPreviewAsync(source, edited,", seekCore, StringComparison.Ordinal);
 
         var preview = new ClipSemanticsTests.SeekPreview();
         var snapshot = new ComposeSnapshot(MediaInfo.FromReference(model.Project.Media.Source), plan, null, new(new(320, 180), 30, 500_000));
