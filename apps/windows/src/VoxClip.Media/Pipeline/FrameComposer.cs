@@ -196,7 +196,9 @@ public sealed class FrameComposer : IFrameComposer
     {
         ct.ThrowIfCancellationRequested();
         Validate(decoded); Validate(output);
-        var rotation = renderedVoicePicture ? 0 : sourceRotation ?? snapshot.Media.Video?.RotationDegrees ?? 0;
+        // Callers that decode pass the rotation of the recording they read; the rest infer it from the edited time.
+        var rotation = renderedVoicePicture ? 0 : sourceRotation ?? snapshot.RecordingAtTime(snapshot.Timeline.SourceTime(editedTime))?.RotationDegrees
+            ?? snapshot.Media.Video?.RotationDegrees ?? 0;
         var controls = snapshot.Clip?.Controls;
         byte[]? oriented = null;
         byte[]? turned = null;
