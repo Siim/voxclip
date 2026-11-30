@@ -50,7 +50,9 @@ public sealed partial class MainWindow
             if (line.DataContext is not SidebarRow { PartId: { } id } || editor is not { } page || ShowingHome) return;
             var model = page.ViewModel;
             if (model.ClipParts.FirstOrDefault(part => part.Id == id) is not { } row) return;
-            Add($"Play Part {row.Number}", () => page.PlayStoryPart(id), !model.IsReadOnly && !model.Busy);
+            var playbackReason = page.RecordingPlaybackHold;
+            Add($"Play Part {row.Number}", () => page.PlayStoryPart(id), !model.IsReadOnly && !model.Busy && playbackReason is null,
+                reason: playbackReason);
             Add(model.HasSeveralRecordings ? "Show in transcript" : "Show in Take", () =>
             {
                 if (!model.HasSeveralRecordings) ShowScope(null, keepSelection: true);

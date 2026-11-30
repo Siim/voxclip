@@ -476,7 +476,8 @@ public sealed partial class EditorViewModel
     /// <summary>▶: plays the row's stretch from half a second before it.</summary>
     public bool PlayAskClaudeRow(string id)
     {
-        if (AskClaude.Run?.Rows.FirstOrDefault(row => row.Id == id) is not { } row || SourceRange(row.Operation, Words) is not { } range) return false;
+        if (RecordingTransportHold is not null || AskClaude.Run?.Rows.FirstOrDefault(row => row.Id == id) is not { } row ||
+            SourceRange(row.Operation, Words) is not { } range) return false;
         AskClaudePlayRequested?.Invoke(this, Math.Max(0, range.Start - 0.5));
         return true;
     }

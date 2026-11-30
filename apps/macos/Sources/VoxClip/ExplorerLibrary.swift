@@ -100,15 +100,9 @@ import VoxClipCore
                     .foregroundStyle(DesignValues.color("status.warning")).accessibilityHidden(true)
                     .columnLayoutEvidence("explorer.exportWarning", text: row.status.rawValue)
             }
-            Menu { actions } label: {
-                Image(systemName: row.status == .failed ? "arrow.clockwise" : "arrow.up.right.square")
-                    .font(.system(size: 11)).frame(width: 24, height: 24)
-            } primaryAction: {
-                if row.status == .failed { editor.presentExport(row, retry: true) } else { reveal() }
-            }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-            .help(row.status == .failed ? "Retry; more export actions in the menu" : "Show in Finder; more export actions in the menu")
-            .accessibilityLabel("Export actions for \(row.title)")
+            actionMenu
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                .help(actionMenuHelp).accessibilityLabel("Export actions for \(row.title)")
         }
         .foregroundStyle(DesignValues.color("text.primary"))
         .frame(height: ExplorerMetrics.libraryRowHeight).contentShape(Rectangle())
@@ -119,13 +113,39 @@ import VoxClipCore
         .accessibilityActions { actions }
         .columnLayoutEvidence("explorer.export", text: row.accessibilityLabel)
     }
+    private var recordingReason: String? { editor.recordingRenderReason(for: row.target) }
+    private var actionMenuHelp: String {
+        guard row.status == .failed else { return "Show in Finder; more export actions in the menu" }
+        if editor.canPresentExport(row, retry: true) { return "Retry; more export actions in the menu" }
+        return recordingReason ?? "Export actions"
+    }
+
+    @ViewBuilder private var actionMenu: some View {
+        if row.status == .failed {
+            if editor.canPresentExport(row, retry: true) {
+                Menu { actions } label: { actionIcon("arrow.clockwise") } primaryAction: {
+                    editor.presentExport(row, retry: true)
+                }
+            } else {
+                Menu { actions } label: { actionIcon("ellipsis") }
+            }
+        } else {
+            Menu { actions } label: { actionIcon("arrow.up.right.square") } primaryAction: { reveal() }
+        }
+    }
+
+    private func actionIcon(_ symbol: String) -> some View {
+        Image(systemName: symbol).font(.system(size: 11)).frame(width: 24, height: 24)
+    }
+
     @ViewBuilder private var actions: some View {
         Button("Show in Finder", action: reveal).disabled(!hasFile)
         Button("Open", action: open).disabled(!hasFile)
-        Button("Export again") { editor.presentExport(row) }.disabled(!editor.capabilities.writable || !editor.mediaExportable || editor.exporting || !row.targetExists)
+        Button("Export again") { editor.presentExport(row) }
+            .disabled(!editor.canPresentExport(row)).help(recordingReason ?? "").accessibilityHint(recordingReason ?? "")
         if row.status == .failed {
             Button("Retry") { editor.presentExport(row, retry: true) }
-                .disabled(!editor.capabilities.writable || !editor.mediaExportable || editor.exporting || !row.targetExists || row.retryFolder == nil)
+                .disabled(!editor.canPresentExport(row, retry: true)).help(recordingReason ?? "").accessibilityHint(recordingReason ?? "")
         }
     }
     private func reveal() { if hasFile, let url = row.outputURL { NSWorkspace.shared.activateFileViewerSelecting([url]) } }

@@ -28,10 +28,17 @@ extension EditorModel {
         return tones + [(Self.makeItAsSaidID, app.rewriteToneCatalog?.asSaid.label ?? "As I said it")]
     }
 
+    func makeItToneReplanAvailability(_ run: MakeItRun) -> (enabled: Bool, recordingReason: String?) {
+        let snapshot = makeItPostUndoRenderInputs(run)
+        let reason = recordingRenderReason(for: .clip(run.clipID), in: snapshot)
+        return (reason == nil && canPlanMakeIt(run.clipID, in: snapshot), reason)
+    }
+
     /// A chip on the tone row. As I said it takes the tone's rewording back; a tone takes this clip's decisions back and
     /// plans it again in that tone, all as one undo step. Voicing the new lines keeps the run's price and cap rules.
     func makeItChooseTone(_ id: String, run: MakeItRun) {
         guard !run.running, run.rows.contains(where: { $0.id == Self.makeItToneRowID }) else { return }
+        guard id == Self.makeItAsSaidID || makeItToneReplanAvailability(run).enabled else { return }
         run.openChoice = nil
         if id == Self.makeItAsSaidID { makeItRemoveTone(run, chose: true); return }
         guard run.plan?.tone?.id != id else { return }

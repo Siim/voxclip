@@ -121,6 +121,10 @@ struct EditorRenderSnapshot {
     var error: String?
     var projectSaveNotice: String?
     var previewError: String?
+    var previewRecordingRebinding = false
+    private var previewRecordingFailureCheck: UInt64?
+    @ObservationIgnored private var previewRecordingRetryRevision: Int?
+    @ObservationIgnored private(set) var pendingPreviewRecordings: [RenderRecording] = []
     var captionError: String?
     var progress: String?
     /// Transcription's completed fraction while `progress` shows a percentage.
@@ -824,6 +828,7 @@ struct EditorRenderSnapshot {
     var recordingImportTask: Task<Void, Never>?
     var recordingMedia: RecordingMediaSnapshot?
     @ObservationIgnored var recordingMediaRevision = 0
+    @ObservationIgnored var recordingMediaCheck: Task<[String: RecordingMediaResolution], Never>?
     @ObservationIgnored var recordingIdentityCache = RecordingIdentityCache()
     var recordingImportError: String?
     @ObservationIgnored var recordingTranscriptRecipient: ((Transcript) -> Void)?
@@ -875,6 +880,7 @@ struct EditorRenderSnapshot {
     }
     /// "Export Video…" for the full take, "Export Clip…" for a clip (design §3.5).
     var exportTitle: String { activeClip == nil ? "Export Video…" : "Export Clip…" }
+    var activeExportTarget: ExportTarget { activeClip.map { .clip($0.id) } ?? .fullEdit }
     /// The video is there to export: not a demo, found and readable (design §5.4.4).
     var mediaExportable: Bool { !exportBlockedAsDemo && mediaUsable }
     /// Demo projects have no video to export; the smoke's S-claude-does-it-all exports its synthetic recording anyway.
@@ -902,10 +908,30 @@ struct EditorRenderSnapshot {
         if document.demo { return "Demo projects have no video to export." }
         if mediaRelinkCandidate != nil { return "Confirm the video to export." }
         if !mediaExportable { return "Locate the video to export." }
+        if let reason = recordingRenderReason() { return reason }
         if let clip = activeClip, isSuggestion(clip.id) { return "Keep this clip to export it." }
         return canExport || exporting ? nil : "Keep at least one word before exporting."
     }
-    var canExport: Bool { capabilities.export && !exportBlockedAsDemo && (voiceLabPlan.map { $0.outputSamples > 0 } ?? (words.isEmpty ? sourceDuration > 0 : editingAvailable && summary.canExport)) }
+    var canExport: Bool { canExportTarget(activeExportTarget) }
+    func canExportTarget(_ target: ExportTarget) -> Bool {
+        guard capabilities.export, !exportBlockedAsDemo, recordingRenderReason(for: target) == nil else { return false }
+        if target == activeExportTarget {
+            return voiceLabPlan.map { $0.outputSamples > 0 } ?? (words.isEmpty ? sourceDuration > 0 : editingAvailable && summary.canExport)
+        }
+        guard var state = editState() else { return target == .fullEdit && words.isEmpty && sourceDuration > 0 }
+        let clipID = ExportLedger.clipID(target)
+        guard clipID == nil || project.edits.clips.contains(where: { $0.id == clipID }) else { return false }
+        state.activeClipId = clipID
+        if state.summary.canExport { return true }
+        if case .voiceLab(let plan)? = try? RenderCallerInputs.timeline(project: project, clipID: clipID) { return plan.outputSamples > 0 }
+        return false
+    }
+    func exportRecordingReason(_ targets: [ExportTarget]) -> String? {
+        targets.lazy.compactMap { self.recordingRenderReason(for: $0) }.first
+    }
+    func canExportTargets(_ targets: [ExportTarget]) -> Bool {
+        !targets.isEmpty && targets.allSatisfy(canExportTarget)
+    }
     var playingWordID: String? {
         let transcript = words
         var lower = 0, upper = transcript.count
@@ -968,6 +994,7 @@ struct EditorRenderSnapshot {
     }
     func close() {
         recordingMediaRevision &+= 1
+        recordingMediaCheck = nil
         stopRecordingAudition(restore: false)
         cancelRecordingImport()
         resetTimelineEditor()
@@ -1026,8 +1053,8 @@ struct EditorRenderSnapshot {
             } catch is CancellationError {} catch { previewError = await app.safeError(error, context: .preview) }
         }
     }
-    func editState() -> EditState? {
-        let project = project
+    func editState(in snapshot: Project? = nil) -> EditState? {
+        let project = snapshot ?? project
         if hasSeveralRecordings { return try? EditState(project: project) }
         guard let transcript = project.transcript else { return nil }
         let edits = project.edits
@@ -1246,7 +1273,7 @@ struct EditorRenderSnapshot {
         updateTask = Task { [weak self] in
             guard let self else { return }
             do {
-                if mediaChanged, !document.demo {
+                if mediaChanged, !document.demo, !checksPrimaryRecording {
                     mediaResolved = false; mediaChecked = false
                     _ = try await resolveMediaIdentity()
                 }
@@ -1313,6 +1340,10 @@ struct EditorRenderSnapshot {
     func cancelMediaRelink() { mediaRelinkRevision += 1; mediaRelinkCandidate = nil }
     func locateMedia() {
         cancelMediaRelink()
+        if requiresExactPrimaryLocate {
+            if let primary = recordingRegions.first { locateRecording(primary) }
+            return
+        }
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.movie]; panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let revision = mediaRelinkRevision
@@ -1327,6 +1358,10 @@ struct EditorRenderSnapshot {
     }
     func prepareMediaRelink(url: URL, probe: MediaProbeResult) async {
         cancelMediaRelink()
+        if requiresExactPrimaryLocate {
+            if let primary = recordingRegions.first { await relinkRecording(primary, to: url) }
+            return
+        }
         previewError = nil
         let revision = mediaRelinkRevision, base = project
         guard !isLeaving, !cacheLeaseEnded else { return }
@@ -1355,7 +1390,7 @@ struct EditorRenderSnapshot {
     }
     /// Only the banner's explicit Use It action confirms different media.
     func confirmMediaRelink() async {
-        guard let candidate = mediaRelinkCandidate else { return }
+        guard !requiresExactPrimaryLocate, let candidate = mediaRelinkCandidate else { return }
         let revision = mediaRelinkRevision
         guard !isLeaving, !cacheLeaseEnded else {
             previewError = "This project is closing. Reopen it before locating the video. Edits are saved."
@@ -1365,7 +1400,7 @@ struct EditorRenderSnapshot {
             let next = try await app.projectStore.relink(project, to: candidate.url, probe: candidate.probe, confirmedDifferent: true)
             // Cancel or Choose Another deliberately retires this candidate. Otherwise
             // a refusal stays in the banner, with an explanation beside its actions.
-            guard revision == mediaRelinkRevision else { return }
+            guard revision == mediaRelinkRevision, !requiresExactPrimaryLocate else { return }
             guard !isLeaving, !cacheLeaseEnded else {
                 previewError = "This project is closing. Reopen it before locating the video. Edits are saved."
                 return
@@ -1777,7 +1812,7 @@ struct EditorRenderSnapshot {
     }
 
     private func isCurrentSeek(_ intent: UInt64) -> Bool {
-        seekIntent == intent && !Task.isCancelled && !isLeaving && !cacheLeaseEnded
+        seekIntent == intent && !Task.isCancelled && !isLeaving && !cacheLeaseEnded && playbackRecordingHold == nil
     }
 
     private func setPreviewStop(_ stop: Double, from origin: RenderTimeline, on installed: RenderTimeline) {
@@ -1796,8 +1831,10 @@ struct EditorRenderSnapshot {
     }
     func transport(_ key: String, shift: Bool = false) {
         if recordingAuditionTask != nil { stopRecordingAudition(); return }
+        let startsPlayback = [" ", "l", "p"].contains(key.lowercased())
+        if startsPlayback, playbackRecordingHold != nil { return }
         storyPartPlaybackEnd = nil
-        if [" ", "l", "p"].contains(key.lowercased()) { rewrite?.takePlan?.stopAudition() }
+        if startsPlayback { rewrite?.takePlan?.stopAudition() }
         // Saving an open correction pauses (`apply`), so Space and L toggle from the state before the save.
         let wasPlaying = isPlaying
         endCorrection()
@@ -1910,7 +1947,8 @@ struct EditorRenderSnapshot {
         EditorRenderSnapshot(project: project, state: editState(), plan: plan, reduceMotion: EditorAccessibilityPolicy.system.reduceMotion)
     }
     func renderRequest(target: ExportTarget? = nil, snapshot: EditorRenderSnapshot? = nil, labelPosition: VoiceLabLabelPosition? = nil,
-                       previewBaseline: Project? = nil) async throws -> RenderRequest {
+                       previewBaseline: Project? = nil,
+                       checkingRecordingIdentity: @escaping @Sendable (URL, MediaReference) -> RecordingMediaResolution = JSONProjectStore.recordingIdentity) async throws -> RenderRequest {
         let snapshot = snapshot ?? renderSnapshot()
         let project = snapshot.project
         let state = snapshot.state
@@ -1947,10 +1985,13 @@ struct EditorRenderSnapshot {
         let layout = try await buildCaptions(segments: captionSegments, plan: plan, output: output, forPreview: target == nil,
                                             project: project.resolvingCaptions(forClip: clip?.id), voiceLab: voiceLab.map { ClipEffects.maskingBleeps($0.prepared.outputPlan, effects: effects) },
                                             translations: (project, clip?.id, effects))
-        let recordingResolutions = project.media.spokenSources?.isEmpty == false ? await refreshRecordingMedia(for: project) : nil
+        let recordingResolutions = project.media.spokenSources?.isEmpty == false
+            ? await refreshRecordingMedia(for: project, usingLatest: target == nil, checking: checkingRecordingIdentity) : nil
         try Task.checkCancellation()
         if target == nil, (previewBaseline ?? snapshot.project) != self.project || isLeaving { throw CancellationError() }
-        let request = RenderRequest(sourceURL: URL(fileURLWithPath: project.media.source.absolutePath), plan: plan, captions: layout?.track ?? CaptionTrack(),
+        let source = project.media.source
+        let primaryURL = recordingResolutions?[source.contentKey]?.url ?? URL(fileURLWithPath: source.absolutePath)
+        let request = RenderRequest(sourceURL: primaryURL, plan: plan, captions: layout?.track ?? CaptionTrack(),
             output: output, forPreview: target == nil, captionLayout: layout, voiceLab: voiceLab)
         return try RenderCallerInputs.prepare(request, project: project, clipID: clip?.id, dataRoot: app.locations.root.resolvingSymlinksInPath(),
             shared: app.shared, resolveFootageURL: { JSONProjectStore.footageURL($0, beside: request.sourceURL) },
@@ -2010,30 +2051,79 @@ struct EditorRenderSnapshot {
         }
     }
     /// Reload Preview on the stage: builds the preview again; a load that works clears the message.
+    var playbackRecordingHold: String? {
+        recordingRenderReason() ?? (previewRecordingRebinding ? previewError ?? "Rebinding the original recording…" : nil)
+            ?? (previewRecordingFailureCheck == previewRevision ? "Checking for the original recording." : nil)
+    }
+
+    func rebindRecordingPreview(invalidatedReason: String? = nil) {
+        previewRevision &+= 1
+        seekIntent &+= 1
+        pendingPreviewRecordings = []
+        preview.pause()
+        nativePreview?.cancelPendingSeek()
+        isPlaying = false
+        previewStop = nil
+        storyPartPlaybackEnd = nil
+        previewRecordingRebinding = true
+        previewError = recordingRenderReason() ?? invalidatedReason
+        schedulePreviewUpdate(mediaChanged: false)
+    }
+
     func reloadPreview() async { await updatePreview(load: true) }
     func updatePreview(load: Bool) async {
         guard mediaResolved else { return }
         previewRevision &+= 1
         let revision = previewRevision
+        pendingPreviewRecordings = []
+        defer { if revision == previewRevision { pendingPreviewRecordings = [] } }
         let snapshot = renderSnapshot()
-        do {
-            let request = try await renderRequest(snapshot: snapshot)
-            guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
-            captionPages = request.captionLayout?.pages.map(\.page) ?? []
-            if load { try await preview.load(request) } else { try await preview.update(request) }
-            guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
-            stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in
-                (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
+        func isCurrent() -> Bool {
+            revision == previewRevision && snapshot.project == project && !isLeaving && !Task.isCancelled
+        }
+        var preparedRequest: RenderRequest?
+        while true {
+            do {
+                if preparedRequest == nil { preparedRequest = try await renderRequest(snapshot: snapshot) }
+                guard let request = preparedRequest, isCurrent() else { return }
+                captionPages = request.captionLayout?.pages.map(\.page) ?? []
+                pendingPreviewRecordings = request.recordings
+                if load { try await preview.load(request) } else { try await preview.update(request) }
+                guard isCurrent() else { return }
+                guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
+                stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in
+                    (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
+                }
+                previewRecordingRebinding = false
+                previewError = nil
+                return
+            } catch is CancellationError { return } catch {
+                guard isCurrent() else { return }
+                if load || preview.installedTimeline == nil { preview.close() } else { preview.pause() }
+                isPlaying = false; previewStop = nil
+                stagedTimelineDucking = nil
+                if !document.demo, !pendingPreviewRecordings.isEmpty {
+                    let inputs = recordingMediaInputs
+                    previewRecordingFailureCheck = revision
+                    defer { if previewRecordingFailureCheck == revision { previewRecordingFailureCheck = nil } }
+                    let failures = await Self.failedPreviewRecordingBindings(pendingPreviewRecordings, inputs: inputs)
+                    guard isCurrent() else { return }
+                    if !failures.isEmpty {
+                        publishFailedPreviewRecordingBindings(failures, inputs: inputs)
+                    } else if previewRecordingRebinding, recordingRenderReason() == nil,
+                              previewRecordingRetryRevision != recordingMediaRevision {
+                        previewRecordingRetryRevision = recordingMediaRevision
+                        continue
+                    }
+                    guard isCurrent() else { return }
+                }
+                let message: String
+                if let reason = recordingRenderReason() { message = reason }
+                else { message = await app.safeError(error, context: .preview) }
+                guard isCurrent() else { return }
+                previewError = message
+                return
             }
-            previewError = nil
-        } catch is CancellationError {} catch {
-            guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
-            if load || preview.installedTimeline == nil { preview.close() } else { preview.pause() }
-            isPlaying = false; previewStop = nil
-            stagedTimelineDucking = nil
-            let message = await app.safeError(error, context: .preview)
-            guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
-            previewError = message
         }
     }
 }

@@ -82,7 +82,8 @@ import VoxClipCore
             TimelineToolbarButton(symbol: "backward.end.fill", name: "Go to start", help: "Go to Start (Home)") { model.seekTimelineBoundary(end: false) }
                 .accessibilityIdentifier("voxclip.timeline.start")
             TimelineToolbarButton(symbol: model.isPlaying ? "pause.fill" : "play.fill", name: (model.isPlaying ? EditorIconAction.pause : .play).name,
-                                  help: "Play/Pause (Space)", primary: true) { model.transport(" ") }
+                                  help: model.playbackRecordingHold ?? "Play/Pause (Space)", primary: true) { model.transport(" ") }
+                .disabled(model.playbackRecordingHold != nil).accessibilityHint(model.playbackRecordingHold ?? "")
                 .accessibilityIdentifier("voxclip.timeline.play")
             TimelineToolbarButton(symbol: "forward.end.fill", name: "Go to end", help: "Go to End (End)") { model.seekTimelineBoundary(end: true) }
                 .accessibilityIdentifier("voxclip.timeline.end")

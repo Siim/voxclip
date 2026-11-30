@@ -74,6 +74,7 @@ public sealed partial class EditorViewModel : ObservableObject
     }
     public bool IsReadOnly { get; private set; }
     public bool IsRelinking { get; private set; }
+    private bool HasAdditionalSources => project.Media.AdditionalSources is { Count: > 0 };
 
     public void SetMediaUnavailable(bool unavailable)
     {
@@ -92,21 +93,44 @@ public sealed partial class EditorViewModel : ObservableObject
         {
             while (await choose() is { } selected)
             {
-                var media = await probe(selected);
-                var result = await store.RelinkAsync(project, selected, media, false, ct);
-                if (result.Decision == RelinkDecision.NeedsConfirmation)
+                var requiresOriginal = HasAdditionalSources;
+                Project relinked;
+                if (requiresOriginal)
                 {
-                    if (!await confirm()) continue;
-                    result = await store.RelinkAsync(project, selected, media, true, ct);
+                    var source = project.Media.Source;
+                    var (verified, stamp) = await CheckLocatedRecordingAsync(store, source, selected, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (isLeaving || !HasAdditionalSources || project.Media.Source != source) return false;
+                    if (verified.Path is not { } original)
+                    {
+                        RefuseDifferentRecording(source);
+                        return false;
+                    }
+                    await probe(original);
+                    if (isLeaving || !HasAdditionalSources || project.Media.Source != source) return false;
+                    relinked = project with { Media = project.Media with { Source = source with { AbsolutePath = original, RelativePath = null } } };
+                    RememberLocatedRecording(source, original, stamp);
                 }
-                if (result.Project is not { } relinked)
+                else
                 {
-                    Notice = "This video's duration doesn't match. Your media and edits are unchanged.";
-                    continue;
+                    var media = await probe(selected);
+                    var result = await store.RelinkAsync(project, selected, media, false, ct);
+                    if (result.Decision == RelinkDecision.NeedsConfirmation)
+                    {
+                        if (!await confirm()) continue;
+                        result = await store.RelinkAsync(project, selected, media, true, ct);
+                    }
+                    if (result.Project is not { } replacement)
+                    {
+                        Notice = "This video's duration doesn't match. Your media and edits are unchanged.";
+                        continue;
+                    }
+                    relinked = replacement;
                 }
                 await store.SaveAsync(relinked, projectPath, ct);
                 project = relinked;
                 MarkSaved(relinked);
+                if (requiresOriginal) await RefreshRecordingMediaAsync(store, projectPath, relinked.Media.Source.AbsolutePath, ct);
                 SetMediaUnavailable(false);
                 Notice = "";
                 Refresh();
@@ -211,11 +235,12 @@ public sealed partial class EditorViewModel : ObservableObject
     public bool Busy { get => busy || LlmRuns.IsBusy; set { if (SetProperty(ref busy, value)) { OnPropertyChanged(nameof(CanFindClips)); OnPropertyChanged(nameof(CanExport)); } } }
     public bool CanFindClips => HasTranscript && !Busy && !IsLeaving;
     public bool HasTranscript => state is not null;
-    public bool CanExport => !Busy && !isLeaving && !IsReadOnly && Summary.CanExport;
+    public bool CanExport => !Busy && !isLeaving && !IsReadOnly && Summary.CanExport && PlaybackRecordingReason is null;
     /// <summary>Why Export can't run for <paramref name="clipId"/>'s scope (null is Full take), or null when it can. The Export
     /// button, Ctrl+E and a clip row's Export clip… share it (delta §3.5).</summary>
     public string? ExportBlocked(bool demo, bool videoUnavailable, string? clipId) =>
-        EditorLayout.ExportBlocked(demo, videoUnavailable || IsReadOnly, Busy || isLeaving, ScopeKeepsWords(clipId), Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested == true);
+        RecordingRenderReason(clipId) ?? EditorLayout.ExportBlocked(demo, videoUnavailable || IsReadOnly, Busy || isLeaving,
+            ScopeKeepsWords(clipId), Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested == true);
     /// <summary>Whether <paramref name="clipId"/>'s scope keeps a word. A clip row's Export clip… names a clip that need not
     /// be active, so a scope other than the active one is summarised on its own. With no transcript there are no clips, and
     /// the Full take exports as it is (design §7.1, §13 "No audio track").</summary>
@@ -884,7 +909,7 @@ public sealed partial class EditorViewModel : ObservableObject
         while (index > 0 && !PresentedWord(index).Visible) index--;
         return index;
     }
-    public bool CanPreviewCut => HasSelection && CanExport;
+    public bool CanPreviewCut => HasSelection && CanExport && RecordingTransportHold is null;
     internal TimeRange? PreviewCutRange() => CanPreviewCut
         ? new TimeRange(ClampProjectTime(Words[SelectionStart].Start - 2), ClampProjectTime(Words[SelectionEnd].End + 2)) : null;
     /// <summary>Playhead and paragraph times as <c>m:ss.d</c>, or <c>h:mm:ss.d</c> past an hour; design §4.1 (C4).</summary>

@@ -168,12 +168,17 @@ public sealed partial class EditorViewModel
     /// <summary>✦ Make it postable can run on this clip: services are set, nothing else runs, and the clip has words to keep.</summary>
     public bool CanMakeItPostable(string clipId)
     {
-        if (MakeIt.Services is null || MakeIt.Active is not null || isLeaving || IsReadOnly || Busy || !HasTranscript || ClipSpan(clipId) is not { } span) return false;
+        if (MakeIt.Services is null || MakeIt.Active is not null || isLeaving || IsReadOnly || Busy || !HasTranscript ||
+            MakeItRecordingReason(clipId) is not null || ClipSpan(clipId) is not { } span) return false;
         return Words.Skip(span.First).Take(span.Last - span.First + 1).Any(word => word.Kind == WordKind.Word && state?.CutWordIds.Contains(word.Id) != true);
     }
 
     /// <summary>"✦ Make top 3 postable" can run: two or more suggestions are waiting and nothing else runs.</summary>
-    public bool CanMakeTopPostable => MakeIt.Services is not null && MakeIt.Active is null && !isLeaving && !IsReadOnly && !Busy && HasTranscript && SuggestedClips.Count > 0;
+    public bool CanMakeTopPostable => RankedSuggestions.Any(clip => CanMakeItPostable(clip.Id));
+
+    internal string? MakeItRecordingReason(string clipId) => RecordingRenderReason(clipId);
+    internal string? MakeTopRecordingReason => CanMakeTopPostable ? null
+        : RankedSuggestions.Select(clip => MakeItRecordingReason(clip.Id)).FirstOrDefault(reason => reason is not null);
 
     /// <summary>The click: a suggestion is kept first, in the same undo step as everything the run applies. The click approves the
     /// cap shown on the button; the run never spends past it.</summary>
@@ -208,7 +213,7 @@ public sealed partial class EditorViewModel
     public bool MakeTopPostable(int count = 3, MakeItBudget? budget = null, ClaudeModeClock? clock = null)
     {
         if (!CanMakeTopPostable || MakeIt.Services is not { } services || project.Transcript is not { } transcript) return false;
-        var ranked = RankedSuggestions.Take(count).Select(clip => (Row: clip, Span: ClipSpan(clip.Id))).Where(item => item.Span is not null)
+        var ranked = RankedSuggestions.Where(clip => CanMakeItPostable(clip.Id)).Take(count).Select(clip => (Row: clip, Span: ClipSpan(clip.Id)))
             .Select(item => (item.Row.Id, Span: new WordSpan(item.Span!.Value.First, item.Span.Value.Last), item.Row)).ToArray();
         if (ranked.Length == 0) return false;
         MakeIt.SetSeries(ranked.Select(item => item.Id).ToArray(), budget);
@@ -966,7 +971,7 @@ public sealed partial class EditorViewModel
     /// <summary>▶: jumps to the decision and plays.</summary>
     public void MakeItPlay(MakeItRow row)
     {
-        if (row.Play is { } time) MakeItPlayRequested?.Invoke(this, time);
+        if (RecordingTransportHold is null && row.Play is { } time) MakeItPlayRequested?.Invoke(this, time);
     }
 
     /// <summary>Undo on one row: takes back that decision only, as its own undo step.</summary>

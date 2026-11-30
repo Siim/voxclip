@@ -159,13 +159,22 @@ public sealed partial class EditorPage
                 ViewModel.RecordingReference(region.Key) is { } source)
             {
                 recordingVoiceNotice.Children.Add(Ui.Text(reason, "HelperText"));
-                var open = Ui.Button($"Open {region.Label}", () =>
+                if (ViewModel.RecordingUnavailable(region.Key) is not null)
                 {
-                    if (ViewModel.ResolvedRecordingPath(source) is { } path)
-                        _ = RunAsync(() => owner.OpenPathAsync(path, ShellPath.ImportVideo), "Open recording");
-                });
-                open.IsEnabled = ViewModel.ResolvedRecordingPath(source) is not null;
-                recordingVoiceNotice.Children.Add(open);
+                    var locate = Ui.Button("Locate…", () => LocateRecording(region.Key));
+                    locate.IsEnabled = ViewModel.RecordingOffersLocate(region.Key);
+                    recordingVoiceNotice.Children.Add(locate);
+                }
+                else
+                {
+                    var open = Ui.Button($"Open {region.Label}", () =>
+                    {
+                        if (ViewModel.ResolvedRecordingPath(source) is { } path)
+                            _ = RunAsync(() => owner.OpenPathAsync(path, ShellPath.ImportVideo), "Open recording");
+                    });
+                    open.IsEnabled = ViewModel.ResolvedRecordingPath(source) is not null;
+                    recordingVoiceNotice.Children.Add(open);
+                }
             }
         }
     }
@@ -226,7 +235,7 @@ public sealed partial class EditorPage
     {
         if (demo || disposed || ViewModel.IsLeaving) return;
         recordingMediaInput = ViewModel.Project.Media;
-        var primary = MediaPath ?? ViewModel.Project.Media.Source.AbsolutePath;
+        var primary = (ViewModel.IsRelinking ? null : MediaPath) ?? ViewModel.Project.Media.Source.AbsolutePath;
         await ViewModel.RefreshRecordingMediaAsync(App.Services.Projects, owner.ProjectPath ?? primary, primary, ct);
     }
 
@@ -321,7 +330,7 @@ public sealed partial class EditorPage
     {
         if (!ViewModel.RecordingOffersLocate(key)) return;
         if (ViewModel.RecordingReference(key) is not { } source) return;
-        if (key == ViewModel.Project.Media.Source.ContentKey) { LocateClicked(this, new()); return; }
+        if (key == ViewModel.Project.Media.Source.ContentKey) { await LocateAsync(); return; }
         if (await PickRecordingFileAsync() is not { } path) return;
         var primary = MediaPath ?? ViewModel.Project.Media.Source.AbsolutePath;
         await ViewModel.LocateRecordingAsync(App.Services.Projects, source, path, owner.ProjectPath ?? primary, primary, lifetime.Token);

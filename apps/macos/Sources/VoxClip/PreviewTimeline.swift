@@ -286,7 +286,9 @@ enum ViewerTag: Equatable {
                     .frame(width: 24, height: 24).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Play/Pause (Space)")
+            .disabled(model.playbackRecordingHold != nil)
+            .help(model.playbackRecordingHold ?? "Play/Pause (Space)")
+            .accessibilityHint(model.playbackRecordingHold ?? "")
             .accessibilityLabel((model.isPlaying ? EditorIconAction.pause : .play).name)
             .accessibilityIdentifier("voxclip.viewer.play")
             .focused(focus, equals: .play)

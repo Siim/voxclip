@@ -84,18 +84,19 @@ public sealed partial class EditorPage
 
     internal void PlayStoryPart(string id) => _ = RunAsync(async () =>
     {
-        if (!ShellEditable || !ViewModel.IsStoryClip || !ViewModel.SelectPart(id) || ViewModel.SelectedPart is not { } part) return;
+        if (RecordingPlaybackHold is not null || !ShellEditable || !ViewModel.IsStoryClip || !ViewModel.SelectPart(id) ||
+            ViewModel.SelectedPart is not { } part) return;
         Transcript.RevealWord(part.First);
         await playback.EndCorrectionAsync(ViewModel);
         await SourceTransportAsync(async token =>
         {
-            if (preview is null || ViewModel.SelectedPart?.Id != id) return;
+            if (preview is null || RecordingPlaybackHold is not null || ViewModel.SelectedPart?.Id != id) return;
             var snapshot = await SnapshotAsync(token);
             var pieces = new TimelinePieces(snapshot.Timeline).Pieces.Where(piece => piece.Source.Start < part.End && piece.Source.End > part.Start).ToArray();
             if (pieces.Length == 0) return;
             await preview.SeekAsync(pieces[0].Edited.Start, true, token);
             previewStop = (pieces[^1].Edited.End, true);
-            await preview.PlayAsync(token);
+            if (RecordingPlaybackHold is null) await preview.PlayAsync(token);
         });
     }, "Preview");
 

@@ -158,7 +158,12 @@ internal sealed class MakeItPanel : InlineEditorJob
         if (row.Detail.Length > 0) words.Children.Add(Secondary(row.Detail));
         line.Children.Add(words);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Top };
-        if (row.Play is not null && !run.Running) actions.Children.Add(Small("▶", "Play " + row.Text, () => Editor.MakeItPlay(row)));
+        if (row.Play is not null && !run.Running)
+        {
+            var play = Small("▶", "Play " + row.Text, () => Editor.MakeItPlay(row));
+            Ui.HoldRecordingPlayback(play, Editor);
+            actions.Children.Add(play);
+        }
         if (row.Undoable && !row.Undone && !run.Running) actions.Children.Add(Small("Undo", "Undo " + row.Text, () => Editor.MakeItUndo(row.Id, run)));
         if (row.Action is { } action && !row.Undone && !run.Running) actions.Children.Add(Small(action, action + " " + row.Text, () => Editor.MakeItRowAction(row.Id, run)));
         else if (row.Change != MakeItChange.None && !row.Undone && !run.Running) actions.Children.Add(Small("Change", "Change " + row.Text, () => Editor.MakeItChangeRow(row.Id, run)));

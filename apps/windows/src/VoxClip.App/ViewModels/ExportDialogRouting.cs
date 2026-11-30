@@ -1,5 +1,6 @@
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.Project;
 
 namespace VoxClip.App.ViewModels;
 
@@ -37,5 +38,39 @@ internal sealed class ExportDialogRouting
         var compose = await snapshot(project, scoped, ct);
         var paths = Paths(target);
         return new(compose, target, Project.Export.Aspect, Project.Export.Quality, paths.Mp4, paths.Srt);
+    }
+
+    internal async Task<IDisposable> OpenSourcesAsync(ComposeSnapshot snapshot, IProjectStore store, CancellationToken ct)
+    {
+        var primary = Project.Media.Source;
+        var multipleRecordings = snapshot.SpanSources.Count > 0;
+        IEnumerable<(string ContentKey, string Label, string Path)> sources = !multipleRecordings
+            ? [(primary.ContentKey, ProjectClock.Label(primary), snapshot.Media.Path)]
+            : snapshot.SpanSources.Select(source => (source.ContentKey, source.Label, source.Path)).Distinct();
+        var reads = new SourceReads();
+        try
+        {
+            foreach (var (key, label, path) in sources)
+            {
+                try { reads.Files.Add(new(path, FileMode.Open, FileAccess.Read, FileShare.Read)); }
+                catch (IOException) when (multipleRecordings && !File.Exists(path))
+                { throw new InvalidOperationException($"{label} is missing. Locate it to use its words."); }
+                if (await store.ComputeContentKeyAsync(path, null, ct) != key)
+                    throw new InvalidOperationException(multipleRecordings ? $"{label} changed on disk. Locate the original to use its words."
+                        : "This video changed. Find the original video before exporting. Your edits are saved.");
+            }
+            return reads;
+        }
+        catch
+        {
+            reads.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class SourceReads : IDisposable
+    {
+        internal List<FileStream> Files { get; } = [];
+        public void Dispose() { foreach (var file in Files) file.Dispose(); }
     }
 }

@@ -136,7 +136,7 @@ extension EditorModel {
     }
 
     func playStoryPart(at position: Int) {
-        guard let clip = activeClip, let parts = clip.parts, parts.indices.contains(position),
+        guard playbackRecordingHold == nil, let clip = activeClip, let parts = clip.parts, parts.indices.contains(position),
               let lower = index(parts[position].startWordId), let upper = index(parts[position].endWordId),
               let timeline = renderTimeline,
               let first = timelinePieces.pieces.first(where: { $0.source.overlaps(words[lower].start..<words[upper].end) }),
@@ -145,7 +145,7 @@ extension EditorModel {
         Task {
             do {
                 try await preview.seek(to: first.edited.lowerBound, exact: true)
-                guard activeClip?.id == clip.id else { return }
+                guard activeClip?.id == clip.id, playbackRecordingHold == nil else { return }
                 playhead = first.edited.lowerBound
                 sourceTime = timeline.sourceTime(playhead)
                 storyPartPlaybackEnd = last.edited.upperBound

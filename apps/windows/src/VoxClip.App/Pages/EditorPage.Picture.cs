@@ -85,7 +85,8 @@ public sealed partial class EditorPage
         ViewModel.Picture.EndCompare();
         if (!resumeAfterCompare) return;
         resumeAfterCompare = false;
-        if (preview is { } playing && !ViewModel.IsReadOnly) await SourceTransportAsync(token => playing.PlayAsync(token));
+        if (preview is { } playing && !ViewModel.IsReadOnly)
+            await SourceTransportAsync(token => RecordingPlaybackHold is null ? playing.PlayAsync(token) : Task.CompletedTask);
     }
 
     /// <summary>Backslash held anywhere in the editor but a text field shows As filmed until it's released.</summary>

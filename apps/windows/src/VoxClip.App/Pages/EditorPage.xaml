@@ -75,7 +75,7 @@
                     <AppBarButton Label="Cut selection" KeyboardAcceleratorTextOverride="Delete" Click="CutSelectionClicked"/>
                     <AppBarButton Label="Restore selection" KeyboardAcceleratorTextOverride="Shift+Backspace" Click="RestoreSelectionClicked"/>
                     <AppBarButton Label="Correct spelling…" KeyboardAcceleratorTextOverride="Enter" Click="CorrectClicked"/>
-                    <AppBarButton Label="Play from here" KeyboardAcceleratorTextOverride="Shift+Space" Click="PlayFromHereClicked"/>
+                    <AppBarButton x:Name="PlayFromHereCommand" Label="Play from here" KeyboardAcceleratorTextOverride="Shift+Space" Click="PlayFromHereClicked"/>
                     <AppBarButton x:Name="PreviewCutCommand" Label="Preview This Cut" KeyboardAcceleratorTextOverride="P" IsEnabled="False" Click="PreviewCutClicked"/>
                     <AppBarButton Label="Forward 3 seconds" Click="ForwardClicked"/>
                     <AppBarToggleButton x:Name="ShowCuts" Label="Show cuts" KeyboardAcceleratorTextOverride="Ctrl+Alt+C" IsChecked="False" Click="DisplayChanged"/>
@@ -108,6 +108,8 @@
                     <InfoBar.ActionButton><HyperlinkButton x:Name="LocateMedia" Content="Locate…" Click="LocateClicked" Visibility="Collapsed"/></InfoBar.ActionButton>
                 </InfoBar>
                 <StackPanel Grid.Row="1">
+                    <Button x:Name="TranscriptReloadPreview" Content="Reload Preview" Click="ReloadPreviewClicked" Visibility="Collapsed"
+                        Margin="12,4" AutomationProperties.AutomationId="Transcript.ReloadPreview"/>
                     <StackPanel x:Name="SelectorBar" Spacing="4" Margin="12,4" AllowDrop="True"
                         DragOver="RecordingDragOver" Drop="RecordingDrop" AutomationProperties.Name="Transcript recordings"/>
                     <StackPanel x:Name="FindBar" Orientation="Horizontal" Spacing="{StaticResource VcSpacingRowGap}" Margin="24,8,24,0" Visibility="Collapsed">

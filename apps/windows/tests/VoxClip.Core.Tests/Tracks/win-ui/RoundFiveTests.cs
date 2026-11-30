@@ -74,7 +74,7 @@ public sealed class RoundFiveTests(ITestOutputHelper output)
         Assert.Contains("AutomationProperties.SetName(play, \"Play\")", dynamic);
         Assert.Contains("AutomationProperties.SetName(play, PlaybackPresentation.Name(playing))", dynamic);
         Assert.Contains("AutomationProperties.SetAcceleratorKey(play, \"Space\")", dynamic);
-        Assert.Contains("ToolTipService.SetToolTip(play, PlaybackPresentation.Hint(playing))", dynamic);
+        Assert.Contains("ToolTipService.SetToolTip(play, recordingPlaybackReason ?? PlaybackPresentation.Hint(playing))", dynamic);
         var page = File.ReadAllText(Path.Combine(app, "Pages/EditorPage.xaml.cs"));
         Assert.Contains("AutomationProperties.SetName(PreviewPlay, PlaybackPresentation.Name(position.IsPlaying))", page);
     }

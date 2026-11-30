@@ -424,7 +424,17 @@ public sealed partial class TimelineView : UserControl
         transportPlaying = playing;
         playGlyph.Symbol = playing ? Symbol.Pause : Symbol.Play;
         AutomationProperties.SetName(play, PlaybackPresentation.Name(playing));
-        ToolTipService.SetToolTip(play, PlaybackPresentation.Hint(playing));
+        ToolTipService.SetToolTip(play, recordingPlaybackReason ?? PlaybackPresentation.Hint(playing));
+    }
+    private string? recordingPlaybackReason;
+    internal void SetRecordingPlaybackReason(string? reason)
+    {
+        var changed = recordingPlaybackReason != reason;
+        recordingPlaybackReason = reason;
+        play.IsEnabled = slider.IsEnabled && reason is null;
+        ToolTipService.SetToolTip(play, reason ?? PlaybackPresentation.Hint(transportPlaying == true));
+        AutomationProperties.SetHelpText(play, reason ?? "");
+        if (changed && editBar.Visibility == Visibility.Visible) RefreshEditBar();
     }
     internal void SetWaveform(IReadOnlyList<float> levels) => LoadWaveform(levels, .05);
     private IReadOnlyDictionary<string, MediaReference>? recordingMedia;
@@ -876,8 +886,9 @@ public sealed partial class TimelineView : UserControl
         Canvas.SetTop(filmstrip, metrics.VideoTop + 11); filmstrip.Height = Math.Max(0, metrics.VideoHeight - 11);
         Canvas.SetTop(videoName, metrics.VideoTop); Canvas.SetLeft(videoName, 4); videoName.Width = Math.Max(0, width - 8);
         videoName.Text = System.IO.Path.GetFileNameWithoutExtension(model.Project.Media.Source.AbsolutePath);
-        play.IsEnabled = slider.IsEnabled = !renderingBlocked && !model.IsReadOnly;
-        foreach (var button in transport.Children.OfType<Button>()) button.IsEnabled = play.IsEnabled;
+        slider.IsEnabled = !renderingBlocked && !model.IsReadOnly;
+        foreach (var button in transport.Children.OfType<Button>()) button.IsEnabled = slider.IsEnabled;
+        play.IsEnabled = slider.IsEnabled && recordingPlaybackReason is null;
         stateMessage.Text = renderingBlocked ? "Timeline preview isn't available for this edit. Your media and edits are safe." : model.IsReadOnly ? "Relink the source to preview this take."
             : waveformUnavailable ? "Waveform unavailable. Your media and edits are safe." : "";
         stateMessage.Visibility = stateMessage.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

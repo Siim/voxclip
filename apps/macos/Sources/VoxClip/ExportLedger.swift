@@ -294,7 +294,8 @@ extension EditorModel {
     func retryExport(target: ExportTarget) {
         let record = app.exportLedger.entry(projectID: project.id, targetID: ExportLedger.targetID(target), aspect: project.export.aspect)
         let savedFolder = record.flatMap { $0.failed == true ? $0.retryFolder : nil }.map { URL(fileURLWithPath: $0) }
-        guard let folder = failedExports[ExportLedger.key(target, aspect: project.export.aspect)] ?? savedFolder, mediaExportable else { return }
+        guard let folder = failedExports[ExportLedger.key(target, aspect: project.export.aspect)] ?? savedFolder,
+              canExportTarget(target), mediaExportable else { return }
         presentExport(clipIDs: { if case .clip(let id) = target { return [id] }; return [] }(), folder: folder)
     }
 
