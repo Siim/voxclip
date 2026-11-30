@@ -43,7 +43,7 @@ internal static class RecordingChecks
                 {
                     var timeInRecording = source.LocalTime(local + source.OffsetSamples / timeline.SampleRate, timeline.SampleRate);
                     var decoded = candidates.Read(source, timeInRecording, ct);
-                    composer.Compose(decoded, frame, snapshot, edited, false, null, ct, rotationOverride: source.RotationDegrees);
+                    composer.Compose(decoded, frame, snapshot, edited, false, null, ct, sourceRotation: source.RotationDegrees);
                     return Fingerprint(frame);
                 }
                 var expectedFingerprint = Reference(expected);

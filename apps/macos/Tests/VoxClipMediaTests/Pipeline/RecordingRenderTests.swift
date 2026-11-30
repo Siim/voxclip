@@ -6,6 +6,30 @@ import Testing
 @testable import VoxClipMedia
 
 extension HeavyMediaTests {
+    @MainActor @Test func exactEndPreviewKeepsTheLastRecordingsRotation() async throws {
+        let project = try await Self.recordingStoryProject()
+        let clock = ProjectClock.build(project)
+        let rate = Int64(clock.sampleRate)
+        let end = Int64(clock.totalSamples)
+        let plan = EditPlan(sampleRate: Double(rate), totalSamples: end,
+            kept: [.init(startSample: 0, endSample: rate), .init(startSample: end - rate, endSample: end)])
+        let request = RenderRequest(sourceURL: URL(fileURLWithPath: project.media.source.absolutePath), plan: plan,
+            output: .init(size: .init(width: 256, height: 144), fps: 30, videoBitrate: 550_000))
+        let render = try RenderCallerInputs.prepare(request, project: project, clipID: nil, dataRoot: FileManager.default.temporaryDirectory)
+        let preview = PreviewPlayerController()
+        defer { preview.close() }
+        try await preview.load(render)
+        try await preview.seek(to: render.timeline.duration, exact: true)
+        #expect(abs(preview.player.currentTime().seconds - render.timeline.duration) <= 1 / Double(rate))
+
+        let still = try #require(await preview.stillFrame())
+        let frame = try await still.still(colorOf: nil)
+        let luma = try Self.luma(frame)
+        #expect(luma[17 * 160 + 80] > 220)
+        #expect(luma[45 * 160 + 80] < 90)
+        #expect(Self.counter(luma, rotated: true) == 179)
+    }
+
     @MainActor @Test func recordingsKeepTheirPictureAndVoiceThroughPreviewAndExport() async throws {
         let project = try await Self.recordingStoryProject()
         let render = try Self.recordingRender(project)

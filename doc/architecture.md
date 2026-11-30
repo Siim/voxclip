@@ -517,7 +517,7 @@ Acceptance (the on-demand `--long-hevc` clip of section 9.5): a 10-minute 1080p 
 
 For a story spanning recordings, the Windows compose snapshot associates each kept span with its verified file and local offset. Voice readers open one decoder per content key, resample each recording to the project grid, and apply its saved gain before the bed and ducking. Captions and connected items stay on the project clock.
 
-The same mapping drives preview and export picture reads. A recording uses its own rotation, dimensions and part framing. If a used file is missing or its content key has changed, stop with “{recording} is missing. Locate it to use its words.” Unused recordings do not block the render.
+The same mapping drives preview and export picture reads. A recording uses its own rotation, dimensions and part framing. The caller passes the selected recording's rotation to the compositor; at the exact preview endpoint, this is the rotation of the recording that supplies the final playable sample. If a used file is missing or its content key has changed, stop with “{recording} is missing. Locate it to use its words.” Unused recordings do not block the render.
 
 The timeline filmstrip and poster candidates translate project time to each verified recording’s local time before opening its cache. The waveform joins the per-file envelopes on the project clock and leaves the guard gaps silent. Frame analysis uses local readers and returns observations on the project clock.
 

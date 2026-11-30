@@ -5,6 +5,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## 0.1.0 - Unreleased
 
 - CLI project load errors name the exact field in nested data, such as an AI clip score or Voice Lab segment pace, without revealing its value.
+- On Windows, the last preview frame stays upright when a clip ends on a recording with a different rotation.
 - Series colour and its review row follow Undo and Redo, including after a hand-picked look; Review switches to the next ready clip if yours was removed, and is disabled if none are ready.
 - Make it postable ignores undone or removed clips when choosing a look on Stop, restores the finished look on Redo, and skips removed clips in Review and Export all.
 - Make it postable keeps the shared look on clips already ready when you press Stop or planning fails, and waits for that look before letting you export from the review.
