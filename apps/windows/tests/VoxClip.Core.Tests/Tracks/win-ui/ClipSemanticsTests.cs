@@ -210,6 +210,7 @@ public sealed class ClipSemanticsTests
         Assert.False(model.MakeItPostable(primary.Id));
         Assert.Null(model.ExportBlocked(false, false, companion.Id));
         Assert.True(model.CanMakeItPostable(companion.Id));
+        Assert.Equal(project.Media.AdditionalSources!.Single().AbsolutePath, await ExportSource(companion.Id));
 
         File.Move(original + ".waiting", original);
         await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
@@ -218,6 +219,21 @@ public sealed class ClipSemanticsTests
         Assert.Null(model.PlaybackRecordingReason);
         Assert.Null(model.ExportBlocked(false, false, primary.Id));
         Assert.True(model.CanMakeItPostable(primary.Id));
+        Assert.Equal(original, await ExportSource(primary.Id));
+
+        async Task<string> ExportSource(string id)
+        {
+            var route = new ExportDialogRouting(model, id, 0, 0, 0, false, directory.Path, "{clip}");
+            var job = await route.JobAsync(route.Targets.Single(), async (scopedProject, state, token) =>
+            {
+                var media = MediaInfo.FromReference(source);
+                var compose = new ComposeSnapshot(media, ExportRenderInput.Plan(media, state), null, new(new(320, 180), 30, 500_000));
+                var resolutions = await model.RefreshRecordingMediaAsync(store, path, media.Path, token, scopedProject);
+                return await RecordingRendering.BindAsync(scopedProject, compose, store, path, token, resolutions);
+            }, ct);
+            using var reads = await route.OpenSourcesAsync(job.Snapshot, store, ct);
+            return Assert.Single(job.Snapshot.SpanSources.Select(recording => recording.Path).Distinct());
+        }
     }
 
     [Fact]

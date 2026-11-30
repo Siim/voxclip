@@ -241,10 +241,6 @@ internal sealed class ExportDialog : InlineEditorJob
             try
             {
                 Directory.CreateDirectory(route.Project.Export.Folder!);
-                var source = route.Project.Media.Source;
-                using var sourceRead = new FileStream(source.AbsolutePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                if (await App.Services.Projects.ComputeContentKeyAsync(source.AbsolutePath, null, token) != source.ContentKey)
-                    throw new InvalidOperationException("This video changed. Find the original video before exporting. Your edits are saved.");
                 var jobNumber = 0;
                 foreach (var exportTarget in jobs)
                 {
@@ -257,6 +253,7 @@ internal sealed class ExportDialog : InlineEditorJob
                     var state = route.State(exportTarget);
                     var exportedProject = route.Project;
                     var job = await route.JobAsync(exportTarget, snapshot, token);
+                    using var sourceReads = await route.OpenSourcesAsync(job.Snapshot, App.Services.Projects, token);
                     activeSnapshot.RequireCurrent(); token.ThrowIfCancellationRequested();
                     var line = ShareDisclosurePresentation.Line(job.Snapshot.VoiceLab?.Prepared.Disclosure);
                     var result = await App.Services.Exporter.ExportAsync(job,
