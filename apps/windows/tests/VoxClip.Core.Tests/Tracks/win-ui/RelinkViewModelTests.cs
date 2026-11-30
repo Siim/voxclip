@@ -59,7 +59,8 @@ public sealed class RelinkViewModelTests
                 : new(different ? RelinkDecision.Different : RelinkDecision.Match, project with { Media = new(project.Media.Source with { AbsolutePath = mediaPath }) }));
         public Task<ProjectOpenResult> LoadAsync(string path, CancellationToken ct) => throw new NotSupportedException();
         public Task<string?> ResolveMediaAsync(MediaReference source, string projectPath, CancellationToken ct) => throw new NotSupportedException();
-        public Task<RecordingMediaResolution> ResolveRecordingAsync(MediaReference source, string projectPath, string? primaryPath, CancellationToken ct) => throw new NotSupportedException();
+        public Task<RecordingMediaResolution> ResolveRecordingAsync(MediaReference source, string projectPath, string? primaryPath, CancellationToken ct,
+            Func<MediaReference, string, CancellationToken, Task<RecordingMediaResolution>>? check = null) => throw new NotSupportedException();
         public Task<RecordingMediaResolution> CheckRecordingAsync(MediaReference source, string path, CancellationToken ct) => throw new NotSupportedException();
         public Task<string> ComputeContentKeyAsync(string mediaPath, IProgress<double>? progress, CancellationToken ct) => throw new NotSupportedException();
     }

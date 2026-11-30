@@ -6,6 +6,16 @@ using VoxClip.Media.Ffmpeg;
 
 namespace VoxClip.Media.Pipeline;
 
+/// <summary>A required recording could not be resolved or opened because its file is missing.</summary>
+/// <param name="sourceKey">Identity of the recording required by the render.</param>
+/// <param name="label">Display label for that recording.</param>
+public sealed class RecordingSourceMissingException(string sourceKey, string label)
+    : VoxClipException(VoxClipErrorCode.MediaMissing, $"{label} is missing. Locate it to use its words.")
+{
+    /// <summary>Identity of the recording required by the render.</summary>
+    public string SourceKey { get; } = sourceKey;
+}
+
 /// <summary>Bind a planned story to verified files for both preview and export.</summary>
 public static class RecordingRendering
 {
@@ -49,12 +59,12 @@ public static class RecordingRendering
             if (!resolved.TryGetValue(region.Key, out var source))
             {
                 var reference = region.Key == primary.ContentKey ? primaryReference : Reference(project, region.Key);
-                if (reference is null) throw RecordingMissing(region.Label);
+                if (reference is null) throw new RecordingSourceMissingException(region.Key, region.Label);
                 var path = region.Key == primary.ContentKey ? primaryFile
                     : recordingMedia is not null && recordingMedia.TryGetValue(reference, out var checkedMedia) ? checkedMedia.Path
                     : (await store.ResolveRecordingAsync(reference, projectPath, primaryPath, ct).ConfigureAwait(false)).Path;
                 if (path is null)
-                    throw RecordingMissing(region.Label);
+                    throw new RecordingSourceMissingException(region.Key, region.Label);
                 resolved.Add(region.Key, source = new(region.Key, region.Label, path, region.OffsetSamples, region.DurationSamples,
                     region.GainDb, reference.Video?.RotationDegrees ?? 0));
             }
@@ -75,7 +85,8 @@ public static class RecordingRendering
     internal static VoxClipException RecordingMissing(string label) => new(VoxClipErrorCode.MediaMissing,
         $"{label} is missing. Locate it to use its words.");
 
-    internal static string RequirePath(RecordingRenderSource source) => File.Exists(source.Path) ? source.Path : throw RecordingMissing(source.Label);
+    internal static string RequirePath(RecordingRenderSource source) => File.Exists(source.Path) ? source.Path :
+        throw new RecordingSourceMissingException(source.ContentKey, source.Label);
 
     internal static async Task<string> RequirePathAsync(Project project, ProjectClock.Region region, IProjectStore store, string projectPath,
         CancellationToken ct)

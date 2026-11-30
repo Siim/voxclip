@@ -27,7 +27,8 @@ public interface IProjectStore
     /// <summary>Resolve source by absolute path, relative path, then explicit user relink.</summary>
     Task<string?> ResolveMediaAsync(MediaReference source, string projectPath, CancellationToken ct);
     /// <summary>Resolve a recording's identity, including a fallback beside the primary recording.</summary>
-    Task<RecordingMediaResolution> ResolveRecordingAsync(MediaReference source, string projectPath, string? primaryPath, CancellationToken ct);
+    Task<RecordingMediaResolution> ResolveRecordingAsync(MediaReference source, string projectPath, string? primaryPath, CancellationToken ct,
+        Func<MediaReference, string, CancellationToken, Task<RecordingMediaResolution>>? check = null);
     /// <summary>Check the saved identity of a recording against the file at a single path.</summary>
     Task<RecordingMediaResolution> CheckRecordingAsync(MediaReference source, string path, CancellationToken ct);
     /// <summary>Compute the shared content key, not a whole-file SHA256; architecture §8.1.</summary>
@@ -120,7 +121,8 @@ public sealed class ProjectStore : IProjectStore
         (await ResolveRecordingAsync(source, projectPath, null, ct).ConfigureAwait(false)).Path;
 
     /// <inheritdoc />
-    public async Task<RecordingMediaResolution> ResolveRecordingAsync(MediaReference source, string projectPath, string? primaryPath, CancellationToken ct)
+    public async Task<RecordingMediaResolution> ResolveRecordingAsync(MediaReference source, string projectPath, string? primaryPath, CancellationToken ct,
+        Func<MediaReference, string, CancellationToken, Task<RecordingMediaResolution>>? check = null)
     {
         ct.ThrowIfCancellationRequested();
         // Classify the project's full path, so a relative --open path probes like the absolute one (editing 10.3).
@@ -140,7 +142,7 @@ public sealed class ProjectStore : IProjectStore
         {
             ct.ThrowIfCancellationRequested();
             if (OperatingSystem.IsWindows() ? !CanAutoProbeMediaPath(candidate, fullProjectPath) : !Path.IsPathFullyQualified(candidate)) continue;
-            var identity = await CheckRecordingAsync(source, candidate, ct).ConfigureAwait(false);
+            var identity = await (check ?? CheckRecordingAsync)(source, candidate, ct).ConfigureAwait(false);
             if (identity.Path is not null) return identity;
             if (identity.Changed) unresolved = identity;
         }

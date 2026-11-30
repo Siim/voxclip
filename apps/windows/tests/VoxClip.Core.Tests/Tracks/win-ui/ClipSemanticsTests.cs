@@ -33,6 +33,7 @@ public sealed class ClipSemanticsTests
 
     [Theory]
     [InlineData("missing")]
+    [InlineData("deleted")]
     [InlineData("relative")]
     [InlineData("beside primary")]
     public async Task ReplacedRecordingUsesTheOriginalOrOffersLocate(string location)
@@ -47,13 +48,17 @@ public sealed class ClipSemanticsTests
             var sibling = Path.Combine(media.FullName, "0010.mp4");
             var relative = Path.Combine(directory.FullName, "relative.mp4");
             var copy = location == "relative" ? relative : sibling;
-            var relocated = location != "missing";
+            var relocated = location is "relative" or "beside primary";
             var original = "original"u8.ToArray();
             await File.WriteAllBytesAsync(old, original, ct);
             var store = new ProjectStore();
             var key = await store.ComputeContentKeyAsync(old, null, ct);
-            await File.WriteAllBytesAsync(old, "replaced"u8.ToArray(), ct);
-            await File.WriteAllBytesAsync(relative, "replaced"u8.ToArray(), ct);
+            if (location == "deleted") File.Delete(old);
+            else
+            {
+                await File.WriteAllBytesAsync(old, "replaced"u8.ToArray(), ct);
+                await File.WriteAllBytesAsync(relative, "replaced"u8.ToArray(), ct);
+            }
             if (relocated) await File.WriteAllBytesAsync(copy, original, ct);
             var oldPrimary = Path.Combine(oldDirectory.FullName, "0007.mp4");
             var primaryPath = Path.Combine(media.FullName, "0007.mp4");
@@ -89,9 +94,16 @@ public sealed class ClipSemanticsTests
             }
             else
             {
-                Assert.Equal("0010 changed on disk. Locate the original to use its words.", model.RecordingUnavailable(key));
+                var reason = location == "deleted" ? "0010 is missing. Locate it to use its words."
+                    : "0010 changed on disk. Locate the original to use its words.";
+                Assert.Equal(reason, model.RecordingUnavailable(key));
                 Assert.DoesNotContain(key, available.Keys);
-                await Assert.ThrowsAsync<VoxClipException>(() => RecordingRendering.BindAsync(project, render, store, path, ct, verified));
+                var failure = await Assert.ThrowsAsync<RecordingSourceMissingException>(
+                    () => RecordingRendering.BindAsync(project, render, store, path, ct, verified));
+                Assert.True(model.TryReportMissingPreviewRecording(failure));
+                Assert.False(model.IsReadOnly);
+                Assert.True(model.RecordingOffersLocate(key));
+                Assert.Equal(reason, model.Notice);
                 var part = Assert.Single(model.ClipParts);
                 var version = Assert.Single(model.RecordingVersions(part));
                 Assert.False(model.UseRecordingVersion(part.Id, version));
@@ -104,12 +116,143 @@ public sealed class ClipSemanticsTests
                 Assert.Null(model.RecordingUnavailable(key));
                 Assert.False(model.RecordingOffersLocate(key));
                 Assert.Equal(project.Edits, model.Project.Edits);
+                var recovered = await model.RefreshRecordingMediaAsync(store, path, oldPrimary, ct, model.Project);
+                Assert.Equal(chosen, Assert.Single((await RecordingRendering.BindAsync(model.Project, render, store, path, ct, recovered)).SpanSources).Path);
                 await File.WriteAllBytesAsync(chosen, "replaced"u8.ToArray(), ct);
                 await model.RefreshRecordingMediaAsync(store, path, project.Media.Source.AbsolutePath, ct);
                 Assert.True(model.RecordingOffersLocate(key));
             }
         }
         finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecordingRefreshReusesIdentityUntilFileMetadataChanges(bool changeSize)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var directory = Directory.CreateTempSubdirectory("voxclip-refresh-recording-");
+        try
+        {
+            var (project, projectPath, source) = await RecordingRefreshFixtureAsync(directory.FullName, ct);
+            var model = new EditorViewModel(project);
+            var primary = project.Media.Source.AbsolutePath;
+            var modified = DateTime.UnixEpoch.AddDays(20_000);
+            File.SetLastWriteTimeUtc(source.AbsolutePath, modified);
+            var checks = 0;
+            var store = new RecordingStore(async (reference, path, token) =>
+            {
+                if (path == source.AbsolutePath) checks++;
+                return await new ProjectStore().CheckRecordingAsync(reference, path, token);
+            });
+            await model.RefreshRecordingMediaAsync(store, projectPath, primary, ct);
+            Assert.Equal(source.AbsolutePath, model.ResolvedRecordingPath(source));
+            await model.RefreshRecordingMediaAsync(store, projectPath, primary, ct);
+            Assert.Equal(1, checks);
+            await File.WriteAllBytesAsync(source.AbsolutePath, changeSize ? "replacement"u8.ToArray() : "replaced"u8.ToArray(), ct);
+            File.SetLastWriteTimeUtc(source.AbsolutePath, changeSize ? modified : modified.AddSeconds(2));
+            await model.RefreshRecordingMediaAsync(store, projectPath, primary, ct);
+            Assert.Equal(2, checks);
+            Assert.Equal("0010 changed on disk. Locate the original to use its words.", model.RecordingUnavailable(source.ContentKey));
+            Assert.True(model.RecordingOffersLocate(source.ContentKey));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task LocatingOriginalAtItsSavedPathSupersedesAnOlderCheck()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var directory = Directory.CreateTempSubdirectory("voxclip-locate-recording-");
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            var (project, projectPath, source) = await RecordingRefreshFixtureAsync(directory.FullName, ct);
+            var model = new EditorViewModel(project);
+            var primary = project.Media.Source.AbsolutePath;
+            var store = new ProjectStore();
+            await File.WriteAllBytesAsync(source.AbsolutePath, "replaced"u8.ToArray(), ct);
+            await model.RefreshRecordingMediaAsync(store, projectPath, primary, ct);
+            File.SetLastWriteTimeUtc(source.AbsolutePath, DateTime.UnixEpoch.AddDays(20_000));
+            var checkedOriginal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var delayed = new RecordingStore(async (reference, path, token) =>
+            {
+                var resolution = await store.CheckRecordingAsync(reference, path, token);
+                if (path == source.AbsolutePath)
+                {
+                    checkedOriginal.SetResult();
+                    await resume.Task.WaitAsync(token);
+                }
+                return resolution;
+            });
+            var older = model.RefreshRecordingMediaAsync(delayed, projectPath, primary, ct);
+            await checkedOriginal.Task.WaitAsync(ct);
+            await File.WriteAllBytesAsync(source.AbsolutePath, "original"u8.ToArray(), ct);
+            Assert.True(await model.LocateRecordingAsync(store, source, source.AbsolutePath, projectPath, primary, ct));
+            Assert.Equal(source, model.RecordingReference(source.ContentKey));
+            resume.SetResult();
+            Assert.True((await older)[source].Changed);
+            Assert.Equal(source.AbsolutePath, model.ResolvedRecordingPath(source));
+            Assert.False(model.RecordingOffersLocate(source.ContentKey));
+        }
+        finally { resume.TrySetResult(); directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task UntranscribedCompanionsAreProbedWithoutIdentityChecks()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var directory = Directory.CreateTempSubdirectory("voxclip-companion-recording-");
+        try
+        {
+            var (project, projectPath, source) = await RecordingRefreshFixtureAsync(directory.FullName, ct);
+            var companion = source with { AbsolutePath = Path.Combine(directory.FullName, "b-roll.mp4"), RelativePath = null, ContentKey = "companion" };
+            await File.WriteAllBytesAsync(companion.AbsolutePath, "different contents"u8.ToArray(), ct);
+            project = project with { Media = project.Media with { AdditionalSources = [source, companion] } };
+            var model = new EditorViewModel(project);
+            var checks = 0;
+            var store = new RecordingStore(async (reference, path, token) =>
+            {
+                if (reference == companion) checks++;
+                return await new ProjectStore().CheckRecordingAsync(reference, path, token);
+            });
+            await model.RefreshRecordingMediaAsync(store, projectPath, project.Media.Source.AbsolutePath, ct);
+            Assert.Equal(companion.AbsolutePath, model.ResolvedRecordingPath(companion));
+            Assert.Equal(0, checks);
+            Assert.False(model.RecordingOffersLocate(companion.ContentKey));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    private static async Task<(Project Project, string ProjectPath, MediaReference Source)> RecordingRefreshFixtureAsync(string directory, CancellationToken ct)
+    {
+        var sourcePath = Path.Combine(directory, "0010.mp4");
+        await File.WriteAllBytesAsync(sourcePath, "original"u8.ToArray(), ct);
+        var key = await new ProjectStore().ComputeContentKeyAsync(sourcePath, null, ct);
+        var project = RecordingOpening().Project;
+        var spoken = project.Media.SpokenSources!.Single();
+        var source = project.Media.AdditionalSources!.Single(reference => reference.ContentKey == spoken.SourceKey)
+            with { AbsolutePath = sourcePath, RelativePath = null, ContentKey = key, SizeBytes = 8 };
+        return (project with { Media = project.Media with
+        {
+            Source = project.Media.Source with { AbsolutePath = Path.Combine(directory, "0007.mp4"), RelativePath = null },
+            AdditionalSources = [source], SpokenSources = [spoken with { SourceKey = key }],
+        } }, Path.Combine(directory, "story.voxclip"), source);
+    }
+
+    private sealed class RecordingStore(Func<MediaReference, string, CancellationToken, Task<RecordingMediaResolution>> check) : IProjectStore
+    {
+        private readonly ProjectStore store = new();
+        public Task<RecordingMediaResolution> ResolveRecordingAsync(MediaReference source, string projectPath, string? primaryPath, CancellationToken ct,
+            Func<MediaReference, string, CancellationToken, Task<RecordingMediaResolution>>? candidateCheck = null) =>
+            store.ResolveRecordingAsync(source, projectPath, primaryPath, ct, candidateCheck ?? check);
+        public Task<RecordingMediaResolution> CheckRecordingAsync(MediaReference source, string path, CancellationToken ct) => check(source, path, ct);
+        public Task<ProjectOpenResult> LoadAsync(string path, CancellationToken ct) => throw new NotSupportedException();
+        public Task SaveAsync(Project project, string path, CancellationToken ct) => throw new NotSupportedException();
+        public Task<string?> ResolveMediaAsync(MediaReference source, string projectPath, CancellationToken ct) => throw new NotSupportedException();
+        public Task<string> ComputeContentKeyAsync(string path, IProgress<double>? progress, CancellationToken ct) => throw new NotSupportedException();
+        public Task<ProjectRelinkResult> RelinkAsync(Project project, string path, MediaInfo probe, bool confirmedDifferent, CancellationToken ct) => throw new NotSupportedException();
     }
 
     [Fact]

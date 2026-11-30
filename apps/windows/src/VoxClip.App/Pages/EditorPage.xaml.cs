@@ -246,12 +246,6 @@ public sealed partial class EditorPage : Page
                 await preview.DisposeAsync();
                 preview = null;
                 PreviewImage.Source = null;
-                // A compositor failure is the preview's, not the video's: the stage says so, with Reload Preview (design §5.4.4 g).
-                if (PreviewFailureReasons.Of(exception) is not null) { previewStage.LoadFailed(exception, UiError.Message(exception, "Preview")); return; }
-                PreviewStandIn.Visibility = Visibility.Visible;
-                ViewModel.SetMediaUnavailable(true);
-                LocateMedia.Visibility = Visibility.Visible;
-                captions?.MediaUnavailable();
                 PreviewFailed(exception);
                 return;
             }
@@ -409,19 +403,22 @@ public sealed partial class EditorPage : Page
     }
     private void PlaybackFaulted(object? sender, Exception exception)
     {
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (disposed) return;
-            // A frame the compositor couldn't finish already put its line on the stage; the video itself is fine.
-            if (PreviewFailureReasons.Of(exception) is not null) previewStage.LoadFailed(exception, UiError.Message(exception, "Preview"));
-            else PreviewFailed(exception);
-        });
+        DispatcherQueue.TryEnqueue(() => PreviewFailed(exception));
     }
     private void PreviewFailed(Exception exception)
     {
         if (disposed) return;
+        if (ViewModel.TryReportMissingPreviewRecording(exception))
+        {
+            previewStage.Cleared();
+            PreviewImage.Source = null;
+            RefreshRecordingMedia();
+            return;
+        }
+        // A compositor failure is the preview's, not the video's: the stage says so, with Reload Preview (design §5.4.4 g).
+        if (PreviewFailureReasons.Of(exception) is not null) { previewStage.LoadFailed(exception, UiError.Message(exception, "Preview")); return; }
         // The video itself can't be read (§5.4.4 f): the stand-in and the transcript's notice say so, not the preview-failed line.
-        previewStage?.Cleared();
+        previewStage.Cleared();
         ViewModel.SetMediaUnavailable(true);
         mediaState = EditorMediaState.Corrupt;
         PreviewImage.Source = null;
@@ -646,8 +643,8 @@ public sealed partial class EditorPage : Page
             if (presenter is not null) { await presenter.DisposeAsync(); presenter = null; }
             else if (preview is not null) await preview.DisposeAsync();
             preview = null;
-            if (!disposed && PreviewFailureReasons.Of(exception) is not null) { PreviewImage.Source = null; previewStage.LoadFailed(exception, UiError.Message(exception, "Preview")); }
-            else if (!disposed) { PreviewImage.Source = null; PreviewStandIn.Visibility = Visibility.Visible; PreviewFailed(exception); }
+            if (!disposed) PreviewImage.Source = null;
+            PreviewFailed(exception);
         }
         finally { previewChanges.Release(); }
     }
