@@ -242,8 +242,10 @@ public sealed class TimelinePrecisionTests
         // Esc after a scrub puts the playhead back by its edited time only while the story still runs on the clock it was taken on.
         var view = File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.cs"));
         var items = File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.Items.cs"));
-        Assert.Contains("scrubOriginEdited = story?.PreviewClock is { } clock && Edited ? (DisplayedPlayhead, clock) : null;", view, StringComparison.Ordinal);
-        Assert.Contains("Seek(scrubOrigin, scrubOriginEdited is { } origin && ReferenceEquals(origin.Clock, story?.PreviewClock) ? origin.Edited : null);", items, StringComparison.Ordinal);
+        Assert.Contains("scrubOrigin = CaptureDragPosition();", view, StringComparison.Ordinal);
+        Assert.Contains("overviewPosition = CaptureDragPosition();", view, StringComparison.Ordinal);
+        Assert.Contains("story?.PreviewClock is not null && Edited ? DisplayedPlayhead : null", items, StringComparison.Ordinal);
+        Assert.Contains("Seek(target.Source, ReferenceEquals(saved.Clock, story?.PreviewClock) ? target.Edited : null, target.ShowCutsPosition);", items, StringComparison.Ordinal);
         Assert.Contains("story = model.IsStoryClip ? new(model, plan, storyRendering) : null;", view, StringComparison.Ordinal);
     }
 

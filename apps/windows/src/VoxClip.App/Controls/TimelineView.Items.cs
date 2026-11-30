@@ -691,7 +691,7 @@ public sealed partial class TimelineView
         ChangeWindow(TimelineLayout.Zoom(view, AxisDuration, shortcut == TimelineShortcut.ZoomIn ? 1.5 : 1 / 1.5, anchor));
     }
 
-    private TimelineSeek DragPlayhead() => new(model!.SourceTime, story is not null && Edited ? DisplayedPlayhead : null,
+    private TimelineSeek DragPlayhead() => new(model!.SourceTime, story?.PreviewClock is not null && Edited ? DisplayedPlayhead : null,
         story is not null && !Edited ? DisplayedPlayhead : null);
 
     private DragPosition? CaptureDragPosition() => model is null ? null : new(model.CaptureTimelineDrag(DragPlayhead()), story?.PreviewClock);
