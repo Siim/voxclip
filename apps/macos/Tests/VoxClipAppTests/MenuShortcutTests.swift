@@ -5,7 +5,7 @@ import VoxClipCore
 @testable import VoxClip
 
 extension MenuShortcutTests {
-    @Test func directTimelineShortcutKeysKeepTextFieldsOutOfScope() throws {
+    @Test func directTimelineShortcutKeysParse() throws {
         let keys: [(UInt16, NSEvent.ModifierFlags, TimelineItemShortcut)] = [
             (11, [], .split), (11, .command, .split), (11, [.command, .shift], .splitAll),
             (45, [], .snap), (6, .shift, .fit), (2, .command, .duplicate),
@@ -15,14 +15,108 @@ extension MenuShortcutTests {
             (48, [], .next), (48, .shift, .previous),
             (24, .control, .volume(1)), (27, .control, .volume(-1))
         ]
-        let text = NSTextField(string: "An exact timeline value")
         for (code, flags, expected) in keys {
             let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
                 windowNumber: 0, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
             #expect(TimelineItemShortcut(event) == expected)
-            #expect(TimelineItemShortcut.focusedCanvas(text) == nil)
-            #expect(TimelineItemShortcut.focusedCanvas(NSTextView()) == nil)
         }
+    }
+
+    @Test func commaAndPeriodAreNotBareMenuKeyEquivalents() throws {
+        let items = menuItems()
+        try #require(!items.isEmpty)
+        let modifiers: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+        let collisions = items.filter {
+            [",", "."].contains($0.keyEquivalent) && $0.keyEquivalentModifierMask.isDisjoint(with: modifiers)
+        }
+        #expect(collisions.map(\.title).isEmpty)
+    }
+
+    @Test func windowDispatchRespectsTheFieldEditorAndAnUnselectedTimeline() async throws {
+        _ = NSApplication.shared
+        let shared = try SharedResources.locate()
+        let url = shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")
+        var project = try JSONProjectStore.decode(Data(contentsOf: url))
+        let sound = ClipEffect(id: "shortcut-sound", clipId: project.edits.activeClipId, kind: .sound, start: 1.1, end: 2.1,
+                               sound: .init(source: .bundled, id: "pop", durationSeconds: 2, title: "Pop", license: "cc0"),
+                               gainDb: -20, gainPoints: [.init(t: 0.5, db: -6)])
+        project.clipEffects.append(sound)
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        let model = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        let canvas = TimelineCanvasView(model: model, shell: nil)
+        let size = NSSize(width: 1056, height: TimelineMetrics.height + 32)
+        let window = MainWindow(contentRect: .init(origin: .init(x: -10_000, y: -10_000), size: size),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { canvas.tearDown(); window.close(); model.close() }
+        let content = NSView(frame: .init(origin: .zero, size: size))
+        let field = NSTextField(string: "value")
+        field.frame = .init(x: 12, y: 4, width: 120, height: 24)
+        canvas.frame = .init(x: 0, y: 32, width: size.width, height: TimelineMetrics.height)
+        content.addSubview(canvas)
+        content.addSubview(field)
+        window.contentView = content
+        window.autorecalculatesKeyViewLoop = false
+        canvas.nextKeyView = field
+        field.nextKeyView = canvas
+
+        func press(_ code: UInt16, _ text: String, flags: NSEvent.ModifierFlags = []) throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: code))
+            window.sendEvent(event)
+        }
+        func expectPlayhead(_ expected: Double) async throws {
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(2)
+            while abs(model.timelinePlayhead(on: .source) - expected) > 0.000_1, clock.now < deadline {
+                try await clock.sleep(for: .milliseconds(1))
+            }
+            try #require(abs(model.timelinePlayhead(on: .source) - expected) <= 0.000_1)
+        }
+
+        model.showsCuts = true
+        model.selectTimelineItems([.effect(sound.id)])
+        canvas.renderContent()
+        try #require(canvas.selectedItemIDs == [.effect(sound.id)])
+        try #require(window.makeFirstResponder(canvas))
+        try press(48, "\t")
+        try #require(window.firstResponder === canvas)
+        try #require(window.makeFirstResponder(field))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        try #require(editor.isFieldEditor)
+        editor.setSelectedRange(.init(location: editor.string.utf16.count, length: 0))
+        let before = model.project
+        try press(47, ".")
+        #expect(editor.string == "value.")
+        #expect(model.project == before)
+        try press(43, ",")
+        #expect(editor.string == "value.,")
+        #expect(model.project == before)
+        try press(24, "=", flags: .control)
+        #expect(model.project == before)
+        try press(27, "-", flags: .control)
+        #expect(model.project == before)
+        try press(48, "\t")
+        #expect(window.firstResponder === canvas)
+        #expect(model.project == before)
+
+        model.selectTimelineItems([])
+        canvas.apply()
+        try #require(window.makeFirstResponder(canvas))
+        model.seekTimeline(1.5, on: .source, exact: true)
+        try await expectPlayhead(1.5)
+        try press(47, ".")
+        try await expectPlayhead(1.5 + 1.0 / 30)
+        try press(43, ",")
+        try await expectPlayhead(1.5)
+        try press(24, "=", flags: .control)
+        try press(27, "-", flags: .control)
+        try press(48, "\t")
+        let nextEditor = try #require(field.currentEditor())
+        #expect(window.firstResponder === nextEditor)
+        #expect(model.timelineItemSelection.isEmpty)
+        #expect(model.project == before && model.undoSteps == 0)
     }
 }
 

@@ -292,8 +292,17 @@ import VoxClipCore
         if case .item(let item)? = ended, case .audioRange = item.gesture { keepRange = true }
         else { keepRange = false }
         cancel(keepingAudioSelection: keepRange)
-        if let command { model.commitTimelineItemEdit(command) }
-        else if case .item(let transaction)? = ended, transaction.collapseOnClick {
+        if let command {
+            if model.commitTimelineItemEdit(command),
+               case .moveGainPoint(let id, let oldTime, _, _) = command, case .item(let transaction)? = ended {
+                let display = transaction.fragment.display
+                let otherTimes = display.audio?.points.filter { $0.t != oldTime }.map(\.t) ?? []
+                let updated = model.timelineItemDisplay(display.item, axis: canvas.content.axis, story: canvas.content.story)
+                if let point = updated.audio?.points.first(where: { !otherTimes.contains($0.t) }) {
+                    focusKeyframe(point.t, on: id)
+                }
+            }
+        } else if case .item(let transaction)? = ended, transaction.collapseOnClick {
             model.selectTimelineItems([transaction.fragment.display.item.id])
         }
         if case .trim(let clip, let start, _, let index?, _)? = ended {

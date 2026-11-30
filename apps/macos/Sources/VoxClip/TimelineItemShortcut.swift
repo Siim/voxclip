@@ -72,12 +72,12 @@ extension TimelineInteraction {
         case .frames(let step): time += Double(step) / model.timelineFrameRate
         case .decibels(let step): db = (db + Double(step)).clamped(to: -60...12)
         }
-        time = EditingPrimitives.jsRound(time * plan.sampleRate) / plan.sampleRate
+        let roundedTime = EditingPrimitives.jsRound(time * plan.sampleRate) / plan.sampleRate
         if model.timelineItemSelection != [id] { model.selectTimelineItems([id]) }
-        let target = GainPoint(t: time, db: db)
+        let target = GainPoint(t: roundedTime, db: db)
         let command = TimelineEdit.moveGainPointOnItem(item: id, from: point.t, to: time, db: db)
         let committed = model.commitTimelineItemEdit(command, announcement: "Volume keyframe, \(timelineKeyframeValue(target)).")
-        focusKeyframe(committed ? time : point.t, on: id)
+        focusKeyframe(committed ? roundedTime : point.t, on: id)
         canvas.renderContent(keepingZoom: true)
         return committed
     }

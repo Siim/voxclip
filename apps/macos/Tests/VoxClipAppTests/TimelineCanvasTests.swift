@@ -279,6 +279,58 @@ private actor TimelineTestSettings: SettingsStore {
         #expect(undo.undoActionName == "Change volume" && model.timelineItemSelection == [id])
     }
 
+    @Test func horizontalKeyframeDragKeepsTheMovedPointFocusedForVolumeKeys() throws {
+        var fixture = try projectWithMusic()
+        let neighbor = GainPoint(t: 1.25, db: -6)
+        fixture.music[0].segments?[0].gainPoints = [.init(t: 1, db: 0), neighbor]
+        let app = try app(), model = editor(app, project: fixture)
+        let shell = WorkspaceShell(app: app)
+        shell.layout.trackHeight = .large
+        let (canvas, window) = windowed(model, shell: shell)
+        defer { canvas.tearDown(); window.close(); model.close() }
+        model.timelineSnapping = false
+        let id = TimelineItemID.music("music")
+        let item = try #require(canvas.content.items.first { $0.item.id == id })
+        canvas.selectAndRevealItem(item)
+        let fragment = try #require(canvas.itemFragments.first { $0.display.item.id == id })
+        let start = try #require(fragment.volumePoints.first?.center)
+        let end = NSPoint(x: start.x + 0.5 * canvas.viewport.ptPerSecond, y: start.y)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, start, in: canvas))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, end, in: canvas))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, end, in: canvas))
+        let dropped = try #require(model.currentMusic?.segments?.first)
+        try #require(dropped.gainPoints == [neighbor, .init(t: 1.5, db: 0)])
+
+        canvas.keyDown(with: try timelineKey(24, "=", flags: .control))
+
+        let adjusted = try #require(model.currentMusic?.segments?.first)
+        #expect(adjusted.gainPoints == [neighbor, .init(t: 1.5, db: 1)])
+        #expect(adjusted.gainDb == dropped.gainDb)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func keyboardKeyframeNudgeRefusesToCrossTheItemEdge(atStart: Bool, withinHalfSample: Bool) throws {
+        var fixture = try projectWithMusic()
+        fixture.media.source.video?.frameRate = withinHalfSample ? 29.995 : 30
+        let distance = withinHalfSample ? 1.0 / 30 : 0.02
+        let point = GainPoint(t: atStart ? distance : 4 - distance, db: -6)
+        fixture.music[0].segments?[0].gainPoints = [point]
+        let model = editor(try app(), project: fixture)
+        let (canvas, window) = windowed(model)
+        defer { canvas.tearDown(); window.close(); model.close() }
+        model.selectTimelineItems([.music("music")])
+        canvas.apply()
+        canvas.keyDown(with: try timelineKey(48, "\t"))
+        let before = model.project
+
+        let nudge = try atStart ? timelineKey(43, ",") : timelineKey(47, ".")
+        canvas.keyDown(with: nudge)
+
+        #expect(model.timelineItemRefusal == "Place the keyframe inside the item.")
+        #expect(model.project == before)
+        #expect(model.undoSteps == 0)
+    }
+
     @Test func voiceOverCanMoveAndAdjustAnIndividualKeyframe() throws {
         var fixture = try projectWithMusic()
         fixture.music[0].segments?[0].gainPoints = [.init(t: 1, db: 0), .init(t: 2, db: -6)]

@@ -614,7 +614,15 @@ struct TimelineContent: Equatable {
     }
 
     override func keyDown(with event: NSEvent) {
-        if !interaction.keyDown(event) { super.keyDown(with: event) }
+        if interaction.keyDown(event) { return }
+        if selectedItemIDs.isEmpty, let window {
+            switch TimelineItemShortcut(event) {
+            case .next: window.selectKeyView(following: self); return
+            case .previous: window.selectKeyView(preceding: self); return
+            default: break
+            }
+        }
+        super.keyDown(with: event)
     }
     override func keyUp(with event: NSEvent) {
         if !interaction.keyUp(event) { super.keyUp(with: event) }
