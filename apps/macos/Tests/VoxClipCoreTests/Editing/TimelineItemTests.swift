@@ -173,6 +173,8 @@ import Testing
         case "dipGain": return try .dipGain(item: item(), fromSource: row["fromSource"].number, toSource: row["toSource"].number, byDb: row["byDb"].number)
         case "dipGainOnItem": return try .dipGainOnItem(item: item(), start: row["start"].number, end: row["end"].number, byDb: row["byDb"].number)
         case "addGainPoint": return try .addGainPoint(item: item(), atSource: source, db: db)
+        case "moveGainPoint" where !row["toItemTime"].isNull:
+            return try .moveGainPointOnItem(item: item(), from: old, to: row["toItemTime"].number, db: db)
         case "moveGainPoint": return try .moveGainPoint(item: item(), from: old, toSource: source, db: db)
         case "removeGainPoint": return try .removeGainPoint(item: item(), at: old)
         case "slip": return try .slip(item: item(), bySeconds: row["seconds"].number)

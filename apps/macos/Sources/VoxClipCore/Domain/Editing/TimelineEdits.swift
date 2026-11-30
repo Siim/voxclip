@@ -167,7 +167,17 @@ private struct TimelineReducer {
             try dipGain(item, start: local(time(from), for: item), end: local(time(to), for: item), by: db)
             return "Dip volume"
         case .dipGainOnItem(let id, let start, let end, let db):
-            try dipGain(audio(id), start: time(start), end: time(end), by: db)
+            let item = try audio(id)
+            let sampleRate = clock.plan.sampleRate
+            let edgeSample = itemEdgeSample(item)
+            guard start < end, Self.isWithinItemSamples(start * sampleRate, edgeSample: edgeSample),
+                  Self.isWithinItemSamples(end * sampleRate, edgeSample: edgeSample) else {
+                throw TimelineEditRefusal("Enter a start and end inside the item, with start before end.")
+            }
+            guard db >= -60, db < 0 else {
+                throw TimelineEditRefusal("Enter a depth from −60 dB up to, but not including, 0 dB.")
+            }
+            try dipGain(item, start: time(start), end: time(end), by: db)
             return "Dip volume"
         case .moveGainPoint(let id, let from, let source, let db):
             try gainPoint(id, removing: from, adding: (.source(source), db))
@@ -414,6 +424,15 @@ private struct TimelineReducer {
 
     private enum GainPointPosition { case source(Double), local(Double) }
 
+    private func itemEdgeSample(_ item: TimelineEntry) -> Double {
+        (length(item, item.span) * clock.plan.sampleRate).rounded(.toNearestOrAwayFromZero)
+    }
+
+    private static func isWithinItemSamples(_ samples: Double, edgeSample: Double) -> Bool {
+        let roundoff = 2 * edgeSample.ulp
+        return samples.isFinite && samples >= -roundoff && samples <= edgeSample + roundoff
+    }
+
     private mutating func gainPoint(_ id: TimelineItemID, removing oldTime: Double?, adding point: (GainPointPosition, Double)?) throws {
         let item = try audio(id)
         var points = item.points ?? []
@@ -429,13 +448,11 @@ private struct TimelineReducer {
             case .local(let value): offset = value
             }
             let position = try time(offset)
-            let sampleRate = clock.plan.sampleRate
-            let targetSamples = offset * sampleRate
+            let targetSamples = offset * clock.plan.sampleRate
             let targetSample = targetSamples.rounded(.toNearestOrAwayFromZero)
-            let edgeSample = (length(item, item.span) * sampleRate).rounded(.toNearestOrAwayFromZero)
-            let roundoff = 2 * edgeSample.ulp
+            let edgeSample = itemEdgeSample(item)
             guard targetSample >= 0, targetSample <= edgeSample,
-                  targetSamples >= -roundoff, targetSamples <= edgeSample + roundoff else {
+                  Self.isWithinItemSamples(targetSamples, edgeSample: edgeSample) else {
                 throw TimelineEditRefusal("Place the keyframe inside the item.")
             }
             guard !points.contains(where: { clock.round($0.t) == position }) else { throw TimelineEditRefusal("There is already a volume keyframe here.") }

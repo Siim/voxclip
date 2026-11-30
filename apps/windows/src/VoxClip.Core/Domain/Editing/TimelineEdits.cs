@@ -492,6 +492,16 @@ public static class TimelineEdits
             return result;
         }
 
+        private double ItemEdgeSample(TimelineEntry item) =>
+            Math.Round(Length(item, item.Span) * clock.Plan.SampleRate, MidpointRounding.AwayFromZero);
+
+        private static bool IsWithinItemSamples(double samples, double edgeSample)
+        {
+            var ulp = edgeSample == double.MaxValue ? edgeSample - Math.BitDecrement(edgeSample) : Math.BitIncrement(edgeSample) - edgeSample;
+            var roundoff = 2 * ulp;
+            return double.IsFinite(samples) && samples >= -roundoff && samples <= edgeSample + roundoff;
+        }
+
         private void GainPoint(TimelineItemId id, double? removing, (double? Position, double Db)? adding, bool itemRelative = false)
         {
             var item = Audio(id);
@@ -509,7 +519,16 @@ public static class TimelineEdits
             if (adding is { Position: { } requested } point)
             {
                 var position = itemRelative ? Time(requested) : Local(Time(requested), item);
-                if (position < 0 || position > Length(item, item.Span)) throw new Refusal("Place the keyframe inside the item.");
+                bool outsideItem;
+                if (itemRelative)
+                {
+                    var targetSamples = requested * clock.Plan.SampleRate;
+                    var targetSample = Math.Round(targetSamples, MidpointRounding.AwayFromZero);
+                    var edgeSample = ItemEdgeSample(item);
+                    outsideItem = targetSample < 0 || targetSample > edgeSample || !IsWithinItemSamples(targetSamples, edgeSample);
+                }
+                else outsideItem = position < 0 || position > Length(item, item.Span);
+                if (outsideItem) throw new Refusal("Place the keyframe inside the item.");
                 if (points.Any(point => clock.Round(point.T) == position)) throw new Refusal("There is already a volume keyframe here.");
                 if (points.Count >= ItemShape.MaximumGainPoints) throw new Refusal("An item can have up to 64 volume keyframes.");
                 points.Add(new(position, Level(point.Db, -60, 12)));
@@ -521,6 +540,14 @@ public static class TimelineEdits
         private void DipGain(TimelineItemId id, double from, double to, double db, bool itemRelative)
         {
             var item = Audio(id);
+            if (itemRelative)
+            {
+                var sampleRate = clock.Plan.SampleRate;
+                var edgeSample = ItemEdgeSample(item);
+                if (from >= to || !IsWithinItemSamples(from * sampleRate, edgeSample) || !IsWithinItemSamples(to * sampleRate, edgeSample))
+                    throw new Refusal("Enter a start and end inside the item, with start before end.");
+                if (!(db >= -60 && db < 0)) throw new Refusal("Enter a depth from −60 dB up to, but not including, 0 dB.");
+            }
             var start = itemRelative ? Time(from) : Local(Time(from), item);
             var end = itemRelative ? Time(to) : Local(Time(to), item);
             var ramp = Math.Min(0.05, (end - start) / 3);
