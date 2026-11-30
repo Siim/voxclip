@@ -92,21 +92,44 @@ public sealed partial class EditorViewModel : ObservableObject
         {
             while (await choose() is { } selected)
             {
-                var media = await probe(selected);
-                var result = await store.RelinkAsync(project, selected, media, false, ct);
-                if (result.Decision == RelinkDecision.NeedsConfirmation)
+                var requiresOriginal = HasSpokenCompanions;
+                Project relinked;
+                if (requiresOriginal)
                 {
-                    if (!await confirm()) continue;
-                    result = await store.RelinkAsync(project, selected, media, true, ct);
+                    var source = project.Media.Source;
+                    var (verified, stamp) = await CheckLocatedRecordingAsync(store, source, selected, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (isLeaving || !HasSpokenCompanions || project.Media.Source != source) return false;
+                    if (verified.Path is not { } original)
+                    {
+                        RefuseDifferentRecording(source);
+                        return false;
+                    }
+                    await probe(original);
+                    if (isLeaving || !HasSpokenCompanions || project.Media.Source != source) return false;
+                    relinked = project with { Media = project.Media with { Source = source with { AbsolutePath = original, RelativePath = null } } };
+                    RememberLocatedRecording(source, original, stamp);
                 }
-                if (result.Project is not { } relinked)
+                else
                 {
-                    Notice = "This video's duration doesn't match. Your media and edits are unchanged.";
-                    continue;
+                    var media = await probe(selected);
+                    var result = await store.RelinkAsync(project, selected, media, false, ct);
+                    if (result.Decision == RelinkDecision.NeedsConfirmation)
+                    {
+                        if (!await confirm()) continue;
+                        result = await store.RelinkAsync(project, selected, media, true, ct);
+                    }
+                    if (result.Project is not { } replacement)
+                    {
+                        Notice = "This video's duration doesn't match. Your media and edits are unchanged.";
+                        continue;
+                    }
+                    relinked = replacement;
                 }
                 await store.SaveAsync(relinked, projectPath, ct);
                 project = relinked;
                 MarkSaved(relinked);
+                if (requiresOriginal) await RefreshRecordingMediaAsync(store, projectPath, relinked.Media.Source.AbsolutePath, ct);
                 SetMediaUnavailable(false);
                 Notice = "";
                 Refresh();

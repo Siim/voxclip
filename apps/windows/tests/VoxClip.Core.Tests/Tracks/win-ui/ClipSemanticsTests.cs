@@ -182,7 +182,7 @@ public sealed class ClipSemanticsTests
     }
 
     [Fact]
-    public async Task ChangedPrimaryUsesTheExistingMissingVideoFlowNotTheCompanionHold()
+    public async Task ChangedPrimaryHoldsOnlyScopesUsingIt()
     {
         var ct = TestContext.Current.CancellationToken;
         using var directory = new TempRecordingDirectory();
@@ -211,11 +211,18 @@ public sealed class ClipSemanticsTests
         await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
 
         Assert.True(model.RecordingOffersLocate(source.ContentKey));
-        Assert.Null(PlayHold(primaryBinding));
-        Assert.Null(model.ExportBlocked(false, false, primary.Id));
-        Assert.Null(model.MakeItRecordingReason(primary.Id));
-        Assert.Null(model.RecordingVoiceReason(primary.Id, wholeScope: true));
-        Assert.False(model.TryReportMissingPreviewRecording(new RecordingSourceMissingException(source.ContentKey, "0007")));
+        const string reason = "0007 changed on disk. Locate the original to use its words.";
+        Assert.Equal(reason, PlayHold(primaryBinding));
+        Assert.True(model.RecordingBindingChanged(primaryBinding));
+        Assert.False(model.RecordingBindingChanged(companionBinding));
+        Assert.Equal(reason, model.ExportBlocked(false, false, primary.Id));
+        Assert.Equal(reason, model.MakeItRecordingReason(primary.Id));
+        Assert.False(model.CanMakeItPostable(primary.Id));
+        Assert.Equal(reason, model.RecordingVoiceReason(primary.Id, wholeScope: true));
+        Assert.True(stage.TryReportMissingRecording(model, new RecordingSourceMissingException(source.ContentKey, "0007")));
+        Assert.Equal(reason, model.Notice);
+        Assert.False(model.IsReadOnly);
+        stage.ClearRecordingRetry();
         Assert.Null(model.ExportBlocked(false, false, companion.Id));
         Assert.True(model.CanMakeItPostable(companion.Id));
         Assert.True(model.Apply(new EditOperation.SetActiveClip(companion.Id)));
@@ -227,7 +234,8 @@ public sealed class ClipSemanticsTests
         Assert.Equal(original, model.ResolvedRecordingPath(source));
         Assert.False(model.RecordingOffersLocate(source.ContentKey));
         Assert.True(model.Apply(new EditOperation.SetActiveClip(primary.Id)));
-        Assert.Null(PlayHold(primaryBinding));
+        Assert.True(model.RecordingBindingChanged(primaryBinding));
+        Assert.Null(PlayHold([primaryBinding[0] with { Path = original }]));
         Assert.Null(model.ExportBlocked(false, false, primary.Id));
         Assert.True(model.CanMakeItPostable(primary.Id));
         Assert.Equal(original, await ExportSource(primary.Id));
@@ -244,6 +252,84 @@ public sealed class ClipSemanticsTests
             }, ct);
             using var reads = await route.OpenSourcesAsync(job.Snapshot, store, ct);
             return Assert.Single(job.Snapshot.SpanSources.Select(recording => recording.Path).Distinct());
+        }
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    public async Task LocatePrimaryRequiresTheOriginalOnlyWithSpokenCompanions(bool multiRecording, bool exactMatch)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var directory = new TempRecordingDirectory();
+        var (project, projectPath, companion) = await RecordingRefreshFixtureAsync(directory.Path, ct);
+        var store = new ProjectStore();
+        if (multiRecording)
+        {
+            var extra = Path.Combine(directory.Path, "0014.mp4");
+            await File.WriteAllBytesAsync(extra, "other take"u8.ToArray(), ct);
+            project = project with { Media = project.Media with { AdditionalSources = [companion,
+                companion with { AbsolutePath = extra, ContentKey = await store.ComputeContentKeyAsync(extra, null, ct), SizeBytes = 10 }] } };
+        }
+        else project = project with { Media = new(project.Media.Source) };
+        var source = project.Media.Source;
+        var selected = Path.Combine(directory.Path, "selected.mp4");
+        File.Move(source.AbsolutePath, selected);
+        if (!exactMatch) await File.WriteAllBytesAsync(selected, "replacement"u8.ToArray(), ct);
+        var model = new EditorViewModel(project);
+        var stage = new PreviewStageState((_, _, _) => { }, _ => { });
+        var missing = new RecordingSourceMissingException(source.ContentKey, "0007");
+        await model.RefreshRecordingMediaAsync(store, projectPath, source.AbsolutePath, ct);
+        stage.RecordingRebinding = true;
+        Assert.False(stage.TryReportMissingRecording(model, missing));
+        Assert.False(stage.TryReportLoadFailure(missing, source.ContentKey));
+        Assert.False(stage.RecordingRebinding);
+        if (multiRecording && exactMatch)
+        {
+            await File.WriteAllBytesAsync(source.AbsolutePath, "replacement"u8.ToArray(), ct);
+            await model.RefreshRecordingMediaAsync(store, projectPath, source.AbsolutePath, ct);
+            Assert.True(model.RecordingOffersLocate(source.ContentKey));
+        }
+        else model.SetMediaUnavailable(true);
+
+        var choices = new Queue<string>([selected]);
+        var probes = 0;
+        var confirmations = 0;
+        var located = await model.RelinkAsync(store, projectPath,
+            () => Task.FromResult(choices.TryDequeue(out var path) ? path : null),
+            path => { probes++; return Task.FromResult(MediaInfo.FromReference(source with { AbsolutePath = path })); },
+            () => { confirmations++; return Task.FromResult(true); }, ct);
+
+        Assert.Equal(multiRecording ? 0 : 1, confirmations);
+        Assert.Equal(exactMatch || !multiRecording ? 1 : 0, probes);
+        Assert.Equal(exactMatch || !multiRecording, located);
+        if (located)
+        {
+            Assert.Equal(selected, model.Project.Media.Source.AbsolutePath);
+            Assert.Equal(exactMatch, model.Project.Media.Source.ContentKey == source.ContentKey);
+            Assert.Equal(project.Media.AdditionalSources, model.Project.Media.AdditionalSources);
+            Assert.Equal(project.Media.SpokenSources, model.Project.Media.SpokenSources);
+            Assert.Equal(project.Edits, model.Project.Edits);
+            Assert.False(model.IsReadOnly);
+            Assert.Null(model.PlaybackRecordingReason);
+            if (multiRecording)
+            {
+                Assert.False(model.RecordingOffersLocate(source.ContentKey));
+                Assert.Equal(selected, model.ResolvedRecordingPath(model.Project.Media.Source));
+            }
+            var saved = (await store.LoadAsync(projectPath, ct)).Project;
+            Assert.Equal(selected, saved.Media.Source.AbsolutePath);
+            Assert.Equal(project.Media.AdditionalSources?.Select(reference => reference.ContentKey),
+                saved.Media.AdditionalSources?.Select(reference => reference.ContentKey));
+            Assert.Equal(project.Media.SpokenSources?.Select(reference => reference.SourceKey),
+                saved.Media.SpokenSources?.Select(reference => reference.SourceKey));
+        }
+        else
+        {
+            Assert.Same(project, model.Project);
+            Assert.False(File.Exists(projectPath));
+            Assert.Equal("Choose the original file for 0007. Your edits are safe.", model.Notice);
         }
     }
 
