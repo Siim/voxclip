@@ -345,7 +345,7 @@ public sealed class PreviewEngine : IPreviewEngine
             {
                 try
                 {
-                    Compose(decoded, lease.Frame.Buffer, local, edited, ct);
+                    Compose(decoded, lease.Frame.Buffer, local, edited, recording?.RotationDegrees, ct);
                     if (!leases.Writer.TryWrite(lease)) lease.Dispose();
                 }
                 catch { lease.Dispose(); throw; }
@@ -360,7 +360,7 @@ public sealed class PreviewEngine : IPreviewEngine
                 PreviewFrameFailures.Failed(failures, true, PreviewFailureReason.FrameBuffer, exception); throw;
             }
             var pixels = new PixelBuffer(bytes, local.Output.Size.Width, local.Output.Size.Height, local.Output.Size.Width * 4);
-            Compose(decoded, pixels, local, edited, ct);
+            Compose(decoded, pixels, local, edited, recording?.RotationDegrees, ct);
             frames.Writer.TryWrite(new(pixels, edited, sourcePts, generation));
         }
         if (recording is null && prepared is null && cursor.NextJoin - edited <= 2 && double.IsFinite(cursor.NextSource))
@@ -411,7 +411,8 @@ public sealed class PreviewEngine : IPreviewEngine
         var pixels = new PixelBuffer(GC.AllocateUninitializedArray<byte>(checked(size.Width * size.Height * 4)), size.Width, size.Height, size.Width * 4);
         var synced = voiceSession?.Lipsync?.Read(edited, ct);
         if (composer is FrameComposer concrete)
-            concrete.Compose(synced ?? decoded, pixels, local, edited, false, null, ct, renderedVoicePicture: synced is not null, still: request);
+            concrete.Compose(synced ?? decoded, pixels, local, edited, false, null, ct, renderedVoicePicture: synced is not null,
+                sourceRotation: recording?.RotationDegrees, still: request);
         else if (request.BeforeGrade) throw new NotSupportedException("Only the shared frame composer stops before the grade.");
         else
         {
@@ -423,10 +424,12 @@ public sealed class PreviewEngine : IPreviewEngine
     }
 
     /// <summary>The shared compositor, told about this preview's failures; another composer composes as given.</summary>
-    private void Compose(PixelBuffer decoded, PixelBuffer output, ComposeSnapshot local, double edited, CancellationToken ct)
+    private void Compose(PixelBuffer decoded, PixelBuffer output, ComposeSnapshot local, double edited, int? sourceRotation, CancellationToken ct)
     {
         var synced = voiceSession?.Lipsync?.Read(edited, ct);
-        if (composer is FrameComposer concrete) concrete.Compose(synced ?? decoded, output, local, edited, true, failures, ct, renderedVoicePicture: synced is not null);
+        if (composer is FrameComposer concrete)
+            concrete.Compose(synced ?? decoded, output, local, edited, true, failures, ct, renderedVoicePicture: synced is not null,
+                sourceRotation: sourceRotation);
         else composer.Compose(decoded, output, local, edited, true, ct);
     }
 
