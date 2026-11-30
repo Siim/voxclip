@@ -30,10 +30,13 @@ public sealed partial class EditorPage
     {
         var reason = ViewModel.PlaybackRecordingReason;
         var changed = lastRecordingPlaybackReason != reason || BoundRecordingChanged;
+        if (reason is null && lastRecordingPlaybackReason is not null && ViewModel.Notice == lastRecordingPlaybackReason)
+            ViewModel.Notice = "";
         lastRecordingPlaybackReason = reason;
         if (ready && changed)
         {
             recordingPlaybackRebinding = true;
+            previewStop = null;
             playback.Refreshing(RunAsync(async () =>
             {
                 await SourceTransportAsync(token => preview?.PauseAsync(token) ?? Task.CompletedTask);

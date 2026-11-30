@@ -177,8 +177,8 @@ public sealed partial class EditorViewModel
     public bool CanMakeTopPostable => RankedSuggestions.Any(clip => CanMakeItPostable(clip.Id));
 
     internal string? MakeItRecordingReason(string clipId) => RecordingRenderReason(clipId);
-    internal string? MakeTopRecordingReason => RankedSuggestions.Any(clip => MakeItRecordingReason(clip.Id) is null) ? null
-        : RankedSuggestions.Select(clip => MakeItRecordingReason(clip.Id)).FirstOrDefault();
+    internal string? MakeTopRecordingReason => CanMakeTopPostable ? null
+        : RankedSuggestions.Select(clip => MakeItRecordingReason(clip.Id)).FirstOrDefault(reason => reason is not null);
 
     /// <summary>The click: a suggestion is kept first, in the same undo step as everything the run applies. The click approves the
     /// cap shown on the button; the run never spends past it.</summary>

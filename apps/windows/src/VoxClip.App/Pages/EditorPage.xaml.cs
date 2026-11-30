@@ -170,8 +170,7 @@ public sealed partial class EditorPage : Page
                 RefreshSelectorBar();
                 Transcript.RefreshRecordingAvailability();
                 RefreshRecordingPlayback();
-                UpdateExport();
-                UpdateMakeItCommand();
+                if (ready) { UpdateRewriteCommand(); UpdateShellChrome(); }
                 if (waveformMedia is not null && ViewModel.HasSeveralRecordings) RequestWaveform();
             }
         };
@@ -457,6 +456,7 @@ public sealed partial class EditorPage : Page
     {
         var recordingReason = ViewModel.RecordingVoiceReason();
         AutomationProperties.SetHelpText(RewriteCommand, recordingReason ?? (ViewModel.IsStoryClip ? EditorViewModel.StoryRewriteReason : ""));
+        ToolTipService.SetToolTip(RewriteCommand, recordingReason ?? "Rewrite… (Ctrl+R)");
         if (shellInitialized && shellJobs is not null)
         {
             RewriteCommand.Visibility = Visibility.Visible;
@@ -1266,7 +1266,7 @@ public sealed partial class EditorPage : Page
     /// placeholder spec §5.4.4). The name says when the scope contains AI-modified speech.</summary>
     private void UpdateExport()
     {
-        PreviewCutCommand.IsEnabled = ViewModel.CanPreviewCut;
+        PreviewCutCommand.IsEnabled = RecordingPlaybackHold is null && ViewModel.CanPreviewCut;
         UpdateFixCutEdgesCommand();
         var active = ViewModel.Clips.FirstOrDefault(clip => clip.Id == ViewModel.State?.ActiveClipId);
         var label = active is null ? "Export video…" : "Export clip…";

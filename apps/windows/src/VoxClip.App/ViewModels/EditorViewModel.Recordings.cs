@@ -558,8 +558,9 @@ public sealed partial class EditorViewModel
         if (!HasSeveralRecordings || RecordingClock is not { } clock) return null;
         if (!wholeScope && clipId is null && HasSelection)
         {
-            var selected = Enumerable.Range(SelectionStart, SelectionEnd - SelectionStart + 1).Select(RecordingOf)
-                .FirstOrDefault(region => region is { Prefix.Length: > 0 });
+            var selectedRegions = Enumerable.Range(SelectionStart, SelectionEnd - SelectionStart + 1).Select(RecordingOf)
+                .OfType<ProjectClock.Region>().Where(region => region.Prefix.Length > 0).Distinct().ToArray();
+            var selected = selectedRegions.FirstOrDefault(region => RecordingUnavailable(region.Key) is not null) ?? selectedRegions.FirstOrDefault();
             if (selected is not null) return selected;
         }
         var clip = clipId is null ? ActiveClip : state?.Clips.FirstOrDefault(candidate => candidate.Id == clipId);
