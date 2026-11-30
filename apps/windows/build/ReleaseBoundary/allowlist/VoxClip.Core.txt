@@ -8924,6 +8924,8 @@ member VoxClip.Core.Domain.Editing.TimelineEdits+Reducer :: method private Entry
 member VoxClip.Core.Domain.Editing.TimelineEdits+Reducer :: method private Envelope(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.GainPoint>,double,double)
 member VoxClip.Core.Domain.Editing.TimelineEdits+Reducer :: method private Fresh(string,System.Collections.Generic.IEnumerable`1<string>)
 member VoxClip.Core.Domain.Editing.TimelineEdits+Reducer :: method private GainPoint(VoxClip.Core.Domain.Editing.TimelineItemId,System.Nullable`1<double>,System.Nullable`1<System.ValueTuple`2<System.Nullable`1<double>,double>>,bool)
+member VoxClip.Core.Domain.Editing.TimelineEdits+Reducer :: method private IsWithinItemSamples(double,double)
+member VoxClip.Core.Domain.Editing.TimelineEdits+Reducer :: method private ItemEdgeSample(VoxClip.Core.Domain.Editing.TimelineEntry)
 member VoxClip.Core.Domain.Editing.TimelineEdits+Reducer :: method private Length(VoxClip.Core.Domain.Editing.TimelineEntry,VoxClip.Core.Domain.Shared.TimeRange)
 member VoxClip.Core.Domain.Editing.TimelineEdits+Reducer :: method private Level(double,double,double)
 member VoxClip.Core.Domain.Editing.TimelineEdits+Reducer :: method private Local(double,VoxClip.Core.Domain.Editing.TimelineEntry)
