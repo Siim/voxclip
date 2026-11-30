@@ -286,20 +286,21 @@ public sealed class TimelineTests
     }
 
     [Theory]
-    [InlineData("EarlierFrame", true, .2166666667, -8, -6, "Move volume keyframe")]
-    [InlineData("LaterFrame", true, .2833333333, -8, -6, "Move volume keyframe")]
-    [InlineData("VolumeUp", true, .25, -7, -6, "Move volume keyframe")]
-    [InlineData("VolumeDown", true, .25, -9, -6, "Move volume keyframe")]
-    [InlineData("VolumeUp", false, .25, -8, -5, "Change volume")]
-    [InlineData("VolumeDown", false, .25, -8, -7, "Change volume")]
-    public void GainShortcutsEditExactlyOnce(string key, bool keyframe, double time, double db, double volume, string undoName)
+    [InlineData(188, false, true, .2166666667, -8, -6, "Move volume keyframe")]
+    [InlineData(190, false, true, .2833333333, -8, -6, "Move volume keyframe")]
+    [InlineData(187, true, true, .25, -7, -6, "Move volume keyframe")]
+    [InlineData(189, true, true, .25, -9, -6, "Move volume keyframe")]
+    [InlineData(187, true, false, .25, -8, -5, "Change volume")]
+    [InlineData(189, true, false, .25, -8, -7, "Change volume")]
+    public void RoutedGainShortcutsEditExactlyOnce(int key, bool controlShift, bool keyframe, double time, double db, double volume, string undoName)
     {
         var model = PlacementModel("sound");
         var scope = model.Project.Edits.ActiveClipId;
         var session = new TimelineEditSession(model, scope);
         var item = Assert.Single(TimelineItems.Layout(model.Project, session.Plan, scope, TimelineAxis.Source).Items, item => item.Kind == "sound");
         var details = TimelineItemDetails.Read(model.Project, scope, item);
-        var edit = TimelineItemEditing.GainShortcut(Enum.Parse<TimelineShortcut>(key), item, session.Plan, details,
+        var shortcut = TimelineKeys.Resolve(key, controlShift, controlShift, false, textFocus: false);
+        var edit = TimelineItemEditing.GainShortcut(shortcut, item, session.Plan, details,
             keyframe ? details.Points![0] : null, model.TimelineFrameRate);
         Assert.NotNull(edit);
         Assert.True(session.Commit([edit]), session.Reason);
@@ -313,6 +314,20 @@ public sealed class TimelineTests
         Assert.False(model.CanUndo);
         Assert.Equal(session.Baseline.ClipEffects[0].GetRawText(), Assert.Single(model.Project.ClipEffects).GetRawText());
         Assert.Equal(undoName, model.RedoActionName);
+    }
+
+    [Fact]
+    public void KeyDownDispatchesGainShortcutsBeforeItemNudges()
+    {
+        var items = TimelineControlSource("TimelineView.Items.cs");
+        AssertSourceOrder(items, "KeyDown += (_, args) =>", "var shortcut = TimelineKeys.Resolve((int)args.Key,",
+            "if (HandleItemKey(shortcut)) args.Handled = true;");
+        AssertSourceOrder(items, "private bool HandleItemKey(", "TimelineItemEditing.GainShortcut(shortcut, item, itemPlan, details, point,",
+            "if (gain is TimelineEdit.MoveGainPoint move) CommitKeyframe(item, details, move);", "else CommitItems(gain);", "return true;",
+            "if (point is not null && shortcut is TimelineShortcut.EarlierFrame or TimelineShortcut.LaterFrame) return true;",
+            "TimelineShortcut.EarlierFrame => new TimelineEdit.Nudge");
+        AssertSourceOrder(items, "private bool CommitItems(", "var committed = session.Commit([edit]);", "private void CommitKeyframe(",
+            "if (!CommitItems(edit) || model is null) return;");
     }
 
     [Fact]
@@ -381,6 +396,17 @@ public sealed class TimelineTests
     }
 
     [Fact]
+    public void KeyDownLetsTabPassThroughWithoutSelectedItems()
+    {
+        Assert.Equal(TimelineShortcut.Next, TimelineKeys.Resolve(9, false, false, false));
+        Assert.Equal(TimelineShortcut.Previous, TimelineKeys.Resolve(9, false, true, false));
+        var items = TimelineControlSource("TimelineView.Items.cs");
+        AssertSourceOrder(items, "KeyDown += (_, args) =>", "if (HandleItemKey(shortcut)) args.Handled = true;",
+            "private bool HandleItemKey(", "if (selectedItems.Count == 0 || itemLayout is null) return false;",
+            "if (shortcut is TimelineShortcut.Next or TimelineShortcut.Previous)");
+    }
+
+    [Fact]
     public void TabCyclesKeyframesWithoutAnUndoStep()
     {
         var model = PlacementModel("sound");
@@ -433,9 +459,42 @@ public sealed class TimelineTests
     [InlineData("Music", "Music")]
     [InlineData("Effect", "Effect")]
     [InlineData("Part", "None")]
-    public void DoubleClickRoutesToTheExistingItemEditor(string type, string target)
+    public void ItemTypesRouteToTheExistingEditor(string type, string target)
     {
         Assert.Equal(target, TimelineItemEditing.OpenTarget(Enum.Parse<TimelineItemType>(type)).ToString());
+    }
+
+    [Fact]
+    public void DoubleClickSelectsAndFocusesTheLabelledFootageOrZoomStartField()
+    {
+        var view = TimelineControlSource("TimelineView.cs");
+        AssertSourceOrder(view, "slider.DoubleTapped += RestoreCut;", "private void RestoreCut(",
+            "if (HitItem(args.GetPosition(track)) is { } hit) { OpenItem(hit.Item); args.Handled = true; return; }",
+            "if (Edited || model?.State is not { } state");
+        AssertSourceOrder(view, "private void Draw()", "RefreshItemBar();");
+
+        var items = TimelineControlSource("TimelineView.Items.cs");
+        AssertSourceOrder(items, "private void SetItemSelection(", "selectedItems.AddRange(ids);", "Draw();",
+            "private void SelectItem(TimelineItemId id, bool selected, bool extend) => SetItemSelection(", "private void OpenItem(",
+            "switch (TimelineItemEditing.OpenTarget(item.Id.Type))", "case TimelineItemEditor.FootagePlacement or TimelineItemEditor.ZoomTiming:",
+            "SelectItem(item.Id, true, false);", "itemStartField?.Focus(FocusState.Programmatic);");
+        AssertSourceOrder(TimelineControlSource("TimelineView.ItemBar.cs"), "TimelineItemEditing.OpenTarget(single.Id.Type) switch",
+            "TimelineItemEditor.FootagePlacement => $\"{TimelineItemEditing.Name(single.Kind)} placement\"", "TimelineItemEditor.ZoomTiming => \"Zoom timing\"",
+            "itemStartField = Exact(\"Start\"", "AutomationProperties.SetName(itemStartField, $\"{barName} start in seconds\");");
+    }
+
+    private static string TimelineControlSource(string path) =>
+        File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App/Controls", path));
+
+    private static void AssertSourceOrder(string source, params string[] markers)
+    {
+        var offset = 0;
+        foreach (var marker in markers)
+        {
+            var index = source.IndexOf(marker, offset, StringComparison.Ordinal);
+            Assert.True(index >= 0, $"Missing or out of order: {marker}");
+            offset = index + marker.Length;
+        }
     }
 
     [Theory]
