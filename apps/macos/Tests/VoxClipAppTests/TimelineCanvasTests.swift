@@ -124,8 +124,15 @@ private actor TimelineTestSettings: SettingsStore {
         try bar.press(28, "8")
         try await bar.wait("Depth has the draft value") { bar.fieldEditor?.string == "-8" }
         try bar.press(36, "\r")
+        // A wrongful discard after Return runs on a later main-queue turn, so let several pass before checking the draft survived.
+        for _ in 0..<5 {
+            await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in DispatchQueue.main.async { done.resume() } }
+        }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(bar.has("timeline.dip.cancel"), "Return keeps the dip editor open")
+        #expect(!bar.has("timeline.dip.open"), "Return does not close the dip")
         if !NSApp.isFullKeyboardAccessEnabled {
-            try await bar.wait("Return keeps focus on Depth when buttons cannot take focus") { bar.fieldEditor?.string == "-8" }
+            #expect(bar.fieldEditor?.string == "-8", "Return keeps focus on Depth when buttons cannot take focus")
         }
         bar.expectUnedited()
         try await bar.activate(.apply)
