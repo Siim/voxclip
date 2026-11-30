@@ -330,6 +330,10 @@ import Testing
         let reason = "0010 changed on disk. Locate the original to use its words."
         try #require(preview.recordings.contains(url))
         try #require(editor.canExport && editor.canMakeItPostable(companion.id))
+        let text = TranscriptNSTextView(usingTextLayoutManager: true)
+        text.model = editor
+        let playItem = NSMenuItem(title: "Play from here", action: NSSelectorFromString("playHere"), keyEquivalent: "")
+        let playRow = MakeItRow(id: "decision", text: "Play", play: 0)
 
         try Data("replacement".utf8).write(to: url, options: .atomic)
         await editor.refreshRecordingMedia()
@@ -338,6 +342,11 @@ import Testing
         case "Play":
             let calls = preview.playCount
             for key in [" ", "l", "p"] { editor.transport(key) }
+            editor.transport(" ", shift: true)
+            editor.makeItPlay(playRow)
+            #expect(!text.accessiblePlay())
+            #expect(!text.validateUserInterfaceItem(playItem))
+            #expect(playItem.toolTip == reason)
             #expect(preview.playCount == calls)
             await editor.waitForPendingPreviewForAudit()
             #expect(editor.previewError == reason)
@@ -366,11 +375,36 @@ import Testing
         await editor.waitForPendingPreviewForAudit()
         #expect(preview.recordings.contains(located))
         #expect(editor.previewError == nil)
+        if action == "Play" {
+            #expect(text.validateUserInterfaceItem(playItem))
+            #expect(playItem.toolTip == nil)
+        }
         let calls = preview.playCount
         editor.transport(" ")
         #expect(preview.playCount == calls + 1)
         #expect(editor.canExport && editor.canMakeItPostable(companion.id))
         #expect(editor.recordingVoiceReason(for: .clip(companion.id))?.contains("Open 0010") == true)
+    }
+
+    @Test func batchMakeItPostableSkipsTheSuggestionThatCannotRender() async throws {
+        let (directory, url, fixture) = try recordingRefreshFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var project = fixture
+        let primary = ClipRange(id: "primary", startWordId: "w1", endWordId: "w7", origin: .ai, selected: false)
+        let companion = ClipRange(id: "companion", startWordId: "r2.w1", endWordId: "r2.w7", origin: .ai, selected: false)
+        project.edits.clips = [companion, primary]
+        let (_, editor) = try await open(demo: false, project: project, projectURL: directory.appendingPathComponent("story.voxclip"))
+        defer { editor.close() }
+        try #require(Set(editor.makeTopEligibleClips.map(\.id)) == [primary.id, companion.id])
+
+        try Data("replacement".utf8).write(to: url, options: .atomic)
+        await editor.refreshRecordingMedia()
+
+        #expect(editor.makeTopEligibleClips.map(\.id) == [primary.id])
+        #expect(editor.makeTopRecordingReason == nil)
+        editor.makeTopPostable(3, budget: nil, only: [companion.id])
+        #expect(editor.makeIt.run(for: companion.id) == nil)
+        #expect(editor.makeIt.running.isEmpty)
     }
 
     @Test func matchingFallbackPathRebindsPlaybackBeforeItCanStart() async throws {

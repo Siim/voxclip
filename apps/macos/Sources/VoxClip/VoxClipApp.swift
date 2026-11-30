@@ -525,6 +525,10 @@ import VoxClipCore
                 item.title = editor?.rewriteMenuTitle ?? "Rewrite Full Take"
                 item.toolTip = editor?.storyRewriteReason(for: editor?.rewriteScopeNow)
             }
+            if [21, 22, 23, 26].contains(item.tag) {
+                item.toolTip = editor?.playbackRecordingHold
+                if item.toolTip != nil { return false }
+            }
             if item.tag == 77 { item.toolTip = editor?.fixCutEdgesReason }
             switch item.tag {
             case 97: return recordingLineForMenu() != nil
@@ -590,10 +594,14 @@ import VoxClipCore
             case 42: return editor.capabilities.edit && !editor.suggestedClips.isEmpty
             case 49: return editor.finding
             case 43, 44: return selectedClipID.map { !editor.isSuggestion($0) } == true && editor.capabilities.edit
-            case 45: return selectedClipID.map { !editor.isSuggestion($0) } == true && editor.canExport && editor.mediaExportable
+            case 45:
+                guard let id = selectedClipID else { item.toolTip = nil; return false }
+                item.toolTip = editor.exportRecordingReason([.clip(id)])
+                return !editor.isSuggestion(id) && editor.canExportTarget(.clip(id)) && editor.mediaExportable
             case 62:
                 guard let id = makeItClipID(editor) else { return false }
                 item.title = editor.makeItTitle(clipID: id).replacingOccurrences(of: "✦ Make it postable", with: "Make It Postable")
+                item.toolTip = editor.makeItRecordingReason(id)
                 return editor.canMakeItPostable(id)
             case 65, 66, 67:
                 let id = editor.project.edits.activeClipId
@@ -606,6 +614,8 @@ import VoxClipCore
                 }
                 let price = item.tag == 67 ? session?.wholeClip?.quote?.patchUSD : session?.wholeClip?.quote?.wholeUSD
                 item.title = title + (price.map { " · " + VoiceLabCostPresentation.format($0) } ?? "")
+                item.toolTip = editor.recordingVoiceRegion(for: scope).flatMap(editor.recordingMissingReason)
+                if item.toolTip != nil { return false }
                 return item.tag != 66 || WholeClipRevoice.isRevoiced(clipId: id ?? WholeClipRevoice.fullTakeID, in: editor.project)
             case 46: return editor.mediaResolved && Self.backStepEnabled(item, event: commandEvent, responder: NSApp.keyWindow?.firstResponder)
             case 47: return editor.mediaResolved
@@ -625,7 +635,10 @@ import VoxClipCore
             default: return true
             }
         }
-        if item.action == #selector(exportProject(_:)) { return editor.map { $0.canExport && $0.exportUnavailable == nil } ?? false }
+        if item.action == #selector(exportProject(_:)) {
+            item.toolTip = editor?.exportUnavailable
+            return editor.map { $0.canExport && $0.exportUnavailable == nil } ?? false
+        }
         if item.action == #selector(revealMedia(_:)) { return editor != nil }
         return true
     }

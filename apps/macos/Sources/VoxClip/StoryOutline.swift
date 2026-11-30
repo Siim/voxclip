@@ -85,6 +85,8 @@ import VoxClipCore
     var body: some View {
         if let id = entry.partID, let parts = editor.activeClip?.parts {
             Button("Play Part \(entry.id + 1)") { editor.playStoryPart(at: entry.id) }
+                .disabled(editor.playbackRecordingHold != nil)
+                .help(editor.playbackRecordingHold ?? "").accessibilityHint(editor.playbackRecordingHold ?? "")
             Button("Show in Take") { shell.showStoryPartInTake(entry) }
             Divider()
             Button("Move Up") { editor.moveStoryPart(id, to: entry.id - 1) }

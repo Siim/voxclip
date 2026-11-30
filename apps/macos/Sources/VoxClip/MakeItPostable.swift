@@ -1359,7 +1359,7 @@ extension EditorModel {
 
     /// ▶: jumps to the decision and plays.
     func makeItPlay(_ row: MakeItRow) {
-        guard let time = row.play else { return }
+        guard playbackRecordingHold == nil, let time = row.play else { return }
         seek(source: time)
         preview.play(); isPlaying = preview.isPlaying
     }

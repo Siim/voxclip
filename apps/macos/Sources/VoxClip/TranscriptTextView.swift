@@ -1124,7 +1124,7 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
     @objc func accessibleCut() -> Bool { guard let model, model.capabilities.edit, !model.selectedIDs.isEmpty || !model.selectedPauseIDs.isEmpty else { return false }; model.cutSelection(); return true }
     @objc func accessibleRestore() -> Bool { guard let model, model.capabilities.edit else { return false }; model.cutSelection(restore: true); return true }
     @objc func accessibleCorrect() -> Bool { guard let model, model.capabilities.edit, !model.selectedIDs.isEmpty else { return false }; model.beginCorrection(); updateCorrection(); return true }
-    @objc func accessiblePlay() -> Bool { guard let model else { return false }; model.transport(" ", shift: true); return true }
+    @objc func accessiblePlay() -> Bool { guard let model, model.playbackRecordingHold == nil else { return false }; model.transport(" ", shift: true); return true }
     func rotor(_ rotor: NSAccessibilityCustomRotor, resultFor parameters: NSAccessibilityCustomRotor.SearchParameters) -> NSAccessibilityCustomRotor.ItemResult? {
         guard let model else { return nil }
         if rotor.label == "Proposed changes" { return changeRotor(parameters, model: model) }
@@ -1419,7 +1419,16 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
             if case .ready = IllustrativeCutawaySession(model: model).readiness { return true }
             return false
         }
-        if item.action == #selector(rewriteWords) { return model?.capabilities.ai == true && model?.selectedIDs.isEmpty == false }
+        if item.action == #selector(playHere) || item.action == #selector(previewCut) {
+            let reason = model?.playbackRecordingHold
+            (item as? NSMenuItem)?.toolTip = reason
+            return model != nil && reason == nil
+        }
+        if item.action == #selector(rewriteWords) {
+            let reason = model?.storyRewriteReason(for: model?.rewriteScopeNow)
+            (item as? NSMenuItem)?.toolTip = reason
+            return model?.capabilities.ai == true && model?.selectedIDs.isEmpty == false && reason == nil
+        }
         if [#selector(cutWords), #selector(restoreWords)].contains(item.action) {
             return model?.capabilities.edit == true && (model?.selectedIDs.isEmpty == false || model?.selectedPauseIDs.isEmpty == false)
         }

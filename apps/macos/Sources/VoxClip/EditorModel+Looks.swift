@@ -375,7 +375,10 @@ extension EditorModel {
             looks.setComparing(false)
             endLookPreview()
             if let panel = lookPanel { announce("Showing \(panel.lookName)") }
-            if looks.resumesAfterCompare { looks.resumesAfterCompare = false; preview.play(); isPlaying = preview.isPlaying }
+            if looks.resumesAfterCompare {
+                looks.resumesAfterCompare = false
+                if playbackRecordingHold == nil { preview.play(); isPlaying = preview.isPlaying }
+            }
         }
     }
 

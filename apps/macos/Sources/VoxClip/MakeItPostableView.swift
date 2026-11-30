@@ -300,7 +300,9 @@ import VoxClipCore
         HStack(spacing: VCTokens.spacing2) {
             if row.play != nil, !row.undone {
                 Button { model.makeItPlay(row) } label: { Image(systemName: "play.fill").font(.system(size: 10)) }
-                    .buttonStyle(.borderless).help("Play from here").accessibilityLabel("Play \(model.makeItRowText(row, run: run))")
+                    .buttonStyle(.borderless).disabled(model.playbackRecordingHold != nil)
+                    .help(model.playbackRecordingHold ?? "Play from here").accessibilityLabel("Play \(model.makeItRowText(row, run: run))")
+                    .accessibilityHint(model.playbackRecordingHold ?? "")
             }
             if row.undoable, !row.undone, !run.running {
                 Button("Undo") { model.makeItUndo(row.id, in: run) }.buttonStyle(.borderless)
