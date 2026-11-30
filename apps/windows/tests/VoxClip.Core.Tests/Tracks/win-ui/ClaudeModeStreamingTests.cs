@@ -365,6 +365,13 @@ public sealed class ClaudeModeStreamingTests
         Assert.Empty(editor.ClaudeModeReady);
         Assert.Equal("No ready clips to review.", editor.ClaudeModeReviewUnavailable);
         Assert.Equal("Next: ✦ Make it postable on a clip.", editor.ClaudeModeNextStep);
+
+        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.App");
+        var card = File.ReadAllText(Path.Combine(app, "Controls", "ClaudeModeCard.cs"));
+        Assert.Contains("var unavailable = editor.ClaudeModeReviewUnavailable;", card);
+        Assert.Contains("review.IsEnabled = unavailable is null;", card);
+        Assert.Contains("if (unavailable is not null) AutomationProperties.SetHelpText(review, unavailable);", card);
+
         editor.MakeIt.ShownClipId = null;
         editor.ReviewClaudeMode();
         Assert.Null(editor.MakeIt.Shown);
