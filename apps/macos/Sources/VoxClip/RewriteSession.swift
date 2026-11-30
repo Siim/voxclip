@@ -417,11 +417,15 @@ struct RewriteChange: Equatable, Sendable {
 
     // MARK: Running
 
-    /// The scope's inputs still match, apart from save metadata and the active tab (impl-plan §3.3).
-    var current: Bool { voiceSpendCurrent && connectorIsCurrent() }
-    /// Paid voice work's currency: `current` without the AI connector, which matters only for a proposal and asking the AI
-    /// again, never for takes, a whole clip's voice or a lip sync. Plans add their own voice identity (`voiceIdentity`).
-    var voiceSpendCurrent: Bool { isOpen && !editor.transcription.isRunning && editor.capabilities.edit && inside(editor.project) == inside(project) }
+    private var canUseEditorProject: Bool { isOpen && !editor.transcription.isRunning && editor.capabilities.edit }
+    /// The wording inputs and AI connector still match (impl-plan §3.3).
+    var current: Bool { canUseEditorProject && inside(editor.project) == inside(project) && connectorIsCurrent() }
+    /// Voice work depends on the scoped voice identity, not the wording inputs or the AI connector.
+    var voiceSpendCurrent: Bool {
+        guard canUseEditorProject else { return false }
+        let edited = editor.project
+        return edited == project || voiceIdentity(edited) == voiceIdentity(project)
+    }
     /// "Rewrite", or "Rewrite…" when the send asks first (design §6.3.1): an API key, or a CLI signed in with one.
     var proposalButton: String { sendAsksFirst ? "Rewrite…" : "Rewrite" }
     /// The note beside the button that sends (design.md R1's footer); empty while no AI is chosen (R0).
@@ -1350,9 +1354,9 @@ struct RewriteChange: Equatable, Sendable {
             return
         }
         if followOwnCommit(next) { return }
-        let unchanged = after == before
+        let canKeepReview = after == before || (hasPaidWork && voiceIdentity(next) == voiceIdentity(project))
         if task.state == .changed {
-            guard unchanged else { return }
+            guard canKeepReview else { return }
             move(to: next)
             if let setAside {
                 self.setAside = nil
@@ -1367,7 +1371,7 @@ struct RewriteChange: Equatable, Sendable {
             }
             return
         }
-        guard !unchanged, !reviews(next, name: name) else { move(to: next); return }
+        guard !canKeepReview, !reviews(next, name: name) else { move(to: next); return }
         switch task.state {
         case .proposal:
             setAside = SetAside(proposal: ownProposal, shown: task.shown)
@@ -1386,13 +1390,12 @@ struct RewriteChange: Equatable, Sendable {
     /// main actor (`reviewing`); when a window or patch text moved, takes made for the old ones no longer fit
     /// (`inputsChanged`). A review that failed so leaves the proposal's phrases out with its problem (`voiceUnavailable`),
     /// and the next such edit tries again. Cuts and fixes read nothing outside the scope.
-    /// A plan holding paid work stays through an edit outside the scope (music, captions, colour, motion, another clip,
-    /// an undo back from R3): its takes, lip sync and speech context are kept, and a running lip sync goes on. Only a
-    /// rebuilt review that moves their windows makes the takes stale (`takeWindowsMoved`); then the user is asked, and an
-    /// undo that moves them back makes them current again. A plan with nothing paid is priced again, as before.
+    /// A plan holding paid work keeps its takes, lip sync and speech context. Its currency checks the original voice
+    /// identity and whether the rebuilt review moves its windows (`takeWindowsMoved`); an undo can make it current
+    /// again. A plan with nothing paid is priced again, as before.
     private func move(to next: Project) {
         guard next != project else { return }
-        let keptPlan = takePlan.flatMap { inside(next) == inside(project) && hasPaidPatchWork ? $0 : nil }
+        let keptPlan = hasPaidPatchWork ? takePlan : nil
         let requote = takePlan != nil && keptPlan == nil
         if keptPlan == nil {
             takePlanFailure = nil

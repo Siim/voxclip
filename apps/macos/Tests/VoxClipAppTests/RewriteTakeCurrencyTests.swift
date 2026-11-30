@@ -75,6 +75,72 @@ struct RewriteTakeCurrencyTests {
         #expect((session.inside(session.project) == inputs) == item.sameRewriteInputs)
     }
 
+    @Test(arguments: [false, true], [false, true]) @MainActor
+    func followingACutEdgeEditUsesPaidCurrencyOnlyWithPaidWork(activeEdge: Bool, paid: Bool) async throws {
+        let caseID = activeEdge ? "cut-edge-inside-clip" : "cut-edge-at-clip-edge"
+        let rows = try #require(raw["cases"] as? [[String: Any]])
+        let row = try #require(rows.first { $0["id"] as? String == caseID })
+        let changed = try project(applying: #require(raw["base"] as? [[String: Any]]) + #require(row["set"] as? [[String: Any]]))
+        var original = changed
+        original.edits.cutEdges.removeValue(forKey: activeEdge ? "w5" : "w3")
+        let scope = RewriteScope.clip("clip-main")
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        app.settings.values["voiceLab.enabled"] = .bool(true)
+        app.settings.values["voiceLab.betaNoticeAccepted"] = .bool(true)
+        app.settings.values["voiceLab.providerConsent.elevenlabs"] = .bool(true)
+        await app.shell.attachForTesting(VoxClipDocument(project: original, demo: true), selection: .clip("clip-main"))
+        let editor = try #require(app.shell.editor)
+        defer { editor.close(); try? FileManager.default.removeItem(at: root) }
+        editor.mediaResolved = true
+        editor.refresh()
+        let session = RewriteSession(editor: editor, scope: scope,
+            envelope: AudioEnvelope(sampleRate: 48_000, levels: Array(repeating: 0.01, count: 10_000)), connector: nil)
+        editor.rewrite = session
+        try session.receivePassage(activeEdge ? "Today made uh the" : "Today we made uh the")
+        session.finishRun(seconds: 1)
+        guard case .proposal = session.task.state else { Issue.record("Expected a wording proposal"); return }
+        let identity = session.voiceIdentity(original)
+        try #require(session.inside(original) != session.inside(changed))
+        try #require((identity != session.voiceIdentity(changed)) == activeEdge)
+        let plan: ClipTakePlan?
+        let basis: TakePlanBasis?
+        if paid {
+            try DebugRewriteGeneration.install("ready", in: session)
+            let fixture = try #require(session.takePlan)
+            try #require(session.paidTakeCount > 0)
+            plan = fixture
+            session.takePlanReview = try #require(session.review)
+            let voice = try #require(session.generation?.selectedVoiceID)
+            let model = try #require(session.generation?.selectedModelID)
+            let madeFrom = TakePlanBasis(identity: identity, revision: session.revision, ordinals: session.includedVoice,
+                commands: session.localCommands, changes: session.changes, proposalChanges: session.ownProposal?.changes,
+                recordID: voice, modelID: { model }, region: session.takeRegion)
+            try #require(session.staleCause(madeFrom, generation: session.generation) == nil)
+            basis = madeFrom
+        } else {
+            plan = nil; basis = nil
+        }
+
+        editor.replace(changed, name: "Move cut edge", restoringSnapshot: true)
+        await session.reviewing?.value
+
+        if paid && !activeEdge {
+            #expect(session.task.state != .changed)
+            #expect(session.project.edits.cutEdges == changed.edits.cutEdges)
+        } else {
+            #expect(session.task.state == .changed)
+            #expect(session.ownProposal == nil)
+        }
+        if let plan, let basis {
+            #expect(session.takePlan === plan && !plan.isRetired)
+            let cause = session.staleCause(basis, generation: session.generation)
+            if activeEdge { #expect(cause != nil) } else { #expect(cause == nil) }
+            #expect(session.paidTakeCount > 0)
+        }
+    }
+
     @Test(arguments: ["passage-project", "lipsync-render-v3"])
     func existingPaidProjectsReopenUnchanged(_ name: String) throws {
         let data = try Data(contentsOf: shared.appendingPathComponent("fixtures/voice-lab/\(name).voxclip"))
