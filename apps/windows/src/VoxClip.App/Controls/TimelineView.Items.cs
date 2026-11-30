@@ -77,7 +77,7 @@ public sealed partial class TimelineView
         slider.PointerExited += (_, _) => UpdateItemHover(null);
         KeyDown += (_, args) =>
         {
-            if (args.Handled || model?.CorrectionWordId is not null) return;
+            if (args.Handled || model?.CorrectionWordId is not null || ItemBarHasFocus()) return;
             var shortcut = TimelineKeys.Resolve((int)args.Key, InputState.Down(VirtualKey.Control), InputState.Down(VirtualKey.Shift),
                 InputState.Down(VirtualKey.Menu), InputState.IsTextFocus(FocusManager.GetFocusedElement(XamlRoot)));
             if (HandleItemKey(shortcut)) args.Handled = true;
@@ -270,7 +270,7 @@ public sealed partial class TimelineView
             var x = AudioX(hit, point.T);
             if (x < box.Left || x > box.Right) continue;
             var dot = new Ellipse { Width = 7, Height = 7, Fill = ink,
-                Stroke = selectedGainPoint == point && selectedItems.Contains(hit.Item.Id) ? Brush("VcTintDefaultBrush") : null, StrokeThickness = 2 };
+                Stroke = selectedGainPoint?.T == point.T && selectedItems.Contains(hit.Item.Id) ? Brush("VcTintDefaultBrush") : null, StrokeThickness = 2 };
             Canvas.SetLeft(dot, x - 3.5); Canvas.SetTop(dot, VolumeY(hit, hit.Details.Level + point.Db) - 3.5); itemDrawing.Children.Add(dot);
         }
     }
@@ -323,6 +323,7 @@ public sealed partial class TimelineView
         else
         {
             var selected = selectedItems.Contains(hit.Item.Id);
+            var previousPoint = selectedGainPoint;
             var audio = TimelineItemEditing.Audio(hit.Item);
             var key = audio ? (hit.Details.Points ?? []).Select(keyframe => (GainPoint?)keyframe).FirstOrDefault(keyframe => keyframe is { } value &&
                 Math.Abs(AudioX(hit, value.T) - point.X) <= 5 && Math.Abs(VolumeY(hit, hit.Details.Level + value.Db) - point.Y) <= 5) : null;
@@ -355,6 +356,7 @@ public sealed partial class TimelineView
             var ids = gesture is TimelineItemGesture.Move or TimelineItemGesture.Duplicate ? new[] { hit.Item.Id }.Concat(selectedItems.Where(id => id != hit.Item.Id)).ToArray() : [hit.Item.Id];
             if (CanEditItems && TimelineItemEditing.Editable(hit.Item))
                 itemDrag = new(new(model, model.Project.Edits.ActiveClipId), hit, gesture, point, ids, key, add, band, audioBand, audioBandItem);
+            if (selectedGainPoint != previousPoint) RedrawItems();
         }
         animation.Stop(); slider.Focus(FocusState.Pointer); slider.CapturePointer(args.Pointer); args.Handled = true;
         return true;
@@ -451,7 +453,8 @@ public sealed partial class TimelineView
                         var existing = TimelineItems.Layout(old, drag.Session.Plan, old.Edits.ActiveClipId, ItemAxis).Items.Select(item => item.Id).ToHashSet();
                         SetItemSelection(current.Items.Where(item => !existing.Contains(item.Id)).Select(item => item.Id));
                     }
-                    if (drag.Gesture == TimelineItemGesture.Keyframe) selectedGainPoint = null;
+                    if (drag.Gesture == TimelineItemGesture.Keyframe && model is not null)
+                        selectedGainPoint = ChangedKeyframe(drag.Hit.Item, drag.Hit.Details, model.Project);
                 }
                 else itemMessage = drag.Session.Reason;
             }
@@ -476,7 +479,14 @@ public sealed partial class TimelineView
 
     private static Rect DragRect(Point first, Point last) => new(Math.Min(first.X, last.X), Math.Min(first.Y, last.Y), Math.Abs(first.X - last.X), Math.Abs(first.Y - last.Y));
     private static bool Overlaps(Rect first, Rect last) => first.Left <= last.Right && first.Right >= last.Left && first.Top <= last.Bottom && first.Bottom >= last.Top;
-    private void RedrawItems() { lastItemWindow = null; DrawItems(track.ActualWidth); }
+    private void RedrawItems()
+    {
+        lastItemWindow = null; DrawItems(track.ActualWidth);
+        if (ReferenceEquals(model?.Project, barProject) && barSelection.SequenceEqual(selectedItems) && RefreshKeyframeFields())
+        {
+            RefreshItemActions(true); MeasureItemBar(); UpdatePreferredPanelHeight();
+        }
+    }
 
     private void DrawItemFeedback(double width)
     {
@@ -500,6 +510,7 @@ public sealed partial class TimelineView
     private void ClearItemSelection()
     {
         selectedItems.Clear(); selectedGainPoint = null; audioBand = null; audioBandItem = null; itemMessage = null;
+        ResetDipVolume();
     }
     private void SetItemSelection(IEnumerable<TimelineItemId> selection)
     {
@@ -539,19 +550,26 @@ public sealed partial class TimelineView
         return committed;
     }
 
-    private void CommitKeyframe(TimelineItem item, TimelineItemDetails details, TimelineEdit.MoveGainPoint edit)
+    private bool CommitKeyframe(TimelineItem item, TimelineItemDetails details, TimelineEdit.MoveGainPoint edit)
     {
         var priorIndex = details.Points?.TakeWhile(point => point.T != edit.From).Count() ?? 0;
         keyframeNodes.TryGetValue((item.Id, priorIndex), out var priorNodes);
         var focus = FocusManager.GetFocusedElement(XamlRoot) as TimelineRangeControl;
-        if (!CommitItems(edit) || model is null) return;
+        if (!CommitItems(edit) || model is null) return false;
         var points = TimelineItemDetails.Read(model.Project, model.Project.Edits.ActiveClipId, item).Points ?? [];
-        selectedGainPoint = points.Except(details.Points ?? []).Select(point => (GainPoint?)point).FirstOrDefault();
+        selectedGainPoint = ChangedKeyframe(points, details);
         RedrawItems();
         if (focus is not null && (focus == priorNodes.Time || focus == priorNodes.Level) && selectedGainPoint is { } selected &&
             keyframeNodes.TryGetValue((item.Id, points.TakeWhile(point => point.T != selected.T).Count()), out var nodes))
             (focus == priorNodes.Level ? nodes.Level : nodes.Time).Focus(FocusState.Programmatic);
+        return true;
     }
+
+    private static GainPoint? ChangedKeyframe(TimelineItem item, TimelineItemDetails previous, Project project) =>
+        ChangedKeyframe(TimelineItemDetails.Read(project, project.Edits.ActiveClipId, item).Points ?? [], previous);
+
+    private static GainPoint? ChangedKeyframe(IReadOnlyList<GainPoint> points, TimelineItemDetails previous) =>
+        points.Except(previous.Points ?? []).Select(point => (GainPoint?)point).FirstOrDefault();
 
     private bool HandleItemKey(TimelineShortcut shortcut)
     {
@@ -571,6 +589,7 @@ public sealed partial class TimelineView
                     CancelTrim(); EndTimelineCapture(); slider.ReleasePointerCaptures();
                     RestoreDragPosition(origin); Draw(); return true;
                 }
+                if (CancelDipVolume()) return true;
                 // Esc clears the item selection, then the exact range and the words under it (issue #41).
                 if (selectedItems.Count == 0) { if (!model.ClearExactRange()) return false; Draw(); return true; }
                 ClearItemSelection(); Draw(); return true;
@@ -643,7 +662,7 @@ public sealed partial class TimelineView
             TimelineShortcut.TrimStart => new TimelineEdit.Trim(item.Id, TimelineEdge.Start, model.SourceTime),
             TimelineShortcut.TrimEnd => new TimelineEdit.Trim(item.Id, TimelineEdge.End, model.SourceTime),
             TimelineShortcut.Duplicate => new TimelineEdit.Duplicate(ids),
-            TimelineShortcut.Delete => selectedGainPoint is { } deletePoint ? new TimelineEdit.RemoveGainPoint(item.Id, deletePoint.T) : new TimelineEdit.Delete(ids),
+            TimelineShortcut.Delete => point is { } deletePoint ? new TimelineEdit.RemoveGainPoint(item.Id, deletePoint.T) : new TimelineEdit.Delete(ids),
             _ => null
         };
         if (edit is null) return false;

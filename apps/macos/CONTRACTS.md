@@ -1,5 +1,9 @@
 # macOS implementation contracts
 
+### 2026-11-30 — Exact audio edits in the timeline item bar (#30)
+
+`TimelineEdit.dipGainOnItem` takes seconds from the start of the sound or music item. It uses the same envelope and undo step as the source-based `dipGain`; typed times do not round-trip through a story cut or join.
+
 ### 2026-11-29 — A series shares one look (looks spec §9.2, track/looks-preview)
 
 - `ClipAutopilotValidator.series(_:moments:failures:repairs:oneLook:dimFaces:)` with the looks file (a `series` request, or `clips` with Find Clips' moments; nil for spans planned on their own) runs `sharingOneLook`: the look most clips chose, ties to the best-ranked clip's, at the amount and with the reason of the best-ranked clip that chose it; a changed clip gets a `look` or `lookAmount` repair, keeps its Fix and its alternatives from other categories, and a dim-faced clip (`ClipAutopilotValidator.dimFace`, collected by `planAll`) takes Soft Skin in place of Moody or Teal & Amber. ai.md §16.5 Series look has the rule; `plan-look-cases.json` `seriesCases` pins it on both platforms.

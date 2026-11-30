@@ -4,6 +4,7 @@ import VoxClipCore
 @MainActor struct TimelineItemBar: View {
     let model: EditorModel
     let zoom: TimelineZoom
+    @State private var dipItem: TimelineItemID?
 
     private var items: [TimelineItemDisplay] {
         _ = model.projectRevision
@@ -11,11 +12,33 @@ import VoxClipCore
     }
 
     var body: some View {
+        bar
+            .onChange(of: model.timelineItemSelection) { dipItem = nil }
+            .onChange(of: model.itemEditScope) { dipItem = nil }
+            .onChange(of: model.projectRevision) { dipItem = nil }
+    }
+
+    @ViewBuilder private var bar: some View {
         let items = items
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
-                if items.count == 1, let item = items.first { fields(item) }
-                actions(items)
+                if items.count == 1, let item = items.first {
+                    fields(item).id(item.item.id)
+                    if let audio = item.audio {
+                        ClipStyleFlowLayout(spacing: 6) {
+                            audioDetails(audio, item: item, disabledReason: model.timelineFieldDisabledReason(item))
+                        }.id(item.item.id)
+                    }
+                }
+                if let dipItem, items.count == 1, let item = items.first, item.item.id == dipItem, let audio = item.audio {
+                    TimelineDipEditor(length: audio.length, disabledReason: model.timelineFieldDisabledReason(item)) { draft in
+                        guard model.timelineItemSelection == [dipItem], let command = draft.edit(on: dipItem, length: audio.length) else { return false }
+                        return commit(command)
+                    } close: { dismissal in
+                        self.dipItem = nil
+                        if dismissal == .explicit, let canvas = zoom.canvas { canvas.window?.makeFirstResponder(canvas) }
+                    }
+                } else { actions(items) }
             }
             .padding(.horizontal, 10).padding(.vertical, 3)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -62,9 +85,6 @@ import VoxClipCore
                         commit(.slip(item: item.item.id, bySeconds: value - from))
                     }
                 }
-                if let audio = item.audio {
-                    audioDetails(audio, item: item, disabledReason: disabledReason)
-                }
             }
             .fixedSize(horizontal: true, vertical: false)
             .frame(height: 24)
@@ -74,12 +94,14 @@ import VoxClipCore
 
     @ViewBuilder private func audioDetails(_ audio: TimelineAudioItem, item: TimelineItemDisplay, disabledReason: String?) -> some View {
         let id = item.item.id
-        TimelineExactField(label: "Volume", value: audio.gainDb, disabledReason: disabledReason, unit: "dB") { value in
+        let point = audio.points.first { zoom.canvas?.interaction.keyframeIsFocused($0, on: id) == true }
+        TimelineExactField(label: "Volume", value: audio.gainDb, disabledReason: disabledReason, unit: "dB",
+                           focusRequest: model.timelineAudioFieldFocusRequest, acceptsFocusRequest: point == nil) { value in
             commit(audio.setGain(id, db: value))
         }
         TimelineExactField(label: audio.offsetLabel, value: audio.mediaStart, disabledReason: disabledReason) { value in
             commit(.slip(item: id, bySeconds: value - audio.mediaStart))
-        }
+        }.columnLayoutEvidence("timeline.audio.offset")
         if let track = audio.music {
             TimelineExactField(label: "Dips under voice", value: audio.duckDb, disabledReason: disabledReason, unit: "dB") { value in
                 commit(.setDuck(track: track.id, db: value))
@@ -90,7 +112,31 @@ import VoxClipCore
                 .accessibilityHint(reason ?? "Loop the song when it ends.")
             if let reason, disabledReason == nil { Text(reason).foregroundStyle(.secondary) }
         }
+        if let point, let canvas = zoom.canvas {
+            HStack(spacing: 8) {
+                Text("Keyframe").fontWeight(.semibold)
+                TimelineExactField(label: "Time", value: point.t, disabledReason: disabledReason, group: "Keyframe",
+                                   focusRequest: model.timelineAudioFieldFocusRequest, invalid: { invalidKeyframeTime() }) { time in
+                    guard canvas.interaction.keyframeIsFocused(point, on: id) else { return false }
+                    return canvas.interaction.setKeyframe(point, on: id, time: time, db: point.db)
+                }
+                TimelineExactField(label: "Level", value: point.db, disabledReason: disabledReason, unit: "dB", group: "Keyframe",
+                                   invalid: { invalidKeyframeLevel() }) { db in
+                    guard canvas.interaction.keyframeIsFocused(point, on: id) else { return false }
+                    guard (-60...12).contains(db) else { invalidKeyframeLevel(); return false }
+                    return canvas.interaction.setKeyframe(point, on: id, time: point.t, db: db)
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .id(point.t)
+            .columnLayoutEvidence("timeline.audio.keyframe")
+            .accessibilityElement(children: .contain).accessibilityLabel("Keyframe")
+        }
     }
+
+    private func invalidKeyframeTime() { refuse("Enter a time in seconds inside the item.") }
+    private func invalidKeyframeLevel() { refuse("Enter a keyframe level from −60 to 12 dB.") }
+    private func refuse(_ reason: String) { model.timelineItemRefusal = reason; model.announce(reason) }
 
     private func actions(_ items: [TimelineItemDisplay]) -> some View {
         let ids = items.map(\.item.id)
@@ -113,6 +159,13 @@ import VoxClipCore
                     let reason = model.timelineFieldDisabledReason(single) ?? (keyframe.map { model.timelineEditReason($0) } ?? "Choose a sound or music item.")
                     Button("Add keyframe") { if let keyframe { _ = commit(keyframe) } }
                         .disabled(reason != nil).help(reason ?? "Add volume keyframe at playhead (⌥K)")
+                    if single.audio != nil {
+                        Button("Dip volume") { dipItem = single.item.id }
+                            .accessibilityIdentifier("voxclip.timeline.dip.open")
+                            .columnLayoutEvidence("timeline.dip.open")
+                            .disabled(model.timelineFieldDisabledReason(single) != nil)
+                            .help("Lower the volume between two times on this item.")
+                    }
                     if let reason, single.audio != nil { Text(reason).foregroundStyle(.secondary) }
                 }
                 Button("Delete") {
@@ -154,6 +207,10 @@ import VoxClipCore
     let value: Double
     let disabledReason: String?
     var unit = "s"
+    var group = ""
+    var focusRequest = 0
+    var acceptsFocusRequest = true
+    var invalid: (() -> Void)?
     let commit: (Double) -> Bool
     @State private var draft = ""
     @FocusState private var focused: Bool
@@ -165,12 +222,13 @@ import VoxClipCore
             Text(label).foregroundStyle(.secondary)
             TextField(label, text: $draft)
                 .labelsHidden().monospacedDigit().frame(width: 65).controlSize(.small)
-                .accessibilityLabel("\(label) in \(unit == "dB" ? "decibels" : "seconds")")
+                .accessibilityLabel("\(group.isEmpty ? label : "\(group) \(label.lowercased())") in \(unit == "dB" ? "decibels" : "seconds")")
                 .disabled(disabledReason != nil)
                 .help(disabledReason ?? "")
                 .accessibilityHint(disabledReason ?? "")
                 .focused($focused)
                 .onAppear { draft = formatted }
+                .onChange(of: focusRequest) { if acceptsFocusRequest { focused = true } }
                 .onChange(of: value) { if !focused { draft = formatted } }
                 .onChange(of: focused) { if !focused { submit() } }
                 .onSubmit { submit(); focused = false }
@@ -182,7 +240,8 @@ import VoxClipCore
     private func submit() {
         guard disabledReason == nil else { draft = formatted; return }
         guard draft != formatted else { return }
-        if let value = Double(draft.replacingOccurrences(of: "−", with: "-")), value.isFinite, unit == "dB" || value >= 0 { _ = commit(value) }
+        if let value = timelineFieldNumber(draft), unit == "dB" || value >= 0 { _ = commit(value) }
+        else { invalid?() }
         draft = formatted
     }
 }

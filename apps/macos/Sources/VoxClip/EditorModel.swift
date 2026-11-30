@@ -96,6 +96,8 @@ struct EditorRenderSnapshot {
     private(set) var timelineEffectsRevision = 0
     var timelineSnapping = true
     var timelineItemSelection: Set<TimelineItemID> = []
+    var timelineKeyframeFocus: (id: TimelineItemID, time: Double)?
+    var timelineAudioFieldFocusRequest = 0
     var timelineItemRefusal: String?
     /// The last frame or word-boundary step of the playhead (, / . on the timeline): where it
     /// started and where it asked to go, so a key repeat steps on before the seek lands.

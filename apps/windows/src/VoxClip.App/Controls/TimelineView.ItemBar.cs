@@ -10,6 +10,7 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
+using Windows.Foundation;
 using Windows.System;
 
 namespace VoxClip.App.Controls;
@@ -26,13 +27,66 @@ public sealed partial class TimelineView
         }
     }
 
+    private sealed class ItemBarWrapPanel(double spacing) : Panel
+    {
+        protected override Size MeasureOverride(Size availableSize) => Layout(availableSize.Width, measure: true);
+        protected override Size ArrangeOverride(Size finalSize) { Layout(finalSize.Width, measure: false); return finalSize; }
+
+        private Size Layout(double width, bool measure)
+        {
+            double rowWidth = 0, rowHeight = 0, widest = 0, top = 0;
+            var rowStart = 0;
+            for (var index = 0; index < Children.Count; index++)
+            {
+                var child = Children[index];
+                if (measure) child.Measure(new(width, double.PositiveInfinity));
+                var size = child.DesiredSize;
+                if (index > rowStart && rowWidth + spacing + size.Width > width)
+                {
+                    FinishRow(index);
+                    top += spacing;
+                }
+                rowWidth += (index == rowStart ? 0 : spacing) + size.Width;
+                rowHeight = Math.Max(rowHeight, size.Height);
+            }
+            FinishRow(Children.Count);
+            return new(widest, top);
+
+            void FinishRow(int end)
+            {
+                if (!measure)
+                {
+                    double left = 0;
+                    for (var index = rowStart; index < end; index++)
+                    {
+                        var child = Children[index];
+                        var size = child.DesiredSize;
+                        child.Arrange(new Rect(left, top + (rowHeight - size.Height) / 2, size.Width, size.Height));
+                        left += size.Width + spacing;
+                    }
+                }
+                widest = Math.Max(widest, rowWidth);
+                top += rowHeight;
+                rowStart = end;
+                rowWidth = rowHeight = 0;
+            }
+        }
+    }
+
     private readonly ItemBarPanel itemBar = new() { Spacing = 3, Padding = new(8, 3, 8, 2), Visibility = Visibility.Collapsed };
-    private readonly StackPanel itemFields = new() { Orientation = Orientation.Horizontal, Spacing = 8 };
-    private readonly StackPanel itemActions = new() { Orientation = Orientation.Horizontal, Spacing = 6 };
-    private readonly TextBlock itemReason = new() { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly ItemBarWrapPanel itemFields = new(8);
+    private readonly ItemBarWrapPanel itemActions = new(6);
+    private readonly ItemBarPanel itemKeyframe = new() { Visibility = Visibility.Collapsed };
+    private readonly ItemBarPanel itemDip = new() { Visibility = Visibility.Collapsed };
+    private readonly TextBlock itemReason = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
     private readonly List<(Button Button, Func<TimelineEdit?> Edit, string Unavailable)> barCommands = [];
     private Project? barProject;
     private TextBox? itemStartField;
+    private TimelineItem? barItem;
+    private TimelineItemDetails? barDetails;
+    private GainPoint? barGainPoint;
+    private Button? dipButton;
+    private Project? dipBaseline;
     private TimelineItemId[] barSelection = [];
     private bool barEditable;
     private double barHead = double.NaN;
@@ -42,11 +96,29 @@ public sealed partial class TimelineView
     {
         AutomationProperties.SetName(itemBar, "Selected timeline items");
         AutomationProperties.SetAutomationId(itemBar, "Timeline.ItemBar");
+        AutomationProperties.SetName(itemKeyframe, "Keyframe");
+        AutomationProperties.SetAutomationId(itemKeyframe, "Timeline.ItemBar.Keyframe");
+        AutomationProperties.SetName(itemDip, "Dip volume");
+        AutomationProperties.SetAutomationId(itemDip, "Timeline.ItemBar.DipVolume");
         AutomationProperties.SetLiveSetting(itemReason, AutomationLiveSetting.Polite);
-        itemBar.Children.Add(new ScrollViewer { Content = itemFields, HorizontalScrollMode = ScrollMode.Enabled,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
-        itemBar.Children.Add(new ScrollViewer { Content = itemActions, HorizontalScrollMode = ScrollMode.Enabled,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled });
+        itemBar.KeyDown += (_, args) =>
+        {
+            if (args.Key == VirtualKey.Escape && CancelDipVolume()) args.Handled = true;
+        };
+        // Focus leaving the dip editor discards its draft, as Esc and Cancel do; moving between its fields and buttons keeps it.
+        itemDip.LosingFocus += (_, args) =>
+        {
+            if (dipBaseline is not { } baseline || (args.NewFocusedElement is DependencyObject next && InputState.DescendsFrom(next, itemDip))) return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!ReferenceEquals(dipBaseline, baseline)) return;
+                ResetDipVolume(); RefreshItemActions(true); MeasureItemBar(); UpdatePreferredPanelHeight();
+            });
+        };
+        itemBar.Children.Add(itemFields);
+        itemBar.Children.Add(itemKeyframe);
+        itemBar.Children.Add(itemActions);
+        itemBar.Children.Add(itemDip);
         itemBar.Children.Add(itemReason);
         layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
         Grid.SetRow(itemBar, 2); layout.Children.Add(itemBar);
@@ -57,14 +129,16 @@ public sealed partial class TimelineView
         if (model is null || itemLayout is null || itemPlan is null || selectedItems.Count == 0)
         {
             // With no item selected the row holds the edit bar's range actions instead (issue #41).
+            ResetDipVolume(); barItem = null; barDetails = null;
             itemBar.Visibility = Visibility.Collapsed; barSelection = []; barCommands.Clear(); itemStartField = null;
             itemBarHeight = RefreshEditBar() ? EditBarHeight : 0; return;
         }
         editBar.Visibility = Visibility.Collapsed;
         if (ReferenceEquals(model.Project, barProject) && barSelection.SequenceEqual(selectedItems) && barEditable == CanEditItems)
         {
-            RefreshItemActions(true); return;
+            RefreshKeyframeFields(); RefreshItemActions(true); MeasureItemBar(); return;
         }
+        ResetDipVolume();
         barProject = model.Project; barSelection = selectedItems.ToArray(); barEditable = CanEditItems; barHead = double.NaN;
         itemBar.Visibility = Visibility.Visible; itemFields.Children.Clear(); itemActions.Children.Clear(); barCommands.Clear(); itemStartField = null;
         var items = barSelection.Select(id => itemLayout.Items.FirstOrDefault(item => item.Id == id)).OfType<TimelineItem>().ToArray();
@@ -76,12 +150,14 @@ public sealed partial class TimelineView
             TimelineItemEditor.ZoomTiming => "Zoom timing",
             _ => null
         } : null;
+        barItem = single;
+        barDetails = single is null ? null : TimelineItemDetails.Read(model.Project, model.Project.Edits.ActiveClipId, single);
+        itemKeyframe.Children.Clear(); itemKeyframe.Visibility = Visibility.Collapsed; barGainPoint = null;
         AutomationProperties.SetName(itemBar, barName ?? "Selected timeline items");
-        itemFields.Children.Add(BarLabel(single is not null ? barName ?? TimelineItemDetails.Read(model.Project, model.Project.Edits.ActiveClipId, single).Title : $"{items.Length} items"));
-        if (single is { Hidden: false } item && item.EditedIntervals.Count > 0)
+        itemFields.Children.Add(BarLabel(single is not null ? barName ?? barDetails!.Title : $"{items.Length} items"));
+        if (single is { Hidden: false } item && item.EditedIntervals.Count > 0 && barDetails is { } details)
         {
             var id = item.Id;
-            var details = TimelineItemDetails.Read(model.Project, model.Project.Edits.ActiveClipId, item);
             var start = item.SourceAnchor;
             var length = TimelineItemEditing.Length(item);
             var startEdited = item.EditedIntervals[0].Start;
@@ -115,6 +191,7 @@ public sealed partial class TimelineView
         }
         AddCommand("Split", () => new TimelineEdit.Split(barSelection, model.SourceTime), "Split at playhead (B)");
         AddCommand("Duplicate", () => new TimelineEdit.Duplicate(barSelection), "Duplicate item (Ctrl+D)");
+        dipButton = null;
         if (single is not null)
             AddCommand("Add keyframe", () =>
             {
@@ -123,21 +200,36 @@ public sealed partial class TimelineView
                 var local = placement.MapTime(model.SourceTime) - single.EditedIntervals[0].Start;
                 return new TimelineEdit.AddGainPoint(single.Id, model.SourceTime, audio.Envelope(local));
             }, "Choose a sound or music item.");
-        AddCommand("Delete", () => selectedGainPoint is { } point && single is not null ? new TimelineEdit.RemoveGainPoint(single.Id, point.T) : new TimelineEdit.Delete(barSelection), "Delete item (Delete)");
+        if (single is { } audioItem && TimelineItemEditing.Audio(audioItem))
+        {
+            var canDip = editable && TimelineItemEditing.Length(audioItem) > 0;
+            dipButton = BarButton("Dip volume");
+            dipButton.IsEnabled = canDip;
+            dipButton.AccessKey = "DV";
+            var help = canDip ? "Lower volume over a range inside this item." : "This item is read-only.";
+            ToolTipService.SetToolTip(dipButton, help);
+            AutomationProperties.SetHelpText(dipButton, help);
+            dipButton.Click += (_, _) => OpenDipVolume(audioItem);
+            itemActions.Children.Add(dipButton);
+        }
+        AddCommand("Delete", () => barGainPoint is { } point && single is not null ? new TimelineEdit.RemoveGainPoint(single.Id, point.T) : new TimelineEdit.Delete(barSelection), "Delete item (Delete)");
         if (single is not null)
         {
-            var music = new Button { Content = "Music…", IsEnabled = single.Id.Type == TimelineItemType.Music, Padding = new(6, 2, 6, 2) };
+            var music = BarButton("Music…");
+            music.IsEnabled = single.Id.Type == TimelineItemType.Music;
             ToolTipService.SetToolTip(music, music.IsEnabled ? "Open Music" : "Choose a music item.");
             music.Click += (_, _) => OpenItem(single); itemActions.Children.Add(music);
             if (single.Hidden && single.Reason is { } reason)
             {
-                var restore = new Button { Content = "Restore Words", IsEnabled = CanEditItems, Padding = new(6, 2, 6, 2) };
+                var restore = BarButton("Restore Words");
+                restore.IsEnabled = CanEditItems;
                 restore.Click += (_, _) => RestoreItemWords(single);
                 itemActions.Children.Add(restore); itemFields.Children.Add(BarLabel(reason));
             }
         }
-        itemBarHeight = 86;
+        RefreshKeyframeFields();
         RefreshItemActions(true);
+        MeasureItemBar();
     }
 
     private static double EndSource(double at, EditPlan placementPlan)
@@ -146,21 +238,37 @@ public sealed partial class TimelineView
         return at <= 0 ? placementPlan.SourceTime(at) : placementPlan.SourceTime(at - sample) + sample;
     }
 
-    private TextBlock BarLabel(string label) => new() { Text = label, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("VcTextSecondaryBrush") };
+    private TextBlock BarLabel(string label) => new() { Text = label, FontSize = 11, VerticalAlignment = VerticalAlignment.Center,
+        TextWrapping = TextWrapping.Wrap, Foreground = Brush("VcTextSecondaryBrush") };
 
-    private TextBox Exact(string label, double value, string unit, bool editable, Func<double, TimelineEdit> edit)
+    private TextBox BarField(Panel row, string label, double value, string unit, bool editable, string format = "0.###")
     {
-        var original = value.ToString("0.###", CultureInfo.InvariantCulture);
-        var field = new TextBox { Text = original, IsReadOnly = !editable, Width = 64, MinWidth = 0, Height = 30, MinHeight = 30, Padding = new(4, 2, 4, 2) };
+        var field = new TextBox { Text = value.ToString(format, CultureInfo.InvariantCulture), IsReadOnly = !editable,
+            Width = format == "0.######" ? 84 : 64, MinWidth = 0, MinHeight = 32, Padding = new(4, 2, 4, 2) };
         AutomationProperties.SetName(field, $"{label} in {(unit == "dB" ? "decibels" : "seconds")}");
+        var group = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        group.Children.Add(BarLabel(label)); group.Children.Add(field); group.Children.Add(BarLabel(unit));
+        row.Children.Add(group);
+        return field;
+    }
+
+    private TextBox Exact(string label, double value, string unit, bool editable, Func<double, TimelineEdit> edit) =>
+        Exact(itemFields, label, value, unit, editable, number => CommitItems(edit(number)));
+
+    private TextBox Exact(Panel row, string label, double value, string unit, bool editable, Func<double, bool> commit, string format = "0.###")
+    {
+        var field = BarField(row, label, value, unit, editable, format);
+        var original = field.Text;
+        var project = barProject;
+        var selection = barSelection;
         var finishing = false;
         void CommitField()
         {
-            if (finishing || !editable || field.Text == original) return;
+            if (finishing || !editable || field.Text == original || !ReferenceEquals(model?.Project, project) || !selection.SequenceEqual(selectedItems)) return;
             finishing = true;
-            if (!double.TryParse(field.Text.Replace('−', '-'), NumberStyles.Float, CultureInfo.InvariantCulture, out var number) || !double.IsFinite(number))
-            { itemMessage = "Enter a valid time."; Draw(); field.Text = original; }
-            else if (!CommitItems(edit(number))) field.Text = original;
+            if (!TimelineItemEditing.TryBarNumber(field.Text, out var number))
+            { ReportItemBarError(unit == "dB" ? "Enter a valid level." : "Enter a valid time."); field.Text = original; }
+            else if (!commit(number)) field.Text = original;
             finishing = false;
         }
         field.KeyDown += (_, args) =>
@@ -169,21 +277,125 @@ public sealed partial class TimelineView
             else if (args.Key == VirtualKey.Enter) { CommitField(); slider.Focus(FocusState.Programmatic); args.Handled = true; }
         };
         field.LostFocus += (_, _) => CommitField();
-        itemFields.Children.Add(BarLabel(label)); itemFields.Children.Add(field); itemFields.Children.Add(BarLabel(unit));
         return field;
     }
 
+    private bool RefreshKeyframeFields()
+    {
+        var item = barItem;
+        var details = barDetails;
+        var point = item is { Hidden: false, EditedIntervals.Count: > 0 } && TimelineItemEditing.Audio(item) && details is not null
+            ? TimelineItemEditing.GainPointAt(details, selectedGainPoint?.T) : null;
+        if (point == barGainPoint) return false;
+        barGainPoint = point;
+        itemKeyframe.Children.Clear();
+        itemKeyframe.Visibility = point.HasValue ? Visibility.Visible : Visibility.Collapsed;
+        if (point is not { } keyframe || item is null || details is null) return true;
+
+        var fields = new ItemBarWrapPanel(8);
+        fields.Children.Add(BarLabel("Keyframe"));
+        var editable = barEditable && TimelineItemEditing.Editable(item);
+        var time = Exact(fields, "Time", keyframe.T, "s", editable, value =>
+        {
+            if (selectedGainPoint?.T != keyframe.T) return false;
+            if (value < 0 || value > TimelineItemEditing.Length(item))
+            { ReportItemBarError("Enter a keyframe time inside the item."); return false; }
+            return CommitKeyframe(item, details, new(item.Id, keyframe.T, null, keyframe.Db, ToItemTime: value));
+        }, "0.######");
+        var level = Exact(fields, "Level", keyframe.Db, "dB", editable, value =>
+        {
+            if (selectedGainPoint?.T != keyframe.T) return false;
+            if (value is < -60 or > 12) { ReportItemBarError("Enter a keyframe level from −60 to 12 dB."); return false; }
+            return CommitKeyframe(item, details, TimelineItemEditing.SetKeyframeLevel(item, keyframe, value));
+        });
+        time.AccessKey = "KT";
+        AutomationProperties.SetName(time, "Keyframe time in seconds from the start of the item");
+        AutomationProperties.SetName(level, "Keyframe level in decibels");
+        itemKeyframe.Children.Add(fields);
+        return true;
+    }
+
+    private void OpenDipVolume(TimelineItem item)
+    {
+        if (!CanEditItems || model is null || dipBaseline is not null || selectedItems.Count != 1 || selectedItems[0] != item.Id) return;
+        var baseline = dipBaseline = model.Project;
+        itemMessage = null;
+        var length = TimelineItemEditing.Length(item);
+        var fields = new ItemBarWrapPanel(8);
+        fields.Children.Add(BarLabel("Dip volume"));
+        var start = BarField(fields, "Start", length / 4, "s", true, "0.######");
+        var end = BarField(fields, "End", length * .75, "s", true, "0.######");
+        var depth = BarField(fields, "Depth", -12, "dB", true);
+        AutomationProperties.SetName(start, "Dip start in seconds from the start of the item");
+        AutomationProperties.SetName(end, "Dip end in seconds from the start of the item");
+        AutomationProperties.SetName(depth, "Dip depth in decibels");
+        var apply = BarButton("Apply");
+        var cancel = BarButton("Cancel");
+        AutomationProperties.SetHelpText(apply, "Apply the volume dip.");
+        AutomationProperties.SetHelpText(cancel, "Cancel without changing the item.");
+        fields.Children.Add(apply); fields.Children.Add(cancel);
+        apply.Click += (_, _) =>
+        {
+            if (!ReferenceEquals(baseline, dipBaseline) || !ReferenceEquals(baseline, model?.Project) || !CanEditItems ||
+                selectedItems.Count != 1 || selectedItems[0] != item.Id || !itemDip.Children.Contains(fields)) return;
+            var (edit, reason) = TimelineItemEditing.DipVolume(item, start.Text, end.Text, depth.Text);
+            if (edit is null) ReportItemBarError(reason!);
+            else if (CommitItems(edit)) dipButton?.Focus(FocusState.Programmatic);
+            else if (itemMessage is null) ReportItemBarError("The dip does not change this item.");
+        };
+        cancel.Click += (_, _) => CancelDipVolume();
+
+        itemDip.Children.Add(fields);
+        itemActions.Visibility = Visibility.Collapsed;
+        itemDip.Visibility = Visibility.Visible;
+        RefreshItemActions(true); MeasureItemBar(); UpdatePreferredPanelHeight();
+        if (!start.Focus(FocusState.Programmatic)) DispatcherQueue.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(dipBaseline, baseline) && itemDip.Children.Contains(fields)) start.Focus(FocusState.Programmatic);
+        });
+    }
+
+    private bool CancelDipVolume()
+    {
+        if (dipBaseline is null) return false;
+        ResetDipVolume(); itemMessage = null;
+        RefreshItemActions(true); MeasureItemBar(); UpdatePreferredPanelHeight();
+        dipButton?.Focus(FocusState.Programmatic);
+        return true;
+    }
+
+    private void ResetDipVolume()
+    {
+        if (dipBaseline is null) return;
+        dipBaseline = null;
+        itemMessage = null;
+        itemDip.Visibility = Visibility.Collapsed;
+        itemDip.Children.Clear();
+        itemActions.Visibility = Visibility.Visible;
+    }
+
+    private void MeasureItemBar()
+    {
+        itemBar.Measure(new(ActualWidth > 0 ? ActualWidth : track.ActualWidth + TimelineLayout.HeaderWidth, double.PositiveInfinity));
+        itemBarHeight = itemBar.DesiredSize.Height;
+    }
+
+    internal bool ItemBarHasFocus() => XamlRoot is not null && InputState.DescendsFrom(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject, itemBar);
+
+    private static Button BarButton(string label) => new() { Content = label, Padding = new(6, 2, 6, 2), MinWidth = 0, MinHeight = 32 };
+
     private void AddCommand(string label, Func<TimelineEdit?> edit, string help)
     {
-        var action = new Button { Content = label, Padding = new(6, 2, 6, 2), MinWidth = 0 };
+        var action = BarButton(label);
         action.Click += (_, _) => { if (edit() is { } command) CommitItems(command); };
         itemActions.Children.Add(action);
         barCommands.Add((action, edit, help));
     }
 
-    private void RefreshItemActions(bool force = false)
+    private bool RefreshItemActions(bool force = false)
     {
-        if (model is null || barCommands.Count == 0 || !force && Math.Abs(barHead - model.SourceTime) < .1) return;
+        if (model is null || barCommands.Count == 0 || !force && Math.Abs(barHead - model.SourceTime) < .1) return false;
+        if (dipBaseline is not null) return SetItemBarReason(itemMessage);
         barHead = model.SourceTime;
         var session = CanEditItems ? new TimelineEditSession(model, model.Project.Edits.ActiveClipId) : null;
         var reasons = new List<string>();
@@ -196,9 +408,23 @@ public sealed partial class TimelineView
             AutomationProperties.SetHelpText(button, reason ?? help);
             if (reason is not null && command is not null && !reasons.Contains(reason)) reasons.Add(reason);
         }
-        itemReason.Text = itemMessage ?? string.Join(" · ", reasons);
+        return SetItemBarReason(itemMessage ?? string.Join(" · ", reasons));
+    }
+
+    private void ReportItemBarError(string reason)
+    {
+        itemMessage = reason;
+        model?.Announce(reason);
+        SetItemBarReason(reason); MeasureItemBar(); UpdatePreferredPanelHeight();
+    }
+
+    private bool SetItemBarReason(string? reason)
+    {
         itemReason.Foreground = Brush("VcTextSecondaryBrush");
-        ToolTipService.SetToolTip(itemReason, itemReason.Text);
+        if (itemReason.Text == (reason ?? "")) return false;
+        itemReason.Text = reason ?? "";
+        itemReason.Visibility = string.IsNullOrEmpty(reason) ? Visibility.Collapsed : Visibility.Visible;
+        return true;
     }
 
     private void RestoreItemWords(TimelineItem item)

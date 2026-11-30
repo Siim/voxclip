@@ -859,9 +859,6 @@ public sealed partial class TimelineView : UserControl
         metrics = TimelineLayout.Tracks(heightPicker.SelectedIndex, itemLayout?.RowCounts);
         RefreshItemBar();
         track.Height = canvas.Height = handles.Height = metrics.Height;
-        MinHeight = PreferredPanelHeight;
-        var heightChanged = preferredHeight != PreferredPanelHeight;
-        preferredHeight = PreferredPanelHeight;
         // WinUI geometry is single-owner, including identical clips on separate layers.
         canvas.Clip = new RectangleGeometry { Rect = new(0, 0, width, metrics.Height) };
         handles.Clip = new RectangleGeometry { Rect = new(0, 0, width, metrics.Height) };
@@ -924,7 +921,15 @@ public sealed partial class TimelineView : UserControl
         if (!renderingBlocked && !model.IsReadOnly && model.Project.Media.Source.Video is not null && IsLoaded) RequestFilmstrip(tile, width);
         else ClearFilmstrip();
         UpdateViewport();
-        if (heightChanged) PreferredPanelHeightChanged?.Invoke(this, preferredHeight);
+        UpdatePreferredPanelHeight();
+    }
+
+    private void UpdatePreferredPanelHeight()
+    {
+        var height = PreferredPanelHeight;
+        if (height == preferredHeight) return;
+        MinHeight = preferredHeight = height;
+        PreferredPanelHeightChanged?.Invoke(this, height);
     }
     private TimelineMediaGeometry<PathGeometry> MediaGeometry(TimelineMediaTile tile)
     {
@@ -1439,7 +1444,7 @@ public sealed partial class TimelineView : UserControl
         for (var index = 0; index < overviewBadgeVisible.Length; index++)
             retained.Nodes[TimelineRetainedPool<object>.Layers + index].Visibility = overviewBadgeVisible[index] && Math.Abs(overviewBadgeLeft[index] + 9 - overviewX) > 14 ? Visibility.Visible : Visibility.Collapsed;
         slider.Refresh();
-        RefreshItemActions();
+        if (RefreshItemActions()) { MeasureItemBar(); UpdatePreferredPanelHeight(); }
     }
     private static void SetClockRun(Run run, string value, ref string shown)
     {
