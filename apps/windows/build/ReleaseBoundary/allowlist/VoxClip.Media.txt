@@ -1898,7 +1898,7 @@ member VoxClip.Media.Pipeline.PreviewEngine :: method internal .ctor(VoxClip.Cor
 member VoxClip.Media.Pipeline.PreviewEngine :: method private CapPreview(VoxClip.Core.Domain.Shared.ComposeSnapshot)
 member VoxClip.Media.Pipeline.PreviewEngine :: method private ClearPrefetch()
 member VoxClip.Media.Pipeline.PreviewEngine :: method private Clock()
-member VoxClip.Media.Pipeline.PreviewEngine :: method private Compose(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.PreviewEngine :: method private Compose(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,System.Nullable`1<int>,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method private CreateFrames()
 member VoxClip.Media.Pipeline.PreviewEngine :: method private CreateLeases()
 member VoxClip.Media.Pipeline.PreviewEngine :: method private CreateWasapi()
