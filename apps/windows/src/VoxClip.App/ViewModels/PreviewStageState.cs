@@ -16,13 +16,14 @@ internal sealed class PreviewStageState(Action<LogLevel, string, string> log, Ac
     internal const string Category = "preview";
 
     /// <summary>The line naming what failed, or null while the preview draws.</summary>
-    internal string? PreviewError { get; private set; }
+    internal string? PreviewError => RecordingRetryReason ?? previewError;
+    private string? previewError;
 
     /// <summary>The stage shows the video player rather than a stand-in: a readable video in a project that isn't the demo. The page keeps
     /// this current; a missing, corrupt, audio-only or demo stage has a stand-in (§5.4.4 c, e, f).</summary>
     internal bool ShowsPlayer { get; set; }
     internal bool RecordingRebinding { get; set; }
-    internal string? RecordingRetryReason => RecordingRebinding ? PreviewError : null;
+    internal string? RecordingRetryReason { get; private set; }
 
     internal string? RecordingPlaybackHold(string? recordingReason, bool bindingChanged) => recordingReason ??
         (RecordingRebinding || bindingChanged ? PreviewError ?? "Rebinding the original recording…" : null);
@@ -36,13 +37,21 @@ internal sealed class PreviewStageState(Action<LogLevel, string, string> log, Ac
     /// <summary>Raised whenever the line changes, so the page shows or hides the plate.</summary>
     internal event EventHandler? Changed;
 
+    internal bool TryReportMissingRecording(EditorViewModel editor, Exception exception)
+    {
+        if (!editor.TryReportMissingPreviewRecording(exception)) return false;
+        RecordingRebinding = true;
+        LoadFailed(exception, editor.Notice);
+        return true;
+    }
+
     /// <summary>The preview's compositor failed a frame or left an overlay out: logged by its fixed tag, never user text or a path, shown
     /// and announced once. The engine reports each loaded preview's first reason only, so this runs once per load.</summary>
     internal void CompositorFailed(PreviewFailureReason reason)
     {
         log(LogLevel.Error, Category, "compositor reason=" + reason.Tag());
         var message = Message(reason);
-        PreviewError = message;
+        previewError = message;
         Changed?.Invoke(this, EventArgs.Empty);
         announce(message);
     }
@@ -50,21 +59,32 @@ internal sealed class PreviewStageState(Action<LogLevel, string, string> log, Ac
     /// <summary>A load that fails with a compositor reason shows that reason's line; the safe error line otherwise (§13).</summary>
     internal void LoadFailed(Exception exception, string safeLine)
     {
-        if (PreviewFailureReasons.Of(exception) is { } reason)
+        var reason = PreviewFailureReasons.Of(exception);
+        if (RecordingRebinding) RecordingRetryReason = reason is { } marked ? Message(marked) : safeLine;
+        if (reason is { } compositor)
         {
-            if (PreviewError is null) CompositorFailed(reason);
+            if (previewError is null) CompositorFailed(compositor);
+            else if (RecordingRebinding) Changed?.Invoke(this, EventArgs.Empty);
             return;
         }
-        PreviewError = safeLine;
+        if (!RecordingRebinding) previewError = safeLine;
         Changed?.Invoke(this, EventArgs.Empty);
         announce(safeLine);
     }
 
-    /// <summary>Reload Preview, or any load that works: the line is cleared.</summary>
+    /// <summary>Clear the previous compositor line before loading, without dropping a recording retry.</summary>
     internal void Cleared()
     {
-        if (PreviewError is null) return;
-        PreviewError = null;
+        if (previewError is null) return;
+        previewError = null;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal void BindingSucceeded()
+    {
+        RecordingRebinding = false;
+        if (RecordingRetryReason is null) return;
+        RecordingRetryReason = null;
         Changed?.Invoke(this, EventArgs.Empty);
     }
 

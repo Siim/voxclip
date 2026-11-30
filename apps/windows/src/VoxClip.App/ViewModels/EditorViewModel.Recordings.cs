@@ -2,6 +2,7 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
+using VoxClip.Core.Services.Media;
 using VoxClip.Core.Services.Project;
 using VoxClip.Media.Pipeline;
 
@@ -31,6 +32,17 @@ public sealed partial class EditorViewModel
     internal ProjectClock? RecordingClock => state?.ProjectClock;
     internal double ProjectClockDuration => RecordingClock is { } clock ? (double)clock.TotalSamples / clock.SampleRate : project.Media.Source.DurationSeconds;
     internal double ClampProjectTime(double time) => Math.Clamp(time, 0, ProjectClockDuration);
+
+    internal async Task SeekPreviewAsync(double source, double? edited, Func<IPreviewEngine?> currentPreview,
+        Func<CancellationToken, Task<ComposeSnapshot>> captureSnapshot, Func<string?> playbackHold, CancellationToken token)
+    {
+        var capturedProject = Project;
+        if (currentPreview() is not { } engine || IsReadOnly || playbackHold() is not null) return;
+        var snapshot = await captureSnapshot(token);
+        var time = edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration) : snapshot.Timeline.MapTime(ClampProjectTime(source));
+        if (!ReferenceEquals(capturedProject, Project) || !ReferenceEquals(currentPreview(), engine) || IsReadOnly || playbackHold() is not null) return;
+        await engine.SeekAsync(time, true, token);
+    }
     internal IReadOnlyList<ProjectClock.Region> RecordingRegions => RecordingClock?.Regions ?? [];
     internal bool HasSeveralRecordings => RecordingRegions.Count > 1;
     internal ProjectClock.Region? RecordingOf(int index) => index >= 0 && index < Words.Count ? RecordingClock?.RegionOf(Words[index].Id) : null;

@@ -244,6 +244,7 @@ public sealed partial class EditorPage : Page
                 await preview.LoadAsync(snapshot, null, ct);
                 previewProject = capturedProject;
                 loadedSnapshot = snapshot;
+                previewStage.BindingSucceeded();
                 CaptionDrag.Update(snapshot.Captions, 0);
                 Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
             }
@@ -415,9 +416,8 @@ public sealed partial class EditorPage : Page
     private void PreviewFailed(Exception exception)
     {
         if (disposed) return;
-        if (ViewModel.TryReportMissingPreviewRecording(exception))
+        if (previewStage.TryReportMissingRecording(ViewModel, exception))
         {
-            previewStage.Cleared();
             PreviewImage.Source = null;
             RefreshRecordingMedia();
             return;
@@ -632,7 +632,6 @@ public sealed partial class EditorPage : Page
             if (clipChanged) previewStop = null;
             previewProject = null;
             previewSpeed = snapshot.Speed;
-            // A load or plan swap that works clears the stage's line; a failure while drawing it sets the line again.
             previewStage.Cleared();
             if (preview is null)
             {
@@ -650,7 +649,7 @@ public sealed partial class EditorPage : Page
             CaptionDrag.Update(snapshot.Captions, preview.Position.EditedTime);
             Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
             if (clipChanged && previewClipId is not null) await SourceTransportAsync(token => preview.SeekAsync(0, true, token));
-            previewStage.RecordingRebinding = false;
+            previewStage.BindingSucceeded();
         }
         catch (Exception exception)
         {
@@ -679,14 +678,8 @@ public sealed partial class EditorPage : Page
         }
         await SourceTransportAsync(token => SeekSourceCoreAsync(source, token, edited));
     }
-    private async Task SeekSourceCoreAsync(double source, CancellationToken token, double? edited = null)
-    {
-        var snapshot = await SnapshotAsync(token);
-        // An exact Edited seek in a story goes to its edited time: mapped back through source, the end of a part can land on
-        // another part that starts on the same sample (the story's end would wrap to 0). End is past every clock and lands on its end.
-        var time = edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration) : snapshot.Timeline.MapTime(ViewModel.ClampProjectTime(source));
-        if (preview is not null && !ViewModel.IsReadOnly) await preview.SeekAsync(time, true, token);
-    }
+    private Task SeekSourceCoreAsync(double source, CancellationToken token, double? edited = null) =>
+        ViewModel.SeekPreviewAsync(source, edited, () => preview, ct => SnapshotAsync(ct), () => RecordingPlaybackHold, token);
     private async Task RunAsync(Func<Task> action, string label)
     {
         try { await action(); }
