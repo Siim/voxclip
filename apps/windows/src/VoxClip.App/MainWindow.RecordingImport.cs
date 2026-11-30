@@ -150,7 +150,11 @@ public sealed partial class MainWindow
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         var ct = cancellation.Token;
         var status = Ui.Text(destination is null ? "Reading recordings…" : "Copying to this PC");
-        var progress = new ContentDialog { XamlRoot = Root.XamlRoot, Title = "Import recordings", Content = status, CloseButtonText = "Stop" };
+        var warning = new InfoBar { Severity = InfoBarSeverity.Warning, IsClosable = false };
+        var content = Ui.Stack(8);
+        content.Children.Add(status);
+        content.Children.Add(warning);
+        var progress = new ContentDialog { XamlRoot = Root.XamlRoot, Title = "Import recordings", Content = content, CloseButtonText = "Stop" };
         var closed = false;
         progress.Closed += (_, _) => { closed = true; cancellation.Cancel(); };
         var showing = progress.ShowAsync();
@@ -163,20 +167,15 @@ public sealed partial class MainWindow
             {
                 ct.ThrowIfCancellationRequested();
                 status.Text = $"{(destination is null ? "Reading recordings…" : "Copying to this PC")} · {Path.GetFileName(recording.Original.Path)}";
-                var transcriptTask = RecordingImportSpeech.TryTranscribeAsync(recording.Preview, ct);
-                var originalTask = Task.Run(async () =>
-                {
-                    var fingerprint = await RecordingFolder.FingerprintAsync(recording.Original.Path, ct);
-                    return seen.Add(fingerprint) ? await RecordingFolder.PrepareOriginalAsync(recording, fingerprint, destination, App.Services.Projects, ct) : null;
-                }, ct);
                 try
                 {
-                    await Task.WhenAll(originalTask, transcriptTask);
-                    if (await originalTask is not { } source) continue;
+                    var prepared = await RecordingImportRow.PrepareAsync(recording, destination, App.Services.Data.Autosave,
+                        App.Services.Get<string[]>("general.recentProjects", []), seen, App.Services.Projects, RecordingImportSpeech.TryTranscribeAsync, ct);
+                    if (prepared?.ExistingProject is { } existing) { first ??= existing; continue; }
+                    if (prepared?.Source is not { } source) continue;
                     var target = Path.ChangeExtension(source.AbsolutePath, ".voxclip");
-                    if (File.Exists(target) && await ExistingImportAsync(target, source, ct)) { first ??= target; continue; }
                     var project = ProjectFactory.Create(source, Path.GetFileNameWithoutExtension(recording.Original.Path));
-                    if (await transcriptTask is { } transcript) project = ProjectStore.ReplaceTranscript(project, transcript);
+                    if (prepared.Transcript is { } transcript) project = ProjectStore.ReplaceTranscript(project, transcript);
                     target = ProjectFactory.AvailablePath(target);
                     try { await App.Services.Projects.SaveAsync(project, target, ct); }
                     catch (UnauthorizedAccessException)
@@ -188,23 +187,18 @@ public sealed partial class MainWindow
                     await App.Services.RememberAsync(target, ct);
                     first ??= target;
                 }
-                catch (Exception error) when (error is not OperationCanceledException and not OutOfMemoryException) { failure ??= error; }
+                catch (Exception error) when (error is not OperationCanceledException and not OutOfMemoryException)
+                {
+                    if (failure is not null) continue;
+                    failure = error;
+                    warning.Message = UiError.Describe(error, "Import recordings");
+                    warning.IsOpen = warning.Message.Length > 0;
+                }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         finally { if (!closed) progress.Hide(); await showing; }
-        if (first is not null && !lifetime.IsCancellationRequested) await OpenPathAsync(first, ShellPath.ImportVideo);
         if (failure is not null) ShowError(failure, "Import recordings");
-    }
-
-    private static async Task<bool> ExistingImportAsync(string path, MediaReference source, CancellationToken ct)
-    {
-        try
-        {
-            var existing = await App.Services.Projects.LoadAsync(path, ct);
-            return existing.ResolvedMediaPath is { } original && StringComparer.OrdinalIgnoreCase.Equals(original, source.AbsolutePath)
-                && existing.Project.Media.Source.RecordingHash == source.RecordingHash;
-        }
-        catch (Exception error) when (error is VoxClipException or IOException or UnauthorizedAccessException) { return false; }
+        if (first is not null && !lifetime.IsCancellationRequested) await OpenPathAsync(first, ShellPath.ImportVideo);
     }
 }

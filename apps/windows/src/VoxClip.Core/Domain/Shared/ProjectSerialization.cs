@@ -111,10 +111,10 @@ public static class ProjectSerialization
     }
 
     /// <summary>The version the fields present need: 8 with cut edges, an agent thread or a clip's colour grade, 7 with spoken
-    /// recordings, otherwise none (1); story parts and timeline edit fields promote on their own.</summary>
+    /// recordings, 4 with a recording fingerprint, otherwise none (1); story parts and timeline edit fields promote on their own.</summary>
     internal static int RequiredVersion(Project project) =>
         project.AgentThread is not null || project.Edits.CutEdges is { Count: > 0 } || project.ClipControls.Any(entry => entry.ColorGrade is not null) ? FrameVersion
-        : project.Media.SpokenSources is not null ? SpokenSourcesVersion : 1;
+        : project.Media.SpokenSources is not null ? SpokenSourcesVersion : project.Media.Source.RecordingHash is not null ? 4 : 1;
 
     /// <summary>The version written: raised to <see cref="RequiredVersion"/>, and lowered from 7 or 8 once those fields are gone,
     /// to 7 with spoken recordings and otherwise to 6, the timeline edit version every v7 or v8 project already meets.</summary>
