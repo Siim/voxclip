@@ -25,11 +25,11 @@ public sealed partial class EditorPage
     private void RefreshRecordingPlayback()
     {
         var reason = ViewModel.PlaybackRecordingReason;
-        var changed = lastRecordingPlaybackReason != reason || BoundRecordingChanged;
+        var needsRefresh = previewStage.ShouldRefreshRecordingPlayback(lastRecordingPlaybackReason, reason, BoundRecordingChanged);
         if (reason is null && lastRecordingPlaybackReason is not null && ViewModel.Notice == lastRecordingPlaybackReason)
             ViewModel.Notice = "";
         lastRecordingPlaybackReason = reason;
-        if (ready && changed)
+        if (ready && needsRefresh)
         {
             previewStage.RecordingRebinding = true;
             previewStop = null;

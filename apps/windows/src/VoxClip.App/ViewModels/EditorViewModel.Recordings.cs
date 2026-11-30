@@ -268,8 +268,9 @@ public sealed partial class EditorViewModel
     internal bool TryReportMissingPreviewRecording(Exception exception)
     {
         if (exception is not RecordingSourceMissingException missing ||
-            missing.SourceKey == project.Media.Source.ContentKey && !PrimaryRecordingChanged) return false;
-        Notice = RecordingOffersLocate(missing.SourceKey) ? RecordingUnavailable(missing.SourceKey) ?? missing.Message : missing.Message;
+            missing.SourceKey == project.Media.Source.ContentKey && !(missing.ChangedOnDisk ?? PrimaryRecordingChanged)) return false;
+        Notice = missing.ChangedOnDisk is true || !RecordingOffersLocate(missing.SourceKey)
+            ? missing.Message : RecordingUnavailable(missing.SourceKey) ?? missing.Message;
         return true;
     }
 

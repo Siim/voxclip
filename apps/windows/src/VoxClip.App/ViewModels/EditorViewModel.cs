@@ -74,6 +74,7 @@ public sealed partial class EditorViewModel : ObservableObject
     }
     public bool IsReadOnly { get; private set; }
     public bool IsRelinking { get; private set; }
+    private bool HasAdditionalSources => project.Media.AdditionalSources is { Count: > 0 };
 
     public void SetMediaUnavailable(bool unavailable)
     {
@@ -92,21 +93,21 @@ public sealed partial class EditorViewModel : ObservableObject
         {
             while (await choose() is { } selected)
             {
-                var requiresOriginal = HasSpokenCompanions;
+                var requiresOriginal = HasAdditionalSources;
                 Project relinked;
                 if (requiresOriginal)
                 {
                     var source = project.Media.Source;
                     var (verified, stamp) = await CheckLocatedRecordingAsync(store, source, selected, ct);
                     ct.ThrowIfCancellationRequested();
-                    if (isLeaving || !HasSpokenCompanions || project.Media.Source != source) return false;
+                    if (isLeaving || !HasAdditionalSources || project.Media.Source != source) return false;
                     if (verified.Path is not { } original)
                     {
                         RefuseDifferentRecording(source);
                         return false;
                     }
                     await probe(original);
-                    if (isLeaving || !HasSpokenCompanions || project.Media.Source != source) return false;
+                    if (isLeaving || !HasAdditionalSources || project.Media.Source != source) return false;
                     relinked = project with { Media = project.Media with { Source = source with { AbsolutePath = original, RelativePath = null } } };
                     RememberLocatedRecording(source, original, stamp);
                 }

@@ -29,6 +29,9 @@ internal sealed class PreviewStageState(Action<LogLevel, string, string> log, Ac
     internal string? RecordingPlaybackHold(string? recordingReason, bool bindingChanged) => recordingReason ??
         (RecordingRebinding || bindingChanged ? PreviewError ?? "Rebinding the original recording…" : null);
 
+    internal bool ShouldRefreshRecordingPlayback(string? previousReason, string? reason, bool bindingChanged) =>
+        previousReason != reason || bindingChanged || (reason is null && RecordingRebinding);
+
     /// <summary>The line the stage carries over the player, with Reload Preview; the transcript's notice steps aside while it shows.</summary>
     internal string? StagePreviewError => ShowsPlayer && !string.IsNullOrEmpty(PreviewError) ? PreviewError : null;
 
