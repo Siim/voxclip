@@ -18,10 +18,7 @@ public sealed partial class EditorPage
     private string? lastRecordingPlaybackReason;
     private bool recordingPlaybackRebinding;
 
-    private bool BoundRecordingChanged => loadedSnapshot?.SpanSources.Any(source =>
-        source.ContentKey != ViewModel.Project.Media.Source.ContentKey &&
-        ViewModel.RecordingReference(source.ContentKey) is { } reference &&
-        ViewModel.ResolvedRecordingPath(reference) != source.Path) == true;
+    private bool BoundRecordingChanged => loadedSnapshot is { } snapshot && ViewModel.RecordingBindingChanged(snapshot.SpanSources);
 
     internal string? RecordingPlaybackHold => ViewModel.PlaybackRecordingReason ??
         (recordingPlaybackRebinding || BoundRecordingChanged

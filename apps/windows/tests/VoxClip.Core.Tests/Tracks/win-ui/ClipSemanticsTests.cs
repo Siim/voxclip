@@ -180,6 +180,47 @@ public sealed class ClipSemanticsTests
     }
 
     [Fact]
+    public async Task ChangedPrimaryHoldsOnlyClipsThatUseItUntilTheOriginalResolves()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var directory = new TempRecordingDirectory();
+        var (project, path, _) = await RecordingRefreshFixtureAsync(directory.Path, ct);
+        var source = project.Media.Source with { RelativePath = "original/0007.mp4" };
+        var primary = project.Edits.Clips.Single();
+        var companion = primary with { Id = "companion", StartWordId = "r2.w1", EndWordId = "r2.w7" };
+        var model = new EditorViewModel(project with
+        {
+            Media = project.Media with { Source = source }, Edits = project.Edits with { Clips = [primary, companion] },
+        });
+        model.MakeIt.Services = new VoxClip.Core.Tests.Tracks.WinUi.MakeItPostableTests.Stub().Services();
+        var store = new ProjectStore();
+        await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
+        Assert.Null(model.PlaybackRecordingReason);
+        var original = Path.Combine(directory.Path, source.RelativePath!);
+        Directory.CreateDirectory(Path.GetDirectoryName(original)!);
+        File.Move(source.AbsolutePath, original + ".waiting");
+        await File.WriteAllBytesAsync(source.AbsolutePath, "replacement"u8.ToArray(), ct);
+        await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
+
+        const string reason = "0007 changed on disk. Locate the original to use its words.";
+        Assert.True(model.RecordingOffersLocate(source.ContentKey));
+        Assert.Equal(reason, model.PlaybackRecordingReason);
+        Assert.Equal(reason, model.ExportBlocked(false, false, primary.Id));
+        Assert.Equal(reason, model.MakeItRecordingReason(primary.Id));
+        Assert.False(model.MakeItPostable(primary.Id));
+        Assert.Null(model.ExportBlocked(false, false, companion.Id));
+        Assert.True(model.CanMakeItPostable(companion.Id));
+
+        File.Move(original + ".waiting", original);
+        await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
+        Assert.Equal(original, model.ResolvedRecordingPath(source));
+        Assert.False(model.RecordingOffersLocate(source.ContentKey));
+        Assert.Null(model.PlaybackRecordingReason);
+        Assert.Null(model.ExportBlocked(false, false, primary.Id));
+        Assert.True(model.CanMakeItPostable(primary.Id));
+    }
+
+    [Fact]
     public async Task BatchMakeItPostableSendsOnlySuggestionsThatCanRender()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -316,15 +357,25 @@ public sealed class ClipSemanticsTests
         var sourcePath = Path.Combine(directory, "0010.mp4");
         await File.WriteAllBytesAsync(sourcePath, "original"u8.ToArray(), ct);
         var key = await new ProjectStore().ComputeContentKeyAsync(sourcePath, null, ct);
+        var primaryPath = Path.Combine(directory, "0007.mp4");
+        await File.WriteAllBytesAsync(primaryPath, "the primary"u8.ToArray(), ct);
+        var primaryKey = await new ProjectStore().ComputeContentKeyAsync(primaryPath, null, ct);
         var project = RecordingOpening().Project;
         var spoken = project.Media.SpokenSources!.Single();
         var source = project.Media.AdditionalSources!.Single(reference => reference.ContentKey == spoken.SourceKey)
             with { AbsolutePath = sourcePath, RelativePath = null, ContentKey = key, SizeBytes = 8 };
         return (project with { Media = project.Media with
         {
-            Source = project.Media.Source with { AbsolutePath = Path.Combine(directory, "0007.mp4"), RelativePath = null },
+            Source = project.Media.Source with { AbsolutePath = primaryPath, RelativePath = null, ContentKey = primaryKey, SizeBytes = 11 },
             AdditionalSources = [source], SpokenSources = [spoken with { SourceKey = key }],
         } }, Path.Combine(directory, "story.voxclip"), source);
+    }
+
+    private sealed class TempRecordingDirectory : IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("voxclip-recording-primary-");
+        public string Path => directory.FullName;
+        public void Dispose() => directory.Delete(recursive: true);
     }
 
     private sealed class RecordingStore(Func<MediaReference, string, CancellationToken, Task<RecordingMediaResolution>> check) : IProjectStore

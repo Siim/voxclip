@@ -179,12 +179,12 @@ public sealed partial class EditorViewModel
     internal string? RecordingRenderReason(string? clipId)
     {
         if (RecordingClock is not { } clock || state is null ||
-            !clock.Regions.Any(region => region.Prefix.Length > 0 && RecordingUnavailable(region.Key) is not null)) return null;
+            !clock.Regions.Any(region => RecordingUnavailable(region.Key) is not null)) return null;
         try
         {
             var plan = ExportRenderInput.Plan(ExportRenderInput.Media(project), state with { ActiveClipId = clipId });
             foreach (var span in plan.Kept)
-                if (clock.RegionAt(span.StartSample) is { Prefix.Length: > 0 } region && RecordingUnavailable(region.Key) is { } reason)
+                if (clock.RegionAt(span.StartSample) is { } region && RecordingUnavailable(region.Key) is { } reason)
                     return reason;
         }
         catch (VoxClipException) { }
@@ -203,6 +203,9 @@ public sealed partial class EditorViewModel
     internal string? ResolvedRecordingPath(MediaReference source) =>
         recordingMedia is not null && recordingMedia.TryGetValue(source, out var resolution) ? resolution.Path : null;
 
+    internal bool RecordingBindingChanged(IReadOnlyList<RecordingRenderSource> sources) => recordingMedia is not null &&
+        sources.Any(source => RecordingReference(source.ContentKey) is not { } reference || ResolvedRecordingPath(reference) != source.Path);
+
     internal string? RecordingLocateDisabledReason(string key)
     {
         if (IsLeaving) return "This project is closing.";
@@ -216,7 +219,8 @@ public sealed partial class EditorViewModel
 
     internal bool TryReportMissingPreviewRecording(Exception exception)
     {
-        if (exception is not RecordingSourceMissingException missing || missing.SourceKey == project.Media.Source.ContentKey) return false;
+        if (exception is not RecordingSourceMissingException missing ||
+            (missing.SourceKey == project.Media.Source.ContentKey && !RecordingOffersLocate(missing.SourceKey))) return false;
         Notice = RecordingOffersLocate(missing.SourceKey) ? RecordingUnavailable(missing.SourceKey) ?? missing.Message : missing.Message;
         return true;
     }
