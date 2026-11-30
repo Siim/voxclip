@@ -290,14 +290,14 @@ public sealed partial class TimelineView
                     var canSet = CanEditItems && TimelineItemEditing.Editable(hit.Item);
                     var fps = model.TimelineFrameRate;
                     Place(nodes.Time, left, new(0, TimelineItemEditing.Length(hit.Item), point.T, 1 / fps, $"{point.T:0.###} seconds"),
-                        canSet ? time => Change(time, point.Db) : null);
+                        canSet ? time => Change(TimelineItemEditing.SetKeyframe(hit.Item, placement, point, time, point.Db)) : null);
                     Place(nodes.Level, left + 4, new(-60, 12, point.Db, 1, $"{point.Db:0.#} dB"),
-                        canSet ? db => Change(point.T, db) : null);
+                        canSet ? db => Change(TimelineItemEditing.SetKeyframeLevel(hit.Item, point, db)) : null);
 
-                    void Change(double time, double db)
+                    void Change(TimelineEdit.MoveGainPoint edit)
                     {
                         selectedGainPoint = point;
-                        CommitKeyframe(hit.Item, hit.Details, TimelineItemEditing.SetKeyframe(hit.Item, placement, point, time, db));
+                        CommitKeyframe(hit.Item, hit.Details, edit);
                     }
 
                     void Place(TimelineRangeControl control, double leftEdge, TimelineRange range, Action<double>? change)

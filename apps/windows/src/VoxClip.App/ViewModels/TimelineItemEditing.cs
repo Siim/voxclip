@@ -72,18 +72,31 @@ internal static class TimelineItemEditing
         var point = item.EditedIntervals.Count > 0 ? GainPointAt(details, selected?.T) : null;
         return shortcut switch
         {
-            TimelineShortcut.EarlierFrame when point is { } earlier => SetKeyframe(item, plan, earlier, earlier.T - 1 / fps, earlier.Db),
-            TimelineShortcut.LaterFrame when point is { } later => SetKeyframe(item, plan, later, later.T + 1 / fps, later.Db),
-            TimelineShortcut.VolumeUp when point is { } louder => SetKeyframe(item, plan, louder, louder.T, louder.Db + 1),
-            TimelineShortcut.VolumeDown when point is { } quieter => SetKeyframe(item, plan, quieter, quieter.T, quieter.Db - 1),
+            TimelineShortcut.EarlierFrame when point is { } earlier => NudgeKeyframe(item, plan, earlier, -1 / fps),
+            TimelineShortcut.LaterFrame when point is { } later => NudgeKeyframe(item, plan, later, 1 / fps),
+            TimelineShortcut.VolumeUp when point is { } louder => SetKeyframeLevel(item, louder, louder.Db + 1),
+            TimelineShortcut.VolumeDown when point is { } quieter => SetKeyframeLevel(item, quieter, quieter.Db - 1),
             TimelineShortcut.VolumeUp => details.SetGain(item.Id, details.Level + 1),
             TimelineShortcut.VolumeDown => details.SetGain(item.Id, details.Level - 1),
             _ => null
         };
     }
 
-    internal static TimelineEdit.MoveGainPoint SetKeyframe(TimelineItem item, EditPlan plan, GainPoint point, double time, double db) =>
-        new(item.Id, point.T, plan.SourceTime(item.EditedIntervals[0].Start + Math.Clamp(time, 0, Length(item))), Math.Clamp(db, -60, 12));
+    private static TimelineEdit.MoveGainPoint? NudgeKeyframe(TimelineItem item, EditPlan plan, GainPoint point, double offset)
+    {
+        var time = point.T + offset;
+        return time >= 0 && time <= Length(item) ? SetKeyframe(item, plan, point, time, point.Db) : null;
+    }
+
+    internal static TimelineEdit.MoveGainPoint SetKeyframeLevel(TimelineItem item, GainPoint point, double db) =>
+        new(item.Id, point.T, null, Math.Clamp(db, -60, 12));
+
+    internal static TimelineEdit.MoveGainPoint SetKeyframe(TimelineItem item, EditPlan plan, GainPoint point, double time, double db)
+    {
+        var edited = item.EditedIntervals[0].Start + Math.Clamp(time, 0, Length(item));
+        var lastSample = (plan.OutputSamples - 1) / plan.SampleRate;
+        return new(item.Id, point.T, plan.SourceTime(Math.Min(edited, lastSample)), Math.Clamp(db, -60, 12));
+    }
 
     internal const string Help = "Split: B. Duplicate: Ctrl+D. Delete: Delete. Trim to playhead: Ctrl+Shift+[ or ].";
     internal static string Name(string kind) => kind switch

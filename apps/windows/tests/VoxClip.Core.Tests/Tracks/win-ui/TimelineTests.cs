@@ -1,4 +1,5 @@
 #if WIN_UI_TESTS
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
@@ -312,6 +313,71 @@ public sealed class TimelineTests
         Assert.False(model.CanUndo);
         Assert.Equal(session.Baseline.ClipEffects[0].GetRawText(), Assert.Single(model.Project.ClipEffects).GetRawText());
         Assert.Equal(undoName, model.RedoActionName);
+    }
+
+    [Fact]
+    public void LevelShortcutKeepsKeyframeBeyondShortenedClipEnd()
+    {
+        var project = PlacementModel("sound").Project;
+        var model = new EditorViewModel(project with { Edits = project.Edits with
+        {
+            Clips = [Assert.Single(project.Edits.Clips) with { EndWordId = "w5" }]
+        } });
+        var scope = model.Project.Edits.ActiveClipId;
+        var session = new TimelineEditSession(model, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, session.Plan, scope, TimelineAxis.Edited).Items, item => item.Kind == "sound");
+        var details = TimelineItemDetails.Read(model.Project, scope, item);
+        var point = details.Points![1];
+        Assert.True(point.T > TimelineItemEditing.Length(item));
+
+        var edit = TimelineItemEditing.GainShortcut(TimelineShortcut.VolumeUp, item, session.Plan, details, point, 30);
+
+        Assert.NotNull(edit);
+        Assert.True(session.Commit([edit]), session.Reason);
+        Assert.Equal(new GainPoint(.75, -11), ClipEffect.Parse(Assert.Single(model.Project.ClipEffects)).GainPoints![1]);
+        Assert.Equal("Move volume keyframe", model.UndoActionName);
+    }
+
+    [Fact]
+    public void OneFrameNudgeAtReorderedStoryEndUsesLastPlayedSample()
+    {
+        var project = PlacementModel("story").Project;
+        var clip = Assert.Single(project.Edits.Clips);
+        var sound = JsonNode.Parse(Assert.Single(PlacementModel("sound").Project.ClipEffects).GetRawText())!;
+        sound["gainPoints"] = new JsonArray(new JsonObject { ["t"] = 29d / 30, ["db"] = -8 });
+        var model = new EditorViewModel(project with
+        {
+            Edits = project.Edits with { Clips = [clip with { Parts = [clip.PlayParts[1], clip.PlayParts[0] with { EndWordId = "w6" }] }] },
+            ClipEffects = [JsonSerializer.SerializeToElement(sound)]
+        });
+        var scope = model.Project.Edits.ActiveClipId;
+        var session = new TimelineEditSession(model, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, session.Plan, scope, TimelineAxis.Edited).Items, item => item.Kind == "sound");
+        var details = TimelineItemDetails.Read(model.Project, scope, item);
+        var point = Assert.Single(details.Points!);
+        Assert.Equal(session.Plan.Duration, item.EditedIntervals[^1].End);
+
+        var edit = Assert.IsType<TimelineEdit.MoveGainPoint>(TimelineItemEditing.GainShortcut(TimelineShortcut.LaterFrame,
+            item, session.Plan, details, point, 30));
+
+        Assert.Equal(3 - 1 / session.Plan.SampleRate, edit.ToSource);
+        Assert.True(session.Commit([edit]), session.Reason);
+        Assert.Equal(1 - 1 / session.Plan.SampleRate, Assert.Single(ClipEffect.Parse(Assert.Single(model.Project.ClipEffects)).GainPoints!).T);
+    }
+
+    [Theory]
+    [InlineData(.01, "EarlierFrame")]
+    [InlineData(.99, "LaterFrame")]
+    public void KeyframeNudgeRefusesPartialFrameAtItemEdge(double time, string key)
+    {
+        var model = PlacementModel("sound");
+        var scope = model.Project.Edits.ActiveClipId;
+        var plan = RenderCallerInputs.PlacementPlan(model.Project, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, plan, scope, TimelineAxis.Edited).Items, item => item.Kind == "sound");
+        var point = new GainPoint(time, -8);
+        var details = TimelineItemDetails.Read(model.Project, scope, item) with { Points = [point] };
+
+        Assert.Null(TimelineItemEditing.GainShortcut(Enum.Parse<TimelineShortcut>(key), item, plan, details, point, 30));
     }
 
     [Fact]

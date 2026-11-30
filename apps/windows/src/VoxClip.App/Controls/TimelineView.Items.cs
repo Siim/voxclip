@@ -635,6 +635,7 @@ public sealed partial class TimelineView
             else CommitItems(gain);
             return true;
         }
+        if (point is not null && shortcut is TimelineShortcut.EarlierFrame or TimelineShortcut.LaterFrame) return true;
         TimelineEdit? edit = shortcut switch
         {
             TimelineShortcut.EarlierFrame => new TimelineEdit.Nudge(ids, TimelineNudge.Frames, -1),
