@@ -47,7 +47,7 @@ public enum RecordingFolder {
             let key = sidecarKey(url)
             if originalsByStem[key]?.count == 1, let matches = sidecars[key], matches.count == 1, let sidecar = matches.first,
                let preview = try? await probe.probe(sidecar), preview.video != nil, preview.audio != nil, preview.isPlayable,
-               await durationsMatch(url, sidecar) {
+               await audioRangesMatch(url, sidecar) {
                 listing.append(.init(url: url, bytes: Int64(bytes), media: preview, originalMedia: original, sidecar: sidecar))
             } else {
                 listing.append(.init(url: url, bytes: Int64(bytes), media: original, originalMedia: original, sidecar: nil))
@@ -63,11 +63,23 @@ public enum RecordingFolder {
         url.deletingLastPathComponent().appendingPathComponent(url.deletingPathExtension().lastPathComponent.lowercased()).path
     }
 
-    private static func durationsMatch(_ original: URL, _ sidecar: URL) async -> Bool {
-        guard let full = try? await previewAsset(for: original).load(.duration),
-              let preview = try? await previewAsset(for: sidecar).load(.duration), full.isNumeric, preview.isNumeric else { return false }
+    private static func audioRangesMatch(_ original: URL, _ sidecar: URL) async -> Bool {
+        guard let full = try? await firstAudioRange(in: original),
+              let preview = try? await firstAudioRange(in: sidecar),
+              full.start.isNumeric, preview.start.isNumeric,
+              full.duration.isNumeric, preview.duration.isNumeric else { return false }
         let limit = CMTime(value: 50, timescale: 1_000)
-        return CMTimeAbsoluteValue(CMTimeSubtract(full, preview)) <= limit
+        return CMTimeAbsoluteValue(CMTimeSubtract(full.start, preview.start)) <= limit
+            && CMTimeAbsoluteValue(CMTimeSubtract(full.duration, preview.duration)) <= limit
+    }
+
+    private static func firstAudioRange(in url: URL) async throws -> CMTimeRange? {
+        guard let audio = try await previewAsset(for: url).loadTracks(withMediaType: .audio).first else { return nil }
+        let (range, edits) = try await audio.load(.timeRange, .segments)
+        if edits.isEmpty { return range }
+        guard let first = edits.first(where: { !$0.isEmpty }),
+              let last = edits.last(where: { !$0.isEmpty }) else { return nil }
+        return CMTimeRange(start: first.timeMapping.target.start, end: last.timeMapping.target.end)
     }
 
     private static func identify(_ listing: [FolderRecording], library: URL) throws -> [FolderRecording] {
