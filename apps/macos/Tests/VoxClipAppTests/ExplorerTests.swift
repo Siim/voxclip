@@ -9,6 +9,7 @@ import Testing
     let events = AsyncStream<PreviewEvent> { _ in }
     private(set) var isPlaying = false
     let editedTime = 0.0
+    private(set) var installedTimeline: RenderTimeline?
     private(set) var installedRecordings: [RenderRecording]?
     var recordings: [URL] { installedRecordings?.map(\.url) ?? [] }
     private(set) var playCount = 0
@@ -22,6 +23,7 @@ import Testing
         afterNextInstall = nil
         try await beforeLoad?()
         try Task.checkCancellation()
+        installedTimeline = request.timeline
         installedRecordings = request.recordings
         await afterInstall?()
     }
@@ -29,7 +31,7 @@ import Testing
     func seek(to editedTime: Double, exact: Bool) async throws {}
     func play() { playCount += 1; isPlaying = true }
     func pause() { isPlaying = false }
-    func close() { installedRecordings = nil; isPlaying = false }
+    func close() { installedTimeline = nil; installedRecordings = nil; isPlaying = false }
 }
 
 @Suite("Explorer", .serialized, .offlineFixtures)
@@ -448,6 +450,48 @@ import Testing
         if companions != .none {
             #expect(editor.recordingImportError == "Choose the original file for 0007. Your edits are safe.")
         }
+    }
+
+    @Test(arguments: [false, true]) func failedPreviewBindHoldsThePrimaryScope(replaced: Bool) async throws {
+        let (directory, companionURL, fixture) = try await recordingRefreshFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let primaryURL = URL(fileURLWithPath: fixture.media.source.absolutePath)
+        let primary = ClipRange(id: "primary", startWordId: "w1", endWordId: "w7")
+        let companion = ClipRange(id: "companion", startWordId: "r2.w1", endWordId: "r2.w7")
+        var project = fixture
+        project.edits.clips = [primary, companion]
+        let preview = RelinkPreview()
+        let projectURL = directory.appendingPathComponent("story.voxclip")
+        let (shell, editor) = try await open(demo: false, project: project, projectURL: projectURL, preview: preview)
+        defer { editor.close() }
+        shell.choose(.clip(primary.id))
+        await editor.waitForPendingPreviewForAudit()
+        try #require(preview.recordings == [primaryURL])
+
+        preview.beforeNextLoad = {
+            try #require(!editor.recordingIsMissing(project.media.source.contentKey))
+            if replaced { try Data("replacement".utf8).write(to: primaryURL, options: .atomic) }
+            else { try FileManager.default.removeItem(at: primaryURL) }
+            throw VoxClipError.exportFailed("Could not bind recording")
+        }
+        await editor.updatePreview(load: false)
+
+        let reason = replaced ? "0007 changed on disk. Locate the original to use its words."
+            : "0007 is missing. Locate it to use its words."
+        #expect(preview.recordings == [primaryURL])
+        #expect(editor.playbackRecordingHold == reason)
+        #expect(editor.capabilities.edit)
+        let canExport = editor.canExport
+        #expect(!canExport)
+        editor.transport(" ")
+        #expect(preview.playCount == 0)
+
+        shell.choose(.clip(companion.id))
+        await editor.waitForPendingPreviewForAudit()
+        #expect(preview.recordings == [companionURL])
+        #expect(editor.playbackRecordingHold == nil)
+        editor.transport(" ")
+        #expect(preview.playCount == 1)
     }
 
     @Test func askClaudePlaybackDoesNotSeekOrPlayUntilLocate() async throws {

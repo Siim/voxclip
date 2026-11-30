@@ -122,6 +122,7 @@ struct EditorRenderSnapshot {
     var projectSaveNotice: String?
     var previewError: String?
     var previewRecordingRebinding = false
+    private var previewRecordingFailureCheck: UInt64?
     @ObservationIgnored private(set) var pendingPreviewRecordings: [RenderRecording] = []
     var captionError: String?
     var progress: String?
@@ -2051,6 +2052,7 @@ struct EditorRenderSnapshot {
     /// Reload Preview on the stage: builds the preview again; a load that works clears the message.
     var playbackRecordingHold: String? {
         recordingRenderReason() ?? (previewRecordingRebinding ? previewError ?? "Rebinding the original recording…" : nil)
+            ?? (previewRecordingFailureCheck == previewRevision ? "Checking for the original recording." : nil)
     }
 
     func rebindRecordingPreview(invalidatedReason: String? = nil) {
@@ -2075,13 +2077,16 @@ struct EditorRenderSnapshot {
         pendingPreviewRecordings = []
         defer { if revision == previewRevision { pendingPreviewRecordings = [] } }
         let snapshot = renderSnapshot()
+        func isCurrent() -> Bool {
+            revision == previewRevision && snapshot.project == project && !isLeaving && !Task.isCancelled
+        }
         do {
             let request = try await renderRequest(snapshot: snapshot)
-            guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
+            guard isCurrent() else { return }
             captionPages = request.captionLayout?.pages.map(\.page) ?? []
             pendingPreviewRecordings = request.recordings
             if load { try await preview.load(request) } else { try await preview.update(request) }
-            guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
+            guard isCurrent() else { return }
             guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
             stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in
                 (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
@@ -2089,14 +2094,23 @@ struct EditorRenderSnapshot {
             previewRecordingRebinding = false
             previewError = nil
         } catch is CancellationError {} catch {
-            guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
+            guard isCurrent() else { return }
             if load || preview.installedTimeline == nil { preview.close() } else { preview.pause() }
             isPlaying = false; previewStop = nil
             stagedTimelineDucking = nil
+            if !document.demo, !pendingPreviewRecordings.isEmpty {
+                let inputs = recordingMediaInputs
+                previewRecordingFailureCheck = revision
+                defer { if previewRecordingFailureCheck == revision { previewRecordingFailureCheck = nil } }
+                let failures = await Self.failedPreviewRecordingBindings(pendingPreviewRecordings, inputs: inputs)
+                guard isCurrent() else { return }
+                if !failures.isEmpty { publishFailedPreviewRecordingBindings(failures, inputs: inputs) }
+                guard isCurrent() else { return }
+            }
             let message: String
             if let reason = recordingRenderReason() { message = reason }
             else { message = await app.safeError(error, context: .preview) }
-            guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
+            guard isCurrent() else { return }
             previewError = message
         }
     }

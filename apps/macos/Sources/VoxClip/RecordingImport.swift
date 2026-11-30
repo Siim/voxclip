@@ -161,6 +161,30 @@ extension EditorModel {
         return recordingMedia.resolutions
     }
 
+    static func failedPreviewRecordingBindings(_ bindings: [RenderRecording], inputs: RecordingMediaInputs) async -> [String: RecordingMediaResolution] {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let references = [inputs.primary].compactMap { $0 } + inputs.references
+                var failures: [String: RecordingMediaResolution] = [:]
+                for binding in bindings {
+                    guard let reference = references.first(where: { $0.contentKey == binding.key }) else { continue }
+                    let resolution = JSONProjectStore.recordingIdentity(at: binding.url, matching: reference)
+                    if resolution.url == nil { failures[binding.key] = resolution }
+                }
+                continuation.resume(returning: failures)
+            }
+        }
+    }
+
+    func publishFailedPreviewRecordingBindings(_ failures: [String: RecordingMediaResolution], inputs: RecordingMediaInputs) {
+        guard inputs == recordingMediaInputs, let recordingMedia, recordingMedia.inputs == inputs else { return }
+        recordingMediaRevision &+= 1
+        recordingMediaCheck = nil
+        recordingIdentityCache = RecordingIdentityCache()
+        let resolutions = recordingMedia.resolutions.merging(failures) { _, failure in failure }
+        publishRecordingMedia(resolutions, inputs: inputs)
+    }
+
     private func publishRecordingMedia(_ resolutions: [String: RecordingMediaResolution], inputs: RecordingMediaInputs) {
         let checked = RecordingMediaSnapshot(inputs: inputs, resolutions: resolutions)
         guard recordingMedia != checked else { return }
