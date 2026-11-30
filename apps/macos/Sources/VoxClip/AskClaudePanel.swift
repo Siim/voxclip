@@ -179,7 +179,9 @@ import VoxClipCore
             HStack(spacing: VCTokens.spacingLabelGap) {
                 if EditorModel.sourceRange(row.operation, words: model.words) != nil {
                     Button { model.playAskClaudeRow(row.id) } label: { Image(systemName: "play.fill") }
-                        .buttonStyle(.borderless).help("Play this change")
+                        .buttonStyle(.borderless).disabled(model.playbackRecordingHold != nil)
+                        .help(model.playbackRecordingHold ?? "Play this change")
+                        .accessibilityHint(model.playbackRecordingHold ?? "")
                         .accessibilityLabel("Play \(row.title)").accessibilityIdentifier("voxclip.askClaude.play.\(row.id)")
                 }
                 if canAdjust(row) {

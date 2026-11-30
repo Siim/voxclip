@@ -101,6 +101,7 @@ extension WorkspaceShell {
     /// needs no Voice Lab) and the clip keeps a word.
     func canRewriteExplorerClip(_ id: String) -> Bool {
         guard let editor, RewriteEntryPolicy.canRun(editable: editor.capabilities.ai, scope: .clip(id)),
+              editor.storyRewriteReason(for: .clip(id)) == nil,
               !editor.isSuggestion(id) || editor.capabilities.edit,
               let clip = editor.project.edits.clips.first(where: { $0.id == id }),
               clip.parts == nil,

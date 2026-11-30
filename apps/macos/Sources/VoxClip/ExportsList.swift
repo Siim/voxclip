@@ -91,12 +91,18 @@ extension EditorModel {
         _ = projectRevision
         return ExportsListModel(project: project, records: app.exportLedger.records, labelPosition: app.voiceLabLabelPosition, cache: exportsFingerprintCache, revision: projectRevision)
     }
+    func canPresentExport(_ row: ExportsListModel.Row, retry: Bool = false) -> Bool {
+        guard !exporting, row.targetExists, row.record.projectID == project.id, capabilities.writable, mediaExportable,
+              !retry || row.retryFolder != nil, recordingRenderReason(for: row.target) == nil else { return false }
+        guard let id = ExportLedger.clipID(row.target) else { return true }
+        return keptClips.contains { $0.id == id }
+    }
+
     /// Explicit row actions retain that row's aspect and target, even on another tab.
     /// A running job keeps its snapshot; no render starts until the Export button.
     func presentExport(_ row: ExportsListModel.Row, retry: Bool = false) {
-        guard !exporting, row.targetExists, row.record.projectID == project.id, capabilities.writable, mediaExportable else { return }
-        let ids: [String] = row.record.targetID == "full" ? [] : [row.record.targetID]
-        guard ids.isEmpty || keptClips.contains(where: { $0.id == row.record.targetID }) else { return }
+        guard canPresentExport(row, retry: retry) else { return }
+        let ids = ExportLedger.clipID(row.target).map { [$0] } ?? []
         presentExport(clipIDs: ids, folder: retry ? row.retryFolder : row.outputURL?.deletingLastPathComponent())
         if exportJob.isOpen, project.export.aspect != row.aspect {
             setAspect(row.aspect)

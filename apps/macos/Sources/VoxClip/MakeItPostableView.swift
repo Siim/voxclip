@@ -263,11 +263,15 @@ import VoxClipCore
             }
             if row.change == .tone, run.openChoice == row.id, !row.undone {
                 // The tones as chips; one re-plans this clip in it (one undo step), As I said it takes the rewording back.
+                let canReplan = model.canMakeItPostable(run.clipID)
+                let recordingReason = model.makeItRecordingReason(run.clipID) ?? ""
                 ClipStyleFlowLayout(spacing: VCTokens.spacingChipGap) {
                     ForEach(model.makeItToneChoices, id: \.id) { choice in
+                        let replans = choice.id != EditorModel.makeItAsSaidID
                         RewriteToneChip(title: choice.title, selected: choice.id == run.plan?.tone?.id,
                                         identifier: "voxclip.makeIt.tone.\(choice.id)") { model.makeItChooseTone(choice.id, run: run) }
-                            .disabled(choice.id != EditorModel.makeItAsSaidID && !model.capabilities.ai)
+                            .disabled(replans && !canReplan).help(replans ? recordingReason : "")
+                            .accessibilityHint(replans ? recordingReason : "")
                     }
                 }
                 .padding(.leading, 22)

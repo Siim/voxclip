@@ -1777,13 +1777,14 @@ struct EditorRenderSnapshot {
         }
     }
     func transport(_ key: String, shift: Bool = false) {
+        let startsPlayback = [" ", "l", "p"].contains(key.lowercased())
+        if startsPlayback, playbackRecordingHold != nil { return }
         if recordingAuditionTask != nil { stopRecordingAudition(); return }
         storyPartPlaybackEnd = nil
-        if [" ", "l", "p"].contains(key.lowercased()) { rewrite?.takePlan?.stopAudition() }
+        if startsPlayback { rewrite?.takePlan?.stopAudition() }
         // Saving an open correction pauses (`apply`), so Space and L toggle from the state before the save.
         let wasPlaying = isPlaying
         endCorrection()
-        if [" ", "l", "p"].contains(key.lowercased()), playbackRecordingHold != nil { return }
         switch key.lowercased() {
         case " ":
             // Space is plain playback: it ends a Play range or P stop, as on Windows.

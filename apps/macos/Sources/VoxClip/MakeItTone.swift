@@ -32,6 +32,7 @@ extension EditorModel {
     /// plans it again in that tone, all as one undo step. Voicing the new lines keeps the run's price and cap rules.
     func makeItChooseTone(_ id: String, run: MakeItRun) {
         guard !run.running, run.rows.contains(where: { $0.id == Self.makeItToneRowID }) else { return }
+        guard id == Self.makeItAsSaidID || canMakeItPostable(run.clipID) else { return }
         run.openChoice = nil
         if id == Self.makeItAsSaidID { makeItRemoveTone(run, chose: true); return }
         guard run.plan?.tone?.id != id else { return }

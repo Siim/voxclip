@@ -423,8 +423,10 @@ import VoxClipCore
                 Button("Make It Postable") { editor.makeItPostable(clip.id) }
                     .disabled(!editor.canMakeItPostable(clip.id)).accessibilityHint(editor.makeItRecordingReason(clip.id) ?? "")
             }
-            if shell.canRewriteExplorerClip(clip.id) {
+            let rewriteReason = editor.storyRewriteReason(for: .clip(clip.id))
+            if shell.canRewriteExplorerClip(clip.id) || rewriteReason != nil {
                 Button("Rewrite Clip \(number)") { shell.rewriteExplorerClip(clip.id) }
+                    .disabled(rewriteReason != nil).accessibilityHint(rewriteReason ?? "")
             }
             Button("Captions") { shell.captionExplorerClip(clip.id) }
             Button("Find More Clips") { shell.findMoreClips() }.disabled(!shell.canFindMoreClips)
@@ -528,25 +530,24 @@ import VoxClipCore
     let suggested: Bool
     var body: some View {
         let voiceReason = editor.recordingVoiceReason(for: .clip(clip.id))
+        let rewriteReason = editor.storyRewriteReason(for: .clip(clip.id))
         if editor.showsMakeItPostable(clip.id) {
             Button(editor.makeItTitle(clipID: clip.id)) { editor.makeItPostable(clip.id) }
                 .disabled(!editor.canMakeItPostable(clip.id)).help(editor.makeItRecordingReason(clip.id) ?? "")
         }
-        if shell.canRewriteExplorerClip(clip.id) {
+        if shell.canRewriteExplorerClip(clip.id) || rewriteReason != nil {
             Button("Rewrite Clip \(editor.clipNumber(clip.id) ?? 0)") { shell.rewriteExplorerClip(clip.id) }
+                .disabled(rewriteReason != nil).help(rewriteReason ?? "").accessibilityHint(rewriteReason ?? "")
             Menu("Rewrite As") {
                 RewriteAsMenuItems(model: editor, place: "explorerMenu.\(clip.id)") { shell.rewriteExplorerClip(clip.id, as: $0) }
             }
+            .disabled(rewriteReason != nil).help(rewriteReason ?? "").accessibilityHint(rewriteReason ?? "")
         }
         if let parts = clip.parts {
-            Button("Rewrite As") {}.disabled(true).help(voiceReason ?? StoryClipPresentation.rewriteReason)
             Button("Revoice Whole Clip, with Lip Sync") {}.disabled(true)
                 .help(voiceReason ?? StoryClipPresentation.lipSyncReason(partCount: parts.count))
             Button("Voice Options") { editor.openExplorerWholeClipVoice(clip.id) }
         } else {
-            if let voiceReason {
-                Button("Rewrite As") {}.disabled(true).help(voiceReason)
-            }
             Button("Revoice Whole Clip, with Lip Sync") { editor.openExplorerWholeClipVoice(clip.id) }
                 .disabled(voiceReason != nil).help(voiceReason ?? "")
         }
