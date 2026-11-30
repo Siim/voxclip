@@ -188,11 +188,17 @@ extension EditorModel {
     private func publishRecordingMedia(_ resolutions: [String: RecordingMediaResolution], inputs: RecordingMediaInputs) {
         let checked = RecordingMediaSnapshot(inputs: inputs, resolutions: resolutions)
         guard recordingMedia != checked else { return }
+        let previous = recordingMedia?.inputs == inputs ? recordingMedia?.resolutions : nil
         let bindings = (preview.installedRecordings ?? []) + pendingPreviewRecordings
         let invalidated = bindings.filter { resolutions[$0.key]?.url != $0.url }
         recordingMedia = checked
         if !invalidated.isEmpty {
             rebindRecordingPreview(invalidatedReason: invalidated.lazy.compactMap { self.recordingMissingReason($0.region) }.first)
+        } else if previewRecordingRebinding {
+            let restored = recordingRenderRegions().contains { region in
+                previous?[region.key]?.url == nil && resolutions[region.key]?.url != nil
+            }
+            if restored { schedulePreviewUpdate(mediaChanged: false) }
         }
         followWaveformKey()
     }

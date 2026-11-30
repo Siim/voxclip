@@ -494,6 +494,41 @@ import Testing
         #expect(preview.playCount == 1)
     }
 
+    @Test func restoringPrimaryAtSamePathRebindsBeforePlayback() async throws {
+        let (directory, companionURL, project) = try await recordingRefreshFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let primaryURL = URL(fileURLWithPath: project.media.source.absolutePath)
+        let preview = RelinkPreview()
+        let projectURL = directory.appendingPathComponent("story.voxclip")
+        let (_, editor) = try await open(demo: false, project: project, projectURL: projectURL, preview: preview)
+        defer { preview.beforeNextLoad = nil; editor.close() }
+        await editor.reloadPreview()
+        let originalBindings = [primaryURL, companionURL]
+        try #require(preview.recordings == originalBindings)
+
+        let parkedPrimary = directory.appendingPathComponent("parked-primary.mp4")
+        try FileManager.default.moveItem(at: primaryURL, to: parkedPrimary)
+        await editor.refreshRecordingMedia()
+        await editor.waitForPendingPreviewForAudit()
+        try #require(editor.playbackRecordingHold != nil)
+        try #require(preview.recordings == originalBindings)
+
+        try FileManager.default.moveItem(at: parkedPrimary, to: primaryURL)
+        preview.beforeNextLoad = {
+            #expect(editor.recordingRenderReason() == nil)
+            #expect(editor.playbackRecordingHold != nil)
+            editor.transport(" ")
+            #expect(preview.playCount == 0)
+        }
+        await editor.refreshRecordingMedia()
+        await editor.waitForPendingPreviewForAudit()
+
+        #expect(preview.beforeNextLoad == nil)
+        #expect(editor.playbackRecordingHold == nil)
+        editor.transport(" ")
+        #expect(preview.playCount == 1)
+    }
+
     @Test func askClaudePlaybackDoesNotSeekOrPlayUntilLocate() async throws {
         let (url, shell, editor, preview) = try await openRecordingActionFixture()
         defer { editor.close(); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
