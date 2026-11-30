@@ -17,6 +17,7 @@ final class LeasedPlayerItem: AVPlayerItem {
     public let events: AsyncStream<PreviewEvent>
     public private(set) var isPlaying = false
     public private(set) var editedTime: Double = 0
+    public var installedTimeline: RenderTimeline? { request?.timeline }
     public var musicDuckingGainsDb: [Double]? {
         (player.currentItem as? LeasedPlayerItem)?.renderGraph.musicLease?.duckingGainsDb
     }
@@ -24,8 +25,8 @@ final class LeasedPlayerItem: AVPlayerItem {
     private var request: RenderRequest?
     private var observer: Any?
     private var revision: UInt64 = 0
-    private var seeking = false
-    private var pendingSeek: (Double, Bool)?
+    private var seekRevision: UInt64 = 0
+    private var playbackRevision: UInt64 = 0
     private var lastCaptionUpdate: ContinuousClock.Instant?
     private let builder: CompositionBuilder
     /// The current item's compositor failures, kept for caption-only updates of the same item.
@@ -47,17 +48,20 @@ final class LeasedPlayerItem: AVPlayerItem {
 
     public func load(_ request: RenderRequest) async throws {
         revision &+= 1
-        _ = try await apply(request, revision: revision)
+        try await apply(request, revision: revision, carryingPosition: false)
     }
 
-    private func apply(_ request: RenderRequest, revision current: UInt64) async throws -> Bool {
+    private func apply(_ request: RenderRequest, revision current: UInt64, carryingPosition: Bool) async throws {
         var preview = request; preview.forPreview = true
         let box = WeakItem()
         let failures = PreviewFrameFailures { [weak self] reason in
             Task { @MainActor in self?.compositorFailed(reason, item: box) }
         }
         let graph = try await builder.build(preview, previewFailures: failures)
-        guard current == revision else { return false }
+        try Task.checkCancellation()
+        guard current == revision else { return }
+        let carried = carryingPosition ? self.request?.timeline.carry(editedTime, to: preview.timeline) : nil
+        let rate = player.rate, playback = playbackRevision
         let item = LeasedPlayerItem(graph: graph)
         box.item = item
         item.videoComposition = graph.videoComposition; item.audioMix = graph.audioMix
@@ -82,7 +86,11 @@ final class LeasedPlayerItem: AVPlayerItem {
                 }
             }
         }
-        return true
+        if let carried {
+            do { try await seek(to: carried, exact: true) } catch is CancellationError { try Task.checkCancellation() }
+            guard player.currentItem === item, !Task.isCancelled else { return }
+            if rate != 0, playback == playbackRevision { player.rate = rate; isPlaying = true }
+        }
     }
 
     public func update(_ request: RenderRequest) async throws {
@@ -109,13 +117,7 @@ final class LeasedPlayerItem: AVPlayerItem {
         }
         try await Task.sleep(for: .milliseconds(150))
         guard current == revision else { return }
-        // The playhead stays on its take time, in its story part (RenderTimeline.carry).
-        let edited = old.speedTiming.edited(player.currentTime().seconds)
-        let rate = player.rate
-        guard try await apply(request, revision: current) else { return }
-        try await seek(to: old.timeline.carry(edited, to: request.timeline), exact: true)
-        guard current == revision else { return }
-        if rate != 0 { player.rate = rate; isPlaying = true }
+        try await apply(request, revision: current, carryingPosition: true)
     }
 
     /// Caption-only updates may reuse an ordinary source composition. Layered and
@@ -135,21 +137,19 @@ final class LeasedPlayerItem: AVPlayerItem {
     }
 
     public func seek(to editedTime: Double, exact: Bool) async throws {
-        guard let request, editedTime.isFinite else { return }
-        pendingSeek = (min(request.timeline.duration, max(0, editedTime)), exact)
-        if seeking { return }
-        seeking = true
-        defer { seeking = false }
-        while let (time, exact) = pendingSeek {
-            pendingSeek = nil
-            try Task.checkCancellation()
-            let current = revision
-            let tolerance = exact ? CMTime.zero : CMTime(seconds: 0.1, preferredTimescale: 600)
-            _ = await player.seek(to: CMTime(seconds: request.speedTiming.rendered(time), preferredTimescale: Int32(request.timeline.sampleRate)), toleranceBefore: tolerance, toleranceAfter: tolerance)
-            guard current == revision else { continue }
-            self.editedTime = time
-            continuation.yield(.time(edited: time, source: request.timeline.sourceTime(time)))
-        }
+        guard let request, let item = player.currentItem, editedTime.isFinite else { return }
+        try Task.checkCancellation()
+        seekRevision &+= 1
+        let current = seekRevision
+        let time = min(request.timeline.duration, max(0, editedTime))
+        self.editedTime = time
+        let tolerance = exact ? CMTime.zero : CMTime(seconds: 0.1, preferredTimescale: 600)
+        let rendered = CMTime(seconds: request.speedTiming.rendered(time), preferredTimescale: Int32(request.timeline.sampleRate))
+        let finished = await player.seek(to: rendered, toleranceBefore: tolerance, toleranceAfter: tolerance)
+        try Task.checkCancellation()
+        guard finished, current == seekRevision, player.currentItem === item else { throw CancellationError() }
+        self.editedTime = time
+        continuation.yield(.time(edited: time, source: request.timeline.sourceTime(time)))
     }
     /// The frame the viewer shows, for Picture's tiles and previews (looks spec 2026-11-28, section 7): captured through the
     /// current item's own composition at the player's time, without presenting, seeking or reloading anything. Nil with
@@ -158,10 +158,10 @@ final class LeasedPlayerItem: AVPlayerItem {
         guard let item = player.currentItem, let composition = item.videoComposition else { return nil }
         return try await ClipStillFrame.capture(item.asset, videoComposition: composition, renderedSeconds: player.currentTime().seconds)
     }
-    public func play() { guard player.currentItem != nil else { return }; player.play(); isPlaying = true; continuation.yield(.playing(true)) }
-    public func pause() { player.pause(); isPlaying = false; continuation.yield(.playing(false)) }
+    public func play() { guard player.currentItem != nil else { return }; playbackRevision &+= 1; player.play(); isPlaying = true; continuation.yield(.playing(true)) }
+    public func pause() { playbackRevision &+= 1; player.pause(); isPlaying = false; continuation.yield(.playing(false)) }
     public func close() {
-        revision &+= 1; pendingSeek = nil
+        revision &+= 1; playbackRevision &+= 1
         statusObservation = nil; failures = nil; reportedItem = nil
         player.pause(); player.replaceCurrentItem(with: nil); request = nil; isPlaying = false; editedTime = 0
         if let observer { player.removeTimeObserver(observer); self.observer = nil }

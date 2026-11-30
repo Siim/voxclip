@@ -102,6 +102,30 @@ import VoxClipCore
     }
 
     @MainActor @Test(.timeLimit(.minutes(2)))
+    func aMappedSeekUsesTheInstalledSpeedAndCarriesAcrossTheUpdate() async throws {
+        let source = try await NativeMediaFixtures.shared.file("bars-tone.mov")
+        let controller = PreviewPlayerController()
+        defer { controller.close() }
+        let old = Self.request(source, speed: 1.25, cuts: false)
+        let next = Self.request(source, speed: 1.1, cuts: true)
+        try await controller.load(old)
+
+        let target = 0.9
+        let installed = try #require(controller.installedTimeline)
+        let onOldClock = next.timeline.seekTime(target, on: installed)
+        #expect(onOldClock > target)
+        try await controller.seek(to: onOldClock, exact: true)
+        let oldTimestamp = old.speedTiming.rendered(onOldClock)
+        #expect(abs(controller.player.currentTime().seconds - oldTimestamp) < 0.001)
+
+        try await controller.update(next)
+        #expect(controller.installedTimeline == next.timeline)
+        #expect(abs(controller.editedTime - target) < 0.001)
+        let newTimestamp = next.speedTiming.rendered(target)
+        #expect(abs(controller.player.currentTime().seconds - newTimestamp) < 0.001)
+    }
+
+    @MainActor @Test(.timeLimit(.minutes(2)))
     func captionedPreviewAtClipSpeedShowsFrames() async throws {
         let source = try await NativeMediaFixtures.shared.file("bars-tone.mov")
         let controller = PreviewPlayerController()

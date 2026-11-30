@@ -53,7 +53,8 @@ struct EditorRenderSnapshot {
     }
     /// Where Play range, P or an Ask Claude row's ▶ stops, on the output (Edited) clock: the take time after a story
     /// part can play before an earlier one, so Out is where its end plays (`mapEndTime`). Space and every seek end it.
-    var previewStop: Double? { didSet { previewStopArmed = false } }
+    var previewStop: Double? { didSet { previewStopArmed = false; previewStopClock = nil } }
+    @ObservationIgnored private var previewStopClock: RenderTimeline?
     /// Whether playback has reported a time before `previewStop`: only then does reaching it stop, so a time
     /// queued from before the seek can't end the range at once.
     @ObservationIgnored var previewStopArmed = false
@@ -741,19 +742,12 @@ struct EditorRenderSnapshot {
     @ObservationIgnored weak var window: NSWindow?
     @ObservationIgnored private var history: EditHistory?
     @ObservationIgnored let preview: any PreviewEngine
+    @ObservationIgnored private var seekIntent: UInt64 = 0
     @ObservationIgnored let nativePreview: PreviewPlayerController?
     @ObservationIgnored let exporter: any Exporter
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var updateTask: Task<Void, Never>?
     @ObservationIgnored private var previewRevision: UInt64 = 0
-    @ObservationIgnored private var previewClockPending = false
-    @ObservationIgnored private var pendingPreviewSeek: PreviewSeek?
-    private struct PreviewSeek {
-        let edited: Double
-        let source: Double
-        let stop: Double?
-        let play: Bool
-    }
     var stagedTimelineDucking: (revision: Int, contour: TimelineDuckingContour)?
     @ObservationIgnored var workTask: Task<Void, Never>?
     @ObservationIgnored var exportTask: Task<Void, Never>?
@@ -778,7 +772,7 @@ struct EditorRenderSnapshot {
     /// Set by the shell's leave boundary: edits freeze, and late results cannot
     /// change a project that is leaving. Its Rewrite is discarded without asking: the boundary asked about its paid work
     /// before setting this (`WorkspaceShell.leave`).
-    var isLeaving = false { didSet { if isLeaving { app.voiceLabSession.leaveVoiceControls(owner: self); contextDemoSession?.close(); contextDemoSession = nil; motionCueEditing = nil; voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }; transcription.close(); sendConfirmation.cancel(); discardRewrite(returnFocus: false) } } }
+    var isLeaving = false { didSet { if isLeaving { seekIntent &+= 1; app.voiceLabSession.leaveVoiceControls(owner: self); contextDemoSession?.close(); contextDemoSession = nil; motionCueEditing = nil; voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }; transcription.close(); sendConfirmation.cancel(); discardRewrite(returnFocus: false) } } }
     /// Called when a refresh finds a different active clip, for example after Undo.
     @ObservationIgnored var onActiveClipChange: ((String?) -> Void)?
     /// Called when a refresh finds the clips changed: made, kept, dismissed, removed, or back after Undo. The tabs follow it.
@@ -936,7 +930,7 @@ struct EditorRenderSnapshot {
                 case .time(let edited, let source):
                     playhead = edited; sourceTime = source
                     if let stop = recordingAuditionEnd, edited >= stop { stopRecordingAudition() }
-                    if let stop = previewStop {
+                    if let stop = previewStopOnInstalledClock() {
                         if edited < stop { previewStopArmed = true } else if previewStopArmed { preview.pause(); previewStop = nil }
                     }
                     if let stop = storyPartPlaybackEnd, edited >= stop { preview.pause(); storyPartPlaybackEnd = nil }
@@ -1013,7 +1007,7 @@ struct EditorRenderSnapshot {
         // The project stays open while its video is checked again, even if it is missing (architecture §8.2).
         holdCacheEntry()
         claudeMode.cancelFindContinuation()
-        workTask?.cancel(); exportTask?.cancel(); findTask?.cancel(); updateTask?.cancel()
+        workTask?.cancel(); exportTask?.cancel(); findTask?.cancel(); cancelPendingPreviewUpdate()
         preview.pause(); isPlaying = false; previewStop = nil
         history = nil
         renderedTranscript = nil; renderedEdits = nil; renderedMedia = nil; renderedVoiceLab = nil
@@ -1022,7 +1016,6 @@ struct EditorRenderSnapshot {
         fallbackNote = nil; focusedSuggestion = nil; clipError = nil; error = nil; previewError = nil
         mediaResolved = document.demo; mediaChecked = false
         refresh()
-        queuePreviewClockChange()
         updateTask = Task { [weak self] in
             guard let self else { return }
             guard sourceURL.path != "/" else { mediaChecked = true; return }
@@ -1248,7 +1241,7 @@ struct EditorRenderSnapshot {
     /// Updates the preview a moment after a project change, after checking a changed video first.
     func schedulePreviewUpdate(mediaChanged: Bool) {
         stopRecordingAudition(restore: false)
-        queuePreviewClockChange()
+        cancelPendingPreviewUpdate()
         updateTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -1262,15 +1255,7 @@ struct EditorRenderSnapshot {
             } catch is CancellationError {} catch { previewError = await app.safeError(error, context: .preview) }
         }
     }
-    private func queuePreviewClockChange() {
-        cancelPendingPreviewUpdate()
-        previewClockPending = true
-    }
-    func cancelPendingPreviewUpdate() {
-        updateTask?.cancel()
-        previewRevision &+= 1
-        pendingPreviewSeek = nil
-    }
+    func cancelPendingPreviewUpdate() { updateTask?.cancel(); previewRevision &+= 1; seekIntent &+= 1 }
     #if DEBUG
     func waitForPendingPreviewForAudit() async { await updateTask?.value }
     func markMediaCheckedForAudit() { mediaChecked = true }
@@ -1766,30 +1751,44 @@ struct EditorRenderSnapshot {
     }
 
     func seekPreview(edited: Double, source: Double, stop: Double? = nil, play: Bool = false) {
+        guard let origin = renderTimeline else { return }
         previewStop = nil
-        let seek = PreviewSeek(edited: edited, source: source, stop: stop, play: play)
-        if previewClockPending {
-            pendingPreviewSeek = seek
-            return
-        }
-        let revision = previewRevision
+        seekIntent &+= 1
+        let intent = seekIntent
         Task { [weak self] in
-            await self?.applyPreviewSeek(seek, revision: revision)
+            guard let self, isCurrentSeek(intent) else { return }
+            let installed = preview.installedTimeline ?? origin
+            let target = origin.seekTime(edited, on: installed)
+            do {
+                try await preview.seek(to: target, exact: true)
+                guard isCurrentSeek(intent) else { return }
+                let current = preview.installedTimeline ?? installed
+                playhead = current == installed ? target : preview.editedTime
+                sourceTime = current == origin && current == installed ? source : current.sourceTime(playhead)
+                if let stop {
+                    previewStop = origin.seekTime(stop, on: current, rangeEnd: true)
+                    previewStopClock = current
+                }
+                if play, let previewStop, previewStop > playhead { preview.play(); isPlaying = preview.isPlaying }
+            } catch is CancellationError {} catch {
+                guard isCurrentSeek(intent) else { return }
+                let message = await app.safeError(error, context: .preview)
+                if isCurrentSeek(intent) { previewError = message }
+            }
         }
     }
 
-    private func applyPreviewSeek(_ seek: PreviewSeek, revision: UInt64) async {
-        guard revision == previewRevision, !previewClockPending, !isLeaving, !cacheLeaseEnded else { return }
-        do {
-            try await preview.seek(to: seek.edited, exact: true)
-            guard revision == previewRevision, !Task.isCancelled else { return }
-            playhead = seek.edited; sourceTime = seek.source
-            if let stop = seek.stop { previewStop = stop }
-            if seek.play { preview.play(); isPlaying = preview.isPlaying }
-        } catch is CancellationError {} catch {
-            let message = await app.safeError(error, context: .preview)
-            if revision == previewRevision { previewError = message }
-        }
+    private func isCurrentSeek(_ intent: UInt64) -> Bool {
+        seekIntent == intent && !Task.isCancelled && !isLeaving && !cacheLeaseEnded
+    }
+
+    private func previewStopOnInstalledClock() -> Double? {
+        guard let stop = previewStop, let clock = previewStopClock, let installed = preview.installedTimeline,
+              clock != installed else { return previewStop }
+        let mapped = clock.seekTime(stop, on: installed, rangeEnd: true)
+        let armed = previewStopArmed
+        previewStop = mapped; previewStopClock = installed; previewStopArmed = armed
+        return mapped
     }
     func transport(_ key: String, shift: Bool = false) {
         if recordingAuditionTask != nil { stopRecordingAudition(); return }
@@ -1801,12 +1800,13 @@ struct EditorRenderSnapshot {
         switch key.lowercased() {
         case " ":
             // Space is plain playback: it ends a Play range or P stop, as on Windows.
+            seekIntent &+= 1
             previewStop = nil
             if shift, let word = words.first(where: { selectedWordIDs.contains($0.id) }) { seek(source: word.start) }
             if wasPlaying { preview.pause() } else { preview.play() }
             isPlaying = preview.isPlaying
         case "j": seek(source: max(0, sourceTime - 3))
-        case "k": preview.pause(); isPlaying = false; playbackRate = 1; previewStop = nil
+        case "k": seekIntent &+= 1; preview.pause(); isPlaying = false; playbackRate = 1; previewStop = nil
         case "l": playbackRate = wasPlaying ? (playbackRate == 1 ? 1.5 : 2) : 1; preview.play(); nativePreview?.player.rate = playbackRate; isPlaying = preview.isPlaying
         case "p": if let word = words.first(where: { selectedWordIDs.contains($0.id) }), let last = words.last(where: { selectedWordIDs.contains($0.id) }) { seek(source: max(0, word.start - 2), stop: min(sourceDuration, last.end + 2)); preview.play(); isPlaying = preview.isPlaying }
         case "c", "\r": beginCorrection()
@@ -2009,7 +2009,6 @@ struct EditorRenderSnapshot {
     func reloadPreview() async { await updatePreview(load: true) }
     func updatePreview(load: Bool) async {
         guard mediaResolved else { return }
-        previewClockPending = true
         previewRevision &+= 1
         let revision = previewRevision
         let snapshot = renderSnapshot()
@@ -2023,15 +2022,10 @@ struct EditorRenderSnapshot {
                 (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
             }
             previewError = nil
-            previewClockPending = false
-            if let seek = pendingPreviewSeek {
-                pendingPreviewSeek = nil
-                await applyPreviewSeek(seek, revision: revision)
-            }
         } catch is CancellationError {} catch {
             guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
-            pendingPreviewSeek = nil
-            preview.close(); isPlaying = false; previewStop = nil
+            if load || preview.installedTimeline == nil { preview.close() } else { preview.pause() }
+            isPlaying = false; previewStop = nil
             stagedTimelineDucking = nil
             let message = await app.safeError(error, context: .preview)
             guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }

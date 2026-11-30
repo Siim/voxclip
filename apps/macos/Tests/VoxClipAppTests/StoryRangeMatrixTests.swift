@@ -11,7 +11,7 @@ private actor MatrixSettings: SettingsStore {
     func flush() async throws {}
 }
 
-/// A preview that only keeps where the model seeks it. Its seek never suspends, so a seek lands in one turn. `report`
+/// A preview that only keeps where the model seeks it. Ordinarily a seek lands in one turn. `report`
 /// sends where the last seek landed as the app's previews do once it lands: the output time, and the take time
 /// `timeline` plays there (at the output's end, the take's end).
 @MainActor private final class MatrixPreview: PreviewEngine {
@@ -21,19 +21,54 @@ private actor MatrixSettings: SettingsStore {
     private(set) var editedTime = 0.0
     private(set) var seeks = 0
     private(set) var seekTimeline: RenderTimeline?
-    var beforeUpdate: (() async -> Void)?
+    private var completedSeek = 0
+    private var seekWaiter: (target: Int, completion: Bool, result: CheckedContinuation<Bool, Never>)?
+    private var blockedSeek: CheckedContinuation<Void, Never>?
+    var holdNextSeek = false
+    var beforeUpdate: (() async throws -> Void)?
     /// Unbuffered: an event is taken only while the model waits for one, so once a later event is taken the model has
     /// handled the one before it. A fixed number of turns was not enough on a loaded CI runner (run 46225335666): a
     /// report handled late overwrote the playhead a later seek had set.
     init() { (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(0)) }
-    func load(_ request: RenderRequest) async throws {}
+    func load(_ request: RenderRequest) async throws { timeline = request.timeline }
     func update(_ request: RenderRequest) async throws {
-        await beforeUpdate?()
+        try await beforeUpdate?()
+        if let timeline { editedTime = timeline.carry(editedTime, to: request.timeline) }
         timeline = request.timeline
     }
     var timeline: RenderTimeline?
+    var installedTimeline: RenderTimeline? { timeline }
     func seek(to editedTime: Double, exact: Bool) async throws {
-        self.editedTime = editedTime; seekTimeline = timeline; seeks += 1
+        seeks += 1
+        let current = seeks
+        seekTimeline = timeline
+        signalSeek(current, completion: false)
+        if holdNextSeek {
+            holdNextSeek = false
+            await withCheckedContinuation { blockedSeek = $0 }
+        }
+        if current == seeks { self.editedTime = editedTime }
+        completedSeek = current
+        signalSeek(current, completion: true)
+    }
+    func releaseSeek() { blockedSeek?.resume(); blockedSeek = nil }
+    func waitForSeek(_ target: Int, completion: Bool = true) async -> Bool {
+        if completion ? completedSeek == target : seeks >= target { return true }
+        let timeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            self?.finishSeekWait(false)
+        }
+        defer { timeout.cancel() }
+        return await withCheckedContinuation { seekWaiter = (target, completion, $0) }
+    }
+    private func signalSeek(_ target: Int, completion: Bool) {
+        guard seekWaiter?.target == target, seekWaiter?.completion == completion else { return }
+        finishSeekWait(true)
+    }
+    private func finishSeekWait(_ matched: Bool) {
+        let waiter = seekWaiter
+        seekWaiter = nil
+        waiter?.result.resume(returning: matched)
     }
     /// Sends the report and returns once the model has handled it: a no-op frame after it is taken only then.
     func report() async {
@@ -41,7 +76,8 @@ private actor MatrixSettings: SettingsStore {
         await deliver(.frame(PreviewFrame(size: PixelSize(width: 1, height: 1), rgba: Data(count: 4), time: editedTime)))
     }
     private func deliver(_ event: PreviewEvent) async {
-        for _ in 0..<1_000_000 {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline {
             if case .enqueued = continuation.yield(event) { return }
             await Task.yield()
         }
@@ -49,7 +85,7 @@ private actor MatrixSettings: SettingsStore {
     }
     func play() { isPlaying = true }
     func pause() { isPlaying = false }
-    func close() { continuation.finish() }
+    func close() { timeline = nil; continuation.finish() }
 }
 
 /// One story clip: source parts played in `order`, touching in the take or apart (the words between them cut), with the
@@ -208,11 +244,7 @@ private struct MatrixPart {
     }
 
     private func landed(after seeks: Int) async -> Bool {
-        for _ in 0..<200 {
-            if engine.seeks > seeks { return true }
-            await Task.yield()
-        }
-        return false
+        await engine.waitForSeek(seeks + 1)
     }
 
     /// Play range: it seeks to `expected.start` and stops at `expected.stop` on the output, both inside `within`.
@@ -228,9 +260,7 @@ private struct MatrixPart {
         model.previewStop = nil
         let seeks = engine.seeks
         model.playTimelineRange()
-        var stop = model.previewStop
-        for _ in 0..<200 where stop == nil { await Task.yield(); stop = model.previewStop }
-        guard let stop, engine.seeks > seeks else { fail("\(label): Play range did not start (\(model.timelinePlayRangeReason ?? "no reason"))"); return }
+        guard await landed(after: seeks), let stop = model.previewStop else { fail("\(label): Play range did not start (\(model.timelinePlayRangeReason ?? "no reason"))"); return }
         let start = engine.editedTime, tolerance = 2 * sample
         if abs(start - expected.start) > tolerance || abs(stop - expected.stop) > tolerance {
             fail("\(label): Play range \(start)–\(stop), expected \(expected.start)–\(expected.stop)")
@@ -546,8 +576,8 @@ private struct MatrixPart {
 /// window, a preview that only records seeks and reports where they landed.
 @Suite("Story range matrix", .serialized, .offlineFixtures)
 @MainActor struct StoryRangeMatrixTests {
-    @Test(arguments: ["full take", "clip", "story"])
-    func seeksAfterCutWaitForTheNewPreviewClock(_ scope: String) async throws {
+    @Test(arguments: ["full take", "clip", "story"], [false, true])
+    func seeksAfterCutUseTheInstalledPreviewClock(_ scope: String, end: Bool) async throws {
         let layout = MatrixLayout(order: [1, 0], touching: true, rate: 48_000, shift: 0)
         var project = project(try project(), layout)
         if scope == "clip" {
@@ -560,30 +590,91 @@ private struct MatrixPart {
         let model = EditorModel(document: VoxClipDocument(project: project, demo: true), app: try app(), preview: engine)
         defer { model.close() }
         await model.start()
-        engine.timeline = model.renderTimeline
-
-        for end in [false, true] {
-            let previous = try #require(engine.timeline)
-            let previousSeeks = engine.seeks
-            model.apply(.cutSelection(ids: [end ? "t16" : "t15"]), name: "Cut word")
-            let next = try #require(model.renderTimeline)
-            try #require(next.duration < previous.duration)
-            let click = next.duration * 0.8
-            engine.beforeUpdate = {
-                if end { model.seekTimelineBoundary(end: true) }
-                await engine.report()
-                #expect(engine.seeks == previousSeeks)
+        let previous = try #require(engine.timeline)
+        let seek = engine.seeks + 1
+        model.apply(.cutSelection(ids: ["t15"]), name: "Cut word")
+        let next = try #require(model.renderTimeline)
+        try #require(next.duration < previous.duration)
+        let click = next.duration * 0.8
+        let boundarySource = model.scopeBounds.map { model.words[$0.upperBound].end } ?? model.sourceDuration
+        let expectedEnd = scope == "story" ? next.duration : next.mapTime(boundarySource)
+        let expected = end ? expectedEnd : click
+        let source = next.sourceTime(expected)
+        engine.beforeUpdate = { [weak engine] in
+            guard let engine else { return }
+            if end { model.seekTimelineBoundary(end: true) }
+            if await engine.waitForSeek(seek, completion: false) {
+                #expect(engine.seekTimeline == previous)
+                #expect(abs(previous.sourceTime(engine.editedTime) - source) <= 1 / previous.sampleRate)
+            } else {
+                Issue.record("The seek did not dispatch while the previous plan was installed")
             }
-            if !end { model.seekTimeline(click, on: .edited, exact: true) }
-            await model.waitForPendingPreviewForAudit()
-            engine.beforeUpdate = nil
-            #expect(engine.seeks == previousSeeks + 1)
-            #expect(engine.seekTimeline == next)
-            let endTime = model.scopeBounds.map { model.words[$0.upperBound].end } ?? model.sourceDuration
-            let expectedEnd = scope == "story" ? next.duration : next.mapTime(endTime)
-            let expected = end ? expectedEnd : click
-            #expect(abs(engine.editedTime - expected) < 1e-6)
         }
+        if !end { model.seekTimeline(click, on: .edited, exact: true) }
+        await model.waitForPendingPreviewForAudit()
+        engine.beforeUpdate = nil
+        #expect(engine.seeks == seek)
+        #expect(engine.timeline == next)
+        #expect(abs(engine.editedTime - expected) <= 1 / next.sampleRate)
+    }
+
+    @Test(arguments: ["new seek", "K", "leave"])
+    func interruptedPlayRangeDoesNotResume(_ interruption: String) async throws {
+        let engine = MatrixPreview()
+        let base = try project()
+        let model = EditorModel(document: VoxClipDocument(project: base, demo: true), app: try app(), preview: engine)
+        defer { engine.releaseSeek(); model.close() }
+        await model.start()
+        model.timelineRange = TimelineRange(recording: nil, start: 2, end: 3)
+        engine.holdNextSeek = true
+        let firstSeek = engine.seeks + 1
+        model.playTimelineRange()
+        try #require(await engine.waitForSeek(firstSeek, completion: false))
+
+        switch interruption {
+        case "new seek":
+            model.seekTimeline(4, on: .edited, exact: true)
+            try #require(await engine.waitForSeek(firstSeek + 1))
+        case "K": model.transport("k")
+        default: model.isLeaving = true
+        }
+        engine.releaseSeek()
+        try #require(await engine.waitForSeek(firstSeek))
+        #expect(!engine.isPlaying)
+        #expect(model.previewStop == nil)
+        if interruption == "new seek" { #expect(model.playhead == 4) }
+    }
+
+    @Test(arguments: [true, false])
+    func seeksStillClampToTheNearestKeptTimeAfterAnInstallFails(_ nearEarlier: Bool) async throws {
+        let engine = MatrixPreview()
+        var base = try project()
+        base.edits = ProjectEdits()
+        let model = EditorModel(document: VoxClipDocument(project: base, demo: true), app: try app(), preview: engine)
+        defer { model.close() }
+        await model.start()
+        model.apply(.cutSelection(ids: ["t15"]), name: "Cut word")
+        await model.waitForPendingPreviewForAudit()
+        let installed = try #require(engine.installedTimeline)
+        let pieces = TimelinePieces(installed).pieces(on: .source)
+        let earlier = try #require(pieces.last { $0.source.upperBound < 15.4 })
+        let later = try #require(pieces.first { $0.source.lowerBound > 15.4 })
+        let gap = later.source.lowerBound - earlier.source.upperBound
+        let source = earlier.source.upperBound + gap * (nearEarlier ? 0.25 : 0.75)
+        let sample = 1 / installed.sampleRate
+        let expected = nearEarlier ? earlier.edited.upperBound - sample : later.edited.lowerBound
+
+        engine.beforeUpdate = { throw VoxClipError.decodeFailed("Preview failed to update") }
+        model.apply(.restoreSelection(ids: ["t15"]), name: "Restore word")
+        await model.waitForPendingPreviewForAudit()
+        try #require(model.previewError != nil)
+        let desired = try #require(model.renderTimeline)
+        try #require(desired != installed)
+        let seek = engine.seeks + 1
+        model.seekTimeline(desired.mapTime(source), on: .edited, exact: true)
+        try #require(await engine.waitForSeek(seek))
+        #expect(engine.seekTimeline == installed)
+        #expect(abs(engine.editedTime - expected) < sample / 2)
     }
 
     @Test func everyGestureStaysInItsPartIsAFrameOrMoreAndPlaysWhatItMarks() async throws {
