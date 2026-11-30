@@ -170,7 +170,12 @@ public sealed partial class EditorPage : Page
                 RefreshSelectorBar();
                 Transcript.RefreshRecordingAvailability();
                 RefreshRecordingPlayback();
-                if (ready) { UpdateRewriteCommand(); UpdateShellChrome(); }
+                if (ready)
+                {
+                    UpdateRewriteCommand();
+                    if (shellInitialized) UpdateShellChrome();
+                    else { UpdateExport(); UpdateMakeItCommand(); }
+                }
                 if (waveformMedia is not null && ViewModel.HasSeveralRecordings) RequestWaveform();
             }
         };
@@ -418,7 +423,11 @@ public sealed partial class EditorPage : Page
             return;
         }
         // A compositor failure is the preview's, not the video's: the stage says so, with Reload Preview (design §5.4.4 g).
-        if (PreviewFailureReasons.Of(exception) is not null) { previewStage.LoadFailed(exception, UiError.Message(exception, "Preview")); return; }
+        if (recordingPlaybackRebinding || PreviewFailureReasons.Of(exception) is not null)
+        {
+            previewStage.LoadFailed(exception, UiError.Message(exception, "Preview"));
+            return;
+        }
         // The video itself can't be read (§5.4.4 f): the stand-in and the transcript's notice say so, not the preview-failed line.
         previewStage.Cleared();
         ViewModel.SetMediaUnavailable(true);
@@ -641,6 +650,7 @@ public sealed partial class EditorPage : Page
             CaptionDrag.Update(snapshot.Captions, preview.Position.EditedTime);
             Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
             if (clipChanged && previewClipId is not null) await SourceTransportAsync(token => preview.SeekAsync(0, true, token));
+            recordingPlaybackRebinding = false;
         }
         catch (Exception exception)
         {
@@ -652,7 +662,7 @@ public sealed partial class EditorPage : Page
             if (!disposed) PreviewImage.Source = null;
             PreviewFailed(exception);
         }
-        finally { recordingPlaybackRebinding = false; UpdateRecordingPlayback(); previewChanges.Release(); }
+        finally { UpdateRecordingPlayback(); previewChanges.Release(); }
     }
     /// <summary>Seeks the preview to <paramref name="source"/>, or to <paramref name="edited"/> when the timeline seeked on a story's
     /// Edited axis.</summary>

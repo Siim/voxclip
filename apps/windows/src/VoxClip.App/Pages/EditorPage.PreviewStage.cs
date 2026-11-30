@@ -23,8 +23,9 @@ public sealed partial class EditorPage
         ViewModel.RecordingReference(source.ContentKey) is { } reference &&
         ViewModel.ResolvedRecordingPath(reference) != source.Path) == true;
 
-    private string? RecordingPlaybackHold => ViewModel.PlaybackRecordingReason ??
-        (recordingPlaybackRebinding || BoundRecordingChanged ? "Rebinding the original recording…" : null);
+    internal string? RecordingPlaybackHold => ViewModel.PlaybackRecordingReason ??
+        (recordingPlaybackRebinding || BoundRecordingChanged
+            ? previewStage.PreviewError ?? "Rebinding the original recording…" : null);
 
     private void RefreshRecordingPlayback()
     {
@@ -50,6 +51,7 @@ public sealed partial class EditorPage
     {
         if (disposed) return;
         var reason = RecordingPlaybackHold;
+        Transcript.RecordingPlaybackHold = reason;
         PreviewPlay.IsEnabled = PlayFromHereCommand.IsEnabled = reason is null;
         ToolTipService.SetToolTip(PreviewPlay, reason ?? PlaybackPresentation.Hint(preview?.Position.IsPlaying == true));
         foreach (var button in new FrameworkElement[] { PreviewPlay, PlayFromHereCommand, PreviewCutCommand })

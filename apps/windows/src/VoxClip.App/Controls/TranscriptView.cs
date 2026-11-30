@@ -117,6 +117,7 @@ public sealed partial class TranscriptView : UserControl
     public event EventHandler? SeekRequested;
     public event EventHandler? MakeClipRequested;
     public event EventHandler? PlayRequested;
+    internal string? RecordingPlaybackHold { get; set; }
     public event EventHandler? PreviewCutRequested;
     public event EventHandler? RewriteRequested;
     private EventHandler? unsupportedInsertionSubscriber;
@@ -550,7 +551,7 @@ public sealed partial class TranscriptView : UserControl
 #endif
         Add("Restore", () => model?.CutSelection(true));
         Add("Correct spelling…", BeginCorrection);
-        var playbackReason = model?.PlaybackRecordingReason;
+        var playbackReason = RecordingPlaybackHold ?? model?.PlaybackRecordingReason;
         Add("Play from here", () => { if (contextIndex >= 0) model?.Select(contextIndex); PlayRequested?.Invoke(this, EventArgs.Empty); },
             model is { IsReadOnly: false, Busy: false } && playbackReason is null, reason: playbackReason);
         Add("Preview This Cut", () => PreviewCutRequested?.Invoke(this, EventArgs.Empty), model?.CanPreviewCut == true, "P", playbackReason);
