@@ -137,7 +137,7 @@ public sealed partial class TimelineView : UserControl
     private bool wordAnchored;
     /// <summary>A Shift+press with a range or words: a click extends them on release; a 3 epx move makes it the Shift+drag scrub.</summary>
     private bool extendPending;
-    private TimelineExactRange? scrubRange;
+    private TimelineScrubRange? scrubRange;
     private readonly TextBlock videoName = new() { FontSize = 9, IsHitTestVisible = false, TextTrimming = TextTrimming.CharacterEllipsis };
     private TimelineTrackGeometry metrics = TimelineLayout.Tracks(1);
     private TimelineWaveform? envelope;
@@ -679,7 +679,7 @@ public sealed partial class TimelineView : UserControl
         scrubOrigin = model.SourceTime;
         scrubOriginEdited = story?.PreviewClock is { } clock && Edited ? (DisplayedPlayhead, clock) : null;
         scrubSelection = model.HasSelection ? (model.SelectionStart, model.SelectionEnd) : null;
-        scrubRange = model.ExactRange;
+        scrubRange = model.CaptureScrubRange();
         // The ruler only scrubs; Ctrl+drag on the tracks selects: words with Snap on, else an exact range.
         scrubbing = true; selecting = control && !ruler && model.Words.Count > 0;
         selectAnchor = view.Time(point.X, track.ActualWidth); selectOrigin = point; selectMoved = false; wordAnchored = false;

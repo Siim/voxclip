@@ -803,7 +803,7 @@ public sealed class TimelinePrecisionTests
     {
         var (model, plan, _, story, parts) = Story(0.025, 48000, "BA");
         Assert.True(model.SetExactRangeByDrag(0, 0.004, story.Duration(true), time => story.SourceAt(time, true), true, plan.SampleRate, story));
-        var saved = Assert.IsType<TimelineExactRange>(model.ExactRange);
+        var saved = Assert.IsType<TimelineScrubRange>(model.CaptureScrubRange());
         var original = Assert.NotNull(model.ExactRangeSource);
         Assert.Equal(parts[0].Start, original.Start, 9);
         Assert.Equal(Frame, original.End - original.Start, 9);
@@ -811,8 +811,37 @@ public sealed class TimelinePrecisionTests
         Assert.True(model.ClearExactRange());
         model.RestoreExactRange(saved);
 
-        Assert.Equal(saved, model.ExactRange);
+        Assert.Equal(saved.Range, model.ExactRange);
         Assert.Equal(original, model.ExactRangeSource);
+    }
+
+    [Theory]
+    [InlineData("trim")]
+    [InlineData("undo")]
+    [InlineData("scope")]
+    public void EscDoesNotRestoreAnExactRangeAfterTheProjectChangesDuringAScrub(string change)
+    {
+        var (model, _, _) = TouchingReverseStory();
+        void TrimFirstPart()
+        {
+            var part = model.ClipParts[0];
+            Assert.True(model.SelectPart(part.Id));
+            model.Nudge(Assert.Single(model.Clips), start: true, delta: 1);
+            Assert.Equal(part.First + 1, model.ClipParts[0].First);
+        }
+
+        if (change == "undo") TrimFirstPart();
+        Assert.True(model.SetExactRange(26.3, 27.2, 26.5));
+        var saved = Assert.IsType<TimelineScrubRange>(model.CaptureScrubRange());
+        Assert.True(model.ClearExactRange());
+
+        if (change == "trim") TrimFirstPart();
+        else if (change == "undo") model.Undo();
+        else Assert.True(model.SetScope(null));
+        Assert.NotSame(saved.Project, model.Project);
+        model.RestoreExactRange(saved);
+
+        Assert.Null(model.ExactRange);
     }
 
     /// <summary>Parts A (words 10–12), B (20–22) and C (30–32) play B, A, C: a word selection from A to C keeps B too, which plays first,
