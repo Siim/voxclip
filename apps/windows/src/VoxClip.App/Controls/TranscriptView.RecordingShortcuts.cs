@@ -117,7 +117,7 @@ public sealed partial class TranscriptView
             if (copy is not null) row.Children.Add(Ui.Text(copy, "HelperText"));
             if ((reason ?? editReason) is { } disabled) row.Children.Add(Ui.Text(disabled, "HelperText"));
             if (current.RecordingUnavailable(take.Key) is not null)
-                row.Children.Add(Ui.Button("Locate…", () => LocateRecordingRequested?.Invoke(take.Key)));
+                row.Children.Add(RecordingShortcutRow.Locate(current, take.Key, () => LocateRecordingRequested?.Invoke(take.Key)));
             var border = new Border { Child = row, Padding = new(6), CornerRadius = new(4) };
             rows.Add(take.Key, border);
             host.Children.Add(border);

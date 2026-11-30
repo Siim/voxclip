@@ -16,6 +16,14 @@ internal static class RecordingShortcutRow
         return button;
     }
 
+    internal static Button Locate(EditorViewModel model, string key, Action locate)
+    {
+        var reason = model.RecordingLocateDisabledReason(key);
+        var button = Action("Locate…", locate, reason);
+        ToolTipService.SetToolTip(button, reason ?? "Locate the original recording.");
+        return button;
+    }
+
     internal static string Time(EditorViewModel model, string first, string last, ProjectClock.Region region)
     {
         var offset = (double)region.OffsetSamples / model.RecordingClock!.SampleRate;
@@ -49,7 +57,7 @@ internal static class RecordingShortcutRow
         row.Children.Add(Action("Insert There", () => model.InsertRecordingLine(run), reason ?? editReason));
         if (after is null) row.Children.Add(Action("Insert at End", () => model.InsertRecordingLine(run, atEnd: true), model.RecordingSoloDisabledReason(run, atEnd: true) ?? editReason));
         if (reason is not null || editReason is not null) row.Children.Add(Ui.Text(reason ?? editReason!, "HelperText"));
-        if (missing is not null) row.Children.Add(Ui.Button("Locate…", () => locate(run.Key)));
+        if (missing is not null) row.Children.Add(Locate(model, run.Key, () => locate(run.Key)));
         return row;
     }
 }

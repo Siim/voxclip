@@ -158,12 +158,21 @@ public sealed partial class EditorPage : Page
         {
             if (args.PropertyName == nameof(EditorViewModel.CanExport)) UpdateExport();
             if (args.PropertyName == nameof(EditorViewModel.IsReadOnly)) { UpdateAiTag(); SizeStage(); }
-            if (args.PropertyName == nameof(EditorViewModel.Project) && waveformMedia is not null && waveformMedia != ViewModel.Project.Media)
-                RequestWaveform();
+            if (args.PropertyName == nameof(EditorViewModel.Project))
+            {
+                if (!demo && recordingMediaInput != ViewModel.Project.Media) RefreshRecordingMedia();
+                if (waveformMedia is not null && waveformMedia != ViewModel.Project.Media) RequestWaveform();
+            }
             if (args.PropertyName is nameof(EditorViewModel.Busy) or nameof(EditorViewModel.CanFindClips)) UpdateFindClips();
             if (args.PropertyName is nameof(EditorViewModel.TranscriptRecordingView) or nameof(EditorViewModel.Busy)) RefreshSelectorBar();
+            if (args.PropertyName == nameof(EditorViewModel.RecordingMediaRevision))
+            {
+                RefreshSelectorBar();
+                Transcript.RefreshRecordingAvailability();
+                if (waveformMedia is not null && ViewModel.HasSeveralRecordings) RequestWaveform();
+            }
         };
-        ViewModel.IsRecordingMissing = source => !File.Exists(RecordingPath(source));
+        if (!demo) await RefreshRecordingMediaAsync(ct);
         RefreshSelectorBar();
         Untranscribed.Visibility = ViewModel.HasTranscript ? Visibility.Collapsed : Visibility.Visible;
         UpdateFindClips();
@@ -237,12 +246,6 @@ public sealed partial class EditorPage : Page
                 await preview.DisposeAsync();
                 preview = null;
                 PreviewImage.Source = null;
-                // A compositor failure is the preview's, not the video's: the stage says so, with Reload Preview (design §5.4.4 g).
-                if (PreviewFailureReasons.Of(exception) is not null) { previewStage.LoadFailed(exception, UiError.Message(exception, "Preview")); return; }
-                PreviewStandIn.Visibility = Visibility.Visible;
-                ViewModel.SetMediaUnavailable(true);
-                LocateMedia.Visibility = Visibility.Visible;
-                captions?.MediaUnavailable();
                 PreviewFailed(exception);
                 return;
             }
@@ -282,7 +285,8 @@ public sealed partial class EditorPage : Page
             else
             {
                 var clock = ProjectClock.Build(project);
-                var paths = await RecordingRendering.AvailableAsync(project, App.Services.Projects, owner.ProjectPath ?? source.Path, request.Token);
+                var paths = await RecordingRendering.AvailableAsync(project, App.Services.Projects,
+                    owner.ProjectPath ?? source.Path, request.Token, source.Path);
                 if (!disposed && !request.IsCancellationRequested && ReferenceEquals(waveformRequest, request)) Timeline.SetRecordingMedia(paths);
                 const double bucketSeconds = .05;
                 var samples = new float[checked((int)Math.Ceiling(clock.TotalSamples / (clock.SampleRate * bucketSeconds)))];
@@ -353,7 +357,11 @@ public sealed partial class EditorPage : Page
                 state.Transcript.Language, voice?.Prepared.OutputPlan.Duration ?? plan.Duration), new HarfBuzzGlyphShaper(), null, ct);
         var snapshot = new ComposeSnapshot(source, plan, captions, output) { VoiceLab = voice, Clip = clip };
         snapshot = voice?.CaptureSnapshot(snapshot) ?? snapshot;
-        snapshot = await RecordingRendering.BindAsync(project, snapshot, App.Services.Projects, owner.ProjectPath ?? source.Path, ct);
+        var projectPath = owner.ProjectPath ?? source.Path;
+        var recordingMedia = !demo && project.Media.SpokenSources is { Count: > 0 }
+            ? await ViewModel.RefreshRecordingMediaAsync(App.Services.Projects, projectPath, source.Path, ct, project) : null;
+        snapshot = await Task.Run(() => RecordingRendering.BindAsync(project, snapshot, App.Services.Projects,
+            projectPath, ct, recordingMedia), ct);
         // Screen recordings placed over this scope replace the picture there, upright (doc/spec/context-demo.md, design §6.9).
         return snapshot with
         {
@@ -395,19 +403,22 @@ public sealed partial class EditorPage : Page
     }
     private void PlaybackFaulted(object? sender, Exception exception)
     {
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            if (disposed) return;
-            // A frame the compositor couldn't finish already put its line on the stage; the video itself is fine.
-            if (PreviewFailureReasons.Of(exception) is not null) previewStage.LoadFailed(exception, UiError.Message(exception, "Preview"));
-            else PreviewFailed(exception);
-        });
+        DispatcherQueue.TryEnqueue(() => PreviewFailed(exception));
     }
     private void PreviewFailed(Exception exception)
     {
         if (disposed) return;
+        if (ViewModel.TryReportMissingPreviewRecording(exception))
+        {
+            previewStage.Cleared();
+            PreviewImage.Source = null;
+            RefreshRecordingMedia();
+            return;
+        }
+        // A compositor failure is the preview's, not the video's: the stage says so, with Reload Preview (design §5.4.4 g).
+        if (PreviewFailureReasons.Of(exception) is not null) { previewStage.LoadFailed(exception, UiError.Message(exception, "Preview")); return; }
         // The video itself can't be read (§5.4.4 f): the stand-in and the transcript's notice say so, not the preview-failed line.
-        previewStage?.Cleared();
+        previewStage.Cleared();
         ViewModel.SetMediaUnavailable(true);
         mediaState = EditorMediaState.Corrupt;
         PreviewImage.Source = null;
@@ -632,8 +643,8 @@ public sealed partial class EditorPage : Page
             if (presenter is not null) { await presenter.DisposeAsync(); presenter = null; }
             else if (preview is not null) await preview.DisposeAsync();
             preview = null;
-            if (!disposed && PreviewFailureReasons.Of(exception) is not null) { PreviewImage.Source = null; previewStage.LoadFailed(exception, UiError.Message(exception, "Preview")); }
-            else if (!disposed) { PreviewImage.Source = null; PreviewStandIn.Visibility = Visibility.Visible; PreviewFailed(exception); }
+            if (!disposed) PreviewImage.Source = null;
+            PreviewFailed(exception);
         }
         finally { previewChanges.Release(); }
     }

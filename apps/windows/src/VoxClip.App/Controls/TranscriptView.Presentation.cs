@@ -74,6 +74,8 @@ public sealed partial class TranscriptView
         return (model.Index(active.Clip.StartWordId), model.Index(active.Clip.EndWordId), active.IsSuggested);
     }
 
+    internal void RefreshRecordingAvailability() => RebuildRealized();
+
     private void RebuildRealized()
     {
         foreach (var pair in realized.ToArray()) PrepareParagraph(pair.Key, pair.Value.Item);

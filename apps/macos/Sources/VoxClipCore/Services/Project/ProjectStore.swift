@@ -7,6 +7,15 @@ public protocol ProjectStore: Sendable {
     func resolveSource(for project: Project, projectURL: URL) async throws -> URL
 }
 
+public enum RecordingMediaResolution: Equatable, Sendable {
+    case found(URL), changed, missing
+
+    public var url: URL? {
+        if case .found(let url) = self { return url }
+        return nil
+    }
+}
+
 public actor JSONProjectStore: ProjectStore {
     public private(set) var loadWarnings: [String] = []
     private let logger: any Logger
@@ -163,16 +172,34 @@ public actor JSONProjectStore: ProjectStore {
     }
 
     public static func recordingURL(_ reference: MediaReference, beside primary: URL, projectURL: URL? = nil) -> URL? {
+        resolveRecording(reference, beside: primary, projectURL: projectURL).url
+    }
+
+    public static func resolveRecording(_ reference: MediaReference, beside primary: URL, projectURL: URL? = nil,
+                                        checking: (URL, MediaReference) -> RecordingMediaResolution = recordingIdentity) -> RecordingMediaResolution {
         let original = URL(fileURLWithPath: reference.absolutePath)
         var candidates = [original]
         if let relative = reference.relativePath, let projectURL {
             candidates.append(projectURL.deletingLastPathComponent().appendingPathComponent(relative))
         }
         candidates.append(primary.deletingLastPathComponent().appendingPathComponent(original.lastPathComponent))
-        return candidates.first { candidate in
-            let size = try? candidate.resourceValues(forKeys: [.fileSizeKey]).fileSize
-            return size.map(Int64.init) == reference.sizeBytes && (try? contentKey(for: candidate)) == reference.contentKey
+        var seen: Set<String> = []
+        var unresolved: RecordingMediaResolution = .missing
+        for candidate in candidates where seen.insert(candidate.standardizedFileURL.path).inserted {
+            switch checking(candidate, reference) {
+            case .found: return .found(candidate)
+            case .changed: unresolved = .changed
+            case .missing: break
+            }
         }
+        return unresolved
+    }
+
+    public static func recordingIdentity(at url: URL, matching reference: MediaReference) -> RecordingMediaResolution {
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize else { return .missing }
+        guard Int64(size) == reference.sizeBytes else { return .changed }
+        guard let key = try? contentKey(for: url) else { return .missing }
+        return key == reference.contentKey ? .found(url) : .changed
     }
 
     public func relink(_ project: Project, to sourceURL: URL, probe: MediaProbeResult, confirmedDifferent: Bool = false) async throws -> Project {

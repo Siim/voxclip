@@ -51,7 +51,7 @@ import VoxClipCore
                 }
                 if let missing {
                     Text(missing).foregroundStyle(.secondary)
-                    Button("Locate…") { editor.locateRecording(region) }
+                    RecordingLocateButton(editor: editor, region: region)
                 } else if after == nil {
                     Text(quote.map { "\($0) isn't in \(editor.scopeName(editor.activeClip?.id)). Insert it at the end, then move it." }
                          ?? "This line has no match in \(editor.scopeName(editor.activeClip?.id)). Insert it at the end, then move it.")
@@ -161,7 +161,7 @@ enum RecordingVersionKey: Equatable {
             if let reason { Text(reason).foregroundStyle(.secondary) }
             if let missing {
                 Text(missing).foregroundStyle(.secondary)
-                Button("Locate…") { editor.locateRecording(region) }
+                RecordingLocateButton(editor: editor, region: region)
             }
         }
         .padding(6)

@@ -121,7 +121,7 @@ public struct ProjectClock: Sendable, Equatable {
         var previousPrefix = 1
         var keys: Set<String> = [media.source.contentKey]
         var ids = Set(project.transcript?.words.map(\.id) ?? [])
-        for source in sources {
+        for (index, source) in sources.enumerated() {
             guard keys.insert(source.sourceKey).inserted,
                   ProjectValidation.matches(source.sourceKey, "[a-f0-9]{64}"),
                   media.additionalSources.filter({ $0.contentKey == source.sourceKey }).count == 1,
@@ -133,7 +133,7 @@ public struct ProjectClock: Sendable, Equatable {
             end = ceil(end) + 1
             try ProjectValidation.require(source.offsetSeconds <= Int(Int32.max) && offset >= end && reference.durationSeconds > 0 &&
                 validSamples(offset + reference.durationSeconds, rate: rate) != nil, "Invalid spoken recording offset or duration")
-            try ProjectValidation.text(source.label, max: 24)
+            try ProjectValidation.text(source.label, max: 24, at: "media/spokenSources/\(index)/label")
             try ProjectValidation.require(source.gainDb.map { (-12...12).contains($0) } ?? true, "Invalid spoken recording gain")
             var previousStart = -Double.infinity
             for word in source.transcript.words {

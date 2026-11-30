@@ -271,11 +271,16 @@ func musicFlagsRejectInvalidCombinationsBeforeOpeningInput(flags: [String], mess
     ("captionX", "captions/position/x: invalid value"),
     ("correctionKey", "edits/corrections: invalid value"),
     ("aiPart", "ai/results/0/clips/0/parts/0/endWordId: missing required field"),
+    ("aiScore", "ai/results/0/clips/0/score: invalid value"),
+    ("segmentPace", "voiceLab/segments/0/provenance/pace: invalid value"),
+    ("captionPick", "clipStyle/captionPicks/clip-1/styleId: invalid value"),
+    ("captionPickKey", "clipStyle/captionPicks: invalid value"),
 ])
 func cliReportsSafeProjectFieldErrors(_ defect: String, _ problem: String) throws {
     let directory = try cliDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
-    let data = try FixtureLoader.data("fixtures/story-clips/story-project.voxclip")
+    let fixture = defect == "segmentPace" ? "fixtures/voice-lab/passage-render-v3.voxclip" : "fixtures/story-clips/story-project.voxclip"
+    let data = try FixtureLoader.data(fixture)
     var project = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
     let privateContent = "project-private-content-marker"
     project["title"] = privateContent
@@ -286,6 +291,12 @@ func cliReportsSafeProjectFieldErrors(_ defect: String, _ problem: String) throw
         edits["corrections"] = ["bad\n\(privateContent)": "fixed"]
         project["edits"] = edits
     }
+    else if defect == "captionPick" || defect == "captionPickKey" {
+        // A key that is not a clip ID is never printed, even when it would fit a path segment.
+        let key = defect == "captionPick" ? "clip-1" : "-" + privateContent
+        project["clipStyle"] = ["preset": "auto", "captions": "auto", "music": "auto", "maxLengthSec": 60, "shapes": ["9:16"],
+                                "rewording": "off", "captionPicks": [key: ["styleId": privateContent + " x", "reason": ""]]] as [String: Any]
+    }
     else if defect == "aspect" || defect == "quality" {
         var settings = try #require(project["export"] as? [String: Any])
         settings[defect] = privateContent
@@ -294,10 +305,11 @@ func cliReportsSafeProjectFieldErrors(_ defect: String, _ problem: String) throw
         var captions = try #require(project["captions"] as? [String: Any])
         captions["position"] = defect == "captionY" ? ["x": 0.5] : ["x": 2, "y": 0.5]
         project["captions"] = captions
-    } else if defect == "aiPart" {
+    } else if defect == "aiPart" || defect == "aiScore" {
         let part = ["startWordId": "w1"]
-        let clip: [String: Any] = ["title": privateContent, "reason": "", "score": 8,
-                                   "startWordId": "w1", "endWordId": "w2", "parts": [part]]
+        var clip: [String: Any] = ["title": privateContent, "reason": "", "score": defect == "aiScore" ? 999 : 8,
+                                   "startWordId": "w1", "endWordId": "w2"]
+        if defect == "aiPart" { clip["parts"] = [part] }
         let result: [String: Any] = ["id": "result-1", "createdAt": try #require(project["createdAt"]),
                                      "provider": "codex", "model": privateContent, "preset": "best",
                                      "instructions": NSNull(), "language": NSNull(),
@@ -309,6 +321,12 @@ func cliReportsSafeProjectFieldErrors(_ defect: String, _ problem: String) throw
             voiceLab["assets"] = [["id": "asset-1", "kind": "audio", "file": "asset.wav",
                                    "sha256": String(repeating: "0", count: 64), "durationSeconds": privateContent,
                                    "sampleRate": 48000, "createdAt": try #require(project["createdAt"])]] as [[String: Any]]
+        } else if defect == "segmentPace" {
+            var segments = try #require(voiceLab["segments"] as? [[String: Any]])
+            var provenance = try #require(segments[0]["provenance"] as? [String: Any])
+            provenance["pace"] = 999
+            segments[0]["provenance"] = provenance
+            voiceLab["segments"] = segments
         } else {
             voiceLab.removeValue(forKey: defect)
         }

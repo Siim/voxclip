@@ -64,6 +64,7 @@ import VoxClipCore
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 Task { await shell.app.refreshMonthlySpend(); await shell.app.harnessSignIn.checkPending() }
+                if let editor = shell.editor, !editor.document.demo { Task { await editor.refreshRecordingMedia() } }
             }
     }
 }

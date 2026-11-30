@@ -105,8 +105,10 @@ public sealed class TimestampWireRuleTests
             Assert.Throws<JsonException>(() => ProjectRoundTrip(input));
             project["createdAt"] = input;
             var json = project.ToJsonString();
-            Assert.Throws<JsonException>(() => ProjectValidation.Validate(json));
-            Assert.Throws<VoxClipException>(() => ProjectSerialization.Deserialize(json));
+            var error = Assert.Throws<VoxClipException>(() => ProjectValidation.Validate(json));
+            Assert.Equal(VoxClipErrorCode.ProjectUnreadable, error.Code);
+            Assert.Equal("createdAt: invalid value", error.Message);
+            Assert.Equal(error.Message, Assert.Throws<VoxClipException>(() => ProjectSerialization.Deserialize(json)).Message);
         }
     }
 

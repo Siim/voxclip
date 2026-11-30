@@ -517,7 +517,7 @@ Acceptance (the on-demand `--long-hevc` clip of section 9.5): a 10-minute 1080p 
 
 For a story spanning recordings, the Windows compose snapshot associates each kept span with its verified file and local offset. Voice readers open one decoder per content key, resample each recording to the project grid, and apply its saved gain before the bed and ducking. Captions and connected items stay on the project clock.
 
-The same mapping drives preview and export picture reads. A recording uses its own rotation, dimensions and part framing. If a used file is missing or its content key has changed, stop with “{recording} is missing. Locate it to use its words.” Unused recordings do not block the render.
+The same mapping drives preview and export picture reads. A recording uses its own rotation, dimensions and part framing. The caller passes the selected recording's rotation to the compositor; at the exact preview endpoint, this is the rotation of the recording that supplies the final playable sample. If a used file is missing or its content key has changed, stop with “{recording} is missing. Locate it to use its words.” Unused recordings do not block the render.
 
 The timeline filmstrip and poster candidates translate project time to each verified recording’s local time before opening its cache. The waveform joins the per-file envelopes on the project clock and leaves the guard gaps silent. Frame analysis uses local readers and returns observations on the project clock.
 
@@ -714,8 +714,9 @@ On failure: `{ "ok": false, "command": "export", "error": { "code": "unsupported
 
 Project validation and decoding errors give a slash-separated field path and a reason in the terminal and in
 `error.message`, for example `edits/clips/0: story clip needs schemaVersion 5` or `export/quality: invalid value`.
-Array indices start at zero. `/` means the document itself. Error messages do not include field values or quote
-parser output.
+Scalar validation names the field within an array item or map entry, for example `ai/results/0/clips/0/score: invalid value`.
+Array indices start at zero. `/` means the document itself. Rejected map keys are reported at the map path.
+Error messages do not include field values or quote parser output.
 
 | Exit | Meaning |
 |---|---|

@@ -158,9 +158,10 @@ public sealed class ClipRenderCliTests
         Assert.NotEmpty(companion.Snapshot.SpanSources);
         Assert.All(companion.Snapshot.SpanSources, source => Assert.Equal("0010", source.Label));
 
-        var error = await Assert.ThrowsAsync<VoxClipException>(() => CliOperations.PrepareExportAsync(
+        var error = await Assert.ThrowsAnyAsync<VoxClipException>(() => CliOperations.PrepareExportAsync(
             CliApplication.Parse([.. options, "--clip", "clip-recordings"]), ct, null));
         Assert.Equal(VoxClipErrorCode.MediaMissing, error.Code);
+        Assert.Equal("0007 is missing. Locate it to use its words.", error.Message);
     }
 
     [Fact]

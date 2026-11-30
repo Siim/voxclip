@@ -64,6 +64,10 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     public MainWindow()
     {
         InitializeComponent();
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated) editor?.RefreshRecordingMedia();
+        };
         if (Content is not FrameworkElement || Root is null || ContentFrame is null || AppTitleBar is null)
             throw new InvalidOperationException("MainWindow XAML root did not load. Check the app PRI and compiled XAML.");
         textFocus = new(Root);
@@ -892,7 +896,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     }
     private void EditorPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is nameof(EditorViewModel.Busy) or nameof(EditorViewModel.CanExport)) UpdateShell();
+        if (args.PropertyName is nameof(EditorViewModel.Busy) or nameof(EditorViewModel.CanExport) or nameof(EditorViewModel.RecordingMediaRevision)) UpdateShell();
         else if (args.PropertyName is nameof(EditorViewModel.TimeLabel) or nameof(EditorViewModel.Notice)) RefreshShellStatus();
     }
     private void NavSelectionChanged(object sender, SelectionChangedEventArgs args)

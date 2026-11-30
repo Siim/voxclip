@@ -653,8 +653,7 @@ struct EditorRenderSnapshot {
         let cache = app.locations.cache
         if project.media.spokenSources?.isEmpty == false {
             let clock = ProjectClock.build(project)
-            let recordings = RenderCallerInputs.recordingFiles(project: project, primary: sourceURL, projectURL: document.fileURL)
-            return .clock(sampleRate: clock.sampleRate, totalSamples: clock.totalSamples, regions: recordings.map { recording in
+            return .clock(sampleRate: clock.sampleRate, totalSamples: clock.totalSamples, regions: verifiedRecordingFiles.map { recording in
                 .init(start: recording.region.offsetSamples, end: recording.region.endSample,
                       key: .init(contentKey: recording.key, source: recording.url, cache: cache))
             })
@@ -820,6 +819,9 @@ struct EditorRenderSnapshot {
     var partPickKey: String?
     var pendingRecording: PendingSpokenRecording?
     var recordingImportTask: Task<Void, Never>?
+    var recordingMedia: RecordingMediaSnapshot?
+    @ObservationIgnored var recordingMediaRevision = 0
+    @ObservationIgnored var recordingIdentityCache = RecordingIdentityCache()
     var recordingImportError: String?
     @ObservationIgnored var recordingTranscriptRecipient: ((Transcript) -> Void)?
     @ObservationIgnored var recordingMatchesClock: ProjectClock?
@@ -957,10 +959,12 @@ struct EditorRenderSnapshot {
         }
         // The check has answered (a project without a video path has none to make).
         mediaChecked = true
+        if !document.demo { await refreshRecordingMedia() }
         refresh()
         if mediaUsable { await updatePreview(load: true); await transcription.openOnImport() }
     }
     func close() {
+        recordingMediaRevision &+= 1
         stopRecordingAudition(restore: false)
         cancelRecordingImport()
         resetTimelineEditor()
@@ -1243,6 +1247,7 @@ struct EditorRenderSnapshot {
                     mediaResolved = false; mediaChecked = false
                     _ = try await resolveMediaIdentity()
                 }
+                if !document.demo, recordingMedia?.inputs != recordingMediaInputs { await refreshRecordingMedia() }
                 try await Task.sleep(for: .milliseconds(150))
                 await updatePreview(load: mediaChanged)
             } catch is CancellationError {} catch { previewError = await app.safeError(error, context: .preview) }
@@ -1900,13 +1905,14 @@ struct EditorRenderSnapshot {
         let layout = try await buildCaptions(segments: captionSegments, plan: plan, output: output, forPreview: target == nil,
                                             project: project.resolvingCaptions(forClip: clip?.id), voiceLab: voiceLab.map { ClipEffects.maskingBleeps($0.prepared.outputPlan, effects: effects) },
                                             translations: (project, clip?.id, effects))
+        let recordingResolutions = project.media.spokenSources?.isEmpty == false ? await refreshRecordingMedia(for: project) : nil
         try Task.checkCancellation()
         if target == nil, (previewBaseline ?? snapshot.project) != self.project || isLeaving { throw CancellationError() }
         let request = RenderRequest(sourceURL: URL(fileURLWithPath: project.media.source.absolutePath), plan: plan, captions: layout?.track ?? CaptionTrack(),
             output: output, forPreview: target == nil, captionLayout: layout, voiceLab: voiceLab)
         return try RenderCallerInputs.prepare(request, project: project, clipID: clip?.id, dataRoot: app.locations.root.resolvingSymlinksInPath(),
             shared: app.shared, resolveFootageURL: { JSONProjectStore.footageURL($0, beside: request.sourceURL) },
-            projectURL: document.fileURL,
+            projectURL: document.fileURL, recordingResolutions: recordingResolutions,
             reduceMotion: snapshot.reduceMotion, isCancelled: { Task.isCancelled })
     }
     func buildCaptions(segments: [EditSegment]?, plan: EditPlan, output: OutputSpec, forPreview: Bool,
