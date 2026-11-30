@@ -320,7 +320,7 @@ extension EditorModel {
         } else {
             await refreshRecordingMedia()
         }
-        if projectUnchanged { await reloadPreview() }
+        if projectUnchanged { await updatePreview(load: false) }
         return true
     }
 
