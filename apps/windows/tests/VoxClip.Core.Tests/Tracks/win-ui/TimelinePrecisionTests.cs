@@ -308,6 +308,33 @@ public sealed class TimelinePrecisionTests
         Assert.True(model.TrySetPreviewPosition(latest.Source, target));
     }
 
+    [Fact]
+    public async Task PlaySupersedesShowCutsSeekStillPreparing()
+    {
+        var (model, plan, timeline) = TouchingNonAdjacentStory();
+        var story = new TimelineStory(model, plan, timeline);
+        var seek = story.Seek(story.Bands(false)[2].Range.Start, false);
+        model.BeginTimelineSeek(seek);
+        var preparation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dispatched = false;
+        var seekRun = model.RunTimelineSeekAsync(seek, () => preparation.Task, () =>
+        {
+            dispatched = true;
+            return Task.FromResult<double?>(null);
+        });
+
+        var refresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var playback = new PlaybackToggle();
+        playback.Refreshing(refresh.Task);
+        var play = playback.PausesAsync(model, () => false);
+        preparation.SetResult();
+        await seekRun;
+        Assert.False(play.IsCompleted);
+        refresh.SetResult();
+        Assert.False(await play);
+        Assert.False(dispatched);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
