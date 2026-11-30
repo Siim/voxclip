@@ -419,7 +419,8 @@ public sealed partial class EditorPage : Page
         if (previewStage.TryReportMissingRecording(ViewModel, exception))
         {
             PreviewImage.Source = null;
-            RefreshRecordingMedia();
+            _ = RunAsync(() => previewStage.RecheckMissingRecordingAsync(ViewModel,
+                () => RefreshRecordingMediaAsync(lifetime.Token), RefreshRecordingPlayback), "Check recordings");
             return;
         }
         // A compositor failure is the preview's, not the video's: the stage says so, with Reload Preview (design §5.4.4 g).

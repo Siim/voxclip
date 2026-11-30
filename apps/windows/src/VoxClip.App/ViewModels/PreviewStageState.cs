@@ -25,12 +25,19 @@ internal sealed class PreviewStageState(Action<LogLevel, string, string> log, Ac
     internal bool ShowsPlayer { get; set; }
     internal bool RecordingRebinding { get; set; }
     internal string? RecordingRetryReason { get; private set; }
+    private int? recordingRebindRevision;
 
     internal string? RecordingPlaybackHold(string? recordingReason, bool bindingChanged) => recordingReason ??
         (RecordingRebinding || bindingChanged ? PreviewError ?? "Rebinding the original recording…" : null);
 
-    internal bool ShouldRefreshRecordingPlayback(string? previousReason, string? reason, bool bindingChanged) =>
-        previousReason != reason || bindingChanged || (reason is null && RecordingRebinding);
+    internal bool TryBeginRecordingPlaybackRefresh(int revision, string? previousReason, string? reason, bool bindingChanged)
+    {
+        var needsRefresh = previousReason != reason || bindingChanged || (reason is null && RecordingRebinding);
+        if (!needsRefresh || recordingRebindRevision == revision) return false;
+        recordingRebindRevision = revision;
+        RecordingRebinding = true;
+        return true;
+    }
 
     /// <summary>The line the stage carries over the player, with Reload Preview; the transcript's notice steps aside while it shows.</summary>
     internal string? StagePreviewError => ShowsPlayer && !string.IsNullOrEmpty(PreviewError) ? PreviewError : null;
@@ -47,6 +54,12 @@ internal sealed class PreviewStageState(Action<LogLevel, string, string> log, Ac
         RecordingRebinding = true;
         LoadFailed(exception, editor.Notice);
         return true;
+    }
+
+    internal async Task RecheckMissingRecordingAsync(EditorViewModel editor, Func<Task> refresh, Action refreshPlayback)
+    {
+        await refresh();
+        if (RecordingRebinding && editor.PlaybackRecordingReason is null) refreshPlayback();
     }
 
     internal bool TryReportLoadFailure(Exception exception, string primarySourceKey)
@@ -98,6 +111,7 @@ internal sealed class PreviewStageState(Action<LogLevel, string, string> log, Ac
 
     internal void ClearRecordingRetry()
     {
+        recordingRebindRevision = null;
         RecordingRebinding = false;
         if (RecordingRetryReason is null) return;
         RecordingRetryReason = null;

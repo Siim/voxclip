@@ -24,14 +24,15 @@ public sealed partial class EditorPage
 
     private void RefreshRecordingPlayback()
     {
+        if (disposed) return;
         var reason = ViewModel.PlaybackRecordingReason;
-        var needsRefresh = previewStage.ShouldRefreshRecordingPlayback(lastRecordingPlaybackReason, reason, BoundRecordingChanged);
+        var needsRefresh = ready && previewStage.TryBeginRecordingPlaybackRefresh(
+            ViewModel.RecordingMediaRevision, lastRecordingPlaybackReason, reason, BoundRecordingChanged);
         if (reason is null && lastRecordingPlaybackReason is not null && ViewModel.Notice == lastRecordingPlaybackReason)
             ViewModel.Notice = "";
         lastRecordingPlaybackReason = reason;
-        if (ready && needsRefresh)
+        if (needsRefresh)
         {
-            previewStage.RecordingRebinding = true;
             previewStop = null;
             playback.Refreshing(RunAsync(async () =>
             {

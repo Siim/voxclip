@@ -6703,14 +6703,16 @@ member VoxClip.App.ViewModels.PreviewStageState :: field internal DisplayStalled
 member VoxClip.App.ViewModels.PreviewStageState :: field internal ReloadPreview
 member VoxClip.App.ViewModels.PreviewStageState :: field private Changed
 member VoxClip.App.ViewModels.PreviewStageState :: field private previewError
+member VoxClip.App.ViewModels.PreviewStageState :: field private recordingRebindRevision
 member VoxClip.App.ViewModels.PreviewStageState :: method internal ClearRecordingRetry()
 member VoxClip.App.ViewModels.PreviewStageState :: method internal Cleared()
 member VoxClip.App.ViewModels.PreviewStageState :: method internal CompositorFailed(VoxClip.Core.Services.Media.PreviewFailureReason)
 member VoxClip.App.ViewModels.PreviewStageState :: method internal DisplayStalled()
 member VoxClip.App.ViewModels.PreviewStageState :: method internal LoadFailed(System.Exception,string)
 member VoxClip.App.ViewModels.PreviewStageState :: method internal Message(VoxClip.Core.Services.Media.PreviewFailureReason)
+member VoxClip.App.ViewModels.PreviewStageState :: method internal RecheckMissingRecordingAsync(VoxClip.App.ViewModels.EditorViewModel,System.Func`1<System.Threading.Tasks.Task>,System.Action)
 member VoxClip.App.ViewModels.PreviewStageState :: method internal RecordingPlaybackHold(string,bool)
-member VoxClip.App.ViewModels.PreviewStageState :: method internal ShouldRefreshRecordingPlayback(string,string,bool)
+member VoxClip.App.ViewModels.PreviewStageState :: method internal TryBeginRecordingPlaybackRefresh(int,string,string,bool)
 member VoxClip.App.ViewModels.PreviewStageState :: method internal TryReportLoadFailure(System.Exception,string)
 member VoxClip.App.ViewModels.PreviewStageState :: method internal TryReportMissingRecording(VoxClip.App.ViewModels.EditorViewModel,System.Exception)
 member VoxClip.App.ViewModels.PreviewStageState :: method internal add_Changed(System.EventHandler)
