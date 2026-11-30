@@ -789,36 +789,93 @@ literal "-p"
 literal "-plan-fx-"
 literal "-story"
 literal "-zoom-"
+literal "/absolutePath"
+literal "/aiClipIndex"
+literal "/aiResultId"
 literal "/audio"
+literal "/by"
 literal "/cancel"
 literal "/candidates"
 literal "/chunks"
 literal "/clipControls"
+literal "/clipID"
+literal "/clipId"
 literal "/clips"
+literal "/conf"
+literal "/consentRecordId"
+literal "/contentKey"
 literal "/cost"
+literal "/createdAt"
 literal "/displacedVersions"
+literal "/durationSeconds"
 literal "/edgeGain"
+literal "/end"
+literal "/endWordId"
 literal "/engine"
+literal "/excessLu"
 literal "/footage"
+literal "/gainDb"
+literal "/id"
+literal "/inputSha256"
+literal "/instructions"
 literal "/kind"
+literal "/label"
+literal "/language"
+literal "/languageProbability"
+literal "/leadInSeconds"
+literal "/lipsyncModel"
 literal "/match"
 literal "/microPause"
+literal "/model"
+literal "/notInTake"
+literal "/offsetSeconds"
+literal "/origin"
 literal "/overrides"
 literal "/parts"
 literal "/payloads"
+literal "/pipelineVersion"
+literal "/preset"
 literal "/provenance"
+literal "/provider"
 literal "/qa"
+literal "/ratio"
+literal "/rawEnd"
+literal "/rawKey"
+literal "/rawStart"
+literal "/reason"
 literal "/recipe"
+literal "/recordingHash"
+literal "/refined"
 literal "/reframe"
+literal "/relativePath"
 literal "/replace"
 literal "/roomTone"
+literal "/schemaVersion"
+literal "/scope"
+literal "/score"
+literal "/script"
 literal "/seams"
 literal "/segmentIds"
+literal "/selected"
+literal "/side"
+literal "/sizeBytes"
+literal "/sourceKey"
+literal "/speaker"
+literal "/start"
+literal "/startWordId"
 literal "/status"
+literal "/styleId"
+literal "/takeReason"
 literal "/target"
 literal "/text"
+literal "/timing"
+literal "/title"
 literal "/transcript"
+literal "/usd"
+literal "/verbatim"
 literal "/video"
+literal "/videoRetime"
+literal "/voiceSource"
 literal "/with-timestamps"
 literal "/wordSeconds"
 literal "/words"
@@ -20803,7 +20860,7 @@ member VoxClip.Core.Services.Project.IProjectStore :: method public ComputeConte
 member VoxClip.Core.Services.Project.IProjectStore :: method public LoadAsync(string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.IProjectStore :: method public RelinkAsync(VoxClip.Core.Domain.Shared.Project,string,VoxClip.Core.Domain.Shared.MediaInfo,bool,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.IProjectStore :: method public ResolveMediaAsync(VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
-member VoxClip.Core.Services.Project.IProjectStore :: method public ResolveRecordingAsync(VoxClip.Core.Domain.Shared.MediaReference,string,string,System.Threading.CancellationToken)
+member VoxClip.Core.Services.Project.IProjectStore :: method public ResolveRecordingAsync(VoxClip.Core.Domain.Shared.MediaReference,string,string,System.Threading.CancellationToken,System.Func`4<VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Services.Project.RecordingMediaResolution>>)
 member VoxClip.Core.Services.Project.IProjectStore :: method public SaveAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.IRuntimeAgreementFiles :: method public Delete(string)
 member VoxClip.Core.Services.Project.IRuntimeAgreementFiles :: method public Read(string)
@@ -20858,7 +20915,7 @@ member VoxClip.Core.Services.Project.ProjectStore :: method public LoadAsync(str
 member VoxClip.Core.Services.Project.ProjectStore :: method public RelinkAsync(VoxClip.Core.Domain.Shared.Project,string,VoxClip.Core.Domain.Shared.MediaInfo,bool,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectStore :: method public ReplaceTranscript(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Transcript.Transcript)
 member VoxClip.Core.Services.Project.ProjectStore :: method public ResolveMediaAsync(VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
-member VoxClip.Core.Services.Project.ProjectStore :: method public ResolveRecordingAsync(VoxClip.Core.Domain.Shared.MediaReference,string,string,System.Threading.CancellationToken)
+member VoxClip.Core.Services.Project.ProjectStore :: method public ResolveRecordingAsync(VoxClip.Core.Domain.Shared.MediaReference,string,string,System.Threading.CancellationToken,System.Func`4<VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Services.Project.RecordingMediaResolution>>)
 member VoxClip.Core.Services.Project.ProjectStore :: method public SaveAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectValidation :: field private Hash
 member VoxClip.Core.Services.Project.ProjectValidation :: field private Id
@@ -20870,27 +20927,28 @@ member VoxClip.Core.Services.Project.ProjectValidation :: method internal Valida
 member VoxClip.Core.Services.Project.ProjectValidation :: method private .cctor()
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Array(System.Text.Json.JsonElement,string,System.Action`2<System.Text.Json.JsonElement,string>)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private At(string,System.Action)
-member VoxClip.Core.Services.Project.ProjectValidation :: method private Boolean(System.Text.Json.JsonElement)
-member VoxClip.Core.Services.Project.ProjectValidation :: method private Choice(System.Text.Json.JsonElement,string[])
+member VoxClip.Core.Services.Project.ProjectValidation :: method private Boolean(System.Text.Json.JsonElement,string)
+member VoxClip.Core.Services.Project.ProjectValidation :: method private Choice(System.Text.Json.JsonElement,string,string[])
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Dictionary(System.Text.Json.JsonElement,string,System.Action`3<string,System.Text.Json.JsonElement,string>,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Entry(string,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private ExpectObject(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Nullable(System.Text.Json.JsonElement,System.Action`1<System.Text.Json.JsonElement>)
-member VoxClip.Core.Services.Project.ProjectValidation :: method private Number(System.Text.Json.JsonElement,double,double,bool)
+member VoxClip.Core.Services.Project.ProjectValidation :: method private Number(System.Text.Json.JsonElement,string,double,double,bool)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Object(System.Text.Json.JsonElement,string,string,string)
-member VoxClip.Core.Services.Project.ProjectValidation :: method private Pattern(string,string)
+member VoxClip.Core.Services.Project.ProjectValidation :: method private Pattern(string,string,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Position(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Problem(string,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private RejectDuplicateKeys(System.Text.Json.JsonElement)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private RenderRecipe(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Require(bool)
-member VoxClip.Core.Services.Project.ProjectValidation :: method private String(System.Text.Json.JsonElement,string)
-member VoxClip.Core.Services.Project.ProjectValidation :: method private Text(System.Text.Json.JsonElement,int,int)
-member VoxClip.Core.Services.Project.ProjectValidation :: method private Timestamp(System.Text.Json.JsonElement)
+member VoxClip.Core.Services.Project.ProjectValidation :: method private Require(bool,string)
+member VoxClip.Core.Services.Project.ProjectValidation :: method private String(System.Text.Json.JsonElement,string,string)
+member VoxClip.Core.Services.Project.ProjectValidation :: method private Text(System.Text.Json.JsonElement,string,int,int)
+member VoxClip.Core.Services.Project.ProjectValidation :: method private Timestamp(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Transcript(System.Text.Json.JsonElement,bool,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private UniqueIds(System.Collections.Generic.IEnumerable`1<string>)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private UniqueStrings(System.Text.Json.JsonElement,string,string)
-member VoxClip.Core.Services.Project.ProjectValidation :: method private WordText(System.Text.Json.JsonElement,bool)
+member VoxClip.Core.Services.Project.ProjectValidation :: method private WordText(System.Text.Json.JsonElement,bool,string)
 member VoxClip.Core.Services.Project.RecordingMediaResolution :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public .ctor(string,bool)
 member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public Deconstruct(string&,bool&)

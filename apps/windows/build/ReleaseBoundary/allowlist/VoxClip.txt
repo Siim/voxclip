@@ -4331,6 +4331,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private partPickKey
 member VoxClip.App.ViewModels.EditorViewModel :: field private picture
 member VoxClip.App.ViewModels.EditorViewModel :: field private playRangeCache
 member VoxClip.App.ViewModels.EditorViewModel :: field private project
+member VoxClip.App.ViewModels.EditorViewModel :: field private recordingIdentityCache
 member VoxClip.App.ViewModels.EditorViewModel :: field private recordingMatches
 member VoxClip.App.ViewModels.EditorViewModel :: field private recordingMedia
 member VoxClip.App.ViewModels.EditorViewModel :: field private recordingMediaContext
@@ -4484,6 +4485,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal TimelineWordBou
 member VoxClip.App.ViewModels.EditorViewModel :: method internal TimelineWordEdges(double,double,System.Func`2<double,double>,System.Func`2<double,double>,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ToggleRecordingContext()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal TrimTimelineItemToRange()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal TryReportMissingPreviewRecording(System.Exception)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UseRecordingLineVersion(VoxClip.App.ViewModels.RecordingClipLine,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UseRecordingVersion(string,VoxClip.App.ViewModels.RecordingVersion)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UseWholeRecordingAsPart(string)
@@ -4582,6 +4584,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private DirtyIdentity(Vo
 member VoxClip.App.ViewModels.EditorViewModel :: method private DropExactRange()
 member VoxClip.App.ViewModels.EditorViewModel :: method private EffectLabel(System.Text.Json.JsonElement)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Element(System.Text.Json.Nodes.JsonObject)
+member VoxClip.App.ViewModels.EditorViewModel :: method private ExistingRecordingAsync(VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Fail(VoxClip.App.ViewModels.MakeItRun,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FinalizeRetainedSeries(VoxClip.App.ViewModels.MakeItRun[],System.Collections.Generic.IReadOnlyDictionary`2<int,VoxClip.App.ViewModels.MakeItDeferredLook>,VoxClip.App.ViewModels.MakeItSeriesLookHistory,VoxClip.Core.Domain.Clips.ClipLookLibrary)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FindTrimTarget(VoxClip.Core.Domain.Shared.TimeRange)
@@ -4624,6 +4627,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private PublishRecording
 member VoxClip.App.ViewModels.EditorViewModel :: method private PushHistory(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ReadCutEdgeChoice(System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ReadCutEdgeOffer()
+member VoxClip.App.ViewModels.EditorViewModel :: method private ReadRecordingStamp(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private RecordCaptionLook(VoxClip.Core.Domain.Shared.ProjectCaptions)
 member VoxClip.App.ViewModels.EditorViewModel :: method private RecordCaptions(VoxClip.Core.Domain.Shared.ProjectCaptions)
 member VoxClip.App.ViewModels.EditorViewModel :: method private RecordClipStyle(VoxClip.Core.Domain.Shared.Project)
@@ -5003,6 +5007,47 @@ member VoxClip.App.ViewModels.EditorViewModel+History :: method public set_Proje
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public set_State(VoxClip.Core.Domain.Editing.EditState)
 member VoxClip.App.ViewModels.EditorViewModel+InlineProgress`1 :: method public .ctor(System.Action`1<!0>)
 member VoxClip.App.ViewModels.EditorViewModel+InlineProgress`1 :: method public Report(!0)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public .ctor(string,string,long)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public Deconstruct(string&,string&,long&)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public Equals(VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public Equals(object)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public GetHashCode()
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public ToString()
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public get_ExpectedSize()
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public get_Key()
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public get_Path()
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public op_Equality(VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate,VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public op_Inequality(VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate,VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public set_ExpectedSize(long)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public set_Key(string)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public set_Path(string)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingStamp :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingStamp :: method public .ctor(long,System.DateTime)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingStamp :: method public Deconstruct(long&,System.DateTime&)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingStamp :: method public Equals(VoxClip.App.ViewModels.EditorViewModel+RecordingStamp)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingStamp :: method public Equals(object)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingStamp :: method public GetHashCode()
+member VoxClip.App.ViewModels.EditorViewModel+RecordingStamp :: method public ToString()
+member VoxClip.App.ViewModels.EditorViewModel+RecordingStamp :: method public get_Modified()
+member VoxClip.App.ViewModels.EditorViewModel+RecordingStamp :: method public get_Size()
+member VoxClip.App.ViewModels.EditorViewModel+RecordingStamp :: method public op_Equality(VoxClip.App.ViewModels.EditorViewModel+RecordingStamp,VoxClip.App.ViewModels.EditorViewModel+RecordingStamp)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingStamp :: method public op_Inequality(VoxClip.App.ViewModels.EditorViewModel+RecordingStamp,VoxClip.App.ViewModels.EditorViewModel+RecordingStamp)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingStamp :: method public set_Modified(System.DateTime)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingStamp :: method public set_Size(long)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingVerification :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingVerification :: method public .ctor(VoxClip.App.ViewModels.EditorViewModel+RecordingStamp,VoxClip.Core.Services.Project.RecordingMediaResolution)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingVerification :: method public Deconstruct(VoxClip.App.ViewModels.EditorViewModel+RecordingStamp&,VoxClip.Core.Services.Project.RecordingMediaResolution&)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingVerification :: method public Equals(VoxClip.App.ViewModels.EditorViewModel+RecordingVerification)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingVerification :: method public Equals(object)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingVerification :: method public GetHashCode()
+member VoxClip.App.ViewModels.EditorViewModel+RecordingVerification :: method public ToString()
+member VoxClip.App.ViewModels.EditorViewModel+RecordingVerification :: method public get_Resolution()
+member VoxClip.App.ViewModels.EditorViewModel+RecordingVerification :: method public get_Stamp()
+member VoxClip.App.ViewModels.EditorViewModel+RecordingVerification :: method public op_Equality(VoxClip.App.ViewModels.EditorViewModel+RecordingVerification,VoxClip.App.ViewModels.EditorViewModel+RecordingVerification)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingVerification :: method public op_Inequality(VoxClip.App.ViewModels.EditorViewModel+RecordingVerification,VoxClip.App.ViewModels.EditorViewModel+RecordingVerification)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingVerification :: method public set_Resolution(VoxClip.Core.Services.Project.RecordingMediaResolution)
+member VoxClip.App.ViewModels.EditorViewModel+RecordingVerification :: method public set_Stamp(VoxClip.App.ViewModels.EditorViewModel+RecordingStamp)
 member VoxClip.App.ViewModels.EditorWorkflowSnapshot :: method internal RequireCurrent()
 member VoxClip.App.ViewModels.EditorWorkflowSnapshot :: method internal get_IsCurrent()
 member VoxClip.App.ViewModels.EditorWorkflowSnapshot :: method internal get_Project()
@@ -10794,6 +10839,9 @@ type VoxClip.App.ViewModels.EditorUndoGroup
 type VoxClip.App.ViewModels.EditorViewModel
 type VoxClip.App.ViewModels.EditorViewModel+History
 type VoxClip.App.ViewModels.EditorViewModel+InlineProgress`1
+type VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate
+type VoxClip.App.ViewModels.EditorViewModel+RecordingStamp
+type VoxClip.App.ViewModels.EditorViewModel+RecordingVerification
 type VoxClip.App.ViewModels.EditorWorkflowSnapshot
 type VoxClip.App.ViewModels.ExportDialogRouting
 type VoxClip.App.ViewModels.ExportFingerprint

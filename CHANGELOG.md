@@ -7,6 +7,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 - On Mac and Windows, Outline offers Locate… when a spoken recording changes on disk, and uses the original from a relocated path even if a different file sits at the old path.
 - On Mac, recording checks reuse unchanged files, and a check already in progress won't undo a successful Locate.
 - On Windows, a missing or changed spoken recording no longer locks the editor; Locate restores the preview, and recording checks skip unchanged files and untranscribed companions.
+- CLI project load errors name the exact field in nested data, such as an AI clip score or Voice Lab segment pace, without revealing its value.
 - On Windows, the last preview frame stays upright when a clip ends on a recording with a different rotation.
 - Series colour and its review row follow Undo and Redo, including after a hand-picked look; Review switches to the next ready clip if yours was removed, and is disabled if none are ready.
 - Make it postable ignores undone or removed clips when choosing a look on Stop, restores the finished look on Redo, and skips removed clips in Review and Export all.

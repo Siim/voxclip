@@ -714,8 +714,9 @@ On failure: `{ "ok": false, "command": "export", "error": { "code": "unsupported
 
 Project validation and decoding errors give a slash-separated field path and a reason in the terminal and in
 `error.message`, for example `edits/clips/0: story clip needs schemaVersion 5` or `export/quality: invalid value`.
-Array indices start at zero. `/` means the document itself. Error messages do not include field values or quote
-parser output.
+Scalar validation names the field within an array item or map entry, for example `ai/results/0/clips/0/score: invalid value`.
+Array indices start at zero. `/` means the document itself. Rejected map keys are reported at the map path.
+Error messages do not include field values or quote parser output.
 
 | Exit | Meaning |
 |---|---|

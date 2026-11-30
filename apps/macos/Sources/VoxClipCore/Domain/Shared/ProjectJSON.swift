@@ -22,7 +22,9 @@ public enum ProjectJSON {
         if let version = document?["schemaVersion"] as? Int, version >= 3 { try validateV3Wire(document) }
         try ProjectValidation.validate(raw)
         let project = try decoder().decode(Project.self, from: data)
-        for source in project.media.spokenSources ?? [] { try ProjectValidation.validateTranscript(source.transcript, normalizeWordText: true) }
+        for (index, source) in (project.media.spokenSources ?? []).enumerated() {
+            try ProjectValidation.validateTranscript(source.transcript, normalizeWordText: true, at: "media/spokenSources/\(index)/transcript")
+        }
         try validate(project)
         return project
     }
@@ -50,7 +52,9 @@ public enum ProjectJSON {
 
     public static func encode(_ project: Project) throws -> Data {
         let project = try ProjectMigrations.forWriting(project)
-        for source in project.media.spokenSources ?? [] { try ProjectValidation.validateTranscript(source.transcript) }
+        for (index, source) in (project.media.spokenSources ?? []).enumerated() {
+            try ProjectValidation.validateTranscript(source.transcript, at: "media/spokenSources/\(index)/transcript")
+        }
         try validate(project)
         let data = try encoder().encode(project)
         try ProjectValidation.validate(decoder().decode(JSONValue.self, from: data))
