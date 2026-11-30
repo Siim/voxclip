@@ -526,7 +526,8 @@ import VoxClipCore
                 item.toolTip = editor?.storyRewriteReason(for: editor?.rewriteScopeNow)
             }
             if [21, 22, 23, 26].contains(item.tag) {
-                item.toolTip = editor?.playbackRecordingHold
+                let stopsAudition = item.tag == 21 && editor?.recordingAuditionTask != nil
+                item.toolTip = stopsAudition ? nil : editor?.playbackRecordingHold
                 if item.toolTip != nil { return false }
             }
             if item.tag == 77 { item.toolTip = editor?.fixCutEdgesReason }

@@ -823,6 +823,7 @@ struct EditorRenderSnapshot {
     var recordingImportTask: Task<Void, Never>?
     var recordingMedia: RecordingMediaSnapshot?
     @ObservationIgnored var recordingMediaRevision = 0
+    @ObservationIgnored var recordingMediaCheck: Task<[String: RecordingMediaResolution], Never>?
     @ObservationIgnored var recordingIdentityCache = RecordingIdentityCache()
     var recordingImportError: String?
     @ObservationIgnored var recordingTranscriptRecipient: ((Transcript) -> Void)?
@@ -988,6 +989,7 @@ struct EditorRenderSnapshot {
     }
     func close() {
         recordingMediaRevision &+= 1
+        recordingMediaCheck = nil
         stopRecordingAudition(restore: false)
         cancelRecordingImport()
         resetTimelineEditor()
@@ -1893,7 +1895,8 @@ struct EditorRenderSnapshot {
         EditorRenderSnapshot(project: project, state: editState(), plan: plan, reduceMotion: EditorAccessibilityPolicy.system.reduceMotion)
     }
     func renderRequest(target: ExportTarget? = nil, snapshot: EditorRenderSnapshot? = nil, labelPosition: VoiceLabLabelPosition? = nil,
-                       previewBaseline: Project? = nil) async throws -> RenderRequest {
+                       previewBaseline: Project? = nil,
+                       checkingRecordingIdentity: @escaping @Sendable (URL, MediaReference) -> RecordingMediaResolution = JSONProjectStore.recordingIdentity) async throws -> RenderRequest {
         let snapshot = snapshot ?? renderSnapshot()
         let project = snapshot.project
         let state = snapshot.state
@@ -1930,7 +1933,8 @@ struct EditorRenderSnapshot {
         let layout = try await buildCaptions(segments: captionSegments, plan: plan, output: output, forPreview: target == nil,
                                             project: project.resolvingCaptions(forClip: clip?.id), voiceLab: voiceLab.map { ClipEffects.maskingBleeps($0.prepared.outputPlan, effects: effects) },
                                             translations: (project, clip?.id, effects))
-        let recordingResolutions = project.media.spokenSources?.isEmpty == false ? await refreshRecordingMedia(for: project) : nil
+        let recordingResolutions = project.media.spokenSources?.isEmpty == false
+            ? await refreshRecordingMedia(for: project, usingLatest: target == nil, checking: checkingRecordingIdentity) : nil
         try Task.checkCancellation()
         if target == nil, (previewBaseline ?? snapshot.project) != self.project || isLeaving { throw CancellationError() }
         let request = RenderRequest(sourceURL: URL(fileURLWithPath: project.media.source.absolutePath), plan: plan, captions: layout?.track ?? CaptionTrack(),

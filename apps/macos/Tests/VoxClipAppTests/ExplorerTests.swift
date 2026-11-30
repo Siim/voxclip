@@ -509,11 +509,23 @@ import Testing
         #expect(editor.activeClip?.playParts == [primary])
     }
 
-    @Test func spaceStopsAValidAuditionWhileStoryPlaybackIsHeld() async throws {
+    @Test func playPauseMenuCanStopAnAuditionWhileStoryPlaybackIsHeld() async throws {
         let (url, shell, editor, preview) = try await openRecordingActionFixture()
         defer { editor.close(); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        let controller = MainWindowController(shell: shell)
+        defer { controller.window?.close() }
+        shell.app.shell = shell
+        let delegate = AppDelegate(model: shell.app)
+        delegate.commandWindowForTesting = controller.window
+        let action = NSSelectorFromString("performEditorCommand:")
+        let item = NSMenuItem(title: "Play/Pause", action: action, keyEquivalent: " ")
+        item.keyEquivalentModifierMask = []
+        item.tag = 21
+
         shell.choose(.clip("companion"))
         _ = try await holdCompanionRecording(url, editor: editor)
+        #expect(!delegate.validateMenuItem(item))
+        #expect(item.toolTip == editor.playbackRecordingHold)
         let alternate = editor.project.scoped(to: "primary")
         editor.auditionRecordingWords(from: "w1", to: "w7", in: alternate)
         let audition = try #require(editor.recordingAuditionTask)
@@ -521,9 +533,12 @@ import Testing
         try #require(preview.isPlaying)
         try #require(editor.playbackRecordingHold != nil)
 
-        editor.transport(" ")
+        #expect(delegate.validateMenuItem(item))
+        #expect(item.toolTip == nil)
+        _ = delegate.perform(action, with: item)
         #expect(!preview.isPlaying)
         #expect(editor.recordingAuditionEnd == nil)
+        #expect(!delegate.validateMenuItem(item))
     }
 
     @Test(arguments: [false, true])
@@ -722,6 +737,63 @@ import Testing
         let reboundPlays = preview.playCount
         editor.transport(" ")
         #expect(preview.playCount == reboundPlays + 1)
+    }
+
+    @Test(arguments: [false, true])
+    func previewDoesNotUseSupersededRecordingVerification(newerFinishesFirst: Bool) async throws {
+        let (url, shell, editor, preview) = try await openRecordingActionFixture()
+        defer { editor.close(); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        shell.choose(.clip("companion"))
+        editor.cancelPendingPreviewUpdate()
+        await editor.waitForPendingPreviewForAudit()
+        preview.close()
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1_700_000_000)], ofItemAtPath: url.path)
+
+        let olderReady = AsyncStream<Void>.makeStream()
+        let newerReady = AsyncStream<Void>.makeStream()
+        let finishOlder = DispatchSemaphore(value: 0)
+        let finishNewer = DispatchSemaphore(value: 0)
+        defer { finishOlder.signal(); finishNewer.signal() }
+        let older = Task {
+            defer { olderReady.continuation.finish() }
+            return try await editor.renderRequest { candidate, reference in
+                let resolution = JSONProjectStore.recordingIdentity(at: candidate, matching: reference)
+                olderReady.continuation.yield()
+                finishOlder.wait()
+                return resolution
+            }
+        }
+        var olderStart = olderReady.stream.makeAsyncIterator()
+        try #require(await olderStart.next() != nil)
+        let olderCheck = try #require(editor.recordingMediaCheck)
+        try Data("replacement".utf8).write(to: url, options: .atomic)
+
+        let newer = Task {
+            defer { newerReady.continuation.finish() }
+            return await editor.refreshRecordingMedia { candidate, reference in
+                let resolution = JSONProjectStore.recordingIdentity(at: candidate, matching: reference)
+                newerReady.continuation.yield()
+                finishNewer.wait()
+                return resolution
+            }
+        }
+        var newerStart = newerReady.stream.makeAsyncIterator()
+        try #require(await newerStart.next() != nil)
+        if newerFinishesFirst {
+            finishNewer.signal()
+            _ = await newer.value
+            finishOlder.signal()
+        } else {
+            finishOlder.signal()
+            _ = await olderCheck.value
+            finishNewer.signal()
+            _ = await newer.value
+        }
+
+        var missingLabel: String?
+        do { _ = try await older.value } catch VoxClipError.recordingMissing(let label) { missingLabel = label }
+        #expect(missingLabel == "0010")
+        #expect(editor.playbackRecordingHold == "0010 changed on disk. Locate the original to use its words.")
     }
 
     @Test(arguments: [false, true])

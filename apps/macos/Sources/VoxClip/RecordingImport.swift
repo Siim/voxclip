@@ -113,7 +113,7 @@ extension EditorModel {
     }
 
     @discardableResult
-    func refreshRecordingMedia(for snapshot: Project? = nil,
+    func refreshRecordingMedia(for snapshot: Project? = nil, usingLatest: Bool = false,
                                checking: @escaping @Sendable (URL, MediaReference) -> RecordingMediaResolution = JSONProjectStore.recordingIdentity) async -> [String: RecordingMediaResolution] {
         let inputs = RecordingMediaInputs(project: snapshot ?? project, projectURL: document.fileURL)
         guard !inputs.references.isEmpty else { return [:] }
@@ -121,24 +121,37 @@ extension EditorModel {
         if isCurrent { recordingMediaRevision &+= 1 }
         let revision = recordingMediaRevision
         let previous = recordingIdentityCache
-        let result: ([String: RecordingMediaResolution], RecordingIdentityCache) = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .utility).async {
-                var cache = RecordingIdentityCache()
-                var resolved: [String: RecordingMediaResolution] = [:]
-                for reference in inputs.references where resolved[reference.contentKey] == nil {
-                    resolved[reference.contentKey] = JSONProjectStore.resolveRecording(reference, beside: inputs.primary, projectURL: inputs.projectURL) { url, reference in
-                        cache.check(url, reference, reusing: previous, checking: checking)
+        let check = Task {
+            let result: ([String: RecordingMediaResolution], RecordingIdentityCache) = await withCheckedContinuation { continuation in
+                DispatchQueue.global(qos: .utility).async {
+                    var cache = RecordingIdentityCache()
+                    var resolved: [String: RecordingMediaResolution] = [:]
+                    for reference in inputs.references where resolved[reference.contentKey] == nil {
+                        resolved[reference.contentKey] = JSONProjectStore.resolveRecording(reference, beside: inputs.primary, projectURL: inputs.projectURL) { url, reference in
+                            cache.check(url, reference, reusing: previous, checking: checking)
+                        }
                     }
+                    continuation.resume(returning: (resolved, cache))
                 }
-                continuation.resume(returning: (resolved, cache))
             }
+            let (resolutions, cache) = result
+            if isCurrent, revision == recordingMediaRevision {
+                recordingMediaCheck = nil
+                if !isLeaving, inputs == recordingMediaInputs {
+                    recordingIdentityCache = cache
+                    publishRecordingMedia(resolutions, inputs: inputs)
+                }
+            }
+            return resolutions
         }
-        let (resolutions, cache) = result
-        if isCurrent, !Task.isCancelled, !isLeaving, revision == recordingMediaRevision, inputs == recordingMediaInputs {
-            recordingIdentityCache = cache
-            publishRecordingMedia(resolutions, inputs: inputs)
+        if isCurrent { recordingMediaCheck = check }
+        let resolutions = await check.value
+        guard usingLatest, isCurrent else { return resolutions }
+        while !Task.isCancelled, inputs == recordingMediaInputs, let latest = recordingMediaCheck {
+            _ = await latest.value
         }
-        return resolutions
+        guard inputs == recordingMediaInputs, let recordingMedia, recordingMedia.inputs == inputs else { return [:] }
+        return recordingMedia.resolutions
     }
 
     private func publishRecordingMedia(_ resolutions: [String: RecordingMediaResolution], inputs: RecordingMediaInputs) {
@@ -336,6 +349,7 @@ extension EditorModel {
         let projectUnchanged = next == project
         let oldResolutions = recordingMedia?.inputs == recordingMediaInputs ? recordingMedia?.resolutions : nil
         recordingMediaRevision &+= 1
+        recordingMediaCheck = nil
         recordingIdentityCache.remember(cache)
         replace(next, name: "Locate media")
         recordingImportError = nil
