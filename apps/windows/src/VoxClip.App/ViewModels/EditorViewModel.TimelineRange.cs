@@ -11,6 +11,7 @@ namespace VoxClip.App.ViewModels;
 /// there. Frame-rounded, in the recording's own seconds, with the recording's key when the project has several (#31). A
 /// selection, never part of the project. Twin of the Mac <c>TimelineRange</c>.</summary>
 internal sealed record TimelineExactRange(string? Recording, double Start, double End);
+internal sealed record TimelineScrubRange(Project Project, TimelineExactRange Range);
 
 /// <summary>Playhead steps on the timeline (issue #41): , and . move one frame with nothing selected.</summary>
 internal static class TimelinePrecision
@@ -67,16 +68,14 @@ public sealed partial class EditorViewModel
     private bool CanEditTimeline => HasTranscript && !IsReadOnly && !Busy && !isLeaving;
 
     /// <summary>The exact range on the project clock, or null.</summary>
-    internal TimeRange? ExactRangeSource
+    internal TimeRange? ExactRangeSource => exactRange is { } range ? OnProjectClock(range) : null;
+
+    private TimeRange? OnProjectClock(TimelineExactRange range)
     {
-        get
-        {
-            if (exactRange is not { } range) return null;
-            if (range.Recording is not { } key) return new(range.Start, range.End);
-            if (RecordingClock is not { } clock || clock.Regions.FirstOrDefault(region => region.Key == key) is not { } region) return null;
-            var offset = (double)region.OffsetSamples / clock.SampleRate;
-            return new(offset + range.Start, offset + range.End);
-        }
+        if (range.Recording is not { } key) return new(range.Start, range.End);
+        if (RecordingClock is not { } clock || clock.Regions.FirstOrDefault(region => region.Key == key) is not { } region) return null;
+        var offset = (double)region.OffsetSamples / clock.SampleRate;
+        return new(offset + range.Start, offset + range.End);
     }
 
     /// <summary>What the edit bar's range actions act on, on the project clock: the exact range, else the selected words.</summary>
@@ -187,10 +186,15 @@ public sealed partial class EditorViewModel
             lower = AtStart(first) ? low : Math.Clamp(Math.Floor(middle * fps + 1e-9) / fps, low, Math.Max(low, high - step));
             upper = AtEnd(last) ? high : Math.Min(high, lower + step);
         }
-        exactRange = new(key, lower, upper);
-        exactRangeScope = state?.ActiveClipId;
-        SelectWordsInside(new(offset + lower, offset + upper));
+        StoreExactRange(new(key, lower, upper), new(offset + lower, offset + upper));
         return true;
+    }
+
+    private void StoreExactRange(TimelineExactRange range, TimeRange source)
+    {
+        exactRange = range;
+        exactRangeScope = state?.ActiveClipId;
+        SelectWordsInside(source);
     }
 
     /// <summary>The stretch of story part <paramref name="part"/> (project clock) the scope's plan plays, from its first kept sample to
@@ -266,12 +270,14 @@ public sealed partial class EditorViewModel
         return true;
     }
 
-    /// <summary>Puts back a range the timeline had before a gesture that Esc cancels.</summary>
-    internal void RestoreExactRange(TimelineExactRange range)
+    internal TimelineScrubRange? CaptureScrubRange() => exactRange is { } range ? new(Project, range) : null;
+
+    /// <summary>Puts back the stored range without rounding its edges again, if the scrub's project is still current.</summary>
+    internal void RestoreExactRange(TimelineScrubRange saved)
     {
-        var offset = range.Recording is { } key && RecordingClock is { } clock && clock.Regions.FirstOrDefault(region => region.Key == key) is { } region
-            ? (double)region.OffsetSamples / clock.SampleRate : 0;
-        SetExactRange(offset + range.Start, offset + range.End, offset + (range.Start + range.End) / 2);
+        if (!ReferenceEquals(saved.Project, Project)) return;
+        var range = saved.Range;
+        if (Words.Count != 0 && OnProjectClock(range) is { } source) StoreExactRange(range, source);
     }
 
     /// <summary>Forgets the range (and the Ask Claude range it set) without touching the words.</summary>
@@ -321,6 +327,9 @@ public sealed partial class EditorViewModel
     /// is that part's index in play order where the timeline shows the playhead (<see cref="TimelineStory.PartAt"/>): on a part's first
     /// sample, which can end the part that touches it in the take, the source time alone can't tell them apart. On Edited
     /// (<paramref name="edited"/>) that part runs from its first kept sample to its last, as its first or last word can be cut.</summary>
+    internal bool SetTimelineRangeEdge(bool start, TimelineStory? story, bool edited) =>
+        SetExactRangeEdge(start, story?.PartAt(StoryPlayhead(story, edited), edited), edited);
+
     internal bool SetExactRangeEdge(bool start, int? part = null, bool edited = false)
     {
         if (Words.Count == 0) return false;

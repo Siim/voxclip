@@ -16,28 +16,32 @@ enum DemoEditing {
 @MainActor final class DemoPreviewEngine: PreviewEngine {
     let events: AsyncStream<PreviewEvent>
     private let continuation: AsyncStream<PreviewEvent>.Continuation
-    private var plan = EditorModel.uncutPlan(duration: 0)
+    private(set) var installedTimeline: RenderTimeline?
+    private var duration: Double { installedTimeline?.duration ?? 0 }
     private var timer: Task<Void, Never>?
     private(set) var isPlaying = false
     private(set) var editedTime = 0.0
     init() { (events, continuation) = AsyncStream.makeStream() }
-    func load(_ request: RenderRequest) async throws { plan = request.plan; editedTime = 0; emitTime() }
-    func update(_ request: RenderRequest) async throws { plan = request.plan; editedTime = min(editedTime, plan.duration); emitTime() }
-    func seek(to editedTime: Double, exact: Bool) async throws { self.editedTime = min(plan.duration, max(0, editedTime)); emitTime() }
+    func load(_ request: RenderRequest) async throws { installedTimeline = request.timeline; editedTime = 0; emitTime() }
+    func update(_ request: RenderRequest) async throws {
+        editedTime = installedTimeline?.carry(editedTime, to: request.timeline) ?? 0
+        installedTimeline = request.timeline; emitTime()
+    }
+    func seek(to editedTime: Double, exact: Bool) async throws { self.editedTime = min(duration, max(0, editedTime)); emitTime() }
     func play() {
         guard !isPlaying else { return }
-        if editedTime >= plan.duration { editedTime = 0 }
+        if editedTime >= duration { editedTime = 0 }
         isPlaying = true; continuation.yield(.playing(true))
         timer = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
                 guard let self else { return }
-                editedTime = min(plan.duration, editedTime + 0.05); emitTime()
-                if editedTime >= plan.duration { pause(); return }
+                editedTime = min(duration, editedTime + 0.05); emitTime()
+                if editedTime >= duration { pause(); return }
             }
         }
     }
-    func emitTime() { continuation.yield(.time(edited: editedTime, source: plan.sourceTime(editedTime))) }
+    func emitTime() { continuation.yield(.time(edited: editedTime, source: installedTimeline?.sourceTime(editedTime) ?? 0)) }
     func pause() { timer?.cancel(); timer = nil; isPlaying = false; continuation.yield(.playing(false)) }
-    func close() { pause(); continuation.finish() }
+    func close() { pause(); installedTimeline = nil; continuation.finish() }
 }

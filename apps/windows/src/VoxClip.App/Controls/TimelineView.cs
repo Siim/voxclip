@@ -71,12 +71,10 @@ public sealed partial class TimelineView : UserControl
     private int trimFirst;
     private int trimLast;
     private string? hoverWord;
-    /// <summary>A seek: the source time, and in a story on the preview's clock the edited time to seek the preview to (an End past
-    /// the clock lands on its end).</summary>
-    public event EventHandler<(double Source, double? Edited)>? SeekRequested;
+    internal event EventHandler<TimelineSeek>? SeekRequested;
     /// <summary>The story's edited time of the last exact seek or preview position, which places the playhead where one source
     /// sample ends one part and starts another (<see cref="TimelineStory.Playhead"/>).</summary>
-    private double? editedPlayhead;
+    private double? ShowCutsPlayhead => model?.ShowCutsPlayhead;
     public event EventHandler? PlayRequested;
     private bool edited = true;
     private bool Edited => edited;
@@ -138,7 +136,7 @@ public sealed partial class TimelineView : UserControl
     private bool wordAnchored;
     /// <summary>A Shift+press with a range or words: a click extends them on release; a 3 epx move makes it the Shift+drag scrub.</summary>
     private bool extendPending;
-    private TimelineExactRange? scrubRange;
+    private TimelineScrubRange? scrubRange;
     private readonly TextBlock videoName = new() { FontSize = 9, IsHitTestVisible = false, TextTrimming = TextTrimming.CharacterEllipsis };
     private TimelineTrackGeometry metrics = TimelineLayout.Tracks(1);
     private TimelineWaveform? envelope;
@@ -504,6 +502,7 @@ public sealed partial class TimelineView : UserControl
     {
         if (model is not null) { model.Changed -= Changed; model.SelectionChanged -= SelectionChanged; model.PropertyChanged -= PropertyChanged; model.AskClaudeChanged -= AskClaudeChanged; model.CutEdgesChanged -= CutEdgesChanged; }
         disposed = true; CancelTrim(); EndTimelineCapture(); ResetItemAudio(); itemPeers.Children.Clear(); itemNodes.Clear(); ClearFilmstrip(); waveformRequest?.Cancel();
+        model?.CancelShowCutsSeek();
         model = null; plan = null; envelope = null; captionPages = []; captionCues = []; captionSnapshot = null; storyRendering = null; story = null;
         scene.Tiles.Clear(); geometryCache.Clear(); attachedSource = null;
         animation.Stop(); Ui.EffectsChanged -= EffectsChanged;
@@ -550,7 +549,7 @@ public sealed partial class TimelineView : UserControl
     private double ToDisplay(double source) => story?.Display(source, Edited) ?? (Edited && plan is not null ? plan.MapTime(source) : source);
     /// <summary>Where the playhead stands on the axis: in a story where the last exact seek's or the preview's edited time plays it
     /// (<see cref="TimelineStory.Playhead"/>), else where the source time shows.</summary>
-    private double DisplayedPlayhead => model is null ? 0 : story?.Playhead(model.SourceTime, Edited, editedPlayhead) ?? ToDisplay(model.SourceTime);
+    private double DisplayedPlayhead => model is null ? 0 : story is { } active ? model.StoryPlayhead(active, Edited) : ToDisplay(model.SourceTime);
     private double FromDisplay(double displayed) => story?.SourceAt(displayed, Edited) ?? (Edited && plan is not null ? plan.SourceTime(displayed) : displayed);
     private (double Start, double End)? ClipBounds()
     {
@@ -596,12 +595,11 @@ public sealed partial class TimelineView : UserControl
         RefreshCues();
         Draw();
     }
-    /// <summary>Moves the playhead to <paramref name="source"/>; <paramref name="edited"/> is the preview's edited time there.</summary>
-    public void Position(double source, double? edited = null)
+    /// <summary>Moves the playhead to <paramref name="source"/>.</summary>
+    public void Position(double source)
     {
         if (model is null || plan is null || !double.IsFinite(source)) return;
-        if (edited is not null) editedPlayhead = edited;
-        frame.ComputePlayhead(viewport, plan, view, frameWidth, source, Edited, story, editedPlayhead);
+        frame.ComputePlayhead(viewport, plan, view, frameWidth, source, Edited, story, model.TimelineEditedTime, ShowCutsPlayhead);
         MovePlayhead();
     }
 
@@ -611,22 +609,22 @@ public sealed partial class TimelineView : UserControl
     }
     /// <summary>Seeks to <paramref name="source"/>, or on a story's Edited axis to <paramref name="edited"/> with
     /// <paramref name="source"/> as the editor's source time.</summary>
-    private void Seek(double source, double? edited = null)
+    private void Seek(double source, double? edited = null, double? showCutsPosition = null)
     {
         if (model is null || renderingBlocked || model.IsReadOnly || !double.IsFinite(source)) return;
         source = model.ClampProjectTime(source);
-        editedPlayhead = edited;
-        model.SourceTime = source;
+        var seek = new TimelineSeek(source, edited, showCutsPosition);
+        model.BeginTimelineSeek(seek);
         Position(source);
-        SeekRequested?.Invoke(this, (source, edited));
+        SeekRequested?.Invoke(this, seek);
     }
     /// <summary>An exact seek to <paramref name="displayed"/> on the axis: on a story's Edited axis straight to that edited time
     /// (<see cref="TimelineStory.Seek"/>), else to the source shown there.</summary>
     private void SeekDisplay(double displayed)
     {
         if (story is null) { Seek(FromDisplay(displayed)); return; }
-        var (source, edited) = story.Seek(displayed, Edited);
-        Seek(source, edited);
+        var seek = story.Seek(displayed, Edited);
+        Seek(seek.Source, seek.Edited, seek.ShowCutsPosition);
     }
     /// <summary>Home and End, Go to In and Go to Out in a story: the output's own ends on either axis (<see cref="TimelineStory.Boundary"/>).
     /// False off a story.</summary>
@@ -687,7 +685,7 @@ public sealed partial class TimelineView : UserControl
         scrubOrigin = model.SourceTime;
         scrubOriginEdited = story?.PreviewClock is { } clock && Edited ? (DisplayedPlayhead, clock) : null;
         scrubSelection = model.HasSelection ? (model.SelectionStart, model.SelectionEnd) : null;
-        scrubRange = model.ExactRange;
+        scrubRange = model.CaptureScrubRange();
         // The ruler only scrubs; Ctrl+drag on the tracks selects: words with Snap on, else an exact range.
         scrubbing = true; selecting = control && !ruler && model.Words.Count > 0;
         selectAnchor = view.Time(point.X, track.ActualWidth); selectOrigin = point; selectMoved = false; wordAnchored = false;
@@ -1383,7 +1381,7 @@ public sealed partial class TimelineView : UserControl
         if (model is null || plan is null) return;
         frameWidth = track.ActualWidth;
         frame.Compute(viewport, scene, plan, rendered, view, frameWidth, source ?? model.SourceTime, Edited,
-            trimming, trimStart, trimId, trimFirst, trimLast, !model.IsReadOnly && !model.Busy, pointer, story, editedPlayhead);
+            trimming, trimStart, trimId, trimFirst, trimLast, !model.IsReadOnly && !model.Busy, pointer, story, model.TimelineEditedTime, ShowCutsPlayhead);
         trimFirst = frame.First; trimLast = frame.Last;
         retained.Move(view);
         viewportTransform.ScaleX = frame.Scale;

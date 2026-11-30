@@ -16,6 +16,7 @@ internal sealed class PlaybackToggle
     /// and before the open correction, if any, is saved; the correction is then ended and saved.</summary>
     internal async Task<bool> PausesAsync(EditorViewModel model, Func<bool> playing)
     {
+        model.CancelShowCutsSeek();
         await SettleAsync();
         var wasPlaying = playing();
         await EndCorrectionAsync(model);

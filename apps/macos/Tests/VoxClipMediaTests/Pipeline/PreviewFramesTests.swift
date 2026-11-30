@@ -102,6 +102,80 @@ import VoxClipCore
     }
 
     @MainActor @Test(.timeLimit(.minutes(2)))
+    func aSeekIntoARestoredCutLandsAtTheClickedTimeAfterTheUpdate() async throws {
+        let source = try await NativeMediaFixtures.shared.file("bars-tone.mov")
+        let controller = PreviewPlayerController()
+        defer { controller.close() }
+        let cut = Self.request(source, speed: nil, cuts: true)
+        let restored = Self.request(source, speed: nil, cuts: false)
+        try await controller.load(cut)
+
+        try await controller.seek(to: 0.75, on: restored.timeline, exact: true)
+        #expect(abs(controller.player.currentTime().seconds - 0.625) < 0.001)
+
+        try await controller.update(restored)
+        #expect(abs(controller.player.currentTime().seconds - 0.75) < 0.001)
+    }
+
+    #if DEBUG
+    @MainActor @Test(.timeLimit(.minutes(2)))
+    func aSeekInterruptedByAnItemSwapCompletesAtTheReplacementPosition() async throws {
+        let source = try await NativeMediaFixtures.shared.file("bars-tone.mov")
+        let controller = PreviewPlayerController()
+        defer { controller.close() }
+        let old = Self.request(source, speed: nil, cuts: false)
+        let next = Self.request(source, speed: 1.25, cuts: false)
+        try await controller.load(old)
+
+        let started = AsyncStream<Void>.makeStream()
+        let swapped = AsyncStream<Void>.makeStream()
+        var holdFirst = true
+        controller.seekPlayerForTest = { player, time, tolerance in
+            guard holdFirst else {
+                return await player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance)
+            }
+            holdFirst = false
+            started.continuation.finish()
+            for await _ in swapped.stream {}
+            return false
+        }
+        let seek = Task { try await controller.seek(to: 0.75, on: old.timeline, exact: true) }
+        defer { swapped.continuation.finish(); seek.cancel() }
+        for await _ in started.stream {}
+        let firstItem = controller.player.currentItem
+        try await controller.update(next)
+        #expect(controller.player.currentItem !== firstItem)
+        swapped.continuation.finish()
+        try await seek.value
+        #expect(abs(controller.player.currentTime().seconds - 0.6) < 0.001)
+    }
+    #endif
+
+    @MainActor @Test(.timeLimit(.minutes(2)))
+    func aMappedSeekUsesTheInstalledSpeedAndCarriesAcrossTheUpdate() async throws {
+        let source = try await NativeMediaFixtures.shared.file("bars-tone.mov")
+        let controller = PreviewPlayerController()
+        defer { controller.close() }
+        let old = Self.request(source, speed: 1.25, cuts: false)
+        let next = Self.request(source, speed: 1.1, cuts: true)
+        try await controller.load(old)
+
+        let target = 0.9
+        let installed = try #require(controller.installedTimeline)
+        let onOldClock = next.timeline.seekTime(target, on: installed)
+        #expect(onOldClock > target)
+        try await controller.seek(to: onOldClock, exact: true)
+        let oldTimestamp = old.speedTiming.rendered(onOldClock)
+        #expect(abs(controller.player.currentTime().seconds - oldTimestamp) < 0.001)
+
+        try await controller.update(next)
+        #expect(controller.installedTimeline == next.timeline)
+        #expect(abs(controller.editedTime - target) < 0.001)
+        let newTimestamp = next.speedTiming.rendered(target)
+        #expect(abs(controller.player.currentTime().seconds - newTimestamp) < 0.001)
+    }
+
+    @MainActor @Test(.timeLimit(.minutes(2)))
     func captionedPreviewAtClipSpeedShowsFrames() async throws {
         let source = try await NativeMediaFixtures.shared.file("bars-tone.mov")
         let controller = PreviewPlayerController()

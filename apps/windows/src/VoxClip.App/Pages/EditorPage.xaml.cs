@@ -144,7 +144,7 @@ public sealed partial class EditorPage : Page
         Timeline.SeekRequested += (_, seek) =>
         {
             RevealRecordingAt(seek.Source);
-            _ = RunAsync(() => SeekSourceAsync(seek.Source, seek.Edited), "Preview");
+            _ = RunAsync(() => SeekSourceAsync(seek), "Preview");
         };
         Timeline.PlayRequested += (_, _) => _ = RunAsync(TogglePlaybackAsync, "Preview");
         Timeline.MakeClipRequested += (_, _) => MakeClipAndReveal();
@@ -388,7 +388,7 @@ public sealed partial class EditorPage : Page
             ViewModel.Words.FirstOrDefault(word => word.Id == active.Clip.EndWordId) is { } endWord)
             sourceTime = endWord.End;
         var changed = Math.Abs(ViewModel.SourceTime - sourceTime) > 0.02;
-        ViewModel.SourceTime = sourceTime;
+        if (!ViewModel.TrySetPreviewPosition(sourceTime, position.EditedTime)) return;
         PicturePositionChanged(position, changed);
         var (elapsed, total) = PreviewClockLabel.Parts(previewSpeed.Rendered(position.EditedTime), previewSpeed.Rendered(previewDuration));
         TransportElapsed.Text = elapsed;
@@ -398,7 +398,7 @@ public sealed partial class EditorPage : Page
         if (PreviewPlay.IsEnabled) ToolTipService.SetToolTip(PreviewPlay, PlaybackPresentation.Hint(position.IsPlaying));
         Timeline.SetTransport(elapsed, total, position.IsPlaying);
         Timeline.SetStagedDucking(previewProject, (preview as PreviewEngine)?.MusicDuckingGainsDb, previewSpeed);
-        Timeline.Position(sourceTime, position.EditedTime);
+        Timeline.Position(sourceTime);
         viewerHost?.SetPlayback(position.EditedTime, position.IsPlaying, timelineVisible);
         CaptionDrag.Position(position.EditedTime);
         captions?.UpdatePosition(position.EditedTime, sourceTime);
@@ -659,23 +659,47 @@ public sealed partial class EditorPage : Page
         }
         finally { UpdateRecordingPlayback(); previewChanges.Release(); }
     }
-    /// <summary>Seeks the preview to <paramref name="source"/>, or to <paramref name="edited"/> when the timeline seeked on a story's
-    /// Edited axis.</summary>
-    private async Task SeekSourceAsync(double source, double? edited = null)
+    private Task SeekSourceAsync(double source)
+    {
+        ViewModel.CancelShowCutsSeek();
+        return SeekSourceAsync(new TimelineSeek(source, null));
+    }
+    private async Task PrepareSeekAsync()
     {
         await StopRecordingAuditionAsync();
         // Every seek is a transport action, which ends an open correction first (design §4.2).
         await playback.EndCorrectionAsync(ViewModel);
+    }
+    private Task SeekSourceAsync(TimelineSeek seek) => ViewModel.RunTimelineSeekAsync(seek, PrepareSeekAsync, async () =>
+    {
         previewStop = null;
         if (preview is null || ViewModel.IsReadOnly)
         {
             if (ViewModel.IsReadOnly) pendingStandIn = RenderUnavailableCaptionsAsync();
-            return;
+            return null;
         }
-        await SourceTransportAsync(token => SeekSourceCoreAsync(source, token, edited));
+        double? completed = null;
+        await SourceTransportAsync(async token => { completed = await SeekSourceCoreAsync(seek, token); });
+        return completed;
+    });
+    private Task SeekSourceCoreAsync(double source, CancellationToken token, Func<IPreviewEngine, Task>? afterSeek = null) =>
+        ViewModel.SeekPreviewAsync(source, null, () => preview, ct => SnapshotAsync(ct), () => RecordingPlaybackHold, token, afterSeek);
+
+    private async Task<double?> SeekSourceCoreAsync(TimelineSeek seek, CancellationToken token)
+    {
+        var (source, edited, showCutsPosition) = seek;
+        if (showCutsPosition is not null)
+            return await ViewModel.SeekPreviewAsync(() => preview, _ =>
+            {
+                if (!ViewModel.IsStoryClip || loadedSnapshot is not { } installed ||
+                    !ReferenceEquals(previewProject, ViewModel.Project)) return Task.FromResult<double?>(null);
+                var story = new TimelineStory(ViewModel, installed.Plan, installed.Timeline);
+                return Task.FromResult(ViewModel.ResolveShowCutsSeek(seek, story));
+            }, () => RecordingPlaybackHold, token);
+
+        await ViewModel.SeekPreviewAsync(source, edited, () => preview, ct => SnapshotAsync(ct), () => RecordingPlaybackHold, token);
+        return null;
     }
-    private Task SeekSourceCoreAsync(double source, CancellationToken token, double? edited = null, Func<IPreviewEngine, Task>? afterSeek = null) =>
-        ViewModel.SeekPreviewAsync(source, edited, () => preview, ct => SnapshotAsync(ct), () => RecordingPlaybackHold, token, afterSeek);
     private async Task RunAsync(Func<Task> action, string label)
     {
         try { await action(); }
@@ -1064,12 +1088,18 @@ public sealed partial class EditorPage : Page
         if (preview is null || ViewModel.IsReadOnly || RecordingPlaybackHold is not null) return;
         await SourceTransportAsync(async token =>
         {
-            var snapshot = await SnapshotAsync(token);
-            if (preview is null || ViewModel.IsReadOnly || RecordingPlaybackHold is not null ||
-                EditorViewModel.TimelineRangePlayback(snapshot.Timeline, range) is not { } play) return;
-            await preview.SeekAsync(play.Start, true, token);
-            previewStop = (play.Stop, true);
-            if (RecordingPlaybackHold is null) await preview.PlayAsync(token);
+            (double Start, double Stop)? playbackRange = null;
+            await ViewModel.SeekPreviewAsync(() => preview, async ct =>
+            {
+                var snapshot = await SnapshotAsync(ct);
+                playbackRange = EditorViewModel.TimelineRangePlayback(snapshot.Timeline, range);
+                return playbackRange?.Start;
+            }, () => RecordingPlaybackHold, token, engine =>
+            {
+                if (playbackRange is not { } play) return Task.CompletedTask;
+                previewStop = (play.Stop, true);
+                return engine.PlayAsync(token);
+            });
         });
     }
     private void DisplayChanged(object sender, RoutedEventArgs args)

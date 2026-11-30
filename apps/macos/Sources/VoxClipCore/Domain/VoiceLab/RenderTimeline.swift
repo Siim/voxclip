@@ -21,6 +21,40 @@ public enum RenderTimeline: Sendable, Equatable {
         switch self { case .legacy(let plan): plan.mapTime(source, end: true); case .voiceLab(let plan): plan.mapTime(source, end: true) }
     }
 
+    /// Maps a seek from the editor's clock to the preview's installed clock. In a gap, use the
+    /// nearest kept edge. A range stop uses the left side of a seam, not the next piece's start.
+    public func seekTime(_ edited: Double, on installed: RenderTimeline, rangeEnd: Bool = false) -> Double {
+        guard self != installed else { return edited }
+        let endsOutput = edited >= duration
+        let useLeft = rangeEnd || endsOutput
+        var source = sourceTime(edited)
+        if useLeft, let piece = TimelinePieces(self).pieces.last(where: { $0.edited.lowerBound < edited }),
+           abs(piece.edited.upperBound - edited) < 0.5 / sampleRate {
+            source = piece.source.upperBound
+        }
+        let pieces = TimelinePieces(installed).pieces(on: .source)
+        var nearest = 0.0
+        var distance = Double.infinity
+        for piece in pieces where !piece.source.isEmpty {
+            let upper = piece.edited.upperBound
+            let lastSample = max(piece.edited.lowerBound, upper - 1 / installed.sampleRate)
+            let leftEdge = rangeEnd || (endsOutput && upper == installed.duration) ? upper : lastSample
+            if useLeft && piece.source.upperBound == source { return leftEdge }
+            if piece.source.contains(source) {
+                let mapped = installed.mapTime(source)
+                return min(max(mapped, piece.edited.lowerBound), rangeEnd ? upper : lastSample)
+            }
+            let before = source < piece.source.lowerBound
+            let edge = before ? piece.source.lowerBound : piece.source.upperBound
+            let gap = abs(source - edge)
+            if gap < distance {
+                distance = gap
+                nearest = before ? piece.edited.lowerBound : leftEdge
+            }
+        }
+        return nearest
+    }
+
     /// Where a playhead at `edited` on this output plays on `next`, the output after a project change (the preview
     /// carries its playhead over): at the same take time, in the story part it played in. The output's start and end
     /// (the end within half a sample, as the plan rounds) stay its start and end, and a take time the change cut plays

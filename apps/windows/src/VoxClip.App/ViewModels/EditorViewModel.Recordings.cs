@@ -33,19 +33,27 @@ public sealed partial class EditorViewModel
     internal double ProjectClockDuration => RecordingClock is { } clock ? (double)clock.TotalSamples / clock.SampleRate : project.Media.Source.DurationSeconds;
     internal double ClampProjectTime(double time) => Math.Clamp(time, 0, ProjectClockDuration);
 
-    internal async Task SeekPreviewAsync(double source, double? edited, Func<IPreviewEngine?> currentPreview,
+    internal Task<double?> SeekPreviewAsync(double source, double? edited, Func<IPreviewEngine?> currentPreview,
         Func<CancellationToken, Task<ComposeSnapshot>> captureSnapshot, Func<string?> playbackHold, CancellationToken token,
+        Func<IPreviewEngine, Task>? afterSeek = null) => SeekPreviewAsync(currentPreview, async ct =>
+        {
+            var snapshot = await captureSnapshot(ct);
+            return edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration) : snapshot.Timeline.MapTime(ClampProjectTime(source));
+        }, playbackHold, token, afterSeek);
+
+    internal async Task<double?> SeekPreviewAsync(Func<IPreviewEngine?> currentPreview,
+        Func<CancellationToken, Task<double?>> resolveTarget, Func<string?> playbackHold, CancellationToken token,
         Func<IPreviewEngine, Task>? afterSeek = null)
     {
         var capturedProject = Project;
-        if (currentPreview() is not { } engine || IsReadOnly || playbackHold() is not null) return;
+        if (currentPreview() is not { } engine || IsReadOnly || playbackHold() is not null) return null;
         bool IsCurrent() => ReferenceEquals(capturedProject, Project) && ReferenceEquals(currentPreview(), engine) &&
-            !IsReadOnly && playbackHold() is null;
-        var snapshot = await captureSnapshot(token);
-        var time = edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration) : snapshot.Timeline.MapTime(ClampProjectTime(source));
-        if (!IsCurrent()) return;
+            !token.IsCancellationRequested && !IsReadOnly && playbackHold() is null;
+        if (await resolveTarget(token) is not { } time || !IsCurrent()) return null;
         await engine.SeekAsync(time, true, token);
-        if (afterSeek is not null && IsCurrent()) await afterSeek(engine);
+        if (!IsCurrent()) return null;
+        if (afterSeek is not null) await afterSeek(engine);
+        return time;
     }
     internal IReadOnlyList<ProjectClock.Region> RecordingRegions => RecordingClock?.Regions ?? [];
     internal bool HasSeveralRecordings => RecordingRegions.Count > 1;

@@ -5,6 +5,10 @@ User-facing changes, newest first, one line each. The release scripts read the s
 ## 0.1.0 - Unreleased
 - On Mac, the Locate hold also covers Ask Claude playback, Explorer Rewrite, tone changes, and export history retries; existing exports can still be opened.
 - Play, Export, Make it postable, and voice tools point to Locate when a spoken recording goes missing or changes, without blocking clips that don't use it.
+- On Mac, clicking inside a just-restored cut lands at the clicked moment when the preview catches up, and Play Range keeps its start and Out while the preview updates.
+- On Windows, Esc after a scrub restores the exact range without shifting an edge.
+- On Windows, Show cuts clicks and I/O stay in the intended story part while the preview catches up after an edit.
+- On Mac, clicks and Home or End seek to the intended moment immediately, even while the preview catches up after a cut.
 - On Mac and Windows, Outline offers Locate… when a spoken recording changes on disk, and uses the original from a relocated path even if a different file sits at the old path.
 - On Mac, recording checks reuse unchanged files, and a check already in progress won't undo a successful Locate.
 - On Mac, locating a recording at its saved path restores the preview even if an older preview build fails.

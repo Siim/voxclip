@@ -290,7 +290,9 @@ public sealed class InlineCorrectionTests
         Assert.Contains("model.CorrectionChanged += CorrectionChanged;", view);
         var page = AppSource("Pages/EditorPage.xaml.cs");
         Assert.Contains("playback.Refreshing(RunAsync(UpdatePreviewAsync, \"Preview\"));", page);
-        Ordered(page, "private async Task SeekSourceAsync(double source, double? edited = null)", "await playback.EndCorrectionAsync(ViewModel);", "previewStop = null;");
+        // RunTimelineSeekAsync runs the prepare step, which ends the correction, before the seek body.
+        Ordered(page, "private async Task PrepareSeekAsync()", "await playback.EndCorrectionAsync(ViewModel);",
+            "private Task SeekSourceAsync(TimelineSeek seek) => ViewModel.RunTimelineSeekAsync(seek, PrepareSeekAsync,", "previewStop = null;");
         Ordered(page, "private async Task TogglePlaybackAsync()", "await playback.PausesAsync(ViewModel, () => preview?.Position.IsPlaying == true);",
             "if (pause) await preview.PauseAsync(token); else await preview.PlayAsync(token);");
         Assert.DoesNotContain("if (preview.Position.IsPlaying) await preview.PauseAsync", page);

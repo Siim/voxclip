@@ -361,6 +361,7 @@ public sealed class ClipSemanticsTests
     [InlineData("healthy scope")]
     [InlineData("new hold")]
     [InlineData("new engine")]
+    [InlineData("hold during seek")]
     [InlineData("unchanged")]
     public async Task SeekAndPlayOnlyReachesTheCurrentPlayableScopeAndEngine(string change)
     {
@@ -382,7 +383,9 @@ public sealed class ClipSemanticsTests
         var pending = new TaskCompletionSource<ComposeSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         var original = new SeekPreview();
         var current = original;
-        var seek = model.SeekPreviewAsync(0, 0.5, () => current, _ => pending.Task, () => model.PlaybackRecordingReason, ct,
+        string? rebindHold = null;
+        if (change == "hold during seek") original.OnSeek = () => rebindHold = "Rebinding";
+        var seek = model.SeekPreviewAsync(0, 0.5, () => current, _ => pending.Task, () => rebindHold ?? model.PlaybackRecordingReason, ct,
             engine => engine.PlayAsync(ct));
         Assert.False(seek.IsCompleted);
         if (change == "held scope")
@@ -403,12 +406,13 @@ public sealed class ClipSemanticsTests
         }
         if (change == "new engine") current = new SeekPreview();
         pending.SetResult(snapshot);
-        await seek;
+        var landed = await seek;
 
-        if (change == "unchanged")
+        if (change is "unchanged" or "hold during seek")
         {
             Assert.Equal([(0.5, true)], original.Seeks);
-            Assert.Equal(1, original.Plays);
+            Assert.Equal(change == "unchanged" ? 1 : 0, original.Plays);
+            Assert.Equal(change == "unchanged" ? 0.5 : (double?)null, landed);
         }
         else
         {
@@ -423,8 +427,9 @@ public sealed class ClipSemanticsTests
     {
         internal List<(double Time, bool Exact)> Seeks { get; } = [];
         internal int Plays { get; private set; }
+        internal Action? OnSeek { get; set; }
         public PreviewPosition Position => new(0, 0, false);
-        public Task SeekAsync(double editedTime, bool exact, CancellationToken ct) { Seeks.Add((editedTime, exact)); return Task.CompletedTask; }
+        public Task SeekAsync(double editedTime, bool exact, CancellationToken ct) { Seeks.Add((editedTime, exact)); OnSeek?.Invoke(); return Task.CompletedTask; }
         public Task LoadAsync(ComposeSnapshot snapshot, IProgress<MediaProgress>? progress, CancellationToken ct) => throw new NotSupportedException();
         public Task PlayAsync(CancellationToken ct) { Plays++; return Task.CompletedTask; }
         public Task PauseAsync(CancellationToken ct) => throw new NotSupportedException();
