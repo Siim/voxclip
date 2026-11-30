@@ -44,15 +44,18 @@ enum ProjectValidation {
             let style = try object(clipStyle, required: "preset captions music maxLengthSec shapes rewording captionPicks", optional: "tone", at: "clipStyle")
             for (key, pick) in try map(style["captionPicks"], at: "clipStyle/captionPicks") {
                 // Optional: the clip's caption overrides and "by": "user" for the creator's own choice (design.md §6.6).
-                let path = entry("clipStyle/captionPicks", key)
+                // Only a clip ID is named in the path, as on Windows; under any other key a field reports at the map.
+                let named = matches(key, idPattern)
+                let path = named ? entry("clipStyle/captionPicks", key) : "clipStyle/captionPicks"
+                let field = { (name: String) -> String in named ? "\(path)/\(name)" : path }
                 let fields = try object(pick, required: "styleId reason", optional: "overrides by", at: path)
-                if let overrides = fields["overrides"] { _ = try map(overrides, at: "\(path)/overrides") }
-                if let by = fields["by"], by != .string("user") { try fail("invalid value", at: "\(path)/by") }
+                if let overrides = fields["overrides"] { _ = try map(overrides, at: field("overrides")) }
+                if let by = fields["by"], by != .string("user") { try fail("invalid value", at: field("by")) }
                 guard case .string(let styleId) = fields["styleId"], ClipStyle.isSlug(styleId), styleId != "auto" else {
-                    try fail("invalid value", at: "\(path)/styleId")
+                    try fail("invalid value", at: field("styleId"))
                 }
-                guard case .string(let reason) = fields["reason"] else { try fail("invalid value", at: "\(path)/reason") }
-                try text(reason, max: 120, at: "\(path)/reason")
+                guard case .string(let reason) = fields["reason"] else { try fail("invalid value", at: field("reason")) }
+                try text(reason, max: 120, at: field("reason"))
             }
         }
         if let title = root["title"], case .string = title {} else if root["title"] != nil { try fail("Invalid project title") }

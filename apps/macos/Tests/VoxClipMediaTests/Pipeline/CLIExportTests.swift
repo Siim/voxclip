@@ -274,6 +274,7 @@ func musicFlagsRejectInvalidCombinationsBeforeOpeningInput(flags: [String], mess
     ("aiScore", "ai/results/0/clips/0/score: invalid value"),
     ("segmentPace", "voiceLab/segments/0/provenance/pace: invalid value"),
     ("captionPick", "clipStyle/captionPicks/clip-1/styleId: invalid value"),
+    ("captionPickKey", "clipStyle/captionPicks: invalid value"),
 ])
 func cliReportsSafeProjectFieldErrors(_ defect: String, _ problem: String) throws {
     let directory = try cliDirectory()
@@ -290,9 +291,11 @@ func cliReportsSafeProjectFieldErrors(_ defect: String, _ problem: String) throw
         edits["corrections"] = ["bad\n\(privateContent)": "fixed"]
         project["edits"] = edits
     }
-    else if defect == "captionPick" {
+    else if defect == "captionPick" || defect == "captionPickKey" {
+        // A key that is not a clip ID is never printed, even when it would fit a path segment.
+        let key = defect == "captionPick" ? "clip-1" : "-" + privateContent
         project["clipStyle"] = ["preset": "auto", "captions": "auto", "music": "auto", "maxLengthSec": 60, "shapes": ["9:16"],
-                                "rewording": "off", "captionPicks": ["clip-1": ["styleId": privateContent + " x", "reason": ""]]] as [String: Any]
+                                "rewording": "off", "captionPicks": [key: ["styleId": privateContent + " x", "reason": ""]]] as [String: Any]
     }
     else if defect == "aspect" || defect == "quality" {
         var settings = try #require(project["export"] as? [String: Any])
