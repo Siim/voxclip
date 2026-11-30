@@ -9,9 +9,12 @@ namespace VoxClip.Media.Pipeline;
 public sealed class FfmpegMediaProbe : IMediaProbe
 {
     /// <inheritdoc />
-    public Task<MediaInfo> ProbeAsync(string mediaPath, CancellationToken ct) => MediaThread.Run("vc-probe", () => Probe(mediaPath, ct), ct);
+    public Task<MediaInfo> ProbeAsync(string mediaPath, CancellationToken ct) => MediaThread.Run("vc-probe", () => Probe(mediaPath, ct).Media, ct);
 
-    private static unsafe MediaInfo Probe(string path, CancellationToken ct)
+    internal Task<(MediaInfo Media, RecordingAudioRange? AudioRange)> ProbeRecordingAsync(string path, CancellationToken ct) =>
+        MediaThread.Run("vc-probe", () => Probe(path, ct), ct);
+
+    private static unsafe (MediaInfo Media, RecordingAudioRange? AudioRange) Probe(string path, CancellationToken ct)
     {
         FfmpegLoader.InitializeAsync(ct).GetAwaiter().GetResult();
         using var handle = NativeHandle.Own(Native.Open(path), NativeKind.Input);
@@ -35,6 +38,7 @@ public sealed class FfmpegMediaProbe : IMediaProbe
             hdr = parameters->color_trc is AVColorTransferCharacteristic.AVCOL_TRC_SMPTE2084 or AVColorTransferCharacteristic.AVCOL_TRC_ARIB_STD_B67;
         }
         var timelineStart = 0.0;
+        RecordingAudioRange? audioRange = null;
         if (audioIndex >= 0)
         {
             var stream = format->streams[audioIndex];
@@ -42,6 +46,12 @@ public sealed class FfmpegMediaProbe : IMediaProbe
             audioCodec = ffmpeg.avcodec_get_name(stream->codecpar->codec_id);
             timelineStart = Native.Seconds(stream->start_time, stream->time_base) -
                 (format->start_time == ffmpeg.AV_NOPTS_VALUE ? 0 : format->start_time / (double)ffmpeg.AV_TIME_BASE);
+            if (stream->start_time != ffmpeg.AV_NOPTS_VALUE && stream->duration > 0)
+            {
+                var microseconds = new AVRational { num = 1, den = ffmpeg.AV_TIME_BASE };
+                audioRange = new(ffmpeg.av_rescale_q(stream->start_time, stream->time_base, microseconds),
+                    ffmpeg.av_rescale_q(stream->duration, stream->time_base, microseconds));
+            }
         }
         var durationIndex = audioIndex >= 0 ? audioIndex : videoIndex;
         if (durationIndex >= 0)
@@ -55,7 +65,7 @@ public sealed class FfmpegMediaProbe : IMediaProbe
             throw new VoxClipException(VoxClipErrorCode.DecodeFailed, "VoxClip couldn't decode this video: the file contains no playable media. Your edits are saved.");
         var size = video is null ? new PixelSize(0, 0) : video.RotationDegrees is 90 or 270
             ? new PixelSize(video.Height, video.Width) : new PixelSize(video.Width, video.Height);
-        return new(Path.GetFullPath(path), duration, video, audio, size, videoCodec, audioCodec, hdr, videoIndex, audioIndex, timelineStart);
+        return (new(Path.GetFullPath(path), duration, video, audio, size, videoCodec, audioCodec, hdr, videoIndex, audioIndex, timelineStart), audioRange);
     }
 
     /// <summary>The stream's display rotation in clockwise quarter turns (0, 90, 180 or 270).</summary>
