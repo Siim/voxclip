@@ -1256,7 +1256,7 @@ public sealed partial class EditorPage : Page
     private void EditorKeyUp(object sender, KeyRoutedEventArgs args) => PictureCompareKey(args, false);
     private async void EditorKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (!ready || args.Handled || args.Key == VirtualKey.F6) return;
+        if (!ready || args.Handled || args.Key == VirtualKey.F6 || Timeline.ItemBarHasFocus()) return;
         if (PictureCompareKey(args, true)) return;
         if (ViewModel.PartPickRecording is not null && !InputState.IsTextFocus(FocusManager.GetFocusedElement(XamlRoot)))
         {

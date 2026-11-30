@@ -326,8 +326,8 @@ public sealed class TimelineTests
             "if (gain is TimelineEdit.MoveGainPoint move) CommitKeyframe(item, details, move);", "else CommitItems(gain);", "return true;",
             "if (point is not null && shortcut is TimelineShortcut.EarlierFrame or TimelineShortcut.LaterFrame) return true;",
             "TimelineShortcut.EarlierFrame => new TimelineEdit.Nudge");
-        AssertSourceOrder(items, "private bool CommitItems(", "var committed = session.Commit([edit]);", "private void CommitKeyframe(",
-            "if (!CommitItems(edit) || model is null) return;");
+        AssertSourceOrder(items, "private bool CommitItems(", "var committed = session.Commit([edit]);", "private bool CommitKeyframe(",
+            "if (!CommitItems(edit) || model is null) return false;");
     }
 
     [Fact]
@@ -378,6 +378,106 @@ public sealed class TimelineTests
         Assert.Equal(3 - 1 / session.Plan.SampleRate, edit.ToSource);
         Assert.True(session.Commit([edit]), session.Reason);
         Assert.Equal(1 - 1 / session.Plan.SampleRate, Assert.Single(ClipEffect.Parse(Assert.Single(model.Project.ClipEffects)).GainPoints!).T);
+    }
+
+    [Fact]
+    public void ExactKeyframeAndDipCanReachTheEndOfAReorderedStory()
+    {
+        var project = PlacementModel("story").Project;
+        var clip = Assert.Single(project.Edits.Clips);
+        var sound = Assert.Single(PlacementModel("sound").Project.ClipEffects);
+        var model = new EditorViewModel(project with
+        {
+            Edits = project.Edits with { Clips = [clip with { Parts = [clip.PlayParts[1], clip.PlayParts[0] with { EndWordId = "w6" }] }] },
+            ClipEffects = [sound]
+        });
+        var scope = model.Project.Edits.ActiveClipId;
+        var session = new TimelineEditSession(model, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, session.Plan, scope, TimelineAxis.Source).Items, item => item.Kind == "sound");
+        Assert.Equal(session.Plan.Duration, item.EditedIntervals[^1].End);
+        var point = TimelineItemDetails.Read(model.Project, scope, item).Points![1];
+        Assert.True(session.Commit([new TimelineEdit.MoveGainPoint(item.Id, point.T, null, point.Db, ToItemTime: 1)]), session.Reason);
+        Assert.Equal(new GainPoint(1, -12), ClipEffect.Parse(Assert.Single(model.Project.ClipEffects)).GainPoints![1]);
+        Assert.Equal("Move volume keyframe", model.UndoActionName);
+        model.Undo();
+        Assert.False(model.CanUndo);
+
+        var (dip, reason) = TimelineItemEditing.DipVolume(item, "0", "1", "-12");
+        Assert.Null(reason);
+        Assert.NotNull(dip);
+        var dipSession = new TimelineEditSession(model, scope);
+        Assert.True(dipSession.Commit([dip]), dipSession.Reason);
+        Assert.Equal(new[] { 0, .05, .95, 1 }, ClipEffect.Parse(Assert.Single(model.Project.ClipEffects)).GainPoints!.Select(point => point.T));
+        Assert.Equal("Dip volume", model.UndoActionName);
+        model.Undo();
+        Assert.False(model.CanUndo);
+    }
+
+    [Theory]
+    [InlineData("sound")]
+    [InlineData("music")]
+    public void ItemBarDipUsesTheEnvelopeAndUndoesInOneStep(string kind)
+    {
+        var model = PlacementModel(kind);
+        var scope = model.Project.Edits.ActiveClipId;
+        var session = new TimelineEditSession(model, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, session.Plan, scope, TimelineAxis.Source).Items, item => item.Kind == kind);
+        var (edit, reason) = TimelineItemEditing.DipVolume(item, ".25", ".75", "−12");
+        Assert.Null(reason);
+        Assert.NotNull(edit);
+        Assert.Same(session.Baseline, model.Project);
+        Assert.False(model.CanUndo);
+
+        Assert.True(session.Commit([edit]), session.Reason);
+        var points = TimelineItemDetails.Read(model.Project, scope, item).Points;
+        Assert.NotNull(points);
+        Assert.Equal(new[] { .25, .3, .7, .75 }, points.Select(point => point.T));
+        Assert.Equal(new[] { -8, -20.4, -23.6, -12 }, points.Select(point => Math.Round(point.Db, 8)));
+        Assert.Equal("Dip volume", model.UndoActionName);
+        model.Undo();
+        Assert.False(model.CanUndo);
+        Assert.Equal("Dip volume", model.RedoActionName);
+    }
+
+    [Theory]
+    [InlineData("NaN", ".75", "-12", "start and end")]
+    [InlineData("-.1", ".75", "-12", "start and end")]
+    [InlineData(".75", ".75", "-12", "start and end")]
+    [InlineData(".75", ".25", "-12", "start and end")]
+    [InlineData(".25", "1.01", "-12", "start and end")]
+    [InlineData(".25", ".75", "0", "depth")]
+    [InlineData(".25", ".75", "-61", "depth")]
+    [InlineData(".25", ".75", "Infinity", "depth")]
+    public void ItemBarDipRejectsInvalidDraftsWithoutAnEdit(string start, string end, string depth, string expected)
+    {
+        var model = PlacementModel("sound");
+        var scope = model.Project.Edits.ActiveClipId;
+        var session = new TimelineEditSession(model, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, session.Plan, scope, TimelineAxis.Edited).Items, item => item.Kind == "sound");
+
+        var (edit, reason) = TimelineItemEditing.DipVolume(item, start, end, depth);
+
+        Assert.Null(edit);
+        Assert.Contains(expected, reason);
+        Assert.Same(session.Baseline, model.Project);
+        Assert.False(model.CanUndo);
+    }
+
+    [Fact]
+    public void ItemBarDipKeepsTheReducersMinimumRange()
+    {
+        var model = PlacementModel("sound");
+        var scope = model.Project.Edits.ActiveClipId;
+        var session = new TimelineEditSession(model, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, session.Plan, scope, TimelineAxis.Edited).Items, item => item.Kind == "sound");
+        var (edit, reason) = TimelineItemEditing.DipVolume(item, "0", "0.000001", "-60");
+        Assert.Null(reason);
+        Assert.NotNull(edit);
+
+        Assert.False(session.Commit([edit]));
+        Assert.Equal("Select a longer range inside the item.", session.Reason);
+        Assert.Same(session.Baseline, model.Project);
+        Assert.False(model.CanUndo);
     }
 
     [Theory]
@@ -509,6 +609,20 @@ public sealed class TimelineTests
         AssertSourceOrder(TimelineControlSource("TimelineView.ItemBar.cs"), "TimelineItemEditing.OpenTarget(single.Id.Type) switch",
             "TimelineItemEditor.FootagePlacement => $\"{TimelineItemEditing.Name(single.Kind)} placement\"", "TimelineItemEditor.ZoomTiming => \"Zoom timing\"",
             "itemStartField = Exact(\"Start\"", "AutomationProperties.SetName(itemStartField, $\"{barName} start in seconds\");");
+    }
+
+    [Fact]
+    public void ItemBarUsesSeparateKeyframeAndApplyOnlyDipRows()
+    {
+        var bar = TimelineControlSource("TimelineView.ItemBar.cs");
+        Assert.DoesNotContain("ScrollViewer", bar);
+        AssertSourceOrder(bar, "itemBar.Children.Add(itemFields);", "itemBar.Children.Add(itemKeyframe);", "itemBar.Children.Add(itemActions);", "itemBar.Children.Add(itemDip);");
+        AssertSourceOrder(bar, "private bool RefreshKeyframeFields()", "BarLabel(\"Keyframe\")", "Exact(fields, \"Time\"", "Exact(fields, \"Level\"");
+        AssertSourceOrder(bar, "AddCommand(\"Add keyframe\"", "BarButton(\"Dip volume\")", "AddCommand(\"Delete\"");
+        AssertSourceOrder(bar, "private void OpenDipVolume(", "BarField(fields, \"Start\"", "BarField(fields, \"End\"", "BarField(fields, \"Depth\", -12",
+            "apply.Click +=", "TimelineItemEditing.DipVolume(", "CommitItems(edit)", "cancel.Click += (_, _) => CancelDipVolume();",
+            "itemActions.Visibility = Visibility.Collapsed;", "itemDip.Visibility = Visibility.Visible;");
+        AssertSourceOrder(TimelineControlSource("TimelineView.Items.cs"), "private void ClearItemSelection()", "ResetDipVolume();", "private void SetItemSelection(");
     }
 
     private static string TimelineControlSource(string path) =>
