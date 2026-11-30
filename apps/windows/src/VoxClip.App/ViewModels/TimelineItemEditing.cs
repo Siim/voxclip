@@ -85,7 +85,9 @@ internal static class TimelineItemEditing
     private static TimelineEdit.MoveGainPoint? NudgeKeyframe(TimelineItem item, EditPlan plan, GainPoint point, double offset)
     {
         var time = point.T + offset;
-        return time >= 0 && time <= Length(item) ? SetKeyframe(item, plan, point, time, point.Db) : null;
+        var targetSample = Math.Round(time * plan.SampleRate, MidpointRounding.AwayFromZero);
+        var lengthSamples = Math.Round(Length(item) * plan.SampleRate, MidpointRounding.AwayFromZero);
+        return targetSample >= 0 && targetSample <= lengthSamples ? SetKeyframe(item, plan, point, time, point.Db) : null;
     }
 
     internal static TimelineEdit.MoveGainPoint SetKeyframeLevel(TimelineItem item, GainPoint point, double db) =>

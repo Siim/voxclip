@@ -396,6 +396,34 @@ public sealed class TimelineTests
     }
 
     [Fact]
+    public void KeyframeNudgeAllowsFullFrameToExactItemEdge()
+    {
+        const int sampleRate = 48000;
+        const double fps = 30;
+        const double start = 28800d / sampleRate;
+        const double end = 35200d / sampleRate;
+        var project = PlacementModel("sound").Project;
+        var sound = JsonNode.Parse(Assert.Single(project.ClipEffects).GetRawText())!;
+        sound["start"] = start;
+        sound["end"] = end;
+        sound["gainPoints"] = new JsonArray(new JsonObject { ["t"] = .1, ["db"] = -8 });
+        project = project with { ClipEffects = [JsonSerializer.SerializeToElement(sound)] };
+        var scope = project.Edits.ActiveClipId;
+        var plan = RenderCallerInputs.PlacementPlan(project, scope);
+        var item = Assert.Single(TimelineItems.Layout(project, plan, scope, TimelineAxis.Edited).Items, item => item.Kind == "sound");
+        var details = TimelineItemDetails.Read(project, scope, item);
+        var point = Assert.Single(details.Points!);
+        Assert.Equal(sampleRate, plan.SampleRate);
+        Assert.Equal(new TimeRange(start, end), Assert.Single(item.EditedIntervals));
+        Assert.True(point.T + 1 / fps > end - start);
+
+        var edit = Assert.IsType<TimelineEdit.MoveGainPoint>(TimelineItemEditing.GainShortcut(TimelineShortcut.LaterFrame,
+            item, plan, details, point, fps));
+
+        Assert.Equal(end, edit.ToSource);
+    }
+
+    [Fact]
     public void KeyDownLetsTabPassThroughWithoutSelectedItems()
     {
         Assert.Equal(TimelineShortcut.Next, TimelineKeys.Resolve(9, false, false, false));
