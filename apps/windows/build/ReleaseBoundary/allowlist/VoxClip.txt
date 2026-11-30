@@ -842,6 +842,7 @@ member VoxClip.App.Controls.PreviewPane :: method internal Attach(Microsoft.UI.X
 member VoxClip.App.Controls.PreviewPane :: method internal SetPlayback(double,bool,bool)
 member VoxClip.App.Controls.PreviewPane :: method private UpdateTransport()
 member VoxClip.App.Controls.RecordingShortcutRow :: method internal Action(string,System.Action,string)
+member VoxClip.App.Controls.RecordingShortcutRow :: method internal Locate(VoxClip.App.ViewModels.EditorViewModel,string,System.Action)
 member VoxClip.App.Controls.RecordingShortcutRow :: method internal Solo(VoxClip.App.ViewModels.EditorViewModel,VoxClip.Core.Domain.Editing.TakeMatch+SoloRun,bool,System.Action`1<VoxClip.App.ViewModels.RecordingAudition>,System.Action`1<string>)
 member VoxClip.App.Controls.RecordingShortcutRow :: method internal Time(VoxClip.App.ViewModels.EditorViewModel,string,string,VoxClip.Core.Domain.Editing.ProjectClock+Region)
 member VoxClip.App.Controls.RecordingStyle :: method internal Brush(Microsoft.UI.Xaml.FrameworkElement,VoxClip.Core.Domain.Editing.ProjectClock+Region,bool)
@@ -1759,6 +1760,7 @@ member VoxClip.App.Controls.TranscriptView :: method internal FocusChange(int,bo
 member VoxClip.App.Controls.TranscriptView :: method internal HideSelectionFlyout()
 member VoxClip.App.Controls.TranscriptView :: method internal OpenThread(int,bool)
 member VoxClip.App.Controls.TranscriptView :: method internal OtherRecordingVersionsAvailable(bool)
+member VoxClip.App.Controls.TranscriptView :: method internal RefreshRecordingAvailability()
 member VoxClip.App.Controls.TranscriptView :: method internal RequestRewrite()
 member VoxClip.App.Controls.TranscriptView :: method internal RevealWord(int)
 member VoxClip.App.Controls.TranscriptView :: method internal SelectionMovedByKeyboard(bool)
@@ -2365,6 +2367,7 @@ member VoxClip.App.Pages.EditorPage :: field private projectWrites
 member VoxClip.App.Pages.EditorPage :: field private readingHarness
 member VoxClip.App.Pages.EditorPage :: field private readingRecording
 member VoxClip.App.Pages.EditorPage :: field private ready
+member VoxClip.App.Pages.EditorPage :: field private recordingMediaInput
 member VoxClip.App.Pages.EditorPage :: field private recordingProgress
 member VoxClip.App.Pages.EditorPage :: field private recordingProgressText
 member VoxClip.App.Pages.EditorPage :: field private recordingTranscription
@@ -2415,6 +2418,7 @@ member VoxClip.App.Pages.EditorPage :: method internal PlayRecordingAudition(Vox
 member VoxClip.App.Pages.EditorPage :: method internal PlayRecordingVersion(string,VoxClip.App.ViewModels.RecordingVersion)
 member VoxClip.App.Pages.EditorPage :: method internal PlayStoryPart(string)
 member VoxClip.App.Pages.EditorPage :: method internal PromptTranscriptionAsync()
+member VoxClip.App.Pages.EditorPage :: method internal RefreshRecordingMedia()
 member VoxClip.App.Pages.EditorPage :: method internal ResumeAfterFailedLeave()
 member VoxClip.App.Pages.EditorPage :: method internal RetryExportAsync(string)
 member VoxClip.App.Pages.EditorPage :: method internal RevealOutline(int)
@@ -2553,11 +2557,11 @@ member VoxClip.App.Pages.EditorPage :: method private PreviewFailed(System.Excep
 member VoxClip.App.Pages.EditorPage :: method private ReadMakeItVoiceCapAsync(System.Threading.CancellationToken)
 member VoxClip.App.Pages.EditorPage :: method private RecordingDragOver(object,Microsoft.UI.Xaml.DragEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private RecordingDrop(object,Microsoft.UI.Xaml.DragEventArgs)
-member VoxClip.App.Pages.EditorPage :: method private RecordingPath(VoxClip.Core.Domain.Shared.MediaReference)
 member VoxClip.App.Pages.EditorPage :: method private RediscoverRewriteAsync(VoxClip.App.ViewModels.RewriteSession,System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.RewriteGeneration>)
 member VoxClip.App.Pages.EditorPage :: method private RedoClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private RefreshAiStatusAsync()
 member VoxClip.App.Pages.EditorPage :: method private RefreshHarnessAsync()
+member VoxClip.App.Pages.EditorPage :: method private RefreshRecordingMediaAsync(System.Threading.CancellationToken)
 member VoxClip.App.Pages.EditorPage :: method private RefreshRecordingSelection()
 member VoxClip.App.Pages.EditorPage :: method private RefreshSelectorBar()
 member VoxClip.App.Pages.EditorPage :: method private ReloadPreviewAsync()
@@ -4328,6 +4332,9 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private picture
 member VoxClip.App.ViewModels.EditorViewModel :: field private playRangeCache
 member VoxClip.App.ViewModels.EditorViewModel :: field private project
 member VoxClip.App.ViewModels.EditorViewModel :: field private recordingMatches
+member VoxClip.App.ViewModels.EditorViewModel :: field private recordingMedia
+member VoxClip.App.ViewModels.EditorViewModel :: field private recordingMediaContext
+member VoxClip.App.ViewModels.EditorViewModel :: field private recordingMediaRequest
 member VoxClip.App.ViewModels.EditorViewModel :: field private recordingView
 member VoxClip.App.ViewModels.EditorViewModel :: field private redo
 member VoxClip.App.ViewModels.EditorViewModel :: field private reduce
@@ -4388,6 +4395,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal InsertRecording
 member VoxClip.App.ViewModels.EditorViewModel :: method internal KeepHarnessProposal(VoxClip.Core.Services.Project.HarnessProposal,string,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal KeepHarnessProposal(VoxClip.Core.Services.Project.HarnessProposal,string,string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset>&)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal KeepHarnessTimeline(VoxClip.Core.Services.Project.HarnessProposal,string,string,int,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>&,VoxClip.Core.Domain.Transcript.Transcript,System.Nullable`1<double>)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal LocateRecordingAsync(VoxClip.Core.Services.Project.IProjectStore,VoxClip.Core.Domain.Shared.MediaReference,string,string,string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal LocateSpokenRecording(VoxClip.Core.Domain.Shared.MediaReference,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeClipsOfParts(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeItExportBlocked(VoxClip.App.ViewModels.MakeItRun)
@@ -4417,7 +4425,9 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLineAt
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLineAudition(VoxClip.App.ViewModels.RecordingClipLine,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLineCopyReason(VoxClip.App.ViewModels.RecordingClipLine,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLineDisabledReason(VoxClip.App.ViewModels.RecordingClipLine,string)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingLocateDisabledReason(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingOf(int)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingOffersLocate(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingOmission(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TakeMatch+Take>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingPlacement(VoxClip.Core.Domain.Editing.TakeMatch+SoloRun)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingPlacementQuote(VoxClip.Core.Domain.Editing.TakeMatch+SoloRun)
@@ -4436,11 +4446,13 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingVersio
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingVersionsName(VoxClip.App.ViewModels.RecordingClipLine)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingVoiceReason(string,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingVoiceRegion(string,bool)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal RefreshRecordingMediaAsync(VoxClip.Core.Services.Project.IProjectStore,string,string,System.Threading.CancellationToken,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RemovePart(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RemoveRecording(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RemoveRecordingReason(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ReplaceProject(VoxClip.Core.Domain.Shared.Project,string,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RequireLegacyRendering(VoxClip.Core.Domain.Editing.EditState)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal ResolvedRecordingPath(VoxClip.Core.Domain.Shared.MediaReference)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RestoreExactRange(VoxClip.App.ViewModels.TimelineExactRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ResumeEditing()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RewriteCaretChanged()
@@ -4498,7 +4510,6 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ExactRangeR
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ExactRangeSource()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HarnessKeepBlocked()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasSeveralRecordings()
-member VoxClip.App.ViewModels.EditorViewModel :: method internal get_IsRecordingMissing()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_IsScopeChange()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_IsStoryClip()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_LlmRuns()
@@ -4513,6 +4524,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ProjectCloc
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RecordingClipLines()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RecordingClock()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RecordingCompanions()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RecordingMediaRevision()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RecordingPartNumber()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RecordingPartSelectionTitle()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RecordingRegions()
@@ -4541,7 +4553,6 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_UndoGroupNa
 member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_CutEdgesChanged(System.EventHandler)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_ExportStatesChanged(System.EventHandler)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_TimelineRangePlayRequested(System.EventHandler`1<VoxClip.Core.Domain.Shared.TimeRange>)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal set_IsRecordingMissing(System.Func`2<VoxClip.Core.Domain.Shared.MediaReference,bool>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private .cctor()
 member VoxClip.App.ViewModels.EditorViewModel :: method private AddRecordingPart(int,int)
 member VoxClip.App.ViewModels.EditorViewModel :: method private AfterFindAsync(System.Threading.Tasks.Task,int)
@@ -4609,6 +4620,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private PerformAsync(Vox
 member VoxClip.App.ViewModels.EditorViewModel :: method private PerformSeriesAsync(VoxClip.App.ViewModels.MakeItRun[],VoxClip.Core.Domain.Autopilot.WordSpan[],VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.App.ViewModels.MakeItServices,VoxClip.Core.Domain.Autopilot.ClaudeModeClock)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Plural(int,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Progress(System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.MakeItRun>)
+member VoxClip.App.ViewModels.EditorViewModel :: method private PublishRecordingMedia(System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Shared.MediaReference,VoxClip.Core.Services.Project.RecordingMediaResolution>,System.ValueTuple`2<string,string>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private PushHistory(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ReadCutEdgeChoice(System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ReadCutEdgeOffer()
@@ -4670,6 +4682,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private set_IsRelinking(
 member VoxClip.App.ViewModels.EditorViewModel :: method private set_IsScopeChange(bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method private set_OpenRecordingLineId(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private set_OtherRecordingLinesExpanded(bool)
+member VoxClip.App.ViewModels.EditorViewModel :: method private set_RecordingMediaRevision(int)
 member VoxClip.App.ViewModels.EditorViewModel :: method private set_RewriteEnd(int)
 member VoxClip.App.ViewModels.EditorViewModel :: method private set_RewriteSelectionRevision(long)
 member VoxClip.App.ViewModels.EditorViewModel :: method private set_RewriteStart(int)

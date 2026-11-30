@@ -20798,10 +20798,12 @@ member VoxClip.Core.Services.Project.HarnessTimeline :: method public RequireObj
 member VoxClip.Core.Services.Project.HarnessTimeline :: method public get_GenerateMusic()
 member VoxClip.Core.Services.Project.HarnessTimeline :: method public get_RecordingKey()
 member VoxClip.Core.Services.Project.HarnessTimelineEditException :: method public .ctor(string)
+member VoxClip.Core.Services.Project.IProjectStore :: method public CheckRecordingAsync(VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.IProjectStore :: method public ComputeContentKeyAsync(string,System.IProgress`1<double>,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.IProjectStore :: method public LoadAsync(string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.IProjectStore :: method public RelinkAsync(VoxClip.Core.Domain.Shared.Project,string,VoxClip.Core.Domain.Shared.MediaInfo,bool,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.IProjectStore :: method public ResolveMediaAsync(VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
+member VoxClip.Core.Services.Project.IProjectStore :: method public ResolveRecordingAsync(VoxClip.Core.Domain.Shared.MediaReference,string,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.IProjectStore :: method public SaveAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.IRuntimeAgreementFiles :: method public Delete(string)
 member VoxClip.Core.Services.Project.IRuntimeAgreementFiles :: method public Read(string)
@@ -20850,11 +20852,13 @@ member VoxClip.Core.Services.Project.ProjectStore :: method private SaveSnapshot
 member VoxClip.Core.Services.Project.ProjectStore :: method private WindowsAutoProbeRoot(string)
 member VoxClip.Core.Services.Project.ProjectStore :: method public .ctor()
 member VoxClip.Core.Services.Project.ProjectStore :: method public .ctor(string)
+member VoxClip.Core.Services.Project.ProjectStore :: method public CheckRecordingAsync(VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectStore :: method public ComputeContentKeyAsync(string,System.IProgress`1<double>,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectStore :: method public LoadAsync(string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectStore :: method public RelinkAsync(VoxClip.Core.Domain.Shared.Project,string,VoxClip.Core.Domain.Shared.MediaInfo,bool,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectStore :: method public ReplaceTranscript(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Transcript.Transcript)
 member VoxClip.Core.Services.Project.ProjectStore :: method public ResolveMediaAsync(VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
+member VoxClip.Core.Services.Project.ProjectStore :: method public ResolveRecordingAsync(VoxClip.Core.Domain.Shared.MediaReference,string,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectStore :: method public SaveAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectValidation :: field private Hash
 member VoxClip.Core.Services.Project.ProjectValidation :: field private Id
@@ -20887,6 +20891,19 @@ member VoxClip.Core.Services.Project.ProjectValidation :: method private Transcr
 member VoxClip.Core.Services.Project.ProjectValidation :: method private UniqueIds(System.Collections.Generic.IEnumerable`1<string>)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private UniqueStrings(System.Text.Json.JsonElement,string,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private WordText(System.Text.Json.JsonElement,bool)
+member VoxClip.Core.Services.Project.RecordingMediaResolution :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public .ctor(string,bool)
+member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public Deconstruct(string&,bool&)
+member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public Equals(VoxClip.Core.Services.Project.RecordingMediaResolution)
+member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public Equals(object)
+member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public GetHashCode()
+member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public ToString()
+member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public get_Changed()
+member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public get_Path()
+member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public op_Equality(VoxClip.Core.Services.Project.RecordingMediaResolution,VoxClip.Core.Services.Project.RecordingMediaResolution)
+member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public op_Inequality(VoxClip.Core.Services.Project.RecordingMediaResolution,VoxClip.Core.Services.Project.RecordingMediaResolution)
+member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public set_Changed(bool)
+member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public set_Path(string)
 member VoxClip.Core.Services.Project.RecordingTranscriptCache :: field private Cloud
 member VoxClip.Core.Services.Project.RecordingTranscriptCache :: field private LegacyWindowsReader
 member VoxClip.Core.Services.Project.RecordingTranscriptCache :: field private Local
@@ -23543,6 +23560,7 @@ type VoxClip.Core.Services.Project.ProjectOpenResult
 type VoxClip.Core.Services.Project.ProjectRelinkResult
 type VoxClip.Core.Services.Project.ProjectStore
 type VoxClip.Core.Services.Project.ProjectValidation
+type VoxClip.Core.Services.Project.RecordingMediaResolution
 type VoxClip.Core.Services.Project.RecordingTranscriptCache
 type VoxClip.Core.Services.Project.RuntimeAgreementFiles
 type VoxClip.Core.Services.Project.SharedResources

@@ -291,9 +291,8 @@ public sealed partial class EditorPage : Page
             else
             {
                 var clock = ProjectClock.Build(project);
-                var projectPath = owner.ProjectPath ?? source.Path;
-                var paths = await Task.Run(() => RecordingRendering.AvailableAsync(project, App.Services.Projects,
-                    projectPath, request.Token, source.Path), request.Token);
+                var paths = await RecordingRendering.AvailableAsync(project, App.Services.Projects,
+                    owner.ProjectPath ?? source.Path, request.Token, source.Path);
                 if (!disposed && !request.IsCancellationRequested && ReferenceEquals(waveformRequest, request)) Timeline.SetRecordingMedia(paths);
                 const double bucketSeconds = .05;
                 var samples = new float[checked((int)Math.Ceiling(clock.TotalSamples / (clock.SampleRate * bucketSeconds)))];

@@ -10,8 +10,8 @@ namespace VoxClip.Media.Pipeline;
 public static class RecordingRendering
 {
     /// <summary>Verified local files for clock-addressed caches; a missing file has no cache input.</summary>
-    public static async Task<IReadOnlyDictionary<string, MediaReference>> AvailableAsync(Project project, IProjectStore store,
-        string projectPath, CancellationToken ct, string? primaryPath = null)
+    public static Task<IReadOnlyDictionary<string, MediaReference>> AvailableAsync(Project project, IProjectStore store,
+        string projectPath, CancellationToken ct, string? primaryPath = null) => Task.Run<IReadOnlyDictionary<string, MediaReference>>(async () =>
     {
         var resolved = new Dictionary<string, MediaReference>(StringComparer.Ordinal);
         var primary = project.Media.Source;
@@ -26,7 +26,7 @@ public static class RecordingRendering
                 resolved.Add(region.Key, reference with { AbsolutePath = path });
         }
         return resolved;
-    }
+    }, ct);
 
     /// <summary>Resolve the recordings actually used by the kept spans, without opening unused companions.</summary>
     public static async Task<ComposeSnapshot> BindAsync(Project project, ComposeSnapshot snapshot, IProjectStore store,
