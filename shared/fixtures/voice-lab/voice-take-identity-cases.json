@@ -878,6 +878,7 @@
     ],
     "sameIdentity": false,
     "sameRewriteInputs": true,
+    "windowsLegacyCheckpointBaseKey": "76781d608b72d6f014f5727e204dbe999c2148c86910e8465bd822f015c4f6c4",
     "why": "Restoring w2 leaves a shared w3 key held but inactive. Cutting w3 activates the key and shortens the left clip, so its take goes stale."
   }
 }

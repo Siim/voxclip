@@ -1,5 +1,6 @@
 {
   "project": "fixtures/music/music-project.voxclip",
+  "windowsLegacyCheckpointBaseKey": "76781d608b72d6f014f5727e204dbe999c2148c86910e8465bd822f015c4f6c4",
   "base": [
     {
       "path": "/edits/clips/0/startWordId",

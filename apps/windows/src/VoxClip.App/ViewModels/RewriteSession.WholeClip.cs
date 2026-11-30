@@ -9,14 +9,27 @@ namespace VoxClip.App.ViewModels;
 internal enum WholeClipIntent { Revoice, RedoVoice, RedoLipSync }
 
 internal sealed record WholeClipSelection(Project Edited, WholeClipRevoicePlan? Plan, WholeClipVoiceRecovery Recovery,
-    int Revision, IReadOnlyList<EditOperation> Operations, WholeClipIntent Intent = WholeClipIntent.Revoice, WholeClipRevoiceRecord? Kept = null)
+    int Revision, IReadOnlyList<EditOperation> Operations, WholeClipIntent Intent = WholeClipIntent.Revoice, WholeClipRevoiceRecord? Kept = null,
+    WholeClipVoiceRecovery? LegacyRecovery = null)
 {
     internal string ClipId => Recovery.ClipId;
     internal string RecordId => Recovery.RecordId;
     internal string Identity => Recovery.Identity;
-    internal string? LegacyPictureIdentity => Intent == WholeClipIntent.RedoLipSync && Kept is { } kept
-        ? Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes($"picture-redo/1\n{kept.Id}\n{Recovery.BaseKey}\nSharper"))) : null;
+    internal SavedWholeClipVoice? ReadCheckpoint(string paidRoot) =>
+        WholeClipVoiceCheckpoint.Read(paidRoot, Edited.Id, Recovery.BaseKey, Identity) ??
+        (LegacyRecovery is { } legacy ? WholeClipVoiceCheckpoint.Read(paidRoot, Edited.Id, legacy.BaseKey, legacy.Identity) : null);
+
+    internal IEnumerable<string> PictureIdentityFallbacks()
+    {
+        if (Intent != WholeClipIntent.RedoLipSync || Kept is not { } kept) yield break;
+        yield return PictureRedoIdentity(kept.Id, Recovery.BaseKey, "Sharper");
+        if (LegacyRecovery is not { } legacy) yield break;
+        yield return legacy.Identity;
+        yield return PictureRedoIdentity(kept.Id, legacy.BaseKey, "Sharper");
+    }
+
+    internal static string PictureRedoIdentity(string keptId, string baseKey, string intent) =>
+        RewriteSession.WholeClipHash($"picture-redo/1\n{keptId}\n{baseKey}\n{intent}");
 }
 
 internal sealed record WholeClipOffer(WholeClipSelection Selection, WholeClipLipsync Model, decimal VoicePrice, WholeClipPictureApproval Picture,
@@ -83,11 +96,19 @@ internal sealed partial class RewriteSession
         Editor.Project.Edits.ActiveClipId == WholeClipRevoice.OutputScope(selection.ClipId).ClipId && WholeClipBaseKey(Editor.Project, selection.ClipId) == selection.Recovery.BaseKey &&
         (selection.Kept is null || KeptWholeClip?.Id == selection.Kept.Id);
     internal VoiceLabDispatchBinding WholeClipBinding() => wholeClipGate.Capture();
-    private static string WholeClipHash(string value) => Convert.ToHexStringLower(
+    internal static string WholeClipHash(string value) => Convert.ToHexStringLower(
         System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
     private static string WholeClipBaseKey(Project project, string clipId) => WholeClipRevoice.OutputScope(clipId).ClipId is { } id
         ? WholeClipHash(ProjectVoiceTakeIdentity.IdentityKey(project, RewriteScope.Clip(id), id))
         : WholeClipHash(ProjectVoiceTakeIdentity.IdentityKey(project, RewriteScope.FullTake, null));
+
+    private static string WholeClipLegacyBaseKey(Project project, string clipId)
+    {
+        var id = WholeClipRevoice.OutputScope(clipId).ClipId;
+        var inputs = ProjectVoiceTakeIdentity.RewriteInputs(project, id is null ? RewriteScope.FullTake : RewriteScope.Clip(id), id);
+        var audio = project.VoiceLab.CleanAudio ?? new(VoiceLabCleanAudioMode.Off, null, null);
+        return WholeClipHash(ProjectVoiceTakeIdentity.Key(inputs with { VoiceLab = inputs.VoiceLab with { CleanAudio = audio } }));
+    }
 
     internal void ConfigureWholeClip(Func<WholeClipSelection, WholeClipLipsync, CancellationToken, Task<WholeClipOffer>> price,
         Func<string, string, SavedWholeClipVoice?> restore, Action<string> validateUse, Func<Project, string, bool, CancellationToken, Task> preview)
@@ -136,11 +157,18 @@ internal sealed partial class RewriteSession
         var selection = wholeClipSelection;
         var basis = Editor.Project;
         var baseKey = WholeClipBaseKey(basis, clipId);
+        WholeClipVoiceRecovery? Legacy(WholeClipVoiceRecovery recovery, string? pictureId = null)
+        {
+            var oldBaseKey = WholeClipLegacyBaseKey(basis, clipId);
+            return oldBaseKey == baseKey ? null : recovery with { BaseKey = oldBaseKey,
+                Identity = pictureId is null ? recovery.Identity : WholeClipSelection.PictureRedoIdentity(pictureId, oldBaseKey, intent.ToString()) };
+        }
         if (intent == WholeClipIntent.RedoLipSync)
         {
             if (kept is null) return;
-            var identity = WholeClipHash($"picture-redo/1\n{kept.Id}\n{baseKey}\n{intent}");
-            selection = new(basis, null, new(baseKey, identity, clipId, kept.ConsentRecordId, kept.Script), revision, [], intent, kept);
+            var recovery = new WholeClipVoiceRecovery(baseKey, WholeClipSelection.PictureRedoIdentity(kept.Id, baseKey, intent.ToString()),
+                clipId, kept.ConsentRecordId, kept.Script);
+            selection = new(basis, null, recovery, revision, [], intent, kept, Legacy(recovery, kept.Id));
         }
         else if (intent == WholeClipIntent.RedoVoice || selection is null || WholeClipVoice is null || !WholeClipCurrent(selection))
         {
@@ -150,7 +178,8 @@ internal sealed partial class RewriteSession
             var plan = WholeClipRevoicePlan.Create(edited, clipId, envelope, IncludedHunks.Where(hunk => hunk.Kind == VoiceLabDiffHunkKind.Voice).ToArray());
             var identity = plan.Identity(recordId, edited.Media.Source.ContentKey, synthesisModel, edited.Edits.PauseThresholdSeconds);
             if (kept is not null && intent == WholeClipIntent.RedoVoice) identity = WholeClipHash($"voice-redo/1\n{kept.Id}\n{identity}");
-            selection = new(edited, plan, new(baseKey, identity, clipId, recordId, plan.Script.Text), revision, operations, intent, kept);
+            var recovery = new WholeClipVoiceRecovery(baseKey, identity, clipId, recordId, plan.Script.Text);
+            selection = new(edited, plan, recovery, revision, operations, intent, kept, Legacy(recovery));
         }
         var quote = await wholeClipPrice(selection, WholeClipLipsyncValues.Standard, ct);
         if (!WholeClipCurrent(selection)) return;
@@ -163,8 +192,16 @@ internal sealed partial class RewriteSession
         if (!CanRestoreWholeClip) return Task.CompletedTask;
         var clipId = WholeClipScopeId;
         var basis = Editor.Project;
-        var saved = wholeClipRestore?.Invoke(basis.Id, WholeClipBaseKey(basis, clipId));
-        if (saved?.Recovery is not { } info || info.ClipId != clipId || saved.SegmentIds.Any(id => basis.VoiceLab.Segments.Any(segment => segment.Id == id)))
+        var baseKey = WholeClipBaseKey(basis, clipId);
+        var saved = wholeClipRestore?.Invoke(basis.Id, baseKey);
+        var lookupKey = baseKey;
+        if (saved is null)
+        {
+            lookupKey = WholeClipLegacyBaseKey(basis, clipId);
+            if (lookupKey != baseKey) saved = wholeClipRestore?.Invoke(basis.Id, lookupKey);
+        }
+        if (saved?.Recovery is not { } info || info.BaseKey != lookupKey || info.ClipId != clipId ||
+            saved.SegmentIds.Any(id => basis.VoiceLab.Segments.Any(segment => segment.Id == id)))
         {
             WholeClipStatus = "No unused whole-clip voice matches this clip as edited.";
             return Task.CompletedTask;
@@ -182,7 +219,8 @@ internal sealed partial class RewriteSession
         foreach (var (id, text) in savedEdits.Corrections)
             if (basis.Edits.Corrections.GetValueOrDefault(id) != text) operations.Add(new EditOperation.Correct(id, text));
         var edited = Editor.ProjectWithLocalOperations(basis, operations);
-        KeepWholeClipVoice(new(edited, null, info, revision, operations), saved);
+        KeepWholeClipVoice(new(edited, null, info with { BaseKey = baseKey }, revision, operations,
+            LegacyRecovery: lookupKey == baseKey ? null : info), saved);
         WholeClipStatus = "Your voice is saved. Play it before continuing lip sync.";
         return Task.CompletedTask;
     });

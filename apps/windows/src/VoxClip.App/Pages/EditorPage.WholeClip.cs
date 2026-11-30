@@ -48,7 +48,7 @@ public sealed partial class EditorPage
             var spend = new VoiceLabSpendLedger(services.Data);
             using var fal = new FalLipsyncProvider(services.Keys, catalog);
             var pictureRun = new WholeClipPictureRun(fal, consent, paidRoot, scratchRoot, edited.Id);
-            var saved = WholeClipVoiceCheckpoint.Read(paidRoot, edited.Id, selection.Recovery.BaseKey, selection.Identity);
+            var saved = selection.ReadCheckpoint(paidRoot);
             if (saved is null && selection.Kept is { } kept && selection.Intent == WholeClipIntent.RedoLipSync)
                 saved = SavedWholeClipVoice.FromKept(edited, kept, selection.Recovery);
             async Task<ComposeSnapshot> VoiceSnapshot(SavedWholeClipVoice voice, CancellationToken token) =>
@@ -57,9 +57,10 @@ public sealed partial class EditorPage
             var rendered = saved is null ? null : (await VoiceSnapshot(saved, ct)).VoiceLab?.Prepared;
             var fps = source.Video!.FrameRate;
             var pictureIdentity = selection.Identity;
-            if (saved is not null && rendered is not null && selection.LegacyPictureIdentity is { } earlierIdentity &&
-                !pictureRun.HasAttempt(pictureIdentity, saved, rendered, model, fps) && pictureRun.HasAttempt(earlierIdentity, saved, rendered, model, fps))
-                pictureIdentity = earlierIdentity;
+            if (selection.Intent == WholeClipIntent.RedoLipSync && saved is not null && rendered is not null &&
+                !pictureRun.HasAttempt(pictureIdentity, saved, rendered, model, fps))
+                pictureIdentity = selection.PictureIdentityFallbacks().FirstOrDefault(identity => pictureRun.HasAttempt(identity, saved, rendered, model, fps))
+                    ?? pictureIdentity;
             var picture = await pictureRun.PriceAsync(selection.Plan, pictureIdentity, saved, rendered, model, fps, ct);
             if (picture.Price > 0 && services.FrameFaces is null)
                 throw new RewriteGenerationException("The Windows face check isn't available. No video was sent.");

@@ -84,12 +84,61 @@ public static class ProjectVoiceTakeIdentity
         };
     }
 
-    /// <summary>What the scope's paid voice work is made from: <see cref="RewriteInputs"/> with the clean-audio choice. A project from
-    /// before schema v3 has no choice, which is clean audio off, as the upgrade an edit makes writes it.</summary>
+    /// <summary>What the scope's paid voice work is made from: <see cref="RewriteInputs"/> with the clean-audio choice and only
+    /// the cut edges used by the scope's plan. A project from before schema v3 has no choice, which is clean audio off.</summary>
     public static Project Of(Project project, RewriteScope scope, string? enclosingClipId)
     {
         var inputs = RewriteInputs(project, scope, enclosingClipId);
-        return inputs with { VoiceLab = inputs.VoiceLab with { CleanAudio = project.VoiceLab.CleanAudio ?? new(VoiceLabCleanAudioMode.Off, null, null) } };
+        return inputs with
+        {
+            Edits = inputs.Edits with { CutEdges = ActiveVoiceCutEdges(project, inputs.Edits.CutEdges, scope, enclosingClipId) },
+            VoiceLab = inputs.VoiceLab with { CleanAudio = project.VoiceLab.CleanAudio ?? new(VoiceLabCleanAudioMode.Off, null, null) },
+        };
+    }
+
+    private static IReadOnlyDictionary<string, double>? ActiveVoiceCutEdges(Project project, IReadOnlyDictionary<string, double>? edges,
+        RewriteScope scope, string? enclosingClipId)
+    {
+        if (edges is not { Count: > 0 }) return null;
+        try
+        {
+            if (EditingEngine.FromProject(project) is not { } state) return null;
+            var clipId = scope.ClipId ?? (scope.First is not null ? enclosingClipId : null);
+            if (clipId is not null && !state.Clips.Any(clip => clip.Id == clipId)) return null;
+            state = state with { ActiveClipId = clipId };
+            var words = state.Transcript.Words;
+            var duration = project.Media.Source.DurationSeconds;
+            var rate = (double)(state.ProjectClock?.SampleRate ?? project.Media.Source.Audio?.SampleRate ?? 48000);
+            var candidates = Enumerable.Range(1, Math.Max(0, words.Count - 1)).Where(index => edges.ContainsKey(words[index].Id) &&
+                state.CutWordIds.Contains(words[index].Id) != state.CutWordIds.Contains(words[index - 1].Id)).ToArray();
+            if (candidates.Length == 0) return null;
+
+            IEnumerable<MediaInterval> Cuts(EditState snapshot)
+            {
+                var plan = EditingEngine.BuildPlan(snapshot, duration, rate);
+                if (clipId is not null || scope.First is not int first || scope.Last is not int last) return plan.Cuts;
+                if (first < 0 || last < first || last >= words.Count) return [];
+                long Boundary(int index) => index == 0 ? 0 : index == words.Count ? plan.TotalSamples
+                    : (long)EditingMath.Round((words[index - 1].End + words[index].Start) / 2 * plan.SampleRate);
+                var lower = Boundary(first);
+                var upper = Boundary(last + 1);
+                return plan.Cuts.Select(cut => new MediaInterval(Math.Max(lower, cut.StartSample), Math.Min(upper, cut.EndSample)))
+                    .Where(cut => cut.StartSample < cut.EndSample);
+            }
+
+            var baseline = Cuts(state).ToArray();
+            var without = new Dictionary<string, double>(state.CutEdges, StringComparer.Ordinal);
+            var active = new SortedDictionary<string, double>(StringComparer.Ordinal);
+            foreach (var index in candidates)
+            {
+                var id = words[index].Id;
+                if (!without.Remove(id, out var edge)) continue;
+                if (!baseline.SequenceEqual(Cuts(state with { CutEdges = without }))) active.Add(id, edges[id]);
+                without.Add(id, edge);
+            }
+            return active.Count == 0 ? null : active;
+        }
+        catch (Exception error) when (error is VoxClipException or ArgumentException) { return null; }
     }
 
     /// <summary>A normalized project's comparable form: two are the same inputs exactly when their keys are equal.</summary>

@@ -84,6 +84,7 @@ export function voiceTakeIdentityVectors(input, project, { clipTimes, buildMedia
   const sharedKeyCase = {
     id: 'cut-edge-shared-key-reactivated', scope: { kind: 'clip', clipId: clip.id }, before, set,
     sameIdentity: result.sameIdentity, sameRewriteInputs: true,
+    windowsLegacyCheckpointBaseKey: input.windowsLegacyCheckpointBaseKey,
     why: 'Restoring w2 leaves a shared w3 key held but inactive. Cutting w3 activates the key and shortens the left clip, so its take goes stale.',
   }
   return { schema: 'voxclip-voice-take-identity/1', caseCount: cases.length, project: input.project, base: input.base, cases, sharedKeyCase }

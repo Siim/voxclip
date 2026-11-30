@@ -2,15 +2,15 @@ using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Tests.Support;
 using Xunit;
+using static VoxClip.Core.Tests.VoiceTakeIdentityVectors;
 #if WIN_UI_TESTS
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.Project;
 using VoxClip.Media.VoiceLab;
 using static VoxClip.Core.Tests.Tracks.WinUi.RewriteAutoFixTests;
-#else
-using VoxClip.Tests.Support;
 #endif
 
 namespace VoxClip.Core.Tests;
@@ -22,9 +22,6 @@ namespace VoxClip.Core.Tests;
 /// words, cuts, pauses and corrections, the transcript, the pause threshold, the source and clean audio change it.</summary>
 public sealed class VoiceTakeIdentityTests
 {
-    private static readonly Lazy<JsonObject> Cases = new(() => JsonNode.Parse(FixtureLoader.ReadText("fixtures/voice-lab/voice-take-identity-cases.json"))!.AsObject());
-    private static IEnumerable<JsonNode> Rows(string key) => Cases.Value[key]!.AsArray().Select(row => row!);
-
     [Fact]
     public void PartEditPreservesPaidWholeClipAsACopy()
     {
@@ -127,6 +124,28 @@ public sealed class VoiceTakeIdentityTests
     }
 
     [Fact]
+    public void TheSharedKeyChangesTheVoiceIdentityButNotTextInputs()
+    {
+        var (paid, changed, row) = SharedKeyCase();
+        var (scope, enclosing) = Scope(row["scope"]!);
+        Assert.Equal(row["sameIdentity"]!.GetValue<bool>(),
+            ProjectVoiceTakeIdentity.IdentityKey(paid, scope, enclosing) == ProjectVoiceTakeIdentity.IdentityKey(changed, scope, enclosing));
+        Assert.Equal(row["sameRewriteInputs"]!.GetValue<bool>(),
+            ProjectVoiceTakeIdentity.RewriteInputsKey(paid, scope, enclosing) == ProjectVoiceTakeIdentity.RewriteInputsKey(changed, scope, enclosing));
+    }
+
+    [Theory]
+    [InlineData("passage-project")]
+    [InlineData("lipsync-render-v3")]
+    public void ExistingPaidProjectsReopenUnchanged(string name)
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText($"fixtures/voice-lab/{name}.voxclip"));
+        var encoded = ProjectSerialization.Serialize(project);
+        Assert.NotEmpty(project.VoiceLab.Segments);
+        Assert.Equal(encoded, ProjectSerialization.Serialize(ProjectSerialization.Deserialize(encoded)));
+    }
+
+    [Fact]
     public void AProjectWithNoCleanAudioChoiceIsCleanAudioOff()
     {
         var project = Project(Rows("base"));
@@ -220,7 +239,22 @@ public sealed class VoiceTakeIdentityTests
         }
     }
 
-    private static Project Project(IEnumerable<JsonNode> sets)
+}
+#endif
+
+internal static class VoiceTakeIdentityVectors
+{
+    internal static readonly Lazy<JsonObject> Cases = new(() => JsonNode.Parse(FixtureLoader.ReadText("fixtures/voice-lab/voice-take-identity-cases.json"))!.AsObject());
+    internal static IEnumerable<JsonNode> Rows(string key) => Cases.Value[key]!.AsArray().Select(row => row!);
+
+    internal static (Project Paid, Project Changed, JsonNode Row) SharedKeyCase()
+    {
+        var row = Cases.Value["sharedKeyCase"]!;
+        var before = Rows("base").Concat(row["before"]!.AsArray().Select(set => set!)).ToArray();
+        return (Project(before), Project(before.Concat(row["set"]!.AsArray().Select(set => set!))), row);
+    }
+
+    internal static Project Project(IEnumerable<JsonNode> sets)
     {
         var root = JsonNode.Parse(FixtureLoader.ReadText(Cases.Value["project"]!.GetValue<string>()))!;
         foreach (var set in sets) Set(root, set["path"]!.GetValue<string>(), set["value"]);
@@ -238,7 +272,7 @@ public sealed class VoiceTakeIdentityTests
         else node.AsObject()[parts[^1]] = copy;
     }
 
-    private static (RewriteScope Scope, string? Enclosing) Scope(JsonNode scope) => scope["kind"]!.GetValue<string>() switch
+    internal static (RewriteScope Scope, string? Enclosing) Scope(JsonNode scope) => scope["kind"]!.GetValue<string>() switch
     {
         "clip" => (RewriteScope.Clip(scope["clipId"]!.GetValue<string>()), null),
         "fullTake" => (RewriteScope.FullTake, null),
@@ -246,12 +280,69 @@ public sealed class VoiceTakeIdentityTests
         var kind => throw new InvalidDataException(kind),
     };
 }
-#else
+#if WIN_UI_TESTS
 /// <summary>The Rewrite session follows only what it reads (Mac <c>RewriteSession.move</c>): an export, caption or clip style change
 /// moves it on to the edited project and keeps its generation, paid takes included; an edit inside it closes it, as before. Another
 /// AI connector no longer ends takes.</summary>
 public sealed class VoiceTakeIdentitySessionTests
 {
+    [Fact]
+    public void ASharedKeyGoesStaleInALiveRewrite()
+    {
+        var (paid, changed, row) = SharedKeyCase();
+        var (scope, _) = Scope(row["scope"]!);
+        var editor = new EditorViewModel(paid);
+        using var session = new RewriteSession(editor, 0, 1, Envelope(), null, scope: scope);
+        Assert.True(session.VoiceSpendCurrent);
+        Assert.True(editor.ReplaceProject(changed, "Cut w3"));
+        Assert.True(session.IsOpen);
+        Assert.Equal(row["sameIdentity"]!.GetValue<bool>(), session.VoiceSpendCurrent);
+    }
+
+    [Theory]
+    [InlineData("active", true)]
+    [InlineData("legacy", true)]
+    [InlineData("unrelated", false)]
+    public async Task PaidWholeClipRecoveryAcceptsOnlyMatchingBaseKeys(string storedKey, bool recovered)
+    {
+        var (basis, _, row) = SharedKeyCase();
+        var (scope, _) = Scope(row["scope"]!);
+        var clipId = scope.ClipId!;
+        var legacyKey = row["windowsLegacyCheckpointBaseKey"]!.GetValue<string>();
+        var activeKey = RewriteSession.WholeClipHash(ProjectVoiceTakeIdentity.IdentityKey(basis, scope, clipId));
+        Assert.NotEqual(activeKey, legacyKey);
+        var root = Directory.CreateTempSubdirectory("voxclip-whole-clip-identity-").FullName;
+        try
+        {
+            var draft = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/voice-lab/passage-render-v3.voxclip"));
+            var segment = Assert.Single(draft.VoiceLab.Segments) with { Id = Guid.NewGuid().ToString("D") };
+            draft = draft with { VoiceLab = draft.VoiceLab with { Segments = [segment] } };
+            var activeIdentity = new string('a', 64);
+            var legacyIdentity = new string('d', 64);
+            var baseKey = storedKey switch { "active" => activeKey, "legacy" => legacyKey, _ => new string('b', 64) };
+            var info = new WholeClipVoiceRecovery(baseKey, storedKey == "legacy" ? legacyIdentity : activeIdentity,
+                clipId, Guid.NewGuid().ToString("D"), "Paid script");
+            WholeClipVoiceCheckpoint.Keep(root, new(draft, [segment.Id], 1.25m) { Recovery = info });
+
+            using var session = new RewriteSession(new EditorViewModel(basis), 0, 1, Envelope(), null, scope: scope);
+            session.ConfigureWholeClip((_, _, _) => throw new InvalidOperationException("No paid work should be sent."),
+                (id, key) => WholeClipVoiceCheckpoint.ReadLatest(root, id, key), _ => { }, (_, _, _, _) => Task.CompletedTask);
+            Assert.True(session.CanRestoreWholeClip);
+            await session.RestoreWholeClipAsync();
+            Assert.Equal(recovered, session.WholeClipVoice is not null);
+            if (recovered) Assert.Equal(info, session.WholeClipVoice!.Recovery);
+
+            var current = info with { BaseKey = activeKey, Identity = activeIdentity };
+            var fallback = info with { BaseKey = legacyKey, Identity = legacyIdentity };
+            var selection = new WholeClipSelection(basis, null, current, 0, [], LegacyRecovery: fallback);
+            Assert.Equal(recovered, selection.ReadCheckpoint(root) is not null);
+            var wrongIdentity = new string('c', 64);
+            Assert.Null((selection with { Recovery = current with { Identity = wrongIdentity },
+                LegacyRecovery = fallback with { Identity = wrongIdentity } }).ReadCheckpoint(root));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Fact]
     public void SavedReviewOpensWithoutAnAiAndExplicitDiscardRemovesIt()
     {
