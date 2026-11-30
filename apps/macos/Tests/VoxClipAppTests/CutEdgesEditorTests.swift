@@ -420,6 +420,8 @@ private actor CutEdgeTestSettings: SettingsStore {
         let pcm = try PCMFile(url: readable, rate: 48_000, channels: 1, float: false)
         try pcm.append(Data(count: 48_000 * 2 * 3))
         try pcm.finish()
+        let primaryKey = try await Task.detached { try JSONProjectStore.contentKey(for: readable) }.value
+        let primarySize = try #require(readable.resourceValues(forKeys: [.fileSizeKey]).fileSize)
         func opened(_ project: Project) -> EditorModel {
             let model = EditorModel(document: VoxClipDocument(project: project, demo: false), app: app, preview: DemoPreviewEngine())
             model.mediaResolved = true
@@ -453,6 +455,8 @@ private actor CutEdgeTestSettings: SettingsStore {
             two.media.additionalSources[companion].durationSeconds = 3
             two.media.additionalSources[companion].absolutePath = unreadable.path
             two.media.source.absolutePath = readable.path
+            two.media.source.contentKey = primaryKey
+            two.media.source.sizeBytes = Int64(primarySize)
             two.edits.cutWordIds = ["r2.w2"]; two.edits.cutPauseIds = []; two.edits.clips = []; two.edits.activeClipId = nil
             let model = opened(two)
             defer { model.close() }

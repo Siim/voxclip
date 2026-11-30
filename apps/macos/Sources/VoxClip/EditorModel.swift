@@ -1271,7 +1271,7 @@ struct EditorRenderSnapshot {
         updateTask = Task { [weak self] in
             guard let self else { return }
             do {
-                if mediaChanged, !document.demo {
+                if mediaChanged, !document.demo, !checksPrimaryRecording {
                     mediaResolved = false; mediaChecked = false
                     _ = try await resolveMediaIdentity()
                 }
@@ -1338,6 +1338,10 @@ struct EditorRenderSnapshot {
     func cancelMediaRelink() { mediaRelinkRevision += 1; mediaRelinkCandidate = nil }
     func locateMedia() {
         cancelMediaRelink()
+        if checksPrimaryRecording {
+            if let primary = recordingRegions.first { locateRecording(primary) }
+            return
+        }
         let panel = NSOpenPanel(); panel.allowedContentTypes = [.movie]; panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let revision = mediaRelinkRevision
@@ -1352,6 +1356,10 @@ struct EditorRenderSnapshot {
     }
     func prepareMediaRelink(url: URL, probe: MediaProbeResult) async {
         cancelMediaRelink()
+        if checksPrimaryRecording {
+            if let primary = recordingRegions.first { await relinkRecording(primary, to: url) }
+            return
+        }
         previewError = nil
         let revision = mediaRelinkRevision, base = project
         guard !isLeaving, !cacheLeaseEnded else { return }
@@ -1380,7 +1388,7 @@ struct EditorRenderSnapshot {
     }
     /// Only the banner's explicit Use It action confirms different media.
     func confirmMediaRelink() async {
-        guard let candidate = mediaRelinkCandidate else { return }
+        guard !checksPrimaryRecording, let candidate = mediaRelinkCandidate else { return }
         let revision = mediaRelinkRevision
         guard !isLeaving, !cacheLeaseEnded else {
             previewError = "This project is closing. Reopen it before locating the video. Edits are saved."
@@ -1390,7 +1398,7 @@ struct EditorRenderSnapshot {
             let next = try await app.projectStore.relink(project, to: candidate.url, probe: candidate.probe, confirmedDifferent: true)
             // Cancel or Choose Another deliberately retires this candidate. Otherwise
             // a refusal stays in the banner, with an explanation beside its actions.
-            guard revision == mediaRelinkRevision else { return }
+            guard revision == mediaRelinkRevision, !checksPrimaryRecording else { return }
             guard !isLeaving, !cacheLeaseEnded else {
                 previewError = "This project is closing. Reopen it before locating the video. Edits are saved."
                 return
@@ -1979,7 +1987,9 @@ struct EditorRenderSnapshot {
             ? await refreshRecordingMedia(for: project, usingLatest: target == nil, checking: checkingRecordingIdentity) : nil
         try Task.checkCancellation()
         if target == nil, (previewBaseline ?? snapshot.project) != self.project || isLeaving { throw CancellationError() }
-        let request = RenderRequest(sourceURL: URL(fileURLWithPath: project.media.source.absolutePath), plan: plan, captions: layout?.track ?? CaptionTrack(),
+        let source = project.media.source
+        let primaryURL = recordingResolutions?[source.contentKey]?.url ?? URL(fileURLWithPath: source.absolutePath)
+        let request = RenderRequest(sourceURL: primaryURL, plan: plan, captions: layout?.track ?? CaptionTrack(),
             output: output, forPreview: target == nil, captionLayout: layout, voiceLab: voiceLab)
         return try RenderCallerInputs.prepare(request, project: project, clipID: clip?.id, dataRoot: app.locations.root.resolvingSymlinksInPath(),
             shared: app.shared, resolveFootageURL: { JSONProjectStore.footageURL($0, beside: request.sourceURL) },

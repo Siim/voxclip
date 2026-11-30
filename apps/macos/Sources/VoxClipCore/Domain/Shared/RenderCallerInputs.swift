@@ -3,10 +3,11 @@ import Foundation
 public enum RenderCallerInputs {
     public static func recordingFiles(project: Project, primary: URL, projectURL: URL? = nil,
                                       recordingResolutions: [String: RecordingMediaResolution]? = nil) -> [RenderRecording] {
-        ProjectClock.build(project).regions.compactMap { region in
-            if region.prefix.isEmpty { return RenderRecording(region: region, url: primary) }
+        let regions = ProjectClock.build(project).regions
+        let resolutions = regions.count > 1 ? recordingResolutions : nil
+        return regions.compactMap { region in
             guard let url = recordingURL(region.key, project: project, primary: primary, projectURL: projectURL,
-                                         resolutions: recordingResolutions) else { return nil }
+                                         resolutions: resolutions) else { return nil }
             return RenderRecording(region: region, url: url)
         }
     }
@@ -14,6 +15,7 @@ public enum RenderCallerInputs {
     private static func recordingURL(_ key: String, project: Project, primary: URL, projectURL: URL?,
                                      resolutions: [String: RecordingMediaResolution]?) -> URL? {
         if let resolutions { return resolutions[key]?.url }
+        if key == project.media.source.contentKey { return primary }
         return project.media.additionalSources.first(where: { $0.contentKey == key }).flatMap {
             JSONProjectStore.recordingURL($0, beside: primary, projectURL: projectURL)
         }
@@ -100,7 +102,6 @@ public enum RenderCallerInputs {
             }
             let used = Set(result.spanSources)
             result.recordings = try clock.regions.filter { used.contains($0.key) }.map { region in
-                if region.prefix.isEmpty { return RenderRecording(region: region, url: request.sourceURL) }
                 guard let url = recordingURL(region.key, project: project, primary: request.sourceURL, projectURL: projectURL,
                                              resolutions: recordingResolutions) else { throw VoxClipError.recordingMissing(region.label) }
                 return RenderRecording(region: region, url: url)

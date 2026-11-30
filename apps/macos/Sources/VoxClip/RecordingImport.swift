@@ -25,13 +25,13 @@ import VoxClipMedia
 
 struct RecordingMediaInputs: Equatable, Sendable {
     let references: [MediaReference]
-    let primary: URL
+    let primary: MediaReference?
     let projectURL: URL?
 
     init(project: Project, projectURL: URL?) {
         let keys = Set(project.media.spokenSources?.map(\.sourceKey) ?? [])
         references = project.media.additionalSources.filter { keys.contains($0.contentKey) }
-        primary = URL(fileURLWithPath: project.media.source.absolutePath)
+        primary = keys.isEmpty ? nil : project.media.source
         self.projectURL = projectURL
     }
 }
@@ -100,6 +100,7 @@ extension EditorModel {
     }
 
     var recordingMediaInputs: RecordingMediaInputs { .init(project: project, projectURL: document.fileURL) }
+    var checksPrimaryRecording: Bool { project.media.spokenSources?.isEmpty == false }
 
     private func recordingResolution(_ key: String) -> RecordingMediaResolution? {
         guard let recordingMedia, recordingMedia.inputs == recordingMediaInputs else { return nil }
@@ -116,7 +117,7 @@ extension EditorModel {
     func refreshRecordingMedia(for snapshot: Project? = nil, usingLatest: Bool = false,
                                checking: @escaping @Sendable (URL, MediaReference) -> RecordingMediaResolution = JSONProjectStore.recordingIdentity) async -> [String: RecordingMediaResolution] {
         let inputs = RecordingMediaInputs(project: snapshot ?? project, projectURL: document.fileURL)
-        guard !inputs.references.isEmpty else { return [:] }
+        guard let primary = inputs.primary else { return [:] }
         let isCurrent = !document.demo && inputs == recordingMediaInputs
         if isCurrent { recordingMediaRevision &+= 1 }
         let revision = recordingMediaRevision
@@ -125,11 +126,16 @@ extension EditorModel {
             let result: ([String: RecordingMediaResolution], RecordingIdentityCache) = await withCheckedContinuation { continuation in
                 DispatchQueue.global(qos: .utility).async {
                     var cache = RecordingIdentityCache()
-                    var resolved: [String: RecordingMediaResolution] = [:]
-                    for reference in inputs.references where resolved[reference.contentKey] == nil {
-                        resolved[reference.contentKey] = JSONProjectStore.resolveRecording(reference, beside: inputs.primary, projectURL: inputs.projectURL) { url, reference in
+                    func resolve(_ reference: MediaReference, beside: URL) -> RecordingMediaResolution {
+                        JSONProjectStore.resolveRecording(reference, beside: beside, projectURL: inputs.projectURL) { url, reference in
                             cache.check(url, reference, reusing: previous, checking: checking)
                         }
+                    }
+                    let saved = URL(fileURLWithPath: primary.absolutePath)
+                    let resolvedPrimary = resolve(primary, beside: saved)
+                    var resolved = [primary.contentKey: resolvedPrimary]
+                    for reference in inputs.references where resolved[reference.contentKey] == nil {
+                        resolved[reference.contentKey] = resolve(reference, beside: resolvedPrimary.url ?? saved)
                     }
                     continuation.resume(returning: (resolved, cache))
                 }
@@ -158,7 +164,7 @@ extension EditorModel {
         let checked = RecordingMediaSnapshot(inputs: inputs, resolutions: resolutions)
         guard recordingMedia != checked else { return }
         let bindings = (preview.installedRecordings ?? []) + pendingPreviewRecordings
-        let invalidated = bindings.filter { !$0.region.prefix.isEmpty && resolutions[$0.key]?.url != $0.url }
+        let invalidated = bindings.filter { resolutions[$0.key]?.url != $0.url }
         recordingMedia = checked
         if !invalidated.isEmpty {
             rebindRecordingPreview(invalidatedReason: invalidated.lazy.compactMap { self.recordingMissingReason($0.region) }.first)
@@ -166,32 +172,32 @@ extension EditorModel {
         followWaveformKey()
     }
 
-    private func recordingRenderRegions(in timeline: RenderTimeline?) -> [ProjectClock.Region] {
-        guard let timeline, let clock = recordingClock, clock.regions.count > 1 else { return [] }
+    func recordingRenderRegions(for target: ExportTarget? = nil, in snapshot: Project? = nil) -> [ProjectClock.Region] {
+        let timeline = snapshot == nil && (target == nil || target == activeExportTarget) ? renderTimeline
+            : try? RenderCallerInputs.timeline(project: snapshot ?? project, clipID: target.flatMap(ExportLedger.clipID))
+        guard let timeline, let clock = snapshot.map(ProjectClock.build) ?? recordingClock, clock.regions.count > 1 else { return [] }
         let starts: [Int64]
         switch timeline {
         case .legacy(let plan): starts = plan.kept.map(\.startSample)
         case .voiceLab(let plan): starts = plan.pieces.map(\.sourceStartSample)
         }
-        return starts.compactMap { Int(exactly: $0).flatMap { clock.region(at: $0) } }.filter { !$0.prefix.isEmpty }
+        return starts.compactMap { Int(exactly: $0).flatMap { clock.region(at: $0) } }
     }
 
     func recordingRenderReason(for target: ExportTarget? = nil, in snapshot: Project? = nil) -> String? {
-        guard recordingRegions.contains(where: { !$0.prefix.isEmpty && recordingIsMissing($0.key) }) else { return nil }
-        let timeline = snapshot == nil && (target == nil || target == activeExportTarget) ? renderTimeline
-            : try? RenderCallerInputs.timeline(project: snapshot ?? project, clipID: target.flatMap(ExportLedger.clipID))
-        return recordingRenderRegions(in: timeline).lazy.compactMap { self.recordingMissingReason($0) }.first
+        guard checksPrimaryRecording, recordingRegions.contains(where: { recordingIsMissing($0.key) }) else { return nil }
+        return recordingRenderRegions(for: target, in: snapshot).lazy.compactMap { self.recordingMissingReason($0) }.first
     }
 
     func recordingIsMissing(_ key: String) -> Bool {
         if document.demo { return false }
-        if key == project.media.source.contentKey { return mediaMissing }
+        if key == project.media.source.contentKey, !checksPrimaryRecording { return mediaMissing }
         return recordingResolution(key)?.url == nil
     }
 
     func recordingMissingReason(_ region: ProjectClock.Region) -> String? {
         guard recordingIsMissing(region.key) else { return nil }
-        if region.prefix.isEmpty || recordingResolution(region.key) == .missing {
+        if (!checksPrimaryRecording && region.prefix.isEmpty) || recordingResolution(region.key) == .missing {
             return "\(region.label) is missing. Locate it to use its words."
         }
         if recordingResolution(region.key) == .changed {
@@ -203,7 +209,7 @@ extension EditorModel {
     func recordingLocateDisabledReason(_ region: ProjectClock.Region) -> String? {
         if !capabilities.writable { return "This project is read-only." }
         if !recordingIsMissing(region.key) { return "The original recording is available." }
-        if !region.prefix.isEmpty && recordingResolution(region.key) == nil { return "Checking for the original recording." }
+        if (checksPrimaryRecording || !region.prefix.isEmpty) && recordingResolution(region.key) == nil { return "Checking for the original recording." }
         return nil
     }
 
@@ -323,34 +329,42 @@ extension EditorModel {
 
     func locateRecording(_ region: ProjectClock.Region) {
         guard recordingLocateDisabledReason(region) == nil else { return }
-        if region.key == project.media.source.contentKey { locateMedia(); return }
+        if region.prefix.isEmpty, !checksPrimaryRecording { locateMedia(); return }
         guard let url = Self.recordingFilePanel() else { return }
         Task { await relinkRecording(region, to: url) }
     }
 
     @discardableResult
     func relinkRecording(_ region: ProjectClock.Region, to url: URL) async -> Bool {
-        guard capabilities.writable, let reference = project.media.additionalSources.first(where: { $0.contentKey == region.key }) else { return false }
+        let isPrimary = region.key == project.media.source.contentKey
+        let source = isPrimary ? (checksPrimaryRecording ? project.media.source : nil)
+            : project.media.additionalSources.first(where: { $0.contentKey == region.key })
+        guard capabilities.writable, let reference = source else { return false }
         let projectURL = document.fileURL
         let (resolution, relative, cache) = await Task.detached(priority: .userInitiated) {
             var cache = RecordingIdentityCache()
             let resolution = cache.check(url, reference, checking: JSONProjectStore.recordingIdentity)
             return (resolution, projectURL.flatMap { JSONProjectStore.relativePath(source: url, projectURL: $0) }, cache)
         }.value
-        guard !Task.isCancelled, !isLeaving, capabilities.writable,
-              let index = project.media.additionalSources.firstIndex(of: reference) else { return false }
+        let index = project.media.additionalSources.firstIndex(of: reference)
+        guard !Task.isCancelled, capabilities.writable,
+              isPrimary ? checksPrimaryRecording && project.media.source == reference : index != nil else { return false }
         guard case .found = resolution else {
             recordingImportError = "Choose the original file for \(region.label). Your edits are safe."
             return false
         }
         var next = project
-        next.media.additionalSources[index].absolutePath = url.path
-        next.media.additionalSources[index].relativePath = document.fileURL == projectURL ? relative : nil
+        var located = reference
+        located.absolutePath = url.path
+        located.relativePath = document.fileURL == projectURL ? relative : nil
+        if isPrimary { next.media.source = located }
+        else if let index { next.media.additionalSources[index] = located }
         let projectUnchanged = next == project
         let oldResolutions = recordingMedia?.inputs == recordingMediaInputs ? recordingMedia?.resolutions : nil
         recordingMediaRevision &+= 1
         recordingMediaCheck = nil
         recordingIdentityCache.remember(cache)
+        if isPrimary, !mediaResolved { markRecordingMediaReady() }
         replace(next, name: "Locate media")
         recordingImportError = nil
         if var resolutions = oldResolutions {

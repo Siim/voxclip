@@ -147,7 +147,8 @@ import Testing
             let primary = fixtures.appendingPathComponent("media/recording-0007.mp4")
             let other = fixtures.appendingPathComponent("media/recording-0010.mp4")
             project.media.source.absolutePath = primary.path
-            project.media.source.contentKey = try JSONProjectStore.contentKey(for: primary)
+            project.media.source.contentKey = try await Task.detached { try JSONProjectStore.contentKey(for: primary) }.value
+            project.media.source.sizeBytes = Int64(try #require(primary.resourceValues(forKeys: [.fileSizeKey]).fileSize))
             project.media.additionalSources[0].absolutePath = other.path
             project.media.additionalSources[0].contentKey = try JSONProjectStore.contentKey(for: other)
             let resources = try other.resourceValues(forKeys: [.fileSizeKey])
@@ -263,6 +264,7 @@ import Testing
         project.media.additionalSources[0].contentKey = key
         project.media.additionalSources[0].sizeBytes = Int64(bytes.count)
         project.media.spokenSources?[0].sourceKey = key
+        project = try await withOriginalPrimary(project)
         let (_, editor) = try await open(demo: false, project: project, projectURL: directory.appendingPathComponent("story.voxclip"))
         defer { editor.close() }
         let region = try #require(editor.recordingRegions.first { $0.key == key })
@@ -297,45 +299,54 @@ import Testing
         }
     }
 
-    @Test(arguments: [false, true]) func recordingRefreshReusesIdentityUntilFileMetadataChanges(changeSize: Bool) async throws {
-        let (directory, url, project) = try recordingRefreshFixture()
+    @Test(arguments: [false, true], [false, true])
+    func recordingRefreshReusesIdentityUntilFileMetadataChanges(changeSize: Bool, changePrimary: Bool) async throws {
+        let (directory, companionURL, project) = try await recordingRefreshFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
+        let reference = changePrimary ? project.media.source : project.media.additionalSources[0]
+        let url = changePrimary ? URL(fileURLWithPath: reference.absolutePath) : companionURL
         let modified = Date(timeIntervalSince1970: 1_700_000_000)
         try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
         let (_, editor) = try await open(demo: false, project: project, projectURL: directory.appendingPathComponent("story.voxclip"))
         defer { editor.close() }
-        let key = project.media.additionalSources[0].contentKey
+        let key = reference.contentKey
         let region = try #require(editor.recordingRegions.first { $0.key == key })
         let initial = await editor.refreshRecordingMedia()
         #expect(initial[key]?.url == url)
         let reused = await editor.refreshRecordingMedia { _, _ in .changed }
         #expect(reused[key]?.url == url)
 
-        try Data((changeSize ? "replacement" : "replaced").utf8).write(to: url)
+        try Data(repeating: 0, count: Int(reference.sizeBytes) + (changeSize ? 1 : 0)).write(to: url)
         try FileManager.default.setAttributes([.modificationDate: changeSize ? modified : modified.addingTimeInterval(2)], ofItemAtPath: url.path)
         await editor.refreshRecordingMedia()
-        #expect(editor.recordingMissingReason(region) == "0010 changed on disk. Locate the original to use its words.")
+        #expect(editor.recordingMissingReason(region) == "\(region.label) changed on disk. Locate the original to use its words.")
         #expect(editor.recordingLocateDisabledReason(region) == nil)
     }
 
-    @Test(arguments: ["Play", "Export", "Make it postable", "Rewrite"])
-    func changedRecordingHoldsOnlyDependentActions(action: String) async throws {
-        let (directory, url, fixture) = try recordingRefreshFixture()
+    @Test(arguments: ["Play", "Export", "Make it postable", "Rewrite"], [false, true])
+    func changedRecordingHoldsOnlyDependentActions(action: String, changePrimary: Bool) async throws {
+        let (directory, companionURL, fixture) = try await recordingRefreshFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         var project = fixture
+        let primaryURL = URL(fileURLWithPath: project.media.source.absolutePath)
+        let url = changePrimary ? primaryURL : companionURL
+        let original = try Data(contentsOf: url)
         let primary = ClipRange(id: "primary", startWordId: "w1", endWordId: "w7")
         let companion = ClipRange(id: "companion", startWordId: "r2.w1", endWordId: "r2.w7")
+        let held = changePrimary ? primary : companion
+        let available = changePrimary ? companion : primary
         project.edits.clips = [primary, companion]
         let preview = RelinkPreview()
         let (shell, editor) = try await open(demo: false, project: project,
             projectURL: directory.appendingPathComponent("story.voxclip"), preview: preview)
         defer { editor.close() }
-        shell.choose(.clip(companion.id))
+        shell.choose(.clip(held.id))
         await editor.waitForPendingPreviewForAudit()
-        let region = try #require(editor.recordingRegions.first { $0.label == "0010" })
-        let reason = "0010 changed on disk. Locate the original to use its words."
+        let label = changePrimary ? "0007" : "0010"
+        let region = try #require(editor.recordingRegions.first { $0.label == label })
+        let reason = "\(label) changed on disk. Locate the original to use its words."
         try #require(preview.recordings.contains(url))
-        try #require(editor.canExport && editor.canMakeItPostable(companion.id))
+        try #require(editor.canExport && editor.canMakeItPostable(held.id))
         let text = TranscriptNSTextView(usingTextLayoutManager: true)
         text.model = editor
         let playItem = NSMenuItem(title: "Play from here", action: NSSelectorFromString("playHere"), keyEquivalent: "")
@@ -344,6 +355,8 @@ import Testing
         try Data("replacement".utf8).write(to: url, options: .atomic)
         await editor.refreshRecordingMedia()
         try #require(editor.recordingMissingReason(region) == reason)
+        #expect(editor.recordingLocateDisabledReason(region) == nil)
+        #expect(editor.capabilities.edit)
         switch action {
         case "Play":
             let calls = preview.playCount
@@ -356,28 +369,43 @@ import Testing
             #expect(preview.playCount == calls)
             await editor.waitForPendingPreviewForAudit()
             #expect(editor.previewError == reason)
+            shell.choose(.clip(available.id))
+            await editor.waitForPendingPreviewForAudit()
+            #expect(editor.playbackRecordingHold == nil)
+            editor.transport(" ")
+            #expect(preview.playCount == calls + 1)
+            shell.choose(.clip(held.id))
+            await editor.waitForPendingPreviewForAudit()
         case "Export":
             #expect(!editor.canExport)
             #expect(editor.exportUnavailable == reason)
-            #expect(shell.canExportExplorerClip(primary.id))
-            #expect(!shell.canExportExplorerClip(companion.id))
+            #expect(shell.canExportExplorerClip(available.id))
+            #expect(!shell.canExportExplorerClip(held.id))
+            let request = try await editor.renderRequest(target: .clip(available.id))
+            #expect(request.recordings.map(\.url) == [changePrimary ? companionURL : primaryURL])
+            await #expect(throws: VoxClipError.recordingMissing(label)) { try await editor.renderRequest(target: .clip(held.id)) }
         case "Make it postable":
-            #expect(!editor.canMakeItPostable(companion.id))
-            #expect(editor.canMakeItPostable(primary.id))
-            #expect(editor.makeItRecordingReason(companion.id) == reason)
-            editor.makeItPostable(companion.id)
-            #expect(editor.makeIt.run(for: companion.id) == nil)
+            #expect(!editor.canMakeItPostable(held.id))
+            #expect(editor.canMakeItPostable(available.id))
+            #expect(editor.makeItRecordingReason(held.id) == reason)
+            editor.makeItPostable(held.id)
+            #expect(editor.makeIt.run(for: held.id) == nil)
         default:
-            #expect(editor.recordingVoiceReason(for: .clip(companion.id)) == reason)
+            #expect(editor.recordingVoiceReason(for: .clip(held.id)) == reason)
         }
 
-        let located = directory.appendingPathComponent("original-0010.mp4")
-        try Data("original".utf8).write(to: located)
+        let located = directory.appendingPathComponent("original-\(label).mp4")
+        try original.write(to: located)
         let undo = try #require(editor.undoManager)
         undo.beginUndoGrouping()
         let didLocate = await editor.relinkRecording(region, to: located)
         undo.endUndoGrouping()
         try #require(didLocate)
+        if changePrimary {
+            #expect(editor.project.media.source.absolutePath == located.path)
+            #expect(editor.project.media.additionalSources == project.media.additionalSources)
+            #expect(editor.project.media.spokenSources == project.media.spokenSources)
+        }
         await editor.waitForPendingPreviewForAudit()
         #expect(preview.recordings.contains(located))
         #expect(editor.previewError == nil)
@@ -388,8 +416,32 @@ import Testing
         let calls = preview.playCount
         editor.transport(" ")
         #expect(preview.playCount == calls + 1)
-        #expect(editor.canExport && editor.canMakeItPostable(companion.id))
-        #expect(editor.recordingVoiceReason(for: .clip(companion.id))?.contains("Open 0010") == true)
+        #expect(editor.canExport && editor.canMakeItPostable(held.id))
+        if changePrimary { #expect(editor.recordingVoiceReason(for: .clip(held.id)) == nil) }
+        else { #expect(editor.recordingVoiceReason(for: .clip(held.id))?.contains("Open 0010") == true) }
+    }
+
+    @Test(arguments: [false, true]) func primaryLocateOnlyOffersDifferentMediaForSingleRecording(multiRecording: Bool) async throws {
+        let (directory, _, fixture) = try await recordingRefreshFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var project = fixture
+        if !multiRecording { project.media.spokenSources = nil }
+        let (_, editor) = try await open(demo: false, project: project, projectURL: directory.appendingPathComponent("story.voxclip"))
+        defer { editor.close() }
+        let primaryURL = URL(fileURLWithPath: project.media.source.absolutePath)
+        try Data("replacement".utf8).write(to: primaryURL, options: .atomic)
+        let resolutions = await editor.refreshRecordingMedia()
+        if !multiRecording {
+            #expect(resolutions.isEmpty)
+            #expect(!editor.recordingIsMissing(project.media.source.contentKey))
+        }
+        let replacement = directory.appendingPathComponent("different.mp4")
+        try Data("different media".utf8).write(to: replacement)
+        let probe = MediaProbeResult(durationSeconds: project.media.source.durationSeconds, isPlayable: true)
+        await editor.prepareMediaRelink(url: replacement, probe: probe)
+        #expect((editor.mediaRelinkCandidate != nil) == !multiRecording)
+        #expect(editor.project.media == project.media)
+        if multiRecording { #expect(editor.recordingImportError == "Choose the original file for 0007. Your edits are safe.") }
     }
 
     @Test func askClaudePlaybackDoesNotSeekOrPlayUntilLocate() async throws {
@@ -573,7 +625,7 @@ import Testing
     }
 
     private func openRecordingActionFixture(suggested: Bool = false) async throws -> (URL, WorkspaceShell, EditorModel, RelinkPreview) {
-        let (directory, url, fixture) = try recordingRefreshFixture()
+        let (directory, url, fixture) = try await recordingRefreshFixture()
         var project = fixture
         project.edits.clips = [
             ClipRange(id: "primary", startWordId: "w1", endWordId: "w7"),
@@ -601,7 +653,7 @@ import Testing
     }
 
     @Test func batchMakeItPostableSkipsTheSuggestionThatCannotRender() async throws {
-        let (directory, url, fixture) = try recordingRefreshFixture()
+        let (directory, url, fixture) = try await recordingRefreshFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         var project = fixture
         let primary = ClipRange(id: "primary", startWordId: "w1", endWordId: "w7", origin: .ai, selected: false)
@@ -686,7 +738,7 @@ import Testing
     }
 
     @Test func switchingScopeDuringVerificationHoldsTheStillBoundRecording() async throws {
-        let (directory, url, fixture) = try recordingRefreshFixture()
+        let (directory, url, fixture) = try await recordingRefreshFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         var project = fixture
         let primary = ClipRange(id: "primary", startWordId: "w1", endWordId: "w7")
@@ -798,7 +850,7 @@ import Testing
 
     @Test(arguments: [false, true])
     func matchingFallbackPathRebindsPlaybackBeforeItCanStart(failsFirstLoad: Bool) async throws {
-        let (directory, saved, fixture) = try recordingRefreshFixture()
+        let (directory, saved, fixture) = try await recordingRefreshFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         let fallback = directory.appendingPathComponent("fallback-0010.mp4")
         var project = fixture
@@ -834,7 +886,7 @@ import Testing
     }
 
     @Test func locatingOriginalAtItsSavedPathSupersedesAnOlderCheck() async throws {
-        let (directory, url, project) = try recordingRefreshFixture()
+        let (directory, url, project) = try await recordingRefreshFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         let projectURL = directory.appendingPathComponent("story.voxclip")
         let key = project.media.additionalSources[0].contentKey
@@ -868,7 +920,7 @@ import Testing
     }
 
     @Test func locatingOriginalAtItsSavedPathKeepsPreviewBoundAfterStaleFailure() async throws {
-        let (directory, url, project) = try recordingRefreshFixture()
+        let (directory, url, project) = try await recordingRefreshFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         let preview = RelinkPreview()
         let projectURL = directory.appendingPathComponent("story.voxclip")
@@ -909,7 +961,21 @@ import Testing
         #expect(preview.recordings.contains(url))
     }
 
-    private func recordingRefreshFixture() throws -> (URL, URL, Project) {
+    private func withOriginalPrimary(_ project: Project) async throws -> Project {
+        let source = try SharedResources.locate().root.appendingPathComponent("fixtures/media/recording-0007.mp4")
+        let target = URL(fileURLWithPath: project.media.source.absolutePath)
+        let (key, size) = try await Task.detached {
+            try FileManager.default.copyItem(at: source, to: target)
+            let size = try #require(target.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+            return (try JSONProjectStore.contentKey(for: target), Int64(size))
+        }.value
+        var result = project
+        result.media.source.contentKey = key
+        result.media.source.sizeBytes = size
+        return result
+    }
+
+    private func recordingRefreshFixture() async throws -> (URL, URL, Project) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("0010.mp4")
@@ -923,10 +989,10 @@ import Testing
         project.media.source.relativePath = nil
         project.media.additionalSources[0].absolutePath = url.path
         project.media.additionalSources[0].relativePath = JSONProjectStore.relativePath(source: url, projectURL: directory.appendingPathComponent("story.voxclip"))
-        project.media.additionalSources[0].contentKey = try JSONProjectStore.contentKey(for: url)
+        project.media.additionalSources[0].contentKey = try await Task.detached { try JSONProjectStore.contentKey(for: url) }.value
         project.media.additionalSources[0].sizeBytes = Int64(bytes.count)
         project.media.spokenSources?[0].sourceKey = project.media.additionalSources[0].contentKey
-        return (directory, url, project)
+        return (directory, url, try await withOriginalPrimary(project))
     }
 
     @Test func addingCachedRecordingNeedsOneUndoAndNeverStartsTranscription() async throws {
