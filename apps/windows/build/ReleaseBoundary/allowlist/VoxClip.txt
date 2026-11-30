@@ -1369,7 +1369,6 @@ member VoxClip.App.Controls.TimelineView :: field private selectedItems
 member VoxClip.App.Controls.TimelineView :: field private selecting
 member VoxClip.App.Controls.TimelineView :: field private selectionBar
 member VoxClip.App.Controls.TimelineView :: field private selectionLength
-member VoxClip.App.Controls.TimelineView :: field private showCutsPlayhead
 member VoxClip.App.Controls.TimelineView :: field private shownClockFrames
 member VoxClip.App.Controls.TimelineView :: field private shownClockPrefix
 member VoxClip.App.Controls.TimelineView :: field private shownElapsed
@@ -1435,7 +1434,6 @@ member VoxClip.App.Controls.TimelineView :: method internal SetWaveform(System.C
 member VoxClip.App.Controls.TimelineView :: method internal ZoomItems(VoxClip.App.ViewModels.TimelineShortcut)
 member VoxClip.App.Controls.TimelineView :: method internal add_SeekRequested(System.EventHandler`1<VoxClip.App.ViewModels.TimelineSeek>)
 member VoxClip.App.Controls.TimelineView :: method internal get_FocusTarget()
-member VoxClip.App.Controls.TimelineView :: method internal get_HasPendingShowCutsSeek()
 member VoxClip.App.Controls.TimelineView :: method internal remove_SeekRequested(System.EventHandler`1<VoxClip.App.ViewModels.TimelineSeek>)
 member VoxClip.App.Controls.TimelineView :: method internal set_ShowsTransport(bool)
 member VoxClip.App.Controls.TimelineView :: method private AddCommand(string,System.Func`1<VoxClip.Core.Domain.Editing.TimelineEdit>,string)
@@ -1558,6 +1556,7 @@ member VoxClip.App.Controls.TimelineView :: method private get_Edited()
 member VoxClip.App.Controls.TimelineView :: method private get_ItemAxis()
 member VoxClip.App.Controls.TimelineView :: method private get_ItemOffset()
 member VoxClip.App.Controls.TimelineView :: method private get_RecordingOverviewHeight()
+member VoxClip.App.Controls.TimelineView :: method private get_ShowCutsPlayhead()
 member VoxClip.App.Controls.TimelineView :: method private get_SnapsSelection()
 member VoxClip.App.Controls.TimelineView :: method private get_SourceDuration()
 member VoxClip.App.Controls.TimelineView :: method public .ctor()
@@ -2591,8 +2590,10 @@ member VoxClip.App.Pages.EditorPage :: method private SaveToneClicked(object,Mic
 member VoxClip.App.Pages.EditorPage :: method private SaveToneKey(Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SaveToneKeyDown(object,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SearchChanged(object,Microsoft.UI.Xaml.Controls.TextChangedEventArgs)
-member VoxClip.App.Pages.EditorPage :: method private SeekSourceAsync(double,System.Nullable`1<double>,System.Nullable`1<double>)
-member VoxClip.App.Pages.EditorPage :: method private SeekSourceCoreAsync(double,System.Threading.CancellationToken,System.Nullable`1<double>,System.Nullable`1<double>)
+member VoxClip.App.Pages.EditorPage :: method private SeekSourceAsync(VoxClip.App.ViewModels.TimelineSeek)
+member VoxClip.App.Pages.EditorPage :: method private SeekSourceAsync(double)
+member VoxClip.App.Pages.EditorPage :: method private SeekSourceCoreAsync(VoxClip.App.ViewModels.TimelineSeek,System.Threading.CancellationToken)
+member VoxClip.App.Pages.EditorPage :: method private SeekSourceCoreAsync(double,System.Threading.CancellationToken)
 member VoxClip.App.Pages.EditorPage :: method private SelectionChanged(object,System.EventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SetViewerVisible(bool)
 member VoxClip.App.Pages.EditorPage :: method private SettleTakeJournal()
@@ -4330,6 +4331,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private openRecordingVers
 member VoxClip.App.ViewModels.EditorViewModel :: field private openRewrites
 member VoxClip.App.ViewModels.EditorViewModel :: field private paidRewrites
 member VoxClip.App.ViewModels.EditorViewModel :: field private partPickKey
+member VoxClip.App.ViewModels.EditorViewModel :: field private pendingShowCutsSeek
 member VoxClip.App.ViewModels.EditorViewModel :: field private picture
 member VoxClip.App.ViewModels.EditorViewModel :: field private playRangeCache
 member VoxClip.App.ViewModels.EditorViewModel :: field private project
@@ -4376,6 +4378,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal AskAssetAction(
 member VoxClip.App.ViewModels.EditorViewModel :: method internal AskClaudeOnTimelineRange()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal BeginLeaving()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal BeginUndoGroup(string)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal CaptureScrubRange()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ChooseRecordingShortcut(int)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ChooseRecordingView(VoxClip.App.ViewModels.RecordingView,bool,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ClampProjectTime(double)
@@ -4384,6 +4387,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal ClearExactRange
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ClearSelection()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal CloseRecordingVersions()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal CompleteCaptionDrag(VoxClip.Core.Domain.Shared.CaptionPosition)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal CompleteShowCutsSeek(VoxClip.App.ViewModels.TimelineSeek)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ContainsAiSpeech(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal CutEdgeFreeze(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal DescribeHarnessProposal(VoxClip.Core.Services.Project.HarnessProposal,string,int,string)
@@ -4456,7 +4460,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal RemoveRecording
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ReplaceProject(VoxClip.Core.Domain.Shared.Project,string,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RequireLegacyRendering(VoxClip.Core.Domain.Editing.EditState)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ResolvedRecordingPath(VoxClip.Core.Domain.Shared.MediaReference)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal RestoreExactRange(VoxClip.App.ViewModels.TimelineExactRange)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal RestoreExactRange(VoxClip.App.ViewModels.TimelineScrubRange)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ResumeEditing()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RewriteCaretChanged()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RewriteClosed(VoxClip.App.ViewModels.RewriteSession)
@@ -4473,6 +4477,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExactRangeEd
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExportActivity(VoxClip.Core.Domain.Shared.ExportTarget,VoxClip.App.ViewModels.ClipExportState,System.Nullable`1<double>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExportRecords(System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.ExportRecord>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetOtherRecordingLinesExpanded(bool)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal SetPendingShowCutsSeek(VoxClip.App.ViewModels.TimelineSeek)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetVoiceLabLabelPosition(VoxClip.Core.Domain.VoiceLab.VoiceLabLabelPosition)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SharedRecordingLines(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal StartFromDisabledReason(string)
@@ -4488,6 +4493,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal TimelineWordEdg
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ToggleRecordingContext()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal TrimTimelineItemToRange()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal TryReportMissingPreviewRecording(System.Exception)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal TrySetPreviewSourceTime(double)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UseRecordingLineVersion(VoxClip.App.ViewModels.RecordingClipLine,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UseRecordingVersion(string,VoxClip.App.ViewModels.RecordingVersion)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UseWholeRecordingAsPart(string)
@@ -4524,6 +4530,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_OtherRecord
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_OtherRecordingLinesExpanded()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PartPickPrompt()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PartPickRecording()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PendingShowCutsSeek()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ProjectClockDuration()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RecordingClipLines()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RecordingClock()
@@ -9488,7 +9495,24 @@ member VoxClip.App.ViewModels.TimelineScene :: method internal get_VisitedWords(
 member VoxClip.App.ViewModels.TimelineScene :: method private set_BuildVersion(int)
 member VoxClip.App.ViewModels.TimelineScene :: method private set_VisitedWords(int)
 member VoxClip.App.ViewModels.TimelineScene :: method public .ctor()
+member VoxClip.App.ViewModels.TimelineScrubRange :: method private .ctor(VoxClip.App.ViewModels.TimelineScrubRange)
+member VoxClip.App.ViewModels.TimelineScrubRange :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.TimelineScrubRange :: method private get_EqualityContract()
+member VoxClip.App.ViewModels.TimelineScrubRange :: method public .ctor(VoxClip.Core.Domain.Shared.Project,VoxClip.App.ViewModels.TimelineExactRange)
+member VoxClip.App.ViewModels.TimelineScrubRange :: method public Deconstruct(VoxClip.Core.Domain.Shared.Project&,VoxClip.App.ViewModels.TimelineExactRange&)
+member VoxClip.App.ViewModels.TimelineScrubRange :: method public Equals(VoxClip.App.ViewModels.TimelineScrubRange)
+member VoxClip.App.ViewModels.TimelineScrubRange :: method public Equals(object)
+member VoxClip.App.ViewModels.TimelineScrubRange :: method public GetHashCode()
+member VoxClip.App.ViewModels.TimelineScrubRange :: method public ToString()
+member VoxClip.App.ViewModels.TimelineScrubRange :: method public get_Project()
+member VoxClip.App.ViewModels.TimelineScrubRange :: method public get_Range()
+member VoxClip.App.ViewModels.TimelineScrubRange :: method public op_Equality(VoxClip.App.ViewModels.TimelineScrubRange,VoxClip.App.ViewModels.TimelineScrubRange)
+member VoxClip.App.ViewModels.TimelineScrubRange :: method public op_Inequality(VoxClip.App.ViewModels.TimelineScrubRange,VoxClip.App.ViewModels.TimelineScrubRange)
+member VoxClip.App.ViewModels.TimelineScrubRange :: method public set_Project(VoxClip.Core.Domain.Shared.Project)
+member VoxClip.App.ViewModels.TimelineScrubRange :: method public set_Range(VoxClip.App.ViewModels.TimelineExactRange)
+member VoxClip.App.ViewModels.TimelineSeek :: method private .ctor(VoxClip.App.ViewModels.TimelineSeek)
 member VoxClip.App.ViewModels.TimelineSeek :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.TimelineSeek :: method private get_EqualityContract()
 member VoxClip.App.ViewModels.TimelineSeek :: method public .ctor(double,System.Nullable`1<double>,System.Nullable`1<double>)
 member VoxClip.App.ViewModels.TimelineSeek :: method public Deconstruct(double&,System.Nullable`1<double>&,System.Nullable`1<double>&)
 member VoxClip.App.ViewModels.TimelineSeek :: method public Equals(VoxClip.App.ViewModels.TimelineSeek)
@@ -11096,6 +11120,7 @@ type VoxClip.App.ViewModels.TimelinePrecision
 type VoxClip.App.ViewModels.TimelineRange
 type VoxClip.App.ViewModels.TimelineRetainedPool`1
 type VoxClip.App.ViewModels.TimelineScene
+type VoxClip.App.ViewModels.TimelineScrubRange
 type VoxClip.App.ViewModels.TimelineSeek
 type VoxClip.App.ViewModels.TimelineShortcut
 type VoxClip.App.ViewModels.TimelineStory
