@@ -4,7 +4,7 @@ import VoxClipCore
 enum TimelineItemShortcut: Equatable {
     case split, splitAll, duplicate, delete, snap, fit, start, end, select, next, previous
     case nudge(Int, word: Bool)
-    case volume(Int), addKeyframe
+    case volume(Int), addKeyframe, focusAudioFields
 
     init?(_ event: NSEvent) {
         let flags = event.modifierFlags.intersection([.shift, .command, .option, .control])
@@ -18,6 +18,7 @@ enum TimelineItemShortcut: Equatable {
         case (33, .option): self = .start
         case (30, .option): self = .end
         case (36, []), (76, []): self = .select
+        case (36, .option), (76, .option): self = .focusAudioFields
         case (48, []): self = .next
         case (48, .shift): self = .previous
         case (43, []), (43, .shift): self = .nudge(-1, word: flags.contains(.shift))
@@ -66,14 +67,21 @@ extension TimelineInteraction {
     @discardableResult
     func adjustKeyframe(_ point: GainPoint, in item: TimelineItemDisplay, by adjustment: TimelineKeyframeAdjustment) -> Bool {
         let model = canvas.model, id = item.item.id
-        guard model.correctionID == nil, let plan = canvas.itemPlan else { return false }
+        guard model.correctionID == nil else { return false }
         var time = point.t, db = point.db
         switch adjustment {
         case .frames(let step): time += Double(step) / model.timelineFrameRate
         case .decibels(let step): db = (db + Double(step)).clamped(to: -60...12)
         }
-        let roundedTime = EditingPrimitives.jsRound(time * plan.sampleRate) / plan.sampleRate
         if model.timelineItemSelection != [id] { model.selectTimelineItems([id]) }
+        return setKeyframe(point, on: id, time: time, db: db)
+    }
+
+    @discardableResult
+    func setKeyframe(_ point: GainPoint, on id: TimelineItemID, time: Double, db: Double) -> Bool {
+        let model = canvas.model
+        guard model.timelineItemSelection == [id], let sampleRate = canvas.itemPlan?.sampleRate, time.isFinite, db.isFinite else { return false }
+        let roundedTime = EditingPrimitives.jsRound(time * sampleRate) / sampleRate
         let target = GainPoint(t: roundedTime, db: db)
         let command = TimelineEdit.moveGainPointOnItem(item: id, from: point.t, to: time, db: db)
         let committed = model.commitTimelineItemEdit(command, announcement: "Volume keyframe, \(timelineKeyframeValue(target)).")
@@ -151,6 +159,10 @@ extension TimelineInteraction {
         case .addKeyframe:
             guard let selected, let command = model.timelineKeyframeAtPlayhead(selected) else { return false }
             model.commitTimelineItemEdit(command)
+        case .focusAudioFields:
+            guard let selected, selected.audio != nil, model.timelineFieldDisabledReason(selected) == nil else { return false }
+            model.timelineAudioFieldFocusRequest += 1
+            return true
         }
         canvas.renderContent(keepingZoom: true)
         return true

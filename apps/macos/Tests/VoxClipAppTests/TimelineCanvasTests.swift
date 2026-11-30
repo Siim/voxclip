@@ -18,6 +18,118 @@ private actor TimelineTestSettings: SettingsStore {
 /// waveform. No window is shown; each test has its own data folder.
 @Suite("v2 timeline", .serialized, .offlineFixtures)
 @MainActor struct TimelineCanvasTests {
+    @Test func exactAudioFieldsKeepThePointAndUndoOneEdit() throws {
+        var fixture = try projectWithMusic()
+        let original = GainPoint(t: 1, db: -6), other = GainPoint(t: 3, db: -2)
+        fixture.music[0].segments?[0].gainPoints = [original, other]
+        let model = editor(try app(), project: fixture), id = TimelineItemID.music("music")
+        let (canvas, window) = windowed(model)
+        defer { canvas.tearDown(); window.close(); model.close() }
+        let undo = UndoManager(); undo.groupsByEvent = false; model.undoManager = undo
+        model.selectTimelineItems([id]); canvas.apply()
+        canvas.interaction.focusKeyframe(original.t, on: id)
+        canvas.keyDown(with: try timelineKey(36, "\r", flags: .option))
+        #expect(model.timelineAudioFieldFocusRequest == 1 && model.undoSteps == 0)
+        undo.beginUndoGrouping()
+        #expect(canvas.interaction.setKeyframe(original, on: id, time: 1.234, db: original.db))
+        undo.endUndoGrouping()
+        let moved = try #require(model.project.music[0].segments?.first?.gainPoints?.first)
+        #expect(moved == GainPoint(t: 1.234, db: -6) && canvas.interaction.keyframeIsFocused(moved, on: id))
+        #expect(!canvas.interaction.setKeyframe(moved, on: id, time: other.t, db: moved.db))
+        #expect(model.timelineItemRefusal == "There is already a volume keyframe here." && model.undoSteps == 1)
+        undo.beginUndoGrouping()
+        #expect(canvas.interaction.setKeyframe(moved, on: id, time: moved.t, db: -9.5))
+        undo.endUndoGrouping()
+        #expect(model.project.music[0].segments?.first?.gainPoints == [GainPoint(t: moved.t, db: -9.5), other])
+        #expect(model.project.music[0].gainDb == fixture.music[0].gainDb && model.undoSteps == 2)
+        #expect(undo.undoActionName == "Move volume keyframe")
+        undo.undo(); undo.undo()
+        #expect(model.project.music == fixture.music)
+    }
+
+    @Test func typedDipChecksDraftAndUsesItemLocalEndpoints() throws {
+        let fixture = try projectWithMusic(), id = TimelineItemID.music("music")
+        let model = editor(try app(), project: fixture)
+        defer { model.close() }
+        let undo = UndoManager(); undo.groupsByEvent = false; model.undoManager = undo
+        let initial = TimelineDipDraft(length: 4)
+        #expect(initial.start == "1.000" && initial.end == "3.000" && initial.depth == "−12")
+        for (start, end, depth) in [("", "1", "-12"), ("-1", "1", "-12"), ("1", "1", "-12"), ("2", "1", "-12"),
+                                    ("0", "4.1", "-12"), ("0", "4", "0"), ("0", "4", "-61"), ("NaN", "4", "-12")] {
+            var draft = initial
+            draft.start = start; draft.end = end; draft.depth = depth
+            #expect(draft.edit(on: id, length: 4) == nil)
+        }
+        var draft = initial
+        draft.start = " 0 "; draft.end = "4"; draft.depth = "−9.5"
+        let edit = try #require(draft.edit(on: id, length: 4))
+        #expect(!undo.canUndo && model.project == fixture)
+        undo.beginUndoGrouping()
+        #expect(model.commitTimelineItemEdit(edit))
+        undo.endUndoGrouping()
+        #expect(model.project.music.first?.segments?.first?.gainPoints == [GainPoint(t: 0, db: 0),
+            GainPoint(t: 0.05, db: -9.5), GainPoint(t: 3.95, db: -9.5), GainPoint(t: 4, db: 0)])
+        #expect(model.undoSteps == 1 && undo.undoActionName == "Dip volume")
+        undo.undo()
+        #expect(model.project.music == fixture.music)
+    }
+
+    @Test func itemBarShowsFocusedFieldsAndCancelsDipWithoutEditing() async throws {
+        var fixture = try projectWithMusic()
+        fixture.music[0].segments?[0].gainPoints = [GainPoint(t: 1, db: -6)]
+        let model = editor(try app(), project: fixture), id = TimelineItemID.music("music")
+        let (canvas, canvasWindow) = windowed(model)
+        defer { canvas.tearDown(); canvasWindow.close(); model.close() }
+        model.selectTimelineItems([id]); canvas.apply()
+        let zoom = TimelineZoom(); zoom.attach(canvas)
+        let host = NSHostingView(rootView: TimelineItemBar(model: model, zoom: zoom).buttonStyle(OffscreenBarButtonStyle()).frame(width: 670))
+        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 670, height: 190), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host
+        defer { window.close() }
+        func settle() async {
+            for _ in 0..<4 { host.layoutSubtreeIfNeeded(); await Task.yield() }
+        }
+        func click(_ name: String) throws {
+            let rect = try #require(DebugRightColumn.markers(in: host)[name])
+            let buttons = DebugRightColumn.accessibilityElements(host).compactMap { $0 as? OffscreenBarButton.ActionView }
+            let button = try #require(buttons.first { rect.contains($0.convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: host)) })
+            let press = try #require(button.press)
+            press()
+        }
+        await settle()
+        #expect(DebugRightColumn.markers(in: host)["timeline.audio.keyframe"] == nil)
+        canvas.interaction.focusKeyframe(1, on: id)
+        await settle()
+        for name in ["timeline.audio.offset", "timeline.audio.keyframe", "timeline.dip.open"] {
+            let frame = try #require(DebugRightColumn.markers(in: host)[name])
+            #expect(frame.width > 0 && host.bounds.contains(frame))
+        }
+        try click("timeline.dip.open"); await settle()
+        #expect(DebugRightColumn.markers(in: host)["timeline.dip.open"] == nil)
+        try click("timeline.dip.cancel"); await settle()
+        #expect(DebugRightColumn.markers(in: host)["timeline.dip.open"] != nil && DebugRightColumn.markers(in: host)["timeline.dip.cancel"] == nil)
+        #expect(model.project == fixture && model.undoSteps == 0)
+        try click("timeline.dip.open"); await settle()
+        model.selectTimelineItems([]); await settle()
+        model.selectTimelineItems([id]); await settle()
+        #expect(DebugRightColumn.markers(in: host)["timeline.dip.open"] != nil)
+        #expect(model.project == fixture && model.undoSteps == 0)
+    }
+
+    private struct OffscreenBarButtonStyle: PrimitiveButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.background(OffscreenBarButton(trigger: configuration.trigger))
+        }
+    }
+
+    private struct OffscreenBarButton: NSViewRepresentable {
+        @Environment(\.isEnabled) var enabled
+        let trigger: () -> Void
+        final class ActionView: NSView { var press: (() -> Void)? }
+        func makeNSView(context: Context) -> ActionView { ActionView() }
+        func updateNSView(_ view: ActionView, context: Context) { view.press = enabled ? trigger : nil }
+    }
+
     @Test func soundFadePreviewsAndCommitsOnce() throws {
         var fixture = try project()
         fixture.clipEffects = [.init(id: "sound", clipId: fixture.edits.activeClipId, kind: .sound,
