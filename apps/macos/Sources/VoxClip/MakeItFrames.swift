@@ -75,7 +75,7 @@ extension EditorModel {
         guard capabilities.ai, !document.demo, mediaResolved, !mediaUnreadable, project.media.source.video != nil,
               let words = clock?.words ?? project.transcript?.words, words.contains(where: { $0.kind == .word }) else { return nil }
         let log = app.log
-        let recordings = clock == nil ? [] : RenderCallerInputs.recordingFiles(project: project, primary: sourceURL, projectURL: document.fileURL)
+        let recordings = clock == nil ? [] : verifiedRecordingFiles
         return VideoFramePass(analyzer: FrameAnalyzer(cache: FrameAnalysisCache(locations: app.locations), light: ClipLookLibrary.app?.measure),
                               source: sourceURL,
                               contentKey: project.media.source.contentKey, words: words, projectClock: clock, recordings: recordings) { line in

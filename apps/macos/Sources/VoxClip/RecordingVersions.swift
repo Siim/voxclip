@@ -220,7 +220,7 @@ extension EditorModel {
                 if let reason = missing ?? copyReason ?? outcome.failureMessage {
                     Text(reason).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                if missing != nil { Button("Locate…") { editor.locateRecording(version.recording) } }
+                if missing != nil { RecordingLocateButton(editor: editor, region: version.recording) }
             }
             .padding(6)
             .frame(maxWidth: .infinity, alignment: .leading)

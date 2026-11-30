@@ -2,6 +2,7 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
+using VoxClip.Core.Services.Project;
 
 namespace VoxClip.App.ViewModels;
 
@@ -162,11 +163,78 @@ public sealed partial class EditorViewModel
         var source = RecordingReference(key);
         if (source is null) return null;
         var label = RecordingRegions.FirstOrDefault(region => region.Key == key)?.Label ?? ProjectClock.Label(source);
-        if (IsRecordingMissing?.Invoke(source) == true) return $"{label} is missing. Locate it to use its words.";
+        if (recordingMedia is not null)
+        {
+            if (!recordingMedia.TryGetValue(source, out var resolution)) return "Checking for the original recording.";
+            if (resolution.Path is null) return resolution.Changed
+                ? $"{label} changed on disk. Locate the original to use its words."
+                : $"{label} is missing. Locate it to use its words.";
+        }
         return RecordingRegions.Any(region => region.Key == key) ? null : $"{label} isn't transcribed yet.";
     }
 
-    internal Func<MediaReference, bool>? IsRecordingMissing { get; set; }
+    private IReadOnlyDictionary<MediaReference, RecordingMediaResolution>? recordingMedia;
+    private (string Project, string Primary)? recordingMediaContext;
+    private long recordingMediaRequest;
+    internal int RecordingMediaRevision { get; private set; }
+
+    internal string? ResolvedRecordingPath(MediaReference source) =>
+        recordingMedia is not null && recordingMedia.TryGetValue(source, out var resolution) ? resolution.Path : null;
+
+    internal string? RecordingLocateDisabledReason(string key)
+    {
+        if (IsLeaving) return "This project is closing.";
+        if (IsReadOnly && key != project.Media.Source.ContentKey) return "This project is read-only.";
+        if (RecordingReference(key) is not { } source || recordingMedia is null) return "There is no recording to locate.";
+        if (!recordingMedia.TryGetValue(source, out var resolution)) return "Checking for the original recording.";
+        return resolution.Path is null ? null : "The original recording is available.";
+    }
+
+    internal bool RecordingOffersLocate(string key) => RecordingLocateDisabledReason(key) is null;
+
+    internal async Task<IReadOnlyDictionary<MediaReference, RecordingMediaResolution>> RefreshRecordingMediaAsync(
+        IProjectStore store, string projectPath, string primaryPath, CancellationToken ct, Project? snapshot = null)
+    {
+        var input = (snapshot ?? project).Media;
+        if (input.AdditionalSources is not { Count: > 0 }) return new Dictionary<MediaReference, RecordingMediaResolution>();
+        var context = (projectPath, primaryPath);
+        var all = input.AdditionalSources.Distinct().ToArray();
+        var spoken = snapshot is not null && recordingMediaContext == context && recordingMedia is { } cached && all.All(cached.ContainsKey)
+            ? input.SpokenSources?.Select(source => source.SourceKey).ToHashSet(StringComparer.Ordinal) : null;
+        var current = input == project.Media;
+        if (current) recordingMediaRequest++;
+        var request = recordingMediaRequest;
+        var updated = await Task.Run(async () =>
+        {
+            var resolved = new Dictionary<MediaReference, RecordingMediaResolution>();
+            var primary = input.Source with { AbsolutePath = primaryPath };
+            var primaryFile = await store.ResolveRecordingAsync(primary, projectPath, null, ct).ConfigureAwait(false);
+            resolved[primary] = resolved[input.Source] = primaryFile;
+            foreach (var reference in all.Where(reference => spoken is null || spoken.Contains(reference.ContentKey)))
+                resolved[reference] = await store.ResolveRecordingAsync(reference, projectPath, primaryFile.Path ?? primaryPath, ct).ConfigureAwait(false);
+            return resolved;
+        }, ct);
+        ct.ThrowIfCancellationRequested();
+        if (current && !IsLeaving && request == recordingMediaRequest && input == project.Media)
+        {
+            var previous = recordingMedia;
+            if (spoken is not null && recordingMediaContext == context && previous is not null)
+                foreach (var reference in all)
+                    if (previous.TryGetValue(reference, out var known)) updated.TryAdd(reference, known);
+            PublishRecordingMedia(updated, context);
+        }
+        return updated;
+    }
+
+    private void PublishRecordingMedia(IReadOnlyDictionary<MediaReference, RecordingMediaResolution> updated, (string, string) context)
+    {
+        recordingMediaContext = context;
+        var previous = recordingMedia;
+        if (previous is not null && previous.Count == updated.Count && updated.All(pair => previous.TryGetValue(pair.Key, out var old) && old == pair.Value)) return;
+        recordingMedia = updated;
+        RecordingMediaRevision++;
+        OnPropertyChanged(nameof(RecordingMediaRevision));
+    }
 
     internal MediaReference? RecordingReference(string key) => project.Media.Source.ContentKey == key
         ? project.Media.Source : project.Media.AdditionalSources?.FirstOrDefault(reference => reference.ContentKey == key);
@@ -452,5 +520,31 @@ public sealed partial class EditorViewModel
         var references = project.Media.AdditionalSources?.Select(reference => reference.ContentKey == previous.ContentKey
             ? reference with { AbsolutePath = path, RelativePath = null } : reference).ToArray();
         return references is not null && ReplaceProject(project with { Media = project.Media with { AdditionalSources = references } }, "Locate recording");
+    }
+
+    internal async Task<bool> LocateRecordingAsync(IProjectStore store, MediaReference source, string path,
+        string projectPath, string primaryPath, CancellationToken ct)
+    {
+        var selected = await Task.Run(() => store.CheckRecordingAsync(source, path, ct), ct);
+        ct.ThrowIfCancellationRequested();
+        if (IsLeaving || RecordingReference(source.ContentKey) != source) return false;
+        if (selected.Path is null)
+        {
+            Notice = $"Choose the original file for {ProjectClock.Label(source)}. Your edits are safe.";
+            return false;
+        }
+        var context = (projectPath, primaryPath);
+        var cached = recordingMediaContext == context && recordingMedia is { } previous
+            ? new Dictionary<MediaReference, RecordingMediaResolution>(previous) : null;
+        if (!LocateSpokenRecording(source, selected.Path)) return false;
+        Notice = "";
+        if (cached is not null && RecordingReference(source.ContentKey) is { } linked)
+        {
+            cached.Remove(source);
+            cached[linked] = selected;
+            PublishRecordingMedia(cached, context);
+        }
+        else await RefreshRecordingMediaAsync(store, projectPath, primaryPath, ct);
+        return true;
     }
 }

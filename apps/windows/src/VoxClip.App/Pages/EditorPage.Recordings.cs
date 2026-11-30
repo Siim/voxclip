@@ -22,6 +22,7 @@ public sealed partial class EditorPage
     private TextBlock? pickReason;
     private StackPanel? recordingVoiceNotice;
     private MediaReference? pendingRecording;
+    private ProjectMedia? recordingMediaInput;
     private TranscriptionDialog? recordingTranscription;
     private bool readingRecording;
     private string? recordingProgress;
@@ -70,8 +71,8 @@ public sealed partial class EditorPage
         foreach (var source in ViewModel.RecordingCompanions.Where(source => source.ContentKey != pendingRecording?.ContentKey))
         {
             chips.Children.Add(Ui.Text($"{ProjectClock.Label(source)} · Not transcribed"));
-            var transcribe = Ui.Button("Transcribe on this PC", () => StartRecordingImport(RecordingPath(source), source, local: true));
-            transcribe.IsEnabled = RecordingImportReason is null && File.Exists(RecordingPath(source));
+            var transcribe = Ui.Button("Transcribe on this PC", () => TranscribeCompanion(source));
+            transcribe.IsEnabled = RecordingImportReason is null && ViewModel.ResolvedRecordingPath(source) is not null;
             chips.Children.Add(transcribe);
         }
         if (pendingRecording is { } pending)
@@ -158,8 +159,12 @@ public sealed partial class EditorPage
                 ViewModel.RecordingReference(region.Key) is { } source)
             {
                 recordingVoiceNotice.Children.Add(Ui.Text(reason, "HelperText"));
-                var open = Ui.Button($"Open {region.Label}", () => _ = RunAsync(() => owner.OpenPathAsync(RecordingPath(source), ShellPath.ImportVideo), "Open recording"));
-                open.IsEnabled = File.Exists(RecordingPath(source));
+                var open = Ui.Button($"Open {region.Label}", () =>
+                {
+                    if (ViewModel.ResolvedRecordingPath(source) is { } path)
+                        _ = RunAsync(() => owner.OpenPathAsync(path, ShellPath.ImportVideo), "Open recording");
+                });
+                open.IsEnabled = ViewModel.ResolvedRecordingPath(source) is not null;
                 recordingVoiceNotice.Children.Add(open);
             }
         }
@@ -171,8 +176,11 @@ public sealed partial class EditorPage
         var menu = new MenuFlyout();
         foreach (var source in ViewModel.RecordingCompanions)
         {
-            var item = new MenuFlyoutItem { Text = $"{ProjectClock.Label(source)} · in this project as B-roll", IsEnabled = File.Exists(RecordingPath(source)) };
-            item.Click += (_, _) => StartRecordingImport(RecordingPath(source), source);
+            var item = new MenuFlyoutItem { Text = $"{ProjectClock.Label(source)} · in this project as B-roll", IsEnabled = ViewModel.ResolvedRecordingPath(source) is not null };
+            item.Click += (_, _) =>
+            {
+                if (ViewModel.ResolvedRecordingPath(source) is { } path) StartRecordingImport(path, source);
+            };
             menu.Items.Add(item);
         }
         var choose = new MenuFlyoutItem { Text = "Choose a file…" };
@@ -212,20 +220,14 @@ public sealed partial class EditorPage
         return (await picker.PickSingleFileAsync())?.Path;
     }
 
-    private string RecordingPath(MediaReference source)
+    internal void RefreshRecordingMedia() => _ = RunAsync(() => RefreshRecordingMediaAsync(lifetime.Token), "Check recordings");
+
+    private async Task RefreshRecordingMediaAsync(CancellationToken ct)
     {
-        if (File.Exists(source.AbsolutePath)) return source.AbsolutePath;
-        if (owner.ProjectPath is { } project && source.RelativePath is { } relative && Path.GetDirectoryName(project) is { } directory)
-        {
-            var candidate = Path.Combine(directory, relative);
-            if (File.Exists(candidate)) return candidate;
-        }
-        if (MediaPath is { } primary && Path.GetDirectoryName(primary) is { } mediaDirectory)
-        {
-            var candidate = Path.Combine(mediaDirectory, Path.GetFileName(source.AbsolutePath));
-            if (File.Exists(candidate)) return candidate;
-        }
-        return source.AbsolutePath;
+        if (demo || disposed || ViewModel.IsLeaving) return;
+        recordingMediaInput = ViewModel.Project.Media;
+        var primary = MediaPath ?? ViewModel.Project.Media.Source.AbsolutePath;
+        await ViewModel.RefreshRecordingMediaAsync(App.Services.Projects, owner.ProjectPath ?? primary, primary, ct);
     }
 
     private void RecordingDragOver(object sender, DragEventArgs args)
@@ -317,16 +319,16 @@ public sealed partial class EditorPage
 
     internal void LocateRecording(string key) => _ = RunAsync(async () =>
     {
+        if (!ViewModel.RecordingOffersLocate(key)) return;
         if (ViewModel.RecordingReference(key) is not { } source) return;
         if (key == ViewModel.Project.Media.Source.ContentKey) { LocateClicked(this, new()); return; }
         if (await PickRecordingFileAsync() is not { } path) return;
-        if (await App.Services.Projects.ComputeContentKeyAsync(path, null, lifetime.Token) != key)
-        {
-            ViewModel.Notice = "Choose the original recording.";
-            return;
-        }
-        ViewModel.LocateSpokenRecording(source, path);
+        var primary = MediaPath ?? ViewModel.Project.Media.Source.AbsolutePath;
+        await ViewModel.LocateRecordingAsync(App.Services.Projects, source, path, owner.ProjectPath ?? primary, primary, lifetime.Token);
     }, "Locate recording");
 
-    internal void TranscribeCompanion(MediaReference source) => StartRecordingImport(RecordingPath(source), source, local: true);
+    internal void TranscribeCompanion(MediaReference source)
+    {
+        if (ViewModel.ResolvedRecordingPath(source) is { } path) StartRecordingImport(path, source, local: true);
+    }
 }

@@ -297,10 +297,10 @@ extension EditorModel {
                 }.disabled(!editor.canStartFromRecording(region))
                 if let reason = editor.recordingMissingReason(region) {
                     Text(reason).foregroundStyle(.secondary)
-                    Button("Locate…") { editor.locateRecording(region) }
                 } else if let omission = editor.recordingOmission(takes) {
                     Text(omission).foregroundStyle(.secondary)
                 }
+                RecordingLocateButton(editor: editor, region: region)
             }
             if let pending = editor.pendingRecording {
                 Button("Start from \(pending.label)") {}.disabled(true)

@@ -141,8 +141,8 @@ import VoxClipCore
                     }
                     if let missing {
                         Text(missing).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Button("Locate…") { editor.locateRecording(region) }
                     }
+                    RecordingLocateButton(editor: editor, region: region)
                     if let removal {
                         Text(removal).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }

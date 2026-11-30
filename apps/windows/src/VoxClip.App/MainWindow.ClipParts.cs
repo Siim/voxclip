@@ -132,7 +132,7 @@ public sealed partial class MainWindow
                     AutomationProperties.SetHelpText(use, reason);
                 }
                 if (model.RecordingUnavailable(version.Recording.Key) is not null)
-                    choice.Children.Add(Ui.Button("Locate…", () => page.LocateRecording(version.Recording.Key)));
+                    choice.Children.Add(RecordingShortcutRow.Locate(model, version.Recording.Key, () => page.LocateRecording(version.Recording.Key)));
                 choices.Children.Add(choice);
             }
             var fold = new Expander { Content = choices, Header = wasExpanded ? "Other versions" : $"{versions.Count + 1} versions", IsExpanded = wasExpanded,
@@ -168,8 +168,7 @@ public sealed partial class MainWindow
                     AutomationProperties.SetHelpText(start, reason ?? "");
                     host.Children.Add(start);
                     if ((reason ?? EditorViewModel.RecordingOmission(takes)) is { } detail) host.Children.Add(Ui.Text(detail, "HelperText"));
-                    if (reason?.EndsWith("Locate it to use its words.", StringComparison.Ordinal) == true)
-                        host.Children.Add(Ui.Button("Locate…", () => page.LocateRecording(region.Key)));
+                    host.Children.Add(RecordingShortcutRow.Locate(model, region.Key, () => page.LocateRecording(region.Key)));
                 }
                 foreach (var source in model.RecordingCompanions)
                 {
@@ -178,9 +177,10 @@ public sealed partial class MainWindow
                     var reason = model.RecordingUnavailable(source.ContentKey) ?? $"{label} isn't transcribed yet.";
                     host.Children.Add(RecordingShortcutRow.Action($"Start from {label}", () => { }, reason));
                     host.Children.Add(Ui.Text(reason, "HelperText"));
-                    if (reason.EndsWith("Locate it to use its words.", StringComparison.Ordinal))
-                        host.Children.Add(Ui.Button("Locate…", () => page.LocateRecording(source.ContentKey)));
-                    else host.Children.Add(Ui.Button("Transcribe on this PC", () => page.TranscribeCompanion(source)));
+                    if (model.RecordingOffersLocate(source.ContentKey))
+                        host.Children.Add(RecordingShortcutRow.Locate(model, source.ContentKey, () => page.LocateRecording(source.ContentKey)));
+                    else host.Children.Add(RecordingShortcutRow.Action("Transcribe on this PC", () => page.TranscribeCompanion(source),
+                        model.ResolvedRecordingPath(source) is null ? reason : null));
                 }
                 if (page.TranscribingRecordingLabel is { } pending)
                 {
@@ -250,13 +250,16 @@ public sealed partial class MainWindow
                             menu.Items.Add(item);
                         }
                     }
+                    if (region is not null)
+                        host.Children.Add(RecordingShortcutRow.Locate(model, key, () => page.LocateRecording(key)));
                     if (reason is not null)
                     {
                         host.Children.Add(Ui.Text(reason, "HelperText"));
-                        if (reason.EndsWith("Locate it to use its words.", StringComparison.Ordinal))
-                            host.Children.Add(Ui.Button("Locate…", () => page.LocateRecording(key)));
-                        else if (model.RecordingReference(key) is { } source)
-                            host.Children.Add(Ui.Button("Transcribe on this PC", () => page.TranscribeCompanion(source)));
+                        if (region is null && model.RecordingOffersLocate(key))
+                            host.Children.Add(RecordingShortcutRow.Locate(model, key, () => page.LocateRecording(key)));
+                        else if (region is null && model.RecordingReference(key) is { } source)
+                            host.Children.Add(RecordingShortcutRow.Action("Transcribe on this PC", () => page.TranscribeCompanion(source),
+                                model.ResolvedRecordingPath(source) is null ? reason : null));
                     }
                 }
             }

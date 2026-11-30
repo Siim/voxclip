@@ -158,12 +158,21 @@ public sealed partial class EditorPage : Page
         {
             if (args.PropertyName == nameof(EditorViewModel.CanExport)) UpdateExport();
             if (args.PropertyName == nameof(EditorViewModel.IsReadOnly)) { UpdateAiTag(); SizeStage(); }
-            if (args.PropertyName == nameof(EditorViewModel.Project) && waveformMedia is not null && waveformMedia != ViewModel.Project.Media)
-                RequestWaveform();
+            if (args.PropertyName == nameof(EditorViewModel.Project))
+            {
+                if (!demo && recordingMediaInput != ViewModel.Project.Media) RefreshRecordingMedia();
+                if (waveformMedia is not null && waveformMedia != ViewModel.Project.Media) RequestWaveform();
+            }
             if (args.PropertyName is nameof(EditorViewModel.Busy) or nameof(EditorViewModel.CanFindClips)) UpdateFindClips();
             if (args.PropertyName is nameof(EditorViewModel.TranscriptRecordingView) or nameof(EditorViewModel.Busy)) RefreshSelectorBar();
+            if (args.PropertyName == nameof(EditorViewModel.RecordingMediaRevision))
+            {
+                RefreshSelectorBar();
+                Transcript.RefreshRecordingAvailability();
+                if (waveformMedia is not null && ViewModel.HasSeveralRecordings) RequestWaveform();
+            }
         };
-        ViewModel.IsRecordingMissing = source => !File.Exists(RecordingPath(source));
+        if (!demo) await RefreshRecordingMediaAsync(ct);
         RefreshSelectorBar();
         Untranscribed.Visibility = ViewModel.HasTranscript ? Visibility.Collapsed : Visibility.Visible;
         UpdateFindClips();
@@ -282,7 +291,9 @@ public sealed partial class EditorPage : Page
             else
             {
                 var clock = ProjectClock.Build(project);
-                var paths = await RecordingRendering.AvailableAsync(project, App.Services.Projects, owner.ProjectPath ?? source.Path, request.Token);
+                var projectPath = owner.ProjectPath ?? source.Path;
+                var paths = await Task.Run(() => RecordingRendering.AvailableAsync(project, App.Services.Projects,
+                    projectPath, request.Token, source.Path), request.Token);
                 if (!disposed && !request.IsCancellationRequested && ReferenceEquals(waveformRequest, request)) Timeline.SetRecordingMedia(paths);
                 const double bucketSeconds = .05;
                 var samples = new float[checked((int)Math.Ceiling(clock.TotalSamples / (clock.SampleRate * bucketSeconds)))];
@@ -353,7 +364,11 @@ public sealed partial class EditorPage : Page
                 state.Transcript.Language, voice?.Prepared.OutputPlan.Duration ?? plan.Duration), new HarfBuzzGlyphShaper(), null, ct);
         var snapshot = new ComposeSnapshot(source, plan, captions, output) { VoiceLab = voice, Clip = clip };
         snapshot = voice?.CaptureSnapshot(snapshot) ?? snapshot;
-        snapshot = await RecordingRendering.BindAsync(project, snapshot, App.Services.Projects, owner.ProjectPath ?? source.Path, ct);
+        var projectPath = owner.ProjectPath ?? source.Path;
+        var recordingMedia = !demo && project.Media.SpokenSources is { Count: > 0 }
+            ? await ViewModel.RefreshRecordingMediaAsync(App.Services.Projects, projectPath, source.Path, ct, project) : null;
+        snapshot = await Task.Run(() => RecordingRendering.BindAsync(project, snapshot, App.Services.Projects,
+            projectPath, ct, recordingMedia), ct);
         // Screen recordings placed over this scope replace the picture there, upright (doc/spec/context-demo.md, design §6.9).
         return snapshot with
         {

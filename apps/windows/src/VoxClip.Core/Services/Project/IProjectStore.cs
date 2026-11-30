@@ -13,6 +13,10 @@ namespace VoxClip.Core.Services.Project;
 public sealed record ProjectOpenResult(ProjectModel Project, string? ResolvedMediaPath, bool IsReadOnly, IReadOnlyList<string> Warnings);
 /// <summary>A relink decision and its accepted document, without saving it.</summary>
 public sealed record ProjectRelinkResult(RelinkDecision Decision, ProjectModel? Project);
+/// <summary>The verified recording path, or why none of the candidates matched.</summary>
+/// <param name="Path">Path with the saved recording identity, if found.</param>
+/// <param name="Changed">A candidate held different content and no candidate matched.</param>
+public readonly record struct RecordingMediaResolution(string? Path, bool Changed = false);
 /// <summary>Atomic project persistence and relinking boundary; editing §10.</summary>
 public interface IProjectStore
 {
@@ -22,6 +26,10 @@ public interface IProjectStore
     Task SaveAsync(ProjectModel project, string path, CancellationToken ct);
     /// <summary>Resolve source by absolute path, relative path, then explicit user relink.</summary>
     Task<string?> ResolveMediaAsync(MediaReference source, string projectPath, CancellationToken ct);
+    /// <summary>Resolve a recording's identity, including a fallback beside the primary recording.</summary>
+    Task<RecordingMediaResolution> ResolveRecordingAsync(MediaReference source, string projectPath, string? primaryPath, CancellationToken ct);
+    /// <summary>Check the saved identity of a recording against the file at a single path.</summary>
+    Task<RecordingMediaResolution> CheckRecordingAsync(MediaReference source, string path, CancellationToken ct);
     /// <summary>Compute the shared content key, not a whole-file SHA256; architecture §8.1.</summary>
     Task<string> ComputeContentKeyAsync(string mediaPath, IProgress<double>? progress, CancellationToken ct);
     /// <summary>Relink an explicitly selected file, preserving transcript, edits and source duration.</summary>
@@ -108,28 +116,50 @@ public sealed class ProjectStore : IProjectStore
         await AtomicFile.WriteAsync(path, json, ct).ConfigureAwait(false);
     }
     /// <inheritdoc />
-    public async Task<string?> ResolveMediaAsync(MediaReference source, string projectPath, CancellationToken ct)
+    public async Task<string?> ResolveMediaAsync(MediaReference source, string projectPath, CancellationToken ct) =>
+        (await ResolveRecordingAsync(source, projectPath, null, ct).ConfigureAwait(false)).Path;
+
+    /// <inheritdoc />
+    public async Task<RecordingMediaResolution> ResolveRecordingAsync(MediaReference source, string projectPath, string? primaryPath, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         // Classify the project's full path, so a relative --open path probes like the absolute one (editing 10.3).
         string fullProjectPath;
         try { fullProjectPath = Path.GetFullPath(projectPath); }
-        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException) { return default; }
         var candidates = new List<string> { source.AbsolutePath };
         if (source.RelativePath is { } relative && RelativeCandidate(Path.GetDirectoryName(fullProjectPath)!, relative) is { } candidatePath)
             candidates.Add(candidatePath);
-        foreach (var candidate in candidates)
+        if (primaryPath is not null && Path.GetDirectoryName(primaryPath) is { } primaryDirectory)
+        {
+            var name = Path.GetFileName(source.AbsolutePath.Replace('\\', '/'));
+            if (RelativeCandidate(primaryDirectory, name) is { } sibling) candidates.Add(sibling);
+        }
+        var unresolved = default(RecordingMediaResolution);
+        foreach (var candidate in candidates.Distinct(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal))
         {
             ct.ThrowIfCancellationRequested();
             if (OperatingSystem.IsWindows() ? !CanAutoProbeMediaPath(candidate, fullProjectPath) : !Path.IsPathFullyQualified(candidate)) continue;
-            try
-            {
-                var file = new FileInfo(candidate);
-                if (file.Exists && file.Length == source.SizeBytes && await ComputeContentKeyAsync(candidate, null, ct).ConfigureAwait(false) == source.ContentKey) return file.FullName;
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+            var identity = await CheckRecordingAsync(source, candidate, ct).ConfigureAwait(false);
+            if (identity.Path is not null) return identity;
+            if (identity.Changed) unresolved = identity;
         }
-        return null;
+        return unresolved;
+    }
+
+    /// <inheritdoc />
+    public async Task<RecordingMediaResolution> CheckRecordingAsync(MediaReference source, string path, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            var file = new FileInfo(path);
+            if (!file.Exists) return default;
+            if (file.Length != source.SizeBytes || await ComputeContentKeyAsync(path, null, ct).ConfigureAwait(false) != source.ContentKey)
+                return new(null, Changed: true);
+            return new(file.FullName);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return default; }
     }
     /// <inheritdoc />
     public async Task<string> ComputeContentKeyAsync(string mediaPath, IProgress<double>? progress, CancellationToken ct)

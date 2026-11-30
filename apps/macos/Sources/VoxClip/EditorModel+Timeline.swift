@@ -444,7 +444,7 @@ extension EditorModel {
         var result = FilmstripSource(url: sourceURL, contentKey: project.media.source.contentKey, cache: app.locations.cache)
         if project.media.spokenSources != nil {
             result.clock = ProjectClock.build(project)
-            result.recordings = RenderCallerInputs.recordingFiles(project: project, primary: sourceURL, projectURL: document.fileURL)
+            result.recordings = verifiedRecordingFiles
         }
         return result
     }

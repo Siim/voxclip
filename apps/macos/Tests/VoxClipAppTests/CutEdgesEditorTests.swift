@@ -456,10 +456,11 @@ private actor CutEdgeTestSettings: SettingsStore {
             two.edits.cutWordIds = ["r2.w2"]; two.edits.cutPauseIds = []; two.edits.clips = []; two.edits.activeClipId = nil
             let model = opened(two)
             defer { model.close() }
+            await model.refreshRecordingMedia()
             await model.waveformTask?.value
             let key = sources[0].sourceKey
             #expect(model.waveform != nil && model.recordingWaveforms.keys.sorted() == [two.media.source.contentKey], "The first recording loads")
-            #expect(!model.recordingIsMissing(key))
+            #expect(model.recordingIsMissing(key) == !recorded)
             model.selectedWordIDs = ["r2.w2"]
             let later = "Reconnect \(model.recordingLabel(key)) to fix its cut edges"
             #expect(model.recordingLabel(key) != ProjectClock.label(two.media.source))

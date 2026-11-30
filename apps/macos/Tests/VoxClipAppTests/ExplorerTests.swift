@@ -208,6 +208,68 @@ import Testing
         #expect(editor.activeClip?.playParts.first?.startWordId.hasPrefix("r2.") == true)
     }
 
+    @Test(arguments: ["missing", "relative", "beside primary"]) func replacedRecordingUsesTheOriginalOrOffersLocate(location: String) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let oldDirectory = directory.appendingPathComponent("old", isDirectory: true)
+        try FileManager.default.createDirectory(at: oldDirectory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let old = oldDirectory.appendingPathComponent("0010.mp4")
+        let relative = directory.appendingPathComponent("relative.mp4")
+        let sibling = directory.appendingPathComponent(old.lastPathComponent)
+        let replacement = location == "relative" ? relative : sibling
+        let bytes = Data("original".utf8)
+        try bytes.write(to: old)
+        let key = try JSONProjectStore.contentKey(for: old)
+        try Data("replaced".utf8).write(to: old, options: .atomic)
+        try Data("replaced".utf8).write(to: relative)
+        let relocated = location != "missing"
+        if relocated { try bytes.write(to: replacement) }
+
+        let root = try SharedResources.locate().root
+        let fixture = root.appendingPathComponent("fixtures/recordings/reference-recordings.voxclip")
+        var project = try JSONProjectStore.decode(Data(contentsOf: fixture))
+        project.id = UUID().uuidString.lowercased()
+        project.media.source.absolutePath = directory.appendingPathComponent("0007.mp4").path
+        project.media.source.relativePath = nil
+        project.media.additionalSources[0].absolutePath = old.path
+        project.media.additionalSources[0].relativePath = relative.lastPathComponent
+        project.media.additionalSources[0].contentKey = key
+        project.media.additionalSources[0].sizeBytes = Int64(bytes.count)
+        project.media.spokenSources?[0].sourceKey = key
+        let (_, editor) = try await open(demo: false, project: project, projectURL: directory.appendingPathComponent("story.voxclip"))
+        defer { editor.close() }
+        let region = try #require(editor.recordingRegions.first { $0.key == key })
+        #expect((editor.recordingLocateDisabledReason(region) == nil) == !relocated)
+        #expect(editor.verifiedRecordingFiles.first { $0.key == key }?.url.path == (relocated ? replacement.path : nil))
+        if relocated {
+            #expect(editor.recordingMissingReason(region) == nil)
+            #expect(editor.recordingURL(editor.project.media.additionalSources[0]).path == replacement.path)
+            let request = try await editor.renderRequest(target: .fullEdit)
+            #expect(request.recordings.first { $0.key == key }?.url.path == replacement.path)
+        } else {
+            #expect(editor.recordingIsMissing(key))
+            #expect(editor.recordingMissingReason(region) == "0010 changed on disk. Locate the original to use its words.")
+            await #expect(throws: VoxClipError.recordingMissing("0010")) { try await editor.renderRequest(target: .fullEdit) }
+            #expect(await !editor.relinkRecording(region, to: old))
+            #expect(editor.recordingImportError == "Choose the original file for 0010. Your edits are safe.")
+            let undo = try #require(editor.undoManager)
+            let edits = editor.project.edits
+            let chosen = directory.appendingPathComponent("original.mp4")
+            try bytes.write(to: chosen)
+            undo.beginUndoGrouping()
+            #expect(await editor.relinkRecording(region, to: chosen))
+            undo.endUndoGrouping()
+            #expect(editor.project.edits == edits)
+            #expect(editor.recordingMissingReason(region) == nil)
+            #expect(editor.recordingLocateDisabledReason(region) == "The original recording is available.")
+            let request = try await editor.renderRequest(target: .fullEdit)
+            #expect(request.recordings.first { $0.key == key }?.url.path == chosen.path)
+            try Data("replaced".utf8).write(to: chosen, options: .atomic)
+            await editor.refreshRecordingMedia()
+            #expect(editor.recordingIsMissing(key))
+        }
+    }
+
     @Test func addingCachedRecordingNeedsOneUndoAndNeverStartsTranscription() async throws {
         let root = try SharedResources.locate().root
         let primary = root.appendingPathComponent("fixtures/media/recording-0007.mp4")
@@ -248,7 +310,8 @@ import Testing
         undo.undo(); #expect(try ProjectJSON.encode(editor.project) == after)
     }
 
-    private func open(demo: Bool = true, story: Bool = false, projectID: String? = nil, project initialProject: Project? = nil) async throws -> (WorkspaceShell, EditorModel) {
+    private func open(demo: Bool = true, story: Bool = false, projectID: String? = nil, project initialProject: Project? = nil,
+                      projectURL: URL? = nil) async throws -> (WorkspaceShell, EditorModel) {
         _ = NSApplication.shared
         let shell = WorkspaceShell(app: AppModel(settingsStore: RegressionSettingsStore()))
         var project: Project
@@ -260,7 +323,9 @@ import Testing
             project = try story ? DebugCreativeProposals.suggestedStory(from: base) : DebugExplorer.fiveQuestions(from: base)
         }
         if let projectID { project.id = projectID }
-        await shell.attachForTesting(VoxClipDocument(project: project, demo: demo), selection: .fullTake)
+        let document = VoxClipDocument(project: project, demo: demo)
+        if let projectURL { document.fileURL = projectURL }
+        await shell.attachForTesting(document, selection: .fullTake)
         let editor = try #require(shell.editor)
         editor.mediaResolved = true
         editor.refresh()
