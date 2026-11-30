@@ -273,6 +273,7 @@ func musicFlagsRejectInvalidCombinationsBeforeOpeningInput(flags: [String], mess
     ("aiPart", "ai/results/0/clips/0/parts/0/endWordId: missing required field"),
     ("aiScore", "ai/results/0/clips/0/score: invalid value"),
     ("segmentPace", "voiceLab/segments/0/provenance/pace: invalid value"),
+    ("captionPick", "clipStyle/captionPicks/clip-1/styleId: invalid value"),
 ])
 func cliReportsSafeProjectFieldErrors(_ defect: String, _ problem: String) throws {
     let directory = try cliDirectory()
@@ -288,6 +289,10 @@ func cliReportsSafeProjectFieldErrors(_ defect: String, _ problem: String) throw
         var edits = try #require(project["edits"] as? [String: Any])
         edits["corrections"] = ["bad\n\(privateContent)": "fixed"]
         project["edits"] = edits
+    }
+    else if defect == "captionPick" {
+        project["clipStyle"] = ["preset": "auto", "captions": "auto", "music": "auto", "maxLengthSec": 60, "shapes": ["9:16"],
+                                "rewording": "off", "captionPicks": ["clip-1": ["styleId": privateContent + " x", "reason": ""]]] as [String: Any]
     }
     else if defect == "aspect" || defect == "quality" {
         var settings = try #require(project["export"] as? [String: Any])

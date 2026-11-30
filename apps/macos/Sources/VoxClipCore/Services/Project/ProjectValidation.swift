@@ -48,6 +48,11 @@ enum ProjectValidation {
                 let fields = try object(pick, required: "styleId reason", optional: "overrides by", at: path)
                 if let overrides = fields["overrides"] { _ = try map(overrides, at: "\(path)/overrides") }
                 if let by = fields["by"], by != .string("user") { try fail("invalid value", at: "\(path)/by") }
+                guard case .string(let styleId) = fields["styleId"], ClipStyle.isSlug(styleId), styleId != "auto" else {
+                    try fail("invalid value", at: "\(path)/styleId")
+                }
+                guard case .string(let reason) = fields["reason"] else { try fail("invalid value", at: "\(path)/reason") }
+                try text(reason, max: 120, at: "\(path)/reason")
             }
         }
         if let title = root["title"], case .string = title {} else if root["title"] != nil { try fail("Invalid project title") }
