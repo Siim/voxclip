@@ -101,6 +101,7 @@ extension EditorModel {
 
     var recordingMediaInputs: RecordingMediaInputs { .init(project: project, projectURL: document.fileURL) }
     var checksPrimaryRecording: Bool { project.media.spokenSources?.isEmpty == false }
+    var requiresExactPrimaryLocate: Bool { !project.media.additionalSources.isEmpty }
 
     private func recordingResolution(_ key: String) -> RecordingMediaResolution? {
         guard let recordingMedia, recordingMedia.inputs == recordingMediaInputs else { return nil }
@@ -329,7 +330,7 @@ extension EditorModel {
 
     func locateRecording(_ region: ProjectClock.Region) {
         guard recordingLocateDisabledReason(region) == nil else { return }
-        if region.prefix.isEmpty, !checksPrimaryRecording { locateMedia(); return }
+        if region.prefix.isEmpty, !requiresExactPrimaryLocate { locateMedia(); return }
         guard let url = Self.recordingFilePanel() else { return }
         Task { await relinkRecording(region, to: url) }
     }
@@ -337,7 +338,7 @@ extension EditorModel {
     @discardableResult
     func relinkRecording(_ region: ProjectClock.Region, to url: URL) async -> Bool {
         let isPrimary = region.key == project.media.source.contentKey
-        let source = isPrimary ? (checksPrimaryRecording ? project.media.source : nil)
+        let source = isPrimary ? (requiresExactPrimaryLocate ? project.media.source : nil)
             : project.media.additionalSources.first(where: { $0.contentKey == region.key })
         guard capabilities.writable, let reference = source else { return false }
         let projectURL = document.fileURL
@@ -348,7 +349,7 @@ extension EditorModel {
         }.value
         let index = project.media.additionalSources.firstIndex(of: reference)
         guard !Task.isCancelled, capabilities.writable,
-              isPrimary ? checksPrimaryRecording && project.media.source == reference : index != nil else { return false }
+              isPrimary ? requiresExactPrimaryLocate && project.media.source == reference : index != nil else { return false }
         guard case .found = resolution else {
             recordingImportError = "Choose the original file for \(region.label). Your edits are safe."
             return false

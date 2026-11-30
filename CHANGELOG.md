@@ -3,7 +3,7 @@
 User-facing changes, newest first, one line each. The release scripts read the section whose heading starts with `## <version>` (doc/release.md section 4); replace "Unreleased" with the release date (`YYYY-MM-DD`) in the release commit.
 
 ## 0.1.0 - Unreleased
-- On Mac, if the first recording changes on disk, Locate restores the original without blocking clips made only from other recordings.
+- On Mac, if the first recording changes on disk, Locate restores the original without blocking clips made only from other recordings. Locate requires the original even when companions aren't part of the spoken edit.
 - On Mac, a recording hold drops pending timeline seeks, and an older preview update can no longer restart playback.
 - On Mac, the Locate hold also covers Ask Claude playback, Explorer Rewrite, tone changes, and export history retries; existing exports can still be opened.
 - Play, Export, Make it postable, and voice tools point to Locate when a spoken recording goes missing or changes, without blocking clips that don't use it.

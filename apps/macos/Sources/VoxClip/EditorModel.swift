@@ -1338,7 +1338,7 @@ struct EditorRenderSnapshot {
     func cancelMediaRelink() { mediaRelinkRevision += 1; mediaRelinkCandidate = nil }
     func locateMedia() {
         cancelMediaRelink()
-        if checksPrimaryRecording {
+        if requiresExactPrimaryLocate {
             if let primary = recordingRegions.first { locateRecording(primary) }
             return
         }
@@ -1356,7 +1356,7 @@ struct EditorRenderSnapshot {
     }
     func prepareMediaRelink(url: URL, probe: MediaProbeResult) async {
         cancelMediaRelink()
-        if checksPrimaryRecording {
+        if requiresExactPrimaryLocate {
             if let primary = recordingRegions.first { await relinkRecording(primary, to: url) }
             return
         }
@@ -1388,7 +1388,7 @@ struct EditorRenderSnapshot {
     }
     /// Only the banner's explicit Use It action confirms different media.
     func confirmMediaRelink() async {
-        guard !checksPrimaryRecording, let candidate = mediaRelinkCandidate else { return }
+        guard !requiresExactPrimaryLocate, let candidate = mediaRelinkCandidate else { return }
         let revision = mediaRelinkRevision
         guard !isLeaving, !cacheLeaseEnded else {
             previewError = "This project is closing. Reopen it before locating the video. Edits are saved."
@@ -1398,7 +1398,7 @@ struct EditorRenderSnapshot {
             let next = try await app.projectStore.relink(project, to: candidate.url, probe: candidate.probe, confirmedDifferent: true)
             // Cancel or Choose Another deliberately retires this candidate. Otherwise
             // a refusal stays in the banner, with an explanation beside its actions.
-            guard revision == mediaRelinkRevision, !checksPrimaryRecording else { return }
+            guard revision == mediaRelinkRevision, !requiresExactPrimaryLocate else { return }
             guard !isLeaving, !cacheLeaseEnded else {
                 previewError = "This project is closing. Reopen it before locating the video. Edits are saved."
                 return

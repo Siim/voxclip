@@ -421,17 +421,21 @@ import Testing
         else { #expect(editor.recordingVoiceReason(for: .clip(held.id))?.contains("Open 0010") == true) }
     }
 
-    @Test(arguments: [false, true]) func primaryLocateOnlyOffersDifferentMediaForSingleRecording(multiRecording: Bool) async throws {
+    private enum PrimaryLocateCompanions: CaseIterable { case none, listed, spoken }
+
+    @Test(arguments: PrimaryLocateCompanions.allCases)
+    private func primaryLocateOnlyOffersDifferentMediaForSingleRecording(companions: PrimaryLocateCompanions) async throws {
         let (directory, _, fixture) = try await recordingRefreshFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         var project = fixture
-        if !multiRecording { project.media.spokenSources = nil }
+        if companions != .spoken { project.media.spokenSources = nil }
+        if companions == .none { project.media.additionalSources = [] }
         let (_, editor) = try await open(demo: false, project: project, projectURL: directory.appendingPathComponent("story.voxclip"))
         defer { editor.close() }
         let primaryURL = URL(fileURLWithPath: project.media.source.absolutePath)
         try Data("replacement".utf8).write(to: primaryURL, options: .atomic)
         let resolutions = await editor.refreshRecordingMedia()
-        if !multiRecording {
+        if companions == .none {
             #expect(resolutions.isEmpty)
             #expect(!editor.recordingIsMissing(project.media.source.contentKey))
         }
@@ -439,9 +443,11 @@ import Testing
         try Data("different media".utf8).write(to: replacement)
         let probe = MediaProbeResult(durationSeconds: project.media.source.durationSeconds, isPlayable: true)
         await editor.prepareMediaRelink(url: replacement, probe: probe)
-        #expect((editor.mediaRelinkCandidate != nil) == !multiRecording)
+        #expect((editor.mediaRelinkCandidate != nil) == (companions == .none))
         #expect(editor.project.media == project.media)
-        if multiRecording { #expect(editor.recordingImportError == "Choose the original file for 0007. Your edits are safe.") }
+        if companions != .none {
+            #expect(editor.recordingImportError == "Choose the original file for 0007. Your edits are safe.")
+        }
     }
 
     @Test func askClaudePlaybackDoesNotSeekOrPlayUntilLocate() async throws {
