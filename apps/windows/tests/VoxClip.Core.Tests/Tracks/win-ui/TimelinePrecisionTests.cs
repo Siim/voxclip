@@ -128,9 +128,9 @@ public sealed class TimelinePrecisionTests
         Assert.Contains("if (story is null) { Seek(FromDisplay(displayed)); return; }", view, StringComparison.Ordinal);
         Assert.Contains("else SeekDisplay(displayed);", view, StringComparison.Ordinal);
         var page = File.ReadAllText(Path.Combine(AppRoot, "Pages", "EditorPage.xaml.cs"));
-        Assert.Contains("SeekSourceAsync(seek.Source, seek.Edited)", page, StringComparison.Ordinal);
+        Assert.Contains("SeekSourceAsync(seek)", page, StringComparison.Ordinal);
         Assert.Contains("edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration)", page, StringComparison.Ordinal);
-        Assert.Contains("Timeline.Position(sourceTime, position.EditedTime);", page, StringComparison.Ordinal);
+        Assert.Contains("TrySetPreviewPosition(sourceTime, position.EditedTime)", page, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -149,7 +149,7 @@ public sealed class TimelinePrecisionTests
         {
             var seek = story.Seek(position, false);
             Assert.Equal(story.Boundary(true), (seek.Source, Assert.NotNull(seek.Edited)));
-            Assert.Equal(timeline.Duration, PageSeek(timeline, seek), 9);
+            Assert.Equal(timeline.Duration, story.PreviewSeekTime(seek), 9);
             Assert.Equal(openEnd, story.Playhead(seek.Source, false, seek.Edited), 9);
         }
         // Go to Out went by source: the take's end lands at the end of part 1, the latest source, mid-story. Go to In's source 0 drew
@@ -206,7 +206,7 @@ public sealed class TimelinePrecisionTests
         Assert.Null(reloading.PreviewClock);
         var scrub = reloading.Seek(7, true);
         Assert.Null(scrub.Edited);
-        Assert.Equal(8, PageSeek(preview, scrub), 6);
+        Assert.Equal(8, PageSeek(preview, (scrub.Source, scrub.Edited)), 6);
         Assert.Equal(preview.Duration, PageSeek(preview, reloading.Boundary(true)), 9);
         Assert.Equal(0, PageSeek(preview, reloading.Boundary(false)), 9);
 
@@ -214,8 +214,14 @@ public sealed class TimelinePrecisionTests
         var ready = new TimelineStory(model, plan, preview);
         Assert.Same(preview, ready.PreviewClock);
         Assert.Equal(8, Assert.NotNull(ready.Seek(8, true).Edited), 9);
-        Assert.Equal(8, PageSeek(preview, ready.Seek(8, true)), 9);
+        Assert.Equal(8, ready.PreviewSeekTime(ready.Seek(8, true)), 9);
         Assert.Equal(preview.Duration, PageSeek(preview, ready.Boundary(true)), 9);
+
+        var seam = reloading.Bands(false)[1].Range.Start;
+        var shown = reloading.Seek(seam, false);
+        Assert.Equal(seam, reloading.Playhead(shown.Source, false, shown.Edited, shown.ShowCutsPosition), 9);
+        Assert.Null(shown.Edited);
+        Assert.Equal(ready.Bands(true)[1].Range.Start, ready.PreviewSeekTime(shown), 9);
 
         // Esc after a scrub puts the playhead back by its edited time only while the story still runs on the clock it was taken on.
         var view = File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.cs"));
@@ -223,6 +229,136 @@ public sealed class TimelinePrecisionTests
         Assert.Contains("scrubOriginEdited = story?.PreviewClock is { } clock && Edited ? (DisplayedPlayhead, clock) : null;", view, StringComparison.Ordinal);
         Assert.Contains("Seek(scrubOrigin, scrubOriginEdited is { } origin && ReferenceEquals(origin.Clock, story?.PreviewClock) ? origin.Edited : null);", items, StringComparison.Ordinal);
         Assert.Contains("story = model.IsStoryClip ? new(model, plan, storyRendering) : null;", view, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ShowCutsSeekPublishesTheInstalledClockBeforeTheNextPresenterTick()
+    {
+        var (model, plan, timeline) = TouchingNonAdjacentStory();
+        var reloading = new TimelineStory(model, plan);
+        var seam = reloading.Bands(false)[2].Range.Start;
+        var seek = reloading.Seek(seam, false);
+        model.BeginTimelineSeek(seek);
+        var install = new TaskCompletionSource<TimelineStory>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dispatched = new TaskCompletionSource<double?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = model.RunTimelineSeekAsync(seek, () => Task.CompletedTask, async () =>
+        {
+            var active = await install.Task;
+            var resolved = model.ResolveShowCutsSeek(seek, active);
+            dispatched.SetResult(resolved);
+            await complete.Task;
+            return resolved;
+        });
+        Assert.Equal(seam, model.StoryPlayhead(reloading, false), 9);
+        Assert.True(model.SetTimelineRangeEdge(true, reloading, false));
+        Assert.True(model.ClearExactRange());
+
+        var installed = new TimelineStory(model, plan, timeline);
+        install.SetResult(installed);
+        Assert.Same(dispatched.Task, await Task.WhenAny(dispatched.Task, run));
+        var target = Assert.NotNull(await dispatched.Task);
+        Assert.Equal(installed.Bands(true)[2].Range.Start, target, 9);
+        Assert.Equal(1, installed.PartAt(installed.Playhead(seek.Source, false, null), false));
+        Assert.False(model.TrySetPreviewPosition(installed.SourceAt(0, true), 0));
+        Assert.Equal(seam, model.StoryPlayhead(installed, false), 9);
+        Assert.True(model.SetTimelineRangeEdge(true, installed, false));
+        Assert.True(model.ClearExactRange());
+
+        complete.SetResult();
+        await run;
+        Assert.Null(model.ShowCutsPlayhead);
+        Assert.Equal(seam, model.StoryPlayhead(installed, false), 9);
+        Assert.True(model.SetTimelineRangeEdge(true, installed, false));
+        var range = Assert.NotNull(model.ExactRangeSource);
+        Assert.Equal(seek.Source, range.Start, 9);
+        Assert.Equal(installed.SourceAt(installed.Duration(false), false), range.End, 9);
+        Assert.True(model.ClearExactRange());
+        Assert.False(model.SetTimelineRangeEdge(false, installed, false));
+    }
+
+    [Fact]
+    public async Task ShowCutsClickAfterInstallSupersedesThePendingSeekWithoutAcceptingCarryOverTicks()
+    {
+        var (model, plan, timeline) = TouchingNonAdjacentStory();
+        var reloading = new TimelineStory(model, plan);
+        var installed = new TimelineStory(model, plan, timeline);
+        var first = reloading.Seek(1, false);
+        model.BeginTimelineSeek(first);
+        var earlier = new TaskCompletionSource<double?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstRun = model.RunTimelineSeekAsync(first, () => Task.CompletedTask, () => earlier.Task);
+
+        var seam = installed.Bands(false)[2].Range.Start;
+        var latest = installed.Seek(seam, false);
+        model.BeginTimelineSeek(latest);
+        var later = new TaskCompletionSource<double?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var latestRun = model.RunTimelineSeekAsync(latest, () => Task.CompletedTask, () => later.Task);
+        var target = Assert.NotNull(model.ResolveShowCutsSeek(latest, installed));
+        Assert.Null(model.ResolveShowCutsSeek(first, installed));
+        Assert.False(model.TrySetPreviewPosition(first.Source, 1));
+        earlier.SetResult(1);
+        await firstRun;
+        Assert.False(model.TrySetPreviewPosition(first.Source, 1));
+        Assert.Equal(seam, model.StoryPlayhead(installed, false), 9);
+        Assert.Equal(target, model.StoryPlayhead(installed, true), 9);
+        Assert.True(model.SetTimelineRangeEdge(true, installed, false));
+
+        later.SetResult(target);
+        await latestRun;
+        Assert.True(model.TrySetPreviewPosition(latest.Source, target));
+    }
+
+    [Fact]
+    public async Task PlaySupersedesShowCutsSeekStillPreparing()
+    {
+        var (model, plan, timeline) = TouchingNonAdjacentStory();
+        var story = new TimelineStory(model, plan, timeline);
+        var seek = story.Seek(story.Bands(false)[2].Range.Start, false);
+        model.BeginTimelineSeek(seek);
+        var preparation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dispatched = false;
+        var seekRun = model.RunTimelineSeekAsync(seek, () => preparation.Task, () =>
+        {
+            dispatched = true;
+            return Task.FromResult<double?>(null);
+        });
+
+        var refresh = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var playback = new PlaybackToggle();
+        playback.Refreshing(refresh.Task);
+        var play = playback.PausesAsync(model, () => false);
+        preparation.SetResult();
+        await seekRun;
+        Assert.False(play.IsCompleted);
+        refresh.SetResult();
+        Assert.False(await play);
+        Assert.False(dispatched);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnsuccessfulShowCutsSeekReleasesThePresenterClock(bool canceled)
+    {
+        var (model, plan, timeline) = TouchingNonAdjacentStory();
+        var story = new TimelineStory(model, plan, timeline);
+        var seek = story.Seek(story.Bands(false)[2].Range.Start, false);
+        model.BeginTimelineSeek(seek);
+        var pending = new TaskCompletionSource<double?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var run = model.RunTimelineSeekAsync(seek, () => Task.CompletedTask, () => pending.Task);
+        var carryOver = story.SourceAt(0, true);
+        Assert.False(model.TrySetPreviewPosition(carryOver, 0));
+        if (canceled)
+        {
+            pending.SetCanceled(TestContext.Current.CancellationToken);
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        }
+        else
+        {
+            pending.SetException(new InvalidOperationException());
+            await Assert.ThrowsAsync<InvalidOperationException>(() => run);
+        }
+        Assert.True(model.TrySetPreviewPosition(carryOver, 0));
     }
 
     // MARK: The exact range
@@ -766,6 +902,52 @@ public sealed class TimelinePrecisionTests
         Assert.Equal(24.925 + Frame, range.End, 6);
     }
 
+    [Fact]
+    public void EscAfterAScrubRestoresAnOffGridOneFrameRangeExactly()
+    {
+        var (model, plan, _, story, parts) = Story(0.025, 48000, "BA");
+        Assert.True(model.SetExactRangeByDrag(0, 0.004, story.Duration(true), time => story.SourceAt(time, true), true, plan.SampleRate, story));
+        var saved = Assert.IsType<TimelineScrubRange>(model.CaptureScrubRange());
+        var original = Assert.NotNull(model.ExactRangeSource);
+        Assert.Equal(parts[0].Start, original.Start, 9);
+        Assert.Equal(Frame, original.End - original.Start, 9);
+
+        Assert.True(model.ClearExactRange());
+        model.RestoreExactRange(saved);
+
+        Assert.Equal(saved.Range, model.ExactRange);
+        Assert.Equal(original, model.ExactRangeSource);
+    }
+
+    [Theory]
+    [InlineData("trim")]
+    [InlineData("undo")]
+    [InlineData("scope")]
+    public void EscDoesNotRestoreAnExactRangeAfterTheProjectChangesDuringAScrub(string change)
+    {
+        var (model, _, _) = TouchingReverseStory();
+        void TrimFirstPart()
+        {
+            var part = model.ClipParts[0];
+            Assert.True(model.SelectPart(part.Id));
+            model.Nudge(Assert.Single(model.Clips), start: true, delta: 1);
+            Assert.Equal(part.First + 1, model.ClipParts[0].First);
+        }
+
+        if (change == "undo") TrimFirstPart();
+        Assert.True(model.SetExactRange(26.3, 27.2, 26.5));
+        var saved = Assert.IsType<TimelineScrubRange>(model.CaptureScrubRange());
+        Assert.True(model.ClearExactRange());
+
+        if (change == "trim") TrimFirstPart();
+        else if (change == "undo") model.Undo();
+        else Assert.True(model.SetScope(null));
+        Assert.NotSame(saved.Project, model.Project);
+        model.RestoreExactRange(saved);
+
+        Assert.Null(model.ExactRange);
+    }
+
     /// <summary>Parts A (words 10–12), B (20–22) and C (30–32) play B, A, C: a word selection from A to C keeps B too, which plays first,
     /// so Play range starts at the story's start rather than at A.</summary>
     [Fact]
@@ -882,6 +1064,18 @@ public sealed class TimelinePrecisionTests
         var clip = model.Project.Edits.Clips[0] with { StartWordId = "t20", EndWordId = "t29", Parts = [new("p1", "t25", "t29"), new("p2", "t20", "t24")] };
         model = new(model.Project with { Edits = model.Project.Edits with { Clips = [clip], CutWordIds = [] } });
         Assert.True(model.IsStoryClip);
+        var plan = TimelineLayout.Plan(model);
+        return (model, plan, new RenderTimeline.Legacy(plan));
+    }
+
+    private static (EditorViewModel Model, EditPlan Plan, RenderTimeline Timeline) TouchingNonAdjacentStory()
+    {
+        var model = Model(("t24", 24, 25));
+        var clip = model.Project.Edits.Clips[0] with
+        {
+            StartWordId = "t20", EndWordId = "t44", Parts = [new("a", "t20", "t24"), new("c", "t40", "t44"), new("b", "t25", "t29")]
+        };
+        model = new(model.Project with { Edits = model.Project.Edits with { Clips = [clip], CutWordIds = [] } });
         var plan = TimelineLayout.Plan(model);
         return (model, plan, new RenderTimeline.Legacy(plan));
     }

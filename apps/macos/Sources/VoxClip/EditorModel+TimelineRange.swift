@@ -335,15 +335,7 @@ extension EditorModel {
         if recordingAuditionTask != nil { stopRecordingAudition() }
         storyPartPlaybackEnd = nil
         endCorrection()
-        previewStop = nil
-        Task { [weak self] in
-            guard let self else { return }
-            do {
-                try await preview.seek(to: played.start, exact: true); playhead = played.start; sourceTime = played.source
-                previewStop = played.stop
-                preview.play(); isPlaying = preview.isPlaying
-            } catch { previewError = await app.safeError(error, context: .preview) }
-        }
+        seekPreview(edited: played.start, source: played.source, stop: played.stop, play: true)
     }
 
     /// The time ✦ Ask Claude asks about from the timeline: the exact range of at least 0.1 s, or

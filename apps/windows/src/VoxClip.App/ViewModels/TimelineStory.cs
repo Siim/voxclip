@@ -15,6 +15,7 @@ internal sealed record TimelinePartSeam(double Position, double TakeTime, int Pa
         $"{Time}, fades over 5 ms";
 }
 internal sealed record RecordingOverviewRow(ProjectClock.Region Recording, double Duration, IReadOnlyList<TimelinePartBand> Parts);
+internal sealed record TimelineSeek(double Source, double? Edited, double? ShowCutsPosition = null);
 
 internal sealed class TimelineStory
 {
@@ -184,24 +185,33 @@ internal sealed class TimelineStory
     /// on the source sample another part starts on, so mapping back through source can land in that part (the end of a story whose
     /// touching parts play in reverse would wrap to 0). Show cuts goes to the source there, with the edited time where it plays in the
     /// part shown there (where a cut there closes), so neither the preview nor the playhead lands in a part that shares that source
-    /// sample or plays the source before a cut. Both go by source alone until the story runs on the preview's clock
-    /// (<see cref="PreviewClock"/>): an edited time on the plan's clock would put the preview off by a take's change in length. The output's
-    /// start is the one edited time every clock shares, so Show cuts keeps it off the preview's clock (a click in a cut at the story's head
-    /// would map through source to where that source plays, which can be the story's end). At or past the right edge on Show cuts, or on
-    /// Edited off the preview's clock, the seek is End's (<see cref="Boundary"/>).</summary>
-    internal (double Source, double? Edited) Seek(double position, bool closesCuts)
+    /// sample or plays the source before a cut. Keep the Show cuts position on its own axis until the seek completes: it identifies
+    /// the part for the playhead and can be resolved once the preview's timeline is ready. At or past the right
+    /// edge on Show cuts, or on Edited off the preview's clock, the seek is End's (<see cref="Boundary"/>).</summary>
+    internal TimelineSeek Seek(double position, bool closesCuts)
     {
         if (double.IsNaN(position)) position = 0;
-        if (position >= Duration(closesCuts) && (!closesCuts || PreviewClock is null)) return Boundary(true);
+        if (position >= Duration(closesCuts) && (!closesCuts || PreviewClock is null))
+        {
+            var end = Boundary(true);
+            return new(end.Source, end.Edited, closesCuts ? null : Duration(false));
+        }
         if (!closesCuts)
         {
+            position = Math.Max(0, position);
             var source = SourceAt(position, false);
+            if (PreviewClock is null) return new(source, null, position);
             var shown = PartAt(position, false) is not { } part ? -1 : Array.FindIndex(edited, band => band.Part.Number - 1 == part);
-            double? plays = shown < 0 ? null : Display(shown, source, true);
-            return (source, PreviewClock is not null || plays <= 0 ? plays : null);
+            return new(source, shown < 0 ? null : Display(shown, source, true), position);
         }
         var at = Math.Clamp(position, 0, Duration(true));
-        return (SourceAt(at, true), PreviewClock is null ? null : at);
+        return new(SourceAt(at, true), PreviewClock is null ? null : at);
+    }
+
+    internal double PreviewSeekTime(TimelineSeek seek)
+    {
+        var editedTime = seek.ShowCutsPosition is { } position ? Seek(position, false).Edited : seek.Edited;
+        return editedTime is { } at ? Math.Clamp(at, 0, Duration(true)) : rendering.MapTime(seek.Source);
     }
 
     /// <summary>Home and End, Go to In and Go to Out: the output's own ends on either axis. The end's edited time is past every clock,
@@ -213,8 +223,10 @@ internal sealed class TimelineStory
     /// preview's edited time, clamped to the story) while that time still plays <paramref name="source"/>, or is where a cut holding it
     /// in the part playing there closes (a Show cuts click in a cut first word, whose source can end the part that touches it in the
     /// take), on Show cuts in that part; else where the source shows.</summary>
-    internal double Playhead(double source, bool closesCuts, double? edited)
+    internal double Playhead(double source, bool closesCuts, double? edited, double? showCutsPosition = null)
     {
+        if (!closesCuts && showCutsPosition is { } position && Math.Abs(SourceAt(position, false) - source) <= 1 / rendering.SampleRate)
+            return position;
         if (edited is { } value && !double.IsNaN(value) && this.edited.Length > 0)
         {
             var at = Math.Clamp(value, 0, Duration(true));

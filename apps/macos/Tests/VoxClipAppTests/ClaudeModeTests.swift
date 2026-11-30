@@ -1196,6 +1196,14 @@ extension ClaudeModeTests {
         }
         #expect(editor.claudeModeReady.isEmpty)
         #expect(editor.claudeModeNextStep == "Next: ✦ Make it postable on a clip.")
+        #expect(editor.claudeModeReviewUnavailable == "No ready clips to review.")
+
+        let card = ClaudeModeCard(editor: editor).frame(width: 224).environment(editor.app)
+        let host = NSHostingView(rootView: card)
+        host.frame = CGRect(x: 0, y: 0, width: 224, height: 400)
+        host.layoutSubtreeIfNeeded()
+        #expect(DebugRightColumn.texts(in: host)["director.button.claudeMode.review"] == "disabled:Review")
+
         editor.makeIt.shownClipID = nil
         editor.reviewClaudeMode()
         #expect(editor.makeIt.shownClipID == nil)
