@@ -141,7 +141,8 @@ extension EditorModel {
     private func publishRecordingMedia(_ resolutions: [String: RecordingMediaResolution], inputs: RecordingMediaInputs) {
         let checked = RecordingMediaSnapshot(inputs: inputs, resolutions: resolutions)
         guard recordingMedia != checked else { return }
-        let invalidated = boundPreviewRecordings.filter { !$0.region.prefix.isEmpty && resolutions[$0.key]?.url != $0.url }
+        let bindings = (preview.installedRecordings ?? []) + pendingPreviewRecordings
+        let invalidated = bindings.filter { !$0.region.prefix.isEmpty && resolutions[$0.key]?.url != $0.url }
         recordingMedia = checked
         if !invalidated.isEmpty {
             rebindRecordingPreview(invalidatedReason: invalidated.lazy.compactMap { self.recordingMissingReason($0.region) }.first)
@@ -159,10 +160,10 @@ extension EditorModel {
         return starts.compactMap { Int(exactly: $0).flatMap { clock.region(at: $0) } }.filter { !$0.prefix.isEmpty }
     }
 
-    func recordingRenderReason(for target: ExportTarget? = nil) -> String? {
+    func recordingRenderReason(for target: ExportTarget? = nil, in snapshot: Project? = nil) -> String? {
         guard recordingRegions.contains(where: { !$0.prefix.isEmpty && recordingIsMissing($0.key) }) else { return nil }
-        let timeline = target == nil || target == activeExportTarget ? renderTimeline
-            : try? RenderCallerInputs.timeline(project: project, clipID: target.flatMap(ExportLedger.clipID))
+        let timeline = snapshot == nil && (target == nil || target == activeExportTarget) ? renderTimeline
+            : try? RenderCallerInputs.timeline(project: snapshot ?? project, clipID: target.flatMap(ExportLedger.clipID))
         return recordingRenderRegions(in: timeline).lazy.compactMap { self.recordingMissingReason($0) }.first
     }
 

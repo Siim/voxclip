@@ -22,8 +22,10 @@ final class LeasedPlayerItem: AVPlayerItem {
     }
     private let continuation: AsyncStream<PreviewEvent>.Continuation
     private var request: RenderRequest?
+    public var installedRecordings: [RenderRecording]? { request?.recordings }
     private var observer: Any?
     private var revision: UInt64 = 0
+    private var pauseRevision: UInt64 = 0
     private var seeking = false
     private var pendingSeek: (Double, Bool)?
     private var lastCaptionUpdate: ContinuousClock.Instant?
@@ -57,6 +59,7 @@ final class LeasedPlayerItem: AVPlayerItem {
             Task { @MainActor in self?.compositorFailed(reason, item: box) }
         }
         let graph = try await builder.build(preview, previewFailures: failures)
+        try Task.checkCancellation()
         guard current == revision else { return false }
         let item = LeasedPlayerItem(graph: graph)
         box.item = item
@@ -112,9 +115,10 @@ final class LeasedPlayerItem: AVPlayerItem {
         // The playhead stays on its take time, in its story part (RenderTimeline.carry).
         let edited = old.speedTiming.edited(player.currentTime().seconds)
         let rate = player.rate
+        let pauseRevision = self.pauseRevision
         guard try await apply(request, revision: current) else { return }
         try await seek(to: old.timeline.carry(edited, to: request.timeline), exact: true)
-        guard current == revision else { return }
+        guard current == revision, pauseRevision == self.pauseRevision, !Task.isCancelled else { return }
         if rate != 0 { player.rate = rate; isPlaying = true }
     }
 
@@ -159,7 +163,7 @@ final class LeasedPlayerItem: AVPlayerItem {
         return try await ClipStillFrame.capture(item.asset, videoComposition: composition, renderedSeconds: player.currentTime().seconds)
     }
     public func play() { guard player.currentItem != nil else { return }; player.play(); isPlaying = true; continuation.yield(.playing(true)) }
-    public func pause() { player.pause(); isPlaying = false; continuation.yield(.playing(false)) }
+    public func pause() { pauseRevision &+= 1; player.pause(); isPlaying = false; continuation.yield(.playing(false)) }
     public func close() {
         revision &+= 1; pendingSeek = nil
         statusObservation = nil; failures = nil; reportedItem = nil

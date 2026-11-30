@@ -7,23 +7,29 @@ import Testing
 
 @MainActor private final class RelinkPreview: PreviewEngine {
     let events = AsyncStream<PreviewEvent> { _ in }
-    let isPlaying = false
+    private(set) var isPlaying = false
     let editedTime = 0.0
-    private(set) var recordings: [URL] = []
+    private(set) var installedRecordings: [RenderRecording]?
+    var recordings: [URL] { installedRecordings?.map(\.url) ?? [] }
     private(set) var playCount = 0
     var beforeNextLoad: (() async throws -> Void)?
+    var afterNextInstall: (() async -> Void)?
 
     func load(_ request: RenderRequest) async throws {
         let beforeLoad = beforeNextLoad
         beforeNextLoad = nil
+        let afterInstall = afterNextInstall
+        afterNextInstall = nil
         try await beforeLoad?()
-        recordings = request.recordings.map(\.url)
+        try Task.checkCancellation()
+        installedRecordings = request.recordings
+        await afterInstall?()
     }
     func update(_ request: RenderRequest) async throws { try await load(request) }
     func seek(to editedTime: Double, exact: Bool) async throws {}
-    func play() { playCount += 1 }
-    func pause() {}
-    func close() { recordings = [] }
+    func play() { playCount += 1; isPlaying = true }
+    func pause() { isPlaying = false }
+    func close() { installedRecordings = nil; isPlaying = false }
 }
 
 @Suite("Explorer", .serialized, .offlineFixtures)
@@ -462,6 +468,64 @@ import Testing
         #expect(editor.canMakeItPostable(run.clipID))
     }
 
+    @Test func toneReplanningPreflightsTheCompanionPartRestoredByUndo() async throws {
+        let (url, shell, editor, _) = try await openRecordingActionFixture()
+        defer { editor.close(); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        shell.choose(.clip("primary"))
+        let primary = try #require(editor.activeClip?.playParts.first)
+        let companion = ClipPart(id: "second", startWordId: "r2.w1", endWordId: "r2.w7")
+        let word = try #require(editor.words.first { $0.id == "w1" })
+        let undo = try #require(editor.undoManager)
+        undo.beginUndoGrouping()
+        let applied = editor.apply([.correct(id: word.id, text: "Reworded")], name: "Reword")
+        undo.endUndoGrouping()
+        try #require(applied)
+
+        let run = MakeItRun(clipID: "primary", cap: nil)
+        run.phase = .ready
+        run.rows = [.init(id: EditorModel.makeItToneRowID, text: "Tone", change: .tone),
+                    .init(id: "trim", text: "Trimmed the story"), .init(id: "rewrite-1", text: "Reworded")]
+        run.inverses["trim"] = .edits([.setClipParts(id: run.clipID, parts: [primary, companion], kind: .story)])
+        run.inverses["rewrite-1"] = .edits([.correct(id: word.id, text: word.text)])
+        run.openChoice = EditorModel.makeItToneRowID
+        editor.makeIt.insert(run)
+        let heldRegion = try await holdCompanionRecording(url, editor: editor)
+        try #require(editor.canMakeItPostable(run.clipID))
+        let availability = editor.makeItToneReplanAvailability(run)
+        #expect(!availability.enabled)
+        #expect(availability.recordingReason == editor.recordingMissingReason(heldRegion))
+
+        let before = editor.project
+        let undoSteps = editor.undoSteps
+        editor.makeItChooseTone("punchy-reel", run: run)
+        #expect(editor.project == before)
+        #expect(editor.makeIt.run(for: run.clipID) === run)
+        #expect(editor.undoSteps == undoSteps)
+        #expect(run.openChoice == EditorModel.makeItToneRowID)
+        #expect(editor.makeIt.toneOverride == nil)
+
+        editor.makeItChooseTone(EditorModel.makeItAsSaidID, run: run)
+        #expect(run.rows[2].undone)
+        #expect(editor.activeClip?.playParts == [primary])
+    }
+
+    @Test func spaceStopsAValidAuditionWhileStoryPlaybackIsHeld() async throws {
+        let (url, shell, editor, preview) = try await openRecordingActionFixture()
+        defer { editor.close(); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        shell.choose(.clip("companion"))
+        _ = try await holdCompanionRecording(url, editor: editor)
+        let alternate = editor.project.scoped(to: "primary")
+        editor.auditionRecordingWords(from: "w1", to: "w7", in: alternate)
+        let audition = try #require(editor.recordingAuditionTask)
+        await audition.value
+        try #require(preview.isPlaying)
+        try #require(editor.playbackRecordingHold != nil)
+
+        editor.transport(" ")
+        #expect(!preview.isPlaying)
+        #expect(editor.recordingAuditionEnd == nil)
+    }
+
     @Test(arguments: [false, true])
     func exportHistoryDoesNotOpenAJobForAHeldTarget(retry: Bool) async throws {
         let (url, shell, editor, _) = try await openRecordingActionFixture()
@@ -542,6 +606,70 @@ import Testing
         #expect(editor.makeIt.running.isEmpty)
     }
 
+    @Test func invalidatingAnInstalledItemBeforeItsUpdateReturnsHoldsPlay() async throws {
+        let (url, shell, editor, preview) = try await openRecordingActionFixture()
+        defer { editor.close(); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        shell.choose(.clip("primary"))
+        await editor.waitForPendingPreviewForAudit()
+        try #require(!preview.recordings.contains(url))
+
+        let installed = AsyncStream<Void>.makeStream()
+        let finishSeek = AsyncStream<Void>.makeStream()
+        defer { finishSeek.continuation.finish() }
+        preview.afterNextInstall = {
+            installed.continuation.finish()
+            for await _ in finishSeek.stream { break }
+        }
+        shell.choose(.clip("companion"))
+        for await _ in installed.stream { break }
+        try #require(preview.recordings.contains(url))
+
+        let region = try await holdCompanionRecording(url, editor: editor)
+        let finishReplacement = AsyncStream<Void>.makeStream()
+        defer { finishReplacement.continuation.finish() }
+        preview.beforeNextLoad = { for await _ in finishReplacement.stream { break } }
+        shell.choose(.clip("primary"))
+        finishSeek.continuation.finish()
+
+        #expect(editor.playbackRecordingHold == editor.recordingMissingReason(region))
+        let plays = preview.playCount
+        editor.transport(" ")
+        #expect(preview.playCount == plays)
+
+        finishReplacement.continuation.finish()
+        await editor.waitForPendingPreviewForAudit()
+        #expect(!preview.recordings.contains(url))
+        #expect(editor.playbackRecordingHold == nil)
+        let reboundPlays = preview.playCount
+        editor.transport(" ")
+        #expect(preview.playCount == reboundPlays + 1)
+    }
+
+    @Test func anInstalledPrimaryItemDoesNotHoldPlayForThePreviousCompanion() async throws {
+        let (url, shell, editor, preview) = try await openRecordingActionFixture()
+        defer { editor.close(); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+        shell.choose(.clip("companion"))
+        await editor.waitForPendingPreviewForAudit()
+        try #require(preview.recordings.contains(url))
+
+        let installed = AsyncStream<Void>.makeStream()
+        let finishSeek = AsyncStream<Void>.makeStream()
+        defer { finishSeek.continuation.finish() }
+        preview.afterNextInstall = {
+            installed.continuation.finish()
+            for await _ in finishSeek.stream { break }
+        }
+        shell.choose(.clip("primary"))
+        for await _ in installed.stream { break }
+        try #require(!preview.recordings.contains(url))
+
+        _ = try await holdCompanionRecording(url, editor: editor)
+        #expect(editor.playbackRecordingHold == nil)
+        let plays = preview.playCount
+        editor.transport(" ")
+        #expect(preview.playCount == plays + 1)
+    }
+
     @Test func switchingScopeDuringVerificationHoldsTheStillBoundRecording() async throws {
         let (directory, url, fixture) = try recordingRefreshFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -568,10 +696,13 @@ import Testing
             }
         }
         for await _ in verification.stream { break }
+        shell.choose(.clip(primary.id))
+        editor.cancelPendingPreviewUpdate()
+        await editor.waitForPendingPreviewForAudit()
+        #expect(preview.recordings.contains(url))
         let finishBinding = AsyncStream<Void>.makeStream()
         defer { finishBinding.continuation.finish() }
         preview.beforeNextLoad = { for await _ in finishBinding.stream { break } }
-        shell.choose(.clip(primary.id))
         verification.continuation.finish()
         finishVerification.signal()
         await refresh.value

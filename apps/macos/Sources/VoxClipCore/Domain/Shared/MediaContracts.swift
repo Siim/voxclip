@@ -522,10 +522,15 @@ public struct PreviewFrame: Sendable, Equatable {
     var events: AsyncStream<PreviewEvent> { get }
     var isPlaying: Bool { get }
     var editedTime: Double { get }
+    var installedRecordings: [RenderRecording]? { get }
     func load(_ request: RenderRequest) async throws
     func update(_ request: RenderRequest) async throws
     func seek(to editedTime: Double, exact: Bool) async throws
     func play()
     func pause()
     func close()
+}
+
+public extension PreviewEngine {
+    var installedRecordings: [RenderRecording]? { nil }
 }

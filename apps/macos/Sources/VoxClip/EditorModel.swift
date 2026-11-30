@@ -120,7 +120,7 @@ struct EditorRenderSnapshot {
     var projectSaveNotice: String?
     var previewError: String?
     var previewRecordingRebinding = false
-    @ObservationIgnored private(set) var boundPreviewRecordings: [RenderRecording] = []
+    @ObservationIgnored private(set) var pendingPreviewRecordings: [RenderRecording] = []
     var captionError: String?
     var progress: String?
     /// Transcription's completed fraction while `progress` shows a percentage.
@@ -1046,8 +1046,8 @@ struct EditorRenderSnapshot {
             } catch is CancellationError {} catch { previewError = await app.safeError(error, context: .preview) }
         }
     }
-    func editState() -> EditState? {
-        let project = project
+    func editState(in snapshot: Project? = nil) -> EditState? {
+        let project = snapshot ?? project
         if hasSeveralRecordings { return try? EditState(project: project) }
         guard let transcript = project.transcript else { return nil }
         let edits = project.edits
@@ -1777,9 +1777,9 @@ struct EditorRenderSnapshot {
         }
     }
     func transport(_ key: String, shift: Bool = false) {
+        if recordingAuditionTask != nil { stopRecordingAudition(); return }
         let startsPlayback = [" ", "l", "p"].contains(key.lowercased())
         if startsPlayback, playbackRecordingHold != nil { return }
-        if recordingAuditionTask != nil { stopRecordingAudition(); return }
         storyPartPlaybackEnd = nil
         if startsPlayback { rewrite?.takePlan?.stopAudition() }
         // Saving an open correction pauses (`apply`), so Space and L toggle from the state before the save.
@@ -1999,6 +1999,7 @@ struct EditorRenderSnapshot {
 
     func rebindRecordingPreview(invalidatedReason: String? = nil) {
         previewRevision &+= 1
+        pendingPreviewRecordings = []
         preview.pause()
         isPlaying = false
         previewStop = nil
@@ -2013,14 +2014,17 @@ struct EditorRenderSnapshot {
         guard mediaResolved else { return }
         previewRevision &+= 1
         let revision = previewRevision
+        pendingPreviewRecordings = []
+        defer { if revision == previewRevision { pendingPreviewRecordings = [] } }
         let snapshot = renderSnapshot()
         do {
             let request = try await renderRequest(snapshot: snapshot)
             guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
             captionPages = request.captionLayout?.pages.map(\.page) ?? []
+            pendingPreviewRecordings = request.recordings
             if load { try await preview.load(request) } else { try await preview.update(request) }
             guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
-            boundPreviewRecordings = request.recordings
+            guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
             stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in
                 (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
             }
@@ -2029,7 +2033,6 @@ struct EditorRenderSnapshot {
         } catch is CancellationError {} catch {
             guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
             preview.close(); isPlaying = false; previewStop = nil
-            boundPreviewRecordings = []
             stagedTimelineDucking = nil
             let message: String
             if let reason = recordingRenderReason() { message = reason }

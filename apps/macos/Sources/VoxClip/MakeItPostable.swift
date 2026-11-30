@@ -427,11 +427,15 @@ extension EditorModel {
 
     /// ✦ Make it postable can run on this clip: AI editing is available and the clip has words to keep.
     func canMakeItPostable(_ clipID: String) -> Bool {
+        makeItRecordingReason(clipID) == nil && canPlanMakeIt(clipID, in: project)
+    }
+
+    func canPlanMakeIt(_ clipID: String, in project: Project) -> Bool {
         guard capabilities.ai, capabilities.edit, makeIt.active == nil,
-              makeItRecordingReason(clipID) == nil,
               let clip = project.edits.clips.first(where: { $0.id == clipID }),
               let lower = index(clip.startWordId), let upper = index(clip.endWordId), lower <= upper else { return false }
-        return words[lower...upper].contains { $0.kind == .word && !cutWordIDs.contains($0.id) }
+        let cutIDs = Set(project.edits.cutWordIds)
+        return words[lower...upper].contains { $0.kind == .word && !cutIDs.contains($0.id) }
     }
 
     func makeItRecordingReason(_ clipID: String) -> String? { recordingRenderReason(for: .clip(clipID)) }
@@ -1392,10 +1396,48 @@ extension EditorModel {
 
     /// Takes back every decision of `run` still applied, inside the caller's undo group.
     func takeBackMakeIt(_ run: MakeItRun, rows: [String]? = nil) {
-        let ids = rows ?? run.rows.filter { !$0.undone && run.inverses[$0.id] != nil }.map(\.id)
+        let ids = rows ?? makeItAppliedRows(run)
         for id in ids.reversed() { makeItUndo(id, in: run) }
         // Inverses without a row (the post text) go too.
         for (id, inverse) in run.inverses { _ = undoInverse(inverse, clipID: run.clipID, name: "Undo Make it postable"); run.inverses[id] = nil }
+    }
+
+    private func makeItAppliedRows(_ run: MakeItRun) -> [String] {
+        run.rows.filter { !$0.undone && run.inverses[$0.id] != nil }.map(\.id)
+    }
+
+    func makeItPostUndoRenderInputs(_ run: MakeItRun) -> Project {
+        let rows = makeItAppliedRows(run)
+        let rowIDs = Set(rows)
+        let undoOrder = Array(rows.reversed()) + run.inverses.keys.filter { !rowIDs.contains($0) }
+        var snapshot = project
+        for id in undoOrder {
+            guard let inverse = run.inverses[id] else { continue }
+            if case .edits(let commands) = inverse, var state = editState(in: snapshot) {
+                for command in commands {
+                    state = EditReducer.reduce(state, command: command, aiResults: snapshot.ai.results)
+                }
+                snapshot.edits = state.projectEdits
+            } else if let next = undoMakeItRenderChange(inverse, clipID: run.clipID, in: snapshot) {
+                snapshot = next
+            }
+        }
+        return snapshot
+    }
+
+    private func undoMakeItRenderChange(_ inverse: MakeItInverse, clipID: String, in project: Project) -> Project? {
+        switch inverse {
+        case .wholeClip(let record):
+            return removingWholeClip(record, from: project)
+        case .voice(let segments):
+            var next = project
+            let output = VoiceLabOutputScope.clip(clipID)
+            for id in segments { next = (try? VoiceLabEditCommand.setEnabled(segmentID: id, enabled: false).applying(to: next, outputScope: output)) ?? next }
+            return next
+        case .leadIn(let clipID, let previous):
+            return ClipPicture.settingLeadIn(previous, clipID: clipID, in: project)
+        default: return nil
+        }
     }
 
     private func undoInverse(_ inverse: MakeItInverse, clipID: String, name: String) -> Bool {
@@ -1421,16 +1463,13 @@ extension EditorModel {
             guard MusicProject.entry(for: added.clipId, in: project) == added else { return true }
             guard let next = try? MusicProject.setting(previous, clipId: added.clipId, in: project) else { return false }
             replace(next, name: name); return true
-        case .wholeClip(let record):
-            let next = removingWholeClip(record, from: project)
-            guard next != project else { return false }
+        case .wholeClip, .voice:
+            guard let next = undoMakeItRenderChange(inverse, clipID: clipID, in: project), next != project else { return false }
             replace(next, name: name); return true
-        case .voice(let segments):
-            var next = project
-            let output = VoiceLabOutputScope.clip(clipID)
-            for id in segments { next = (try? VoiceLabEditCommand.setEnabled(segmentID: id, enabled: false).applying(to: next, outputScope: output)) ?? next }
-            guard next != project else { return false }
-            replace(next, name: name); return true
+        case .leadIn:
+            guard let next = undoMakeItRenderChange(inverse, clipID: clipID, in: project) else { return false }
+            if next != project { replace(next, name: name) }
+            return true
         case .look(let clipID, let previous):
             guard let next = try? ClipControlsProject.settingColorState(previous, clipId: clipID, in: project) else { return false }
             if next != project { replace(next, name: name) }
@@ -1448,10 +1487,6 @@ extension EditorModel {
             var next = project
             next.media.footage.removeAll { $0.id == id }
             if let previous, !next.media.setFootage(previous) { return false }
-            if next != project { replace(next, name: name) }
-            return true
-        case .leadIn(let clipID, let previous):
-            guard let next = ClipPicture.settingLeadIn(previous, clipID: clipID, in: project) else { return false }
             if next != project { replace(next, name: name) }
             return true
         case .reframe(let clipID, let previous, let parts):
