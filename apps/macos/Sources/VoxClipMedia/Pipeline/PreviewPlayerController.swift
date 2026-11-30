@@ -47,6 +47,7 @@ final class LeasedPlayerItem: AVPlayerItem {
     /// The item whose failure was reported: one `.failed` per loaded item (design.md §5.4.4 g).
     private var reportedItem: ObjectIdentifier?
     #if DEBUG
+    var beforeBuildForTest: (@MainActor (RenderRequest) async -> Void)?
     var seekPlayerForTest: (@MainActor (AVPlayer, CMTime, CMTime) async -> Bool)?
     #endif
 
@@ -71,13 +72,15 @@ final class LeasedPlayerItem: AVPlayerItem {
         let failures = PreviewFrameFailures { [weak self] reason in
             Task { @MainActor in self?.compositorFailed(reason, item: box) }
         }
+        #if DEBUG
+        await beforeBuildForTest?(preview)
+        #endif
         let graph = try await builder.build(preview, previewFailures: failures)
         try Task.checkCancellation()
         guard current == revision else { return }
         let carried: Double?
         if carryingPosition {
             carried = seekTarget?.position(on: preview.timeline) ?? self.request?.timeline.carry(editedTime, to: preview.timeline)
-            if seekTarget?.inFlight == false { seekTarget = nil }
         } else {
             seekRevision &+= 1
             seekTarget = nil
@@ -111,10 +114,11 @@ final class LeasedPlayerItem: AVPlayerItem {
         if let carried {
             let currentSeek = seekRevision
             let landing = Task { await seekInstalled(to: carried, exact: true, item: item, revision: currentSeek) }
-            if seekTarget?.inFlight == true { seekTarget?.replacement = landing }
+            seekTarget?.replacement = landing
             _ = await landing.value
+            if currentSeek == seekRevision, player.currentItem === item, seekTarget?.inFlight == false { seekTarget = nil }
             try Task.checkCancellation()
-            guard player.currentItem === item, !Task.isCancelled else { return }
+            guard current == revision, player.currentItem === item, !Task.isCancelled else { return }
             if rate != 0, playback == playbackRevision { player.rate = rate; isPlaying = true }
         }
     }
@@ -225,6 +229,17 @@ final class LeasedPlayerItem: AVPlayerItem {
     }
     public func play() { guard player.currentItem != nil else { return }; playbackRevision &+= 1; player.play(); isPlaying = true; continuation.yield(.playing(true)) }
     public func pause() { playbackRevision &+= 1; player.pause(); isPlaying = false; continuation.yield(.playing(false)) }
+    public func cancelPendingSeek() {
+        guard let seekTarget else { return }
+        seekRevision &+= 1
+        self.seekTarget = nil
+        seekTarget.replacement?.cancel()
+        player.currentItem?.cancelPendingSeeks()
+        let time = player.currentTime()
+        if let request, time.isNumeric {
+            editedTime = min(request.timeline.duration, max(0, request.speedTiming.edited(time.seconds)))
+        }
+    }
     public func close() {
         revision &+= 1; playbackRevision &+= 1; seekRevision &+= 1
         seekTarget = nil

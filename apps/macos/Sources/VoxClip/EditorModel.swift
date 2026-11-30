@@ -2048,6 +2048,7 @@ struct EditorRenderSnapshot {
         seekIntent &+= 1
         pendingPreviewRecordings = []
         preview.pause()
+        nativePreview?.cancelPendingSeek()
         isPlaying = false
         previewStop = nil
         storyPartPlaybackEnd = nil

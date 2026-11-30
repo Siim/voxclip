@@ -117,7 +117,97 @@ import VoxClipCore
         #expect(abs(controller.player.currentTime().seconds - 0.75) < 0.001)
     }
 
+    @MainActor @Test(.timeLimit(.minutes(2)))
+    func aRecordingHoldDiscardsTheRetainedSeekButCarriesThePlayhead() async throws {
+        let source = try await NativeMediaFixtures.shared.file("bars-tone.mov")
+        let controller = PreviewPlayerController()
+        defer { controller.close() }
+        let cut = Self.request(source, speed: nil, cuts: true)
+        let restored = Self.request(source, speed: nil, cuts: false)
+        try await controller.load(cut)
+        try await controller.seek(to: 0.75, on: restored.timeline, exact: true)
+
+        controller.pause()
+        controller.cancelPendingSeek()
+        try await controller.update(restored)
+
+        let nextKeptSourceTime = 40_000.0 / 48_000
+        let carriedTime = controller.player.currentTime().seconds
+        #expect(abs(carriedTime - nextKeptSourceTime) < 0.001, "Carried \(carriedTime) from the cut seam")
+    }
+
     #if DEBUG
+    @MainActor @Test(.timeLimit(.minutes(2)), arguments: [false, true])
+    func aRecordingHoldCancelsAReplacementSeekOnlyForAnExplicitTarget(mappedSeek: Bool) async throws {
+        let source = try await NativeMediaFixtures.shared.file("bars-tone.mov")
+        let controller = PreviewPlayerController()
+        defer { controller.close() }
+        let cut = Self.request(source, speed: nil, cuts: true)
+        let restored = Self.request(source, speed: nil, cuts: false)
+        try await controller.load(cut)
+        let seekClock = mappedSeek ? restored.timeline : cut.timeline
+        try await controller.seek(to: 0.75, on: seekClock, exact: true)
+
+        let started = AsyncStream<Void>.makeStream()
+        let release = AsyncStream<Void>.makeStream()
+        controller.seekPlayerForTest = { _, _, _ in
+            started.continuation.finish()
+            for await _ in release.stream {}
+            #expect(Task.isCancelled == mappedSeek)
+            return true
+        }
+        let update = Task { try await controller.update(restored) }
+        defer { release.continuation.finish(); update.cancel() }
+        for await _ in started.stream {}
+        controller.pause()
+        controller.cancelPendingSeek()
+        release.continuation.finish()
+        try await update.value
+    }
+
+    @MainActor @Test(.timeLimit(.minutes(2)))
+    func aSupersededUpdateDoesNotResumePlaybackWhileItsReplacementBuilds() async throws {
+        let source = try await NativeMediaFixtures.shared.file("bars-tone.mov")
+        let controller = PreviewPlayerController()
+        defer { controller.close() }
+        let old = Self.request(source, speed: nil, cuts: false)
+        let first = Self.request(source, speed: 1.25, cuts: true)
+        let next = Self.request(source, speed: 1.5, cuts: false)
+        try await controller.load(old)
+
+        let seekStarted = AsyncStream<Void>.makeStream()
+        let finishSeek = AsyncStream<Void>.makeStream()
+        controller.seekPlayerForTest = { player, _, _ in
+            player.pause()
+            seekStarted.continuation.finish()
+            for await _ in finishSeek.stream {}
+            return true
+        }
+        let buildStarted = AsyncStream<Void>.makeStream()
+        let finishBuild = AsyncStream<Void>.makeStream()
+        controller.beforeBuildForTest = { request in
+            guard request.timeline == next.timeline else { return }
+            buildStarted.continuation.finish()
+            for await _ in finishBuild.stream {}
+        }
+        controller.play()
+        try #require(controller.player.rate != 0)
+        let firstUpdate = Task { try await controller.update(first) }
+        defer { finishSeek.continuation.finish(); firstUpdate.cancel() }
+        for await _ in seekStarted.stream {}
+        let firstItem = controller.player.currentItem
+        let nextUpdate = Task { try await controller.update(next) }
+        defer { finishBuild.continuation.finish(); nextUpdate.cancel() }
+        for await _ in buildStarted.stream {}
+        finishSeek.continuation.finish()
+        try await firstUpdate.value
+
+        #expect(controller.player.currentItem === firstItem)
+        #expect(controller.player.rate == 0)
+        finishBuild.continuation.finish()
+        try await nextUpdate.value
+    }
+
     @MainActor @Test(.timeLimit(.minutes(2)))
     func aSeekInterruptedByAnItemSwapCompletesAtTheReplacementPosition() async throws {
         let source = try await NativeMediaFixtures.shared.file("bars-tone.mov")
