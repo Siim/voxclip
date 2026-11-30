@@ -12,6 +12,62 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 
 public sealed class RewritePanelTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task CutEdgeChangesKeepPaidWorkAndStillInvalidateWordingProposals(bool activeEdge, bool paid)
+    {
+        var caseId = activeEdge ? "cut-edge-inside-clip" : "cut-edge-at-clip-edge";
+        var row = VoiceTakeIdentityVectors.Rows("cases").Single(item => item["id"]!.GetValue<string>() == caseId);
+        var changed = VoiceTakeIdentityVectors.Project(VoiceTakeIdentityVectors.Rows("base").Concat(row["set"]!.AsArray().Select(set => set!)));
+        var original = changed with
+        {
+            Edits = changed.Edits with { CutEdges = changed.Edits.CutEdges!.Where(edge => edge.Key != (activeEdge ? "w5" : "w3")).ToDictionary() },
+        };
+        var (scope, _) = VoiceTakeIdentityVectors.Scope(row["scope"]!);
+        var editor = new EditorViewModel(original);
+        var line = ScopeRewritePlan.Make(original, scope, "Plainly", "en", Envelope()).Lines.Single(line => line.ItemIds.Contains("w5"));
+        var wording = activeEdge ? "made uh the" : "today we made uh the";
+        var connector = new RecordingConnector { Edits = new(new JsonObject { ["line"] = line.Label, ["text"] = wording, ["reason"] = "Plainly" }) };
+        using var session = new RewriteSession(editor, 0, editor.Words.Count - 1, Envelope(), new(connector, "chosen", "Stub", "local", ""), scope: scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        Assert.Contains(wording, session.NewWords);
+        if (paid)
+        {
+            foreach (var blocked in session.BlockedVoiceHunks.ToArray()) Assert.True(session.PriceItAnyway(blocked.Ordinals[0]));
+            Assert.True(session.PricedVoiceHunks.Count > 0, string.Join("; ", session.Review!.VoiceHunks.Select(hunk => hunk.Refusal ?? hunk.Fit?.ToString())));
+            RewriteAutoFixTests.Configure(session, new RewriteAutoFixTests.Runner((_, _) => (RewriteAutoFixTests.Fit, RewriteAutoFixTests.Passed)));
+            await session.DiscoverWindowsAsync();
+            Assert.NotNull(session.PreparedBatch);
+            session.MarkBatchEstimateShown(session.PreparedBatch);
+            await session.GenerateWindowsAsync((_, _, _, _) => Task.FromResult(true), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+            Assert.True(session.HasPaidTakes && session.GenerationIsCurrent);
+        }
+        var windows = session.GenerationWindows.ToArray();
+        Assert.NotNull(session.Prepared);
+        session.MarkEstimateShown(session.Prepared);
+        Assert.True(session.CanPropose);
+
+        Assert.True(editor.ReplaceProject(changed, "Move cut edge"));
+
+        Assert.Equal(paid, session.IsOpen);
+        Assert.False(session.CanPropose);
+        if (!paid) return;
+        Assert.True(session.HasPaidTakes);
+        Assert.Equal(windows, session.GenerationWindows);
+        Assert.Equal(!activeEdge, session.VoiceSpendCurrent);
+        Assert.Equal(!activeEdge, session.GenerationIsCurrent);
+        Assert.Same(editor.Project, session.Project);
+        if (activeEdge)
+        {
+            editor.Undo();
+            Assert.True(session.GenerationIsCurrent);
+            Assert.Equal(windows, session.GenerationWindows);
+        }
+    }
+
     [Fact]
     public void FullTakeVoiceLetsYouSelectWholeTakeWithoutSendingAndExplainsUnavailableActions()
     {

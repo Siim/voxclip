@@ -289,8 +289,10 @@ internal sealed partial class RewriteSession
     /// voice change keeps its original words and paid takes stay where they were.</summary>
     internal bool ApplyTextFixesOnly()
     {
-        if (!IsOpen || TextFixCount == 0 || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
-        return Editor.ApplyBatch(LocalOperations());
+        if (!IsOpen || !wordingInputsCurrent || TextFixCount == 0 || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
+        var applied = Editor.ApplyBatch(LocalOperations());
+        if (applied) Dispose();
+        return applied;
     }
 
     /// <summary>The footer's next step (Mac <c>takesNextStep</c>): never a state with nothing to do.</summary>
