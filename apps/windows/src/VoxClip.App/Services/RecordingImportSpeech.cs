@@ -13,9 +13,11 @@ internal static class RecordingImportSpeech
         public void Dispose() => Lease.Dispose();
     }
 
-    internal static async Task<PreviewAudio?> TryExtractAsync(MediaInfo? preview, CancellationToken ct)
+    internal static Task<PreviewAudio?> TryExtractAsync(MediaInfo? preview, CancellationToken ct) =>
+        preview is null ? Task.FromResult<PreviewAudio?>(null) : Task.Run(() => ExtractAsync(preview, ct), ct);
+
+    private static async Task<PreviewAudio?> ExtractAsync(MediaInfo preview, CancellationToken ct)
     {
-        if (preview is null) return null;
         IDisposable? lease = null;
         try
         {

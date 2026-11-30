@@ -353,13 +353,14 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
                 }
             }
             if (renaming is not null) FinishInlineRename(false, restoreFocus: false);
-            incoming = new EditorPage { ImportPreview = folderImport?.Preview };
+            incoming = new EditorPage();
 #if DEBUG
         OpenStage("page");
 #endif
             ProjectPath = fullPath;
             ContentFrame.Content = incoming;
-            await incoming.OpenAsync(this, project, mediaPath, demo, lifetime.Token);
+            await incoming.OpenAsync(this, project, mediaPath, demo,
+                folderImport is { Preview: { } preview } ? (folderImport.OriginalContentKey, preview) : null, lifetime.Token);
 #if DEBUG
         OpenStage("opened");
 #endif

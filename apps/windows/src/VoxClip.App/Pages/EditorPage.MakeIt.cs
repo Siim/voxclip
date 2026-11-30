@@ -198,7 +198,7 @@ public sealed partial class EditorPage
         frameText ??= new WindowsFrameText();
         var clock = ProjectClock.Build(project);
         var recordings = clock.Regions.Count > 1 ? new RecordingFrameDecoder(project, clock, App.Services.Projects, owner.ProjectPath ?? path) : null;
-        IFrameDecoding decoder = (IFrameDecoding?)recordings ?? (ImportPreview is { } preview
+        IFrameDecoding decoder = (IFrameDecoding?)recordings ?? (ViewModel.ImportPreviewFor(project) is { } preview
             ? new ImportPreviewDecoder(preview.Path) : new FfmpegFrameDecoder());
         var analyzer = new FrameAnalyzer(faces, FrameAnalyzer.ScreensWith(frameText), decoder, new FrameAnalysisCache(),
             App.Services.Looks?.Measure);

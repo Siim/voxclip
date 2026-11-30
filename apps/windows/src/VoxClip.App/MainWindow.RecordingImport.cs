@@ -14,7 +14,7 @@ namespace VoxClip.App;
 
 public sealed partial class MainWindow
 {
-    private sealed record ImportedRecording(MediaInfo? Preview);
+    private sealed record ImportedRecording(string OriginalContentKey, MediaInfo? Preview);
     private readonly Dictionary<string, ImportedRecording> folderImports = new(StringComparer.OrdinalIgnoreCase);
     private bool importingRecordingFolder;
 
@@ -183,7 +183,7 @@ public sealed partial class MainWindow
                         target = Path.Combine(App.Services.Data.Autosave, project.Id + ".voxclip");
                         await App.Services.Projects.SaveAsync(project, target, ct);
                     }
-                    folderImports[target] = new(recording.Preview);
+                    folderImports[target] = new(source.ContentKey, recording.Preview);
                     await App.Services.RememberAsync(target, ct);
                     first ??= target;
                 }

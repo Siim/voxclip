@@ -92,9 +92,8 @@ public sealed partial class EditorPage : Page
     /// <summary>Find clips in this take: its flyout, and the "Finding clips…" row and callout it puts in the pane.</summary>
     internal FindClipsJob FindClips { get; private set; } = null!;
 
-    internal MediaInfo? ImportPreview { get; init; }
-
-    internal async Task OpenAsync(MainWindow window, Project project, string? mediaPath, bool demoMode, CancellationToken ct)
+    internal async Task OpenAsync(MainWindow window, Project project, string? mediaPath, bool demoMode,
+        (string OriginalContentKey, MediaInfo Media)? importPreview, CancellationToken ct)
     {
         owner = window;
         demo = demoMode;
@@ -107,6 +106,7 @@ public sealed partial class EditorPage : Page
         ViewModel = new(project);
         preview = new PreviewEngine();
 #endif
+        if (importPreview is { } binding) ViewModel.SetImportPreview(binding.OriginalContentKey, binding.Media);
         ViewModel.SetOtherRecordingLinesExpanded(!demo && App.Services.Get(OtherRecordingLinesSetting, false));
         ViewModel.SetMediaUnavailable(!demo && mediaPath is null);
         // Eviction never strips or removes the entry of a project open in any window, and opening it marks it used.
@@ -1163,7 +1163,7 @@ public sealed partial class EditorPage : Page
     internal async Task PromptTranscriptionAsync() => await RunAsync(async () =>
     {
         if (ViewModel.IsLeaving) return;
-        var preview = ViewModel.HasTranscript ? null : ImportPreview;
+        var preview = ViewModel.HasTranscript ? null : ViewModel.ImportPreviewFor(ViewModel.Project);
         await new TranscriptionDialog(owner, ViewModel, importPreview: preview) { XamlRoot = XamlRoot }.ShowAsync();
     }, "Transcription");
     private async void TranscribeClicked(object sender, RoutedEventArgs args) => await PromptTranscriptionAsync();
