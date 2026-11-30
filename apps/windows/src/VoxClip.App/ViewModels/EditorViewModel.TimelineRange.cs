@@ -12,6 +12,8 @@ namespace VoxClip.App.ViewModels;
 /// selection, never part of the project. Twin of the Mac <c>TimelineRange</c>.</summary>
 internal sealed record TimelineExactRange(string? Recording, double Start, double End);
 internal sealed record TimelineScrubRange(Project Project, TimelineExactRange Range);
+internal sealed record TimelineDragOrigin(Project Project, int Anchor, int End, TimelineScrubRange? Range,
+    (double Start, double End)? AskRange, TimelineSeek Playhead, RenderTimeline? Clock);
 
 /// <summary>Playhead steps on the timeline (issue #41): , and . move one frame with nothing selected.</summary>
 internal static class TimelinePrecision
@@ -271,6 +273,29 @@ public sealed partial class EditorViewModel
     }
 
     internal TimelineScrubRange? CaptureScrubRange() => exactRange is { } range ? new(Project, range) : null;
+
+    private TimelineSeek DragPlayhead(TimelineStory? story) =>
+        PendingShowCutsSeek ?? new(SourceTime, story?.PreviewClock is not null ? TimelineEditedTime : null);
+
+    internal TimelineDragOrigin CaptureTimelineDrag(TimelineStory? story) =>
+        new(Project, selectionAnchor, selectionEnd, CaptureScrubRange(), AskClaude.TimeRange, DragPlayhead(story), story?.PreviewClock);
+
+    internal void RestoreTimelineDrag(TimelineDragOrigin saved, TimelineStory? story, Action<TimelineSeek> seek)
+    {
+        if (!ReferenceEquals(saved.Project, Project)) return;
+        if (exactRange != saved.Range?.Range)
+        {
+            if (saved.Range is { } range) RestoreExactRange(range);
+            else DropExactRange();
+        }
+        if (selectionAnchor != saved.Anchor || selectionEnd != saved.End)
+            SetSelectionIndices(saved.Anchor, saved.End);
+        if (AskClaude.TimeRange != saved.AskRange) SetAskClaudeTimeRange(saved.AskRange);
+        var target = saved.Playhead;
+        if (target.ShowCutsPosition is null && !ReferenceEquals(saved.Clock, story?.PreviewClock))
+            target = target with { Edited = null };
+        if (target != DragPlayhead(story)) seek(target);
+    }
 
     /// <summary>Puts back the stored range without rounding its edges again, if the scrub's project is still current.</summary>
     internal void RestoreExactRange(TimelineScrubRange saved)

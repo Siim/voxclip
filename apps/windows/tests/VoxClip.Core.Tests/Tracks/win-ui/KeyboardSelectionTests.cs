@@ -118,6 +118,19 @@ public sealed class KeyboardSelectionTests
         }
     }
 
+    [Theory]
+    [InlineData(9, false, false, "Next")]
+    [InlineData(9, false, true, "Previous")]
+    [InlineData(188, false, false, "EarlierFrame")]
+    [InlineData(190, false, false, "LaterFrame")]
+    [InlineData(187, true, true, "VolumeUp")]
+    [InlineData(189, true, true, "VolumeDown")]
+    public void KeyframeShortcutsLeaveTextFieldsAlone(int key, bool control, bool shift, string shortcut)
+    {
+        Assert.Equal(shortcut, TimelineKeys.Resolve(key, control, shift, false, textFocus: false).ToString());
+        Assert.Equal(TimelineShortcut.None, TimelineKeys.Resolve(key, control, shift, false, textFocus: true));
+    }
+
     [Fact]
     public void DuplicateDoesNotShadowWindowAccelerators()
     {

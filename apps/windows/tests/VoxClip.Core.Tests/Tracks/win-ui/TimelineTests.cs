@@ -1,4 +1,5 @@
 #if WIN_UI_TESTS
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
@@ -282,6 +283,246 @@ public sealed class TimelineTests
         Assert.False(model.CanUndo);
         Assert.Equal(session.Baseline.ClipEffects[0].GetRawText(), Assert.Single(model.Project.ClipEffects).GetRawText());
         Assert.Equal(undoName, model.RedoActionName);
+    }
+
+    [Theory]
+    [InlineData(188, false, true, .2166666667, -8, -6, "Move volume keyframe")]
+    [InlineData(190, false, true, .2833333333, -8, -6, "Move volume keyframe")]
+    [InlineData(187, true, true, .25, -7, -6, "Move volume keyframe")]
+    [InlineData(189, true, true, .25, -9, -6, "Move volume keyframe")]
+    [InlineData(187, true, false, .25, -8, -5, "Change volume")]
+    [InlineData(189, true, false, .25, -8, -7, "Change volume")]
+    public void RoutedGainShortcutsEditExactlyOnce(int key, bool controlShift, bool keyframe, double time, double db, double volume, string undoName)
+    {
+        var model = PlacementModel("sound");
+        var scope = model.Project.Edits.ActiveClipId;
+        var session = new TimelineEditSession(model, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, session.Plan, scope, TimelineAxis.Source).Items, item => item.Kind == "sound");
+        var details = TimelineItemDetails.Read(model.Project, scope, item);
+        var shortcut = TimelineKeys.Resolve(key, controlShift, controlShift, false, textFocus: false);
+        var edit = TimelineItemEditing.GainShortcut(shortcut, item, session.Plan, details,
+            keyframe ? details.Points![0] : null, model.TimelineFrameRate);
+        Assert.NotNull(edit);
+        Assert.True(session.Commit([edit]), session.Reason);
+        var sound = ClipEffect.Parse(Assert.Single(model.Project.ClipEffects));
+        Assert.Equal(time, sound.GainPoints![0].T, 5);
+        Assert.Equal(db, sound.GainPoints[0].Db);
+        Assert.Equal(new GainPoint(.75, -12), sound.GainPoints[1]);
+        Assert.Equal(volume, sound.GainDb);
+        Assert.Equal(undoName, model.UndoActionName);
+        model.Undo();
+        Assert.False(model.CanUndo);
+        Assert.Equal(session.Baseline.ClipEffects[0].GetRawText(), Assert.Single(model.Project.ClipEffects).GetRawText());
+        Assert.Equal(undoName, model.RedoActionName);
+    }
+
+    [Fact]
+    public void KeyDownDispatchesGainShortcutsBeforeItemNudges()
+    {
+        var items = TimelineControlSource("TimelineView.Items.cs");
+        AssertSourceOrder(items, "KeyDown += (_, args) =>", "var shortcut = TimelineKeys.Resolve((int)args.Key,",
+            "if (HandleItemKey(shortcut)) args.Handled = true;");
+        AssertSourceOrder(items, "private bool HandleItemKey(", "TimelineItemEditing.GainShortcut(shortcut, item, itemPlan, details, point,",
+            "if (gain is TimelineEdit.MoveGainPoint move) CommitKeyframe(item, details, move);", "else CommitItems(gain);", "return true;",
+            "if (point is not null && shortcut is TimelineShortcut.EarlierFrame or TimelineShortcut.LaterFrame) return true;",
+            "TimelineShortcut.EarlierFrame => new TimelineEdit.Nudge");
+        AssertSourceOrder(items, "private bool CommitItems(", "var committed = session.Commit([edit]);", "private void CommitKeyframe(",
+            "if (!CommitItems(edit) || model is null) return;");
+    }
+
+    [Fact]
+    public void LevelShortcutKeepsKeyframeBeyondShortenedClipEnd()
+    {
+        var project = PlacementModel("sound").Project;
+        var model = new EditorViewModel(project with { Edits = project.Edits with
+        {
+            Clips = [Assert.Single(project.Edits.Clips) with { EndWordId = "w5" }]
+        } });
+        var scope = model.Project.Edits.ActiveClipId;
+        var session = new TimelineEditSession(model, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, session.Plan, scope, TimelineAxis.Edited).Items, item => item.Kind == "sound");
+        var details = TimelineItemDetails.Read(model.Project, scope, item);
+        var point = details.Points![1];
+        Assert.True(point.T > TimelineItemEditing.Length(item));
+
+        var edit = TimelineItemEditing.GainShortcut(TimelineShortcut.VolumeUp, item, session.Plan, details, point, 30);
+
+        Assert.NotNull(edit);
+        Assert.True(session.Commit([edit]), session.Reason);
+        Assert.Equal(new GainPoint(.75, -11), ClipEffect.Parse(Assert.Single(model.Project.ClipEffects)).GainPoints![1]);
+        Assert.Equal("Move volume keyframe", model.UndoActionName);
+    }
+
+    [Fact]
+    public void OneFrameNudgeAtReorderedStoryEndUsesLastPlayedSample()
+    {
+        var project = PlacementModel("story").Project;
+        var clip = Assert.Single(project.Edits.Clips);
+        var sound = JsonNode.Parse(Assert.Single(PlacementModel("sound").Project.ClipEffects).GetRawText())!;
+        sound["gainPoints"] = new JsonArray(new JsonObject { ["t"] = 29d / 30, ["db"] = -8 });
+        var model = new EditorViewModel(project with
+        {
+            Edits = project.Edits with { Clips = [clip with { Parts = [clip.PlayParts[1], clip.PlayParts[0] with { EndWordId = "w6" }] }] },
+            ClipEffects = [JsonSerializer.SerializeToElement(sound)]
+        });
+        var scope = model.Project.Edits.ActiveClipId;
+        var session = new TimelineEditSession(model, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, session.Plan, scope, TimelineAxis.Edited).Items, item => item.Kind == "sound");
+        var details = TimelineItemDetails.Read(model.Project, scope, item);
+        var point = Assert.Single(details.Points!);
+        Assert.Equal(session.Plan.Duration, item.EditedIntervals[^1].End);
+
+        var edit = Assert.IsType<TimelineEdit.MoveGainPoint>(TimelineItemEditing.GainShortcut(TimelineShortcut.LaterFrame,
+            item, session.Plan, details, point, 30));
+
+        Assert.Equal(3 - 1 / session.Plan.SampleRate, edit.ToSource);
+        Assert.True(session.Commit([edit]), session.Reason);
+        Assert.Equal(1 - 1 / session.Plan.SampleRate, Assert.Single(ClipEffect.Parse(Assert.Single(model.Project.ClipEffects)).GainPoints!).T);
+    }
+
+    [Theory]
+    [InlineData(.01, "EarlierFrame")]
+    [InlineData(.99, "LaterFrame")]
+    public void KeyframeNudgeRefusesPartialFrameAtItemEdge(double time, string key)
+    {
+        var model = PlacementModel("sound");
+        var scope = model.Project.Edits.ActiveClipId;
+        var plan = RenderCallerInputs.PlacementPlan(model.Project, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, plan, scope, TimelineAxis.Edited).Items, item => item.Kind == "sound");
+        var point = new GainPoint(time, -8);
+        var details = TimelineItemDetails.Read(model.Project, scope, item) with { Points = [point] };
+
+        Assert.Null(TimelineItemEditing.GainShortcut(Enum.Parse<TimelineShortcut>(key), item, plan, details, point, 30));
+    }
+
+    [Fact]
+    public void KeyframeNudgeAllowsFullFrameToExactItemEdge()
+    {
+        const int sampleRate = 48000;
+        const double fps = 30;
+        const double start = 28800d / sampleRate;
+        const double end = 35200d / sampleRate;
+        var project = PlacementModel("sound").Project;
+        var sound = JsonNode.Parse(Assert.Single(project.ClipEffects).GetRawText())!;
+        sound["start"] = start;
+        sound["end"] = end;
+        sound["gainPoints"] = new JsonArray(new JsonObject { ["t"] = .1, ["db"] = -8 });
+        project = project with { ClipEffects = [JsonSerializer.SerializeToElement(sound)] };
+        var scope = project.Edits.ActiveClipId;
+        var plan = RenderCallerInputs.PlacementPlan(project, scope);
+        var item = Assert.Single(TimelineItems.Layout(project, plan, scope, TimelineAxis.Edited).Items, item => item.Kind == "sound");
+        var details = TimelineItemDetails.Read(project, scope, item);
+        var point = Assert.Single(details.Points!);
+        Assert.Equal(sampleRate, plan.SampleRate);
+        Assert.Equal(new TimeRange(start, end), Assert.Single(item.EditedIntervals));
+        Assert.True(point.T + 1 / fps > end - start);
+
+        var edit = Assert.IsType<TimelineEdit.MoveGainPoint>(TimelineItemEditing.GainShortcut(TimelineShortcut.LaterFrame,
+            item, plan, details, point, fps));
+
+        Assert.Equal(end, edit.ToSource);
+    }
+
+    [Fact]
+    public void KeyDownLetsTabPassThroughWithoutSelectedItems()
+    {
+        Assert.Equal(TimelineShortcut.Next, TimelineKeys.Resolve(9, false, false, false));
+        Assert.Equal(TimelineShortcut.Previous, TimelineKeys.Resolve(9, false, true, false));
+        var items = TimelineControlSource("TimelineView.Items.cs");
+        AssertSourceOrder(items, "KeyDown += (_, args) =>", "if (HandleItemKey(shortcut)) args.Handled = true;",
+            "private bool HandleItemKey(", "if (selectedItems.Count == 0 || itemLayout is null) return false;",
+            "if (shortcut is TimelineShortcut.Next or TimelineShortcut.Previous)");
+    }
+
+    [Fact]
+    public void TabCyclesKeyframesWithoutAnUndoStep()
+    {
+        var model = PlacementModel("sound");
+        var scope = model.Project.Edits.ActiveClipId;
+        var plan = RenderCallerInputs.PlacementPlan(model.Project, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, plan, scope, TimelineAxis.Source).Items, item => item.Kind == "sound");
+        var details = TimelineItemDetails.Read(model.Project, scope, item);
+        var first = TimelineItemEditing.CycleKeyframe(details, null, backwards: false);
+        var last = TimelineItemEditing.CycleKeyframe(details, first, backwards: false);
+        Assert.Equal(new GainPoint(.25, -8), first);
+        Assert.Equal(new GainPoint(.75, -12), last);
+        Assert.Equal(first, TimelineItemEditing.CycleKeyframe(details, last, backwards: false));
+        Assert.Equal(last, TimelineItemEditing.CycleKeyframe(details, first, backwards: true));
+        Assert.False(model.CanUndo);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EscapeRestoresDragSelectionAndPlayhead(bool overview)
+    {
+        var model = PlacementModel("story");
+        model.Select(2);
+        model.Select(0, true);
+        model.SetAskClaudeTimeRange((.25, .75));
+        var plan = TimelineLayout.Plan(model);
+        var story = new TimelineStory(model, plan, new RenderTimeline.Legacy(plan));
+        var seek = story.Seek(1.125, !overview);
+        model.BeginTimelineSeek(seek);
+        var origin = model.CaptureTimelineDrag(story);
+        model.Select(3);
+        model.BeginTimelineSeek(new(2, null));
+        model.SetAskClaudeTimeRange((2, 3));
+
+        model.RestoreTimelineDrag(origin, story, model.BeginTimelineSeek);
+
+        Assert.Equal((0, 2), (model.SelectionStart, model.SelectionEnd));
+        Assert.Equal(1.125, model.SourceTime);
+        Assert.Equal(seek.Edited, model.TimelineEditedTime);
+        Assert.Equal(seek.ShowCutsPosition, model.ShowCutsPlayhead);
+        Assert.Equal((.25, .75), model.AskClaude.TimeRange);
+        Assert.False(model.CanUndo);
+        model.Select(1, true);
+        Assert.Equal((1, 2), (model.SelectionStart, model.SelectionEnd));
+    }
+
+    [Theory]
+    [InlineData("Footage", "FootagePlacement")]
+    [InlineData("Motion", "ZoomTiming")]
+    [InlineData("Music", "Music")]
+    [InlineData("Effect", "Effect")]
+    [InlineData("Part", "None")]
+    public void ItemTypesRouteToTheExistingEditor(string type, string target)
+    {
+        Assert.Equal(target, TimelineItemEditing.OpenTarget(Enum.Parse<TimelineItemType>(type)).ToString());
+    }
+
+    [Fact]
+    public void DoubleClickSelectsAndFocusesTheLabelledFootageOrZoomStartField()
+    {
+        var view = TimelineControlSource("TimelineView.cs");
+        AssertSourceOrder(view, "slider.DoubleTapped += RestoreCut;", "private void RestoreCut(",
+            "if (HitItem(args.GetPosition(track)) is { } hit) { OpenItem(hit.Item); args.Handled = true; return; }",
+            "if (Edited || model?.State is not { } state");
+        AssertSourceOrder(view, "private void Draw()", "RefreshItemBar();");
+
+        var items = TimelineControlSource("TimelineView.Items.cs");
+        AssertSourceOrder(items, "private void SetItemSelection(", "selectedItems.AddRange(ids);", "Draw();",
+            "private void SelectItem(TimelineItemId id, bool selected, bool extend) => SetItemSelection(", "private void OpenItem(",
+            "switch (TimelineItemEditing.OpenTarget(item.Id.Type))", "case TimelineItemEditor.FootagePlacement or TimelineItemEditor.ZoomTiming:",
+            "SelectItem(item.Id, true, false);", "itemStartField?.Focus(FocusState.Programmatic);");
+        AssertSourceOrder(TimelineControlSource("TimelineView.ItemBar.cs"), "TimelineItemEditing.OpenTarget(single.Id.Type) switch",
+            "TimelineItemEditor.FootagePlacement => $\"{TimelineItemEditing.Name(single.Kind)} placement\"", "TimelineItemEditor.ZoomTiming => \"Zoom timing\"",
+            "itemStartField = Exact(\"Start\"", "AutomationProperties.SetName(itemStartField, $\"{barName} start in seconds\");");
+    }
+
+    private static string TimelineControlSource(string path) =>
+        File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App/Controls", path));
+
+    private static void AssertSourceOrder(string source, params string[] markers)
+    {
+        var offset = 0;
+        foreach (var marker in markers)
+        {
+            var index = source.IndexOf(marker, offset, StringComparison.Ordinal);
+            Assert.True(index >= 0, $"Missing or out of order: {marker}");
+            offset = index + marker.Length;
+        }
     }
 
     [Theory]
