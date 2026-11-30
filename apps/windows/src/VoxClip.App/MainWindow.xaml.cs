@@ -288,6 +288,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 #endif
         if (App.Restart.IsPreparing) return;
         var fullPath = Path.GetFullPath(path);
+        if (Path.GetExtension(fullPath).Equals(".lrf", StringComparison.OrdinalIgnoreCase)) return;
+        folderImports.TryGetValue(fullPath, out var folderImport);
         var newImport = !Path.GetExtension(fullPath).Equals(".voxclip", StringComparison.OrdinalIgnoreCase);
         var importClock = newImport && !demo ? new ClaudeModeClock() : null;
         importClock?.Begin(ClaudeModeStage.Ingest);
@@ -351,7 +353,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
                 }
             }
             if (renaming is not null) FinishInlineRename(false, restoreFocus: false);
-            incoming = new EditorPage();
+            incoming = new EditorPage { ImportPreview = folderImport?.Preview };
 #if DEBUG
         OpenStage("page");
 #endif
@@ -364,6 +366,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             Watch(previous, incoming);
             editor = incoming;
             installed = true;
+            if (folderImport is not null) folderImports.Remove(fullPath);
             UpdateShell();
             _ = RefreshTakeAsync();
             if (previous is not null)
@@ -375,14 +378,15 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             {
                 try { await App.Services.RememberAsync(fullPath, lifetime.Token); }
                 catch (Exception exception) { ShowError(exception, "Recent projects"); }
-                if (newImport)
+                if (newImport || folderImport is not null)
                 {
                     // Keep the cache under its limit after each import, once the new project's editor holds its lease (architecture §8.2).
                     App.Services.CacheUpkeep.Imported();
                     // A newly imported video: Claude mode runs on it once it is transcribed (design §6.7).
                     importClock?.End(ClaudeModeStage.Ingest);
                     incoming.ViewModel.ArmClaudeMode(importClock);
-                    await incoming.PromptTranscriptionAsync();
+                    if (incoming.ViewModel.HasTranscript) _ = incoming.ViewModel.ClaudeModeContinueAsync();
+                    else await incoming.PromptTranscriptionAsync();
                 }
             }
         }
@@ -995,6 +999,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     /// <summary>A dropped file replaces the open project through OpenPathAsync, which saves it first; design §7.</summary>
     internal async Task OpenDroppedAsync(string path)
     {
+        if (Directory.Exists(path)) { await ImportRecordingFolderAsync(path); return; }
         if (ShellNavigation.Route(ShellPath.Drop, false, editor is not null, path) == ShellRoute.Unsupported)
         {
             WindowNotice.Severity = InfoBarSeverity.Informational;

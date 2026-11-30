@@ -92,6 +92,8 @@ public sealed partial class EditorPage : Page
     /// <summary>Find clips in this take: its flyout, and the "Finding clips…" row and callout it puts in the pane.</summary>
     internal FindClipsJob FindClips { get; private set; } = null!;
 
+    internal MediaInfo? ImportPreview { get; init; }
+
     internal async Task OpenAsync(MainWindow window, Project project, string? mediaPath, bool demoMode, CancellationToken ct)
     {
         owner = window;
@@ -1161,7 +1163,8 @@ public sealed partial class EditorPage : Page
     internal async Task PromptTranscriptionAsync() => await RunAsync(async () =>
     {
         if (ViewModel.IsLeaving) return;
-        await new TranscriptionDialog(owner, ViewModel) { XamlRoot = XamlRoot }.ShowAsync();
+        var preview = ViewModel.HasTranscript ? null : ImportPreview;
+        await new TranscriptionDialog(owner, ViewModel, importPreview: preview) { XamlRoot = XamlRoot }.ShowAsync();
     }, "Transcription");
     private async void TranscribeClicked(object sender, RoutedEventArgs args) => await PromptTranscriptionAsync();
     private async void TranscribeAgainClicked(object sender, RoutedEventArgs args)

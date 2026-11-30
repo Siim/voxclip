@@ -198,10 +198,42 @@ public sealed partial class EditorPage
         frameText ??= new WindowsFrameText();
         var clock = ProjectClock.Build(project);
         var recordings = clock.Regions.Count > 1 ? new RecordingFrameDecoder(project, clock, App.Services.Projects, owner.ProjectPath ?? path) : null;
-        var analyzer = new FrameAnalyzer(faces, FrameAnalyzer.ScreensWith(frameText), (IFrameDecoding?)recordings ?? new FfmpegFrameDecoder(), new FrameAnalysisCache(),
+        IFrameDecoding decoder = (IFrameDecoding?)recordings ?? (ImportPreview is { } preview
+            ? new ImportPreviewDecoder(preview.Path) : new FfmpegFrameDecoder());
+        var analyzer = new FrameAnalyzer(faces, FrameAnalyzer.ScreensWith(frameText), decoder, new FrameAnalysisCache(),
             App.Services.Looks?.Measure);
         return new VideoFramePass(analyzer, path, recordings?.ContentKey ?? project.Media.Source.ContentKey, recordings is null ? words : clock.Words,
             line => App.Services.Log.Write(Core.Services.Logging.LogLevel.Info, "frames", line), clock);
+    }
+
+    private sealed class ImportPreviewDecoder(string previewPath) : IFrameDecoding
+    {
+        public IFrameReader Open(string source, int maximumEdge, double tolerance, CancellationToken ct) => new Reader(source, previewPath, maximumEdge, tolerance);
+
+        private sealed class Reader(string source, string preview, int edge, double tolerance) : IFrameReader
+        {
+            private readonly FfmpegFrameDecoder decoder = new();
+            private IFrameReader? sidecar;
+            private IFrameReader? original;
+            private bool useSidecar = true;
+
+            public DecodedFrame Read(double time, CancellationToken ct)
+            {
+                if (useSidecar)
+                {
+                    try { return (sidecar ??= decoder.Open(preview, edge, tolerance, ct)).Read(time, ct); }
+                    catch (Exception error) when (error is VoxClipException or IOException or UnauthorizedAccessException)
+                    {
+                        sidecar?.Dispose();
+                        sidecar = null;
+                        useSidecar = false;
+                    }
+                }
+                return (original ??= decoder.Open(source, edge, tolerance, ct)).Read(time, ct);
+            }
+
+            public void Dispose() { sidecar?.Dispose(); original?.Dispose(); }
+        }
     }
 
     /// <summary>One OCR engine for every pass this page starts; it serialises its own recognitions.</summary>
