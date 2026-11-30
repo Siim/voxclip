@@ -17,19 +17,20 @@ public sealed class RewritePanelTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task CutEdgeChangesKeepPaidWorkAndStillInvalidateWordingProposals(bool activeEdge, bool paid)
+    [InlineData(null, true)]
+    public async Task PaidTakesAndWordingProposalsFollowTheirOwnInputs(bool? activeEdge, bool paid)
     {
-        var caseId = activeEdge ? "cut-edge-inside-clip" : "cut-edge-at-clip-edge";
+        var caseId = activeEdge == true ? "cut-edge-inside-clip" : "cut-edge-at-clip-edge";
         var row = VoiceTakeIdentityVectors.Rows("cases").Single(item => item["id"]!.GetValue<string>() == caseId);
         var changed = VoiceTakeIdentityVectors.Project(VoiceTakeIdentityVectors.Rows("base").Concat(row["set"]!.AsArray().Select(set => set!)));
         var original = changed with
         {
-            Edits = changed.Edits with { CutEdges = changed.Edits.CutEdges!.Where(edge => edge.Key != (activeEdge ? "w5" : "w3")).ToDictionary() },
+            Edits = changed.Edits with { CutEdges = changed.Edits.CutEdges!.Where(edge => edge.Key != (activeEdge == true ? "w5" : "w3")).ToDictionary() },
         };
         var (scope, _) = VoiceTakeIdentityVectors.Scope(row["scope"]!);
         var editor = new EditorViewModel(original);
         var line = ScopeRewritePlan.Make(original, scope, "Plainly", "en", Envelope()).Lines.Single(line => line.ItemIds.Contains("w5"));
-        var wording = activeEdge ? "made uh the" : "today we made uh the";
+        var wording = activeEdge == true ? "made uh the" : "today we made uh the";
         var connector = new RecordingConnector { Edits = new(new JsonObject { ["line"] = line.Label, ["text"] = wording, ["reason"] = "Plainly" }) };
         using var session = new RewriteSession(editor, 0, editor.Words.Count - 1, Envelope(), new(connector, "chosen", "Stub", "local", ""), scope: scope);
         Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
@@ -46,26 +47,35 @@ public sealed class RewritePanelTests
             Assert.True(session.HasPaidTakes && session.GenerationIsCurrent);
         }
         var windows = session.GenerationWindows.ToArray();
+        var pricedHunks = session.PricedVoiceHunks.ToArray();
+        var review = session.Review;
         Assert.NotNull(session.Prepared);
         session.MarkEstimateShown(session.Prepared);
         Assert.True(session.CanPropose);
 
-        Assert.True(editor.ReplaceProject(changed, "Move cut edge"));
+        Assert.True(activeEdge.HasValue
+            ? editor.ReplaceProject(changed, "Move cut edge")
+            : editor.ReplaceProject(original with { Title = "New project title" }, "Rename project"));
 
         Assert.Equal(paid, session.IsOpen);
-        Assert.False(session.CanPropose);
+        Assert.Equal(!activeEdge.HasValue, session.CanPropose);
         if (!paid) return;
         Assert.True(session.HasPaidTakes);
         Assert.Equal(windows, session.GenerationWindows);
-        Assert.Equal(!activeEdge, session.VoiceSpendCurrent);
-        Assert.Equal(!activeEdge, session.GenerationIsCurrent);
+        Assert.Equal(pricedHunks, session.PricedVoiceHunks);
+        Assert.Equal(activeEdge != true, session.VoiceSpendCurrent);
+        Assert.Equal(activeEdge != true, session.GenerationIsCurrent);
         Assert.Same(editor.Project, session.Project);
-        if (activeEdge)
+        if (activeEdge.HasValue)
         {
+            Assert.Empty(session.NewWords);
+            Assert.Null(session.Review);
             editor.Undo();
             Assert.True(session.GenerationIsCurrent);
             Assert.Equal(windows, session.GenerationWindows);
         }
+        Assert.Contains(wording, session.NewWords);
+        Assert.Same(review, session.Review);
     }
 
     [Fact]

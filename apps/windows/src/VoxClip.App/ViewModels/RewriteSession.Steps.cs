@@ -162,7 +162,7 @@ internal sealed partial class RewriteSession
     /// placement already merges whenever the joined phrase can be placed, so no forced merge is offered. After takes the refused
     /// change has no phrase and no price; Use waits until it is resolved, so it is never dropped unvoiced.</summary>
     internal (int Change, int Earlier)? Collision =>
-        Review?.VoiceHunks.FirstOrDefault(hunk => hunk.CollidesWith is not null) is { CollidesWith: { } earlier } hunk ? (hunk.Ordinals[0], earlier) : null;
+        takePlanReview?.VoiceHunks.FirstOrDefault(hunk => hunk.CollidesWith is not null) is { CollidesWith: { } earlier } hunk ? (hunk.Ordinals[0], earlier) : null;
     private static string CollisionSentence((int Change, int Earlier) collision) =>
         $"Change {collision.Change} is too close to change {collision.Earlier} to voice separately.";
     /// <summary>Mac <c>planSteps</c> for a collision: keep the refused change's original words, keep text fixes only, ✦ merge
@@ -303,7 +303,7 @@ internal sealed partial class RewriteSession
             if (ReaskingLine is { } asking) return new(asking, "Stop", RewriteFooterAction.StopReask);
             if (IsProposing) return new($"Asking {AiName}…", null, RewriteFooterAction.None);
             if (WordingIsLocked) return new(WordingFitAwaitingApproval ? "Approve the wording fit above, or skip it." : "Fitting the wording to the video…", null, RewriteFooterAction.None);
-            if (Review is null || Review.Diff.Hunks.Count == 0 && (Problem.Length > 0 || ProposalRevision == 0))
+            if (takePlanReview is null || takePlanReview.Diff.Hunks.Count == 0 && (Problem.Length > 0 || ProposalRevision == 0))
                 return new(Problem.Length > 0 ? "Ask again, or change the instruction above." : "Describe the change, then Rewrite.", null, RewriteFooterAction.None);
             if (IncludedHunks.Count == 0) return new("Nothing is included. Your original words stay.", "Done", RewriteFooterAction.Done);
             if (LocalAction is { } local) return new($"{local} needs no new audio.", local, RewriteFooterAction.ApplyLocal);

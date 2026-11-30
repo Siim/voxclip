@@ -7918,6 +7918,7 @@ member VoxClip.App.ViewModels.RewriteSession :: field private requireLocalConsen
 member VoxClip.App.ViewModels.RewriteSession :: field private restoredProposal
 member VoxClip.App.ViewModels.RewriteSession :: field private retiredGenerations
 member VoxClip.App.ViewModels.RewriteSession :: field private reviewProblem
+member VoxClip.App.ViewModels.RewriteSession :: field private reviewedWords
 member VoxClip.App.ViewModels.RewriteSession :: field private revision
 member VoxClip.App.ViewModels.RewriteSession :: field private scopeHunks
 member VoxClip.App.ViewModels.RewriteSession :: field private scopePlan
@@ -7928,6 +7929,7 @@ member VoxClip.App.ViewModels.RewriteSession :: field private service
 member VoxClip.App.ViewModels.RewriteSession :: field private sessionRates
 member VoxClip.App.ViewModels.RewriteSession :: field private suppressProposalWrite
 member VoxClip.App.ViewModels.RewriteSession :: field private synthesisModel
+member VoxClip.App.ViewModels.RewriteSession :: field private takePlanReview
 member VoxClip.App.ViewModels.RewriteSession :: field private takeWindowsMovedLine
 member VoxClip.App.ViewModels.RewriteSession :: field private threads
 member VoxClip.App.ViewModels.RewriteSession :: field private videoMedia

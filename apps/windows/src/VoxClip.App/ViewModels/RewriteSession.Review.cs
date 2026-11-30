@@ -109,7 +109,7 @@ internal sealed partial class RewriteSession
     private readonly Dictionary<int, TranscriptChangeState> changeStates = [];
     private readonly HashSet<int> priceOverrides = [];
     private IReadOnlyList<VoiceLabAudioTag> audioTags = [];
-    internal IReadOnlyList<RewriteHunkReview> PricedVoiceHunks => Review?.VoiceHunks.Where(CanPriceHunk).ToArray() ?? [];
+    internal IReadOnlyList<RewriteHunkReview> PricedVoiceHunks => takePlanReview?.VoiceHunks.Where(CanPriceHunk).ToArray() ?? [];
     /// <summary>Changes held back by their estimate before takes. Once takes are paid nothing is held back (Mac
     /// <c>blockedVoiceOrdinals</c>): a recalibrated estimate never blocks a phrase or Use.</summary>
     internal IReadOnlyList<RewriteHunkReview> BlockedVoiceHunks => HasPaidTakes ? [] : Review?.VoiceHunks.Where(hunk => hunk.Fit is { Fits: false } &&
@@ -206,13 +206,13 @@ internal sealed partial class RewriteSession
     internal Func<CancellationToken, Task<bool>>? VoiceConsent { get; set; }
     internal IReadOnlyDictionary<int, TranscriptChangeState> ChangeStates => changeStates;
     internal IReadOnlyList<ScopeRewriteDiff.Hunk>? ScopeHunks => scopeHunks;
-    internal IReadOnlyList<VoiceLabDiffHunk> IncludedHunks => Review?.Diff.Hunks.Where((_, index) =>
+    internal IReadOnlyList<VoiceLabDiffHunk> IncludedHunks => takePlanReview?.Diff.Hunks.Where((_, index) =>
         changeStates.GetValueOrDefault(index + 1) != TranscriptChangeState.Excluded).ToArray() ?? [];
     /// <summary>False while takes generate, a Rewrite is sent or wording-fit rounds run: the proposal is then read-only.</summary>
-    internal bool ReviewIsCurrent => GenerationIsCurrent && !IsProposing && !IsGeneratingBatch;
+    internal bool ReviewIsCurrent => wordingInputsCurrent && GenerationIsCurrent && !IsProposing && !IsGeneratingBatch;
     internal string ReviewIdentity => System.Text.Json.JsonSerializer.Serialize(new
     {
-        Project.Id, Scope, Instruction, NewWords, Diff = Review?.Diff, Metadata = scopeHunks,
+        Project.Id, Scope, Instruction, NewWords = reviewedWords, Diff = takePlanReview?.Diff, Metadata = scopeHunks,
         // What a review leaves out, not how it was reviewed: a kept change is included as a waiting one is, so Keep changes nothing a
         // price, a take or a deferred change reads.
         Excluded = changeStates.Where(pair => pair.Value == TranscriptChangeState.Excluded).Select(pair => pair.Key).Order().ToArray(),
@@ -356,7 +356,7 @@ internal sealed partial class RewriteSession
 
     internal VoiceLabWordDiffResult ReviewDiff()
     {
-        if (scopeHunks is null) return VoiceLabWordDiff.Diff(Source, NewWords, audioTags);
+        if (scopeHunks is null) return VoiceLabWordDiff.Diff(Source, reviewedWords, audioTags);
         var tokens = Source.Where(word => word.Kind == WordKind.Word).SelectMany(word =>
             EditingAlgorithms.SplitWords(word.Text).Select(token => (Word: word, Token: token))).ToArray();
         List<VoiceLabDiffOp> operations = [];
