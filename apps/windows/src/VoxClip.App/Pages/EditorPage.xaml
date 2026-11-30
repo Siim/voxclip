@@ -108,6 +108,8 @@
                     <InfoBar.ActionButton><HyperlinkButton x:Name="LocateMedia" Content="Locate…" Click="LocateClicked" Visibility="Collapsed"/></InfoBar.ActionButton>
                 </InfoBar>
                 <StackPanel Grid.Row="1">
+                    <Button x:Name="TranscriptReloadPreview" Content="Reload Preview" Click="ReloadPreviewClicked" Visibility="Collapsed"
+                        Margin="12,4" AutomationProperties.AutomationId="Transcript.ReloadPreview"/>
                     <StackPanel x:Name="SelectorBar" Spacing="4" Margin="12,4" AllowDrop="True"
                         DragOver="RecordingDragOver" Drop="RecordingDrop" AutomationProperties.Name="Transcript recordings"/>
                     <StackPanel x:Name="FindBar" Orientation="Horizontal" Spacing="{StaticResource VcSpacingRowGap}" Margin="24,8,24,0" Visibility="Collapsed">

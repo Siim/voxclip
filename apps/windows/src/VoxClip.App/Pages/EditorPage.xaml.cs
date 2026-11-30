@@ -244,6 +244,7 @@ public sealed partial class EditorPage : Page
                 await preview.LoadAsync(snapshot, null, ct);
                 previewProject = capturedProject;
                 loadedSnapshot = snapshot;
+                previewStage.ClearRecordingRetry();
                 CaptionDrag.Update(snapshot.Captions, 0);
                 Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
             }
@@ -415,19 +416,14 @@ public sealed partial class EditorPage : Page
     private void PreviewFailed(Exception exception)
     {
         if (disposed) return;
-        if (ViewModel.TryReportMissingPreviewRecording(exception))
+        if (previewStage.TryReportMissingRecording(ViewModel, exception))
         {
-            previewStage.Cleared();
             PreviewImage.Source = null;
             RefreshRecordingMedia();
             return;
         }
         // A compositor failure is the preview's, not the video's: the stage says so, with Reload Preview (design §5.4.4 g).
-        if (recordingPlaybackRebinding || PreviewFailureReasons.Of(exception) is not null)
-        {
-            previewStage.LoadFailed(exception, UiError.Message(exception, "Preview"));
-            return;
-        }
+        if (previewStage.TryReportLoadFailure(exception, ViewModel.Project.Media.Source.ContentKey)) return;
         // The video itself can't be read (§5.4.4 f): the stand-in and the transcript's notice say so, not the preview-failed line.
         previewStage.Cleared();
         ViewModel.SetMediaUnavailable(true);
@@ -632,7 +628,6 @@ public sealed partial class EditorPage : Page
             if (clipChanged) previewStop = null;
             previewProject = null;
             previewSpeed = snapshot.Speed;
-            // A load or plan swap that works clears the stage's line; a failure while drawing it sets the line again.
             previewStage.Cleared();
             if (preview is null)
             {
@@ -650,7 +645,7 @@ public sealed partial class EditorPage : Page
             CaptionDrag.Update(snapshot.Captions, preview.Position.EditedTime);
             Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
             if (clipChanged && previewClipId is not null) await SourceTransportAsync(token => preview.SeekAsync(0, true, token));
-            recordingPlaybackRebinding = false;
+            previewStage.ClearRecordingRetry();
         }
         catch (Exception exception)
         {
@@ -679,14 +674,8 @@ public sealed partial class EditorPage : Page
         }
         await SourceTransportAsync(token => SeekSourceCoreAsync(source, token, edited));
     }
-    private async Task SeekSourceCoreAsync(double source, CancellationToken token, double? edited = null)
-    {
-        var snapshot = await SnapshotAsync(token);
-        // An exact Edited seek in a story goes to its edited time: mapped back through source, the end of a part can land on
-        // another part that starts on the same sample (the story's end would wrap to 0). End is past every clock and lands on its end.
-        var time = edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration) : snapshot.Timeline.MapTime(ViewModel.ClampProjectTime(source));
-        if (preview is not null && !ViewModel.IsReadOnly) await preview.SeekAsync(time, true, token);
-    }
+    private Task SeekSourceCoreAsync(double source, CancellationToken token, double? edited = null, Func<IPreviewEngine, Task>? afterSeek = null) =>
+        ViewModel.SeekPreviewAsync(source, edited, () => preview, ct => SnapshotAsync(ct), () => RecordingPlaybackHold, token, afterSeek);
     private async Task RunAsync(Func<Task> action, string label)
     {
         try { await action(); }
@@ -986,11 +975,7 @@ public sealed partial class EditorPage : Page
         if (preview is null || ViewModel.IsReadOnly || ViewModel.Busy || RecordingPlaybackHold is not null) return;
         previewStop = null;
         if (ViewModel.HasSelection) ViewModel.SourceTime = ViewModel.Words[ViewModel.SelectionStart].Start;
-        await SourceTransportAsync(async token =>
-        {
-            await SeekSourceCoreAsync(ViewModel.SourceTime, token);
-            if (preview is not null && !ViewModel.IsReadOnly && RecordingPlaybackHold is null) await preview.PlayAsync(token);
-        });
+        await SourceTransportAsync(token => SeekSourceCoreAsync(ViewModel.SourceTime, token, afterSeek: engine => engine.PlayAsync(token)));
     }
     private void FindClipsClicked(object sender, RoutedEventArgs args) => ShowFindClips(sender as FrameworkElement);
     /// <summary>The sidebar's "New clip from selection" action.</summary>
@@ -1062,14 +1047,14 @@ public sealed partial class EditorPage : Page
     }
     private async Task PreviewCutAsync()
     {
+        if (RecordingPlaybackHold is not null) return;
         await playback.EndCorrectionAsync(ViewModel);
         if (preview is null || RecordingPlaybackHold is not null || ViewModel.PreviewCutRange() is not { } range) return;
-        await SourceTransportAsync(async token =>
+        await SourceTransportAsync(token => SeekSourceCoreAsync(range.Start, token, afterSeek: engine =>
         {
-            await SeekSourceCoreAsync(range.Start, token);
             previewStop = (range.End, false);
-            if (preview is not null && !ViewModel.IsReadOnly && RecordingPlaybackHold is null) await preview.PlayAsync(token);
-        });
+            return engine.PlayAsync(token);
+        }));
     }
     /// <summary>The timeline edit bar's Play range: from In, stopping at Out (issue #41), both on the edited clock of the one render
     /// timeline it seeks on, so reordered story parts never run past Out. Space playback is unchanged.</summary>
@@ -1307,6 +1292,7 @@ public sealed partial class EditorPage : Page
         RightColumn.MinWidth = visible ? Token("VcSizeRightColumnMin") : 0;
         RightColumn.Width = new(visible ? StoredRightWidth() ?? DefaultRightWidth() : 0);
         Timeline.ShowsTransport = true;
+        if (previewStage is not null) ShowPreviewStage();
     }
     private static double Token(string key) => (double)Application.Current.Resources[key];
     private double DefaultRightWidth() => EditorLayout.RightColumnWidth(XamlRoot?.Size.Width ?? 1280, Token("VcSizeRightColumnMin"), Token("VcSizeRightColumnMax"));
@@ -1363,9 +1349,9 @@ public sealed partial class EditorPage : Page
         PreviewStateGlyphHost.Visibility = mediaState is EditorMediaState.Missing or EditorMediaState.Corrupt ? Visibility.Visible : Visibility.Collapsed;
         PreviewMissingStrike.Visibility = mediaState == EditorMediaState.Missing ? Visibility.Visible : Visibility.Collapsed;
         PreviewStandIn.Visibility = mediaState is EditorMediaState.Missing or EditorMediaState.Corrupt ? Visibility.Visible : Visibility.Collapsed;
-        if (previewStage is not null) ShowPreviewStage();
         if (PreviewPlay.Parent is Grid playback)
             foreach (var button in playback.Children.OfType<Button>()) button.IsEnabled = !ViewModel.IsReadOnly;
+        if (previewStage is not null) ShowPreviewStage();
         PositionStageMessage();
     }
     private void PositionStageMessage()

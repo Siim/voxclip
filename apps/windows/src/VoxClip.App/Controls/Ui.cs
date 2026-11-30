@@ -11,6 +11,24 @@ namespace VoxClip.App.Controls;
 
 internal static class Ui
 {
+    internal static void HoldRecordingPlayback(Control button, EditorViewModel model)
+    {
+        void Refresh()
+        {
+            var reason = model.RecordingTransportHold;
+            button.IsEnabled = reason is null;
+            AutomationProperties.SetHelpText(button, reason ?? "");
+            ToolTipService.SetToolTip(button, reason);
+        }
+        void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+        {
+            if (args.PropertyName == nameof(EditorViewModel.RecordingTransportHold)) Refresh();
+        }
+        button.Loaded += (_, _) => { model.PropertyChanged += Changed; Refresh(); };
+        button.Unloaded += (_, _) => model.PropertyChanged -= Changed;
+        Refresh();
+    }
+
     private static AccessibilitySnapshot snapshot = AccessibilitySnapshot.Default;
     internal static bool HighContrast => snapshot.Effects.HighContrast;
     internal static string HighContrastScheme => snapshot.Scheme;

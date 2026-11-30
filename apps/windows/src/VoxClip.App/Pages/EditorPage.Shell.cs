@@ -112,9 +112,9 @@ public sealed partial class EditorPage
         return new(job, ViewModel.Project, active, ViewModel.Words.Skip(Math.Max(0, first)).Take(Math.Max(0, last - first + 1)).Select(word => word.Id).ToArray(), instruction);
     }
 
-    private bool ShellJobAvailable(ShellJob job)
+    private bool ShellJobAvailable(ShellJob job, bool wholeScope = false)
     {
-        if (job == ShellJob.Rewrite && (ViewModel.IsStoryClip || ViewModel.RecordingVoiceReason() is not null)) return false;
+        if (job == ShellJob.Rewrite && (ViewModel.IsStoryClip || ViewModel.RecordingVoiceReason(wholeScope: wholeScope) is not null)) return false;
         if (!ShellReady || ViewModel.Busy) return false;
         if (job == ShellJob.Export && ViewModel.ExportBlocked(demo, MediaPath is null || media is null, ViewModel.State?.ActiveClipId) is not null) return false;
         if (job != ShellJob.Export && !ShellEditable) return false;
@@ -186,6 +186,7 @@ public sealed partial class EditorPage
     {
         var blocked = ViewModel.IsReadOnly ? "Locate the original video first. Your edits are safe."
             : ViewModel.IsLeaving ? "The project is closing." : "Finish the current task first.";
+        var wholeVoiceReason = ViewModel.RecordingVoiceReason(wholeScope: true) ?? ViewModel.StoryVoice()?.LipSyncReason;
         ShellCommand Command(string id, string title, string shortcut, Func<bool> available, Action action, string? reason = null) =>
             new(id, title, shortcut, () => ShellReady && available(), action, reason ?? blocked);
         return [
@@ -198,17 +199,20 @@ public sealed partial class EditorPage
             Command("edit.fillers", "Cut fillers", "Ctrl+Shift+U", () => ShellEditable && ViewModel.Summary.CanCutFillers, () => FillersClicked(this, new())),
             Command("edit.pauses", "Tighten pauses", "Ctrl+Shift+P", () => ShellEditable && ViewModel.Summary.CanTighten, () => PausesClicked(this, new())),
             Command("edit.restore", "Restore cuts", "Ctrl+Shift+R", () => ShellEditable && ViewModel.Summary.HasEdits, () => RestoreClicked(this, new())),
-            Command("job.rewrite", "Rewrite…", "Ctrl+R", () => ShellJobAvailable(ShellJob.Rewrite), () => _ = RunAsync(() => OpenShellJobAsync(ShellJob.Rewrite, ShellAsk.Text), "Rewrite"), ViewModel.StoryVoice()?.RewriteReason ?? "Rewrite needs an editable transcript and the current right-panel capability."),
-            Command("voice.wholeTake", "Revoice Whole Take, with Lip Sync", "", () => ShellJobAvailable(ShellJob.Rewrite),
-                () => OpenWholeTakeVoice(), ViewModel.StoryVoice()?.LipSyncReason ?? "Open an editable transcript to revoice this take."),
-            Command("voice.redoWholeTake", "Redo Voice and Lip Sync", "", () => ShellJobAvailable(ShellJob.Rewrite) &&
+            Command("job.rewrite", "Rewrite…", "Ctrl+R", () => ShellJobAvailable(ShellJob.Rewrite),
+                () => _ = RunAsync(() => OpenShellJobAsync(ShellJob.Rewrite, ShellAsk.Text), "Rewrite"),
+                ViewModel.RecordingVoiceReason() ?? ViewModel.StoryVoice()?.RewriteReason ?? "Rewrite needs an editable transcript and the current right-panel capability."),
+            Command("voice.wholeTake", "Revoice Whole Take, with Lip Sync", "", () => ShellJobAvailable(ShellJob.Rewrite, wholeScope: true),
+                () => OpenWholeTakeVoice(), wholeVoiceReason ?? "Open an editable transcript to revoice this take."),
+            Command("voice.redoWholeTake", "Redo Voice and Lip Sync", "", () => ShellJobAvailable(ShellJob.Rewrite, wholeScope: true) &&
                 WholeClipRevoice.IsRevoiced(ViewModel.Project.Edits.ActiveClipId ?? WholeClipRevoice.FullTakeId, ViewModel.Project),
-                () => OpenWholeTakeVoice(redo: true), "Use a whole-take revoice first."),
+                () => OpenWholeTakeVoice(redo: true), wholeVoiceReason ?? "Use a whole-take revoice first."),
             Command("clip.makeIt", ViewModel.State?.ActiveClipId is { } makeItClip ? ViewModel.MakeItTitle(makeItClip) : "✦ Make it postable", "",
                 () => ViewModel.State?.ActiveClipId is { } clip && ViewModel.CanMakeItPostable(clip), () => MakeItPostable(ViewModel.State!.ActiveClipId!),
+                (ViewModel.State?.ActiveClipId is { } target ? ViewModel.MakeItRecordingReason(target) : null) ??
                 "Open a clip with words to keep, and finish the current task first."),
             Command("clips.makeTop", $"✦ Make top {Math.Min(3, ViewModel.SuggestedClips.Count)} postable", "", () => ViewModel.CanMakeTopPostable, () => MakeTopPostable(),
-                "Find clips first, and finish the current task first."),
+                ViewModel.MakeTopRecordingReason ?? "Find clips first, and finish the current task first."),
             Command("job.hook", "Find hooks", "", () => ShellJobAvailable(ShellJob.Hook), () => _ = RunAsync(() => OpenShellJobAsync(ShellJob.Hook), "Hook"), "Transcribe the video and finish the current task first."),
             Command("job.find", "Find clips…", "Ctrl+Shift+K", () => ShellJobAvailable(ShellJob.FindClips), () => _ = RunAsync(() => OpenShellJobAsync(ShellJob.FindClips), "Find clips"), "Transcribe the video and finish the current task first."),
             Command("recording.versions", "Show Other Versions of This Line", ShortcutPolicy.RecordingVersionsGesture,

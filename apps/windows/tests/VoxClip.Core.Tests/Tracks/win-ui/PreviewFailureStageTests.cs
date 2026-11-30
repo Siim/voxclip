@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Services.Logging;
 using VoxClip.Core.Services.Media;
+using VoxClip.Media.Pipeline;
 using Xunit;
 
 namespace VoxClip.Core.Tests.Tracks.WinUi;
@@ -23,6 +24,45 @@ public sealed class PreviewFailureStageTests
             Stage = new((level, category, message) => Logs.Add((level, category, message)), Announced.Add);
             Stage.Changed += (_, _) => Changes++;
         }
+    }
+
+    [Fact]
+    public async Task RowPlaybackDoesNotSeekWhileHeldOrPlayWhenASeekStartsARebind()
+    {
+        var blocked = true;
+        var seeks = 0;
+        var plays = 0;
+        Task Request(bool interrupt) => PlaybackToggle.PlayWhenReadyAsync(() => !blocked, () =>
+        {
+            seeks++;
+            blocked = interrupt;
+            return Task.CompletedTask;
+        }, () => { plays++; return Task.CompletedTask; });
+
+        await Request(false);
+        Assert.Equal(0, seeks);
+        Assert.Equal(0, plays);
+        blocked = false;
+        await Request(true);
+        Assert.Equal(1, seeks);
+        Assert.Equal(0, plays);
+        blocked = false;
+        await Request(false);
+        Assert.Equal(2, seeks);
+        Assert.Equal(1, plays);
+    }
+
+    [Fact]
+    public void MissingPrimaryFallsThroughToLocateVideoAndClearsCompanionRetry()
+    {
+        var stage = new Probe().Stage;
+        stage.RecordingRebinding = true;
+        stage.LoadFailed(new IOException(), "Could not reload the preview.");
+        Assert.NotNull(stage.RecordingRetryReason);
+
+        Assert.False(stage.TryReportLoadFailure(new RecordingSourceMissingException("primary", "0007"), "primary"));
+        Assert.False(stage.RecordingRebinding);
+        Assert.Null(stage.RecordingRetryReason);
     }
 
     [Fact]

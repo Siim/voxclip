@@ -2,6 +2,7 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
+using VoxClip.Core.Services.Media;
 using VoxClip.Core.Services.Project;
 using VoxClip.Media.Pipeline;
 
@@ -31,6 +32,21 @@ public sealed partial class EditorViewModel
     internal ProjectClock? RecordingClock => state?.ProjectClock;
     internal double ProjectClockDuration => RecordingClock is { } clock ? (double)clock.TotalSamples / clock.SampleRate : project.Media.Source.DurationSeconds;
     internal double ClampProjectTime(double time) => Math.Clamp(time, 0, ProjectClockDuration);
+
+    internal async Task SeekPreviewAsync(double source, double? edited, Func<IPreviewEngine?> currentPreview,
+        Func<CancellationToken, Task<ComposeSnapshot>> captureSnapshot, Func<string?> playbackHold, CancellationToken token,
+        Func<IPreviewEngine, Task>? afterSeek = null)
+    {
+        var capturedProject = Project;
+        if (currentPreview() is not { } engine || IsReadOnly || playbackHold() is not null) return;
+        bool IsCurrent() => ReferenceEquals(capturedProject, Project) && ReferenceEquals(currentPreview(), engine) &&
+            !IsReadOnly && playbackHold() is null;
+        var snapshot = await captureSnapshot(token);
+        var time = edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration) : snapshot.Timeline.MapTime(ClampProjectTime(source));
+        if (!IsCurrent()) return;
+        await engine.SeekAsync(time, true, token);
+        if (afterSeek is not null && IsCurrent()) await afterSeek(engine);
+    }
     internal IReadOnlyList<ProjectClock.Region> RecordingRegions => RecordingClock?.Regions ?? [];
     internal bool HasSeveralRecordings => RecordingRegions.Count > 1;
     internal ProjectClock.Region? RecordingOf(int index) => index >= 0 && index < Words.Count ? RecordingClock?.RegionOf(Words[index].Id) : null;
@@ -176,6 +192,18 @@ public sealed partial class EditorViewModel
 
     internal string? PlaybackRecordingReason => RecordingRenderReason(state?.ActiveClipId);
 
+    private string? recordingTransportHold;
+    internal string? RecordingTransportHold => PlaybackRecordingReason ?? recordingTransportHold;
+
+    internal void SetRecordingTransportHold(string? reason)
+    {
+        if (recordingTransportHold == reason) return;
+        recordingTransportHold = reason;
+        OnPropertyChanged(nameof(RecordingTransportHold));
+        OnPropertyChanged(nameof(TimelinePlayRangeReason));
+        OnPropertyChanged(nameof(CanPreviewCut));
+    }
+
     internal string? RecordingRenderReason(string? clipId)
     {
         if (RecordingClock is not { } clock || state is null ||
@@ -202,6 +230,10 @@ public sealed partial class EditorViewModel
 
     internal string? ResolvedRecordingPath(MediaReference source) =>
         recordingMedia is not null && recordingMedia.TryGetValue(source, out var resolution) ? resolution.Path : null;
+
+    internal bool RecordingBindingChanged(IReadOnlyList<RecordingRenderSource> sources) => recordingMedia is not null &&
+        sources.Any(source => source.ContentKey != project.Media.Source.ContentKey &&
+            RecordingReference(source.ContentKey) is { } reference && ResolvedRecordingPath(reference) != source.Path);
 
     internal string? RecordingLocateDisabledReason(string key)
     {
@@ -558,15 +590,20 @@ public sealed partial class EditorViewModel
         if (!HasSeveralRecordings || RecordingClock is not { } clock) return null;
         if (!wholeScope && clipId is null && HasSelection)
         {
-            var selectedRegions = Enumerable.Range(SelectionStart, SelectionEnd - SelectionStart + 1).Select(RecordingOf)
-                .OfType<ProjectClock.Region>().Where(region => region.Prefix.Length > 0).Distinct().ToArray();
-            var selected = selectedRegions.FirstOrDefault(region => RecordingUnavailable(region.Key) is not null) ?? selectedRegions.FirstOrDefault();
+            var selected = VoiceRegion(Enumerable.Range(SelectionStart, SelectionEnd - SelectionStart + 1)
+                .Select(RecordingOf).OfType<ProjectClock.Region>().Distinct());
             if (selected is not null) return selected;
         }
         var clip = clipId is null ? ActiveClip : state?.Clips.FirstOrDefault(candidate => candidate.Id == clipId);
-        var regions = clip is null && wholeScope ? clock.Regions.Skip(1) : clip?.PlayParts.Select(part => clock.RegionOf(part.StartWordId))
-            .OfType<ProjectClock.Region>().Where(region => region.Prefix.Length > 0);
-        return regions?.FirstOrDefault(region => RecordingUnavailable(region.Key) is not null) ?? regions?.FirstOrDefault();
+        if (clip is not null) return VoiceRegion(clip.PlayParts.Select(part => clock.RegionOf(part.StartWordId)).OfType<ProjectClock.Region>());
+        return clipId is null ? VoiceRegion(wholeScope ? clock.Regions : clock.Regions.Take(1)) : null;
+
+        ProjectClock.Region? VoiceRegion(IEnumerable<ProjectClock.Region> candidates)
+        {
+            var regions = candidates.Where(region => region.Prefix.Length > 0).ToArray();
+            return regions.FirstOrDefault(region => RecordingUnavailable(region.Key) is not null)
+                ?? regions.FirstOrDefault();
+        }
     }
 
     internal string? RecordingVoiceReason(string? clipId = null, bool wholeScope = false) => RecordingVoiceRegion(clipId, wholeScope) is { } other

@@ -28,6 +28,13 @@ internal sealed class PlaybackToggle
         await SettleAsync();
     }
 
+    internal static async Task PlayWhenReadyAsync(Func<bool> canPlay, Func<Task> seek, Func<Task> play)
+    {
+        if (!canPlay()) return;
+        await seek();
+        if (canPlay()) await play();
+    }
+
     private async Task SettleAsync()
     {
         Task pending;

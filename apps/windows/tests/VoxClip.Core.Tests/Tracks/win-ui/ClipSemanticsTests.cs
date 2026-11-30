@@ -1,10 +1,12 @@
 #if WIN_UI_TESTS
 using System.Text.Json.Nodes;
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
+using VoxClip.Core.Services.Media;
 using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.VoiceLab;
 using VoxClip.Media.Pipeline;
@@ -180,6 +182,309 @@ public sealed class ClipSemanticsTests
     }
 
     [Fact]
+    public async Task ChangedPrimaryUsesTheExistingMissingVideoFlowNotTheCompanionHold()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var directory = new TempRecordingDirectory();
+        var (project, path, companionSource) = await RecordingRefreshFixtureAsync(directory.Path, ct);
+        var source = project.Media.Source with { RelativePath = "original/0007.mp4" };
+        var primary = project.Edits.Clips.Single();
+        var companion = primary with { Id = "companion", StartWordId = "r2.w1", EndWordId = "r2.w7" };
+        var model = new EditorViewModel(project with
+        {
+            Media = project.Media with { Source = source },
+            Edits = project.Edits with { Clips = [primary, companion], ActiveClipId = primary.Id },
+        });
+        model.MakeIt.Services = new VoxClip.Core.Tests.Tracks.WinUi.MakeItPostableTests.Stub().Services();
+        var store = new ProjectStore();
+        var stage = new PreviewStageState((_, _, _) => { }, _ => { });
+        RecordingRenderSource[] primaryBinding = [new(source.ContentKey, "0007", source.AbsolutePath, 0, 48000, 0, 0)];
+        RecordingRenderSource[] companionBinding = [new(companionSource.ContentKey, "0010", companionSource.AbsolutePath, 0, 48000, 0, 0)];
+        string? PlayHold(RecordingRenderSource[] binding) =>
+            stage.RecordingPlaybackHold(model.PlaybackRecordingReason, model.RecordingBindingChanged(binding));
+        await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
+        Assert.Null(PlayHold(primaryBinding));
+        var original = Path.Combine(directory.Path, source.RelativePath!);
+        Directory.CreateDirectory(Path.GetDirectoryName(original)!);
+        File.Move(source.AbsolutePath, original + ".waiting");
+        await File.WriteAllBytesAsync(source.AbsolutePath, "replacement"u8.ToArray(), ct);
+        await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
+
+        Assert.True(model.RecordingOffersLocate(source.ContentKey));
+        Assert.Null(PlayHold(primaryBinding));
+        Assert.Null(model.ExportBlocked(false, false, primary.Id));
+        Assert.Null(model.MakeItRecordingReason(primary.Id));
+        Assert.Null(model.RecordingVoiceReason(primary.Id, wholeScope: true));
+        Assert.False(model.TryReportMissingPreviewRecording(new RecordingSourceMissingException(source.ContentKey, "0007")));
+        Assert.Null(model.ExportBlocked(false, false, companion.Id));
+        Assert.True(model.CanMakeItPostable(companion.Id));
+        Assert.True(model.Apply(new EditOperation.SetActiveClip(companion.Id)));
+        Assert.Null(PlayHold(companionBinding));
+        Assert.Equal(companionSource.AbsolutePath, await ExportSource(companion.Id));
+
+        File.Move(original + ".waiting", original);
+        await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
+        Assert.Equal(original, model.ResolvedRecordingPath(source));
+        Assert.False(model.RecordingOffersLocate(source.ContentKey));
+        Assert.True(model.Apply(new EditOperation.SetActiveClip(primary.Id)));
+        Assert.Null(PlayHold(primaryBinding));
+        Assert.Null(model.ExportBlocked(false, false, primary.Id));
+        Assert.True(model.CanMakeItPostable(primary.Id));
+        Assert.Equal(original, await ExportSource(primary.Id));
+
+        async Task<string> ExportSource(string id)
+        {
+            var route = new ExportDialogRouting(model, id, 0, 0, 0, false, directory.Path, "{clip}");
+            var job = await route.JobAsync(route.Targets.Single(), async (scopedProject, state, token) =>
+            {
+                var media = MediaInfo.FromReference(source);
+                var compose = new ComposeSnapshot(media, ExportRenderInput.Plan(media, state), null, new(new(320, 180), 30, 500_000));
+                var resolutions = await model.RefreshRecordingMediaAsync(store, path, media.Path, token, scopedProject);
+                return await RecordingRendering.BindAsync(scopedProject, compose, store, path, token, resolutions);
+            }, ct);
+            using var reads = await route.OpenSourcesAsync(job.Snapshot, store, ct);
+            return Assert.Single(job.Snapshot.SpanSources.Select(recording => recording.Path).Distinct());
+        }
+    }
+
+    [Fact]
+    public void APreviewRebindDisablesRangeAndCutPlaybackWithoutRemovingTheSelection()
+    {
+        var model = RecordingOpening();
+        model.Select(model.Index("w2"));
+        model.Select(model.Index("w4"), extend: true);
+        Assert.True(model.CanPreviewCut);
+        Assert.Null(model.TimelinePlayRangeReason);
+
+        const string reason = "Rebinding the original recording…";
+        model.SetRecordingTransportHold(reason);
+        Assert.Equal(reason, model.TimelinePlayRangeReason);
+        Assert.False(model.CanPreviewCut);
+        Assert.Null(model.PreviewCutRange());
+        Assert.False(model.PlayTimelineRange());
+        Assert.True(model.HasSelection);
+
+        model.SetRecordingTransportHold(null);
+        Assert.True(model.CanPreviewCut);
+        Assert.Null(model.TimelinePlayRangeReason);
+    }
+
+    [Fact]
+    public async Task ResolvedPreviewPathChangeHoldsPlaybackThroughFailureAndRetry()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var directory = new TempRecordingDirectory();
+        var (project, path, companion) = await RecordingRefreshFixtureAsync(directory.Path, ct);
+        var source = companion with { RelativePath = "relocated/0010.mp4" };
+        var model = new EditorViewModel(project with { Media = project.Media with { AdditionalSources = [source] } });
+        var store = new ProjectStore();
+        var primaryPath = project.Media.Source.AbsolutePath;
+        var stage = new PreviewStageState((_, _, _) => { }, _ => { }) { ShowsPlayer = false };
+        var initialSource = new RecordingRenderSource(source.ContentKey, "0010", source.AbsolutePath, 0, 48000, 0, 0);
+        RecordingRenderSource[] bound = [initialSource];
+        await model.RefreshRecordingMediaAsync(store, path, primaryPath, ct);
+        string? Hold() => stage.RecordingPlaybackHold(model.PlaybackRecordingReason, model.RecordingBindingChanged(bound));
+        Assert.Null(Hold());
+
+        var relocated = Path.Combine(directory.Path, source.RelativePath!);
+        Directory.CreateDirectory(Path.GetDirectoryName(relocated)!);
+        File.Move(source.AbsolutePath, relocated);
+        await model.RefreshRecordingMediaAsync(store, path, primaryPath, ct);
+        Assert.False(model.RecordingOffersLocate(source.ContentKey));
+        Assert.Equal("Rebinding the original recording…", Hold());
+
+        stage.RecordingRebinding = true;
+        bound = [];
+        const string failure = "Could not reload the preview. Your edits are saved.";
+        stage.LoadFailed(new IOException(), failure);
+        Assert.Null(stage.StagePreviewError);
+        Assert.Equal(failure, stage.RecordingRetryReason);
+        Assert.Equal(failure, Hold());
+        var revision = model.RecordingMediaRevision;
+        await model.RefreshRecordingMediaAsync(store, path, primaryPath, ct);
+        Assert.Equal(revision, model.RecordingMediaRevision);
+        Assert.Equal(failure, stage.RecordingRetryReason);
+
+        stage.Cleared();
+        Assert.Equal(failure, Hold());
+        bound = [initialSource with { Path = relocated }];
+        stage.ClearRecordingRetry();
+        Assert.Null(Hold());
+        Assert.Null(stage.RecordingRetryReason);
+    }
+
+    [Fact]
+    public async Task ACompanionThatReturnsAfterBindingFailsStillOffersReloadPreview()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var directory = new TempRecordingDirectory();
+        var (project, path, companion) = await RecordingRefreshFixtureAsync(directory.Path, ct);
+        var source = companion with { RelativePath = "relocated/0010.mp4" };
+        var model = new EditorViewModel(project with { Media = project.Media with { AdditionalSources = [source] } });
+        var store = new ProjectStore();
+        var media = MediaInfo.FromReference(project.Media.Source);
+        var clock = ProjectClock.Build(model.Project);
+        var region = clock.Regions.Single(region => region.Key == source.ContentKey);
+        var plan = new EditPlan(clock.SampleRate, clock.TotalSamples, [], [new(region.OffsetSamples, region.EndSample)], region.DurationSamples, []);
+        var snapshot = new ComposeSnapshot(media, plan, null, new(new(320, 180), 30, 500_000));
+        Task<ComposeSnapshot> Bind() => RecordingRendering.BindAsync(model.Project, snapshot, store, path, ct);
+        var original = await Bind();
+
+        var relocated = Path.Combine(directory.Path, source.RelativePath!);
+        Directory.CreateDirectory(Path.GetDirectoryName(relocated)!);
+        File.Move(source.AbsolutePath, relocated);
+        await model.RefreshRecordingMediaAsync(store, path, media.Path, ct);
+        Assert.True(model.RecordingBindingChanged(original.SpanSources));
+
+        File.Delete(relocated);
+        var failure = await Assert.ThrowsAsync<RecordingSourceMissingException>(Bind);
+        var stage = new PreviewStageState((_, _, _) => { }, _ => { });
+        Assert.True(stage.TryReportMissingRecording(model, failure));
+        await File.WriteAllBytesAsync(relocated, "original"u8.ToArray(), ct);
+        var revision = model.RecordingMediaRevision;
+        await model.RefreshRecordingMediaAsync(store, path, media.Path, ct);
+        Assert.Equal(revision, model.RecordingMediaRevision);
+        Assert.False(model.RecordingOffersLocate(source.ContentKey));
+        Assert.Equal(failure.Message, stage.RecordingRetryReason);
+        Assert.Equal(failure.Message, stage.RecordingPlaybackHold(model.PlaybackRecordingReason, false));
+
+        stage.Cleared();
+        Assert.Equal(failure.Message, stage.RecordingRetryReason);
+        var rebound = await Bind();
+        stage.ClearRecordingRetry();
+        Assert.Null(stage.RecordingRetryReason);
+        Assert.Null(stage.RecordingPlaybackHold(model.PlaybackRecordingReason, model.RecordingBindingChanged(rebound.SpanSources)));
+    }
+
+    [Theory]
+    [InlineData("held scope")]
+    [InlineData("healthy scope")]
+    [InlineData("new hold")]
+    [InlineData("new engine")]
+    [InlineData("unchanged")]
+    public async Task SeekAndPlayOnlyReachesTheCurrentPlayableScopeAndEngine(string change)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var directory = new TempRecordingDirectory();
+        var (project, path, source) = await RecordingRefreshFixtureAsync(directory.Path, ct);
+        var primary = project.Edits.Clips.Single();
+        var companion = new ClipRange("companion", "r2.w1", "r2.w7", null, ClipOrigin.Manual, null, null, false);
+        var model = new EditorViewModel(project with { Edits = project.Edits with { Clips = [primary, companion] } });
+        var media = MediaInfo.FromReference(project.Media.Source);
+        var store = new ProjectStore();
+        if (change == "new hold") Assert.True(model.SetScope(companion.Id));
+        else if (change != "healthy scope") File.Delete(source.AbsolutePath);
+        await model.RefreshRecordingMediaAsync(store, path, media.Path, ct);
+        if (change is not ("new hold" or "healthy scope")) Assert.NotNull(model.RecordingUnavailable(source.ContentKey));
+        Assert.Null(model.PlaybackRecordingReason);
+
+        var snapshot = new ComposeSnapshot(media, TimelineLayout.Plan(model), null, new(new(320, 180), 30, 500_000));
+        var pending = new TaskCompletionSource<ComposeSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var original = new SeekPreview();
+        var current = original;
+        var seek = model.SeekPreviewAsync(0, 0.5, () => current, _ => pending.Task, () => model.PlaybackRecordingReason, ct,
+            engine => engine.PlayAsync(ct));
+        Assert.False(seek.IsCompleted);
+        if (change == "held scope")
+        {
+            Assert.True(model.SetScope(companion.Id));
+            Assert.NotNull(model.PlaybackRecordingReason);
+        }
+        if (change == "healthy scope")
+        {
+            Assert.True(model.SetScope(companion.Id));
+            Assert.Null(model.PlaybackRecordingReason);
+        }
+        if (change == "new hold")
+        {
+            File.Delete(source.AbsolutePath);
+            await model.RefreshRecordingMediaAsync(store, path, media.Path, ct);
+            Assert.NotNull(model.PlaybackRecordingReason);
+        }
+        if (change == "new engine") current = new SeekPreview();
+        pending.SetResult(snapshot);
+        await seek;
+
+        if (change == "unchanged")
+        {
+            Assert.Equal([(0.5, true)], original.Seeks);
+            Assert.Equal(1, original.Plays);
+        }
+        else
+        {
+            Assert.Empty(original.Seeks);
+            Assert.Empty(current.Seeks);
+            Assert.Equal(0, original.Plays);
+            Assert.Equal(0, current.Plays);
+        }
+    }
+
+    internal sealed class SeekPreview : IPreviewEngine
+    {
+        internal List<(double Time, bool Exact)> Seeks { get; } = [];
+        internal int Plays { get; private set; }
+        public PreviewPosition Position => new(0, 0, false);
+        public Task SeekAsync(double editedTime, bool exact, CancellationToken ct) { Seeks.Add((editedTime, exact)); return Task.CompletedTask; }
+        public Task LoadAsync(ComposeSnapshot snapshot, IProgress<MediaProgress>? progress, CancellationToken ct) => throw new NotSupportedException();
+        public Task PlayAsync(CancellationToken ct) { Plays++; return Task.CompletedTask; }
+        public Task PauseAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task UpdateSnapshotAsync(ComposeSnapshot snapshot, CancellationToken ct) => throw new NotSupportedException();
+        public Task UpdateCaptionsAsync(CaptionTrack? captions, CancellationToken ct) => throw new NotSupportedException();
+        public IAsyncEnumerable<PreviewFrame> ReadFramesAsync(CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData(false, "0010 changed on disk. Locate the original to use its words.")]
+    [InlineData(true, "0010 is missing. Locate it to use its words.")]
+    public async Task ClipRowRewriteKeepsCompanionSuggestionsUnchanged(bool missing, string locateReason)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var directory = new TempRecordingDirectory();
+        var (project, path, source) = await RecordingRefreshFixtureAsync(directory.Path, ct);
+        var primary = project.Edits.Clips.Single();
+        var companion = primary with { Id = "companion", StartWordId = "r2.w1", EndWordId = "r2.w7", Origin = ClipOrigin.Ai, Selected = false };
+        var model = new EditorViewModel(project with { Edits = project.Edits with { Clips = [primary, companion] } });
+        model.Tones = new(RewriteToneCatalog.Load(SharedResources.ResolveRoot()), () => [], _ => Task.CompletedTask);
+        var tone = model.RewriteStripItems[0];
+        var requests = new List<RewriteAsRequest>();
+        model.RewriteAsRequested += (_, request) => requests.Add(request);
+        var store = new ProjectStore();
+        await model.RefreshRecordingMediaAsync(store, path, project.Media.Source.AbsolutePath, ct);
+        const string capabilityReason = "Voice changes work on 0007's words for now. Open 0010 on its own to change its voice.";
+        AssertRewriteBlocked(capabilityReason);
+
+        if (missing) File.Delete(source.AbsolutePath);
+        else await File.WriteAllBytesAsync(source.AbsolutePath, "replacement"u8.ToArray(), ct);
+        await model.RefreshRecordingMediaAsync(store, path, project.Media.Source.AbsolutePath, ct);
+        AssertRewriteBlocked(locateReason);
+        Assert.Null(model.ClipRowRewriteReason(primary.Id));
+        Assert.Null(model.ClipRowRevoiceReason(primary.Id));
+        Assert.Equal("Use a whole-take revoice first.", model.ClipRowRevoiceReason(primary.Id, redo: true));
+        Assert.True(model.RewriteClipAs(tone, primary.Id));
+        Assert.Equal(primary.Id, Assert.Single(requests).ClipId);
+        requests.Clear();
+
+        var original = Path.Combine(directory.Path, "original-0010.mp4");
+        await File.WriteAllBytesAsync(original, "original"u8.ToArray(), ct);
+        Assert.True(await model.LocateRecordingAsync(store, source, original, path, project.Media.Source.AbsolutePath, ct));
+        AssertRewriteBlocked(capabilityReason);
+
+        void AssertRewriteBlocked(string reason)
+        {
+            var before = model.Project;
+            Assert.Equal(reason, model.ClipRowRewriteReason(companion.Id));
+            Assert.Equal(reason, model.ClipRowRevoiceReason(companion.Id));
+            Assert.Equal(reason, model.ClipRowRevoiceReason(companion.Id, redo: true));
+            Assert.False(model.RewriteClipAs(tone, companion.Id));
+            Assert.Same(before, model.Project);
+            Assert.Empty(requests);
+            Assert.Equal(companion.Id, Assert.Single(model.SuggestedClips).Id);
+            Assert.Equal(primary.Id, model.State!.ActiveClipId);
+        }
+    }
+
+    [Fact]
     public async Task BatchMakeItPostableSendsOnlySuggestionsThatCanRender()
     {
         var ct = TestContext.Current.CancellationToken;
@@ -316,15 +621,25 @@ public sealed class ClipSemanticsTests
         var sourcePath = Path.Combine(directory, "0010.mp4");
         await File.WriteAllBytesAsync(sourcePath, "original"u8.ToArray(), ct);
         var key = await new ProjectStore().ComputeContentKeyAsync(sourcePath, null, ct);
+        var primaryPath = Path.Combine(directory, "0007.mp4");
+        await File.WriteAllBytesAsync(primaryPath, "the primary"u8.ToArray(), ct);
+        var primaryKey = await new ProjectStore().ComputeContentKeyAsync(primaryPath, null, ct);
         var project = RecordingOpening().Project;
         var spoken = project.Media.SpokenSources!.Single();
         var source = project.Media.AdditionalSources!.Single(reference => reference.ContentKey == spoken.SourceKey)
             with { AbsolutePath = sourcePath, RelativePath = null, ContentKey = key, SizeBytes = 8 };
         return (project with { Media = project.Media with
         {
-            Source = project.Media.Source with { AbsolutePath = Path.Combine(directory, "0007.mp4"), RelativePath = null },
+            Source = project.Media.Source with { AbsolutePath = primaryPath, RelativePath = null, ContentKey = primaryKey, SizeBytes = 11 },
             AdditionalSources = [source], SpokenSources = [spoken with { SourceKey = key }],
         } }, Path.Combine(directory, "story.voxclip"), source);
+    }
+
+    private sealed class TempRecordingDirectory : IDisposable
+    {
+        private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("voxclip-recording-primary-");
+        public string Path => directory.FullName;
+        public void Dispose() => directory.Delete(recursive: true);
     }
 
     private sealed class RecordingStore(Func<MediaReference, string, CancellationToken, Task<RecordingMediaResolution>> check) : IProjectStore

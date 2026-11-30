@@ -765,7 +765,8 @@ internal sealed class PicturePanel : Grid
             row.Children.Add(text);
             var play = new HyperlinkButton { Content = "▶", Padding = new(0) };
             AutomationProperties.SetName(play, "Play the timed look");
-            play.Click += (_, _) => model.PlayTimedLook(look);
+            Ui.HoldRecordingPlayback(play, editor);
+            play.Click += (_, _) => { if (editor.RecordingTransportHold is null) model.PlayTimedLook(look); };
             var remove = new HyperlinkButton { Content = "Remove", Padding = new(0), IsEnabled = model.Blocked is null };
             AutomationProperties.SetName(remove, "Remove the timed look");
             remove.Click += (_, _) => model.RemoveTimedLook(look);

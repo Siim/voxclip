@@ -67,7 +67,7 @@ public sealed class TimelinePrecisionTests
     }
 
     [Fact]
-    public void AnExactEditedSeekInAStoryGoesToTheEditedTimeWherePartsTouchInReverse()
+    public async Task AnExactEditedSeekInAStoryGoesToTheEditedTimeWherePartsTouchInReverse()
     {
         // Words 25–29 play first, then words 20–24: part 2 ends on the source sample part 1 starts on, so the story's end, mapped
         // to source and back, lands on its start.
@@ -129,8 +129,15 @@ public sealed class TimelinePrecisionTests
         Assert.Contains("else SeekDisplay(displayed);", view, StringComparison.Ordinal);
         var page = File.ReadAllText(Path.Combine(AppRoot, "Pages", "EditorPage.xaml.cs"));
         Assert.Contains("SeekSourceAsync(seek.Source, seek.Edited)", page, StringComparison.Ordinal);
-        Assert.Contains("edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration)", page, StringComparison.Ordinal);
         Assert.Contains("Timeline.Position(sourceTime, position.EditedTime);", page, StringComparison.Ordinal);
+
+        var preview = new ClipSemanticsTests.SeekPreview();
+        var snapshot = new ComposeSnapshot(MediaInfo.FromReference(model.Project.Media.Source), plan, null, new(new(320, 180), 30, 500_000));
+        await model.SeekPreviewAsync(story.SourceAt(end, true), end + Frame, () => preview,
+            _ => Task.FromResult(snapshot), () => null, TestContext.Current.CancellationToken);
+        var command = Assert.Single(preview.Seeks);
+        Assert.Equal(end, command.Time, 9);
+        Assert.True(command.Exact);
     }
 
     [Fact]
