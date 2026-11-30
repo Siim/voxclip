@@ -41,6 +41,38 @@ struct RecordingMediaSnapshot: Equatable {
     let resolutions: [String: RecordingMediaResolution]
 }
 
+struct RecordingIdentityCache: Sendable {
+    private struct Candidate: Hashable, Sendable {
+        let path: String
+        let key: String
+        let expectedSize: Int64
+    }
+
+    private struct Entry: Sendable {
+        let size: Int
+        let modified: Date
+        let resolution: RecordingMediaResolution
+    }
+
+    private var entries: [Candidate: Entry] = [:]
+
+    mutating func check(_ url: URL, _ reference: MediaReference, reusing previous: Self = .init(),
+                        checking: (URL, MediaReference) -> RecordingMediaResolution) -> RecordingMediaResolution {
+        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+              let size = values.fileSize, let modified = values.contentModificationDate else { return checking(url, reference) }
+        let candidate = Candidate(path: url.path, key: reference.contentKey, expectedSize: reference.sizeBytes)
+        if let entry = previous.entries[candidate], entry.size == size, entry.modified == modified {
+            entries[candidate] = entry
+            return entry.resolution
+        }
+        let resolution = checking(url, reference)
+        if resolution != .missing { entries[candidate] = Entry(size: size, modified: modified, resolution: resolution) }
+        return resolution
+    }
+
+    mutating func remember(_ fresh: Self) { entries.merge(fresh.entries) { _, latest in latest } }
+}
+
 extension EditorModel {
     var recordingCompanions: [MediaReference] {
         let active = Set(recordingRegions.map(\.key))
@@ -81,20 +113,26 @@ extension EditorModel {
     }
 
     @discardableResult
-    func refreshRecordingMedia(for snapshot: Project? = nil) async -> [String: RecordingMediaResolution] {
+    func refreshRecordingMedia(for snapshot: Project? = nil,
+                               checking: @escaping @Sendable (URL, MediaReference) -> RecordingMediaResolution = JSONProjectStore.recordingIdentity) async -> [String: RecordingMediaResolution] {
         let inputs = RecordingMediaInputs(project: snapshot ?? project, projectURL: document.fileURL)
         guard !inputs.references.isEmpty else { return [:] }
         let isCurrent = !document.demo && inputs == recordingMediaInputs
         if isCurrent { recordingMediaRevision &+= 1 }
         let revision = recordingMediaRevision
-        let resolutions = await Task.detached(priority: .utility) {
+        let previous = recordingIdentityCache
+        let (resolutions, cache) = await Task.detached(priority: .utility) { [checking] in
+            var cache = RecordingIdentityCache()
             var resolved: [String: RecordingMediaResolution] = [:]
             for reference in inputs.references where resolved[reference.contentKey] == nil {
-                resolved[reference.contentKey] = JSONProjectStore.resolveRecording(reference, beside: inputs.primary, projectURL: inputs.projectURL)
+                resolved[reference.contentKey] = JSONProjectStore.resolveRecording(reference, beside: inputs.primary, projectURL: inputs.projectURL) { url, reference in
+                    cache.check(url, reference, reusing: previous, checking: checking)
+                }
             }
-            return resolved
+            return (resolved, cache)
         }.value
         if isCurrent, !Task.isCancelled, !isLeaving, revision == recordingMediaRevision, inputs == recordingMediaInputs {
+            recordingIdentityCache = cache
             publishRecordingMedia(resolutions, inputs: inputs)
         }
         return resolutions
@@ -256,9 +294,10 @@ extension EditorModel {
     func relinkRecording(_ region: ProjectClock.Region, to url: URL) async -> Bool {
         guard capabilities.writable, let reference = project.media.additionalSources.first(where: { $0.contentKey == region.key }) else { return false }
         let projectURL = document.fileURL
-        let (resolution, relative) = await Task.detached(priority: .userInitiated) {
-            (JSONProjectStore.recordingIdentity(at: url, matching: reference),
-             projectURL.flatMap { JSONProjectStore.relativePath(source: url, projectURL: $0) })
+        let (resolution, relative, cache) = await Task.detached(priority: .userInitiated) {
+            var cache = RecordingIdentityCache()
+            let resolution = cache.check(url, reference, checking: JSONProjectStore.recordingIdentity)
+            return (resolution, projectURL.flatMap { JSONProjectStore.relativePath(source: url, projectURL: $0) }, cache)
         }.value
         guard !Task.isCancelled, !isLeaving, capabilities.writable,
               let index = project.media.additionalSources.firstIndex(of: reference) else { return false }
@@ -270,6 +309,8 @@ extension EditorModel {
         next.media.additionalSources[index].absolutePath = url.path
         next.media.additionalSources[index].relativePath = document.fileURL == projectURL ? relative : nil
         let oldResolutions = recordingMedia?.inputs == recordingMediaInputs ? recordingMedia?.resolutions : nil
+        recordingMediaRevision &+= 1
+        recordingIdentityCache.remember(cache)
         replace(next, name: "Locate media")
         recordingImportError = nil
         if var resolutions = oldResolutions {

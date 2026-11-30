@@ -821,6 +821,7 @@ struct EditorRenderSnapshot {
     var recordingImportTask: Task<Void, Never>?
     var recordingMedia: RecordingMediaSnapshot?
     @ObservationIgnored var recordingMediaRevision = 0
+    @ObservationIgnored var recordingIdentityCache = RecordingIdentityCache()
     var recordingImportError: String?
     @ObservationIgnored var recordingTranscriptRecipient: ((Transcript) -> Void)?
     @ObservationIgnored var recordingMatchesClock: ProjectClock?

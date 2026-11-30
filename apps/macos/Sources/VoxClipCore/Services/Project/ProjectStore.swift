@@ -175,7 +175,8 @@ public actor JSONProjectStore: ProjectStore {
         resolveRecording(reference, beside: primary, projectURL: projectURL).url
     }
 
-    public static func resolveRecording(_ reference: MediaReference, beside primary: URL, projectURL: URL? = nil) -> RecordingMediaResolution {
+    public static func resolveRecording(_ reference: MediaReference, beside primary: URL, projectURL: URL? = nil,
+                                        checking: (URL, MediaReference) -> RecordingMediaResolution = recordingIdentity) -> RecordingMediaResolution {
         let original = URL(fileURLWithPath: reference.absolutePath)
         var candidates = [original]
         if let relative = reference.relativePath, let projectURL {
@@ -185,7 +186,7 @@ public actor JSONProjectStore: ProjectStore {
         var seen: Set<String> = []
         var unresolved: RecordingMediaResolution = .missing
         for candidate in candidates where seen.insert(candidate.standardizedFileURL.path).inserted {
-            switch recordingIdentity(at: candidate, matching: reference) {
+            switch checking(candidate, reference) {
             case .found: return .found(candidate)
             case .changed: unresolved = .changed
             case .missing: break
