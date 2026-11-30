@@ -180,43 +180,52 @@ public sealed class ClipSemanticsTests
     }
 
     [Fact]
-    public async Task ChangedPrimaryHoldsOnlyClipsThatUseItUntilTheOriginalResolves()
+    public async Task ChangedPrimaryUsesTheExistingMissingVideoFlowNotTheCompanionHold()
     {
         var ct = TestContext.Current.CancellationToken;
         using var directory = new TempRecordingDirectory();
-        var (project, path, _) = await RecordingRefreshFixtureAsync(directory.Path, ct);
+        var (project, path, companionSource) = await RecordingRefreshFixtureAsync(directory.Path, ct);
         var source = project.Media.Source with { RelativePath = "original/0007.mp4" };
         var primary = project.Edits.Clips.Single();
         var companion = primary with { Id = "companion", StartWordId = "r2.w1", EndWordId = "r2.w7" };
         var model = new EditorViewModel(project with
         {
-            Media = project.Media with { Source = source }, Edits = project.Edits with { Clips = [primary, companion] },
+            Media = project.Media with { Source = source },
+            Edits = project.Edits with { Clips = [primary, companion], ActiveClipId = primary.Id },
         });
         model.MakeIt.Services = new VoxClip.Core.Tests.Tracks.WinUi.MakeItPostableTests.Stub().Services();
         var store = new ProjectStore();
+        var stage = new PreviewStageState((_, _, _) => { }, _ => { });
+        RecordingRenderSource[] primaryBinding = [new(source.ContentKey, "0007", source.AbsolutePath, 0, 48000, 0, 0)];
+        RecordingRenderSource[] companionBinding = [new(companionSource.ContentKey, "0010", companionSource.AbsolutePath, 0, 48000, 0, 0)];
+        string? PlayHold(RecordingRenderSource[] binding) =>
+            stage.RecordingPlaybackHold(model.PlaybackRecordingReason, model.RecordingBindingChanged(binding));
         await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
-        Assert.Null(model.PlaybackRecordingReason);
+        Assert.Null(PlayHold(primaryBinding));
         var original = Path.Combine(directory.Path, source.RelativePath!);
         Directory.CreateDirectory(Path.GetDirectoryName(original)!);
         File.Move(source.AbsolutePath, original + ".waiting");
         await File.WriteAllBytesAsync(source.AbsolutePath, "replacement"u8.ToArray(), ct);
         await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
 
-        const string reason = "0007 changed on disk. Locate the original to use its words.";
         Assert.True(model.RecordingOffersLocate(source.ContentKey));
-        Assert.Equal(reason, model.PlaybackRecordingReason);
-        Assert.Equal(reason, model.ExportBlocked(false, false, primary.Id));
-        Assert.Equal(reason, model.MakeItRecordingReason(primary.Id));
-        Assert.False(model.MakeItPostable(primary.Id));
+        Assert.Null(PlayHold(primaryBinding));
+        Assert.Null(model.ExportBlocked(false, false, primary.Id));
+        Assert.Null(model.MakeItRecordingReason(primary.Id));
+        Assert.Null(model.RecordingVoiceReason(primary.Id, wholeScope: true));
+        Assert.False(model.TryReportMissingPreviewRecording(new RecordingSourceMissingException(source.ContentKey, "0007")));
         Assert.Null(model.ExportBlocked(false, false, companion.Id));
         Assert.True(model.CanMakeItPostable(companion.Id));
-        Assert.Equal(project.Media.AdditionalSources!.Single().AbsolutePath, await ExportSource(companion.Id));
+        Assert.True(model.Apply(new EditOperation.SetActiveClip(companion.Id)));
+        Assert.Null(PlayHold(companionBinding));
+        Assert.Equal(companionSource.AbsolutePath, await ExportSource(companion.Id));
 
         File.Move(original + ".waiting", original);
         await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
         Assert.Equal(original, model.ResolvedRecordingPath(source));
         Assert.False(model.RecordingOffersLocate(source.ContentKey));
-        Assert.Null(model.PlaybackRecordingReason);
+        Assert.True(model.Apply(new EditOperation.SetActiveClip(primary.Id)));
+        Assert.Null(PlayHold(primaryBinding));
         Assert.Null(model.ExportBlocked(false, false, primary.Id));
         Assert.True(model.CanMakeItPostable(primary.Id));
         Assert.Equal(original, await ExportSource(primary.Id));
@@ -263,21 +272,22 @@ public sealed class ClipSemanticsTests
     {
         var ct = TestContext.Current.CancellationToken;
         using var directory = new TempRecordingDirectory();
-        var (project, path, _) = await RecordingRefreshFixtureAsync(directory.Path, ct);
-        var source = project.Media.Source with { RelativePath = "relocated/0007.mp4" };
-        var model = new EditorViewModel(project with { Media = project.Media with { Source = source } });
+        var (project, path, companion) = await RecordingRefreshFixtureAsync(directory.Path, ct);
+        var source = companion with { RelativePath = "relocated/0010.mp4" };
+        var model = new EditorViewModel(project with { Media = project.Media with { AdditionalSources = [source] } });
         var store = new ProjectStore();
+        var primaryPath = project.Media.Source.AbsolutePath;
         var stage = new PreviewStageState((_, _, _) => { }, _ => { }) { ShowsPlayer = false };
-        var initialSource = new RecordingRenderSource(source.ContentKey, "0007", source.AbsolutePath, 0, 48000, 0, 0);
+        var initialSource = new RecordingRenderSource(source.ContentKey, "0010", source.AbsolutePath, 0, 48000, 0, 0);
         RecordingRenderSource[] bound = [initialSource];
-        await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
+        await model.RefreshRecordingMediaAsync(store, path, primaryPath, ct);
         string? Hold() => stage.RecordingPlaybackHold(model.PlaybackRecordingReason, model.RecordingBindingChanged(bound));
         Assert.Null(Hold());
 
         var relocated = Path.Combine(directory.Path, source.RelativePath!);
         Directory.CreateDirectory(Path.GetDirectoryName(relocated)!);
         File.Move(source.AbsolutePath, relocated);
-        await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
+        await model.RefreshRecordingMediaAsync(store, path, primaryPath, ct);
         Assert.False(model.RecordingOffersLocate(source.ContentKey));
         Assert.Equal("Rebinding the original recording…", Hold());
 
@@ -289,7 +299,7 @@ public sealed class ClipSemanticsTests
         Assert.Equal(failure, stage.RecordingRetryReason);
         Assert.Equal(failure, Hold());
         var revision = model.RecordingMediaRevision;
-        await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
+        await model.RefreshRecordingMediaAsync(store, path, primaryPath, ct);
         Assert.Equal(revision, model.RecordingMediaRevision);
         Assert.Equal(failure, stage.RecordingRetryReason);
 

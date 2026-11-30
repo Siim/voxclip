@@ -611,7 +611,6 @@ public sealed partial class EditorPage : Page
         }
         presenter = null;
         preview = null;
-        await RefreshRecordingMediaAsync(lifetime.Token);
         await UpdatePreviewAsync();
         RequestWaveform();
         UpdateExport();
