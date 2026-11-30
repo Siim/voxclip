@@ -252,9 +252,10 @@ public sealed class ClipSemanticsTests
         var model = new EditorViewModel(project with { Media = project.Media with { Source = source } });
         var store = new ProjectStore();
         var stage = new PreviewStageState((_, _, _) => { }, _ => { }) { ShowsPlayer = false };
-        var bound = new RecordingRenderSource(source.ContentKey, "0007", source.AbsolutePath, 0, 48000, 0, 0);
+        var initialSource = new RecordingRenderSource(source.ContentKey, "0007", source.AbsolutePath, 0, 48000, 0, 0);
+        RecordingRenderSource[] bound = [initialSource];
         await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
-        string? Hold() => stage.RecordingPlaybackHold(model.PlaybackRecordingReason, model.RecordingBindingChanged([bound]));
+        string? Hold() => stage.RecordingPlaybackHold(model.PlaybackRecordingReason, model.RecordingBindingChanged(bound));
         Assert.Null(Hold());
 
         var relocated = Path.Combine(directory.Path, source.RelativePath!);
@@ -265,17 +266,23 @@ public sealed class ClipSemanticsTests
         Assert.Equal("Rebinding the original recording…", Hold());
 
         stage.RecordingRebinding = true;
+        bound = [];
         const string failure = "Could not reload the preview. Your edits are saved.";
         stage.LoadFailed(new IOException(), failure);
-        Assert.Equal(failure, stage.StagePreviewError);
+        Assert.Null(stage.StagePreviewError);
+        Assert.Equal(failure, stage.RecordingRetryReason);
         Assert.Equal(failure, Hold());
+        var revision = model.RecordingMediaRevision;
+        await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
+        Assert.Equal(revision, model.RecordingMediaRevision);
+        Assert.Equal(failure, stage.RecordingRetryReason);
 
         stage.Cleared();
         Assert.Equal("Rebinding the original recording…", Hold());
-        bound = bound with { Path = relocated };
+        bound = [initialSource with { Path = relocated }];
         stage.RecordingRebinding = false;
         Assert.Null(Hold());
-        Assert.Null(stage.StagePreviewError);
+        Assert.Null(stage.RecordingRetryReason);
     }
 
     [Fact]

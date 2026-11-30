@@ -86,7 +86,11 @@ public sealed partial class EditorPage
         var line = previewStage.StagePreviewError;
         PreviewFailureLine.Text = line ?? "";
         PreviewFailurePlate.Visibility = line is null ? Visibility.Collapsed : Visibility.Visible;
-        var notice = previewStage.TranscriptPreviewError;
+        var retry = RightPane.Visibility != Visibility.Visible || !previewStage.ShowsPlayer ? previewStage.RecordingRetryReason : null;
+        TranscriptReloadPreview.Visibility = retry is null ? Visibility.Collapsed : Visibility.Visible;
+        AutomationProperties.SetHelpText(TranscriptReloadPreview, retry ?? "");
+        ToolTipService.SetToolTip(TranscriptReloadPreview, retry);
+        var notice = retry ?? previewStage.TranscriptPreviewError;
         if (notice is not null) ViewModel.Notice = notice;
         else if (transcriptPreviewNotice is not null && ViewModel.Notice == transcriptPreviewNotice) ViewModel.Notice = "";
         transcriptPreviewNotice = notice;

@@ -22,12 +22,13 @@ internal sealed class PreviewStageState(Action<LogLevel, string, string> log, Ac
     /// this current; a missing, corrupt, audio-only or demo stage has a stand-in (§5.4.4 c, e, f).</summary>
     internal bool ShowsPlayer { get; set; }
     internal bool RecordingRebinding { get; set; }
+    internal string? RecordingRetryReason => RecordingRebinding ? PreviewError : null;
 
     internal string? RecordingPlaybackHold(string? recordingReason, bool bindingChanged) => recordingReason ??
         (RecordingRebinding || bindingChanged ? PreviewError ?? "Rebinding the original recording…" : null);
 
     /// <summary>The line the stage carries over the player, with Reload Preview; the transcript's notice steps aside while it shows.</summary>
-    internal string? StagePreviewError => (ShowsPlayer || RecordingRebinding) && !string.IsNullOrEmpty(PreviewError) ? PreviewError : null;
+    internal string? StagePreviewError => ShowsPlayer && !string.IsNullOrEmpty(PreviewError) ? PreviewError : null;
 
     /// <summary>The line the transcript's notice carries instead, when the stage shows a stand-in.</summary>
     internal string? TranscriptPreviewError => !ShowsPlayer && !string.IsNullOrEmpty(PreviewError) ? PreviewError : null;

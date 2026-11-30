@@ -1311,6 +1311,7 @@ public sealed partial class EditorPage : Page
         RightColumn.MinWidth = visible ? Token("VcSizeRightColumnMin") : 0;
         RightColumn.Width = new(visible ? StoredRightWidth() ?? DefaultRightWidth() : 0);
         Timeline.ShowsTransport = true;
+        if (previewStage is not null) ShowPreviewStage();
     }
     private static double Token(string key) => (double)Application.Current.Resources[key];
     private double DefaultRightWidth() => EditorLayout.RightColumnWidth(XamlRoot?.Size.Width ?? 1280, Token("VcSizeRightColumnMin"), Token("VcSizeRightColumnMax"));
