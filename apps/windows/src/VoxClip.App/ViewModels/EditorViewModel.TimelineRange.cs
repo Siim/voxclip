@@ -327,6 +327,9 @@ public sealed partial class EditorViewModel
     /// is that part's index in play order where the timeline shows the playhead (<see cref="TimelineStory.PartAt"/>): on a part's first
     /// sample, which can end the part that touches it in the take, the source time alone can't tell them apart. On Edited
     /// (<paramref name="edited"/>) that part runs from its first kept sample to its last, as its first or last word can be cut.</summary>
+    internal bool SetTimelineRangeEdge(bool start, TimelineStory? story, bool edited) =>
+        SetExactRangeEdge(start, story?.PartAt(StoryPlayhead(story, edited), edited), edited);
+
     internal bool SetExactRangeEdge(bool start, int? part = null, bool edited = false)
     {
         if (Words.Count == 0) return false;

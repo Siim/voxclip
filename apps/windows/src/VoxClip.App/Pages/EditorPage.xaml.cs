@@ -380,7 +380,7 @@ public sealed partial class EditorPage : Page
             ViewModel.Words.FirstOrDefault(word => word.Id == active.Clip.EndWordId) is { } endWord)
             sourceTime = endWord.End;
         var changed = Math.Abs(ViewModel.SourceTime - sourceTime) > 0.02;
-        if (!ViewModel.TrySetPreviewSourceTime(sourceTime)) return;
+        if (!ViewModel.TrySetPreviewPosition(sourceTime, position.EditedTime)) return;
         PicturePositionChanged(position, changed);
         var (elapsed, total) = PreviewClockLabel.Parts(previewSpeed.Rendered(position.EditedTime), previewSpeed.Rendered(previewDuration));
         TransportElapsed.Text = elapsed;
@@ -390,7 +390,7 @@ public sealed partial class EditorPage : Page
         ToolTipService.SetToolTip(PreviewPlay, PlaybackPresentation.Hint(position.IsPlaying));
         Timeline.SetTransport(elapsed, total, position.IsPlaying);
         Timeline.SetStagedDucking(previewProject, (preview as PreviewEngine)?.MusicDuckingGainsDb, previewSpeed);
-        Timeline.Position(sourceTime, position.EditedTime);
+        Timeline.Position(sourceTime);
         viewerHost?.SetPlayback(position.EditedTime, position.IsPlaying, timelineVisible);
         CaptionDrag.Position(position.EditedTime);
         captions?.UpdatePosition(position.EditedTime, sourceTime);
@@ -651,46 +651,47 @@ public sealed partial class EditorPage : Page
     }
     private Task SeekSourceAsync(double source)
     {
-        ViewModel.SetPendingShowCutsSeek(null);
+        ViewModel.CancelShowCutsSeek();
         return SeekSourceAsync(new TimelineSeek(source, null));
     }
-    private async Task SeekSourceAsync(TimelineSeek seek)
+    private async Task PrepareSeekAsync()
     {
-        try
-        {
-            await StopRecordingAuditionAsync();
-            // Every seek is a transport action, which ends an open correction first (design §4.2).
-            await playback.EndCorrectionAsync(ViewModel);
-            if (seek.ShowCutsPosition is not null && !ReferenceEquals(ViewModel.PendingShowCutsSeek, seek)) return;
-            previewStop = null;
-            if (preview is null || ViewModel.IsReadOnly)
-            {
-                if (ViewModel.IsReadOnly) pendingStandIn = RenderUnavailableCaptionsAsync();
-                return;
-            }
-            await SourceTransportAsync(token => SeekSourceCoreAsync(seek, token));
-        }
-        finally { ViewModel.CompleteShowCutsSeek(seek); }
+        await StopRecordingAuditionAsync();
+        // Every seek is a transport action, which ends an open correction first (design §4.2).
+        await playback.EndCorrectionAsync(ViewModel);
     }
+    private Task SeekSourceAsync(TimelineSeek seek) => ViewModel.RunTimelineSeekAsync(seek, PrepareSeekAsync, async () =>
+    {
+        previewStop = null;
+        if (preview is null || ViewModel.IsReadOnly)
+        {
+            if (ViewModel.IsReadOnly) pendingStandIn = RenderUnavailableCaptionsAsync();
+            return null;
+        }
+        double? completed = null;
+        await SourceTransportAsync(async token => { completed = await SeekSourceCoreAsync(seek, token); });
+        return completed;
+    });
     private Task SeekSourceCoreAsync(double source, CancellationToken token) => SeekSourceCoreAsync(new TimelineSeek(source, null), token);
 
-    private async Task SeekSourceCoreAsync(TimelineSeek seek, CancellationToken token)
+    private async Task<double?> SeekSourceCoreAsync(TimelineSeek seek, CancellationToken token)
     {
         var (source, edited, showCutsPosition) = seek;
-        if (showCutsPosition is { } position)
+        if (showCutsPosition is not null)
         {
-            if (preview is null || ViewModel.IsReadOnly || !ViewModel.IsStoryClip || loadedSnapshot is not { } installed ||
-                !ReferenceEquals(previewProject, ViewModel.Project) || !ReferenceEquals(ViewModel.PendingShowCutsSeek, seek)) return;
+            if (preview is not { } engine || ViewModel.IsReadOnly || !ViewModel.IsStoryClip || loadedSnapshot is not { } installed ||
+                !ReferenceEquals(previewProject, ViewModel.Project)) return null;
             var story = new TimelineStory(ViewModel, installed.Plan, installed.Timeline);
-            if (Math.Abs(story.SourceAt(position, false) - source) > 1 / installed.Timeline.SampleRate) return;
-            await preview.SeekAsync(story.PreviewSeekTime(seek), true, token);
-            return;
+            if (ViewModel.ResolveShowCutsSeek(seek, story) is not { } target) return null;
+            await engine.SeekAsync(target, true, token);
+            return target;
         }
         var snapshot = await SnapshotAsync(token);
         // An exact Edited seek in a story goes to its edited time: mapped back through source, the end of a part can land on
         // another part that starts on the same sample (the story's end would wrap to 0). End is past every clock and lands on its end.
         var time = edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration) : snapshot.Timeline.MapTime(ViewModel.ClampProjectTime(source));
         if (preview is not null && !ViewModel.IsReadOnly) await preview.SeekAsync(time, true, token);
+        return null;
     }
     private async Task RunAsync(Func<Task> action, string label)
     {

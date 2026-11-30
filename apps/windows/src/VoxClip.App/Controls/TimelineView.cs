@@ -74,8 +74,7 @@ public sealed partial class TimelineView : UserControl
     internal event EventHandler<TimelineSeek>? SeekRequested;
     /// <summary>The story's edited time of the last exact seek or preview position, which places the playhead where one source
     /// sample ends one part and starts another (<see cref="TimelineStory.Playhead"/>).</summary>
-    private double? editedPlayhead;
-    private double? ShowCutsPlayhead => model?.PendingShowCutsSeek?.ShowCutsPosition;
+    private double? ShowCutsPlayhead => model?.ShowCutsPlayhead;
     public event EventHandler? PlayRequested;
     private bool edited = true;
     private bool Edited => edited;
@@ -493,7 +492,7 @@ public sealed partial class TimelineView : UserControl
     {
         if (model is not null) { model.Changed -= Changed; model.SelectionChanged -= SelectionChanged; model.PropertyChanged -= PropertyChanged; model.AskClaudeChanged -= AskClaudeChanged; model.CutEdgesChanged -= CutEdgesChanged; }
         disposed = true; CancelTrim(); EndTimelineCapture(); ResetItemAudio(); itemPeers.Children.Clear(); itemNodes.Clear(); ClearFilmstrip(); waveformRequest?.Cancel();
-        model?.SetPendingShowCutsSeek(null);
+        model?.CancelShowCutsSeek();
         model = null; plan = null; envelope = null; captionPages = []; captionCues = []; captionSnapshot = null; storyRendering = null; story = null;
         scene.Tiles.Clear(); geometryCache.Clear(); attachedSource = null;
         animation.Stop(); Ui.EffectsChanged -= EffectsChanged;
@@ -540,7 +539,7 @@ public sealed partial class TimelineView : UserControl
     private double ToDisplay(double source) => story?.Display(source, Edited) ?? (Edited && plan is not null ? plan.MapTime(source) : source);
     /// <summary>Where the playhead stands on the axis: in a story where the last exact seek's or the preview's edited time plays it
     /// (<see cref="TimelineStory.Playhead"/>), else where the source time shows.</summary>
-    private double DisplayedPlayhead => model is null ? 0 : story?.Playhead(model.SourceTime, Edited, editedPlayhead, ShowCutsPlayhead) ?? ToDisplay(model.SourceTime);
+    private double DisplayedPlayhead => model is null ? 0 : story is { } active ? model.StoryPlayhead(active, Edited) : ToDisplay(model.SourceTime);
     private double FromDisplay(double displayed) => story?.SourceAt(displayed, Edited) ?? (Edited && plan is not null ? plan.SourceTime(displayed) : displayed);
     private (double Start, double End)? ClipBounds()
     {
@@ -586,12 +585,11 @@ public sealed partial class TimelineView : UserControl
         RefreshCues();
         Draw();
     }
-    /// <summary>Moves the playhead to <paramref name="source"/>; <paramref name="edited"/> is the preview's edited time there.</summary>
-    public void Position(double source, double? edited = null)
+    /// <summary>Moves the playhead to <paramref name="source"/>.</summary>
+    public void Position(double source)
     {
         if (model is null || plan is null || !double.IsFinite(source)) return;
-        if (edited is not null) editedPlayhead = edited;
-        frame.ComputePlayhead(viewport, plan, view, frameWidth, source, Edited, story, editedPlayhead, ShowCutsPlayhead);
+        frame.ComputePlayhead(viewport, plan, view, frameWidth, source, Edited, story, model.TimelineEditedTime, ShowCutsPlayhead);
         MovePlayhead();
     }
 
@@ -606,9 +604,7 @@ public sealed partial class TimelineView : UserControl
         if (model is null || renderingBlocked || model.IsReadOnly || !double.IsFinite(source)) return;
         source = model.ClampProjectTime(source);
         var seek = new TimelineSeek(source, edited, showCutsPosition);
-        editedPlayhead = edited;
-        model.SetPendingShowCutsSeek(seek);
-        model.SourceTime = source;
+        model.BeginTimelineSeek(seek);
         Position(source);
         SeekRequested?.Invoke(this, seek);
     }
@@ -1374,7 +1370,7 @@ public sealed partial class TimelineView : UserControl
         if (model is null || plan is null) return;
         frameWidth = track.ActualWidth;
         frame.Compute(viewport, scene, plan, rendered, view, frameWidth, source ?? model.SourceTime, Edited,
-            trimming, trimStart, trimId, trimFirst, trimLast, !model.IsReadOnly && !model.Busy, pointer, story, editedPlayhead, ShowCutsPlayhead);
+            trimming, trimStart, trimId, trimFirst, trimLast, !model.IsReadOnly && !model.Busy, pointer, story, model.TimelineEditedTime, ShowCutsPlayhead);
         trimFirst = frame.First; trimLast = frame.Last;
         retained.Move(view);
         viewportTransform.ScaleX = frame.Scale;

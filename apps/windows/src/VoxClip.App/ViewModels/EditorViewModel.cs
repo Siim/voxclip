@@ -237,15 +237,43 @@ public sealed partial class EditorViewModel : ObservableObject
     public bool HasSelection => SelectionStart >= 0 && SelectionEnd < Words.Count;
     public double SourceTime { get => sourceTime; set { if (SetProperty(ref sourceTime, value)) OnPropertyChanged(nameof(TimeLabel)); } }
     private (Project Project, TimelineSeek Seek)? pendingShowCutsSeek;
-    internal TimelineSeek? PendingShowCutsSeek => pendingShowCutsSeek is { } pending && ReferenceEquals(pending.Project, Project) ? pending.Seek : null;
-    internal void SetPendingShowCutsSeek(TimelineSeek? seek) => pendingShowCutsSeek = seek?.ShowCutsPosition is not null ? (Project, seek) : null;
-    internal void CompleteShowCutsSeek(TimelineSeek seek)
+    private TimelineSeek? PendingShowCutsSeek => pendingShowCutsSeek is { } pending && ReferenceEquals(pending.Project, Project) ? pending.Seek : null;
+    internal double? ShowCutsPlayhead => PendingShowCutsSeek?.ShowCutsPosition;
+    internal double? TimelineEditedTime { get; private set; }
+    internal double StoryPlayhead(TimelineStory story, bool edited) => story.Playhead(SourceTime, edited, TimelineEditedTime, ShowCutsPlayhead);
+    internal void CancelShowCutsSeek() => pendingShowCutsSeek = null;
+    internal void BeginTimelineSeek(TimelineSeek seek)
     {
-        if (ReferenceEquals(pendingShowCutsSeek?.Seek, seek)) pendingShowCutsSeek = null;
+        pendingShowCutsSeek = seek.ShowCutsPosition is not null ? (Project, seek) : null;
+        TimelineEditedTime = seek.Edited;
+        SourceTime = seek.Source;
     }
-    internal bool TrySetPreviewSourceTime(double source)
+    internal double? ResolveShowCutsSeek(TimelineSeek seek, TimelineStory story)
+    {
+        if (!ReferenceEquals(PendingShowCutsSeek, seek) || seek.ShowCutsPosition is not { } position || story.PreviewClock is not { } clock)
+            return null;
+        if (seek.Edited != double.PositiveInfinity && Math.Abs(story.SourceAt(position, false) - seek.Source) > 1 / clock.SampleRate)
+            return null;
+        return story.PreviewSeekTime(seek);
+    }
+    internal async Task RunTimelineSeekAsync(TimelineSeek seek, Func<Task> prepare, Func<Task<double?>> seekPreview)
+    {
+        try
+        {
+            await prepare();
+            if (seek.ShowCutsPosition is not null && !ReferenceEquals(PendingShowCutsSeek, seek)) return;
+            var edited = await seekPreview();
+            if (edited is not null && ReferenceEquals(PendingShowCutsSeek, seek)) TimelineEditedTime = edited;
+        }
+        finally
+        {
+            if (ReferenceEquals(pendingShowCutsSeek?.Seek, seek)) CancelShowCutsSeek();
+        }
+    }
+    internal bool TrySetPreviewPosition(double source, double edited)
     {
         if (PendingShowCutsSeek is not null) return false;
+        TimelineEditedTime = edited;
         SourceTime = source;
         return true;
     }
