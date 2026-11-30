@@ -66,13 +66,15 @@ enum StoryClips {
             }
             if clip.parts != nil { try validatePlacement(clip, project: project, words: words) }
         }
-        for clip in project.ai.results.flatMap(\.clips) {
-            try ProjectValidation.text(clip.notInTake, max: 200)
-            if let parts = clip.parts {
-                let ranges = indices(parts.map { ($0.startWordId, $0.endWordId) }, words: words)
-                try ProjectValidation.require((2...12).contains(parts.count) && ranges != nil, "Invalid AI clip parts")
-                if clock.regions.count > 1 {
-                    try ProjectValidation.require(parts.allSatisfy { clock.containsRange(startWordId: $0.startWordId, endWordId: $0.endWordId) }, "A part comes from one recording.")
+        for (resultIndex, result) in project.ai.results.enumerated() {
+            for (clipIndex, clip) in result.clips.enumerated() {
+                try ProjectValidation.text(clip.notInTake, max: 200, at: "ai/results/\(resultIndex)/clips/\(clipIndex)/notInTake")
+                if let parts = clip.parts {
+                    let ranges = indices(parts.map { ($0.startWordId, $0.endWordId) }, words: words)
+                    try ProjectValidation.require((2...12).contains(parts.count) && ranges != nil, "Invalid AI clip parts")
+                    if clock.regions.count > 1 {
+                        try ProjectValidation.require(parts.allSatisfy { clock.containsRange(startWordId: $0.startWordId, endWordId: $0.endWordId) }, "A part comes from one recording.")
+                    }
                 }
             }
         }
