@@ -71,8 +71,9 @@ private actor MatrixSettings: SettingsStore {
         waiter?.result.resume(returning: matched)
     }
     /// Sends the report and returns once the model has handled it: a no-op frame after it is taken only then.
-    func report() async {
-        await deliver(.time(edited: editedTime, source: timeline?.sourceTime(editedTime) ?? editedTime))
+    func report(at time: Double? = nil) async {
+        let time = time ?? editedTime
+        await deliver(.time(edited: time, source: timeline?.sourceTime(time) ?? time))
         await deliver(.frame(PreviewFrame(size: PixelSize(width: 1, height: 1), rgba: Data(count: 4), time: editedTime)))
     }
     private func deliver(_ event: PreviewEvent) async {
@@ -643,6 +644,43 @@ private struct MatrixPart {
         #expect(!engine.isPlaying)
         #expect(model.previewStop == nil)
         if interruption == "new seek" { #expect(model.playhead == 4) }
+    }
+
+    @Test func playRangeStopsAtOutInsideARestoredCut() async throws {
+        let engine = MatrixPreview()
+        var base = try project()
+        base.edits = ProjectEdits()
+        let model = EditorModel(document: VoxClipDocument(project: base, demo: true), app: try app(), preview: engine)
+        defer { model.close() }
+        await model.start()
+        model.apply(.cutSelection(ids: ["t15"]), name: "Cut word")
+        await model.waitForPendingPreviewForAudit()
+        let cut = try #require(engine.installedTimeline)
+        let pieces = TimelinePieces(cut).pieces(on: .source)
+        let before = try #require(pieces.last { $0.source.upperBound < 15.4 })
+        let after = try #require(pieces.first { $0.source.lowerBound > 15.4 })
+        let gap = after.source.lowerBound - before.source.upperBound
+        let out = before.source.upperBound + gap * 0.4
+        let seek = engine.seeks + 1
+        model.apply(.restoreSelection(ids: ["t15"]), name: "Restore word")
+        let restored = try #require(model.renderTimeline)
+        model.timelineRange = TimelineRange(recording: nil, start: before.source.upperBound - 1, end: out)
+        engine.beforeUpdate = { [weak engine, weak model] in
+            guard let engine, let model else { return }
+            model.playTimelineRange()
+            try #require(await engine.waitForSeek(seek))
+            await engine.report()
+            #expect(engine.isPlaying)
+        }
+        await model.waitForPendingPreviewForAudit()
+        try #require(engine.installedTimeline == restored)
+
+        let between = before.source.upperBound + gap * 0.2
+        await engine.report(at: restored.mapTime(between))
+        #expect(engine.isPlaying)
+        await engine.report(at: restored.mapEndTime(out))
+        #expect(!engine.isPlaying)
+        #expect(model.previewStop == nil)
     }
 
     @Test(arguments: [true, false])

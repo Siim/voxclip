@@ -526,6 +526,7 @@ public struct PreviewFrame: Sendable, Equatable {
     func load(_ request: RenderRequest) async throws
     func update(_ request: RenderRequest) async throws
     func seek(to editedTime: Double, exact: Bool) async throws
+    func seek(to editedTime: Double, on timeline: RenderTimeline, exact: Bool) async throws
     func play()
     func pause()
     func close()
@@ -533,4 +534,8 @@ public struct PreviewFrame: Sendable, Equatable {
 
 public extension PreviewEngine {
     var installedTimeline: RenderTimeline? { nil }
+    func seek(to editedTime: Double, on timeline: RenderTimeline, exact: Bool) async throws {
+        let target = timeline.seekTime(editedTime, on: installedTimeline ?? timeline)
+        try await seek(to: target, exact: exact)
+    }
 }

@@ -4,6 +4,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 ## 0.1.0 - Unreleased
 
+- On Mac, clicking inside a just-restored cut lands at the clicked moment when the preview catches up, and Play Range keeps its start and Out while the preview updates.
 - On Windows, Esc after a scrub restores the exact range without shifting an edge.
 - On Windows, Show cuts clicks and I/O stay in the intended story part while the preview catches up after an edit.
 - On Mac, clicks and Home or End seek to the intended moment immediately, even while the preview catches up after a cut.

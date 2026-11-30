@@ -53,8 +53,9 @@ struct EditorRenderSnapshot {
     }
     /// Where Play range, P or an Ask Claude row's ▶ stops, on the output (Edited) clock: the take time after a story
     /// part can play before an earlier one, so Out is where its end plays (`mapEndTime`). Space and every seek end it.
-    var previewStop: Double? { didSet { previewStopArmed = false; previewStopClock = nil } }
+    var previewStop: Double? { didSet { previewStopArmed = false; previewStopClock = nil; previewStopOrigin = nil } }
     @ObservationIgnored private var previewStopClock: RenderTimeline?
+    @ObservationIgnored private var previewStopOrigin: (timeline: RenderTimeline, time: Double)?
     /// Whether playback has reported a time before `previewStop`: only then does reaching it stop, so a time
     /// queued from before the seek can't end the range at once.
     @ObservationIgnored var previewStopArmed = false
@@ -1758,17 +1759,14 @@ struct EditorRenderSnapshot {
         Task { [weak self] in
             guard let self, isCurrentSeek(intent) else { return }
             let installed = preview.installedTimeline ?? origin
-            let target = origin.seekTime(edited, on: installed)
             do {
-                try await preview.seek(to: target, exact: true)
+                try await preview.seek(to: edited, on: origin, exact: true)
                 guard isCurrentSeek(intent) else { return }
                 let current = preview.installedTimeline ?? installed
-                playhead = current == installed ? target : preview.editedTime
+                if current == installed { playhead = origin.seekTime(edited, on: installed) }
+                else { playhead = preview.editedTime }
                 sourceTime = current == origin && current == installed ? source : current.sourceTime(playhead)
-                if let stop {
-                    previewStop = origin.seekTime(stop, on: current, rangeEnd: true)
-                    previewStopClock = current
-                }
+                if let stop { setPreviewStop(stop, from: origin, on: current) }
                 if play, let previewStop, previewStop > playhead { preview.play(); isPlaying = preview.isPlaying }
             } catch is CancellationError {} catch {
                 guard isCurrentSeek(intent) else { return }
@@ -1782,13 +1780,19 @@ struct EditorRenderSnapshot {
         seekIntent == intent && !Task.isCancelled && !isLeaving && !cacheLeaseEnded
     }
 
+    private func setPreviewStop(_ stop: Double, from origin: RenderTimeline, on installed: RenderTimeline) {
+        previewStop = origin.seekTime(stop, on: installed, rangeEnd: true)
+        previewStopClock = installed
+        previewStopOrigin = (origin, stop)
+    }
+
     private func previewStopOnInstalledClock() -> Double? {
-        guard let stop = previewStop, let clock = previewStopClock, let installed = preview.installedTimeline,
-              clock != installed else { return previewStop }
-        let mapped = clock.seekTime(stop, on: installed, rangeEnd: true)
+        guard let original = previewStopOrigin, let installed = preview.installedTimeline,
+              previewStopClock != installed else { return previewStop }
         let armed = previewStopArmed
-        previewStop = mapped; previewStopClock = installed; previewStopArmed = armed
-        return mapped
+        setPreviewStop(original.time, from: original.timeline, on: installed)
+        previewStopArmed = armed
+        return previewStop
     }
     func transport(_ key: String, shift: Bool = false) {
         if recordingAuditionTask != nil { stopRecordingAudition(); return }
