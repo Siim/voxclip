@@ -1369,6 +1369,7 @@ member VoxClip.App.Controls.TimelineView :: field private selectedItems
 member VoxClip.App.Controls.TimelineView :: field private selecting
 member VoxClip.App.Controls.TimelineView :: field private selectionBar
 member VoxClip.App.Controls.TimelineView :: field private selectionLength
+member VoxClip.App.Controls.TimelineView :: field private showCutsPlayhead
 member VoxClip.App.Controls.TimelineView :: field private shownClockFrames
 member VoxClip.App.Controls.TimelineView :: field private shownClockPrefix
 member VoxClip.App.Controls.TimelineView :: field private shownElapsed
@@ -1432,7 +1433,10 @@ member VoxClip.App.Controls.TimelineView :: method internal SetStagedDucking(Vox
 member VoxClip.App.Controls.TimelineView :: method internal SetTransport(string,string,bool)
 member VoxClip.App.Controls.TimelineView :: method internal SetWaveform(System.Collections.Generic.IReadOnlyList`1<float>)
 member VoxClip.App.Controls.TimelineView :: method internal ZoomItems(VoxClip.App.ViewModels.TimelineShortcut)
+member VoxClip.App.Controls.TimelineView :: method internal add_SeekRequested(System.EventHandler`1<VoxClip.App.ViewModels.TimelineSeek>)
 member VoxClip.App.Controls.TimelineView :: method internal get_FocusTarget()
+member VoxClip.App.Controls.TimelineView :: method internal get_HasPendingShowCutsSeek()
+member VoxClip.App.Controls.TimelineView :: method internal remove_SeekRequested(System.EventHandler`1<VoxClip.App.ViewModels.TimelineSeek>)
 member VoxClip.App.Controls.TimelineView :: method internal set_ShowsTransport(bool)
 member VoxClip.App.Controls.TimelineView :: method private AddCommand(string,System.Func`1<VoxClip.Core.Domain.Editing.TimelineEdit>,string)
 member VoxClip.App.Controls.TimelineView :: method private ApplyBrushes()
@@ -1530,7 +1534,7 @@ member VoxClip.App.Controls.TimelineView :: method private Scrub(Microsoft.UI.Xa
 member VoxClip.App.Controls.TimelineView :: method private ScrubMoved(object,Microsoft.UI.Xaml.Input.PointerRoutedEventArgs)
 member VoxClip.App.Controls.TimelineView :: method private ScrubPressed(object,Microsoft.UI.Xaml.Input.PointerRoutedEventArgs)
 member VoxClip.App.Controls.TimelineView :: method private ScrubReleased(object,Microsoft.UI.Xaml.Input.PointerRoutedEventArgs)
-member VoxClip.App.Controls.TimelineView :: method private Seek(double,System.Nullable`1<double>)
+member VoxClip.App.Controls.TimelineView :: method private Seek(double,System.Nullable`1<double>,System.Nullable`1<double>)
 member VoxClip.App.Controls.TimelineView :: method private SeekDisplay(double)
 member VoxClip.App.Controls.TimelineView :: method private SeekStoryBoundary(bool)
 member VoxClip.App.Controls.TimelineView :: method private SelectExactRange(double)
@@ -1568,7 +1572,6 @@ member VoxClip.App.Controls.TimelineView :: method public add_MakeClipRequested(
 member VoxClip.App.Controls.TimelineView :: method public add_OpenMusicRequested(System.EventHandler)
 member VoxClip.App.Controls.TimelineView :: method public add_PlayRequested(System.EventHandler)
 member VoxClip.App.Controls.TimelineView :: method public add_PreferredPanelHeightChanged(System.EventHandler`1<double>)
-member VoxClip.App.Controls.TimelineView :: method public add_SeekRequested(System.EventHandler`1<System.ValueTuple`2<double,System.Nullable`1<double>>>)
 member VoxClip.App.Controls.TimelineView :: method public add_ShowsCutsChanged(System.EventHandler`1<bool>)
 member VoxClip.App.Controls.TimelineView :: method public add_TrackSizeChanged(System.EventHandler`1<int>)
 member VoxClip.App.Controls.TimelineView :: method public add_VisibleRangeChanged(System.EventHandler`1<VoxClip.Core.Domain.Shared.TimeRange>)
@@ -1580,7 +1583,6 @@ member VoxClip.App.Controls.TimelineView :: method public remove_MakeClipRequest
 member VoxClip.App.Controls.TimelineView :: method public remove_OpenMusicRequested(System.EventHandler)
 member VoxClip.App.Controls.TimelineView :: method public remove_PlayRequested(System.EventHandler)
 member VoxClip.App.Controls.TimelineView :: method public remove_PreferredPanelHeightChanged(System.EventHandler`1<double>)
-member VoxClip.App.Controls.TimelineView :: method public remove_SeekRequested(System.EventHandler`1<System.ValueTuple`2<double,System.Nullable`1<double>>>)
 member VoxClip.App.Controls.TimelineView :: method public remove_ShowsCutsChanged(System.EventHandler`1<bool>)
 member VoxClip.App.Controls.TimelineView :: method public remove_TrackSizeChanged(System.EventHandler`1<int>)
 member VoxClip.App.Controls.TimelineView :: method public remove_VisibleRangeChanged(System.EventHandler`1<VoxClip.Core.Domain.Shared.TimeRange>)
@@ -2589,8 +2591,8 @@ member VoxClip.App.Pages.EditorPage :: method private SaveToneClicked(object,Mic
 member VoxClip.App.Pages.EditorPage :: method private SaveToneKey(Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SaveToneKeyDown(object,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SearchChanged(object,Microsoft.UI.Xaml.Controls.TextChangedEventArgs)
-member VoxClip.App.Pages.EditorPage :: method private SeekSourceAsync(double,System.Nullable`1<double>)
-member VoxClip.App.Pages.EditorPage :: method private SeekSourceCoreAsync(double,System.Threading.CancellationToken,System.Nullable`1<double>)
+member VoxClip.App.Pages.EditorPage :: method private SeekSourceAsync(double,System.Nullable`1<double>,System.Nullable`1<double>)
+member VoxClip.App.Pages.EditorPage :: method private SeekSourceCoreAsync(double,System.Threading.CancellationToken,System.Nullable`1<double>,System.Nullable`1<double>)
 member VoxClip.App.Pages.EditorPage :: method private SelectionChanged(object,System.EventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SetViewerVisible(bool)
 member VoxClip.App.Pages.EditorPage :: method private SettleTakeJournal()
@@ -9168,8 +9170,8 @@ member VoxClip.App.ViewModels.TimelineExactRange :: method public set_Recording(
 member VoxClip.App.ViewModels.TimelineExactRange :: method public set_Start(double)
 member VoxClip.App.ViewModels.TimelineFilmstrip :: field internal Limit
 member VoxClip.App.ViewModels.TimelineFilmstrip :: method internal Fill(System.Span`1<VoxClip.App.ViewModels.TimelineThumbnailSlot>,VoxClip.Core.Domain.Editing.TimelinePieces,VoxClip.App.ViewModels.TimelineWindow,double,VoxClip.Core.Domain.Editing.TimelineAxis)
-member VoxClip.App.ViewModels.TimelineFrame :: method internal Compute(VoxClip.App.ViewModels.TimelineViewportState,VoxClip.App.ViewModels.TimelineScene,VoxClip.Core.Domain.Editing.EditPlan,VoxClip.App.ViewModels.TimelineWindow,VoxClip.App.ViewModels.TimelineWindow,double,double,bool,bool,bool,string,int,int,bool,System.Nullable`1<double>,VoxClip.App.ViewModels.TimelineStory,System.Nullable`1<double>)
-member VoxClip.App.ViewModels.TimelineFrame :: method internal ComputePlayhead(VoxClip.App.ViewModels.TimelineViewportState,VoxClip.Core.Domain.Editing.EditPlan,VoxClip.App.ViewModels.TimelineWindow,double,double,bool,VoxClip.App.ViewModels.TimelineStory,System.Nullable`1<double>)
+member VoxClip.App.ViewModels.TimelineFrame :: method internal Compute(VoxClip.App.ViewModels.TimelineViewportState,VoxClip.App.ViewModels.TimelineScene,VoxClip.Core.Domain.Editing.EditPlan,VoxClip.App.ViewModels.TimelineWindow,VoxClip.App.ViewModels.TimelineWindow,double,double,bool,bool,bool,string,int,int,bool,System.Nullable`1<double>,VoxClip.App.ViewModels.TimelineStory,System.Nullable`1<double>,System.Nullable`1<double>)
+member VoxClip.App.ViewModels.TimelineFrame :: method internal ComputePlayhead(VoxClip.App.ViewModels.TimelineViewportState,VoxClip.Core.Domain.Editing.EditPlan,VoxClip.App.ViewModels.TimelineWindow,double,double,bool,VoxClip.App.ViewModels.TimelineStory,System.Nullable`1<double>,System.Nullable`1<double>)
 member VoxClip.App.ViewModels.TimelineFrame :: method internal get_BadgeCount()
 member VoxClip.App.ViewModels.TimelineFrame :: method internal get_Badges()
 member VoxClip.App.ViewModels.TimelineFrame :: method internal get_BracketScale()
@@ -9484,6 +9486,21 @@ member VoxClip.App.ViewModels.TimelineScene :: method internal get_VisitedWords(
 member VoxClip.App.ViewModels.TimelineScene :: method private set_BuildVersion(int)
 member VoxClip.App.ViewModels.TimelineScene :: method private set_VisitedWords(int)
 member VoxClip.App.ViewModels.TimelineScene :: method public .ctor()
+member VoxClip.App.ViewModels.TimelineSeek :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.TimelineSeek :: method public .ctor(double,System.Nullable`1<double>,System.Nullable`1<double>)
+member VoxClip.App.ViewModels.TimelineSeek :: method public Deconstruct(double&,System.Nullable`1<double>&,System.Nullable`1<double>&)
+member VoxClip.App.ViewModels.TimelineSeek :: method public Equals(VoxClip.App.ViewModels.TimelineSeek)
+member VoxClip.App.ViewModels.TimelineSeek :: method public Equals(object)
+member VoxClip.App.ViewModels.TimelineSeek :: method public GetHashCode()
+member VoxClip.App.ViewModels.TimelineSeek :: method public ToString()
+member VoxClip.App.ViewModels.TimelineSeek :: method public get_Edited()
+member VoxClip.App.ViewModels.TimelineSeek :: method public get_ShowCutsPosition()
+member VoxClip.App.ViewModels.TimelineSeek :: method public get_Source()
+member VoxClip.App.ViewModels.TimelineSeek :: method public op_Equality(VoxClip.App.ViewModels.TimelineSeek,VoxClip.App.ViewModels.TimelineSeek)
+member VoxClip.App.ViewModels.TimelineSeek :: method public op_Inequality(VoxClip.App.ViewModels.TimelineSeek,VoxClip.App.ViewModels.TimelineSeek)
+member VoxClip.App.ViewModels.TimelineSeek :: method public set_Edited(System.Nullable`1<double>)
+member VoxClip.App.ViewModels.TimelineSeek :: method public set_ShowCutsPosition(System.Nullable`1<double>)
+member VoxClip.App.ViewModels.TimelineSeek :: method public set_Source(double)
 member VoxClip.App.ViewModels.TimelineShortcut :: field public Delete
 member VoxClip.App.ViewModels.TimelineShortcut :: field public Duplicate
 member VoxClip.App.ViewModels.TimelineShortcut :: field public EarlierFrame
@@ -9522,7 +9539,8 @@ member VoxClip.App.ViewModels.TimelineStory :: method internal Display(double,bo
 member VoxClip.App.ViewModels.TimelineStory :: method internal Duration(bool)
 member VoxClip.App.ViewModels.TimelineStory :: method internal OpenCaptionCues(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.TimelineCaptions+Page>)
 member VoxClip.App.ViewModels.TimelineStory :: method internal PartAt(double,bool)
-member VoxClip.App.ViewModels.TimelineStory :: method internal Playhead(double,bool,System.Nullable`1<double>)
+member VoxClip.App.ViewModels.TimelineStory :: method internal Playhead(double,bool,System.Nullable`1<double>,System.Nullable`1<double>)
+member VoxClip.App.ViewModels.TimelineStory :: method internal PreviewSeekTime(VoxClip.App.ViewModels.TimelineSeek)
 member VoxClip.App.ViewModels.TimelineStory :: method internal Seams(bool)
 member VoxClip.App.ViewModels.TimelineStory :: method internal Seek(double,bool)
 member VoxClip.App.ViewModels.TimelineStory :: method internal SourceAt(double,bool)
@@ -11076,6 +11094,7 @@ type VoxClip.App.ViewModels.TimelinePrecision
 type VoxClip.App.ViewModels.TimelineRange
 type VoxClip.App.ViewModels.TimelineRetainedPool`1
 type VoxClip.App.ViewModels.TimelineScene
+type VoxClip.App.ViewModels.TimelineSeek
 type VoxClip.App.ViewModels.TimelineShortcut
 type VoxClip.App.ViewModels.TimelineStory
 type VoxClip.App.ViewModels.TimelineThumbnailSlot

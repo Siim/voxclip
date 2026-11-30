@@ -144,7 +144,7 @@ public sealed partial class EditorPage : Page
         Timeline.SeekRequested += (_, seek) =>
         {
             RevealRecordingAt(seek.Source);
-            _ = RunAsync(() => SeekSourceAsync(seek.Source, seek.Edited), "Preview");
+            _ = RunAsync(() => SeekSourceAsync(seek.Source, seek.Edited, seek.ShowCutsPosition), "Preview");
         };
         Timeline.PlayRequested += (_, _) => _ = RunAsync(TogglePlaybackAsync, "Preview");
         Timeline.MakeClipRequested += (_, _) => MakeClipAndReveal();
@@ -371,7 +371,7 @@ public sealed partial class EditorPage : Page
     }
     private void PositionChanged(PreviewPosition position)
     {
-        if (disposed) return;
+        if (disposed || Timeline.HasPendingShowCutsSeek && !ReferenceEquals(previewProject, ViewModel.Project)) return;
         var sourceTime = position.SourceTime;
         if (position.EditedTime >= previewDuration && previewStoryEnd is { } storyEnd)
             sourceTime = storyEnd;
@@ -632,6 +632,7 @@ public sealed partial class EditorPage : Page
                 presenter.Start(); PreviewStandIn.Visibility = Visibility.Collapsed;
             }
             else { await preview.UpdateSnapshotAsync(snapshot, lifetime.Token); presenter?.Attach(snapshot); }
+            loadedSnapshot = snapshot;
             previewProject = capturedProject;
             CaptionDrag.Update(snapshot.Captions, preview.Position.EditedTime);
             Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
@@ -650,7 +651,7 @@ public sealed partial class EditorPage : Page
     }
     /// <summary>Seeks the preview to <paramref name="source"/>, or to <paramref name="edited"/> when the timeline seeked on a story's
     /// Edited axis.</summary>
-    private async Task SeekSourceAsync(double source, double? edited = null)
+    private async Task SeekSourceAsync(double source, double? edited = null, double? showCutsPosition = null)
     {
         await StopRecordingAuditionAsync();
         // Every seek is a transport action, which ends an open correction first (design §4.2).
@@ -661,10 +662,19 @@ public sealed partial class EditorPage : Page
             if (ViewModel.IsReadOnly) pendingStandIn = RenderUnavailableCaptionsAsync();
             return;
         }
-        await SourceTransportAsync(token => SeekSourceCoreAsync(source, token, edited));
+        await SourceTransportAsync(token => SeekSourceCoreAsync(source, token, edited, showCutsPosition));
     }
-    private async Task SeekSourceCoreAsync(double source, CancellationToken token, double? edited = null)
+    private async Task SeekSourceCoreAsync(double source, CancellationToken token, double? edited = null, double? showCutsPosition = null)
     {
+        if (showCutsPosition is { } position)
+        {
+            if (preview is null || ViewModel.IsReadOnly || !ViewModel.IsStoryClip || loadedSnapshot is not { } installed ||
+                !ReferenceEquals(previewProject, ViewModel.Project)) return;
+            var story = new TimelineStory(ViewModel, installed.Plan, installed.Timeline);
+            if (Math.Abs(story.SourceAt(position, false) - source) > 1 / installed.Timeline.SampleRate) return;
+            await preview.SeekAsync(story.PreviewSeekTime(new(source, null, position)), true, token);
+            return;
+        }
         var snapshot = await SnapshotAsync(token);
         // An exact Edited seek in a story goes to its edited time: mapped back through source, the end of a part can land on
         // another part that starts on the same sample (the story's end would wrap to 0). End is past every clock and lands on its end.

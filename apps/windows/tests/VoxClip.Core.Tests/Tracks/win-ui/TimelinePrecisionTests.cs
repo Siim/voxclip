@@ -128,7 +128,7 @@ public sealed class TimelinePrecisionTests
         Assert.Contains("if (story is null) { Seek(FromDisplay(displayed)); return; }", view, StringComparison.Ordinal);
         Assert.Contains("else SeekDisplay(displayed);", view, StringComparison.Ordinal);
         var page = File.ReadAllText(Path.Combine(AppRoot, "Pages", "EditorPage.xaml.cs"));
-        Assert.Contains("SeekSourceAsync(seek.Source, seek.Edited)", page, StringComparison.Ordinal);
+        Assert.Contains("SeekSourceAsync(seek.Source, seek.Edited, seek.ShowCutsPosition)", page, StringComparison.Ordinal);
         Assert.Contains("edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration)", page, StringComparison.Ordinal);
         Assert.Contains("Timeline.Position(sourceTime, position.EditedTime);", page, StringComparison.Ordinal);
     }
@@ -149,7 +149,7 @@ public sealed class TimelinePrecisionTests
         {
             var seek = story.Seek(position, false);
             Assert.Equal(story.Boundary(true), (seek.Source, Assert.NotNull(seek.Edited)));
-            Assert.Equal(timeline.Duration, PageSeek(timeline, seek), 9);
+            Assert.Equal(timeline.Duration, story.PreviewSeekTime(seek), 9);
             Assert.Equal(openEnd, story.Playhead(seek.Source, false, seek.Edited), 9);
         }
         // Go to Out went by source: the take's end lands at the end of part 1, the latest source, mid-story. Go to In's source 0 drew
@@ -206,7 +206,7 @@ public sealed class TimelinePrecisionTests
         Assert.Null(reloading.PreviewClock);
         var scrub = reloading.Seek(7, true);
         Assert.Null(scrub.Edited);
-        Assert.Equal(8, PageSeek(preview, scrub), 6);
+        Assert.Equal(8, PageSeek(preview, (scrub.Source, scrub.Edited)), 6);
         Assert.Equal(preview.Duration, PageSeek(preview, reloading.Boundary(true)), 9);
         Assert.Equal(0, PageSeek(preview, reloading.Boundary(false)), 9);
 
@@ -214,8 +214,14 @@ public sealed class TimelinePrecisionTests
         var ready = new TimelineStory(model, plan, preview);
         Assert.Same(preview, ready.PreviewClock);
         Assert.Equal(8, Assert.NotNull(ready.Seek(8, true).Edited), 9);
-        Assert.Equal(8, PageSeek(preview, ready.Seek(8, true)), 9);
+        Assert.Equal(8, ready.PreviewSeekTime(ready.Seek(8, true)), 9);
         Assert.Equal(preview.Duration, PageSeek(preview, ready.Boundary(true)), 9);
+
+        var seam = reloading.Bands(false)[1].Range.Start;
+        var shown = reloading.Seek(seam, false);
+        Assert.Equal(seam, reloading.Playhead(shown.Source, false, shown.Edited, shown.ShowCutsPosition), 9);
+        Assert.Null(shown.Edited);
+        Assert.Equal(ready.Bands(true)[1].Range.Start, ready.PreviewSeekTime(shown), 9);
 
         // Esc after a scrub puts the playhead back by its edited time only while the story still runs on the clock it was taken on.
         var view = File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.cs"));
