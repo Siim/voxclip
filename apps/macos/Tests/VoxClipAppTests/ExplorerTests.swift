@@ -407,7 +407,8 @@ import Testing
         #expect(editor.makeIt.running.isEmpty)
     }
 
-    @Test func matchingFallbackPathRebindsPlaybackBeforeItCanStart() async throws {
+    @Test(arguments: [false, true])
+    func matchingFallbackPathRebindsPlaybackBeforeItCanStart(failsFirstLoad: Bool) async throws {
         let (directory, saved, fixture) = try recordingRefreshFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         let fallback = directory.appendingPathComponent("fallback-0010.mp4")
@@ -422,12 +423,20 @@ import Testing
 
         try FileManager.default.copyItem(at: saved, to: fallback)
         try Data("replacement".utf8).write(to: saved, options: .atomic)
+        if failsFirstLoad { preview.beforeNextLoad = { throw CocoaError(.fileReadCorruptFile) } }
         await editor.refreshRecordingMedia()
         let calls = preview.playCount
         editor.transport(" ")
         #expect(preview.playCount == calls)
         #expect(editor.playbackRecordingHold != nil)
         await editor.waitForPendingPreviewForAudit()
+        if failsFirstLoad {
+            try #require(editor.previewError != nil)
+            #expect(editor.playbackRecordingHold == editor.previewError)
+            editor.transport(" ")
+            #expect(preview.playCount == calls)
+            await editor.reloadPreview()
+        }
         #expect(editor.playbackRecordingHold == nil)
         #expect(preview.recordings.contains(fallback))
         #expect(!preview.recordings.contains(saved))

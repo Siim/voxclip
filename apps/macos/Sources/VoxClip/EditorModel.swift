@@ -1992,7 +1992,7 @@ struct EditorRenderSnapshot {
     }
     /// Reload Preview on the stage: builds the preview again; a load that works clears the message.
     var playbackRecordingHold: String? {
-        recordingRenderReason() ?? (previewRecordingRebinding ? "Rebinding the original recording…" : nil)
+        recordingRenderReason() ?? (previewRecordingRebinding ? previewError ?? "Rebinding the original recording…" : nil)
     }
 
     func rebindRecordingPreview() {
@@ -2002,7 +2002,7 @@ struct EditorRenderSnapshot {
         previewStop = nil
         storyPartPlaybackEnd = nil
         previewRecordingRebinding = true
-        if let reason = recordingRenderReason() { previewError = reason }
+        previewError = recordingRenderReason()
         schedulePreviewUpdate(mediaChanged: false)
     }
 
@@ -2031,7 +2031,6 @@ struct EditorRenderSnapshot {
             if let reason = recordingRenderReason() { message = reason }
             else { message = await app.safeError(error, context: .preview) }
             guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
-            previewRecordingRebinding = false
             previewError = message
         }
     }
