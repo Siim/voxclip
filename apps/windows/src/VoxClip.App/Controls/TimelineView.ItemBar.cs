@@ -105,6 +105,16 @@ public sealed partial class TimelineView
         {
             if (args.Key == VirtualKey.Escape && CancelDipVolume()) args.Handled = true;
         };
+        // Focus leaving the dip editor discards its draft, as Esc and Cancel do; moving between its fields and buttons keeps it.
+        itemDip.LosingFocus += (_, args) =>
+        {
+            if (dipBaseline is not { } baseline || (args.NewFocusedElement is DependencyObject next && InputState.DescendsFrom(next, itemDip))) return;
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!ReferenceEquals(dipBaseline, baseline)) return;
+                ResetDipVolume(); RefreshItemActions(true); MeasureItemBar(); UpdatePreferredPanelHeight();
+            });
+        };
         itemBar.Children.Add(itemFields);
         itemBar.Children.Add(itemKeyframe);
         itemBar.Children.Add(itemActions);

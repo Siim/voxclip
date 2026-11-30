@@ -622,6 +622,7 @@ public sealed class TimelineTests
         AssertSourceOrder(bar, "private void OpenDipVolume(", "BarField(fields, \"Start\"", "BarField(fields, \"End\"", "BarField(fields, \"Depth\", -12",
             "apply.Click +=", "TimelineItemEditing.DipVolume(", "CommitItems(edit)", "cancel.Click += (_, _) => CancelDipVolume();",
             "itemActions.Visibility = Visibility.Collapsed;", "itemDip.Visibility = Visibility.Visible;");
+        AssertSourceOrder(bar, "itemDip.LosingFocus +=", "InputState.DescendsFrom(next, itemDip)", "DispatcherQueue.TryEnqueue(", "ResetDipVolume();");
         AssertSourceOrder(TimelineControlSource("TimelineView.Items.cs"), "private void ClearItemSelection()", "ResetDipVolume();", "private void SetItemSelection(");
     }
 
