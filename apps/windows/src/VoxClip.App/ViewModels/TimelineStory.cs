@@ -15,7 +15,7 @@ internal sealed record TimelinePartSeam(double Position, double TakeTime, int Pa
         $"{Time}, fades over 5 ms";
 }
 internal sealed record RecordingOverviewRow(ProjectClock.Region Recording, double Duration, IReadOnlyList<TimelinePartBand> Parts);
-internal readonly record struct TimelineSeek(double Source, double? Edited, double? ShowCutsPosition = null);
+internal sealed record TimelineSeek(double Source, double? Edited, double? ShowCutsPosition = null);
 
 internal sealed class TimelineStory
 {

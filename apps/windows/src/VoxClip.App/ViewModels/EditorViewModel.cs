@@ -236,6 +236,19 @@ public sealed partial class EditorViewModel : ObservableObject
     public int SelectionCaret => selectionEnd;
     public bool HasSelection => SelectionStart >= 0 && SelectionEnd < Words.Count;
     public double SourceTime { get => sourceTime; set { if (SetProperty(ref sourceTime, value)) OnPropertyChanged(nameof(TimeLabel)); } }
+    private (Project Project, TimelineSeek Seek)? pendingShowCutsSeek;
+    internal TimelineSeek? PendingShowCutsSeek => pendingShowCutsSeek is { } pending && ReferenceEquals(pending.Project, Project) ? pending.Seek : null;
+    internal void SetPendingShowCutsSeek(TimelineSeek? seek) => pendingShowCutsSeek = seek?.ShowCutsPosition is not null ? (Project, seek) : null;
+    internal void CompleteShowCutsSeek(TimelineSeek seek)
+    {
+        if (ReferenceEquals(pendingShowCutsSeek?.Seek, seek)) pendingShowCutsSeek = null;
+    }
+    internal bool TrySetPreviewSourceTime(double source)
+    {
+        if (PendingShowCutsSeek is not null) return false;
+        SourceTime = source;
+        return true;
+    }
     public string TimeLabel => Timecode(SourceTime);
     public string FillerLabel => $"Cut fillers ({Summary.FillerCount})";
     /// <summary>The command row's second line for the selected row (delta §3.5): "2:26 after cuts · 11 cuts",

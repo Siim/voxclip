@@ -128,7 +128,7 @@ public sealed class TimelinePrecisionTests
         Assert.Contains("if (story is null) { Seek(FromDisplay(displayed)); return; }", view, StringComparison.Ordinal);
         Assert.Contains("else SeekDisplay(displayed);", view, StringComparison.Ordinal);
         var page = File.ReadAllText(Path.Combine(AppRoot, "Pages", "EditorPage.xaml.cs"));
-        Assert.Contains("SeekSourceAsync(seek.Source, seek.Edited, seek.ShowCutsPosition)", page, StringComparison.Ordinal);
+        Assert.Contains("SeekSourceAsync(seek)", page, StringComparison.Ordinal);
         Assert.Contains("edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration)", page, StringComparison.Ordinal);
         Assert.Contains("Timeline.Position(sourceTime, position.EditedTime);", page, StringComparison.Ordinal);
     }
@@ -229,6 +229,32 @@ public sealed class TimelinePrecisionTests
         Assert.Contains("scrubOriginEdited = story?.PreviewClock is { } clock && Edited ? (DisplayedPlayhead, clock) : null;", view, StringComparison.Ordinal);
         Assert.Contains("Seek(scrubOrigin, scrubOriginEdited is { } origin && ReferenceEquals(origin.Clock, story?.PreviewClock) ? origin.Edited : null);", items, StringComparison.Ordinal);
         Assert.Contains("story = model.IsStoryClip ? new(model, plan, storyRendering) : null;", view, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ShowCutsClickKeepsItsPartUntilTheMatchingPreviewSeekCompletes()
+    {
+        var (model, plan, timeline) = TouchingReverseStory();
+        var reloading = new TimelineStory(model, plan);
+        var seam = reloading.Bands(false)[1].Range.Start;
+        var first = reloading.Seek(seam, false);
+        model.SetPendingShowCutsSeek(first);
+        var latest = reloading.Seek(seam, false);
+        model.SetPendingShowCutsSeek(latest);
+        model.SourceTime = latest.Source;
+
+        var installed = new TimelineStory(model, plan, timeline);
+        var carryOverSource = installed.SourceAt(0, true);
+        Assert.NotEqual(seam, installed.Playhead(carryOverSource, false, 0));
+        model.CompleteShowCutsSeek(first);
+        Assert.Same(latest, model.PendingShowCutsSeek);
+        Assert.False(model.TrySetPreviewSourceTime(carryOverSource));
+        Assert.Equal(seam, installed.Playhead(model.SourceTime, false, 0, model.PendingShowCutsSeek?.ShowCutsPosition), 9);
+        Assert.Equal(installed.Bands(true)[1].Range.Start, installed.PreviewSeekTime(latest), 9);
+
+        model.CompleteShowCutsSeek(latest);
+        Assert.Null(model.PendingShowCutsSeek);
+        Assert.True(model.TrySetPreviewSourceTime(latest.Source));
     }
 
     // MARK: The exact range
