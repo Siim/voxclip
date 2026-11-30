@@ -34,14 +34,18 @@ public sealed partial class EditorViewModel
     internal double ClampProjectTime(double time) => Math.Clamp(time, 0, ProjectClockDuration);
 
     internal async Task SeekPreviewAsync(double source, double? edited, Func<IPreviewEngine?> currentPreview,
-        Func<CancellationToken, Task<ComposeSnapshot>> captureSnapshot, Func<string?> playbackHold, CancellationToken token)
+        Func<CancellationToken, Task<ComposeSnapshot>> captureSnapshot, Func<string?> playbackHold, CancellationToken token,
+        Func<IPreviewEngine, Task>? afterSeek = null)
     {
         var capturedProject = Project;
         if (currentPreview() is not { } engine || IsReadOnly || playbackHold() is not null) return;
+        bool IsCurrent() => ReferenceEquals(capturedProject, Project) && ReferenceEquals(currentPreview(), engine) &&
+            !IsReadOnly && playbackHold() is null;
         var snapshot = await captureSnapshot(token);
         var time = edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration) : snapshot.Timeline.MapTime(ClampProjectTime(source));
-        if (!ReferenceEquals(capturedProject, Project) || !ReferenceEquals(currentPreview(), engine) || IsReadOnly || playbackHold() is not null) return;
+        if (!IsCurrent()) return;
         await engine.SeekAsync(time, true, token);
+        if (afterSeek is not null && IsCurrent()) await afterSeek(engine);
     }
     internal IReadOnlyList<ProjectClock.Region> RecordingRegions => RecordingClock?.Regions ?? [];
     internal bool HasSeveralRecordings => RecordingRegions.Count > 1;

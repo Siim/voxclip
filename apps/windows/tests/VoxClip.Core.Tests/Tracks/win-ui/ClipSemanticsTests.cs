@@ -308,7 +308,7 @@ public sealed class ClipSemanticsTests
         stage.Cleared();
         Assert.Equal(failure, Hold());
         bound = [initialSource with { Path = relocated }];
-        stage.BindingSucceeded();
+        stage.ClearRecordingRetry();
         Assert.Null(Hold());
         Assert.Null(stage.RecordingRetryReason);
     }
@@ -351,17 +351,18 @@ public sealed class ClipSemanticsTests
         stage.Cleared();
         Assert.Equal(failure.Message, stage.RecordingRetryReason);
         var rebound = await Bind();
-        stage.BindingSucceeded();
+        stage.ClearRecordingRetry();
         Assert.Null(stage.RecordingRetryReason);
         Assert.Null(stage.RecordingPlaybackHold(model.PlaybackRecordingReason, model.RecordingBindingChanged(rebound.SpanSources)));
     }
 
     [Theory]
     [InlineData("held scope")]
+    [InlineData("healthy scope")]
     [InlineData("new hold")]
     [InlineData("new engine")]
     [InlineData("unchanged")]
-    public async Task APreparingSeekOnlyReachesTheCurrentPlayableScopeAndEngine(string change)
+    public async Task SeekAndPlayOnlyReachesTheCurrentPlayableScopeAndEngine(string change)
     {
         var ct = TestContext.Current.CancellationToken;
         using var directory = new TempRecordingDirectory();
@@ -372,21 +373,27 @@ public sealed class ClipSemanticsTests
         var media = MediaInfo.FromReference(project.Media.Source);
         var store = new ProjectStore();
         if (change == "new hold") Assert.True(model.SetScope(companion.Id));
-        else File.Delete(source.AbsolutePath);
+        else if (change != "healthy scope") File.Delete(source.AbsolutePath);
         await model.RefreshRecordingMediaAsync(store, path, media.Path, ct);
-        if (change != "new hold") Assert.NotNull(model.RecordingUnavailable(source.ContentKey));
+        if (change is not ("new hold" or "healthy scope")) Assert.NotNull(model.RecordingUnavailable(source.ContentKey));
         Assert.Null(model.PlaybackRecordingReason);
 
         var snapshot = new ComposeSnapshot(media, TimelineLayout.Plan(model), null, new(new(320, 180), 30, 500_000));
         var pending = new TaskCompletionSource<ComposeSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
         var original = new SeekPreview();
         var current = original;
-        var seek = model.SeekPreviewAsync(0, 0.5, () => current, _ => pending.Task, () => model.PlaybackRecordingReason, ct);
+        var seek = model.SeekPreviewAsync(0, 0.5, () => current, _ => pending.Task, () => model.PlaybackRecordingReason, ct,
+            engine => engine.PlayAsync(ct));
         Assert.False(seek.IsCompleted);
         if (change == "held scope")
         {
             Assert.True(model.SetScope(companion.Id));
             Assert.NotNull(model.PlaybackRecordingReason);
+        }
+        if (change == "healthy scope")
+        {
+            Assert.True(model.SetScope(companion.Id));
+            Assert.Null(model.PlaybackRecordingReason);
         }
         if (change == "new hold")
         {
@@ -398,21 +405,28 @@ public sealed class ClipSemanticsTests
         pending.SetResult(snapshot);
         await seek;
 
-        if (change == "unchanged") Assert.Equal([(0.5, true)], original.Seeks);
+        if (change == "unchanged")
+        {
+            Assert.Equal([(0.5, true)], original.Seeks);
+            Assert.Equal(1, original.Plays);
+        }
         else
         {
             Assert.Empty(original.Seeks);
             Assert.Empty(current.Seeks);
+            Assert.Equal(0, original.Plays);
+            Assert.Equal(0, current.Plays);
         }
     }
 
     internal sealed class SeekPreview : IPreviewEngine
     {
         internal List<(double Time, bool Exact)> Seeks { get; } = [];
+        internal int Plays { get; private set; }
         public PreviewPosition Position => new(0, 0, false);
         public Task SeekAsync(double editedTime, bool exact, CancellationToken ct) { Seeks.Add((editedTime, exact)); return Task.CompletedTask; }
         public Task LoadAsync(ComposeSnapshot snapshot, IProgress<MediaProgress>? progress, CancellationToken ct) => throw new NotSupportedException();
-        public Task PlayAsync(CancellationToken ct) => throw new NotSupportedException();
+        public Task PlayAsync(CancellationToken ct) { Plays++; return Task.CompletedTask; }
         public Task PauseAsync(CancellationToken ct) => throw new NotSupportedException();
         public Task UpdateSnapshotAsync(ComposeSnapshot snapshot, CancellationToken ct) => throw new NotSupportedException();
         public Task UpdateCaptionsAsync(CaptionTrack? captions, CancellationToken ct) => throw new NotSupportedException();

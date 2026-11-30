@@ -1,5 +1,6 @@
 using VoxClip.Core.Services.Logging;
 using VoxClip.Core.Services.Media;
+using VoxClip.Media.Pipeline;
 
 namespace VoxClip.App.ViewModels;
 
@@ -45,6 +46,18 @@ internal sealed class PreviewStageState(Action<LogLevel, string, string> log, Ac
         return true;
     }
 
+    internal bool TryReportLoadFailure(Exception exception, string primarySourceKey)
+    {
+        if (exception is RecordingSourceMissingException missing && missing.SourceKey == primarySourceKey)
+        {
+            ClearRecordingRetry();
+            return false;
+        }
+        if (!RecordingRebinding && PreviewFailureReasons.Of(exception) is null) return false;
+        LoadFailed(exception, UiError.Message(exception, "Preview"));
+        return true;
+    }
+
     /// <summary>The preview's compositor failed a frame or left an overlay out: logged by its fixed tag, never user text or a path, shown
     /// and announced once. The engine reports each loaded preview's first reason only, so this runs once per load.</summary>
     internal void CompositorFailed(PreviewFailureReason reason)
@@ -80,7 +93,7 @@ internal sealed class PreviewStageState(Action<LogLevel, string, string> log, Ac
         Changed?.Invoke(this, EventArgs.Empty);
     }
 
-    internal void BindingSucceeded()
+    internal void ClearRecordingRetry()
     {
         RecordingRebinding = false;
         if (RecordingRetryReason is null) return;

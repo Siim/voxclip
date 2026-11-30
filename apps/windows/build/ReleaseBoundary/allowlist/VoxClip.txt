@@ -2602,7 +2602,7 @@ member VoxClip.App.Pages.EditorPage :: method private SaveToneKey(Microsoft.UI.X
 member VoxClip.App.Pages.EditorPage :: method private SaveToneKeyDown(object,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SearchChanged(object,Microsoft.UI.Xaml.Controls.TextChangedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SeekSourceAsync(double,System.Nullable`1<double>)
-member VoxClip.App.Pages.EditorPage :: method private SeekSourceCoreAsync(double,System.Threading.CancellationToken,System.Nullable`1<double>)
+member VoxClip.App.Pages.EditorPage :: method private SeekSourceCoreAsync(double,System.Threading.CancellationToken,System.Nullable`1<double>,System.Func`2<VoxClip.Core.Services.Media.IPreviewEngine,System.Threading.Tasks.Task>)
 member VoxClip.App.Pages.EditorPage :: method private SelectionChanged(object,System.EventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SetViewerVisible(bool)
 member VoxClip.App.Pages.EditorPage :: method private SettleTakeJournal()
@@ -4482,7 +4482,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal RewriteClosed(V
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RewriteOpened(VoxClip.App.ViewModels.RewriteSession)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SavableCorrection(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ScopedProject(VoxClip.Core.Domain.Editing.EditState)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal SeekPreviewAsync(double,System.Nullable`1<double>,System.Func`1<VoxClip.Core.Services.Media.IPreviewEngine>,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Domain.Shared.ComposeSnapshot>>,System.Func`1<string>,System.Threading.CancellationToken)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal SeekPreviewAsync(double,System.Nullable`1<double>,System.Func`1<VoxClip.Core.Services.Media.IPreviewEngine>,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Domain.Shared.ComposeSnapshot>>,System.Func`1<string>,System.Threading.CancellationToken,System.Func`2<VoxClip.Core.Services.Media.IPreviewEngine,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SelectPart(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SelectRecordingVersion(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetCutEdgeLevels(string,VoxClip.Core.Domain.Transcript.AudioEnvelope)
@@ -6677,13 +6677,14 @@ member VoxClip.App.ViewModels.PreviewStageState :: field internal DisplayStalled
 member VoxClip.App.ViewModels.PreviewStageState :: field internal ReloadPreview
 member VoxClip.App.ViewModels.PreviewStageState :: field private Changed
 member VoxClip.App.ViewModels.PreviewStageState :: field private previewError
-member VoxClip.App.ViewModels.PreviewStageState :: method internal BindingSucceeded()
+member VoxClip.App.ViewModels.PreviewStageState :: method internal ClearRecordingRetry()
 member VoxClip.App.ViewModels.PreviewStageState :: method internal Cleared()
 member VoxClip.App.ViewModels.PreviewStageState :: method internal CompositorFailed(VoxClip.Core.Services.Media.PreviewFailureReason)
 member VoxClip.App.ViewModels.PreviewStageState :: method internal DisplayStalled()
 member VoxClip.App.ViewModels.PreviewStageState :: method internal LoadFailed(System.Exception,string)
 member VoxClip.App.ViewModels.PreviewStageState :: method internal Message(VoxClip.Core.Services.Media.PreviewFailureReason)
 member VoxClip.App.ViewModels.PreviewStageState :: method internal RecordingPlaybackHold(string,bool)
+member VoxClip.App.ViewModels.PreviewStageState :: method internal TryReportLoadFailure(System.Exception,string)
 member VoxClip.App.ViewModels.PreviewStageState :: method internal TryReportMissingRecording(VoxClip.App.ViewModels.EditorViewModel,System.Exception)
 member VoxClip.App.ViewModels.PreviewStageState :: method internal add_Changed(System.EventHandler)
 member VoxClip.App.ViewModels.PreviewStageState :: method internal get_PreviewError()

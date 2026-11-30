@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Services.Logging;
 using VoxClip.Core.Services.Media;
+using VoxClip.Media.Pipeline;
 using Xunit;
 
 namespace VoxClip.Core.Tests.Tracks.WinUi;
@@ -49,6 +50,19 @@ public sealed class PreviewFailureStageTests
         await Request(false);
         Assert.Equal(2, seeks);
         Assert.Equal(1, plays);
+    }
+
+    [Fact]
+    public void MissingPrimaryFallsThroughToLocateVideoAndClearsCompanionRetry()
+    {
+        var stage = new Probe().Stage;
+        stage.RecordingRebinding = true;
+        stage.LoadFailed(new IOException(), "Could not reload the preview.");
+        Assert.NotNull(stage.RecordingRetryReason);
+
+        Assert.False(stage.TryReportLoadFailure(new RecordingSourceMissingException("primary", "0007"), "primary"));
+        Assert.False(stage.RecordingRebinding);
+        Assert.Null(stage.RecordingRetryReason);
     }
 
     [Fact]
