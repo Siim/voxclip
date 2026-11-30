@@ -30,6 +30,7 @@ public sealed partial class EditorViewModel
     internal static string RecordingTime(double seconds) => Duration(Math.Floor(seconds));
 
     internal ProjectClock? RecordingClock => state?.ProjectClock;
+    internal bool HasSpokenCompanions => project.Media.SpokenSources is { Count: > 0 };
     internal double ProjectClockDuration => RecordingClock is { } clock ? (double)clock.TotalSamples / clock.SampleRate : project.Media.Source.DurationSeconds;
     internal double ClampProjectTime(double time) => Math.Clamp(time, 0, ProjectClockDuration);
 
@@ -212,16 +213,22 @@ public sealed partial class EditorViewModel
         OnPropertyChanged(nameof(CanPreviewCut));
     }
 
-    internal string? RecordingRenderReason(string? clipId)
+    internal string? RecordingRenderReason(string? clipId) =>
+        UnavailableRenderRegion(clipId) is { } region ? RecordingUnavailable(region.Key) : null;
+
+    private ProjectClock.Region? UnavailableRenderRegion(string? clipId, bool primaryOnly = false, TimeRange? selection = null)
     {
+        bool IsHeld(ProjectClock.Region region) => region.Prefix.Length == 0 ? PrimaryRecordingChanged
+            : !primaryOnly && RecordingUnavailable(region.Key) is not null;
         if (RecordingClock is not { } clock || state is null ||
-            !clock.Regions.Any(region => region.Prefix.Length > 0 && RecordingUnavailable(region.Key) is not null)) return null;
+            !clock.Regions.Any(IsHeld)) return null;
         try
         {
             var plan = ExportRenderInput.Plan(ExportRenderInput.Media(project), state with { ActiveClipId = clipId });
             foreach (var span in plan.Kept)
-                if (clock.RegionAt(span.StartSample) is { Prefix.Length: > 0 } region && RecordingUnavailable(region.Key) is { } reason)
-                    return reason;
+                if (clock.RegionAt(span.StartSample) is { } region && IsHeld(region) &&
+                    (selection is not { } range || span.StartSample / plan.SampleRate < range.End && span.EndSample / plan.SampleRate > range.Start))
+                    return region;
         }
         catch (VoxClipException) { }
         return null;
@@ -239,9 +246,13 @@ public sealed partial class EditorViewModel
     internal string? ResolvedRecordingPath(MediaReference source) =>
         recordingMedia is not null && recordingMedia.TryGetValue(source, out var resolution) ? resolution.Path : null;
 
+    private bool PrimaryRecordingChanged => HasSpokenCompanions && recordingMedia is not null &&
+        recordingMedia.TryGetValue(project.Media.Source, out var primary) && primary is { Path: null, Changed: true };
+
     internal bool RecordingBindingChanged(IReadOnlyList<RecordingRenderSource> sources) => recordingMedia is not null &&
-        sources.Any(source => source.ContentKey != project.Media.Source.ContentKey &&
-            RecordingReference(source.ContentKey) is { } reference && ResolvedRecordingPath(reference) != source.Path);
+        sources.Any(source => source.ContentKey == project.Media.Source.ContentKey
+            ? HasSpokenCompanions && (PrimaryRecordingChanged || ResolvedRecordingPath(project.Media.Source) is { } path && path != source.Path)
+            : RecordingReference(source.ContentKey) is { } reference && ResolvedRecordingPath(reference) != source.Path);
 
     internal string? RecordingLocateDisabledReason(string key)
     {
@@ -256,8 +267,10 @@ public sealed partial class EditorViewModel
 
     internal bool TryReportMissingPreviewRecording(Exception exception)
     {
-        if (exception is not RecordingSourceMissingException missing || missing.SourceKey == project.Media.Source.ContentKey) return false;
-        Notice = RecordingOffersLocate(missing.SourceKey) ? RecordingUnavailable(missing.SourceKey) ?? missing.Message : missing.Message;
+        if (exception is not RecordingSourceMissingException missing ||
+            missing.SourceKey == project.Media.Source.ContentKey && !(missing.ChangedOnDisk ?? PrimaryRecordingChanged)) return false;
+        Notice = missing.ChangedOnDisk is true || !RecordingOffersLocate(missing.SourceKey)
+            ? missing.Message : RecordingUnavailable(missing.SourceKey) ?? missing.Message;
         return true;
     }
 
@@ -596,7 +609,11 @@ public sealed partial class EditorViewModel
     internal ProjectClock.Region? RecordingVoiceRegion(string? clipId = null, bool wholeScope = false)
     {
         if (!HasSeveralRecordings || RecordingClock is not { } clock) return null;
-        if (!wholeScope && clipId is null && HasSelection)
+        var selection = !wholeScope && clipId is null && HasSelection;
+        if (PrimaryRecordingChanged && UnavailableRenderRegion(clipId ?? state?.ActiveClipId, primaryOnly: true,
+                selection: selection ? new(Words[SelectionStart].Start, Words[SelectionEnd].End) : null) is { } primary)
+            return primary;
+        if (selection)
         {
             var selected = VoiceRegion(Enumerable.Range(SelectionStart, SelectionEnd - SelectionStart + 1)
                 .Select(RecordingOf).OfType<ProjectClock.Region>().Distinct());
@@ -628,27 +645,19 @@ public sealed partial class EditorViewModel
     internal async Task<bool> LocateRecordingAsync(IProjectStore store, MediaReference source, string path,
         string projectPath, string primaryPath, CancellationToken ct)
     {
-        var (selected, stamp) = await Task.Run(async () =>
-        {
-            var stamp = ReadRecordingStamp(path);
-            return (await store.CheckRecordingAsync(source, path, ct).ConfigureAwait(false), stamp);
-        }, ct);
+        var (selected, stamp) = await CheckLocatedRecordingAsync(store, source, path, ct);
         ct.ThrowIfCancellationRequested();
         if (IsLeaving || RecordingReference(source.ContentKey) != source) return false;
         if (selected.Path is null)
         {
-            Notice = $"Choose the original file for {ProjectClock.Label(source)}. Your edits are safe.";
+            RefuseDifferentRecording(source);
             return false;
         }
         var context = (projectPath, primaryPath);
         var cached = recordingMediaContext == context && recordingMedia is { } previous
             ? new Dictionary<MediaReference, RecordingMediaResolution>(previous) : null;
         if (!LocateSpokenRecording(source, selected.Path)) return false;
-        var updated = new Dictionary<RecordingCandidate, RecordingVerification>(recordingIdentityCache);
-        var candidate = new RecordingCandidate(selected.Path, source.ContentKey, source.SizeBytes);
-        if (stamp is { } fileStamp) updated[candidate] = new(fileStamp, selected);
-        else updated.Remove(candidate);
-        recordingIdentityCache = updated;
+        RememberLocatedRecording(source, selected.Path, stamp);
         Notice = "";
         if (cached is not null && RecordingReference(source.ContentKey) is { } linked)
         {
@@ -658,5 +667,24 @@ public sealed partial class EditorViewModel
         }
         else await RefreshRecordingMediaAsync(store, projectPath, primaryPath, ct);
         return true;
+    }
+
+    private static Task<(RecordingMediaResolution Resolution, RecordingStamp? Stamp)> CheckLocatedRecordingAsync(
+        IProjectStore store, MediaReference source, string path, CancellationToken ct) => Task.Run(async () =>
+    {
+        var stamp = ReadRecordingStamp(path);
+        return (await store.CheckRecordingAsync(source, path, ct).ConfigureAwait(false), stamp);
+    }, ct);
+
+    private void RefuseDifferentRecording(MediaReference source) =>
+        Notice = $"Choose the original file for {ProjectClock.Label(source)}. Your edits are safe.";
+
+    private void RememberLocatedRecording(MediaReference source, string path, RecordingStamp? stamp)
+    {
+        var updated = new Dictionary<RecordingCandidate, RecordingVerification>(recordingIdentityCache);
+        var candidate = new RecordingCandidate(path, source.ContentKey, source.SizeBytes);
+        if (stamp is { } fileStamp) updated[candidate] = new(fileStamp, new(path));
+        else updated.Remove(candidate);
+        recordingIdentityCache = updated;
     }
 }

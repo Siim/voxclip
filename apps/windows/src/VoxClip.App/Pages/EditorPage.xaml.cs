@@ -419,7 +419,8 @@ public sealed partial class EditorPage : Page
         if (previewStage.TryReportMissingRecording(ViewModel, exception))
         {
             PreviewImage.Source = null;
-            RefreshRecordingMedia();
+            _ = RunAsync(() => previewStage.RecheckMissingRecordingAsync(ViewModel,
+                () => RefreshRecordingMediaAsync(lifetime.Token), RefreshRecordingPlayback), "Check recordings");
             return;
         }
         // A compositor failure is the preview's, not the video's: the stage says so, with Reload Preview (design §5.4.4 g).
@@ -576,6 +577,7 @@ public sealed partial class EditorPage : Page
         if (owner.ProjectPath is not { } projectPath || demo) return;
         autosave?.Cancel();
         await pendingSave;
+        if (ViewModel.HasSpokenCompanions) await SaveAsync(lifetime.Token);
         MediaInfo? selectedMedia = null;
         var relinked = await ViewModel.RelinkAsync(App.Services.Projects, projectPath, async () =>
         {
@@ -613,14 +615,15 @@ public sealed partial class EditorPage : Page
     }, "Locate video");
     private async Task UpdatePreviewAsync()
     {
-        if (media is null || ViewModel.IsReadOnly) return;
+        if (media is null || ViewModel.IsReadOnly || ViewModel.IsRelinking) return;
         await previewChanges.WaitAsync(lifetime.Token);
         try
         {
+            if (ViewModel.IsRelinking) return;
             var capturedProject = ViewModel.Project;
             var state = ViewModel.State;
             var snapshot = await SnapshotAsync(lifetime.Token, state);
-            if (!ReferenceEquals(capturedProject, ViewModel.Project)) return;
+            if (ViewModel.IsRelinking || !ReferenceEquals(capturedProject, ViewModel.Project)) return;
             var clipChanged = previewClipId != state?.ActiveClipId;
             previewClipId = state?.ActiveClipId;
             previewDuration = snapshot.Timeline.Duration;

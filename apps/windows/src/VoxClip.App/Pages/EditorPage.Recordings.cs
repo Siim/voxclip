@@ -235,7 +235,7 @@ public sealed partial class EditorPage
     {
         if (demo || disposed || ViewModel.IsLeaving) return;
         recordingMediaInput = ViewModel.Project.Media;
-        var primary = MediaPath ?? ViewModel.Project.Media.Source.AbsolutePath;
+        var primary = (ViewModel.IsRelinking ? null : MediaPath) ?? ViewModel.Project.Media.Source.AbsolutePath;
         await ViewModel.RefreshRecordingMediaAsync(App.Services.Projects, owner.ProjectPath ?? primary, primary, ct);
     }
 
@@ -330,7 +330,7 @@ public sealed partial class EditorPage
     {
         if (!ViewModel.RecordingOffersLocate(key)) return;
         if (ViewModel.RecordingReference(key) is not { } source) return;
-        if (key == ViewModel.Project.Media.Source.ContentKey) { LocateClicked(this, new()); return; }
+        if (key == ViewModel.Project.Media.Source.ContentKey) { await LocateAsync(); return; }
         if (await PickRecordingFileAsync() is not { } path) return;
         var primary = MediaPath ?? ViewModel.Project.Media.Source.AbsolutePath;
         await ViewModel.LocateRecordingAsync(App.Services.Projects, source, path, owner.ProjectPath ?? primary, primary, lifetime.Token);

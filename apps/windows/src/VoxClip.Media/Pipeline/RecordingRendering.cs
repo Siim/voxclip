@@ -6,14 +6,19 @@ using VoxClip.Media.Ffmpeg;
 
 namespace VoxClip.Media.Pipeline;
 
-/// <summary>A required recording could not be resolved or opened because its file is missing.</summary>
+/// <summary>A required recording could not be resolved or opened because its file is missing or changed.</summary>
 /// <param name="sourceKey">Identity of the recording required by the render.</param>
 /// <param name="label">Display label for that recording.</param>
-public sealed class RecordingSourceMissingException(string sourceKey, string label)
-    : VoxClipException(VoxClipErrorCode.MediaMissing, $"{label} is missing. Locate it to use its words.")
+/// <param name="changedOnDisk">The binding's identity result, or null if the failure did not verify identity.</param>
+public sealed class RecordingSourceMissingException(string sourceKey, string label, bool? changedOnDisk = null)
+    : VoxClipException(VoxClipErrorCode.MediaMissing, changedOnDisk is true
+        ? $"{label} changed on disk. Locate the original to use its words."
+        : $"{label} is missing. Locate it to use its words.")
 {
     /// <summary>Identity of the recording required by the render.</summary>
     public string SourceKey { get; } = sourceKey;
+    /// <summary>Whether this binding found a different file, or null if it did not verify identity.</summary>
+    public bool? ChangedOnDisk { get; } = changedOnDisk;
 }
 
 /// <summary>Bind a planned story to verified files for both preview and export.</summary>
@@ -46,8 +51,10 @@ public static class RecordingRendering
         var clock = ProjectClock.Build(project);
         var primary = project.Media.Source;
         var primaryReference = primary with { AbsolutePath = snapshot.Media.Path };
-        var primaryFile = recordingMedia is not null && recordingMedia.TryGetValue(primaryReference, out var checkedPrimary)
-            ? checkedPrimary.Path : await store.ResolveMediaAsync(primaryReference, projectPath, ct).ConfigureAwait(false);
+        RecordingMediaResolution? primaryResolution = recordingMedia is not null && recordingMedia.TryGetValue(primaryReference, out var checkedPrimary)
+            ? checkedPrimary : null;
+        var primaryFile = primaryResolution is { } verifiedPrimary ? verifiedPrimary.Path
+            : await store.ResolveMediaAsync(primaryReference, projectPath, ct).ConfigureAwait(false);
         var primaryPath = primaryFile ?? snapshot.Media.Path;
         var resolved = new Dictionary<string, RecordingRenderSource>(StringComparer.Ordinal);
         var spanSources = new RecordingRenderSource[snapshot.Plan.Kept.Count];
@@ -64,7 +71,7 @@ public static class RecordingRendering
                     : recordingMedia is not null && recordingMedia.TryGetValue(reference, out var checkedMedia) ? checkedMedia.Path
                     : (await store.ResolveRecordingAsync(reference, projectPath, primaryPath, ct).ConfigureAwait(false)).Path;
                 if (path is null)
-                    throw new RecordingSourceMissingException(region.Key, region.Label);
+                    throw new RecordingSourceMissingException(region.Key, region.Label, region.Key == primary.ContentKey ? primaryResolution?.Changed : null);
                 resolved.Add(region.Key, source = new(region.Key, region.Label, path, region.OffsetSamples, region.DurationSamples,
                     region.GainDb, reference.Video?.RotationDegrees ?? 0));
             }

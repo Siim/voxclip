@@ -1985,7 +1985,8 @@ member VoxClip.Media.Pipeline.RecordingRendering :: method internal RequirePathA
 member VoxClip.Media.Pipeline.RecordingRendering :: method private Reference(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Media.Pipeline.RecordingRendering :: method public AvailableAsync(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Services.Project.IProjectStore,string,System.Threading.CancellationToken,string)
 member VoxClip.Media.Pipeline.RecordingRendering :: method public BindAsync(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.ComposeSnapshot,VoxClip.Core.Services.Project.IProjectStore,string,System.Threading.CancellationToken,System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Shared.MediaReference,VoxClip.Core.Services.Project.RecordingMediaResolution>)
-member VoxClip.Media.Pipeline.RecordingSourceMissingException :: method public .ctor(string,string)
+member VoxClip.Media.Pipeline.RecordingSourceMissingException :: method public .ctor(string,string,System.Nullable`1<bool>)
+member VoxClip.Media.Pipeline.RecordingSourceMissingException :: method public get_ChangedOnDisk()
 member VoxClip.Media.Pipeline.RecordingSourceMissingException :: method public get_SourceKey()
 member VoxClip.Media.Pipeline.RecordingVideo :: field private decoders
 member VoxClip.Media.Pipeline.RecordingVideo :: method internal Read(VoxClip.Core.Domain.Shared.RecordingRenderSource,double,System.Threading.CancellationToken)
