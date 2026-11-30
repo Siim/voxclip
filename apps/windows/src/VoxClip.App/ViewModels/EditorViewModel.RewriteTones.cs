@@ -95,7 +95,8 @@ public sealed partial class EditorViewModel
     /// <summary>A clip row's "Rewrite as": a suggestion is kept first, then its clip is rewritten in that tone.</summary>
     public bool RewriteClipAs(RewriteStripItem item, string clipId)
     {
-        if (!ShowsToneStrip || StoryVoice(clipId) is not null || ClipSpan(clipId) is null || !KeepForRowAction(clipId)) return false;
+        if (!ShowsToneStrip || RecordingVoiceHoldReason(clipId) is not null || StoryVoice(clipId) is not null ||
+            ClipSpan(clipId) is null || !KeepForRowAction(clipId)) return false;
         SetScope(clipId);
         ClearSelection();
         Request(item, new(item.Instruction, item.Title, ClipId: clipId));

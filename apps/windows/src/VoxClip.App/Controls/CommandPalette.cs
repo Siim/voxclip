@@ -95,6 +95,7 @@ public sealed partial class CommandPalette : Grid
             var item = new ListViewItem { Content = text, Tag = command, HorizontalContentAlignment = HorizontalAlignment.Stretch };
             AutomationProperties.SetName(item, command.Title + ", " + command.Detail);
             AutomationProperties.SetItemStatus(item, command.IsEnabled ? "Available" : "Unavailable");
+            AutomationProperties.SetHelpText(item, command.IsEnabled ? "" : command.Detail);
             results.Items.Add(item);
             if (selected?.Id == command.Id) results.SelectedItem = item;
         }

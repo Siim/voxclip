@@ -728,6 +728,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (sender is not MenuFlyout menu || menu.Items.OfType<MenuFlyoutSubItem>().FirstOrDefault() is not { Tag: string id } tones) return;
         foreach (var old in menu.Items.OfType<MenuFlyoutItem>().Where(item => item.Tag is WholeClipIntent or StoryVoiceActions).ToArray()) menu.Items.Remove(old);
         AutomationProperties.SetHelpText(tones, "");
+        ToolTipService.SetToolTip(tones, null);
         if (editor is { } page && page.ViewModel.Project.Edits.Clips.Any(clip => clip.Id == id))
         {
             if (page.ViewModel.StoryVoice(id) is { } story)
@@ -739,24 +740,32 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
                 AddVoice("Revoice Whole Clip, with Lip Sync", WholeClipIntent.Revoice, false, story.LipSyncReason);
                 return;
             }
-            if (page.ViewModel.RecordingVoiceReason(id, wholeScope: true) is { } recordingReason)
+            var recordingReason = page.ViewModel.RecordingVoiceHoldReason(id);
+            var canVoice = recordingReason is null && RowEdits(id) && page.ViewModel.HasTranscript;
+            const string editReason = "Open an editable transcript to revoice this take.";
+            AddVoice("Revoice Whole Clip, with Lip Sync", WholeClipIntent.Revoice, canVoice, recordingReason ?? editReason);
+            AddVoice("Redo Voice and Lip Sync", WholeClipIntent.RedoVoice, canVoice && WholeClipRevoice.IsRevoiced(id, page.ViewModel.Project),
+                recordingReason ?? (canVoice ? "Use a whole-take revoice first." : editReason));
+            if (recordingReason is not null)
             {
                 tones.Items.Clear();
                 tones.IsEnabled = false;
                 AutomationProperties.SetHelpText(tones, recordingReason);
-                AddVoice("Revoice Whole Clip, with Lip Sync", WholeClipIntent.Revoice, false, recordingReason);
+                ToolTipService.SetToolTip(tones, recordingReason);
                 return;
             }
-            var canVoice = RowEdits(id) && page.ViewModel.HasTranscript;
-            AddVoice("Revoice Whole Clip, with Lip Sync", WholeClipIntent.Revoice, canVoice, "Open an editable transcript to revoice this take.");
-            AddVoice("Redo Voice and Lip Sync", WholeClipIntent.RedoVoice, canVoice && WholeClipRevoice.IsRevoiced(id, page.ViewModel.Project),
-                canVoice ? "Use a whole-take revoice first." : "Open an editable transcript to revoice this take.");
         }
         void AddVoice(string title, WholeClipIntent intent, bool enabled, string reason)
         {
             var action = new MenuFlyoutItem { Text = title, Tag = intent, IsEnabled = enabled };
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(action, enabled ? "" : reason);
-            action.Click += (_, _) => { ShowScope(id); editor?.OpenWholeTakeVoice(redo: intent == WholeClipIntent.RedoVoice); };
+            ToolTipService.SetToolTip(action, enabled ? null : reason);
+            action.Click += (_, _) =>
+            {
+                if (editor is not { } current || current.ViewModel.RecordingVoiceHoldReason(id) is not null || !RowEdits(id)) return;
+                ShowScope(id);
+                current.OpenWholeTakeVoice(redo: intent == WholeClipIntent.RedoVoice);
+            };
             menu.Items.Insert(menu.Items.IndexOf(tones) + 1, action);
         }
         tones.Items.Clear();

@@ -527,8 +527,9 @@ public sealed partial class TranscriptView : UserControl
         Add("Make clip", () => MakeClipRequested?.Invoke(this, EventArgs.Empty), model is { IsReadOnly: false, Busy: false, HasSelection: true });
         if (RewriteRequested is not null)
         {
-            Add("Rewrite…", RequestRewrite, CanRewrite, "Ctrl+R");
-            if (model?.StoryVoice() is { } story)
+            var story = model?.StoryVoice();
+            Add("Rewrite…", RequestRewrite, CanRewrite, "Ctrl+R", model?.RecordingVoiceReason() ?? story?.RewriteReason);
+            if (story is not null && model is not null)
             {
                 Add(story.RewriteReason, () => { }, false);
                 Add(story.MakeSelected, () => model.MakeClipsOfParts(model.SelectedPart?.Id), model.CanEditParts);

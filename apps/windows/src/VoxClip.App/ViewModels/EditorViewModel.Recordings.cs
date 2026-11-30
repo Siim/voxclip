@@ -574,16 +574,24 @@ public sealed partial class EditorViewModel
         if (!HasSeveralRecordings || RecordingClock is not { } clock) return null;
         if (!wholeScope && clipId is null && HasSelection)
         {
-            var selectedRegions = Enumerable.Range(SelectionStart, SelectionEnd - SelectionStart + 1).Select(RecordingOf)
-                .OfType<ProjectClock.Region>().Where(region => region.Prefix.Length > 0).Distinct().ToArray();
-            var selected = selectedRegions.FirstOrDefault(region => RecordingUnavailable(region.Key) is not null) ?? selectedRegions.FirstOrDefault();
+            var selected = VoiceRegion(Enumerable.Range(SelectionStart, SelectionEnd - SelectionStart + 1)
+                .Select(RecordingOf).OfType<ProjectClock.Region>().Distinct());
             if (selected is not null) return selected;
         }
         var clip = clipId is null ? ActiveClip : state?.Clips.FirstOrDefault(candidate => candidate.Id == clipId);
-        var regions = clip is null && wholeScope ? clock.Regions.Skip(1) : clip?.PlayParts.Select(part => clock.RegionOf(part.StartWordId))
-            .OfType<ProjectClock.Region>().Where(region => region.Prefix.Length > 0);
-        return regions?.FirstOrDefault(region => RecordingUnavailable(region.Key) is not null) ?? regions?.FirstOrDefault();
+        if (clip is not null) return VoiceRegion(clip.PlayParts.Select(part => clock.RegionOf(part.StartWordId)).OfType<ProjectClock.Region>());
+        return clipId is null ? VoiceRegion(wholeScope ? clock.Regions : clock.Regions.Take(1)) : null;
+
+        ProjectClock.Region? VoiceRegion(IEnumerable<ProjectClock.Region> candidates)
+        {
+            var regions = candidates.ToArray();
+            return regions.FirstOrDefault(region => RecordingUnavailable(region.Key) is not null)
+                ?? regions.FirstOrDefault(region => region.Prefix.Length > 0);
+        }
     }
+
+    internal string? RecordingVoiceHoldReason(string clipId) => RecordingVoiceRegion(clipId, wholeScope: true) is { } region
+        ? RecordingUnavailable(region.Key) : null;
 
     internal string? RecordingVoiceReason(string? clipId = null, bool wholeScope = false) => RecordingVoiceRegion(clipId, wholeScope) is { } other
         ? RecordingUnavailable(other.Key) ?? $"Voice changes work on {RecordingRegions[0].Label}'s words for now. Open {other.Label} on its own to change its voice." : null;

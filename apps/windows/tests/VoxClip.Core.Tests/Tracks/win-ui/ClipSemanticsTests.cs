@@ -279,6 +279,44 @@ public sealed class ClipSemanticsTests
     }
 
     [Fact]
+    public async Task ClipRowRewriteUsesLocateOnlyForTheUnavailableRecording()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var directory = new TempRecordingDirectory();
+        var (project, path, source) = await RecordingRefreshFixtureAsync(directory.Path, ct);
+        var primary = project.Edits.Clips.Single();
+        var companion = primary with { Id = "companion", StartWordId = "r2.w1", EndWordId = "r2.w7", Origin = ClipOrigin.Ai, Selected = false };
+        var model = new EditorViewModel(project with { Edits = project.Edits with { Clips = [primary, companion] } });
+        model.Tones = new(RewriteToneCatalog.Load(SharedResources.ResolveRoot()), () => [], _ => Task.CompletedTask);
+        var tone = model.RewriteStripItems[0];
+        var requests = new List<RewriteAsRequest>();
+        model.RewriteAsRequested += (_, request) => requests.Add(request);
+        var store = new ProjectStore();
+        await model.RefreshRecordingMediaAsync(store, path, project.Media.Source.AbsolutePath, ct);
+        Assert.Null(model.RecordingVoiceHoldReason(companion.Id));
+        Assert.Contains("Open 0010", model.RecordingVoiceReason(companion.Id, wholeScope: true));
+
+        await File.WriteAllBytesAsync(source.AbsolutePath, "replacement"u8.ToArray(), ct);
+        await model.RefreshRecordingMediaAsync(store, path, project.Media.Source.AbsolutePath, ct);
+        var reason = model.RecordingUnavailable(source.ContentKey);
+        Assert.NotNull(reason);
+        Assert.Equal(reason, model.RecordingVoiceHoldReason(companion.Id));
+        Assert.Equal(reason, model.RecordingVoiceReason(companion.Id, wholeScope: true));
+        Assert.Null(model.RecordingVoiceHoldReason(primary.Id));
+        Assert.False(model.RewriteClipAs(tone, companion.Id));
+        Assert.Empty(requests);
+        Assert.Equal(companion.Id, Assert.Single(model.SuggestedClips).Id);
+        Assert.Equal(primary.Id, model.State!.ActiveClipId);
+
+        var original = Path.Combine(directory.Path, "original-0010.mp4");
+        await File.WriteAllBytesAsync(original, "original"u8.ToArray(), ct);
+        Assert.True(await model.LocateRecordingAsync(store, source, original, path, project.Media.Source.AbsolutePath, ct));
+        Assert.Null(model.RecordingVoiceHoldReason(companion.Id));
+        Assert.True(model.RewriteClipAs(tone, companion.Id));
+        Assert.Equal(companion.Id, Assert.Single(requests).ClipId);
+    }
+
+    [Fact]
     public async Task BatchMakeItPostableSendsOnlySuggestionsThatCanRender()
     {
         var ct = TestContext.Current.CancellationToken;
