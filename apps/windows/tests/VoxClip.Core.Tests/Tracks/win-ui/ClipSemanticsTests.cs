@@ -420,8 +420,10 @@ public sealed class ClipSemanticsTests
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
-    [Fact]
-    public async Task ClipRowRewriteUsesLocateOnlyForTheUnavailableRecording()
+    [Theory]
+    [InlineData(false, "0010 changed on disk. Locate the original to use its words.")]
+    [InlineData(true, "0010 is missing. Locate it to use its words.")]
+    public async Task ClipRowRewriteKeepsCompanionSuggestionsUnchanged(bool missing, string locateReason)
     {
         var ct = TestContext.Current.CancellationToken;
         using var directory = new TempRecordingDirectory();
@@ -435,27 +437,37 @@ public sealed class ClipSemanticsTests
         model.RewriteAsRequested += (_, request) => requests.Add(request);
         var store = new ProjectStore();
         await model.RefreshRecordingMediaAsync(store, path, project.Media.Source.AbsolutePath, ct);
-        Assert.Null(model.RecordingVoiceHoldReason(companion.Id));
-        Assert.Contains("Open 0010", model.RecordingVoiceReason(companion.Id, wholeScope: true));
+        const string capabilityReason = "Voice changes work on 0007's words for now. Open 0010 on its own to change its voice.";
+        AssertRewriteBlocked(capabilityReason);
 
-        await File.WriteAllBytesAsync(source.AbsolutePath, "replacement"u8.ToArray(), ct);
+        if (missing) File.Delete(source.AbsolutePath);
+        else await File.WriteAllBytesAsync(source.AbsolutePath, "replacement"u8.ToArray(), ct);
         await model.RefreshRecordingMediaAsync(store, path, project.Media.Source.AbsolutePath, ct);
-        var reason = model.RecordingUnavailable(source.ContentKey);
-        Assert.NotNull(reason);
-        Assert.Equal(reason, model.RecordingVoiceHoldReason(companion.Id));
-        Assert.Equal(reason, model.RecordingVoiceReason(companion.Id, wholeScope: true));
-        Assert.Null(model.RecordingVoiceHoldReason(primary.Id));
-        Assert.False(model.RewriteClipAs(tone, companion.Id));
-        Assert.Empty(requests);
-        Assert.Equal(companion.Id, Assert.Single(model.SuggestedClips).Id);
-        Assert.Equal(primary.Id, model.State!.ActiveClipId);
+        AssertRewriteBlocked(locateReason);
+        Assert.Null(model.ClipRowRewriteReason(primary.Id));
+        Assert.Null(model.ClipRowRevoiceReason(primary.Id));
+        Assert.Equal("Use a whole-take revoice first.", model.ClipRowRevoiceReason(primary.Id, redo: true));
+        Assert.True(model.RewriteClipAs(tone, primary.Id));
+        Assert.Equal(primary.Id, Assert.Single(requests).ClipId);
+        requests.Clear();
 
         var original = Path.Combine(directory.Path, "original-0010.mp4");
         await File.WriteAllBytesAsync(original, "original"u8.ToArray(), ct);
         Assert.True(await model.LocateRecordingAsync(store, source, original, path, project.Media.Source.AbsolutePath, ct));
-        Assert.Null(model.RecordingVoiceHoldReason(companion.Id));
-        Assert.True(model.RewriteClipAs(tone, companion.Id));
-        Assert.Equal(companion.Id, Assert.Single(requests).ClipId);
+        AssertRewriteBlocked(capabilityReason);
+
+        void AssertRewriteBlocked(string reason)
+        {
+            var before = model.Project;
+            Assert.Equal(reason, model.ClipRowRewriteReason(companion.Id));
+            Assert.Equal(reason, model.ClipRowRevoiceReason(companion.Id));
+            Assert.Equal(reason, model.ClipRowRevoiceReason(companion.Id, redo: true));
+            Assert.False(model.RewriteClipAs(tone, companion.Id));
+            Assert.Same(before, model.Project);
+            Assert.Empty(requests);
+            Assert.Equal(companion.Id, Assert.Single(model.SuggestedClips).Id);
+            Assert.Equal(primary.Id, model.State!.ActiveClipId);
+        }
     }
 
     [Fact]

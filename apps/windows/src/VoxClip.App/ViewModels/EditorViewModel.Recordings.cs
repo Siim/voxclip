@@ -602,9 +602,6 @@ public sealed partial class EditorViewModel
         }
     }
 
-    internal string? RecordingVoiceHoldReason(string clipId) => RecordingVoiceRegion(clipId, wholeScope: true) is { } region
-        ? RecordingUnavailable(region.Key) : null;
-
     internal string? RecordingVoiceReason(string? clipId = null, bool wholeScope = false) => RecordingVoiceRegion(clipId, wholeScope) is { } other
         ? RecordingUnavailable(other.Key) ?? $"Voice changes work on {RecordingRegions[0].Label}'s words for now. Open {other.Label} on its own to change its voice." : null;
 

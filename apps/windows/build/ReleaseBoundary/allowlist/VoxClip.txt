@@ -4285,6 +4285,7 @@ member VoxClip.App.ViewModels.EditorUndoGroup :: method internal set_Top(object)
 member VoxClip.App.ViewModels.EditorUndoGroup :: method public .ctor(string)
 member VoxClip.App.ViewModels.EditorViewModel :: field internal AddPartReason
 member VoxClip.App.ViewModels.EditorViewModel :: field internal LastPartReason
+member VoxClip.App.ViewModels.EditorViewModel :: field internal RevoiceNeedsEditableTranscript
 member VoxClip.App.ViewModels.EditorViewModel :: field internal SeriesColourPendingReason
 member VoxClip.App.ViewModels.EditorViewModel :: field internal StoryRewriteReason
 member VoxClip.App.ViewModels.EditorViewModel :: field internal TimelineAlreadyCutReason
@@ -4395,6 +4396,8 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal ClampProjectTim
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ClearCutEdgeLevels()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ClearExactRange()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ClearSelection()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal ClipRowRevoiceReason(string,bool)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal ClipRowRewriteReason(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal CloseRecordingVersions()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal CompleteCaptionDrag(VoxClip.Core.Domain.Shared.CaptionPosition)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ContainsAiSpeech(string)
@@ -4463,7 +4466,6 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingVersio
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingVersionTarget(bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingVersions(VoxClip.App.ViewModels.ClipPartRow)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingVersionsName(VoxClip.App.ViewModels.RecordingClipLine)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingVoiceHoldReason(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingVoiceReason(string,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RecordingVoiceRegion(string,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RefreshRecordingMediaAsync(VoxClip.Core.Services.Project.IProjectStore,string,string,System.Threading.CancellationToken,VoxClip.Core.Domain.Shared.Project)

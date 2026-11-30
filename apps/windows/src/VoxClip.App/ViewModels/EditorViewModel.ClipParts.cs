@@ -63,6 +63,19 @@ public sealed partial class EditorViewModel
             $"Make Clip of Part {number}", $"Make Clips of All {parts.Count} Parts", estimate?.Usd, estimate?.Lipsync.Usd);
     }
 
+    internal string? ClipRowRewriteReason(string clipId) =>
+        StoryVoice(clipId)?.RewriteReason ?? RecordingVoiceReason(clipId, wholeScope: true);
+
+    internal const string RevoiceNeedsEditableTranscript = "Open an editable transcript to revoice this take.";
+
+    internal string? ClipRowRevoiceReason(string clipId, bool redo = false)
+    {
+        var reason = StoryVoice(clipId)?.LipSyncReason ?? RecordingVoiceReason(clipId, wholeScope: true);
+        if (reason is not null) return reason;
+        if (IsReadOnly || !CanFindClips || state?.Clips.Any(clip => clip.Id == clipId) != true) return RevoiceNeedsEditableTranscript;
+        return redo && !WholeClipRevoice.IsRevoiced(clipId, Project) ? "Use a whole-take revoice first." : null;
+    }
+
     internal static string StoryVoicePrice(string label, decimal? usd) =>
         $"{label} · {(usd is { } price ? VoiceLabCostPresentation.Format(price) : "Price unavailable")}";
 

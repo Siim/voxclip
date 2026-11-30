@@ -14,7 +14,6 @@ using Windows.System;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Shared;
-using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Media.Pipeline;
 namespace VoxClip.App;
 
@@ -666,7 +665,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void RewriteClipClicked(object sender, RoutedEventArgs args)
     {
         if (sender is not FrameworkElement { Tag: string id } || editor is not { } page
-            || !Shell.Rows.Any(row => row.ClipId == id && row.CanRewrite)) return;
+            || !Shell.Rows.Any(row => row.ClipId == id && row.CanRewrite) || page.ViewModel.ClipRowRewriteReason(id) is not null) return;
         // A suggestion is kept first, in one undo step with no prompt, then opens exactly as a kept clip does.
         if (!page.ViewModel.KeepForRowAction(id)) return;
         ShowScope(id);
@@ -731,40 +730,32 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         ToolTipService.SetToolTip(tones, null);
         if (editor is { } page && page.ViewModel.Project.Edits.Clips.Any(clip => clip.Id == id))
         {
-            if (page.ViewModel.StoryVoice(id) is { } story)
-            {
-                tones.Items.Clear();
-                tones.IsEnabled = false;
-                AutomationProperties.SetHelpText(tones, story.RewriteReason);
+            var rowModel = page.ViewModel;
+            if (rowModel.StoryVoice(id) is { } story)
                 menu.Items.Insert(menu.Items.IndexOf(tones) + 1, new MenuFlyoutItem { Text = story.RewriteReason, IsEnabled = false, Tag = story });
-                AddVoice("Revoice Whole Clip, with Lip Sync", WholeClipIntent.Revoice, false, story.LipSyncReason);
-                return;
-            }
-            var recordingReason = page.ViewModel.RecordingVoiceHoldReason(id);
-            var canVoice = recordingReason is null && RowEdits(id) && page.ViewModel.HasTranscript;
-            const string editReason = "Open an editable transcript to revoice this take.";
-            AddVoice("Revoice Whole Clip, with Lip Sync", WholeClipIntent.Revoice, canVoice, recordingReason ?? editReason);
-            AddVoice("Redo Voice and Lip Sync", WholeClipIntent.RedoVoice, canVoice && WholeClipRevoice.IsRevoiced(id, page.ViewModel.Project),
-                recordingReason ?? (canVoice ? "Use a whole-take revoice first." : editReason));
-            if (recordingReason is not null)
+            AddVoice("Revoice Whole Clip, with Lip Sync", WholeClipIntent.Revoice, rowModel.ClipRowRevoiceReason(id));
+            AddVoice("Redo Voice and Lip Sync", WholeClipIntent.RedoVoice, rowModel.ClipRowRevoiceReason(id, redo: true));
+            if (rowModel.ClipRowRewriteReason(id) is { } rewriteReason)
             {
                 tones.Items.Clear();
                 tones.IsEnabled = false;
-                AutomationProperties.SetHelpText(tones, recordingReason);
-                ToolTipService.SetToolTip(tones, recordingReason);
+                AutomationProperties.SetHelpText(tones, rewriteReason);
+                ToolTipService.SetToolTip(tones, rewriteReason);
                 return;
             }
         }
-        void AddVoice(string title, WholeClipIntent intent, bool enabled, string reason)
+        void AddVoice(string title, WholeClipIntent intent, string? reason)
         {
-            var action = new MenuFlyoutItem { Text = title, Tag = intent, IsEnabled = enabled };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(action, enabled ? "" : reason);
-            ToolTipService.SetToolTip(action, enabled ? null : reason);
+            if (!RowEdits(id)) reason ??= EditorViewModel.RevoiceNeedsEditableTranscript;
+            var action = new MenuFlyoutItem { Text = title, Tag = intent, IsEnabled = reason is null };
+            AutomationProperties.SetHelpText(action, reason ?? "");
+            ToolTipService.SetToolTip(action, reason);
             action.Click += (_, _) =>
             {
-                if (editor is not { } current || current.ViewModel.RecordingVoiceHoldReason(id) is not null || !RowEdits(id)) return;
+                var redo = intent == WholeClipIntent.RedoVoice;
+                if (editor is not { } current || !RowEdits(id) || current.ViewModel.ClipRowRevoiceReason(id, redo) is not null) return;
                 ShowScope(id);
-                current.OpenWholeTakeVoice(redo: intent == WholeClipIntent.RedoVoice);
+                if (current.ViewModel.State?.ActiveClipId == id) current.OpenWholeTakeVoice(redo);
             };
             menu.Items.Insert(menu.Items.IndexOf(tones) + 1, action);
         }
