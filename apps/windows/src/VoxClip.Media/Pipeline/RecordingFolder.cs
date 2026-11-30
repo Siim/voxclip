@@ -11,10 +11,10 @@ public sealed record FolderRecording(MediaInfo Original, long Bytes, DateTime Mo
     public MediaInfo Analysis => Preview ?? Original;
 }
 
-internal readonly record struct RecordingAudioRange(long StartMicroseconds, long DurationMicroseconds)
+internal readonly record struct RecordingAudioRange(long TimelineStartMicroseconds, long DurationMicroseconds)
 {
     internal bool Matches(RecordingAudioRange other) => DurationMicroseconds > 0 && other.DurationMicroseconds > 0 &&
-        Math.Abs((decimal)StartMicroseconds - other.StartMicroseconds) <= 50_000 &&
+        Math.Abs((decimal)TimelineStartMicroseconds - other.TimelineStartMicroseconds) <= 50_000 &&
         Math.Abs((decimal)DurationMicroseconds - other.DurationMicroseconds) <= 50_000;
 }
 

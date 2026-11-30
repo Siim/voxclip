@@ -19,6 +19,8 @@ public sealed class FfmpegMediaProbe : IMediaProbe
         FfmpegLoader.InitializeAsync(ct).GetAwaiter().GetResult();
         using var handle = NativeHandle.Own(Native.Open(path), NativeKind.Input);
         var format = (AVFormatContext*)handle.Pointer;
+        var originMicroseconds = format->start_time == ffmpeg.AV_NOPTS_VALUE ? 0 : format->start_time;
+        var originSeconds = originMicroseconds / (double)ffmpeg.AV_TIME_BASE;
         var videoIndex = Native.Stream(format, AVMediaType.AVMEDIA_TYPE_VIDEO);
         var audioIndex = Native.Stream(format, AVMediaType.AVMEDIA_TYPE_AUDIO);
         VideoTrackInfo? video = null;
@@ -44,12 +46,11 @@ public sealed class FfmpegMediaProbe : IMediaProbe
             var stream = format->streams[audioIndex];
             audio = new(stream->codecpar->sample_rate, stream->codecpar->ch_layout.nb_channels);
             audioCodec = ffmpeg.avcodec_get_name(stream->codecpar->codec_id);
-            timelineStart = Native.Seconds(stream->start_time, stream->time_base) -
-                (format->start_time == ffmpeg.AV_NOPTS_VALUE ? 0 : format->start_time / (double)ffmpeg.AV_TIME_BASE);
+            timelineStart = Native.Seconds(stream->start_time, stream->time_base) - originSeconds;
             if (stream->start_time != ffmpeg.AV_NOPTS_VALUE && stream->duration > 0)
             {
                 var microseconds = new AVRational { num = 1, den = ffmpeg.AV_TIME_BASE };
-                audioRange = new(ffmpeg.av_rescale_q(stream->start_time, stream->time_base, microseconds),
+                audioRange = new(ffmpeg.av_rescale_q(stream->start_time, stream->time_base, microseconds) - originMicroseconds,
                     ffmpeg.av_rescale_q(stream->duration, stream->time_base, microseconds));
             }
         }
@@ -59,7 +60,7 @@ public sealed class FfmpegMediaProbe : IMediaProbe
             var stream = format->streams[durationIndex];
             duration = PresentationDuration(Native.Seconds(stream->start_time, stream->time_base),
                 stream->duration == ffmpeg.AV_NOPTS_VALUE ? null : Native.Seconds(stream->duration, stream->time_base),
-                format->start_time == ffmpeg.AV_NOPTS_VALUE ? 0 : format->start_time / (double)ffmpeg.AV_TIME_BASE, duration);
+                originSeconds, duration);
         }
         if (!double.IsFinite(duration) || duration <= 0 || (video is null && audio is null))
             throw new VoxClipException(VoxClipErrorCode.DecodeFailed, "VoxClip couldn't decode this video: the file contains no playable media. Your edits are saved.");
