@@ -1,8 +1,10 @@
 #if DEBUG
 import AppKit
 import Foundation
+import Observation
 import Testing
 import VoxClipCore
+import VoxClipMedia
 @testable import VoxClip
 
 private actor CardConnectorSpy: LLMConnector {
@@ -97,13 +99,47 @@ private actor CardPreviewTranscriber: Transcriber {
         let original = fixture.appendingPathComponent("DJI_0001.MP4")
         #expect(project.media.source.video?.width == 640)
         #expect(project.transcript?.words.filter { $0.kind == .word }.map(\.text) == ["Proxy"])
-        let previewKey = try JSONProjectStore.contentKey(for: card.appendingPathComponent("DJI_0001.LRF"))
+        let sidecar = card.appendingPathComponent("DJI_0001.LRF")
+        let previewKey = try JSONProjectStore.contentKey(for: sidecar)
         #expect(await transcriber.sourceKey == previewKey)
+        #expect(model.cardFramePreviews[model.sourceURL]?.resolvingSymlinksInPath() == sidecar.resolvingSymlinksInPath())
         let requestedAt = try #require(await transcriber.requestedAt)
         #expect(model.sourceURL.pathExtension == "mp4")
         #expect(try Data(contentsOf: model.sourceURL) == Data(contentsOf: original))
         #expect(try await JSONProjectStore().resolveSource(for: project, projectURL: projectURL) == model.sourceURL)
         print("drop-to-post card ingest · list=\(offeredAt.duration(to: listedAt)) · transcription input=\(startedAt.duration(to: requestedAt)) · original saved=\(startedAt.duration(to: copiedAt))")
+    }
+
+    @Test(.timeLimit(.minutes(1))) func bestVersionsIgnoresRecordingsDeduplicatedAfterStart() async throws {
+        let (app, importer, spy) = try await openThreeRecordings(connector: true)
+        defer { cleanUp(app, importer) }
+        let folder = try #require(importer.folder)
+        let library = folder.deletingLastPathComponent().appendingPathComponent("Library")
+        let fixture = try SharedResources.locate().root.appendingPathComponent("fixtures/dji-lrf")
+        let original = folder.appendingPathComponent("DJI_0001.MP4")
+        let files = FileManager.default
+        try files.copyItem(at: fixture.appendingPathComponent("DJI_0001.MP4"), to: original)
+        let recordings = try await RecordingFolder.scan(folder, library: library)
+        let duplicate = try #require(recordings.first { $0.url.lastPathComponent == original.lastPathComponent })
+        let local = try await RecordingFolder.copy(duplicate, to: library)
+        try Data().write(to: local.deletingPathExtension().appendingPathExtension("voxclip"))
+        try files.copyItem(at: fixture.appendingPathComponent("matching/DJI_0001.LRF"),
+                           to: folder.appendingPathComponent("DJI_0001.LRF"))
+
+        importer.offer(folder)
+        await withCheckedContinuation { continuation in
+            withObservationTracking { _ = importer.chosen } onChange: { continuation.resume() }
+        }
+        try #require(importer.scanRunning && importer.selected.count == 4)
+        importer.start(app, mode: .bestVersions)
+        try await waitUntil { importer.combinedEditor?.sendConfirmation.isPresented == true || !importer.running }
+        #expect(importer.copied == 3)
+        #expect(importer.rows.first { $0.id == duplicate.id }?.status == "Skipped")
+        #expect(importer.combinedEditor?.recordingRegions.count == 3)
+        #expect(importer.combinedEditor?.sendConfirmation.isPresented == true, Comment(rawValue: importer.notice ?? "No approval"))
+        #expect(await spy.requests == 0)
+        importer.combinedEditor?.sendConfirmation.cancel()
+        try await waitUntil { !importer.running }
     }
 
     @Test(.timeLimit(.minutes(1))) func bestVersionsSavesAllProjectsAndShowsFivePartsAfterInlineApproval() async throws {

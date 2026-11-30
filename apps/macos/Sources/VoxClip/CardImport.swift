@@ -482,7 +482,8 @@ import VoxClipMedia
             app.noteRecent(url)
             let editor = try await openCombined(project, at: url, app: app)
             combinedEditor = editor
-            guard recordings.count == rows.count, editor.recordingRegions.count == recordings.count else {
+            guard recordings.count == rows.count(where: { $0.status != "Skipped" }),
+                  editor.recordingRegions.count == recordings.count else {
                 notice = "The project is saved. Copy or transcribe the remaining recordings before comparing versions."
                 return
             }
