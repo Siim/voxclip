@@ -120,6 +120,7 @@ struct EditorRenderSnapshot {
     var projectSaveNotice: String?
     var previewError: String?
     var previewRecordingRebinding = false
+    @ObservationIgnored private(set) var boundPreviewRecordings: [RenderRecording] = []
     var captionError: String?
     var progress: String?
     /// Transcription's completed fraction while `progress` shows a percentage.
@@ -1995,14 +1996,14 @@ struct EditorRenderSnapshot {
         recordingRenderReason() ?? (previewRecordingRebinding ? previewError ?? "Rebinding the original recording…" : nil)
     }
 
-    func rebindRecordingPreview() {
+    func rebindRecordingPreview(invalidatedReason: String? = nil) {
         previewRevision &+= 1
         preview.pause()
         isPlaying = false
         previewStop = nil
         storyPartPlaybackEnd = nil
         previewRecordingRebinding = true
-        previewError = recordingRenderReason()
+        previewError = recordingRenderReason() ?? invalidatedReason
         schedulePreviewUpdate(mediaChanged: false)
     }
 
@@ -2018,6 +2019,7 @@ struct EditorRenderSnapshot {
             captionPages = request.captionLayout?.pages.map(\.page) ?? []
             if load { try await preview.load(request) } else { try await preview.update(request) }
             guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
+            boundPreviewRecordings = request.recordings
             stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in
                 (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
             }
@@ -2026,6 +2028,7 @@ struct EditorRenderSnapshot {
         } catch is CancellationError {} catch {
             guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
             preview.close(); isPlaying = false; previewStop = nil
+            boundPreviewRecordings = []
             stagedTimelineDucking = nil
             let message: String
             if let reason = recordingRenderReason() { message = reason }

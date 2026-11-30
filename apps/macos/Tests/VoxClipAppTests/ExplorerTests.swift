@@ -407,6 +407,56 @@ import Testing
         #expect(editor.makeIt.running.isEmpty)
     }
 
+    @Test func switchingScopeDuringVerificationHoldsTheStillBoundRecording() async throws {
+        let (directory, url, fixture) = try recordingRefreshFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var project = fixture
+        let primary = ClipRange(id: "primary", startWordId: "w1", endWordId: "w7")
+        let companion = ClipRange(id: "companion", startWordId: "r2.w1", endWordId: "r2.w7")
+        project.edits.clips = [primary, companion]
+        let preview = RelinkPreview()
+        let (shell, editor) = try await open(demo: false, project: project,
+            projectURL: directory.appendingPathComponent("story.voxclip"), preview: preview)
+        defer { editor.close() }
+        shell.choose(.clip(companion.id))
+        await editor.waitForPendingPreviewForAudit()
+        try #require(preview.recordings.contains(url))
+
+        try Data("replacement".utf8).write(to: url, options: .atomic)
+        let verification = AsyncStream<Void>.makeStream()
+        let finishVerification = DispatchSemaphore(value: 0)
+        let refresh = Task {
+            await editor.refreshRecordingMedia { candidate, reference in
+                verification.continuation.yield(())
+                _ = finishVerification.wait(timeout: .now() + 5)
+                return JSONProjectStore.recordingIdentity(at: candidate, matching: reference)
+            }
+        }
+        for await _ in verification.stream { break }
+        let finishBinding = AsyncStream<Void>.makeStream()
+        defer { finishBinding.continuation.finish() }
+        preview.beforeNextLoad = { for await _ in finishBinding.stream { break } }
+        shell.choose(.clip(primary.id))
+        verification.continuation.finish()
+        finishVerification.signal()
+        await refresh.value
+
+        let region = try #require(editor.recordingRegions.first { $0.label == "0010" })
+        try #require(editor.recordingMissingReason(region) != nil && editor.recordingRenderReason() == nil)
+        try #require(preview.recordings.contains(url))
+        #expect(editor.playbackRecordingHold == editor.recordingMissingReason(region))
+        let plays = preview.playCount
+        editor.transport(" ")
+        #expect(preview.playCount == plays)
+
+        finishBinding.continuation.finish()
+        await editor.waitForPendingPreviewForAudit()
+        #expect(!preview.recordings.contains(url) && editor.playbackRecordingHold == nil)
+        let reboundPlays = preview.playCount
+        editor.transport(" ")
+        #expect(preview.playCount == reboundPlays + 1)
+    }
+
     @Test(arguments: [false, true])
     func matchingFallbackPathRebindsPlaybackBeforeItCanStart(failsFirstLoad: Bool) async throws {
         let (directory, saved, fixture) = try recordingRefreshFixture()
