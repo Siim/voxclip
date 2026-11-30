@@ -20,14 +20,21 @@ private actor MatrixSettings: SettingsStore {
     private(set) var isPlaying = false
     private(set) var editedTime = 0.0
     private(set) var seeks = 0
+    private(set) var seekTimeline: RenderTimeline?
+    var beforeUpdate: (() async -> Void)?
     /// Unbuffered: an event is taken only while the model waits for one, so once a later event is taken the model has
     /// handled the one before it. A fixed number of turns was not enough on a loaded CI runner (run 46225335666): a
     /// report handled late overwrote the playhead a later seek had set.
     init() { (events, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(0)) }
     func load(_ request: RenderRequest) async throws {}
-    func update(_ request: RenderRequest) async throws {}
+    func update(_ request: RenderRequest) async throws {
+        await beforeUpdate?()
+        timeline = request.timeline
+    }
     var timeline: RenderTimeline?
-    func seek(to editedTime: Double, exact: Bool) async throws { self.editedTime = editedTime; seeks += 1 }
+    func seek(to editedTime: Double, exact: Bool) async throws {
+        self.editedTime = editedTime; seekTimeline = timeline; seeks += 1
+    }
     /// Sends the report and returns once the model has handled it: a no-op frame after it is taken only then.
     func report() async {
         await deliver(.time(edited: editedTime, source: timeline?.sourceTime(editedTime) ?? editedTime))
@@ -539,6 +546,46 @@ private struct MatrixPart {
 /// window, a preview that only records seeks and reports where they landed.
 @Suite("Story range matrix", .serialized, .offlineFixtures)
 @MainActor struct StoryRangeMatrixTests {
+    @Test(arguments: ["full take", "clip", "story"])
+    func seeksAfterCutWaitForTheNewPreviewClock(_ scope: String) async throws {
+        let layout = MatrixLayout(order: [1, 0], touching: true, rate: 48_000, shift: 0)
+        var project = project(try project(), layout)
+        if scope == "clip" {
+            let clip = ClipRange(id: "clip", startWordId: "t10", endWordId: "t19")
+            project.edits = ProjectEdits(clips: [clip], activeClipId: clip.id)
+        } else if scope == "full take" {
+            project.edits = ProjectEdits()
+        }
+        let engine = MatrixPreview()
+        let model = EditorModel(document: VoxClipDocument(project: project, demo: true), app: try app(), preview: engine)
+        defer { model.close() }
+        await model.start()
+        engine.timeline = model.renderTimeline
+
+        for end in [false, true] {
+            let previous = try #require(engine.timeline)
+            let previousSeeks = engine.seeks
+            model.apply(.cutSelection(ids: [end ? "t16" : "t15"]), name: "Cut word")
+            let next = try #require(model.renderTimeline)
+            try #require(next.duration < previous.duration)
+            let click = next.duration * 0.8
+            engine.beforeUpdate = {
+                if end { model.seekTimelineBoundary(end: true) }
+                await engine.report()
+                #expect(engine.seeks == previousSeeks)
+            }
+            if !end { model.seekTimeline(click, on: .edited, exact: true) }
+            await model.waitForPendingPreviewForAudit()
+            engine.beforeUpdate = nil
+            #expect(engine.seeks == previousSeeks + 1)
+            #expect(engine.seekTimeline == next)
+            let endTime = model.scopeBounds.map { model.words[$0.upperBound].end } ?? model.sourceDuration
+            let expectedEnd = scope == "story" ? next.duration : next.mapTime(endTime)
+            let expected = end ? expectedEnd : click
+            #expect(abs(engine.editedTime - expected) < 1e-6)
+        }
+    }
+
     @Test func everyGestureStaysInItsPartIsAFrameOrMoreAndPlaysWhatItMarks() async throws {
         let began = Date(), app = try app(), base = try project()
         var cases = 0, failureCount = 0, kinds: [String: (count: Int, first: String)] = [:]

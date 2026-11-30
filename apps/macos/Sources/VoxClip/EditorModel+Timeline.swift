@@ -226,13 +226,7 @@ extension EditorModel {
 
     /// Seeks the preview to `edited` on the output clock (clamped to it), where the take time `source` plays.
     private func seek(edited: Double, source: Double) {
-        previewStop = nil
-        let time = edited.clamped(to: 0...max(0, duration))
-        Task { [weak self] in
-            guard let self else { return }
-            do { try await preview.seek(to: time, exact: true); playhead = time; sourceTime = source }
-            catch { previewError = await app.safeError(error, context: .preview) }
-        }
+        seekPreview(edited: edited.clamped(to: 0...max(0, duration)), source: source)
     }
 
     /// Shared word selection with the transcript. Edited endpoints map through the render

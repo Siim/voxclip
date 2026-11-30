@@ -746,6 +746,14 @@ struct EditorRenderSnapshot {
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var updateTask: Task<Void, Never>?
     @ObservationIgnored private var previewRevision: UInt64 = 0
+    @ObservationIgnored private var previewClockPending = false
+    @ObservationIgnored private var pendingPreviewSeek: PreviewSeek?
+    private struct PreviewSeek {
+        let edited: Double
+        let source: Double
+        let stop: Double?
+        let play: Bool
+    }
     var stagedTimelineDucking: (revision: Int, contour: TimelineDuckingContour)?
     @ObservationIgnored var workTask: Task<Void, Never>?
     @ObservationIgnored var exportTask: Task<Void, Never>?
@@ -1014,6 +1022,7 @@ struct EditorRenderSnapshot {
         fallbackNote = nil; focusedSuggestion = nil; clipError = nil; error = nil; previewError = nil
         mediaResolved = document.demo; mediaChecked = false
         refresh()
+        queuePreviewClockChange()
         updateTask = Task { [weak self] in
             guard let self else { return }
             guard sourceURL.path != "/" else { mediaChecked = true; return }
@@ -1239,7 +1248,7 @@ struct EditorRenderSnapshot {
     /// Updates the preview a moment after a project change, after checking a changed video first.
     func schedulePreviewUpdate(mediaChanged: Bool) {
         stopRecordingAudition(restore: false)
-        updateTask?.cancel()
+        queuePreviewClockChange()
         updateTask = Task { [weak self] in
             guard let self else { return }
             do {
@@ -1253,7 +1262,15 @@ struct EditorRenderSnapshot {
             } catch is CancellationError {} catch { previewError = await app.safeError(error, context: .preview) }
         }
     }
-    func cancelPendingPreviewUpdate() { updateTask?.cancel() }
+    private func queuePreviewClockChange() {
+        cancelPendingPreviewUpdate()
+        previewClockPending = true
+    }
+    func cancelPendingPreviewUpdate() {
+        updateTask?.cancel()
+        previewRevision &+= 1
+        pendingPreviewSeek = nil
+    }
     #if DEBUG
     func waitForPendingPreviewForAudit() async { await updateTask?.value }
     func markMediaCheckedForAudit() { mediaChecked = true }
@@ -1745,12 +1762,33 @@ struct EditorRenderSnapshot {
     /// landed, so a time from before the seek can't end it at once.
     func seek(source: Double, stop: Double? = nil) {
         guard let renderTimeline else { return }
+        seekPreview(edited: renderTimeline.mapTime(source), source: source, stop: stop.map(renderTimeline.mapEndTime))
+    }
+
+    func seekPreview(edited: Double, source: Double, stop: Double? = nil, play: Bool = false) {
         previewStop = nil
-        let time = renderTimeline.mapTime(source), end = stop.map(renderTimeline.mapEndTime)
+        let seek = PreviewSeek(edited: edited, source: source, stop: stop, play: play)
+        if previewClockPending {
+            pendingPreviewSeek = seek
+            return
+        }
+        let revision = previewRevision
         Task { [weak self] in
-            guard let self else { return }
-            do { try await preview.seek(to: time, exact: true); playhead = time; sourceTime = source; if let end { previewStop = end } }
-            catch { previewError = await app.safeError(error, context: .preview) }
+            await self?.applyPreviewSeek(seek, revision: revision)
+        }
+    }
+
+    private func applyPreviewSeek(_ seek: PreviewSeek, revision: UInt64) async {
+        guard revision == previewRevision, !previewClockPending, !isLeaving, !cacheLeaseEnded else { return }
+        do {
+            try await preview.seek(to: seek.edited, exact: true)
+            guard revision == previewRevision, !Task.isCancelled else { return }
+            playhead = seek.edited; sourceTime = seek.source
+            if let stop = seek.stop { previewStop = stop }
+            if seek.play { preview.play(); isPlaying = preview.isPlaying }
+        } catch is CancellationError {} catch {
+            let message = await app.safeError(error, context: .preview)
+            if revision == previewRevision { previewError = message }
         }
     }
     func transport(_ key: String, shift: Bool = false) {
@@ -1971,6 +2009,7 @@ struct EditorRenderSnapshot {
     func reloadPreview() async { await updatePreview(load: true) }
     func updatePreview(load: Bool) async {
         guard mediaResolved else { return }
+        previewClockPending = true
         previewRevision &+= 1
         let revision = previewRevision
         let snapshot = renderSnapshot()
@@ -1984,8 +2023,14 @@ struct EditorRenderSnapshot {
                 (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
             }
             previewError = nil
+            previewClockPending = false
+            if let seek = pendingPreviewSeek {
+                pendingPreviewSeek = nil
+                await applyPreviewSeek(seek, revision: revision)
+            }
         } catch is CancellationError {} catch {
             guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
+            pendingPreviewSeek = nil
             preview.close(); isPlaying = false; previewStop = nil
             stagedTimelineDucking = nil
             let message = await app.safeError(error, context: .preview)
