@@ -6,6 +6,7 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 - On Mac and Windows, Outline offers Locate… when a spoken recording changes on disk, and uses the original from a relocated path even if a different file sits at the old path.
 - On Mac, recording checks reuse unchanged files, and a check already in progress won't undo a successful Locate.
+- On Mac, locating a recording at its saved path restores the preview even if an older preview build fails.
 - On Windows, a missing or changed spoken recording no longer locks the editor; Locate restores the preview, and recording checks skip unchanged files and untranscribed companions.
 - CLI project load errors name the exact field in nested data, such as an AI clip score or Voice Lab segment pace, without revealing its value.
 - On Windows, the last preview frame stays upright when a clip ends on a recording with a different rotation.

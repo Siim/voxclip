@@ -5,6 +5,26 @@ import Testing
 @testable import VoxClipCore
 @testable import VoxClip
 
+@MainActor private final class RelinkPreview: PreviewEngine {
+    let events = AsyncStream<PreviewEvent> { _ in }
+    let isPlaying = false
+    let editedTime = 0.0
+    private(set) var recordings: [URL] = []
+    var beforeNextLoad: (() async throws -> Void)?
+
+    func load(_ request: RenderRequest) async throws {
+        let beforeLoad = beforeNextLoad
+        beforeNextLoad = nil
+        try await beforeLoad?()
+        recordings = request.recordings.map(\.url)
+    }
+    func update(_ request: RenderRequest) async throws { try await load(request) }
+    func seek(to editedTime: Double, exact: Bool) async throws {}
+    func play() {}
+    func pause() {}
+    func close() { recordings = [] }
+}
+
 @Suite("Explorer", .serialized, .offlineFixtures)
 @MainActor struct ExplorerTests {
     @Test func bestRecordingShortcutStartsBestVersions() async throws {
@@ -325,6 +345,48 @@ import Testing
         #expect(editor.recordingMissingReason(region) == nil)
     }
 
+    @Test func locatingOriginalAtItsSavedPathKeepsPreviewBoundAfterStaleFailure() async throws {
+        let (directory, url, project) = try recordingRefreshFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let preview = RelinkPreview()
+        let projectURL = directory.appendingPathComponent("story.voxclip")
+        let (_, editor) = try await open(demo: false, project: project, projectURL: projectURL, preview: preview)
+        defer { editor.close() }
+        let key = project.media.additionalSources[0].contentKey
+        let region = try #require(editor.recordingRegions.first { $0.key == key })
+        await editor.reloadPreview()
+        try #require(preview.recordings.contains(url))
+
+        let (checked, signal) = AsyncStream<String>.makeStream()
+        let (release, resume) = AsyncStream<Void>.makeStream()
+        defer { resume.finish() }
+        preview.beforeNextLoad = {
+            try Data("replacement".utf8).write(to: url, options: .atomic)
+            do {
+                _ = try await editor.renderRequest()
+            } catch VoxClipError.recordingMissing(let label) {
+                signal.yield(label)
+                for await _ in release { break }
+                throw VoxClipError.recordingMissing(label)
+            }
+        }
+        let stalePreview = Task {
+            defer { signal.finish() }
+            await editor.reloadPreview()
+        }
+        var result = checked.makeAsyncIterator()
+        try #require(await result.next() == "0010")
+
+        let beforeLocate = editor.project
+        try Data("original".utf8).write(to: url, options: .atomic)
+        try #require(await editor.relinkRecording(region, to: url))
+        #expect(editor.project == beforeLocate)
+        resume.finish()
+        await stalePreview.value
+        await editor.waitForPendingPreviewForAudit()
+        #expect(preview.recordings.contains(url))
+    }
+
     private func recordingRefreshFixture() throws -> (URL, URL, Project) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -386,7 +448,7 @@ import Testing
     }
 
     private func open(demo: Bool = true, story: Bool = false, projectID: String? = nil, project initialProject: Project? = nil,
-                      projectURL: URL? = nil) async throws -> (WorkspaceShell, EditorModel) {
+                      projectURL: URL? = nil, preview: (any PreviewEngine)? = nil) async throws -> (WorkspaceShell, EditorModel) {
         _ = NSApplication.shared
         let shell = WorkspaceShell(app: AppModel(settingsStore: RegressionSettingsStore()))
         var project: Project
@@ -400,7 +462,7 @@ import Testing
         if let projectID { project.id = projectID }
         let document = VoxClipDocument(project: project, demo: demo)
         if let projectURL { document.fileURL = projectURL }
-        await shell.attachForTesting(document, selection: .fullTake)
+        await shell.attachForTesting(document, selection: .fullTake, preview: preview)
         let editor = try #require(shell.editor)
         editor.mediaResolved = true
         editor.refresh()

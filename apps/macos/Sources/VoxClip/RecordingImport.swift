@@ -308,6 +308,7 @@ extension EditorModel {
         var next = project
         next.media.additionalSources[index].absolutePath = url.path
         next.media.additionalSources[index].relativePath = document.fileURL == projectURL ? relative : nil
+        let projectUnchanged = next == project
         let oldResolutions = recordingMedia?.inputs == recordingMediaInputs ? recordingMedia?.resolutions : nil
         recordingMediaRevision &+= 1
         recordingIdentityCache.remember(cache)
@@ -319,6 +320,7 @@ extension EditorModel {
         } else {
             await refreshRecordingMedia()
         }
+        if projectUnchanged { await reloadPreview() }
         return true
     }
 
