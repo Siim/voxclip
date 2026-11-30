@@ -3,6 +3,7 @@
 User-facing changes, newest first, one line each. The release scripts read the section whose heading starts with `## <version>` (doc/release.md section 4); replace "Unreleased" with the release date (`YYYY-MM-DD`) in the release commit.
 
 ## 0.1.0 - Unreleased
+- On Mac, edit volume keyframes with the keyboard or VoiceOver, and press Esc during a speech range or overview drag to restore the previous selection and playhead.
 - On Mac, if the first recording changes on disk, Locate restores the original without blocking clips made only from other recordings. Locate requires the original even when companions aren't part of the spoken edit.
 - On Mac, losing a recording while preview is loading holds Play and shows the Locate reason instead of letting Space restart the old preview.
 - On Mac, returning an original recording to its saved path restores Play once the preview has loaded it again.

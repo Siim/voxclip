@@ -11,7 +11,9 @@ extension MenuShortcutTests {
             (45, [], .snap), (6, .shift, .fit), (2, .command, .duplicate),
             (43, [], .nudge(-1, word: false)), (47, [], .nudge(1, word: false)),
             (43, .shift, .nudge(-1, word: true)), (47, .shift, .nudge(1, word: true)),
-            (33, .option, .start), (30, .option, .end)
+            (33, .option, .start), (30, .option, .end),
+            (48, [], .next), (48, .shift, .previous),
+            (24, .control, .volume(1)), (27, .control, .volume(-1))
         ]
         let text = NSTextField(string: "An exact timeline value")
         for (code, flags, expected) in keys {

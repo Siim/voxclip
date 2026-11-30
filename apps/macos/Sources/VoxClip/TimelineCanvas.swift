@@ -193,6 +193,7 @@ struct TimelineContent: Equatable {
     private let outElement = TimelineSliderElement()
     private let selectionElement = TimelineSelectionElement()
     var itemAXGroups: [TimelineItemLane: NSAccessibilityElement] = [:]
+    var itemAXKeyframes: [TimelineItemID: [Int: TimelineSliderElement]] = [:]
     var itemAXElements: [TimelineItemID: TimelineSliderElement] = [:]
     var itemAXEdges: [TimelineItemID: [TimelineSliderElement]] = [:]
 

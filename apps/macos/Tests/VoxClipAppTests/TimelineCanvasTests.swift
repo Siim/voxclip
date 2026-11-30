@@ -221,6 +221,134 @@ private actor TimelineTestSettings: SettingsStore {
         }
     }
 
+    @Test func keyboardCyclesKeyframesAndEditsOnlyTheFocusedPoint() throws {
+        var fixture = try projectWithMusic()
+        let original: [GainPoint] = [.init(t: 1, db: 0), .init(t: 2, db: -6), .init(t: 3, db: 1)]
+        fixture.music[0].segments?[0].gainPoints = original
+        let model = editor(try app(), project: fixture)
+        let (canvas, window) = windowed(model)
+        defer { canvas.tearDown(); window.close(); model.close() }
+        let undo = UndoManager(); undo.groupsByEvent = false; model.undoManager = undo
+        let id = TimelineItemID.music("music")
+        model.selectTimelineItems([id]); canvas.apply()
+        let before = model.project
+
+        func press(_ code: UInt16, _ characters: String, flags: NSEvent.ModifierFlags = []) throws {
+            let event = try timelineKey(code, characters, flags: flags)
+            undo.beginUndoGrouping(); defer { undo.endUndoGrouping() }
+            #expect(canvas.interaction.keyDown(event))
+        }
+        func point(_ index: Int) throws -> GainPoint {
+            try #require(model.project.music.first?.segments?.first?.gainPoints?[index])
+        }
+
+        for flags: NSEvent.ModifierFlags in [[], [], [], .shift] {
+            let event = try timelineKey(48, "\t", flags: flags)
+            #expect(canvas.interaction.keyDown(event))
+        }
+        #expect(model.project == before)
+        #expect(!undo.canUndo)
+
+        try press(47, ".")
+        let later = try point(1)
+        #expect(abs(later.t - (2 + 1 / model.timelineFrameRate)) < 0.0001)
+        #expect(later.db == -6 && undo.undoActionName == "Move volume keyframe")
+        try press(43, ",")
+        let earlier = try point(1)
+        #expect(earlier == original[1] && undo.undoActionName == "Move volume keyframe")
+        try press(24, "=", flags: .control)
+        let louder = try point(1)
+        #expect(louder == GainPoint(t: 2, db: -5) && undo.undoActionName == "Move volume keyframe")
+        try press(27, "-", flags: .control)
+        let quieter = try point(1)
+        #expect(quieter == original[1] && undo.undoActionName == "Move volume keyframe")
+        #expect(model.project.music == fixture.music && model.undoSteps == 4)
+        undo.undo()
+        let restored = try point(1)
+        #expect(restored == louder)
+
+        let fragment = try #require(canvas.itemFragments.first { $0.display.item.id == id })
+        let center = try #require(fragment.volumePoints.first?.center)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, center, in: canvas))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, center, in: canvas))
+        try press(24, "=", flags: .control)
+        let clicked = try point(0)
+        #expect(clicked == GainPoint(t: 1, db: 1) && undo.undoActionName == "Move volume keyframe")
+        try press(53, "")
+        try press(24, "=", flags: .control)
+        #expect(undo.undoActionName == "Change volume" && model.timelineItemSelection == [id])
+    }
+
+    @Test func voiceOverCanMoveAndAdjustAnIndividualKeyframe() throws {
+        var fixture = try projectWithMusic()
+        fixture.music[0].segments?[0].gainPoints = [.init(t: 1, db: 0), .init(t: 2, db: -6)]
+        let model = editor(try app(), project: fixture)
+        let (canvas, window) = windowed(model)
+        defer { canvas.tearDown(); window.close(); model.close() }
+        let undo = UndoManager(); undo.groupsByEvent = false; model.undoManager = undo
+        model.selectTimelineItems([.music("music")]); canvas.apply()
+
+        func perform(_ title: String) throws {
+            let elements = canvas.itemAXGroups[.music]?.accessibilityChildren() ?? []
+            let keyframe = try #require(elements.compactMap { $0 as? NSAccessibilityElement }.first {
+                $0.accessibilityLabel()?.hasPrefix("Volume keyframe 2") == true
+            })
+            let action = try #require(keyframe.accessibilityCustomActions()?.first { $0.name == title })
+            undo.beginUndoGrouping(); defer { undo.endUndoGrouping() }
+            #expect(action.handler?() == true)
+        }
+
+        for action in ["Move one frame later", "Volume up 1 dB", "Move one frame earlier", "Volume down 1 dB"] {
+            try perform(action)
+            #expect(undo.undoActionName == "Move volume keyframe")
+        }
+        #expect(model.project.music == fixture.music && model.undoSteps == 4)
+        undo.undo()
+        let point = model.project.music[0].segments?[0].gainPoints?[1]
+        #expect(point == GainPoint(t: 2, db: -5))
+    }
+
+    @Test(arguments: [false, true]) func escapeRestoresSelectionAndPlayheadAfterDrag(overview: Bool) async throws {
+        var fixture = try project()
+        fixture.edits.pauseThresholdSeconds = 0.4
+        fixture.transcript?.words[11].end = 11.5
+        let model = editor(try app(), project: fixture)
+        let (canvas, window) = windowed(model)
+        defer { canvas.tearDown(); window.close(); model.close() }
+        let undo = UndoManager(); undo.groupsByEvent = false; model.undoManager = undo
+
+        func waitForPlayhead(_ condition: () -> Bool) async throws {
+            let clock = ContinuousClock()
+            let deadline = clock.now + .seconds(2)
+            while !condition(), clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(condition())
+        }
+
+        model.seek(source: 12.25)
+        try await waitForPlayhead { abs(model.sourceTime - 12.25) < 0.0001 }
+        let source = model.sourceTime, playhead = model.playhead
+        let words: Set<String> = ["t11", "t12"]
+        let pauses: Set<String> = [try #require(model.pauseByAfterIndex[11]?.id)]
+        let exact = TimelineRange(start: 11.25, end: 12.25)
+        model.selectedWordIDs = words; model.selectedPauseIDs = pauses; model.timelineRange = exact
+        canvas.renderContent()
+        let start = overview ? NSPoint(x: canvas.overview.x(20), y: 12)
+            : NSPoint(x: canvas.headerWidth + canvas.viewport.x(model.timelineTime(source: 20, on: model.timelineAxis)),
+                      y: TimelineMetrics.audio.y + 10)
+        let end = NSPoint(x: start.x + 50, y: start.y)
+        canvas.mouseDown(with: try mouse(.leftMouseDown, start, in: canvas))
+        canvas.mouseDragged(with: try mouse(.leftMouseDragged, end, in: canvas))
+        try await waitForPlayhead { abs(model.sourceTime - source) > 1 }
+        if !overview { #expect(model.selectedWordIDs != words) }
+
+        canvas.keyDown(with: try timelineKey(53))
+        canvas.mouseUp(with: try mouse(.leftMouseUp, end, in: canvas))
+        #expect(model.selectedWordIDs == words && model.selectedPauseIDs == pauses)
+        #expect(model.timelineRange == exact && !undo.canUndo)
+        try await waitForPlayhead { abs(model.sourceTime - source) < 0.0001 }
+        #expect(abs(model.playhead - playhead) < 0.0001)
+    }
+
     @Test func musicContourDrawsStagedDipsAndMarksTheCrossfade() throws {
         var fixture = try projectWithMusic()
         fixture.music[0].gainDb = -20
