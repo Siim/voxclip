@@ -11,7 +11,6 @@ using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
-using VoxClip.Core.Domain.VoiceLab;
 using Windows.Foundation;
 using Windows.System;
 
@@ -60,9 +59,8 @@ public sealed partial class TimelineView
     private string? gestureReadout;
     private bool trimMoved;
     private double trimOriginX;
-    private sealed record DragPosition(TimelineDragOrigin Origin, RenderTimeline? Clock);
-    private DragPosition? scrubOrigin;
-    private DragPosition? overviewPosition;
+    private TimelineDragOrigin? scrubOrigin;
+    private TimelineDragOrigin? overviewPosition;
     private TimelineWindow overviewOrigin;
     private TimelineAxis ItemAxis => Edited ? TimelineAxis.Edited : TimelineAxis.Source;
     private bool CanEditItems => model is { IsReadOnly: false, Busy: false } && !renderingBlocked;
@@ -692,18 +690,11 @@ public sealed partial class TimelineView
         ChangeWindow(TimelineLayout.Zoom(view, AxisDuration, shortcut == TimelineShortcut.ZoomIn ? 1.5 : 1 / 1.5, anchor));
     }
 
-    private TimelineSeek DragPlayhead() => new(model!.SourceTime, story?.PreviewClock is not null && Edited ? DisplayedPlayhead : null,
-        story is not null && !Edited ? DisplayedPlayhead : null);
+    private TimelineDragOrigin? CaptureDragPosition() => model?.CaptureTimelineDrag(story);
 
-    private DragPosition? CaptureDragPosition() => model is null ? null : new(model.CaptureTimelineDrag(DragPlayhead()), story?.PreviewClock);
-
-    private void RestoreDragPosition(DragPosition? saved)
+    private void RestoreDragPosition(TimelineDragOrigin? saved)
     {
-        if (model is null || saved is null) return;
-        model.RestoreTimelineDrag(saved.Origin, target =>
-        {
-            if (target == DragPlayhead()) return;
-            Seek(target.Source, ReferenceEquals(saved.Clock, story?.PreviewClock) ? target.Edited : null, target.ShowCutsPosition);
-        });
+        if (saved is not null)
+            model?.RestoreTimelineDrag(saved, story, target => Seek(target.Source, target.Edited, target.ShowCutsPosition));
     }
 }

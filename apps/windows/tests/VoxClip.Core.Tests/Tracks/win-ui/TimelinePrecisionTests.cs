@@ -244,9 +244,59 @@ public sealed class TimelinePrecisionTests
         var items = File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.Items.cs"));
         Assert.Contains("scrubOrigin = CaptureDragPosition();", view, StringComparison.Ordinal);
         Assert.Contains("overviewPosition = CaptureDragPosition();", view, StringComparison.Ordinal);
-        Assert.Contains("story?.PreviewClock is not null && Edited ? DisplayedPlayhead : null", items, StringComparison.Ordinal);
-        Assert.Contains("Seek(target.Source, ReferenceEquals(saved.Clock, story?.PreviewClock) ? target.Edited : null, target.ShowCutsPosition);", items, StringComparison.Ordinal);
+        Assert.Contains("model?.CaptureTimelineDrag(story)", items, StringComparison.Ordinal);
+        Assert.Contains("target => Seek(target.Source, target.Edited, target.ShowCutsPosition)", items, StringComparison.Ordinal);
         Assert.Contains("story = model.IsStoryClip ? new(model, plan, storyRendering) : null;", view, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task EscapeRestoresShowCutsPreviewAtSeamBeforeFullyCutLastPart(bool pending, bool clockChanged)
+    {
+        var (original, _, _) = TouchingNonAdjacentStory();
+        var project = original.Project;
+        var model = new EditorViewModel(project with { Edits = project.Edits with { CutWordIds = ["t25", "t26", "t27", "t28", "t29"] } });
+        var plan = TimelineLayout.Plan(model);
+        var timeline = new RenderTimeline.Legacy(plan);
+        var story = new TimelineStory(model, plan, timeline);
+        var end = story.Seek(story.Duration(false), false);
+        if (pending) model.BeginTimelineSeek(end);
+        else Assert.True(model.TrySetPreviewPosition(end.Source, timeline.Duration));
+        var drawn = model.StoryPlayhead(story, false);
+        Assert.NotEqual(end.Source, story.SourceAt(drawn, false));
+        Assert.NotEqual(end.ShowCutsPosition, drawn);
+        var origin = model.CaptureTimelineDrag(story);
+
+        var active = clockChanged ? new TimelineStory(model, plan, new RenderTimeline.Legacy(plan)) : story;
+        double? preview = null;
+        await RunSeek(story.Seek(1, false));
+        Assert.Equal(1, preview);
+
+        TimelineSeek? restored = null;
+        var restore = Task.CompletedTask;
+        model.RestoreTimelineDrag(origin, active, seek => { restored = seek; restore = RunSeek(seek); });
+        await restore;
+
+        Assert.Equal(timeline.Duration, preview);
+        Assert.NotNull(restored);
+        Assert.Equal(end.Source, restored.Source);
+        Assert.Equal(pending ? end.ShowCutsPosition : null, restored.ShowCutsPosition);
+        Assert.Equal(pending ? end.Edited : clockChanged ? null : timeline.Duration, restored.Edited);
+        Assert.Null(model.ShowCutsPlayhead);
+
+        Task RunSeek(TimelineSeek seek)
+        {
+            model.BeginTimelineSeek(seek);
+            return model.RunTimelineSeekAsync(seek, () => Task.CompletedTask, () =>
+            {
+                var target = seek.ShowCutsPosition is null ? PageSeek(timeline, (seek.Source, seek.Edited)) : model.ResolveShowCutsSeek(seek, active);
+                if (target is not null) preview = target;
+                return Task.FromResult(target);
+            });
+        }
     }
 
     [Fact]

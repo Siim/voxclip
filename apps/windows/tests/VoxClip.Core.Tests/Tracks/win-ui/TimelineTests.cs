@@ -406,14 +406,16 @@ public sealed class TimelineTests
         model.Select(2);
         model.Select(0, true);
         model.SetAskClaudeTimeRange((.25, .75));
-        var seek = new TimelineSeek(1.125, overview ? null : 1.375, overview ? 1.625 : null);
+        var plan = TimelineLayout.Plan(model);
+        var story = new TimelineStory(model, plan, new RenderTimeline.Legacy(plan));
+        var seek = story.Seek(1.125, !overview);
         model.BeginTimelineSeek(seek);
-        var origin = model.CaptureTimelineDrag(seek);
+        var origin = model.CaptureTimelineDrag(story);
         model.Select(3);
         model.BeginTimelineSeek(new(2, null));
         model.SetAskClaudeTimeRange((2, 3));
 
-        model.RestoreTimelineDrag(origin, model.BeginTimelineSeek);
+        model.RestoreTimelineDrag(origin, story, model.BeginTimelineSeek);
 
         Assert.Equal((0, 2), (model.SelectionStart, model.SelectionEnd));
         Assert.Equal(1.125, model.SourceTime);
