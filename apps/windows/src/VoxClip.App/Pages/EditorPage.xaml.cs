@@ -144,7 +144,7 @@ public sealed partial class EditorPage : Page
         Timeline.SeekRequested += (_, seek) =>
         {
             RevealRecordingAt(seek.Source);
-            _ = RunAsync(() => SeekSourceAsync(seek.Source, seek.Edited, seek.ShowCutsPosition), "Preview");
+            _ = RunAsync(() => SeekSourceAsync(seek), "Preview");
         };
         Timeline.PlayRequested += (_, _) => _ = RunAsync(TogglePlaybackAsync, "Preview");
         Timeline.MakeClipRequested += (_, _) => MakeClipAndReveal();
@@ -371,7 +371,7 @@ public sealed partial class EditorPage : Page
     }
     private void PositionChanged(PreviewPosition position)
     {
-        if (disposed || Timeline.HasPendingShowCutsSeek && !ReferenceEquals(previewProject, ViewModel.Project)) return;
+        if (disposed) return;
         var sourceTime = position.SourceTime;
         if (position.EditedTime >= previewDuration && previewStoryEnd is { } storyEnd)
             sourceTime = storyEnd;
@@ -380,7 +380,7 @@ public sealed partial class EditorPage : Page
             ViewModel.Words.FirstOrDefault(word => word.Id == active.Clip.EndWordId) is { } endWord)
             sourceTime = endWord.End;
         var changed = Math.Abs(ViewModel.SourceTime - sourceTime) > 0.02;
-        ViewModel.SourceTime = sourceTime;
+        if (!ViewModel.TrySetPreviewPosition(sourceTime, position.EditedTime)) return;
         PicturePositionChanged(position, changed);
         var (elapsed, total) = PreviewClockLabel.Parts(previewSpeed.Rendered(position.EditedTime), previewSpeed.Rendered(previewDuration));
         TransportElapsed.Text = elapsed;
@@ -390,7 +390,7 @@ public sealed partial class EditorPage : Page
         ToolTipService.SetToolTip(PreviewPlay, PlaybackPresentation.Hint(position.IsPlaying));
         Timeline.SetTransport(elapsed, total, position.IsPlaying);
         Timeline.SetStagedDucking(previewProject, (preview as PreviewEngine)?.MusicDuckingGainsDb, previewSpeed);
-        Timeline.Position(sourceTime, position.EditedTime);
+        Timeline.Position(sourceTime);
         viewerHost?.SetPlayback(position.EditedTime, position.IsPlaying, timelineVisible);
         CaptionDrag.Position(position.EditedTime);
         captions?.UpdatePosition(position.EditedTime, sourceTime);
@@ -649,37 +649,49 @@ public sealed partial class EditorPage : Page
         }
         finally { previewChanges.Release(); }
     }
-    /// <summary>Seeks the preview to <paramref name="source"/>, or to <paramref name="edited"/> when the timeline seeked on a story's
-    /// Edited axis.</summary>
-    private async Task SeekSourceAsync(double source, double? edited = null, double? showCutsPosition = null)
+    private Task SeekSourceAsync(double source)
+    {
+        ViewModel.CancelShowCutsSeek();
+        return SeekSourceAsync(new TimelineSeek(source, null));
+    }
+    private async Task PrepareSeekAsync()
     {
         await StopRecordingAuditionAsync();
         // Every seek is a transport action, which ends an open correction first (design §4.2).
         await playback.EndCorrectionAsync(ViewModel);
+    }
+    private Task SeekSourceAsync(TimelineSeek seek) => ViewModel.RunTimelineSeekAsync(seek, PrepareSeekAsync, async () =>
+    {
         previewStop = null;
         if (preview is null || ViewModel.IsReadOnly)
         {
             if (ViewModel.IsReadOnly) pendingStandIn = RenderUnavailableCaptionsAsync();
-            return;
+            return null;
         }
-        await SourceTransportAsync(token => SeekSourceCoreAsync(source, token, edited, showCutsPosition));
-    }
-    private async Task SeekSourceCoreAsync(double source, CancellationToken token, double? edited = null, double? showCutsPosition = null)
+        double? completed = null;
+        await SourceTransportAsync(async token => { completed = await SeekSourceCoreAsync(seek, token); });
+        return completed;
+    });
+    private Task SeekSourceCoreAsync(double source, CancellationToken token) => SeekSourceCoreAsync(new TimelineSeek(source, null), token);
+
+    private async Task<double?> SeekSourceCoreAsync(TimelineSeek seek, CancellationToken token)
     {
-        if (showCutsPosition is { } position)
+        var (source, edited, showCutsPosition) = seek;
+        if (showCutsPosition is not null)
         {
-            if (preview is null || ViewModel.IsReadOnly || !ViewModel.IsStoryClip || loadedSnapshot is not { } installed ||
-                !ReferenceEquals(previewProject, ViewModel.Project)) return;
+            if (preview is not { } engine || ViewModel.IsReadOnly || !ViewModel.IsStoryClip || loadedSnapshot is not { } installed ||
+                !ReferenceEquals(previewProject, ViewModel.Project)) return null;
             var story = new TimelineStory(ViewModel, installed.Plan, installed.Timeline);
-            if (Math.Abs(story.SourceAt(position, false) - source) > 1 / installed.Timeline.SampleRate) return;
-            await preview.SeekAsync(story.PreviewSeekTime(new(source, null, position)), true, token);
-            return;
+            if (ViewModel.ResolveShowCutsSeek(seek, story) is not { } target) return null;
+            await engine.SeekAsync(target, true, token);
+            return target;
         }
         var snapshot = await SnapshotAsync(token);
         // An exact Edited seek in a story goes to its edited time: mapped back through source, the end of a part can land on
         // another part that starts on the same sample (the story's end would wrap to 0). End is past every clock and lands on its end.
         var time = edited is { } at ? Math.Clamp(at, 0, snapshot.Timeline.Duration) : snapshot.Timeline.MapTime(ViewModel.ClampProjectTime(source));
         if (preview is not null && !ViewModel.IsReadOnly) await preview.SeekAsync(time, true, token);
+        return null;
     }
     private async Task RunAsync(Func<Task> action, string label)
     {

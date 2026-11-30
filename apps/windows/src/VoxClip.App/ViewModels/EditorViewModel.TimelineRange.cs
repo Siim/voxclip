@@ -11,6 +11,7 @@ namespace VoxClip.App.ViewModels;
 /// there. Frame-rounded, in the recording's own seconds, with the recording's key when the project has several (#31). A
 /// selection, never part of the project. Twin of the Mac <c>TimelineRange</c>.</summary>
 internal sealed record TimelineExactRange(string? Recording, double Start, double End);
+internal sealed record TimelineScrubRange(Project Project, TimelineExactRange Range);
 
 /// <summary>Playhead steps on the timeline (issue #41): , and . move one frame with nothing selected.</summary>
 internal static class TimelinePrecision
@@ -269,9 +270,13 @@ public sealed partial class EditorViewModel
         return true;
     }
 
-    /// <summary>Puts back the stored range without rounding its edges again.</summary>
-    internal void RestoreExactRange(TimelineExactRange range)
+    internal TimelineScrubRange? CaptureScrubRange() => exactRange is { } range ? new(Project, range) : null;
+
+    /// <summary>Puts back the stored range without rounding its edges again, if the scrub's project is still current.</summary>
+    internal void RestoreExactRange(TimelineScrubRange saved)
     {
+        if (!ReferenceEquals(saved.Project, Project)) return;
+        var range = saved.Range;
         if (Words.Count != 0 && OnProjectClock(range) is { } source) StoreExactRange(range, source);
     }
 
@@ -322,6 +327,9 @@ public sealed partial class EditorViewModel
     /// is that part's index in play order where the timeline shows the playhead (<see cref="TimelineStory.PartAt"/>): on a part's first
     /// sample, which can end the part that touches it in the take, the source time alone can't tell them apart. On Edited
     /// (<paramref name="edited"/>) that part runs from its first kept sample to its last, as its first or last word can be cut.</summary>
+    internal bool SetTimelineRangeEdge(bool start, TimelineStory? story, bool edited) =>
+        SetExactRangeEdge(start, story?.PartAt(StoryPlayhead(story, edited), edited), edited);
+
     internal bool SetExactRangeEdge(bool start, int? part = null, bool edited = false)
     {
         if (Words.Count == 0) return false;

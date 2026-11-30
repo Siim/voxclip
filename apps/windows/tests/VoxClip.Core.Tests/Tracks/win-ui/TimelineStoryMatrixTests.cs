@@ -423,7 +423,7 @@ public sealed class TimelineStoryMatrixTests(ITestOutputHelper output)
         {
             var from = direction > 0 ? duration - 2.5 * Frame : 2.5 * Frame;
             (double From, double To)? last = null;
-            TimelineSeek seek = default;
+            TimelineSeek? seek = null;
             for (var step = 0; step < 6; step++)
             {
                 var next = Math.Clamp(TimelinePrecision.FrameStep(TimelinePrecision.StepOrigin(from, Fps, last), Fps, direction), 0, duration);
@@ -433,7 +433,7 @@ public sealed class TimelineStoryMatrixTests(ITestOutputHelper output)
                 from = story.Playhead(Model.SourceTime, edited, seek.Edited, seek.ShowCutsPosition);
                 if (next is 0 || next >= duration) break;
             }
-            return seek;
+            return Assert.IsType<TimelineSeek>(seek);
         }
 
     }

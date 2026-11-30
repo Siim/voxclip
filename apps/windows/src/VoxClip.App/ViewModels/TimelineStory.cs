@@ -15,7 +15,7 @@ internal sealed record TimelinePartSeam(double Position, double TakeTime, int Pa
         $"{Time}, fades over 5 ms";
 }
 internal sealed record RecordingOverviewRow(ProjectClock.Region Recording, double Duration, IReadOnlyList<TimelinePartBand> Parts);
-internal readonly record struct TimelineSeek(double Source, double? Edited, double? ShowCutsPosition = null);
+internal sealed record TimelineSeek(double Source, double? Edited, double? ShowCutsPosition = null);
 
 internal sealed class TimelineStory
 {
@@ -185,8 +185,8 @@ internal sealed class TimelineStory
     /// on the source sample another part starts on, so mapping back through source can land in that part (the end of a story whose
     /// touching parts play in reverse would wrap to 0). Show cuts goes to the source there, with the edited time where it plays in the
     /// part shown there (where a cut there closes), so neither the preview nor the playhead lands in a part that shares that source
-    /// sample or plays the source before a cut. Before the preview hands over its clock, keep the Show cuts position on its own
-    /// axis: it identifies the part for the playhead and can be resolved once the preview's timeline is ready. At or past the right
+    /// sample or plays the source before a cut. Keep the Show cuts position on its own axis until the seek completes: it identifies
+    /// the part for the playhead and can be resolved once the preview's timeline is ready. At or past the right
     /// edge on Show cuts, or on Edited off the preview's clock, the seek is End's (<see cref="Boundary"/>).</summary>
     internal TimelineSeek Seek(double position, bool closesCuts)
     {
@@ -194,14 +194,15 @@ internal sealed class TimelineStory
         if (position >= Duration(closesCuts) && (!closesCuts || PreviewClock is null))
         {
             var end = Boundary(true);
-            return new(end.Source, end.Edited);
+            return new(end.Source, end.Edited, closesCuts ? null : Duration(false));
         }
         if (!closesCuts)
         {
+            position = Math.Max(0, position);
             var source = SourceAt(position, false);
-            if (PreviewClock is null) return new(source, null, Math.Max(0, position));
+            if (PreviewClock is null) return new(source, null, position);
             var shown = PartAt(position, false) is not { } part ? -1 : Array.FindIndex(edited, band => band.Part.Number - 1 == part);
-            return new(source, shown < 0 ? null : Display(shown, source, true));
+            return new(source, shown < 0 ? null : Display(shown, source, true), position);
         }
         var at = Math.Clamp(position, 0, Duration(true));
         return new(SourceAt(at, true), PreviewClock is null ? null : at);
