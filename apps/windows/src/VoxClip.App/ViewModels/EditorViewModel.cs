@@ -21,6 +21,7 @@ public sealed partial class EditorViewModel : ObservableObject
     private readonly Stack<History> undo = new();
     private readonly Stack<History> redo = new();
     private Project project;
+    private (string OriginalContentKey, MediaInfo Media)? importPreview;
     private Project savedProject;
     private string savedJson;
     private readonly object voiceLabEdits = new();
@@ -128,6 +129,7 @@ public sealed partial class EditorViewModel : ObservableObject
                     relinked = replacement;
                 }
                 await store.SaveAsync(relinked, projectPath, ct);
+                if (relinked.Media.Source.ContentKey != project.Media.Source.ContentKey) importPreview = null;
                 project = relinked;
                 MarkSaved(relinked);
                 if (requiresOriginal) await RefreshRecordingMediaAsync(store, projectPath, relinked.Media.Source.AbsolutePath, ct);
@@ -161,6 +163,11 @@ public sealed partial class EditorViewModel : ObservableObject
     }
 
     public Project Project => project;
+    internal void SetImportPreview(string originalContentKey, MediaInfo media) =>
+        importPreview = originalContentKey == project.Media.Source.ContentKey ? (originalContentKey, media) : null;
+    internal MediaInfo? ImportPreviewFor(Project target) =>
+        importPreview is { } preview && preview.OriginalContentKey == target.Media.Source.ContentKey ? preview.Media : null;
+
     private static string DirtyIdentity(Project snapshot) => System.Text.Json.JsonSerializer.Serialize(
         snapshot with { Edits = snapshot.Edits with { ActiveClipId = null } }, ProjectJsonContext.Default.Project);
     public bool IsDirty => !ReferenceEquals(project, savedProject) && DirtyIdentity(project) != savedJson;

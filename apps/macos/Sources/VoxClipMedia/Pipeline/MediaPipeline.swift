@@ -4,14 +4,16 @@ import ImageIO
 import VoxClipCore
 
 public actor AVMediaProbe: MediaProbe {
-    public init() {}
+    private let allowsDJIPreviews: Bool
+
+    public init(allowsDJIPreviews: Bool = false) { self.allowsDJIPreviews = allowsDJIPreviews }
 
     public func probe(_ source: URL) async throws -> MediaProbeResult {
         let ext = source.pathExtension.lowercased()
         guard !["webm", "mkv"].contains(ext) else { throw VoxClipError.unsupportedContainer(ext.uppercased()) }
         guard FileManager.default.fileExists(atPath: source.path) else { throw VoxClipError.mediaMissing(source.lastPathComponent) }
         do {
-            let asset = AVURLAsset(url: source)
+            let asset = allowsDJIPreviews ? RecordingFolder.previewAsset(for: source) : AVURLAsset(url: source)
             guard try await asset.load(.isPlayable) else { throw VoxClipError.unsupportedContainer(ext.uppercased()) }
             let audioTrack = try await MediaSupport.audioTrack(in: asset)
             let duration: Double
@@ -397,9 +399,11 @@ struct CompositionRecording {
 
 public actor ThumbnailService {
     public init() {}
-    public func thumbnail(source: URL, at time: Double, maxHeight: Int = 160) async throws -> Data {
+    public func thumbnail(source: URL, at time: Double, maxHeight: Int = 160, preview: URL? = nil) async throws -> Data {
         guard time.isFinite, maxHeight > 0 else { throw VoxClipError.decodeFailed("Invalid thumbnail request") }
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: source))
+        if let preview, let data = try? await thumbnail(source: preview, at: time, maxHeight: maxHeight) { return data }
+        try Task.checkCancellation()
+        let generator = AVAssetImageGenerator(asset: RecordingFolder.previewAsset(for: source))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 0, height: min(160, maxHeight))
         generator.requestedTimeToleranceBefore = CMTime(seconds: 0.5, preferredTimescale: 600)

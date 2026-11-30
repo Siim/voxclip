@@ -2038,6 +2038,7 @@ member VoxClip.App.Controls.TranscriptionDialog :: field private consentNotice
 member VoxClip.App.Controls.TranscriptionDialog :: field private downloading
 member VoxClip.App.Controls.TranscriptionDialog :: field private engine
 member VoxClip.App.Controls.TranscriptionDialog :: field private flow
+member VoxClip.App.Controls.TranscriptionDialog :: field private importPreview
 member VoxClip.App.Controls.TranscriptionDialog :: field private inputRevision
 member VoxClip.App.Controls.TranscriptionDialog :: field private keySaved
 member VoxClip.App.Controls.TranscriptionDialog :: field private language
@@ -2060,7 +2061,7 @@ member VoxClip.App.Controls.TranscriptionDialog :: field private startingTranscr
 member VoxClip.App.Controls.TranscriptionDialog :: field private stopped
 member VoxClip.App.Controls.TranscriptionDialog :: field private transcribing
 member VoxClip.App.Controls.TranscriptionDialog :: field private workers
-member VoxClip.App.Controls.TranscriptionDialog :: method internal .ctor(VoxClip.App.MainWindow,VoxClip.App.ViewModels.EditorViewModel,VoxClip.Core.Domain.Shared.MediaReference,bool,System.Func`3<VoxClip.Core.Domain.Transcript.Transcript,System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Action`1<string>)
+member VoxClip.App.Controls.TranscriptionDialog :: method internal .ctor(VoxClip.App.MainWindow,VoxClip.App.ViewModels.EditorViewModel,VoxClip.Core.Domain.Shared.MediaReference,bool,System.Func`3<VoxClip.Core.Domain.Transcript.Transcript,System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Action`1<string>,VoxClip.Core.Domain.Shared.MediaInfo)
 member VoxClip.App.Controls.TranscriptionDialog :: method internal get_IsTranscribingRecording()
 member VoxClip.App.Controls.TranscriptionDialog :: method private CheckLocalRuntime()
 member VoxClip.App.Controls.TranscriptionDialog :: method private ClearRoute()
@@ -2168,7 +2169,9 @@ member VoxClip.App.MainWindow :: field private closingInProgress
 member VoxClip.App.MainWindow :: field private dropName
 member VoxClip.App.MainWindow :: field private editor
 member VoxClip.App.MainWindow :: field private effects
+member VoxClip.App.MainWindow :: field private folderImports
 member VoxClip.App.MainWindow :: field private home
+member VoxClip.App.MainWindow :: field private importingRecordingFolder
 member VoxClip.App.MainWindow :: field private lifetime
 member VoxClip.App.MainWindow :: field private navigation
 member VoxClip.App.MainWindow :: field private paletteReturnFocus
@@ -2189,7 +2192,10 @@ member VoxClip.App.MainWindow :: field private updateRestart
 member VoxClip.App.MainWindow :: method internal Accelerator(Windows.System.VirtualKey,Windows.System.VirtualKeyModifiers,System.Action)
 member VoxClip.App.MainWindow :: method internal CheckUpdatesAsync(bool)
 member VoxClip.App.MainWindow :: method internal ChooseAsync(bool)
+member VoxClip.App.MainWindow :: method internal ChooseRecordingFolderAsync()
 member VoxClip.App.MainWindow :: method internal CloseNavigationPane()
+member VoxClip.App.MainWindow :: method internal FindDjiCard(System.Threading.CancellationToken)
+member VoxClip.App.MainWindow :: method internal ImportRecordingFolderAsync(string)
 member VoxClip.App.MainWindow :: method internal LocateProjectAsync(string)
 member VoxClip.App.MainWindow :: method internal OpenDroppedAsync(string)
 member VoxClip.App.MainWindow :: method internal OpenPathAsync(string,VoxClip.App.ViewModels.ShellPath,bool)
@@ -2257,11 +2263,13 @@ member VoxClip.App.MainWindow :: method private FocusStayingRow(object,VoxClip.A
 member VoxClip.App.MainWindow :: method private FocusedRow()
 member VoxClip.App.MainWindow :: method private GetDpiForWindow(nint)
 member VoxClip.App.MainWindow :: method private HandlePartKey(VoxClip.App.ViewModels.SidebarRow,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs,VoxClip.App.ViewModels.EditorViewModel)
+member VoxClip.App.MainWindow :: method private ImportSelectedRecordingsAsync(System.Collections.Generic.IEnumerable`1<VoxClip.Media.Pipeline.FolderRecording>,string)
 member VoxClip.App.MainWindow :: method private InvokeRowAsync(VoxClip.App.ViewModels.SidebarRow)
 member VoxClip.App.MainWindow :: method private KeepAllClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private KeepClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private KeepSuggestionInvoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator,Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs)
 member VoxClip.App.MainWindow :: method private LoadClipStyles()
+member VoxClip.App.MainWindow :: method private LoadImportPostersAsync(System.Collections.Generic.IEnumerable`1<System.ValueTuple`3<VoxClip.Media.Pipeline.FolderRecording,Microsoft.UI.Xaml.Controls.CheckBox,Microsoft.UI.Xaml.Controls.Image>>,System.Threading.CancellationToken)
 member VoxClip.App.MainWindow :: method private MakeItClipClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private MakeTopPostableClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private MoreClipClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
@@ -2331,6 +2339,21 @@ member VoxClip.App.MainWindow :: method private WindowNoticeClosed(Microsoft.UI.
 member VoxClip.App.MainWindow :: method private get_ShowingHome()
 member VoxClip.App.MainWindow :: method private set_ProjectPath(string)
 member VoxClip.App.MainWindow :: method public .ctor()
+member VoxClip.App.MainWindow+ImportedRecording :: method private .ctor(VoxClip.App.MainWindow+ImportedRecording)
+member VoxClip.App.MainWindow+ImportedRecording :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.MainWindow+ImportedRecording :: method private get_EqualityContract()
+member VoxClip.App.MainWindow+ImportedRecording :: method public .ctor(string,VoxClip.Core.Domain.Shared.MediaInfo)
+member VoxClip.App.MainWindow+ImportedRecording :: method public Deconstruct(string&,VoxClip.Core.Domain.Shared.MediaInfo&)
+member VoxClip.App.MainWindow+ImportedRecording :: method public Equals(VoxClip.App.MainWindow+ImportedRecording)
+member VoxClip.App.MainWindow+ImportedRecording :: method public Equals(object)
+member VoxClip.App.MainWindow+ImportedRecording :: method public GetHashCode()
+member VoxClip.App.MainWindow+ImportedRecording :: method public ToString()
+member VoxClip.App.MainWindow+ImportedRecording :: method public get_OriginalContentKey()
+member VoxClip.App.MainWindow+ImportedRecording :: method public get_Preview()
+member VoxClip.App.MainWindow+ImportedRecording :: method public op_Equality(VoxClip.App.MainWindow+ImportedRecording,VoxClip.App.MainWindow+ImportedRecording)
+member VoxClip.App.MainWindow+ImportedRecording :: method public op_Inequality(VoxClip.App.MainWindow+ImportedRecording,VoxClip.App.MainWindow+ImportedRecording)
+member VoxClip.App.MainWindow+ImportedRecording :: method public set_OriginalContentKey(string)
+member VoxClip.App.MainWindow+ImportedRecording :: method public set_Preview(VoxClip.Core.Domain.Shared.MediaInfo)
 member VoxClip.App.Pages.EditorPage :: field private Backslash
 member VoxClip.App.Pages.EditorPage :: field private RecordingExtensions
 member VoxClip.App.Pages.EditorPage :: field private aiStatus
@@ -2450,7 +2473,7 @@ member VoxClip.App.Pages.EditorPage :: method internal LocateRecording(string)
 member VoxClip.App.Pages.EditorPage :: method internal MakeClipFromPane()
 member VoxClip.App.Pages.EditorPage :: method internal MakeItPostable(string)
 member VoxClip.App.Pages.EditorPage :: method internal MakeTopPostable()
-member VoxClip.App.Pages.EditorPage :: method internal OpenAsync(VoxClip.App.MainWindow,VoxClip.Core.Domain.Shared.Project,string,bool,System.Threading.CancellationToken)
+member VoxClip.App.Pages.EditorPage :: method internal OpenAsync(VoxClip.App.MainWindow,VoxClip.Core.Domain.Shared.Project,string,bool,System.Nullable`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Shared.MediaInfo>>,System.Threading.CancellationToken)
 member VoxClip.App.Pages.EditorPage :: method internal OpenWholeTakeVoice(bool)
 member VoxClip.App.Pages.EditorPage :: method internal PausePlayback()
 member VoxClip.App.Pages.EditorPage :: method internal PlayRecordingAudition(VoxClip.App.ViewModels.RecordingAudition)
@@ -2712,6 +2735,15 @@ member VoxClip.App.Pages.EditorPage :: method public RefreshShellPresentation()
 member VoxClip.App.Pages.EditorPage :: method public get_ViewModel()
 member VoxClip.App.Pages.EditorPage+CueSpeaker :: method public .ctor()
 member VoxClip.App.Pages.EditorPage+CueSpeaker :: method public PlayAsync(float[],int,System.Threading.CancellationToken)
+member VoxClip.App.Pages.EditorPage+ImportPreviewDecoder :: method public .ctor(string)
+member VoxClip.App.Pages.EditorPage+ImportPreviewDecoder :: method public Open(string,int,double,System.Threading.CancellationToken)
+member VoxClip.App.Pages.EditorPage+ImportPreviewDecoder+Reader :: field private decoder
+member VoxClip.App.Pages.EditorPage+ImportPreviewDecoder+Reader :: field private original
+member VoxClip.App.Pages.EditorPage+ImportPreviewDecoder+Reader :: field private sidecar
+member VoxClip.App.Pages.EditorPage+ImportPreviewDecoder+Reader :: field private useSidecar
+member VoxClip.App.Pages.EditorPage+ImportPreviewDecoder+Reader :: method public .ctor(string,string,int,double)
+member VoxClip.App.Pages.EditorPage+ImportPreviewDecoder+Reader :: method public Dispose()
+member VoxClip.App.Pages.EditorPage+ImportPreviewDecoder+Reader :: method public Read(double,System.Threading.CancellationToken)
 member VoxClip.App.Pages.EditorPage+MusicAudition :: field private player
 member VoxClip.App.Pages.EditorPage+MusicAudition :: method public .ctor(VoxClip.App.Pages.EditorPage)
 member VoxClip.App.Pages.EditorPage+MusicAudition :: method public Play(string)
@@ -2722,6 +2754,9 @@ member VoxClip.App.Pages.HomePage :: field private aiSettings
 member VoxClip.App.Pages.HomePage :: field private aiStale
 member VoxClip.App.Pages.HomePage :: field private callout
 member VoxClip.App.Pages.HomePage :: field private cardSettings
+member VoxClip.App.Pages.HomePage :: field private cardTimer
+member VoxClip.App.Pages.HomePage :: field private checkingCard
+member VoxClip.App.Pages.HomePage :: field private djiCard
 member VoxClip.App.Pages.HomePage :: field private loadedAt
 member VoxClip.App.Pages.HomePage :: field private loads
 member VoxClip.App.Pages.HomePage :: field private window
@@ -2733,9 +2768,12 @@ member VoxClip.App.Pages.HomePage :: method private CancelTranscriptionClicked(o
 member VoxClip.App.Pages.HomePage :: method private Card(VoxClip.Core.Domain.Shared.Project,bool,string)
 member VoxClip.App.Pages.HomePage :: method private CardSettings()
 member VoxClip.App.Pages.HomePage :: method private CheckAiAsync(string,bool,System.Threading.CancellationToken)
+member VoxClip.App.Pages.HomePage :: method private CheckDjiCardAsync()
 member VoxClip.App.Pages.HomePage :: method private ConnectorSettings(string)
 member VoxClip.App.Pages.HomePage :: method private GridSizeChanged(object,Microsoft.UI.Xaml.SizeChangedEventArgs)
+member VoxClip.App.Pages.HomePage :: method private ImportCardClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.HomePage :: method private ImportClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.Pages.HomePage :: method private ImportFolderClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.HomePage :: method private LoadRecentAsync(VoxClip.App.ViewModels.RecentProject,System.Threading.CancellationToken)
 member VoxClip.App.Pages.HomePage :: method private OpenClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.HomePage :: method private OpenMissingClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
@@ -3022,6 +3060,7 @@ member VoxClip.App.Services.PreviewPresenter :: method private ReadAsync()
 member VoxClip.App.Services.PreviewPresenter :: method public .ctor(Microsoft.UI.Xaml.Controls.Image,VoxClip.Core.Services.Media.IPreviewEngine,System.Action`1<VoxClip.Core.Domain.Shared.PreviewPosition>,System.Action`1<System.Exception>,System.Action`1<VoxClip.Core.Domain.Captions.PixelBuffer>)
 member VoxClip.App.Services.PreviewPresenter :: method public DisposeAsync()
 member VoxClip.App.Services.ProjectFactory :: method internal AvailablePath(string)
+member VoxClip.App.Services.ProjectFactory :: method internal Create(VoxClip.Core.Domain.Shared.MediaReference,string)
 member VoxClip.App.Services.ProjectFactory :: method internal Create(string,VoxClip.Core.Domain.Shared.MediaInfo,string)
 member VoxClip.App.Services.ProviderCatalog :: field private lastStatus
 member VoxClip.App.Services.ProviderCatalog :: method internal ClipMessageAsync(string,System.Threading.CancellationToken)
@@ -3064,6 +3103,48 @@ member VoxClip.App.Services.ProviderEntry :: method public set_Id(VoxClip.Core.S
 member VoxClip.App.Services.ProviderEntry :: method public set_Label(string)
 member VoxClip.App.Services.ProviderEntry :: method public set_Metadata(System.Text.Json.JsonElement)
 member VoxClip.App.Services.ProviderEntry :: method public set_WireId(string)
+member VoxClip.App.Services.RecordingImportRow :: method internal PrepareAsync(VoxClip.Media.Pipeline.FolderRecording,string,string,System.Collections.Generic.IReadOnlyList`1<string>,System.Collections.Generic.HashSet`1<string>,VoxClip.Core.Services.Project.IProjectStore,System.Func`3<VoxClip.Core.Domain.Shared.MediaInfo,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Domain.Transcript.Transcript>>,System.Threading.CancellationToken)
+member VoxClip.App.Services.RecordingImportRow :: method private FindExistingAsync(string,string,string,string,System.Collections.Generic.IReadOnlyList`1<string>,System.Threading.CancellationToken)
+member VoxClip.App.Services.RecordingImportRow :: method private ProjectPaths(string,string)
+member VoxClip.App.Services.RecordingImportRow :: method private StopPreviewAsync(System.Threading.CancellationTokenSource,System.Threading.Tasks.Task)
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method private .ctor(VoxClip.App.Services.RecordingImportRow+Prepared)
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method private get_EqualityContract()
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public .ctor(VoxClip.Core.Domain.Shared.MediaReference,VoxClip.Core.Domain.Transcript.Transcript,string)
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public Deconstruct(VoxClip.Core.Domain.Shared.MediaReference&,VoxClip.Core.Domain.Transcript.Transcript&,string&)
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public Equals(VoxClip.App.Services.RecordingImportRow+Prepared)
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public Equals(object)
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public GetHashCode()
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public ToString()
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public get_ExistingProject()
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public get_Source()
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public get_Transcript()
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public op_Equality(VoxClip.App.Services.RecordingImportRow+Prepared,VoxClip.App.Services.RecordingImportRow+Prepared)
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public op_Inequality(VoxClip.App.Services.RecordingImportRow+Prepared,VoxClip.App.Services.RecordingImportRow+Prepared)
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public set_ExistingProject(string)
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public set_Source(VoxClip.Core.Domain.Shared.MediaReference)
+member VoxClip.App.Services.RecordingImportRow+Prepared :: method public set_Transcript(VoxClip.Core.Domain.Transcript.Transcript)
+member VoxClip.App.Services.RecordingImportSpeech :: method internal TryExtractAsync(VoxClip.Core.Domain.Shared.MediaInfo,System.Threading.CancellationToken)
+member VoxClip.App.Services.RecordingImportSpeech :: method internal TryTranscribeAsync(VoxClip.Core.Domain.Shared.MediaInfo,System.Threading.CancellationToken)
+member VoxClip.App.Services.RecordingImportSpeech :: method private ExtractAsync(VoxClip.Core.Domain.Shared.MediaInfo,System.Threading.CancellationToken)
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method private .ctor(VoxClip.App.Services.RecordingImportSpeech+PreviewAudio)
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method private get_EqualityContract()
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public .ctor(VoxClip.Core.Services.Media.AudioExtractionResult,string,System.IDisposable)
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public Deconstruct(VoxClip.Core.Services.Media.AudioExtractionResult&,string&,System.IDisposable&)
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public Dispose()
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public Equals(VoxClip.App.Services.RecordingImportSpeech+PreviewAudio)
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public Equals(object)
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public GetHashCode()
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public ToString()
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public get_Key()
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public get_Lease()
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public get_Result()
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public op_Equality(VoxClip.App.Services.RecordingImportSpeech+PreviewAudio,VoxClip.App.Services.RecordingImportSpeech+PreviewAudio)
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public op_Inequality(VoxClip.App.Services.RecordingImportSpeech+PreviewAudio,VoxClip.App.Services.RecordingImportSpeech+PreviewAudio)
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public set_Key(string)
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public set_Lease(System.IDisposable)
+member VoxClip.App.Services.RecordingImportSpeech+PreviewAudio :: method public set_Result(VoxClip.Core.Services.Media.AudioExtractionResult)
 member VoxClip.App.Services.RecordingTranscriptCache :: method internal ReadAsync(string,System.Threading.CancellationToken)
 member VoxClip.App.Services.RecordingTranscriptCache :: method internal WriteAsync(string,VoxClip.Core.Domain.Transcript.Transcript)
 member VoxClip.App.Services.RedirectedLaunchSelection :: method internal FilePath(System.Collections.Generic.IReadOnlyList`1<string>,string)
@@ -4364,6 +4445,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private exportActivity
 member VoxClip.App.ViewModels.EditorViewModel :: field private exportRecords
 member VoxClip.App.ViewModels.EditorViewModel :: field private framePass
 member VoxClip.App.ViewModels.EditorViewModel :: field private framePassKey
+member VoxClip.App.ViewModels.EditorViewModel :: field private importPreview
 member VoxClip.App.ViewModels.EditorViewModel :: field private isLeaving
 member VoxClip.App.ViewModels.EditorViewModel :: field private makeItLimits
 member VoxClip.App.ViewModels.EditorViewModel :: field private makeItNote
@@ -4447,6 +4529,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal ExtendTimelineS
 member VoxClip.App.ViewModels.EditorViewModel :: method internal FinishPartPick()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal FollowRecording(int)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal HandleRecordingVersionKey(VoxClip.App.ViewModels.RecordingVersionKey,System.Action`1<VoxClip.App.ViewModels.RecordingAudition>,System.Action)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal ImportPreviewFor(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal InsertRecordingLine(VoxClip.Core.Domain.Editing.TakeMatch+SoloRun,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal KeepHarnessProposal(VoxClip.Core.Services.Project.HarnessProposal,string,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal KeepHarnessProposal(VoxClip.Core.Services.Project.HarnessProposal,string,string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset>&)
@@ -4533,6 +4616,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExactRangeBy
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExactRangeEdge(bool,System.Nullable`1<int>,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExportActivity(VoxClip.Core.Domain.Shared.ExportTarget,VoxClip.App.ViewModels.ClipExportState,System.Nullable`1<double>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetExportRecords(System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.ExportRecord>)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal SetImportPreview(string,VoxClip.Core.Domain.Shared.MediaInfo)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetOtherRecordingLinesExpanded(bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetRecordingTransportHold(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SetTimelineRangeEdge(bool,VoxClip.App.ViewModels.TimelineStory,bool)
@@ -10906,8 +10990,11 @@ type VoxClip.App.Controls.VoiceLabDialogs
 type VoxClip.App.Controls.VoiceLabSettingsPane
 type VoxClip.App.Controls.WindowsRuntimeTermsDialog
 type VoxClip.App.MainWindow
+type VoxClip.App.MainWindow+ImportedRecording
 type VoxClip.App.Pages.EditorPage
 type VoxClip.App.Pages.EditorPage+CueSpeaker
+type VoxClip.App.Pages.EditorPage+ImportPreviewDecoder
+type VoxClip.App.Pages.EditorPage+ImportPreviewDecoder+Reader
 type VoxClip.App.Pages.EditorPage+MusicAudition
 type VoxClip.App.Pages.HomePage
 type VoxClip.App.Program
@@ -10929,6 +11016,10 @@ type VoxClip.App.Services.PreviewPresenter
 type VoxClip.App.Services.ProjectFactory
 type VoxClip.App.Services.ProviderCatalog
 type VoxClip.App.Services.ProviderEntry
+type VoxClip.App.Services.RecordingImportRow
+type VoxClip.App.Services.RecordingImportRow+Prepared
+type VoxClip.App.Services.RecordingImportSpeech
+type VoxClip.App.Services.RecordingImportSpeech+PreviewAudio
 type VoxClip.App.Services.RecordingTranscriptCache
 type VoxClip.App.Services.RedirectedLaunchSelection
 type VoxClip.App.Services.RestartNotice

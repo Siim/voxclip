@@ -1757,10 +1757,31 @@ member VoxClip.Media.Pipeline.FfmpegExportFile :: method public get_PicturePath(
 member VoxClip.Media.Pipeline.FfmpegExportFile :: method public get_SampleRate()
 member VoxClip.Media.Pipeline.FfmpegExportFile :: method public get_Video()
 member VoxClip.Media.Pipeline.FfmpegMediaProbe :: method internal PresentationDuration(double,System.Nullable`1<double>,double,double)
+member VoxClip.Media.Pipeline.FfmpegMediaProbe :: method internal ProbeRecordingAsync(string,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.FfmpegMediaProbe :: method internal Rotation(FFmpeg.AutoGen.AVCodecParameters*)
 member VoxClip.Media.Pipeline.FfmpegMediaProbe :: method private Probe(string,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.FfmpegMediaProbe :: method public .ctor()
 member VoxClip.Media.Pipeline.FfmpegMediaProbe :: method public ProbeAsync(string,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.FolderRecording :: method private .ctor(VoxClip.Media.Pipeline.FolderRecording)
+member VoxClip.Media.Pipeline.FolderRecording :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Media.Pipeline.FolderRecording :: method private get_EqualityContract()
+member VoxClip.Media.Pipeline.FolderRecording :: method public .ctor(VoxClip.Core.Domain.Shared.MediaInfo,long,System.DateTime,VoxClip.Core.Domain.Shared.MediaInfo)
+member VoxClip.Media.Pipeline.FolderRecording :: method public Deconstruct(VoxClip.Core.Domain.Shared.MediaInfo&,long&,System.DateTime&,VoxClip.Core.Domain.Shared.MediaInfo&)
+member VoxClip.Media.Pipeline.FolderRecording :: method public Equals(VoxClip.Media.Pipeline.FolderRecording)
+member VoxClip.Media.Pipeline.FolderRecording :: method public Equals(object)
+member VoxClip.Media.Pipeline.FolderRecording :: method public GetHashCode()
+member VoxClip.Media.Pipeline.FolderRecording :: method public ToString()
+member VoxClip.Media.Pipeline.FolderRecording :: method public get_Analysis()
+member VoxClip.Media.Pipeline.FolderRecording :: method public get_Bytes()
+member VoxClip.Media.Pipeline.FolderRecording :: method public get_ModifiedUtc()
+member VoxClip.Media.Pipeline.FolderRecording :: method public get_Original()
+member VoxClip.Media.Pipeline.FolderRecording :: method public get_Preview()
+member VoxClip.Media.Pipeline.FolderRecording :: method public op_Equality(VoxClip.Media.Pipeline.FolderRecording,VoxClip.Media.Pipeline.FolderRecording)
+member VoxClip.Media.Pipeline.FolderRecording :: method public op_Inequality(VoxClip.Media.Pipeline.FolderRecording,VoxClip.Media.Pipeline.FolderRecording)
+member VoxClip.Media.Pipeline.FolderRecording :: method public set_Bytes(long)
+member VoxClip.Media.Pipeline.FolderRecording :: method public set_ModifiedUtc(System.DateTime)
+member VoxClip.Media.Pipeline.FolderRecording :: method public set_Original(VoxClip.Core.Domain.Shared.MediaInfo)
+member VoxClip.Media.Pipeline.FolderRecording :: method public set_Preview(VoxClip.Core.Domain.Shared.MediaInfo)
 member VoxClip.Media.Pipeline.FootageFrames :: field private decoders
 member VoxClip.Media.Pipeline.FootageFrames :: method internal .ctor(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.FootageRenderLayer>)
 member VoxClip.Media.Pipeline.FootageFrames :: method public Dispose()
@@ -1975,10 +1996,34 @@ member VoxClip.Media.Pipeline.PreviewFramePool :: field private free
 member VoxClip.Media.Pipeline.PreviewFramePool :: method internal .ctor(VoxClip.Core.Domain.Shared.PixelSize)
 member VoxClip.Media.Pipeline.PreviewFramePool :: method internal TryRent(double,double,long)
 member VoxClip.Media.Pipeline.PreviewFramePool :: method internal get_Size()
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method internal Matches(VoxClip.Media.Pipeline.RecordingAudioRange)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public .ctor(long,long)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public Deconstruct(long&,long&)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public Equals(VoxClip.Media.Pipeline.RecordingAudioRange)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public Equals(object)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public GetHashCode()
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public ToString()
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public get_DurationMicroseconds()
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public get_TimelineStartMicroseconds()
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public op_Equality(VoxClip.Media.Pipeline.RecordingAudioRange,VoxClip.Media.Pipeline.RecordingAudioRange)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public op_Inequality(VoxClip.Media.Pipeline.RecordingAudioRange,VoxClip.Media.Pipeline.RecordingAudioRange)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public set_DurationMicroseconds(long)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public set_TimelineStartMicroseconds(long)
 member VoxClip.Media.Pipeline.RecordingChecks :: method internal Levels(VoxClip.Core.Domain.ExportChecks.ExportCheckExpectation+Edit,int,int,double)
 member VoxClip.Media.Pipeline.RecordingChecks :: method internal Pictures(string,VoxClip.Core.Domain.Shared.ComposeSnapshot,VoxClip.Core.Domain.ExportChecks.ExportCheckExpectation+Edit,double,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.RecordingChecks :: method private Distance(double[],double[])
 member VoxClip.Media.Pipeline.RecordingChecks :: method private Fingerprint(VoxClip.Core.Domain.Captions.PixelBuffer)
+member VoxClip.Media.Pipeline.RecordingFolder :: field private ScanOptions
+member VoxClip.Media.Pipeline.RecordingFolder :: method private .cctor()
+member VoxClip.Media.Pipeline.RecordingFolder :: method private Changed()
+member VoxClip.Media.Pipeline.RecordingFolder :: method private CopyOriginalAsync(string,string,string,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.RecordingFolder :: method private IsRecording(System.IO.FileInfo)
+member VoxClip.Media.Pipeline.RecordingFolder :: method private StemKey(System.IO.FileInfo)
+member VoxClip.Media.Pipeline.RecordingFolder :: method private TryProbeAsync(VoxClip.Media.Pipeline.FfmpegMediaProbe,string,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.RecordingFolder :: method public FingerprintAsync(string,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.RecordingFolder :: method public PrepareOriginalAsync(VoxClip.Media.Pipeline.FolderRecording,string,string,VoxClip.Core.Services.Project.IProjectStore,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.RecordingFolder :: method public ScanAsync(string,VoxClip.Media.Pipeline.FfmpegMediaProbe,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.RecordingRendering :: method internal RecordingMissing(string)
 member VoxClip.Media.Pipeline.RecordingRendering :: method internal RequirePath(VoxClip.Core.Domain.Shared.RecordingRenderSource)
 member VoxClip.Media.Pipeline.RecordingRendering :: method internal RequirePathAsync(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.ProjectClock+Region,VoxClip.Core.Services.Project.IProjectStore,string,System.Threading.CancellationToken)
@@ -3738,6 +3783,7 @@ type VoxClip.Media.Pipeline.Exporter
 type VoxClip.Media.Pipeline.FfmpegAudioExtractor
 type VoxClip.Media.Pipeline.FfmpegExportFile
 type VoxClip.Media.Pipeline.FfmpegMediaProbe
+type VoxClip.Media.Pipeline.FolderRecording
 type VoxClip.Media.Pipeline.FootageFrames
 type VoxClip.Media.Pipeline.FootageRendering
 type VoxClip.Media.Pipeline.FrameComposer
@@ -3754,7 +3800,9 @@ type VoxClip.Media.Pipeline.PreviewEngine+StagedMusic
 type VoxClip.Media.Pipeline.PreviewFrameFailures
 type VoxClip.Media.Pipeline.PreviewFrameLease
 type VoxClip.Media.Pipeline.PreviewFramePool
+type VoxClip.Media.Pipeline.RecordingAudioRange
 type VoxClip.Media.Pipeline.RecordingChecks
+type VoxClip.Media.Pipeline.RecordingFolder
 type VoxClip.Media.Pipeline.RecordingRendering
 type VoxClip.Media.Pipeline.RecordingSourceMissingException
 type VoxClip.Media.Pipeline.RecordingVideo

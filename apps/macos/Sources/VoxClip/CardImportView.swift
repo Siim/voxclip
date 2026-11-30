@@ -5,26 +5,25 @@ import VoxClipMedia
 
 @MainActor private struct CardThumbnail: View {
     let url: URL?
+    var preview: URL? = nil
     let start: Double
     let portrait: Bool
-    @State private var image: CGImage?
+    @State private var image: NSImage?
 
     var body: some View {
         Group {
-            if let image { Image(decorative: image, scale: 1).resizable().scaledToFill() }
+            if let image { Image(nsImage: image).resizable().scaledToFill() }
             else { Image(systemName: "film").font(VCType.small.font()).foregroundStyle(.tertiary) }
         }
         .frame(width: portrait ? 22 : 52, height: portrait ? 36 : 30)
         .background(DesignValues.color("bg.sunken"))
         .clipShape(.rect(cornerRadius: 4))
         .accessibilityHidden(true)
-        .task(id: url) {
+        .task(id: [url, preview]) {
+            image = nil
             guard let url else { return }
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 104, height: 104)
-            if let frame = try? await generator.image(at: CMTime(seconds: start, preferredTimescale: 600)).image, !Task.isCancelled {
-                image = frame
+            if let data = try? await ThumbnailService().thumbnail(source: url, at: start, maxHeight: 104, preview: preview), !Task.isCancelled {
+                image = NSImage(data: data)
             }
         }
     }
@@ -85,7 +84,9 @@ import VoxClipMedia
                 small("\(provider.label) receives your transcript, recording names and selected still frames. Metered AI sends ask first. Voice and lip sync stay within the $\(cap) card cap.")
             }
             if card.picking {
-                ForEach(card.newFiles) { file in selection(file) }
+                LazyVStack(alignment: .leading) {
+                    ForEach(card.newFiles) { file in selection(file) }
+                }
                 Button("✦ Make one clip from these \(card.selected.count) · up to $\(cap)") { card.start(shell.app, mode: .bestVersions) }
                     .buttonStyle(.bordered).disabled(card.combinedBlock(shell.app, findClip: true) != nil)
                 if let reason = card.combinedBlock(shell.app, findClip: true) { small(reason) }
@@ -118,7 +119,12 @@ import VoxClipMedia
 
     private func selection(_ file: FolderRecording) -> some View {
         let title = "\(file.url.deletingPathExtension().lastPathComponent) · \(durationLabel(file.duration))"
-        return Toggle(title, isOn: Binding(get: { card.chosen.contains(file.id) }, set: { _ in card.toggle(file.id) })).toggleStyle(.checkbox)
+        return Toggle(isOn: Binding(get: { card.chosen.contains(file.id) }, set: { _ in card.toggle(file.id) })) {
+            HStack {
+                CardThumbnail(url: file.url, preview: file.sidecar, start: file.duration / 3, portrait: false)
+                Text(title)
+            }
+        }.toggleStyle(.checkbox)
     }
 
     private var progress: some View {
@@ -278,14 +284,16 @@ import VoxClipMedia
         let detail = if row.saveFailed { "Couldn't save the latest changes. Earlier work is kept." }
             else if row.status == "Transcribing", let fraction = row.model?.progressFraction { "Transcribing · \(fraction.formatted(.percent.precision(.fractionLength(0))))" }
             else { row.detail }
-        return listRow(title, detail: detail, badge: row.status, portrait: false, url: row.url, media: row.localMedia)
+        return listRow(title, detail: detail, badge: row.status, portrait: false, url: row.url,
+                       media: row.localMedia ?? (row.file.sidecar == nil ? nil : row.file.url), preview: row.file.sidecar)
     }
 
     private func momentRow(_ moment: CardImport.Moment, index: Int) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             listRow("\(index) · \(moment.clip.title ?? "Untitled clip")",
                     detail: "\(moment.recording.file.url.deletingPathExtension().lastPathComponent) · \(durationLabel(moment.start)) · score \(moment.score) · \(durationLabel(moment.seconds))",
-                    badge: badge(moment), portrait: true, url: moment.recording.url, clip: moment.id, media: moment.recording.localMedia, start: moment.start)
+                    badge: badge(moment), portrait: true, url: moment.recording.url, clip: moment.id, media: moment.recording.localMedia,
+                    preview: moment.recording.file.sidecar, start: moment.start)
             ForEach(moment.recording.model?.exportJob.checks[moment.id] ?? []) { review in
                 ExportSelfCheckRows(review: review).padding(.horizontal, 12).padding(.bottom, 8)
             }
@@ -302,11 +310,12 @@ import VoxClipMedia
         }
     }
 
-    private func listRow(_ title: String, detail: String, badge: String, portrait: Bool, url: URL?, clip: String? = nil, media: URL?, start: Double = 0) -> some View {
+    private func listRow(_ title: String, detail: String, badge: String, portrait: Bool, url: URL?, clip: String? = nil,
+                         media: URL?, preview: URL? = nil, start: Double = 0) -> some View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 9) {
-                CardThumbnail(url: media, start: start, portrait: portrait).frame(width: 52)
+                CardThumbnail(url: media, preview: preview, start: start, portrait: portrait).frame(width: 52)
                 VStack(alignment: .leading, spacing: 0) {
                     if let url {
                         Button(title) { Task {

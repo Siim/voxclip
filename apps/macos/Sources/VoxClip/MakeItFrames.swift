@@ -76,7 +76,9 @@ extension EditorModel {
               let words = clock?.words ?? project.transcript?.words, words.contains(where: { $0.kind == .word }) else { return nil }
         let log = app.log
         let recordings = clock == nil ? [] : verifiedRecordingFiles
-        return VideoFramePass(analyzer: FrameAnalyzer(cache: FrameAnalysisCache(locations: app.locations), light: ClipLookLibrary.app?.measure),
+        let decoder = AVFoundationFrameDecoder(previews: cardFramePreviews)
+        let cache = cardFramePreviews.isEmpty ? FrameAnalysisCache(locations: app.locations) : nil
+        return VideoFramePass(analyzer: FrameAnalyzer(decoder: decoder, cache: cache, light: ClipLookLibrary.app?.measure),
                               source: sourceURL,
                               contentKey: project.media.source.contentKey, words: words, projectClock: clock, recordings: recordings) { line in
             Task { await log.write(LogEntry(level: .info, category: "frames", message: line)) }
