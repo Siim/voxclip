@@ -28,8 +28,6 @@ private actor TimelineTestSettings: SettingsStore {
         let undo = UndoManager(); undo.groupsByEvent = false; model.undoManager = undo
         model.selectTimelineItems([id]); canvas.apply()
         canvas.interaction.focusKeyframe(original.t, on: id)
-        canvas.keyDown(with: try timelineKey(36, "\r", flags: .option))
-        #expect(model.timelineAudioFieldFocusRequest == 1 && model.undoSteps == 0)
         undo.beginUndoGrouping()
         #expect(canvas.interaction.setKeyframe(original, on: id, time: 1.234, db: original.db))
         undo.endUndoGrouping()
@@ -74,46 +72,194 @@ private actor TimelineTestSettings: SettingsStore {
         #expect(model.project.music == fixture.music)
     }
 
-    @Test func itemBarShowsFocusedFieldsAndCancelsDipWithoutEditing() async throws {
+    @Test(arguments: [true, false]) func optionReturnFocusesTimeOrVolume(_ hasPoint: Bool) async throws {
+        let bar = try hostedItemBar(hasPoint: hasPoint)
+        defer { bar.close() }
+        try await bar.wait { bar.has("timeline.dip.open") && bar.has("timeline.audio.keyframe") == hasPoint }
+        #expect(bar.has("timeline.audio.offset"))
+        try #require(bar.window.makeFirstResponder(bar.canvas))
+        try bar.press(36, "\r", flags: .option)
+        let expectedValue = hasPoint ? "1.500" : "-30.000"
+        try await bar.wait("⌥Return focuses \(hasPoint ? "Time" : "Volume")") { bar.fieldEditor?.string == expectedValue }
+        bar.expectUnedited()
+    }
+
+    private enum DipExit: CaseIterable { case escape, outsideFocus, tabOut }
+
+    @Test(arguments: DipExit.allCases) private func changedDipIsDiscardedOnEscapeOrFocusLeaving(_ exit: DipExit) async throws {
+        let bar = try hostedItemBar()
+        defer { bar.close() }
+        try await bar.openDip()
+        bar.fieldEditor?.selectAll(nil)
+        try bar.press(47, ".")
+        try await bar.wait("The timeline nudge key reaches the text field") { bar.fieldEditor?.string == "." }
+        try bar.press(28, "8")
+        try await bar.wait("Start has a changed, valid draft") { bar.fieldEditor?.string == ".8" }
+        bar.expectUnedited()
+        switch exit {
+        case .escape: try bar.press(53, "\u{1b}")
+        case .outsideFocus:
+            try #require(bar.window.makeFirstResponder(bar.outsideField))
+            try await bar.wait("The outside field takes focus") { bar.fieldEditor?.delegate as? NSTextField === bar.outsideField }
+        case .tabOut:
+            try await bar.tab(to: "3.000")
+            try await bar.tab(to: "−12")
+            try bar.press(48, "\t")
+        }
+        try await bar.wait("\(exit) closes the dip") { bar.has("timeline.dip.open") }
+        if exit == .outsideFocus { #expect(bar.fieldEditor?.delegate as? NSTextField === bar.outsideField) }
+        if exit == .tabOut { #expect(bar.fieldEditor?.string != "−12") }
+        bar.expectUnedited()
+        try await bar.openDip()
+    }
+
+    @Test func dipTabAndDepthReturnKeepDraftAndApplyOneUndoStep() async throws {
+        let bar = try hostedItemBar()
+        defer { bar.close() }
+        try await bar.openDip()
+        try await bar.tab(to: "3.000")
+        try await bar.tab(to: "−12")
+        bar.fieldEditor?.selectAll(nil)
+        try bar.press(27, "-")
+        try bar.press(28, "8")
+        try await bar.wait("Depth has the draft value") { bar.fieldEditor?.string == "-8" }
+        try bar.press(36, "\r")
+        if !NSApp.isFullKeyboardAccessEnabled {
+            try await bar.wait("Return keeps focus on Depth when buttons cannot take focus") { bar.fieldEditor?.string == "-8" }
+        }
+        bar.expectUnedited()
+        try await bar.activate(.apply)
+        try await bar.wait { bar.has("timeline.dip.open") }
+        let levels = bar.model.project.music[0].segments?.first?.gainPoints?.map(\.db)
+        #expect(levels == [-6, -14, -14, -6])
+        #expect(bar.model.undoSteps == 1 && bar.undo.undoActionName == "Dip volume")
+        bar.undo.undo()
+        #expect(bar.model.project.music == bar.fixture.music && !bar.undo.canUndo)
+    }
+
+    @Test func cancelAndSwitchingItemsDiscardTheDip() async throws {
+        let bar = try hostedItemBar()
+        defer { bar.close() }
+        try await bar.openDip()
+        try bar.press(47, ".")
+        try await bar.activate(.cancel)
+        try await bar.wait { bar.has("timeline.dip.open") }
+        bar.expectUnedited()
+        try await bar.openDip()
+        try bar.press(47, ".")
+        bar.model.selectTimelineItems([])
+        try await bar.wait { !bar.has("timeline.dip.cancel") }
+        bar.model.selectTimelineItems([.music("music")])
+        try await bar.wait { bar.has("timeline.dip.open") }
+        bar.expectUnedited()
+    }
+
+    private func hostedItemBar(hasPoint: Bool = true) throws -> HostedItemBar {
         var fixture = try projectWithMusic()
-        fixture.music[0].segments?[0].gainPoints = [GainPoint(t: 1, db: -6)]
+        fixture.music[0].segments?[0].gainPoints = [GainPoint(t: 1.5, db: -6)]
         let model = editor(try app(), project: fixture), id = TimelineItemID.music("music")
-        let (canvas, canvasWindow) = windowed(model)
-        defer { canvas.tearDown(); canvasWindow.close(); model.close() }
-        model.selectTimelineItems([id]); canvas.apply()
-        let zoom = TimelineZoom(); zoom.attach(canvas)
-        let host = NSHostingView(rootView: TimelineItemBar(model: model, zoom: zoom).buttonStyle(OffscreenBarButtonStyle()).frame(width: 670))
-        let window = NSWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 670, height: 190), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false; window.contentView = host
-        defer { window.close() }
-        func settle() async {
-            for _ in 0..<4 { host.layoutSubtreeIfNeeded(); await Task.yield() }
+        let bar = HostedItemBar(model: model, fixture: fixture)
+        model.selectTimelineItems([id])
+        bar.canvas.apply()
+        if hasPoint { bar.canvas.interaction.focusKeyframe(1.5, on: id) }
+        return bar
+    }
+
+    private final class ItemBarTestWindow: NSWindow {
+        override func noResponder(for eventSelector: Selector) {}
+    }
+
+    @MainActor private final class HostedItemBar {
+        enum Button { case open, apply, cancel }
+
+        let model: EditorModel
+        let fixture: Project
+        let canvas: TimelineCanvasView
+        let window: NSWindow
+        let host: NSHostingView<AnyView>
+        let outsideField = NSTextField(string: "Outside the item bar")
+        let undo = UndoManager()
+
+        init(model: EditorModel, fixture: Project) {
+            self.model = model
+            self.fixture = fixture
+            canvas = TimelineCanvasView(model: model, shell: nil)
+            let zoom = TimelineZoom()
+            zoom.attach(canvas)
+            let bar = TimelineItemBar(model: model, zoom: zoom).buttonStyle(OffscreenBarButtonStyle())
+            host = NSHostingView(rootView: AnyView(bar))
+            window = ItemBarTestWindow(contentRect: NSRect(x: -10_000, y: -10_000, width: 670, height: 280), styleMask: [.titled], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            let content = NSView(frame: NSRect(x: 0, y: 0, width: 670, height: 280))
+            host.frame = NSRect(x: 0, y: 0, width: 670, height: 120)
+            canvas.frame = NSRect(x: 0, y: 120, width: 670, height: 160)
+            content.addSubview(host)
+            content.addSubview(canvas)
+            outsideField.frame = NSRect(x: 0, y: 250, width: 170, height: 22)
+            content.addSubview(outsideField)
+            window.contentView = content
+            model.undoManager = undo
         }
-        func click(_ name: String) throws {
-            let rect = try #require(DebugRightColumn.markers(in: host)[name])
-            let buttons = DebugRightColumn.accessibilityElements(host).compactMap { $0 as? OffscreenBarButton.ActionView }
-            let button = try #require(buttons.first { rect.contains($0.convert(CGPoint(x: $0.bounds.midX, y: $0.bounds.midY), to: host)) })
-            let press = try #require(button.press)
-            press()
+
+        var fieldEditor: NSTextView? {
+            guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else { return nil }
+            return editor
         }
-        await settle()
-        #expect(DebugRightColumn.markers(in: host)["timeline.audio.keyframe"] == nil)
-        canvas.interaction.focusKeyframe(1, on: id)
-        await settle()
-        for name in ["timeline.audio.offset", "timeline.audio.keyframe", "timeline.dip.open"] {
-            let frame = try #require(DebugRightColumn.markers(in: host)[name])
-            #expect(frame.width > 0 && host.bounds.contains(frame))
+        func has(_ marker: String) -> Bool { DebugRightColumn.markers(in: host)[marker]?.isEmpty == false }
+
+        func wait(_ message: Comment = "Hosted control reaches its expected state", until condition: () -> Bool) async throws {
+            let deadline = ContinuousClock.now + .seconds(2)
+            repeat {
+                host.layoutSubtreeIfNeeded()
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            } while ContinuousClock.now < deadline
+            try #require(condition(), "\(message); field: \(fieldEditor?.string ?? "none"), dip open: \(has("timeline.dip.cancel"))")
         }
-        try click("timeline.dip.open"); await settle()
-        #expect(DebugRightColumn.markers(in: host)["timeline.dip.open"] == nil)
-        try click("timeline.dip.cancel"); await settle()
-        #expect(DebugRightColumn.markers(in: host)["timeline.dip.open"] != nil && DebugRightColumn.markers(in: host)["timeline.dip.cancel"] == nil)
-        #expect(model.project == fixture && model.undoSteps == 0)
-        try click("timeline.dip.open"); await settle()
-        model.selectTimelineItems([]); await settle()
-        model.selectTimelineItems([id]); await settle()
-        #expect(DebugRightColumn.markers(in: host)["timeline.dip.open"] != nil)
-        #expect(model.project == fixture && model.undoSteps == 0)
+
+        func activate(_ button: Button) async throws {
+            let marker = button == .open ? "timeline.dip.open" : "timeline.dip.cancel"
+            try await wait("\(button) is mounted") { has(marker) }
+            let bounds = try #require(DebugRightColumn.markers(in: host)[marker])
+            let views = DebugRightColumn.accessibilityElements(host).compactMap { $0 as? OffscreenBarButton.ActionView }
+            let action = try #require(views.first { view in
+                let center = view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: host)
+                if button == .apply { return center.x < bounds.minX && (bounds.minY...bounds.maxY).contains(center.y) }
+                return bounds.contains(center)
+            })
+            try #require(action.accessibilityPerformPress())
+        }
+
+        func openDip() async throws {
+            try await activate(.open)
+            func startField() -> NSTextField? {
+                let fields = DebugRightColumn.accessibilityElements(host).compactMap { $0 as? NSTextField }
+                return fields.first { $0.stringValue == "1.000" }
+            }
+            try await wait("Dip Start is mounted with the default value") { has("timeline.dip.cancel") && startField() != nil }
+            let start = try #require(startField())
+            window.recalculateKeyViewLoop()
+            try #require(window.makeFirstResponder(start))
+            try await wait("Start has keyboard focus") { fieldEditor?.string == "1.000" }
+        }
+
+        func press(_ code: UInt16, _ text: String, flags: NSEvent.ModifierFlags = []) throws {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                         windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                                         isARepeat: false, keyCode: code)
+            window.sendEvent(try #require(event))
+        }
+
+        func tab(to value: String) async throws {
+            try press(48, "\t")
+            try await wait("Tab focuses the dip field with value \(value)") { fieldEditor?.string == value }
+        }
+
+        func expectUnedited() {
+            #expect(model.project == fixture && model.undoSteps == 0 && !undo.canUndo && !undo.canRedo)
+        }
+
+        func close() { canvas.tearDown(); window.close(); model.close() }
     }
 
     private struct OffscreenBarButtonStyle: PrimitiveButtonStyle {
@@ -125,7 +271,17 @@ private actor TimelineTestSettings: SettingsStore {
     private struct OffscreenBarButton: NSViewRepresentable {
         @Environment(\.isEnabled) var enabled
         let trigger: () -> Void
-        final class ActionView: NSView { var press: (() -> Void)? }
+
+        final class ActionView: NSView {
+            var press: (() -> Void)?
+
+            override func accessibilityPerformPress() -> Bool {
+                guard let press else { return false }
+                press()
+                return true
+            }
+        }
+
         func makeNSView(context: Context) -> ActionView { ActionView() }
         func updateNSView(_ view: ActionView, context: Context) { view.press = enabled ? trigger : nil }
     }

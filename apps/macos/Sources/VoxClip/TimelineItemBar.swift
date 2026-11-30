@@ -34,9 +34,9 @@ import VoxClipCore
                     TimelineDipEditor(length: audio.length, disabledReason: model.timelineFieldDisabledReason(item)) { draft in
                         guard model.timelineItemSelection == [dipItem], let command = draft.edit(on: dipItem, length: audio.length) else { return false }
                         return commit(command)
-                    } close: {
+                    } close: { dismissal in
                         self.dipItem = nil
-                        if let canvas = zoom.canvas { canvas.window?.makeFirstResponder(canvas) }
+                        if dismissal == .explicit, let canvas = zoom.canvas { canvas.window?.makeFirstResponder(canvas) }
                     }
                 } else { actions(items) }
             }

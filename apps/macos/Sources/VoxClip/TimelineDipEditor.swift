@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import VoxClipCore
 
@@ -32,15 +33,17 @@ struct TimelineDipDraft {
 }
 
 @MainActor struct TimelineDipEditor: View {
+    enum Dismissal { case explicit, focusLeft }
+
     let length: Double
     let disabledReason: String?
     let apply: (TimelineDipDraft) -> Bool
-    let close: () -> Void
+    let close: (Dismissal) -> Void
     @State private var draft: TimelineDipDraft
     @FocusState private var focused: Field?
-    private enum Field { case start, end, depth, apply }
+    private enum Field { case start, end, depth, apply, cancel }
 
-    init(length: Double, disabledReason: String?, apply: @escaping (TimelineDipDraft) -> Bool, close: @escaping () -> Void) {
+    init(length: Double, disabledReason: String?, apply: @escaping (TimelineDipDraft) -> Bool, close: @escaping (Dismissal) -> Void) {
         self.length = length; self.disabledReason = disabledReason
         self.apply = apply; self.close = close
         _draft = State(initialValue: TimelineDipDraft(length: length))
@@ -53,21 +56,29 @@ struct TimelineDipDraft {
             field("End", .end, $draft.end, unit: "s")
             field("Depth", .depth, $draft.depth, unit: "dB")
             HStack(spacing: 6) {
-                Button("Apply") { if apply(draft) { close() } }
+                Button("Apply") { if apply(draft) { close(.explicit) } }
                     .accessibilityIdentifier("voxclip.timeline.dip.apply")
                     .focused($focused, equals: .apply)
                     .disabled(disabledReason != nil || !valid)
-                Button("Cancel", action: close)
+                Button("Cancel") { close(.explicit) }
                     .accessibilityIdentifier("voxclip.timeline.dip.cancel")
                     .columnLayoutEvidence("timeline.dip.cancel")
+                    .focused($focused, equals: .cancel)
             }
             if let disabledReason { Text(disabledReason).foregroundStyle(.secondary) }
             else if !valid { Text("Enter a range inside the item and a depth from −60 to below 0 dB.").foregroundStyle(.secondary) }
         }
         .controlSize(.small)
         .accessibilityElement(children: .contain).accessibilityLabel("Dip volume")
+        .focusSection()
         .onAppear { focused = .start }
-        .onExitCommand(perform: close)
+        .onChange(of: focused) { previous, current in
+            guard previous != nil, current == nil else { return }
+            DispatchQueue.main.async {
+                if focused == nil { close(.focusLeft) }
+            }
+        }
+        .onExitCommand { close(.explicit) }
     }
 
     private var valid: Bool { draft.values(for: length) != nil }
@@ -82,7 +93,9 @@ struct TimelineDipDraft {
                     switch field {
                     case .start: focused = .end
                     case .end: focused = .depth
-                    case .depth, .apply: if valid { focused = .apply }
+                    case .depth:
+                        if valid, disabledReason == nil, NSApp.isFullKeyboardAccessEnabled { focused = .apply }
+                    case .apply, .cancel: break
                     }
                 }
             Text(unit).foregroundStyle(.secondary)
