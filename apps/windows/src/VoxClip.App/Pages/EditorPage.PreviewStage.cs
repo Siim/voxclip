@@ -1,4 +1,6 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Shared;
@@ -13,6 +15,47 @@ public sealed partial class EditorPage
     private PreviewStageState previewStage = null!;
     /// <summary>The snapshot the open preview loaded: the display watch's item.</summary>
     private ComposeSnapshot? loadedSnapshot;
+    private string? lastRecordingPlaybackReason;
+    private bool recordingPlaybackRebinding;
+
+    private bool BoundRecordingChanged => loadedSnapshot?.SpanSources.Any(source =>
+        source.ContentKey != ViewModel.Project.Media.Source.ContentKey &&
+        ViewModel.RecordingReference(source.ContentKey) is { } reference &&
+        ViewModel.ResolvedRecordingPath(reference) != source.Path) == true;
+
+    private string? RecordingPlaybackHold => ViewModel.PlaybackRecordingReason ??
+        (recordingPlaybackRebinding || BoundRecordingChanged ? "Rebinding the original recording…" : null);
+
+    private void RefreshRecordingPlayback()
+    {
+        var reason = ViewModel.PlaybackRecordingReason;
+        var changed = lastRecordingPlaybackReason != reason || BoundRecordingChanged;
+        lastRecordingPlaybackReason = reason;
+        if (ready && changed)
+        {
+            recordingPlaybackRebinding = true;
+            playback.Refreshing(RunAsync(async () =>
+            {
+                await SourceTransportAsync(token => preview?.PauseAsync(token) ?? Task.CompletedTask);
+                await UpdatePreviewAsync();
+            }, "Preview"));
+        }
+        UpdateRecordingPlayback();
+    }
+
+    private void UpdateRecordingPlayback()
+    {
+        if (disposed) return;
+        var reason = RecordingPlaybackHold;
+        PreviewPlay.IsEnabled = PlayFromHereCommand.IsEnabled = reason is null;
+        ToolTipService.SetToolTip(PreviewPlay, reason ?? PlaybackPresentation.Hint(preview?.Position.IsPlaying == true));
+        foreach (var button in new FrameworkElement[] { PreviewPlay, PlayFromHereCommand, PreviewCutCommand })
+            AutomationProperties.SetHelpText(button, reason ?? "");
+        ToolTipService.SetToolTip(PlayFromHereCommand, reason ?? "Play from here (Shift+Space)");
+        ToolTipService.SetToolTip(PreviewCutCommand, reason);
+        PreviewCutCommand.IsEnabled = reason is null && ViewModel.CanPreviewCut;
+        Timeline.SetRecordingPlaybackReason(reason);
+    }
 
     private void Hook(IPreviewEngine engine)
     {

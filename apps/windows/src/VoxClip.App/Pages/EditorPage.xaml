@@ -75,7 +75,7 @@
                     <AppBarButton Label="Cut selection" KeyboardAcceleratorTextOverride="Delete" Click="CutSelectionClicked"/>
                     <AppBarButton Label="Restore selection" KeyboardAcceleratorTextOverride="Shift+Backspace" Click="RestoreSelectionClicked"/>
                     <AppBarButton Label="Correct spelling…" KeyboardAcceleratorTextOverride="Enter" Click="CorrectClicked"/>
-                    <AppBarButton Label="Play from here" KeyboardAcceleratorTextOverride="Shift+Space" Click="PlayFromHereClicked"/>
+                    <AppBarButton x:Name="PlayFromHereCommand" Label="Play from here" KeyboardAcceleratorTextOverride="Shift+Space" Click="PlayFromHereClicked"/>
                     <AppBarButton x:Name="PreviewCutCommand" Label="Preview This Cut" KeyboardAcceleratorTextOverride="P" IsEnabled="False" Click="PreviewCutClicked"/>
                     <AppBarButton Label="Forward 3 seconds" Click="ForwardClicked"/>
                     <AppBarToggleButton x:Name="ShowCuts" Label="Show cuts" KeyboardAcceleratorTextOverride="Ctrl+Alt+C" IsChecked="False" Click="DisplayChanged"/>

@@ -159,13 +159,22 @@ public sealed partial class EditorPage
                 ViewModel.RecordingReference(region.Key) is { } source)
             {
                 recordingVoiceNotice.Children.Add(Ui.Text(reason, "HelperText"));
-                var open = Ui.Button($"Open {region.Label}", () =>
+                if (ViewModel.RecordingUnavailable(region.Key) is not null)
                 {
-                    if (ViewModel.ResolvedRecordingPath(source) is { } path)
-                        _ = RunAsync(() => owner.OpenPathAsync(path, ShellPath.ImportVideo), "Open recording");
-                });
-                open.IsEnabled = ViewModel.ResolvedRecordingPath(source) is not null;
-                recordingVoiceNotice.Children.Add(open);
+                    var locate = Ui.Button("Locate…", () => LocateRecording(region.Key));
+                    locate.IsEnabled = ViewModel.RecordingOffersLocate(region.Key);
+                    recordingVoiceNotice.Children.Add(locate);
+                }
+                else
+                {
+                    var open = Ui.Button($"Open {region.Label}", () =>
+                    {
+                        if (ViewModel.ResolvedRecordingPath(source) is { } path)
+                            _ = RunAsync(() => owner.OpenPathAsync(path, ShellPath.ImportVideo), "Open recording");
+                    });
+                    open.IsEnabled = ViewModel.ResolvedRecordingPath(source) is not null;
+                    recordingVoiceNotice.Children.Add(open);
+                }
             }
         }
     }

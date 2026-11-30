@@ -211,11 +211,12 @@ public sealed partial class EditorViewModel : ObservableObject
     public bool Busy { get => busy || LlmRuns.IsBusy; set { if (SetProperty(ref busy, value)) { OnPropertyChanged(nameof(CanFindClips)); OnPropertyChanged(nameof(CanExport)); } } }
     public bool CanFindClips => HasTranscript && !Busy && !IsLeaving;
     public bool HasTranscript => state is not null;
-    public bool CanExport => !Busy && !isLeaving && !IsReadOnly && Summary.CanExport;
+    public bool CanExport => !Busy && !isLeaving && !IsReadOnly && Summary.CanExport && PlaybackRecordingReason is null;
     /// <summary>Why Export can't run for <paramref name="clipId"/>'s scope (null is Full take), or null when it can. The Export
     /// button, Ctrl+E and a clip row's Export clip… share it (delta §3.5).</summary>
     public string? ExportBlocked(bool demo, bool videoUnavailable, string? clipId) =>
-        EditorLayout.ExportBlocked(demo, videoUnavailable || IsReadOnly, Busy || isLeaving, ScopeKeepsWords(clipId), Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested == true);
+        RecordingRenderReason(clipId) ?? EditorLayout.ExportBlocked(demo, videoUnavailable || IsReadOnly, Busy || isLeaving,
+            ScopeKeepsWords(clipId), Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested == true);
     /// <summary>Whether <paramref name="clipId"/>'s scope keeps a word. A clip row's Export clip… names a clip that need not
     /// be active, so a scope other than the active one is summarised on its own. With no transcript there are no clips, and
     /// the Full take exports as it is (design §7.1, §13 "No audio track").</summary>

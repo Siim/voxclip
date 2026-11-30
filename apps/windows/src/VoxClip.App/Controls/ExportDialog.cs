@@ -82,8 +82,9 @@ internal sealed class ExportDialog : InlineEditorJob
         form.Children.Add(target); form.Children.Add(aspect); form.Children.Add(quality); form.Children.Add(styles); form.Children.Add(srt); form.Children.Add(folder);
         form.Children.Add(Ui.Button("Choose folder…", () => _ = Ui.RunAsync(notice, ChooseFolderAsync, "Export folder")));
         form.Children.Add(disclosure); body.Children.Add(form);
-        target.SelectionChanged += (_, _) => UpdateDisclosure();
+        target.SelectionChanged += (_, _) => { UpdateDisclosure(); UpdateTargetAvailability(); };
         UpdateDisclosure();
+        UpdateTargetAvailability();
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(progress, "Export progress");
         body.Children.Add(progress); body.Children.Add(notice);
         // share.captions holds 3,000 Unicode scalars (voice-lab §11.3), but MaxLength counts UTF-16 units, so it is only a loose
@@ -133,8 +134,29 @@ internal sealed class ExportDialog : InlineEditorJob
     {
         if (model.IsLeaving || model.IsReadOnly || activeSnapshot is { IsCurrent: false }) exporting?.Cancel();
     }
-    private void ProjectPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args) => ProjectChanged(sender, EventArgs.Empty);
-    private IReadOnlyList<ExportTarget> Targets() => ExportDialogRouting.SelectedTargets(model, onlyClip, target.SelectedIndex);
+    private void ProjectPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        ProjectChanged(sender, EventArgs.Empty);
+        if (args.PropertyName == nameof(EditorViewModel.RecordingMediaRevision)) UpdateTargetAvailability();
+    }
+    private IReadOnlyList<ExportTarget> Targets() => target.SelectedIndex < 0 ? [] : ExportDialogRouting.SelectedTargets(model, onlyClip, target.SelectedIndex);
+    private void UpdateTargetAvailability()
+    {
+        var selectedAvailable = false;
+        for (var index = 0; index < target.Items.Count; index++)
+        {
+            if (target.Items[index] is not RadioButton option) continue;
+            var jobs = ExportDialogRouting.SelectedTargets(model, onlyClip, index);
+            var reason = jobs.Select(job => model.RecordingRenderReason(job is ExportTarget.Clip clip ? clip.Id : null))
+                .FirstOrDefault(reason => reason is not null);
+            option.Tag ??= option.Content;
+            option.Content = reason is null ? option.Tag : $"{option.Tag}\n{reason}";
+            option.IsEnabled = jobs.Count > 0 && reason is null;
+            if (index == target.SelectedIndex) selectedAvailable = option.IsEnabled;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(option, reason ?? "");
+        }
+        IsPrimaryButtonEnabled = !demo && !running && !closed && share.Visibility != Visibility.Visible && selectedAvailable;
+    }
     private void UpdateDisclosure()
     {
         var contains = Targets().Any(item => model.ContainsAiSpeech(item is ExportTarget.Clip clip ? clip.Id : null));
@@ -196,6 +218,7 @@ internal sealed class ExportDialog : InlineEditorJob
     private async void Export(object? sender, InlineJobAction args)
     {
         args.Cancel = true;
+        if (target.SelectedIndex < 0) return;
         if (running || demo || model.IsLeaving || model.IsReadOnly) return;
         await Ui.RunAsync(notice, async () =>
         {
@@ -289,7 +312,7 @@ internal sealed class ExportDialog : InlineEditorJob
             finally
             {
                 running = false; activeSnapshot = null; exporting = null; model.Busy = false; App.Services.BusyOperations--;
-                IsPrimaryButtonEnabled = !closed && share.Visibility != Visibility.Visible; progress.Visibility = Visibility.Collapsed;
+                UpdateTargetAvailability(); progress.Visibility = Visibility.Collapsed;
                 if (share.Visibility != Visibility.Visible) form.Visibility = Visibility.Visible;
                 if (closed) lifetime.Dispose();
             }

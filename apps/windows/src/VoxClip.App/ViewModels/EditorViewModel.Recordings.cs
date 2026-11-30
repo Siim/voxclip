@@ -174,6 +174,23 @@ public sealed partial class EditorViewModel
         return RecordingRegions.Any(region => region.Key == key) ? null : $"{label} isn't transcribed yet.";
     }
 
+    internal string? PlaybackRecordingReason => RecordingRenderReason(state?.ActiveClipId);
+
+    internal string? RecordingRenderReason(string? clipId)
+    {
+        if (RecordingClock is not { } clock || state is null ||
+            !clock.Regions.Any(region => region.Prefix.Length > 0 && RecordingUnavailable(region.Key) is not null)) return null;
+        try
+        {
+            var plan = ExportRenderInput.Plan(ExportRenderInput.Media(project), state with { ActiveClipId = clipId });
+            foreach (var span in plan.Kept)
+                if (clock.RegionAt(span.StartSample) is { Prefix.Length: > 0 } region && RecordingUnavailable(region.Key) is { } reason)
+                    return reason;
+        }
+        catch (VoxClipException) { }
+        return null;
+    }
+
     private IReadOnlyDictionary<MediaReference, RecordingMediaResolution>? recordingMedia;
     private (string Project, string Primary)? recordingMediaContext;
     private Dictionary<RecordingCandidate, RecordingVerification> recordingIdentityCache = [];
@@ -271,6 +288,7 @@ public sealed partial class EditorViewModel
         if (previous is not null && previous.Count == updated.Count && updated.All(pair => previous.TryGetValue(pair.Key, out var old) && old == pair.Value)) return;
         recordingMedia = updated;
         RecordingMediaRevision++;
+        OnPropertyChanged(nameof(TimelinePlayRangeReason));
         OnPropertyChanged(nameof(RecordingMediaRevision));
     }
 
@@ -545,12 +563,13 @@ public sealed partial class EditorViewModel
             if (selected is not null) return selected;
         }
         var clip = clipId is null ? ActiveClip : state?.Clips.FirstOrDefault(candidate => candidate.Id == clipId);
-        return clip is null && wholeScope ? clock.Regions[1] : clip?.PlayParts.Select(part => clock.RegionOf(part.StartWordId))
-            .FirstOrDefault(region => region is { Prefix.Length: > 0 });
+        var regions = clip is null && wholeScope ? clock.Regions.Skip(1) : clip?.PlayParts.Select(part => clock.RegionOf(part.StartWordId))
+            .OfType<ProjectClock.Region>().Where(region => region.Prefix.Length > 0);
+        return regions?.FirstOrDefault(region => RecordingUnavailable(region.Key) is not null) ?? regions?.FirstOrDefault();
     }
 
     internal string? RecordingVoiceReason(string? clipId = null, bool wholeScope = false) => RecordingVoiceRegion(clipId, wholeScope) is { } other
-        ? $"Voice changes work on {RecordingRegions[0].Label}'s words for now. Open {other.Label} on its own to change its voice." : null;
+        ? RecordingUnavailable(other.Key) ?? $"Voice changes work on {RecordingRegions[0].Label}'s words for now. Open {other.Label} on its own to change its voice." : null;
 
     internal bool LocateSpokenRecording(MediaReference previous, string path)
     {

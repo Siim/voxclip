@@ -127,6 +127,92 @@ public sealed class ClipSemanticsTests
     }
 
     [Theory]
+    [InlineData("Play")]
+    [InlineData("Export")]
+    [InlineData("Make it postable")]
+    [InlineData("Rewrite")]
+    public async Task ChangedRecordingHoldsOnlyDependentActions(string action)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var directory = Directory.CreateTempSubdirectory("voxclip-recording-actions-");
+        try
+        {
+            var (project, projectPath, source) = await RecordingRefreshFixtureAsync(directory.FullName, ct);
+            var primary = project.Edits.Clips.Single();
+            var companion = new ClipRange("companion", "r2.w1", "r2.w7", null, ClipOrigin.Manual, null, null, true);
+            var model = new EditorViewModel(project with { Edits = project.Edits with { Clips = [primary, companion], ActiveClipId = companion.Id } });
+            model.MakeIt.Services = new VoxClip.Core.Tests.Tracks.WinUi.MakeItPostableTests.Stub().Services();
+            var store = new ProjectStore();
+            await model.RefreshRecordingMediaAsync(store, projectPath, project.Media.Source.AbsolutePath, ct);
+            Assert.Null(model.PlaybackRecordingReason);
+            Assert.Null(model.ExportBlocked(false, false, companion.Id));
+            Assert.True(model.CanMakeItPostable(companion.Id));
+
+            await File.WriteAllBytesAsync(source.AbsolutePath, "replacement"u8.ToArray(), ct);
+            await model.RefreshRecordingMediaAsync(store, projectPath, project.Media.Source.AbsolutePath, ct);
+            const string reason = "0010 changed on disk. Locate the original to use its words.";
+            Assert.Equal(reason, model.RecordingUnavailable(source.ContentKey));
+            switch (action)
+            {
+                case "Play": Assert.Equal(reason, model.PlaybackRecordingReason); break;
+                case "Export":
+                    Assert.Null(model.ExportBlocked(false, false, primary.Id));
+                    Assert.Equal(reason, model.ExportBlocked(false, false, companion.Id));
+                    break;
+                case "Make it postable":
+                    Assert.True(model.CanMakeItPostable(primary.Id));
+                    Assert.False(model.CanMakeItPostable(companion.Id));
+                    Assert.Equal(reason, model.MakeItRecordingReason(companion.Id));
+                    Assert.False(model.MakeItPostable(companion.Id));
+                    break;
+                default: Assert.Equal(reason, model.RecordingVoiceReason(companion.Id)); break;
+            }
+
+            var located = Path.Combine(directory.FullName, "original-0010.mp4");
+            await File.WriteAllBytesAsync(located, "original"u8.ToArray(), ct);
+            Assert.True(await model.LocateRecordingAsync(store, source, located, projectPath, project.Media.Source.AbsolutePath, ct));
+            Assert.Null(model.PlaybackRecordingReason);
+            Assert.Null(model.ExportBlocked(false, false, companion.Id));
+            Assert.True(model.CanMakeItPostable(companion.Id));
+            Assert.Contains("Open 0010", model.RecordingVoiceReason(companion.Id));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task BatchMakeItPostableSendsOnlySuggestionsThatCanRender()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var directory = Directory.CreateTempSubdirectory("voxclip-recording-batch-");
+        try
+        {
+            var (project, path, source) = await RecordingRefreshFixtureAsync(directory.FullName, ct);
+            var primary = project.Edits.Clips.Single() with { Origin = ClipOrigin.Ai, Selected = false };
+            var companion = primary with { Id = "companion", StartWordId = "r2.w1", EndWordId = "r2.w7" };
+            await File.WriteAllBytesAsync(source.AbsolutePath, "replacement"u8.ToArray(), ct);
+            var store = new ProjectStore();
+            var stub = new VoxClip.Core.Tests.Tracks.WinUi.MakeItPostableTests.Stub { Gate = new() };
+            var model = new EditorViewModel(project with { Edits = project.Edits with { Clips = [companion], ActiveClipId = null } });
+            model.MakeIt.Services = stub.Services();
+            await model.RefreshRecordingMediaAsync(store, path, project.Media.Source.AbsolutePath, ct);
+            Assert.Equal(model.RecordingUnavailable(source.ContentKey), model.MakeTopRecordingReason);
+            Assert.False(model.MakeTopPostable());
+            Assert.Empty(stub.Requests);
+
+            model = new EditorViewModel(project with { Edits = project.Edits with { Clips = [companion, primary], ActiveClipId = null } });
+            model.MakeIt.Services = stub.Services();
+            await model.RefreshRecordingMediaAsync(store, path, project.Media.Source.AbsolutePath, ct);
+            Assert.True(model.MakeTopPostable(1));
+            Assert.NotNull(model.MakeIt.Run(primary.Id));
+            Assert.Null(model.MakeIt.Run(companion.Id));
+            var run = model.MakeIt.SeriesTask;
+            stub.Gate.SetResult();
+            if (run is not null) await run;
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task RecordingRefreshReusesIdentityUntilFileMetadataChanges(bool changeSize)

@@ -169,6 +169,9 @@ public sealed partial class EditorPage : Page
             {
                 RefreshSelectorBar();
                 Transcript.RefreshRecordingAvailability();
+                RefreshRecordingPlayback();
+                UpdateExport();
+                UpdateMakeItCommand();
                 if (waveformMedia is not null && ViewModel.HasSeveralRecordings) RequestWaveform();
             }
         };
@@ -387,7 +390,7 @@ public sealed partial class EditorPage : Page
         TransportTotal.Text = " / " + total;
         PlayGlyph.Symbol = position.IsPlaying ? Symbol.Pause : Symbol.Play;
         AutomationProperties.SetName(PreviewPlay, PlaybackPresentation.Name(position.IsPlaying));
-        ToolTipService.SetToolTip(PreviewPlay, PlaybackPresentation.Hint(position.IsPlaying));
+        if (PreviewPlay.IsEnabled) ToolTipService.SetToolTip(PreviewPlay, PlaybackPresentation.Hint(position.IsPlaying));
         Timeline.SetTransport(elapsed, total, position.IsPlaying);
         Timeline.SetStagedDucking(previewProject, (preview as PreviewEngine)?.MusicDuckingGainsDb, previewSpeed);
         Timeline.Position(sourceTime, position.EditedTime);
@@ -445,7 +448,7 @@ public sealed partial class EditorPage : Page
     {
         RefreshRecordingSelection();
         MakeClipCommand.IsEnabled = ViewModel.TimelineMakeClipReason is null;
-        PreviewCutCommand.IsEnabled = ViewModel.CanPreviewCut;
+        PreviewCutCommand.IsEnabled = RecordingPlaybackHold is null && ViewModel.CanPreviewCut;
         UpdateRewriteCommand();
         UpdateShellChrome();
         if (ready && ViewModel.IsReadOnly) pendingStandIn = RenderUnavailableCaptionsAsync();
@@ -494,6 +497,7 @@ public sealed partial class EditorPage : Page
     {
         if (!ready || disposed) return;
         RefreshSelectorBar();
+        UpdateRecordingPlayback();
         UpdateExport();
         SizeStage();
         UpdateAiTag();
@@ -633,6 +637,7 @@ public sealed partial class EditorPage : Page
             }
             else { await preview.UpdateSnapshotAsync(snapshot, lifetime.Token); presenter?.Attach(snapshot); }
             previewProject = capturedProject;
+            loadedSnapshot = snapshot;
             CaptionDrag.Update(snapshot.Captions, preview.Position.EditedTime);
             Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
             if (clipChanged && previewClipId is not null) await SourceTransportAsync(token => preview.SeekAsync(0, true, token));
@@ -643,10 +648,11 @@ public sealed partial class EditorPage : Page
             if (presenter is not null) { await presenter.DisposeAsync(); presenter = null; }
             else if (preview is not null) await preview.DisposeAsync();
             preview = null;
+            loadedSnapshot = null;
             if (!disposed) PreviewImage.Source = null;
             PreviewFailed(exception);
         }
-        finally { previewChanges.Release(); }
+        finally { recordingPlaybackRebinding = false; UpdateRecordingPlayback(); previewChanges.Release(); }
     }
     /// <summary>Seeks the preview to <paramref name="source"/>, or to <paramref name="edited"/> when the timeline seeked on a story's
     /// Edited axis.</summary>
@@ -967,13 +973,13 @@ public sealed partial class EditorPage : Page
     private async Task PlayFromHereAsync()
     {
         await playback.EndCorrectionAsync(ViewModel);
-        if (preview is null || ViewModel.IsReadOnly || ViewModel.Busy) return;
+        if (preview is null || ViewModel.IsReadOnly || ViewModel.Busy || RecordingPlaybackHold is not null) return;
         previewStop = null;
         if (ViewModel.HasSelection) ViewModel.SourceTime = ViewModel.Words[ViewModel.SelectionStart].Start;
         await SourceTransportAsync(async token =>
         {
             await SeekSourceCoreAsync(ViewModel.SourceTime, token);
-            if (preview is not null && !ViewModel.IsReadOnly) await preview.PlayAsync(token);
+            if (preview is not null && !ViewModel.IsReadOnly && RecordingPlaybackHold is null) await preview.PlayAsync(token);
         });
     }
     private void FindClipsClicked(object sender, RoutedEventArgs args) => ShowFindClips(sender as FrameworkElement);
@@ -1040,19 +1046,19 @@ public sealed partial class EditorPage : Page
         var pause = await playback.PausesAsync(ViewModel, () => preview?.Position.IsPlaying == true);
         await SourceTransportAsync(async token =>
         {
-            if (preview is null || ViewModel.IsReadOnly) return;
+            if (preview is null || ViewModel.IsReadOnly || RecordingPlaybackHold is not null) return;
             if (pause) await preview.PauseAsync(token); else await preview.PlayAsync(token);
         });
     }
     private async Task PreviewCutAsync()
     {
         await playback.EndCorrectionAsync(ViewModel);
-        if (preview is null || ViewModel.PreviewCutRange() is not { } range) return;
+        if (preview is null || RecordingPlaybackHold is not null || ViewModel.PreviewCutRange() is not { } range) return;
         await SourceTransportAsync(async token =>
         {
             await SeekSourceCoreAsync(range.Start, token);
             previewStop = (range.End, false);
-            if (preview is not null && !ViewModel.IsReadOnly) await preview.PlayAsync(token);
+            if (preview is not null && !ViewModel.IsReadOnly && RecordingPlaybackHold is null) await preview.PlayAsync(token);
         });
     }
     /// <summary>The timeline edit bar's Play range: from In, stopping at Out (issue #41), both on the edited clock of the one render
@@ -1060,14 +1066,15 @@ public sealed partial class EditorPage : Page
     private async Task PlayTimelineRangeAsync(TimeRange range)
     {
         await playback.EndCorrectionAsync(ViewModel);
-        if (preview is null || ViewModel.IsReadOnly) return;
+        if (preview is null || ViewModel.IsReadOnly || RecordingPlaybackHold is not null) return;
         await SourceTransportAsync(async token =>
         {
             var snapshot = await SnapshotAsync(token);
-            if (preview is null || ViewModel.IsReadOnly || EditorViewModel.TimelineRangePlayback(snapshot.Timeline, range) is not { } play) return;
+            if (preview is null || ViewModel.IsReadOnly || RecordingPlaybackHold is not null ||
+                EditorViewModel.TimelineRangePlayback(snapshot.Timeline, range) is not { } play) return;
             await preview.SeekAsync(play.Start, true, token);
             previewStop = (play.Stop, true);
-            await preview.PlayAsync(token);
+            if (RecordingPlaybackHold is null) await preview.PlayAsync(token);
         });
     }
     private void DisplayChanged(object sender, RoutedEventArgs args)
@@ -1238,7 +1245,7 @@ public sealed partial class EditorPage : Page
         {
             case VirtualKey.Space: await RunAsync(InputState.Down(VirtualKey.Shift) ? PlayFromHereAsync : TogglePlaybackAsync, "Preview"); break;
             case VirtualKey.K: await playback.EndCorrectionAsync(ViewModel); previewStop = null; await RunAsync(() => SourceTransportAsync(token => preview?.PauseAsync(token) ?? Task.CompletedTask), "Preview"); break;
-            case VirtualKey.L: await playback.EndCorrectionAsync(ViewModel); previewStop = null; if (!ViewModel.IsReadOnly) await RunAsync(() => SourceTransportAsync(token => preview?.PlayAsync(token) ?? Task.CompletedTask), "Preview"); break;
+            case VirtualKey.L: await playback.EndCorrectionAsync(ViewModel); previewStop = null; if (!ViewModel.IsReadOnly) await RunAsync(() => SourceTransportAsync(token => RecordingPlaybackHold is null ? preview?.PlayAsync(token) ?? Task.CompletedTask : Task.CompletedTask), "Preview"); break;
             case VirtualKey.J: await RunAsync(() => SeekSourceAsync(Math.Max(0, ViewModel.SourceTime - 3)), "Preview"); break;
             case VirtualKey.P: await RunAsync(PreviewCutAsync, "Preview"); break;
             case VirtualKey.Back: case VirtualKey.Delete: ViewModel.CutSelection(InputState.Down(VirtualKey.Shift)); break;

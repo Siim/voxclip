@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using VoxClip.App.Controls;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
@@ -112,6 +113,9 @@ public sealed partial class EditorPage
         var finished = active is not null && ViewModel.MakeIt.Run(active) is { Running: false };
         MakeItCommand.Label = finished ? "✦ Review" : active is null ? "✦ Make it postable" : ViewModel.MakeItTitle(active);
         MakeItCommand.IsEnabled = ShellReady && active is not null && (finished || ViewModel.CanMakeItPostable(active));
+        var reason = active is not null && !finished ? ViewModel.MakeItRecordingReason(active) : null;
+        ToolTipService.SetToolTip(MakeItCommand, reason ?? MakeItCommand.Label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(MakeItCommand, reason ?? "");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(MakeItCommand, MakeItCommand.Label);
     }
 

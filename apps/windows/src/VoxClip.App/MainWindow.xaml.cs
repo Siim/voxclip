@@ -739,6 +739,14 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
                 AddVoice("Revoice Whole Clip, with Lip Sync", WholeClipIntent.Revoice, false, story.LipSyncReason);
                 return;
             }
+            if (page.ViewModel.RecordingVoiceReason(id, wholeScope: true) is { } recordingReason)
+            {
+                tones.Items.Clear();
+                tones.IsEnabled = false;
+                AutomationProperties.SetHelpText(tones, recordingReason);
+                AddVoice("Revoice Whole Clip, with Lip Sync", WholeClipIntent.Revoice, false, recordingReason);
+                return;
+            }
             var canVoice = RowEdits(id) && page.ViewModel.HasTranscript;
             AddVoice("Revoice Whole Clip, with Lip Sync", WholeClipIntent.Revoice, canVoice, "Open an editable transcript to revoice this take.");
             AddVoice("Redo Voice and Lip Sync", WholeClipIntent.RedoVoice, canVoice && WholeClipRevoice.IsRevoiced(id, page.ViewModel.Project),
@@ -820,7 +828,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     /// <summary>Export clip…: a suggestion is kept first, as for Rewrite.</summary>
     private async void ExportClipClicked(object sender, RoutedEventArgs args)
     {
-        if (editor is not null && sender is FrameworkElement { Tag: string id } && RowEdits(id) && editor.ViewModel.KeepForRowAction(id)) await editor.ExportClipAsync(id);
+        if (editor is not null && sender is FrameworkElement { Tag: string id } && RowEdits(id) &&
+            editor.ViewModel.RecordingRenderReason(id) is null && editor.ViewModel.KeepForRowAction(id)) await editor.ExportClipAsync(id);
     }
     /// <summary>Captions: shows the row's clip and its Captions panel. Changes nothing in the project.</summary>
     private void CaptionsClipClicked(object sender, RoutedEventArgs args)
