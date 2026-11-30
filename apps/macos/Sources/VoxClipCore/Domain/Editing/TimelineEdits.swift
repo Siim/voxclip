@@ -424,7 +424,15 @@ private struct TimelineReducer {
             case .local(let value): offset = value
             }
             let position = try time(offset)
-            guard offset >= 0, offset <= length(item, item.span) else { throw TimelineEditRefusal("Place the keyframe inside the item.") }
+            let sampleRate = clock.plan.sampleRate
+            let targetSamples = offset * sampleRate
+            let targetSample = targetSamples.rounded(.toNearestOrAwayFromZero)
+            let edgeSample = (length(item, item.span) * sampleRate).rounded(.toNearestOrAwayFromZero)
+            let roundoff = 2 * edgeSample.ulp
+            guard targetSample >= 0, targetSample <= edgeSample,
+                  targetSamples >= -roundoff, targetSamples <= edgeSample + roundoff else {
+                throw TimelineEditRefusal("Place the keyframe inside the item.")
+            }
             guard !points.contains(where: { clock.round($0.t) == position }) else { throw TimelineEditRefusal("There is already a volume keyframe here.") }
             guard points.count < ItemShape.maximumGainPoints else { throw TimelineEditRefusal("An item can have up to 64 volume keyframes.") }
             points.append(.init(t: position, db: try level(point.1, range: -60...12)))

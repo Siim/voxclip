@@ -308,6 +308,35 @@ private actor TimelineTestSettings: SettingsStore {
         #expect(adjusted.gainDb == dropped.gainDb)
     }
 
+    @Test(arguments: [0, 1])
+    func keyboardKeyframeNudgeAtTheLastSample(samplesPastEdge: Int) throws {
+        let sampleRate = 48_000.0
+        let edge = 12_010 / sampleRate
+        var fixture = try projectWithMusic()
+        fixture.media.source.video?.frameRate = 30
+        fixture.music[0].segments?[0].lengthSeconds = edge
+        fixture.music[0].segments?[0].gainPoints = [.init(t: Double(10_410 + samplesPastEdge) / sampleRate, db: -6)]
+        let model = editor(try app(), project: fixture)
+        let (canvas, window) = windowed(model)
+        defer { canvas.tearDown(); window.close(); model.close() }
+        model.selectTimelineItems([.music("music")])
+        canvas.apply()
+        canvas.keyDown(with: try timelineKey(48, "\t"))
+        let before = model.project
+
+        canvas.keyDown(with: try timelineKey(47, "."))
+
+        if samplesPastEdge == 0 {
+            #expect(model.timelineItemRefusal == nil)
+            #expect(model.currentMusic?.segments?.first?.gainPoints == [.init(t: edge, db: -6)])
+            #expect(model.undoSteps == 1)
+        } else {
+            #expect(model.timelineItemRefusal == "Place the keyframe inside the item.")
+            #expect(model.project == before)
+            #expect(model.undoSteps == 0)
+        }
+    }
+
     @Test(arguments: [true, false], [true, false])
     func keyboardKeyframeNudgeRefusesToCrossTheItemEdge(atStart: Bool, withinHalfSample: Bool) throws {
         var fixture = try projectWithMusic()
