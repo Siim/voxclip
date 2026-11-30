@@ -705,9 +705,9 @@
           }
         }
       ],
-      "sameIdentity": false,
+      "sameIdentity": true,
       "sameRewriteInputs": false,
-      "why": "A cut edge on the clip's first word moves the clip's own edge, so it counts even though the cut word is outside the clip."
+      "why": "The clip already cuts the audio before its first word, so the stored edge does not change the clip's plan."
     },
     {
       "id": "cut-edge-inside-clip",

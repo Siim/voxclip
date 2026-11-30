@@ -1,8 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { normalize, segments } from './cutedges.mjs'
 
-export const ACTIVE_IDENTITY_PREFIX = 'v2:'
-
 export function activeCutEdges(edges, planned) {
   const plan = planned(edges)
   return Object.fromEntries(Object.entries(edges).filter(([id]) => {
@@ -16,10 +14,6 @@ export function cutIdentity(words, [lo, hi], cut, edges) {
     const inside = index >= lo && index <= hi
     return (inside && cut.has(id) ? 'x' : '') + (index >= lo && index <= hi + 1 ? edges[id] ?? '' : '')
   }).join(',')
-}
-
-export function isCurrent(stored, legacy, active) {
-  return stored === (stored.startsWith(ACTIVE_IDENTITY_PREFIX) ? active : legacy)
 }
 
 export function voiceTakeIdentityVectors(input, project, { clipTimes, buildMediaEditPlan, toReferenceSegments, stableByStart }) {
@@ -49,26 +43,24 @@ export function voiceTakeIdentityVectors(input, project, { clipTimes, buildMedia
         return JSON.stringify(buildMediaEditPlan(toReferenceSegments(stableByStart(parts)), duration, rate).cuts)
       }
       return {
-        legacy: cutIdentity(words, scope, cut, edges),
-        active: ACTIVE_IDENTITY_PREFIX + cutIdentity(words, scope, cut, activeCutEdges(edges, plan)),
+        identity: cutIdentity(words, scope, cut, activeCutEdges(edges, plan)),
         plan: plan(edges),
       }
     }
     const paid = read(before), now = read(after)
     return {
-      sameIdentity: isCurrent(paid.legacy, now.legacy, now.active),
-      sameVersionedIdentity: isCurrent(paid.active, now.legacy, now.active),
+      sameIdentity: paid.identity === now.identity,
       samePlan: paid.plan === now.plan,
     }
   }
 
   const cases = input.cases.map(item => {
-    if (!item.set.some(operation => operation.path === '/edits/cutEdges')) return { ...item, sameVersionedIdentity: item.sameIdentity }
+    if (!item.set.some(operation => operation.path === '/edits/cutEdges')) return item
     const result = compare([2, 6], base, apply(base, item.set))
-    if (item.sameIdentity !== result.sameIdentity || result.sameVersionedIdentity !== result.samePlan) {
+    if (item.sameIdentity !== result.sameIdentity || result.sameIdentity !== result.samePlan) {
       throw new Error(`unexpected identity outcome for ${item.id}`)
     }
-    return { ...item, sameVersionedIdentity: result.sameVersionedIdentity }
+    return item
   })
 
   const clip = base.edits.clips[0]
@@ -88,11 +80,11 @@ export function voiceTakeIdentityVectors(input, project, { clipTimes, buildMedia
   const paid = apply(base, before)
   const result = compare([0, 1], paid, apply(paid, set))
   if (!isDeepStrictEqual(restored, { w3: 1.01 }) || !isDeepStrictEqual(restored, recut) ||
-      !result.sameIdentity || result.sameVersionedIdentity || result.samePlan) throw new Error('shared-edge counterexample no longer reproduces')
+      result.sameIdentity || result.samePlan) throw new Error('shared edge must change the plan and the identity')
   const sharedKeyCase = {
     id: 'cut-edge-shared-key-reactivated', scope: { kind: 'clip', clipId: clip.id }, before, set,
-    sameIdentity: result.sameIdentity, sameRewriteInputs: true, sameVersionedIdentity: result.sameVersionedIdentity,
-    why: 'Restoring w2 leaves a shared w3 key held but inactive. A left-clip take paid then is stale only in v2 when cutting w3 activates the key and shortens its audio.',
+    sameIdentity: result.sameIdentity, sameRewriteInputs: true,
+    why: 'Restoring w2 leaves a shared w3 key held but inactive. Cutting w3 activates the key and shortens the left clip, so its take goes stale.',
   }
   return { schema: 'voxclip-voice-take-identity/1', caseCount: cases.length, project: input.project, base: input.base, cases, sharedKeyCase }
 }
