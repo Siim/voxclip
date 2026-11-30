@@ -8,7 +8,7 @@ public actor AVAudioExtractor: AudioExtractor {
     public init() {}
 
     public func extract(_ request: AudioExtractionRequest, progress: @escaping @Sendable (Double) -> Void) async throws -> AudioExtractionResult {
-        let asset = AVURLAsset(url: request.sourceURL)
+        let asset = RecordingFolder.previewAsset(for: request.sourceURL)
         let tracks = try await asset.loadTracks(withMediaType: .audio)
         var selected = request.audioTrackIndex
         if selected == 0 {

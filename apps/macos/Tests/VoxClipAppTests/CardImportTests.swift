@@ -28,7 +28,84 @@ private actor CardConnectorSpy: LLMConnector {
     }
 }
 
+private struct CardTestKeys: ProviderKeyStore {
+    func hasKey(for provider: String) async -> Bool { false }
+    func save(_ value: String, for provider: String) async throws { }
+}
+
+private actor CardPreviewTranscriber: Transcriber {
+    nonisolated let engine = TranscriptEngine.whispercpp
+    private(set) var sourceKey: String?
+    private(set) var requestedAt: ContinuousClock.Instant?
+
+    nonisolated func capabilities(model: String?) -> TranscriberCapabilities {
+        .init(timing: .native, verbatim: true, autoLanguage: true, onDevice: true)
+    }
+    func supports(_ language: LanguageChoice, model: String?) -> Bool { true }
+    func readiness(for plan: TranscriptionPlan) -> Readiness { .ready }
+    func prepare(for plan: TranscriptionPlan, progress: @escaping @Sendable (Double) -> Void) throws { }
+    func transcribe(_ request: TranscriptionRequest, progress: @escaping @Sendable (TranscriptionProgress) -> Void) throws -> RawTranscript {
+        sourceKey = request.contentKey
+        requestedAt = .now
+        #expect(request.audio.sampleCount > 16_000)
+        #expect(try Data(contentsOf: request.audio.wav16k).starts(with: Data("RIFF".utf8)))
+        return .init(engine: .init(id: engine, engineVersion: "fixture"), grouping: .init(end: .lastToken, conf: .single, bracketEvents: false),
+                     tokens: [.init(text: "Proxy", start: 0.2, end: 0.5)], language: "en", verbatim: true, timing: .native)
+    }
+}
+
 @MainActor @Suite(.serialized) struct CardImportTests {
+    @Test func folderWithDJIProxyTranscribesItButKeepsTheOriginalAsProjectMedia() async throws {
+        _ = NSApplication.shared
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent("voxclip-proxy-\(UUID())", isDirectory: true)
+        defer { try? files.removeItem(at: root) }
+        let card = root.appendingPathComponent("Card")
+        let library = root.appendingPathComponent("Library")
+        try files.createDirectory(at: card, withIntermediateDirectories: true)
+        let fixture = try SharedResources.locate().root.appendingPathComponent("fixtures/dji-lrf")
+        for path in ["DJI_0001.MP4", "matching/DJI_0001.LRF"] {
+            let source = fixture.appendingPathComponent(path)
+            try files.copyItem(at: source, to: card.appendingPathComponent(source.lastPathComponent))
+        }
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.appendingPathComponent("Data").path]))
+        let transcriber = CardPreviewTranscriber()
+        let importer = CardImport(library: library, previewTranscriber: transcriber)
+        defer { cleanUp(app, importer) }
+        app.connectorOverride = { _ in CardConnectorSpy() }
+        app.providerKeyStoreOverride = CardTestKeys()
+        app.voiceRecoveryForTests = { }
+        #expect(app.set("update.autoCheck", .bool(false)))
+        #expect(app.set("llm.connector", .string("openai")))
+        await app.start()
+        let offeredAt = ContinuousClock.now
+        importer.offer(card)
+        try await waitUntil { !importer.selected.isEmpty }
+        let listedAt = ContinuousClock.now
+        #expect(importer.selected.map { $0.media.video?.width } == [160])
+        let startedAt = ContinuousClock.now
+        importer.start(app)
+        try await waitUntil { importer.copied == 1 }
+        let copiedAt = ContinuousClock.now
+        try await waitUntil { importer.rows.first?.model?.sendConfirmation.isPresented == true || !importer.running }
+        importer.rows.first?.model?.sendConfirmation.cancel()
+        try await waitUntil { !importer.running }
+        let row = try #require(importer.rows.first)
+        let projectURL = try #require(row.url)
+        let project = try await JSONProjectStore().load(from: projectURL)
+        let model = try #require(row.model)
+        let original = fixture.appendingPathComponent("DJI_0001.MP4")
+        #expect(project.media.source.video?.width == 640)
+        #expect(project.transcript?.words.filter { $0.kind == .word }.map(\.text) == ["Proxy"])
+        let previewKey = try JSONProjectStore.contentKey(for: card.appendingPathComponent("DJI_0001.LRF"))
+        #expect(await transcriber.sourceKey == previewKey)
+        let requestedAt = try #require(await transcriber.requestedAt)
+        #expect(model.sourceURL.pathExtension == "mp4")
+        #expect(try Data(contentsOf: model.sourceURL) == Data(contentsOf: original))
+        #expect(try await JSONProjectStore().resolveSource(for: project, projectURL: projectURL) == model.sourceURL)
+        print("drop-to-post card ingest · list=\(offeredAt.duration(to: listedAt)) · transcription input=\(startedAt.duration(to: requestedAt)) · original saved=\(startedAt.duration(to: copiedAt))")
+    }
+
     @Test(.timeLimit(.minutes(1))) func bestVersionsSavesAllProjectsAndShowsFivePartsAfterInlineApproval() async throws {
         let (app, importer, spy) = try await openThreeRecordings(connector: true)
         defer { cleanUp(app, importer) }
@@ -145,6 +222,7 @@ private actor CardConnectorSpy: LLMConnector {
         let app = AppModel(settingsStore: RegressionSettingsStore(), locations: locations)
         let spy = CardConnectorSpy()
         app.connectorOverride = { _ in spy }
+        app.providerKeyStoreOverride = CardTestKeys()
         app.voiceRecoveryForTests = { }
         #expect(app.set("update.autoCheck", .bool(false)))
         #expect(app.set("llm.connector", .string(connector ? "openai" : "")))
@@ -196,6 +274,7 @@ private actor CardConnectorSpy: LLMConnector {
             try FileManager.default.copyItem(at: shared.root.appendingPathComponent("fixtures/media/\(name)"), to: card.appendingPathComponent(name))
         }
         let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.appendingPathComponent("Data").path]))
+        app.providerKeyStoreOverride = CardTestKeys()
         app.voiceRecoveryForTests = { }
         #expect(app.set("update.autoCheck", .bool(false)))
         #expect(app.set("llm.connector", .string("codex")))
@@ -220,7 +299,7 @@ private actor CardConnectorSpy: LLMConnector {
         #expect(importer.transcribed == 0 && importer.budget == nil)
         let projects = importer.rows.compactMap(\.url)
         #expect(projects.count == 2)
-        let cards = Set(importer.files.map(\.id))
+        let cards = Set(importer.files.compactMap(\.fingerprint))
         for url in projects {
             let project = try await JSONProjectStore().load(from: url)
             let sources = [project.media.source] + project.media.additionalSources

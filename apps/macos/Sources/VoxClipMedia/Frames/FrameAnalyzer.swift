@@ -20,26 +20,40 @@ public protocol FrameReading {
 /// `AVAssetImageGenerator` at a small size, with the track's rotation applied: hardware decode, so 4K 10-bit HEVC costs
 /// about what 1080p does.
 public struct AVFoundationFrameDecoder: FrameDecoding {
-    public init() {}
+    private let previews: [URL: URL]
+
+    public init(previews: [URL: URL] = [:]) { self.previews = previews }
     public func reader(source: URL, maximumEdge: Int, tolerance: Double) -> any FrameReading {
-        AVFoundationFrameReader(source: source, maximumEdge: maximumEdge, tolerance: tolerance)
+        AVFoundationFrameReader(source: source, preview: previews[source], maximumEdge: maximumEdge, tolerance: tolerance)
     }
 }
 
 final class AVFoundationFrameReader: FrameReading {
     private let generator: AVAssetImageGenerator
+    private let preview: AVAssetImageGenerator?
 
-    init(source: URL, maximumEdge: Int, tolerance: Double) {
-        generator = AVAssetImageGenerator(asset: AVURLAsset(url: source))
+    init(source: URL, preview: URL?, maximumEdge: Int, tolerance: Double) {
+        generator = Self.generator(source: source, maximumEdge: maximumEdge, tolerance: tolerance)
+        self.preview = preview.map { Self.generator(source: $0, maximumEdge: maximumEdge, tolerance: tolerance) }
+    }
+
+    private static func generator(source: URL, maximumEdge: Int, tolerance: Double) -> AVAssetImageGenerator {
+        let generator = AVAssetImageGenerator(asset: RecordingFolder.previewAsset(for: source))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: maximumEdge, height: maximumEdge)
         let window = CMTime(seconds: max(0, tolerance), preferredTimescale: 600)
         generator.requestedTimeToleranceBefore = window
         generator.requestedTimeToleranceAfter = window
+        return generator
     }
 
     func image(at time: Double) async throws -> (image: CGImage, time: Double) {
-        let result = try await generator.image(at: CMTime(seconds: max(0, time), preferredTimescale: 600))
+        let requested = CMTime(seconds: max(0, time), preferredTimescale: 600)
+        let result = try await {
+            if let preview, let frame = try? await preview.image(at: requested) { return frame }
+            try Task.checkCancellation()
+            return try await generator.image(at: requested)
+        }()
         let actual = result.actualTime.seconds
         return (result.image, actual.isFinite ? actual : time)
     }

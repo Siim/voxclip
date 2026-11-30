@@ -758,6 +758,7 @@ struct EditorRenderSnapshot {
     @ObservationIgnored var exportTask: Task<Void, Never>?
     @ObservationIgnored var findTask: Task<Void, Never>?
     @ObservationIgnored var cardPlanConnector: CardPlanConnector?
+    @ObservationIgnored var cardFramePreviews: [URL: URL] = [:]
     @ObservationIgnored var onCardProjectChange: ((Project) -> Void)?
     @ObservationIgnored private var initialised = false
     /// This editor's lease on its project's cache entry, from `start` to `close` (architecture §8.2). Every editor holds

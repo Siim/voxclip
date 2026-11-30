@@ -1,5 +1,4 @@
 import AppKit
-import AVFoundation
 import Foundation
 import Observation
 import VoxClipCore
@@ -68,6 +67,7 @@ import VoxClipMedia
     private(set) var budget: MakeItBudget?
     private(set) var elapsed: TimeInterval?
     private let library: URL
+    private let previewTranscriber: (any Transcriber)?
     private var importName: String?
     @ObservationIgnored private var scan: Task<Void, Never>?
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -98,7 +98,10 @@ import VoxClipMedia
             .appendingPathComponent("VoxClip", isDirectory: true)
     }
 
-    init(library: URL = movies) { self.library = library }
+    init(library: URL = movies, previewTranscriber: (any Transcriber)? = nil) {
+        self.library = library
+        self.previewTranscriber = previewTranscriber
+    }
 
     func removableCards() {
         guard !running, stage == .offer, folder == nil || mountedSelection else { return }
@@ -120,16 +123,30 @@ import VoxClipMedia
         combinedURL = nil; combinedEditor = nil
         picking = false; scanRunning = true
         let library = self.library
-        let worker = Task.detached(priority: .utility) { try await RecordingFolder.scan(url, library: library) }
-        scan = Task { [weak self] in
-            let result = await withTaskCancellationHandler { await worker.result } onCancel: { worker.cancel() }
-            guard let self, !Task.isCancelled else { return }
-            scanRunning = false
-            switch result {
-            case .success(let records): files = records; chosen = Set(newFiles.map(\.id))
-            case .failure: notice = "Couldn't read this folder. Check that the card is still connected."
+        let onListing: @Sendable ([FolderRecording]) async -> Void = { [weak self] records in
+            await self?.showListing(records)
+        }
+        scan = Task(priority: .utility) { [weak self] in
+            do {
+                let records = try await RecordingFolder.scan(url, library: library, onListing: onListing)
+                guard let self, !Task.isCancelled else { return }
+                let provisional = !files.isEmpty
+                files = records
+                let available = Set(newFiles.map(\.id))
+                chosen = provisional ? chosen.intersection(available) : available
+                scanRunning = false
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                files = []; chosen = []; scanRunning = false
+                notice = "Couldn't read this folder. Check that the card is still connected."
             }
         }
+    }
+
+    private func showListing(_ records: [FolderRecording]) {
+        guard !Task.isCancelled else { return }
+        files = records
+        chosen = Set(newFiles.map(\.id))
     }
 
     func dismiss() {
@@ -197,7 +214,17 @@ import VoxClipMedia
         task = Task { [weak self] in
             guard let self else { return }
             defer { elapsed = Date().timeIntervalSince(started); stage = .done; task = nil }
-            await copyAndFind(to: destination, app: app, provider: mode == .batch ? provider : nil, route: mode == .batch ? route : nil)
+            let previews = mode == .copyOnly ? [:] : previewTasks(app: app)
+            let pendingScan = scan
+            await withTaskCancellationHandler {
+                await copyAndFind(to: destination, app: app, provider: mode == .batch ? provider : nil,
+                                  route: mode == .batch ? route : nil, previews: previews)
+                for preview in previews.values { preview.cancel() }
+                for preview in previews.values { _ = await preview.value }
+            } onCancel: {
+                pendingScan?.cancel()
+                for preview in previews.values { preview.cancel() }
+            }
             if combined, !Task.isCancelled {
                 await makeCombined(in: destination, app: app, provider: provider, route: route)
                 return
@@ -220,27 +247,79 @@ import VoxClipMedia
         }
     }
 
-    private func copyAndFind(to destination: URL, app: AppModel, provider: ProviderChoice?, route: CardPlanConnector.Route?) async {
+    private func previewTasks(app: AppModel) -> [String: Task<Transcript?, Never>] {
+        var tasks: [String: Task<Transcript?, Never>] = [:]
+        var lanes: [Task<Transcript?, Never>?] = [nil, nil]
+        for (index, recording) in rows.enumerated() {
+            let file = recording.file
+            guard let sidecar = file.sidecar else { continue }
+            let lane = index % lanes.count
+            let previous = lanes[lane]
+            let preview = Task {
+                _ = await previous?.value
+                guard !Task.isCancelled else { return nil as Transcript? }
+                return try? await transcribePreview(sidecar, duration: file.duration, app: app)
+            }
+            lanes[lane] = preview
+            tasks[file.id] = preview
+        }
+        return tasks
+    }
+
+    private func transcribePreview(_ url: URL, duration: Double, app: AppModel) async throws -> Transcript? {
+        let language = app.string("transcription.language", fallback: "auto")
+        let engine: any Transcriber
+        let model: String?
+        if let previewTranscriber {
+            engine = previewTranscriber
+            model = nil
+        } else {
+            guard let shared = app.shared else { return nil }
+            engine = WhisperCppTranscriber(catalog: BundledModelCatalog(shared: shared), locations: app.locations, logger: app.log)
+            model = try await app.modelLibrary.localModel(language: language).id
+        }
+        let plan = TranscriptionPlan(engine: .whispercpp, model: model, language: language == "auto" ? .auto : .forced(language))
+        guard await engine.readiness(for: plan) == .ready else { return nil }
+        try Task.checkCancellation()
+        let worker = Task.detached(priority: .utility) { try JSONProjectStore.contentKey(for: url) }
+        let key = try await worker.value
+        try Task.checkCancellation()
+        let lease = await app.cacheKeys.lease(key)
+        defer { lease.release() }
+        let audio = try await CacheStore(locations: app.locations).extractAudio(sourceURL: url, contentKey: key, durationSeconds: duration, using: AVAudioExtractor()) { _ in }
+        let request = TranscriptionRequest(plan: plan, audio: audio.audio, contentKey: key)
+        return try await TranscriptionService(locations: app.locations).transcribe(request, using: engine, envelope: audio.envelope)
+    }
+
+    private func copyAndFind(to destination: URL, app: AppModel, provider: ProviderChoice?, route: CardPlanConnector.Route?,
+                             previews: [String: Task<Transcript?, Never>]) async {
+        await scan?.value
+        scanRunning = false
+        let originals = Dictionary(uniqueKeysWithValues: newFiles.map { ($0.id, $0) })
         let (firstQueue, first) = AsyncStream.makeStream(of: Recording.self)
         let (secondQueue, second) = AsyncStream.makeStream(of: Recording.self)
-        async let firstLane: Void = findLane(firstQueue, app: app)
-        async let secondLane: Void = findLane(secondQueue, app: app)
+        async let firstLane: Void = findLane(firstQueue, app: app, previews: previews)
+        async let secondLane: Void = findLane(secondQueue, app: app, previews: previews)
         for (index, recording) in rows.enumerated() {
             guard !Task.isCancelled else { break }
+            guard let file = originals[recording.id], let fingerprint = file.fingerprint else {
+                previews[recording.id]?.cancel()
+                recording.status = "Skipped"
+                recording.detail = notice ?? "This recording has already been copied."
+                continue
+            }
             recording.status = "Copying"; recording.detail = "Copying to this Mac"
-            let file = recording.file
-            let worker = Task.detached(priority: .utility) { try RecordingFolder.copy(file, to: destination) }
             do {
-                let local = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
+                let local = try await RecordingFolder.copy(file, to: destination)
                 recording.localMedia = local
                 let document = try await importedDocument(local, app: app)
                 var project = try ContextDemoProject.upgradeToV4(document.project)
                 project.title = VoxClipDocument.defaultTitle(file.url.deletingPathExtension().lastPathComponent)
-                project.media.source.durationSeconds = file.duration
-                project.media.source.video = file.media.video
-                project.media.source.audio = file.media.audio
+                project.media.source.durationSeconds = file.originalMedia.durationSeconds
+                project.media.source.video = file.originalMedia.video
+                project.media.source.audio = file.originalMedia.audio
                 project.media.source.relativePath = local.lastPathComponent
-                project.media.source.recordingHash = file.id
+                project.media.source.recordingHash = fingerprint
                 document.replaceProject(project)
                 let url = local.deletingPathExtension().appendingPathExtension("voxclip")
                 try await JSONProjectStore().save(project, to: url)
@@ -249,6 +328,7 @@ import VoxClipMedia
                 copied += 1; recording.status = "Copied"; recording.detail = "Saved on this Mac"
                 document.fileURL = url
                 let model = EditorModel(document: document, app: app)
+                if let sidecar = file.sidecar { model.cardFramePreviews[local] = sidecar }
                 if let provider, let route {
                     model.cardPlanConnector = CardPlanConnector(app: app, provider: provider, route: route, confirmation: model.sendConfirmation)
                     var style = model.makeItStyle
@@ -266,7 +346,10 @@ import VoxClipMedia
                 recording.model = model
                 if mode != .copyOnly { (index.isMultiple(of: 2) ? first : second).yield(recording) }
             } catch is CancellationError { break }
-            catch { recording.status = "Couldn't copy"; recording.detail = "Check the recording and free space, then try again." }
+            catch {
+                previews[recording.id]?.cancel()
+                recording.status = "Couldn't copy"; recording.detail = "Check the recording and free space, then try again."
+            }
         }
         first.finish(); second.finish()
         if mode != .copyOnly { stage = .finding }
@@ -281,20 +364,26 @@ import VoxClipMedia
         }
     }
 
-    private func findLane(_ recordings: AsyncStream<Recording>, app: AppModel) async {
+    private func findLane(_ recordings: AsyncStream<Recording>, app: AppModel, previews: [String: Task<Transcript?, Never>]) async {
         for await recording in recordings {
             guard !Task.isCancelled else { return }
-            await find(recording, app: app)
+            await find(recording, app: app, preview: previews[recording.id])
         }
     }
 
-    private func find(_ recording: Recording, app: AppModel) async {
+    private func find(_ recording: Recording, app: AppModel, preview: Task<Transcript?, Never>?) async {
         guard !Task.isCancelled, let model = recording.model else { return }
         recording.status = "Transcribing"; recording.detail = "Transcribing on this Mac"
-        if let cached = RecordingTranscriptCache.read(model.project.media.source.contentKey, cache: app.locations.cache, recent: []) {
+        let key = model.project.media.source.contentKey
+        let cached = RecordingTranscriptCache.read(key, cache: app.locations.cache, recent: [])
+        if cached != nil { preview?.cancel() }
+        let transcript = if let cached { cached } else { await preview?.value }
+        guard !Task.isCancelled else { return }
+        if let transcript {
             var project = model.project
-            project.transcript = cached
+            project.transcript = transcript
             model.replace(project, name: "Transcribe recording")
+            if cached == nil { RecordingTranscriptCache.write(transcript, key: key, cache: app.locations.cache) }
         } else if await model.transcription.startLocalForRecordingFolder() {
             await model.workTask?.value
         } else {
@@ -500,11 +589,9 @@ import VoxClipMedia
         var frames: [LLMImage] = []
         for recording in recordings {
             guard !Task.isCancelled, let url = recording.localMedia, let source = recording.model?.project.media.source else { continue }
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 256, height: 256)
-            let time = CMTime(seconds: source.durationSeconds / 3, preferredTimescale: 600)
-            guard let frame = try? await generator.image(at: time).image,
+            let decoder = AVFoundationFrameDecoder(previews: recording.model?.cardFramePreviews ?? [:])
+            let reader = decoder.reader(source: url, maximumEdge: 256, tolerance: 0.5)
+            guard let frame = try? await reader.image(at: source.durationSeconds / 3).image,
                   let data = NSBitmapImageRep(cgImage: frame).representation(using: .jpeg, properties: [.compressionFactor: 0.7]) else { continue }
             frames.append(LLMImage(label: "Recording \(ProjectClock.label(source))", mediaType: "image/jpeg", data: data, width: frame.width, height: frame.height))
         }
