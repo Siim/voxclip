@@ -1,4 +1,5 @@
 #if DEBUG
+import AppKit
 import Foundation
 import Testing
 @testable import VoxClipCore
@@ -15,7 +16,7 @@ struct RewriteTakeCurrencyTests {
         struct Set: Decodable { let path: String }
         struct Scope: Decodable { let kind: String; let clipId: String?; let first: Int?; let last: Int?; let enclosingClipId: String? }
         struct Case: Decodable { let id: String; let scope: Scope; let set: [Set]; let sameIdentity: Bool; let sameRewriteInputs: Bool; let why: String }
-        let schema: String; let caseCount: Int; let project: String; let base: [Set]; let cases: [Case]
+        let schema: String; let caseCount: Int; let project: String; let base: [Set]; let cases: [Case]; let sharedKeyCase: Case
     }
     private static let file = "fixtures/voice-lab/voice-take-identity-cases.json"
     private let raw: [String: Any]
@@ -50,6 +51,37 @@ struct RewriteTakeCurrencyTests {
             #expect(inputs == item.sameRewriteInputs, "\(item.id) (rewrite inputs): \(item.why)")
             #expect(changed != base, "\(item.id) changes nothing")
         }
+    }
+
+    @Test @MainActor func activatingASharedKeyChangesALiveRewritesVoiceIdentity() async throws {
+        let row = try #require(raw["sharedKeyCase"] as? [String: Any])
+        let before = try #require(raw["base"] as? [[String: Any]]) + #require(row["before"] as? [[String: Any]])
+        let paid = try project(applying: before)
+        let changed = try project(applying: before + #require(row["set"] as? [[String: Any]]))
+        let item = cases.sharedKeyCase
+        let (scope, _) = try Self.scope(item.scope)
+        let clip = try #require(item.scope.clipId)
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        await app.shell.attachForTesting(VoxClipDocument(project: paid, demo: true), selection: .clip(clip))
+        let editor = try #require(app.shell.editor)
+        defer { editor.close(); try? FileManager.default.removeItem(at: root) }
+        let session = RewriteSession(editor: editor, scope: scope, envelope: nil, connector: nil)
+        let identity = session.voiceIdentity(session.project), inputs = session.inside(session.project)
+        session.follow(changed)
+        #expect(session.project.edits.cutWordIds == changed.edits.cutWordIds)
+        #expect((session.voiceIdentity(session.project) == identity) == item.sameIdentity)
+        #expect((session.inside(session.project) == inputs) == item.sameRewriteInputs)
+    }
+
+    @Test(arguments: ["passage-project", "lipsync-render-v3"])
+    func existingPaidProjectsReopenUnchanged(_ name: String) throws {
+        let data = try Data(contentsOf: shared.appendingPathComponent("fixtures/voice-lab/\(name).voxclip"))
+        let project = try JSONProjectStore.decode(data)
+        let reopened = try JSONProjectStore.decode(JSONProjectStore.encode(project))
+        #expect(!project.voiceLab.segments.isEmpty)
+        #expect(reopened == project)
     }
 
     /// The brief's own list, on the Rewrite fixture project: what a save, the tab, music, captions, clip controls, the

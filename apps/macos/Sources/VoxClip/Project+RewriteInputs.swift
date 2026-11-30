@@ -78,7 +78,7 @@ extension Project {
 
     /// What a Rewrite's paid voice work is made from (voice-lab.md, "What counts as an edit"): the voice takes, a whole
     /// clip's voice and a lip sync stay current while this is unchanged. It is `rewriteInputs` with the clean-audio choice
-    /// kept, because clean audio changes the source a take is fitted to: the transcript, the media apart from its relative
+    /// kept and only the cut edges used by the scope's plan. It includes the transcript, the media apart from its relative
     /// path, the scoped clip, cuts, pauses and corrections, the pause threshold and the Voice Lab segments. Save metadata
     /// (modifiedAt, savedBy, relativePath, title), the active tab, music, captions and the clip style, motion cues, clip
     /// controls and effects, export, share, the AI connector's results, the agent thread, the Voice Lab asset and voice catalogs and
@@ -88,9 +88,52 @@ extension Project {
     /// shared/fixtures/voice-lab/voice-take-identity-cases.json.
     func voiceTakeIdentity(scope: RewriteScope, enclosingClipID: String?) -> Project {
         var project = rewriteInputs(scope: scope, enclosingClipID: enclosingClipID)
+        project.edits.cutEdges = activeVoiceCutEdges(project.edits.cutEdges, scope: scope, enclosingClipID: enclosingClipID)
         // A project from before schema v3 has no clean-audio choice, which is clean audio off: the upgrade an edit such as
         // a colour makes (`ContextDemoProject.upgradeToV4`) writes it so.
         project.voiceLab.cleanAudio = voiceLab.cleanAudio ?? VoiceLabCleanAudio(mode: .off)
         return project
+    }
+
+    private func activeVoiceCutEdges(_ edges: [String: Double], scope: RewriteScope, enclosingClipID: String?) -> [String: Double] {
+        guard !edges.isEmpty, let state = try? EditState(project: self) else { return [:] }
+        let clipID: String? = switch scope {
+        case .clip(let id): id
+        case .selection: enclosingClipID
+        case .fullTake: nil
+        }
+        let clip = state.clips.first { $0.id == clipID }
+        guard clipID == nil || clip != nil else { return [:] }
+        let words = state.transcript.words
+        let rate = Double(state.projectClock?.sampleRate ?? media.source.audio?.sampleRate ?? 48_000)
+        let duration = media.source.durationSeconds
+        let candidates = words.indices.dropFirst().compactMap { index -> String? in
+            let id = words[index].id
+            return edges[id] != nil && state.cutWordIds.contains(id) != state.cutWordIds.contains(words[index - 1].id) ? id : nil
+        }
+        guard !candidates.isEmpty else { return [:] }
+        func cuts(_ snapshot: EditState) throws -> [MediaInterval] {
+            let plan = try EditPlan.build(transcript: snapshot.transcript, editState: snapshot, activeClip: clip,
+                                          duration: duration, sampleRate: rate)
+            guard clip == nil, case .selection(let range) = scope else { return plan.cuts }
+            guard words.indices.contains(range.lowerBound), words.indices.contains(range.upperBound) else { return [] }
+            func boundary(_ index: Int) -> Int64 {
+                if index == 0 { return 0 }
+                if index == words.count { return plan.totalSamples }
+                return Int64(EditingPrimitives.jsRound((words[index - 1].end + words[index].start) / 2 * plan.sampleRate))
+            }
+            let lower = boundary(range.lowerBound), upper = boundary(range.upperBound + 1)
+            return plan.cuts.compactMap { cut in
+                let start = max(lower, cut.startSample), end = min(upper, cut.endSample)
+                return start < end ? MediaInterval(startSample: start, endSample: end) : nil
+            }
+        }
+        guard let baseline = try? cuts(state) else { return [:] }
+        return Dictionary(uniqueKeysWithValues: candidates.compactMap { id in
+            var without = state
+            without.cutEdges.removeValue(forKey: id)
+            guard let changed = try? cuts(without), changed != baseline, let edge = edges[id] else { return nil }
+            return (id, edge)
+        })
     }
 }
