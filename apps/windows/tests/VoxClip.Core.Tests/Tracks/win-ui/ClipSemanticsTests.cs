@@ -221,6 +221,64 @@ public sealed class ClipSemanticsTests
     }
 
     [Fact]
+    public void APreviewRebindDisablesRangeAndCutPlaybackWithoutRemovingTheSelection()
+    {
+        var model = RecordingOpening();
+        model.Select(model.Index("w2"));
+        model.Select(model.Index("w4"), extend: true);
+        Assert.True(model.CanPreviewCut);
+        Assert.Null(model.TimelinePlayRangeReason);
+
+        const string reason = "Rebinding the original recording…";
+        model.SetRecordingTransportHold(reason);
+        Assert.Equal(reason, model.TimelinePlayRangeReason);
+        Assert.False(model.CanPreviewCut);
+        Assert.Null(model.PreviewCutRange());
+        Assert.False(model.PlayTimelineRange());
+        Assert.True(model.HasSelection);
+
+        model.SetRecordingTransportHold(null);
+        Assert.True(model.CanPreviewCut);
+        Assert.Null(model.TimelinePlayRangeReason);
+    }
+
+    [Fact]
+    public async Task ResolvedPreviewPathChangeHoldsPlaybackThroughFailureAndRetry()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var directory = new TempRecordingDirectory();
+        var (project, path, _) = await RecordingRefreshFixtureAsync(directory.Path, ct);
+        var source = project.Media.Source with { RelativePath = "relocated/0007.mp4" };
+        var model = new EditorViewModel(project with { Media = project.Media with { Source = source } });
+        var store = new ProjectStore();
+        var stage = new PreviewStageState((_, _, _) => { }, _ => { }) { ShowsPlayer = false };
+        var bound = new RecordingRenderSource(source.ContentKey, "0007", source.AbsolutePath, 0, 48000, 0, 0);
+        await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
+        string? Hold() => stage.RecordingPlaybackHold(model.PlaybackRecordingReason, model.RecordingBindingChanged([bound]));
+        Assert.Null(Hold());
+
+        var relocated = Path.Combine(directory.Path, source.RelativePath!);
+        Directory.CreateDirectory(Path.GetDirectoryName(relocated)!);
+        File.Move(source.AbsolutePath, relocated);
+        await model.RefreshRecordingMediaAsync(store, path, source.AbsolutePath, ct);
+        Assert.False(model.RecordingOffersLocate(source.ContentKey));
+        Assert.Equal("Rebinding the original recording…", Hold());
+
+        stage.RecordingRebinding = true;
+        const string failure = "Could not reload the preview. Your edits are saved.";
+        stage.LoadFailed(new IOException(), failure);
+        Assert.Equal(failure, stage.StagePreviewError);
+        Assert.Equal(failure, Hold());
+
+        stage.Cleared();
+        Assert.Equal("Rebinding the original recording…", Hold());
+        bound = bound with { Path = relocated };
+        stage.RecordingRebinding = false;
+        Assert.Null(Hold());
+        Assert.Null(stage.StagePreviewError);
+    }
+
+    [Fact]
     public async Task BatchMakeItPostableSendsOnlySuggestionsThatCanRender()
     {
         var ct = TestContext.Current.CancellationToken;

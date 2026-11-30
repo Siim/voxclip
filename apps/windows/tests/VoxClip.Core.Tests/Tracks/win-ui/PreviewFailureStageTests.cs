@@ -26,6 +26,32 @@ public sealed class PreviewFailureStageTests
     }
 
     [Fact]
+    public async Task RowPlaybackDoesNotSeekWhileHeldOrPlayWhenASeekStartsARebind()
+    {
+        var blocked = true;
+        var seeks = 0;
+        var plays = 0;
+        Task Request(bool interrupt) => PlaybackToggle.PlayWhenReadyAsync(() => !blocked, () =>
+        {
+            seeks++;
+            blocked = interrupt;
+            return Task.CompletedTask;
+        }, () => { plays++; return Task.CompletedTask; });
+
+        await Request(false);
+        Assert.Equal(0, seeks);
+        Assert.Equal(0, plays);
+        blocked = false;
+        await Request(true);
+        Assert.Equal(1, seeks);
+        Assert.Equal(0, plays);
+        blocked = false;
+        await Request(false);
+        Assert.Equal(2, seeks);
+        Assert.Equal(1, plays);
+    }
+
+    [Fact]
     public void TheLineSitsOnTheStageOverThePlayerAndNotOverAStandIn()
     {
         var probe = new Probe();

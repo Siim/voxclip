@@ -16,13 +16,11 @@ public sealed partial class EditorPage
     /// <summary>The snapshot the open preview loaded: the display watch's item.</summary>
     private ComposeSnapshot? loadedSnapshot;
     private string? lastRecordingPlaybackReason;
-    private bool recordingPlaybackRebinding;
+    private string? transcriptPreviewNotice;
 
     private bool BoundRecordingChanged => loadedSnapshot is { } snapshot && ViewModel.RecordingBindingChanged(snapshot.SpanSources);
 
-    internal string? RecordingPlaybackHold => ViewModel.PlaybackRecordingReason ??
-        (recordingPlaybackRebinding || BoundRecordingChanged
-            ? previewStage.PreviewError ?? "Rebinding the original recording…" : null);
+    internal string? RecordingPlaybackHold => previewStage.RecordingPlaybackHold(ViewModel.PlaybackRecordingReason, BoundRecordingChanged);
 
     private void RefreshRecordingPlayback()
     {
@@ -33,7 +31,7 @@ public sealed partial class EditorPage
         lastRecordingPlaybackReason = reason;
         if (ready && changed)
         {
-            recordingPlaybackRebinding = true;
+            previewStage.RecordingRebinding = true;
             previewStop = null;
             playback.Refreshing(RunAsync(async () =>
             {
@@ -48,8 +46,9 @@ public sealed partial class EditorPage
     {
         if (disposed) return;
         var reason = RecordingPlaybackHold;
+        ViewModel.SetRecordingTransportHold(reason);
         Transcript.RecordingPlaybackHold = reason;
-        PreviewPlay.IsEnabled = PlayFromHereCommand.IsEnabled = reason is null;
+        PreviewPlay.IsEnabled = PlayFromHereCommand.IsEnabled = !ViewModel.IsReadOnly && reason is null;
         ToolTipService.SetToolTip(PreviewPlay, reason ?? PlaybackPresentation.Hint(preview?.Position.IsPlaying == true));
         foreach (var button in new FrameworkElement[] { PreviewPlay, PlayFromHereCommand, PreviewCutCommand })
             AutomationProperties.SetHelpText(button, reason ?? "");
@@ -87,7 +86,11 @@ public sealed partial class EditorPage
         var line = previewStage.StagePreviewError;
         PreviewFailureLine.Text = line ?? "";
         PreviewFailurePlate.Visibility = line is null ? Visibility.Collapsed : Visibility.Visible;
-        if (previewStage.TranscriptPreviewError is { } notice) ViewModel.Notice = notice;
+        var notice = previewStage.TranscriptPreviewError;
+        if (notice is not null) ViewModel.Notice = notice;
+        else if (transcriptPreviewNotice is not null && ViewModel.Notice == transcriptPreviewNotice) ViewModel.Notice = "";
+        transcriptPreviewNotice = notice;
+        UpdateRecordingPlayback();
         PositionStageMessage();
     }
 

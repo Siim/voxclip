@@ -423,7 +423,7 @@ public sealed partial class EditorPage : Page
             return;
         }
         // A compositor failure is the preview's, not the video's: the stage says so, with Reload Preview (design §5.4.4 g).
-        if (recordingPlaybackRebinding || PreviewFailureReasons.Of(exception) is not null)
+        if (previewStage.RecordingRebinding || PreviewFailureReasons.Of(exception) is not null)
         {
             previewStage.LoadFailed(exception, UiError.Message(exception, "Preview"));
             return;
@@ -651,7 +651,7 @@ public sealed partial class EditorPage : Page
             CaptionDrag.Update(snapshot.Captions, preview.Position.EditedTime);
             Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
             if (clipChanged && previewClipId is not null) await SourceTransportAsync(token => preview.SeekAsync(0, true, token));
-            recordingPlaybackRebinding = false;
+            previewStage.RecordingRebinding = false;
         }
         catch (Exception exception)
         {
@@ -1063,13 +1063,16 @@ public sealed partial class EditorPage : Page
     }
     private async Task PreviewCutAsync()
     {
+        if (RecordingPlaybackHold is not null) return;
         await playback.EndCorrectionAsync(ViewModel);
         if (preview is null || RecordingPlaybackHold is not null || ViewModel.PreviewCutRange() is not { } range) return;
         await SourceTransportAsync(async token =>
         {
+            if (RecordingPlaybackHold is not null) return;
             await SeekSourceCoreAsync(range.Start, token);
+            if (preview is null || ViewModel.IsReadOnly || RecordingPlaybackHold is not null) return;
             previewStop = (range.End, false);
-            if (preview is not null && !ViewModel.IsReadOnly && RecordingPlaybackHold is null) await preview.PlayAsync(token);
+            await preview.PlayAsync(token);
         });
     }
     /// <summary>The timeline edit bar's Play range: from In, stopping at Out (issue #41), both on the edited clock of the one render
@@ -1364,9 +1367,9 @@ public sealed partial class EditorPage : Page
         PreviewStateGlyphHost.Visibility = mediaState is EditorMediaState.Missing or EditorMediaState.Corrupt ? Visibility.Visible : Visibility.Collapsed;
         PreviewMissingStrike.Visibility = mediaState == EditorMediaState.Missing ? Visibility.Visible : Visibility.Collapsed;
         PreviewStandIn.Visibility = mediaState is EditorMediaState.Missing or EditorMediaState.Corrupt ? Visibility.Visible : Visibility.Collapsed;
-        if (previewStage is not null) ShowPreviewStage();
         if (PreviewPlay.Parent is Grid playback)
             foreach (var button in playback.Children.OfType<Button>()) button.IsEnabled = !ViewModel.IsReadOnly;
+        if (previewStage is not null) ShowPreviewStage();
         PositionStageMessage();
     }
     private void PositionStageMessage()

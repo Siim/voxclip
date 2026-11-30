@@ -151,13 +151,11 @@ public sealed partial class EditorPage
 
     private async Task PlayMakeItAsync(double time)
     {
-        if (preview is null || ViewModel.IsReadOnly) return;
-        ViewModel.SourceTime = time;
-        await SourceTransportAsync(async token =>
-        {
-            await SeekSourceCoreAsync(time, token);
-            if (preview is not null && !ViewModel.IsReadOnly) await preview.PlayAsync(token);
-        });
+        if (preview is not { } engine || ViewModel.IsReadOnly || RecordingPlaybackHold is not null) return;
+        await SourceTransportAsync(token => PlaybackToggle.PlayWhenReadyAsync(
+            () => ReferenceEquals(preview, engine) && !ViewModel.IsReadOnly && RecordingPlaybackHold is null,
+            () => { ViewModel.SourceTime = time; return SeekSourceCoreAsync(time, token); },
+            () => engine.PlayAsync(token)));
     }
 
     /// <summary>Change on a row the page owns: the captions panel, Rename, or Rewrite on the phrase's words.</summary>

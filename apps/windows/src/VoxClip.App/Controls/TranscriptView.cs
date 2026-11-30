@@ -117,7 +117,17 @@ public sealed partial class TranscriptView : UserControl
     public event EventHandler? SeekRequested;
     public event EventHandler? MakeClipRequested;
     public event EventHandler? PlayRequested;
-    internal string? RecordingPlaybackHold { get; set; }
+    private string? recordingPlaybackHold;
+    private Action? refreshContextPlayback;
+    internal string? RecordingPlaybackHold
+    {
+        get => recordingPlaybackHold ?? model?.RecordingTransportHold;
+        set
+        {
+            recordingPlaybackHold = value;
+            refreshContextPlayback?.Invoke();
+        }
+    }
     public event EventHandler? PreviewCutRequested;
     public event EventHandler? RewriteRequested;
     private EventHandler? unsupportedInsertionSubscriber;
@@ -506,12 +516,13 @@ public sealed partial class TranscriptView : UserControl
             if (index >= 0 && (!model.HasSelection || index < model.SelectionStart || index > model.SelectionEnd)) model.Select(index);
         }
         var menu = new MenuFlyout();
-        void Add(string label, Action action, bool enabled = true, string? key = null, string? reason = null)
+        MenuFlyoutItem Add(string label, Action action, bool enabled = true, string? key = null, string? reason = null)
         {
             var item = new MenuFlyoutItem { Text = label, IsEnabled = enabled, KeyboardAcceleratorTextOverride = key ?? "" };
             if (reason is not null) { AutomationProperties.SetHelpText(item, reason); ToolTipService.SetToolTip(item, reason); }
             item.Click += (_, _) => action();
             menu.Items.Add(item);
+            return item;
         }
         Add("Make clip", () => MakeClipRequested?.Invoke(this, EventArgs.Empty), model is { IsReadOnly: false, Busy: false, HasSelection: true });
         if (RewriteRequested is not null)
@@ -551,10 +562,31 @@ public sealed partial class TranscriptView : UserControl
 #endif
         Add("Restore", () => model?.CutSelection(true));
         Add("Correct spelling…", BeginCorrection);
-        var playbackReason = RecordingPlaybackHold ?? model?.PlaybackRecordingReason;
-        Add("Play from here", () => { if (contextIndex >= 0) model?.Select(contextIndex); PlayRequested?.Invoke(this, EventArgs.Empty); },
-            model is { IsReadOnly: false, Busy: false } && playbackReason is null, reason: playbackReason);
-        Add("Preview This Cut", () => PreviewCutRequested?.Invoke(this, EventArgs.Empty), model?.CanPreviewCut == true, "P", playbackReason);
+        var playHere = Add("Play from here", () =>
+        {
+            if (RecordingPlaybackHold is not null) return;
+            if (contextIndex >= 0) model?.Select(contextIndex);
+            PlayRequested?.Invoke(this, EventArgs.Empty);
+        });
+        var previewCut = Add("Preview This Cut", () =>
+        {
+            if (RecordingPlaybackHold is null) PreviewCutRequested?.Invoke(this, EventArgs.Empty);
+        }, key: "P");
+        void RefreshPlayback()
+        {
+            var reason = RecordingPlaybackHold;
+            playHere.IsEnabled = reason is null && model is { IsReadOnly: false, Busy: false };
+            previewCut.IsEnabled = reason is null && model?.CanPreviewCut == true;
+            foreach (var item in new[] { playHere, previewCut })
+            {
+                AutomationProperties.SetHelpText(item, reason ?? "");
+                ToolTipService.SetToolTip(item, reason);
+            }
+        }
+        Action refresh = RefreshPlayback;
+        refreshContextPlayback = refresh;
+        menu.Closed += (_, _) => { if (refreshContextPlayback == refresh) refreshContextPlayback = null; };
+        RefreshPlayback();
         Add("Copy text", () => Services.ShareHelpers.Copy(model?.SelectionText ?? ""));
         menu.ShowAt((FrameworkElement)sender, args.GetPosition((UIElement)sender));
         args.Handled = true;

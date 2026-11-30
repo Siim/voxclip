@@ -844,7 +844,7 @@ public sealed partial class EditorViewModel : ObservableObject
         while (index > 0 && !PresentedWord(index).Visible) index--;
         return index;
     }
-    public bool CanPreviewCut => HasSelection && CanExport;
+    public bool CanPreviewCut => HasSelection && CanExport && RecordingTransportHold is null;
     internal TimeRange? PreviewCutRange() => CanPreviewCut
         ? new TimeRange(ClampProjectTime(Words[SelectionStart].Start - 2), ClampProjectTime(Words[SelectionEnd].End + 2)) : null;
     /// <summary>Playhead and paragraph times as <c>m:ss.d</c>, or <c>h:mm:ss.d</c> past an hour; design §4.1 (C4).</summary>

@@ -971,7 +971,7 @@ public sealed partial class EditorViewModel
     /// <summary>▶: jumps to the decision and plays.</summary>
     public void MakeItPlay(MakeItRow row)
     {
-        if (row.Play is { } time) MakeItPlayRequested?.Invoke(this, time);
+        if (RecordingTransportHold is null && row.Play is { } time) MakeItPlayRequested?.Invoke(this, time);
     }
 
     /// <summary>Undo on one row: takes back that decision only, as its own undo step.</summary>

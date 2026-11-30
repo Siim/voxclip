@@ -176,6 +176,18 @@ public sealed partial class EditorViewModel
 
     internal string? PlaybackRecordingReason => RecordingRenderReason(state?.ActiveClipId);
 
+    private string? recordingTransportHold;
+    internal string? RecordingTransportHold => PlaybackRecordingReason ?? recordingTransportHold;
+
+    internal void SetRecordingTransportHold(string? reason)
+    {
+        if (recordingTransportHold == reason) return;
+        recordingTransportHold = reason;
+        OnPropertyChanged(nameof(RecordingTransportHold));
+        OnPropertyChanged(nameof(TimelinePlayRangeReason));
+        OnPropertyChanged(nameof(CanPreviewCut));
+    }
+
     internal string? RecordingRenderReason(string? clipId)
     {
         if (RecordingClock is not { } clock || state is null ||

@@ -431,10 +431,12 @@ public sealed partial class TimelineView : UserControl
     private string? recordingPlaybackReason;
     internal void SetRecordingPlaybackReason(string? reason)
     {
+        var changed = recordingPlaybackReason != reason;
         recordingPlaybackReason = reason;
         play.IsEnabled = slider.IsEnabled && reason is null;
         ToolTipService.SetToolTip(play, reason ?? PlaybackPresentation.Hint(transportPlaying == true));
         AutomationProperties.SetHelpText(play, reason ?? "");
+        if (changed && editBar.Visibility == Visibility.Visible) RefreshEditBar();
     }
     internal void SetWaveform(IReadOnlyList<float> levels) => LoadWaveform(levels, .05);
     private IReadOnlyDictionary<string, MediaReference>? recordingMedia;

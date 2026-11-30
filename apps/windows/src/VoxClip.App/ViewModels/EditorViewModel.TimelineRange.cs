@@ -440,7 +440,7 @@ public sealed partial class EditorViewModel
 
     /// <summary>Why Play range can't run, or null: nothing is selected, or nothing of the range plays in the scope's edit (all of it is
     /// cut).</summary>
-    internal string? TimelinePlayRangeReason => PlaybackRecordingReason ?? (TimelineActionRange is not { } range ? TimelineRangeHint
+    internal string? TimelinePlayRangeReason => RecordingTransportHold ?? (TimelineActionRange is not { } range ? TimelineRangeHint
         : TimelineRangePlays(range) ? null : TimelinePlayRangeCutReason);
 
     /// <summary>Whether any of <paramref name="range"/> (project clock) plays in the plan the preview plays the scope with. The edit bar
