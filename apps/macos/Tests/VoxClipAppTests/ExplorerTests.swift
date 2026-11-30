@@ -529,6 +529,66 @@ import Testing
         #expect(preview.playCount == 1)
     }
 
+    @Test(arguments: [false, true]) func retriesRecoveryAfterUnchangedRecordingRefresh(retryFails: Bool) async throws {
+        let (directory, companionURL, project) = try await recordingRefreshFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let primaryURL = URL(fileURLWithPath: project.media.source.absolutePath)
+        let expectedBindings = [primaryURL, companionURL]
+        let preview = RelinkPreview()
+        let projectURL = directory.appendingPathComponent("story.voxclip")
+        let (_, editor) = try await open(demo: false, project: project, projectURL: projectURL, preview: preview)
+        defer { preview.beforeNextLoad = nil; editor.close() }
+        await editor.reloadPreview()
+        try #require(preview.recordings == expectedBindings)
+
+        let parkedPrimary = directory.appendingPathComponent("parked-primary.mp4")
+        try FileManager.default.moveItem(at: primaryURL, to: parkedPrimary)
+        await editor.refreshRecordingMedia()
+        await editor.waitForPendingPreviewForAudit()
+        try #require(editor.playbackRecordingHold != nil)
+        try FileManager.default.moveItem(at: parkedPrimary, to: primaryURL)
+
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        let (release, resume) = AsyncStream<Void>.makeStream()
+        defer { resume.finish() }
+        preview.beforeNextLoad = {
+            try FileManager.default.moveItem(at: primaryURL, to: parkedPrimary)
+            signal.yield(())
+            for await _ in release { break }
+            throw VoxClipError.exportFailed("Could not bind recording")
+        }
+        let recovery = Task {
+            await editor.refreshRecordingMedia()
+            await editor.waitForPendingPreviewForAudit()
+            signal.finish()
+        }
+        var events = started.makeAsyncIterator()
+        let startedBind = await events.next()
+        try #require(startedBind != nil)
+        try FileManager.default.moveItem(at: parkedPrimary, to: primaryURL)
+        let refreshed = await editor.refreshRecordingMedia()
+        let primaryKey = project.media.source.contentKey
+        #expect(refreshed[primaryKey] == .found(primaryURL))
+        #expect(editor.playbackRecordingHold != nil)
+
+        preview.beforeNextLoad = {
+            #expect(editor.playbackRecordingHold != nil)
+            editor.transport(" ")
+            #expect(preview.playCount == 0)
+            if retryFails { throw VoxClipError.exportFailed("Could not bind recording") }
+        }
+        resume.yield(())
+        await recovery.value
+
+        #expect(preview.beforeNextLoad == nil)
+        #expect(preview.recordings == expectedBindings)
+        let isHeld = editor.playbackRecordingHold != nil
+        #expect(isHeld == retryFails)
+        editor.transport(" ")
+        let expectedPlayCount = retryFails ? 0 : 1
+        #expect(preview.playCount == expectedPlayCount)
+    }
+
     @Test func askClaudePlaybackDoesNotSeekOrPlayUntilLocate() async throws {
         let (url, shell, editor, preview) = try await openRecordingActionFixture()
         defer { editor.close(); try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
@@ -934,7 +994,7 @@ import Testing
     }
 
     @Test(arguments: [false, true])
-    func matchingFallbackPathRebindsPlaybackBeforeItCanStart(failsFirstLoad: Bool) async throws {
+    func matchingFallbackPathRebindsPlaybackBeforeItCanStart(requiresManualReload: Bool) async throws {
         let (directory, saved, fixture) = try await recordingRefreshFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
         let fallback = directory.appendingPathComponent("fallback-0010.mp4")
@@ -943,20 +1003,25 @@ import Testing
         let preview = RelinkPreview()
         let (_, editor) = try await open(demo: false, project: project,
             projectURL: directory.appendingPathComponent("story.voxclip"), preview: preview)
-        defer { editor.close() }
+        defer { preview.beforeNextLoad = nil; editor.close() }
         await editor.reloadPreview()
         try #require(preview.recordings.contains(saved))
 
         try FileManager.default.copyItem(at: saved, to: fallback)
         try Data("replacement".utf8).write(to: saved, options: .atomic)
-        if failsFirstLoad { preview.beforeNextLoad = { throw CocoaError(.fileReadCorruptFile) } }
+        if requiresManualReload {
+            preview.beforeNextLoad = {
+                preview.beforeNextLoad = { throw CocoaError(.fileReadCorruptFile) }
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
         await editor.refreshRecordingMedia()
         let calls = preview.playCount
         editor.transport(" ")
         #expect(preview.playCount == calls)
         #expect(editor.playbackRecordingHold != nil)
         await editor.waitForPendingPreviewForAudit()
-        if failsFirstLoad {
+        if requiresManualReload {
             try #require(editor.previewError != nil)
             #expect(editor.playbackRecordingHold == editor.previewError)
             editor.transport(" ")

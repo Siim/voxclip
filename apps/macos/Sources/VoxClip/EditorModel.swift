@@ -123,6 +123,7 @@ struct EditorRenderSnapshot {
     var previewError: String?
     var previewRecordingRebinding = false
     private var previewRecordingFailureCheck: UInt64?
+    @ObservationIgnored private var previewRecordingRetryRevision: Int?
     @ObservationIgnored private(set) var pendingPreviewRecordings: [RenderRecording] = []
     var captionError: String?
     var progress: String?
@@ -2080,38 +2081,49 @@ struct EditorRenderSnapshot {
         func isCurrent() -> Bool {
             revision == previewRevision && snapshot.project == project && !isLeaving && !Task.isCancelled
         }
-        do {
-            let request = try await renderRequest(snapshot: snapshot)
-            guard isCurrent() else { return }
-            captionPages = request.captionLayout?.pages.map(\.page) ?? []
-            pendingPreviewRecordings = request.recordings
-            if load { try await preview.load(request) } else { try await preview.update(request) }
-            guard isCurrent() else { return }
-            guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
-            stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in
-                (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
-            }
-            previewRecordingRebinding = false
-            previewError = nil
-        } catch is CancellationError {} catch {
-            guard isCurrent() else { return }
-            if load || preview.installedTimeline == nil { preview.close() } else { preview.pause() }
-            isPlaying = false; previewStop = nil
-            stagedTimelineDucking = nil
-            if !document.demo, !pendingPreviewRecordings.isEmpty {
-                let inputs = recordingMediaInputs
-                previewRecordingFailureCheck = revision
-                defer { if previewRecordingFailureCheck == revision { previewRecordingFailureCheck = nil } }
-                let failures = await Self.failedPreviewRecordingBindings(pendingPreviewRecordings, inputs: inputs)
+        var preparedRequest: RenderRequest?
+        while true {
+            do {
+                if preparedRequest == nil { preparedRequest = try await renderRequest(snapshot: snapshot) }
+                guard let request = preparedRequest, isCurrent() else { return }
+                captionPages = request.captionLayout?.pages.map(\.page) ?? []
+                pendingPreviewRecordings = request.recordings
+                if load { try await preview.load(request) } else { try await preview.update(request) }
                 guard isCurrent() else { return }
-                if !failures.isEmpty { publishFailedPreviewRecordingBindings(failures, inputs: inputs) }
+                guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
+                stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in
+                    (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
+                }
+                previewRecordingRebinding = false
+                previewError = nil
+                return
+            } catch is CancellationError { return } catch {
                 guard isCurrent() else { return }
+                if load || preview.installedTimeline == nil { preview.close() } else { preview.pause() }
+                isPlaying = false; previewStop = nil
+                stagedTimelineDucking = nil
+                if !document.demo, !pendingPreviewRecordings.isEmpty {
+                    let inputs = recordingMediaInputs
+                    previewRecordingFailureCheck = revision
+                    defer { if previewRecordingFailureCheck == revision { previewRecordingFailureCheck = nil } }
+                    let failures = await Self.failedPreviewRecordingBindings(pendingPreviewRecordings, inputs: inputs)
+                    guard isCurrent() else { return }
+                    if !failures.isEmpty {
+                        publishFailedPreviewRecordingBindings(failures, inputs: inputs)
+                    } else if previewRecordingRebinding, recordingRenderReason() == nil,
+                              previewRecordingRetryRevision != recordingMediaRevision {
+                        previewRecordingRetryRevision = recordingMediaRevision
+                        continue
+                    }
+                    guard isCurrent() else { return }
+                }
+                let message: String
+                if let reason = recordingRenderReason() { message = reason }
+                else { message = await app.safeError(error, context: .preview) }
+                guard isCurrent() else { return }
+                previewError = message
+                return
             }
-            let message: String
-            if let reason = recordingRenderReason() { message = reason }
-            else { message = await app.safeError(error, context: .preview) }
-            guard isCurrent() else { return }
-            previewError = message
         }
     }
 }
