@@ -123,20 +123,50 @@ struct RewriteTakeCurrencyTests {
             plan = nil; basis = nil
         }
 
+        if paid && !activeEdge {
+            let proposalID = try #require(session.ownProposal?.id)
+            try #require(!session.localCommands.isEmpty)
+            var matching = original
+            matching.modifiedAt = original.modifiedAt.addingTimeInterval(1)
+            try #require(session.inside(matching) == session.inside(original))
+            editor.replace(matching, name: "Update timestamp", restoringSnapshot: true)
+            await session.reviewing?.value
+            #expect(session.ownProposal?.id == proposalID)
+            #expect(!session.localCommands.isEmpty)
+
+            var corrected = original
+            corrected.edits.corrections["w6"] = "and"
+            try #require(identity != session.voiceIdentity(corrected))
+            editor.replace(corrected, name: "Correct word", restoringSnapshot: true)
+            try #require(session.task.state == .changed)
+            editor.replace(changed, name: "Restore with a different cut edge", restoringSnapshot: true)
+            await session.reviewing?.value
+            #expect(session.voiceSpendCurrent)
+            #expect(session.task.state == .changed)
+            #expect(session.ownProposal == nil, "Matching paid voice cannot restore a proposal for different wording inputs")
+            #expect(session.localCommands.isEmpty)
+
+            editor.replace(original, name: "Restore original inputs", restoringSnapshot: true)
+            await session.reviewing?.value
+            #expect(session.ownProposal?.id == proposalID)
+            if let plan, let basis {
+                #expect(session.takePlan === plan && !plan.isRetired)
+                #expect(session.staleCause(basis, generation: session.generation) == nil)
+            }
+        }
+
         editor.replace(changed, name: "Move cut edge", restoringSnapshot: true)
         await session.reviewing?.value
 
+        #expect(session.task.state == .changed)
+        #expect(session.ownProposal == nil, "Changed wording inputs set aside the proposal even when paid voice matches")
+        #expect(session.localCommands.isEmpty)
         if paid && !activeEdge {
-            #expect(session.task.state != .changed)
-            #expect(session.project.edits.cutEdges == changed.edits.cutEdges)
-        } else {
-            #expect(session.task.state == .changed)
-            #expect(session.ownProposal == nil)
+            #expect(session.voiceSpendCurrent)
         }
         if let plan, let basis {
             #expect(session.takePlan === plan && !plan.isRetired)
-            let cause = session.staleCause(basis, generation: session.generation)
-            if activeEdge { #expect(cause != nil) } else { #expect(cause == nil) }
+            #expect(session.staleCause(basis, generation: session.generation) != nil)
             #expect(session.paidTakeCount > 0)
         }
     }

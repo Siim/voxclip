@@ -1354,9 +1354,10 @@ struct RewriteChange: Equatable, Sendable {
             return
         }
         if followOwnCommit(next) { return }
-        let canKeepReview = after == before || (hasPaidWork && voiceIdentity(next) == voiceIdentity(project))
+        let wordingMatches = after == before
+        let paidReviewMatches = !wordingMatches && hasPaidWork && voiceIdentity(next) == voiceIdentity(project)
         if task.state == .changed {
-            guard canKeepReview else { return }
+            guard wordingMatches || (paidReviewMatches && setAside?.proposal == nil) else { return }
             move(to: next)
             if let setAside {
                 self.setAside = nil
@@ -1371,9 +1372,9 @@ struct RewriteChange: Equatable, Sendable {
             }
             return
         }
-        guard !canKeepReview, !reviews(next, name: name) else { move(to: next); return }
+        guard !wordingMatches, !reviews(next, name: name) else { move(to: next); return }
         switch task.state {
-        case .proposal:
+        case .proposal where ownProposal != nil || !paidReviewMatches:
             setAside = SetAside(proposal: ownProposal, shown: task.shown)
             clearProposal()
             showChanged()
