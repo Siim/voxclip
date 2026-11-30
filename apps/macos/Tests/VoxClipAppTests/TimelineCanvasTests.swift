@@ -308,45 +308,61 @@ private actor TimelineTestSettings: SettingsStore {
         #expect(point == GainPoint(t: 2, db: -5))
     }
 
-    @Test(arguments: [false, true]) func escapeRestoresSelectionAndPlayheadAfterDrag(overview: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func escapeRestoresSelectionAndPlayheadAfterDrag(overview: Bool, stalePreview: Bool) async throws {
         var fixture = try project()
         fixture.edits.pauseThresholdSeconds = 0.4
         fixture.transcript?.words[11].end = 11.5
         let model = editor(try app(), project: fixture)
         let (canvas, window) = windowed(model)
         defer { canvas.tearDown(); window.close(); model.close() }
-        let undo = UndoManager(); undo.groupsByEvent = false; model.undoManager = undo
+        await model.reloadPreview()
+        let installed = try #require(model.preview.installedTimeline)
 
-        func waitForPlayhead(_ condition: () -> Bool) async throws {
+        func waitForPlayhead(_ stage: String, _ condition: () -> Bool) async throws {
             let clock = ContinuousClock()
             let deadline = clock.now + .seconds(2)
             while !condition(), clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
-            try #require(condition())
+            try #require(condition(), "\(stage): playhead was at source time \(model.sourceTime)")
         }
 
-        model.seek(source: 12.25)
-        try await waitForPlayhead { abs(model.sourceTime - 12.25) < 0.0001 }
-        let source = model.sourceTime, playhead = model.playhead
-        let words: Set<String> = ["t11", "t12"]
+        let source = 13.25
+        model.seek(source: source)
+        try await waitForPlayhead("Before drag") { abs(model.sourceTime - source) < 0.0001 }
+        let playhead = model.playhead
+        let originalPreviewTime = model.preview.editedTime
+        #expect(abs(installed.sourceTime(originalPreviewTime) - source) < 0.0001)
+        if stalePreview {
+            model.selectedWordIDs = ["t13"]
+            model.cutSelection()
+            model.cancelPendingPreviewUpdate()
+            let editorTimeline = try #require(model.renderTimeline)
+            try #require(editorTimeline != installed)
+            #expect(model.preview.installedTimeline == installed)
+        }
+        let undo = UndoManager(); undo.groupsByEvent = false; model.undoManager = undo
+        let words: Set<String> = ["t11", "t12", "t13"]
         let pauses: Set<String> = [try #require(model.pauseByAfterIndex[11]?.id)]
-        let exact = TimelineRange(start: 11.25, end: 12.25)
+        let exact = TimelineRange(start: 11.25, end: source)
         model.selectedWordIDs = words; model.selectedPauseIDs = pauses; model.timelineRange = exact
         canvas.renderContent()
+        let dragTime = model.timelineTime(source: 20, on: model.timelineAxis)
         let start = overview ? NSPoint(x: canvas.overview.x(20), y: 12)
-            : NSPoint(x: canvas.headerWidth + canvas.viewport.x(model.timelineTime(source: 20, on: model.timelineAxis)),
-                      y: TimelineMetrics.audio.y + 10)
+            : NSPoint(x: canvas.headerWidth + canvas.viewport.x(dragTime), y: TimelineMetrics.audio.y + 10)
         let end = NSPoint(x: start.x + 50, y: start.y)
         canvas.mouseDown(with: try mouse(.leftMouseDown, start, in: canvas))
         canvas.mouseDragged(with: try mouse(.leftMouseDragged, end, in: canvas))
-        try await waitForPlayhead { abs(model.sourceTime - source) > 1 }
+        try await waitForPlayhead("During drag") { abs(model.sourceTime - source) > 1 }
+        #expect(model.preview.installedTimeline == installed)
         if !overview { #expect(model.selectedWordIDs != words) }
 
         canvas.keyDown(with: try timelineKey(53))
         canvas.mouseUp(with: try mouse(.leftMouseUp, end, in: canvas))
         #expect(model.selectedWordIDs == words && model.selectedPauseIDs == pauses)
         #expect(model.timelineRange == exact && !undo.canUndo)
-        try await waitForPlayhead { abs(model.sourceTime - source) < 0.0001 }
+        try await waitForPlayhead("After Esc") { abs(model.sourceTime - source) < 0.0001 }
         #expect(abs(model.playhead - playhead) < 0.0001)
+        #expect(abs(model.preview.editedTime - originalPreviewTime) < 0.0001)
     }
 
     @Test func musicContourDrawsStagedDipsAndMarksTheCrossfade() throws {

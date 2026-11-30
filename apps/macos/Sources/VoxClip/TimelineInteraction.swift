@@ -21,6 +21,7 @@ import VoxClipCore
         let transcriptScope: RecordingTranscriptChoice
         let sourceTime: Double
         let playhead: Double
+        let playheadTimeline: RenderTimeline?
     }
     private enum Drag {
         case overview, scrub
@@ -88,9 +89,11 @@ import VoxClipCore
 
     private func rememberDragSelection() {
         guard selectionBeforeDrag == nil else { return }
+        let installed = model.preview.installedTimeline
         selectionBeforeDrag = .init(words: model.selectedWordIDs, pauses: model.selectedPauseIDs,
             exactRange: model.timelineRange, askRange: model.askClaude.timeRange, transcriptScope: model.transcriptRecordingScope,
-            sourceTime: model.sourceTime, playhead: model.playhead)
+            sourceTime: model.sourceTime, playhead: model.playhead,
+            playheadTimeline: installed)
     }
 
     private func restoreDragSelection(_ saved: DragSelection) {
@@ -101,7 +104,7 @@ import VoxClipCore
         model.selectedPauseIDs = saved.pauses
         model.timelineRange = saved.exactRange
         model.askClaude.timeRange = saved.askRange
-        model.seekPreview(edited: saved.playhead, source: saved.sourceTime)
+        model.seekPreview(edited: saved.playhead, source: saved.sourceTime, on: saved.playheadTimeline)
     }
 
     func updateAudioSelection() {
