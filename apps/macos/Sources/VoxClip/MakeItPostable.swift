@@ -428,10 +428,14 @@ extension EditorModel {
     /// ✦ Make it postable can run on this clip: AI editing is available and the clip has words to keep.
     func canMakeItPostable(_ clipID: String) -> Bool {
         guard capabilities.ai, capabilities.edit, makeIt.active == nil,
+              makeItRecordingReason(clipID) == nil,
               let clip = project.edits.clips.first(where: { $0.id == clipID }),
               let lower = index(clip.startWordId), let upper = index(clip.endWordId), lower <= upper else { return false }
         return words[lower...upper].contains { $0.kind == .word && !cutWordIDs.contains($0.id) }
     }
+
+    func makeItRecordingReason(_ clipID: String) -> String? { recordingRenderReason(for: .clip(clipID)) }
+    func showsMakeItPostable(_ clipID: String) -> Bool { canMakeItPostable(clipID) || makeItRecordingReason(clipID) != nil }
 
     /// The click: a suggestion is kept first, in the same undo step as everything the run applies. The click approves
     /// the cap shown on the button; the run never spends past it.
@@ -462,7 +466,7 @@ extension EditorModel {
     }
 
     func makeTopPostable(_ count: Int, budget: MakeItBudget?, clock: ClaudeModeClock? = nil, only clipIDs: Set<String>?) {
-        let chosen = suggestedClips.filter { clipIDs?.contains($0.id) ?? true }
+        let chosen = makeTopEligibleClips.filter { clipIDs?.contains($0.id) ?? true }
         let ranked = chosen.prefix(count).compactMap { clip -> (id: String, span: ClosedRange<Int>, moment: ClipAutopilotMoment)? in
             guard let lower = index(clip.startWordId), let upper = index(clip.endWordId), lower <= upper else { return nil }
             let found = foundSuggestion(clip)
@@ -703,7 +707,12 @@ extension EditorModel {
         makeIt.cancelQueue()
     }
 
-    var canMakeTopPostable: Bool { !suggestedClips.isEmpty && makeIt.active == nil && capabilities.ai && capabilities.edit }
+    var makeTopEligibleClips: [ClipRange] { suggestedClips.filter { canMakeItPostable($0.id) } }
+    var canMakeTopPostable: Bool { !makeTopEligibleClips.isEmpty }
+    var makeTopRecordingReason: String? {
+        guard makeTopEligibleClips.isEmpty else { return nil }
+        return suggestedClips.lazy.compactMap { self.makeItRecordingReason($0.id) }.first
+    }
 
     // MARK: The run
 
@@ -1689,7 +1698,7 @@ extension EditorModel {
     static let seriesColourPendingReason = "Wait for the series colour before exporting."
 
     func canMakeItExport(_ run: MakeItRun) -> Bool {
-        !run.running && !run.seriesColourPending && canExport && mediaExportable && !exporting
+        !run.running && !run.seriesColourPending && canExportTarget(.clip(run.clipID)) && mediaExportable && !exporting
     }
 
     /// The review's headline: "Ready to post · 0:46 · score 8/10".

@@ -126,7 +126,7 @@ extension WorkspaceShell {
     /// "Export Clip…" on a row. A suggestion can export once it can be kept.
     func canExportExplorerClip(_ id: String) -> Bool {
         guard let editor else { return false }
-        return editor.canExport && editor.mediaExportable && (!editor.isSuggestion(id) || editor.capabilities.edit)
+        return editor.canExportTarget(.clip(id)) && editor.mediaExportable && (!editor.isSuggestion(id) || editor.capabilities.edit)
     }
     /// Opens the Export job on the clip; a suggestion is kept first, in one undo step with no prompt, as for Rewrite.
     func exportExplorerClip(_ id: String) {

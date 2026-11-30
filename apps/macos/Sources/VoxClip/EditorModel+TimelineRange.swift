@@ -290,6 +290,7 @@ extension EditorModel {
 
     /// Why Play range can't run, or nil: nothing to play, or a range (on Source) wholly inside cut words.
     var timelinePlayRangeReason: String? {
+        if let reason = playbackRecordingHold { return reason }
         guard let range = timelineActionRange else { return Self.timelineRangeHint }
         guard renderTimeline != nil else { return nil }
         return timelinePlayedSpan(range) == nil ? Self.timelinePlayRangeAllCutReason : nil
@@ -340,6 +341,7 @@ extension EditorModel {
             guard let self else { return }
             do {
                 try await preview.seek(to: played.start, exact: true); playhead = played.start; sourceTime = played.source
+                guard playbackRecordingHold == nil else { return }
                 previewStop = played.stop
                 preview.play(); isPlaying = preview.isPlaying
             } catch { previewError = await app.safeError(error, context: .preview) }

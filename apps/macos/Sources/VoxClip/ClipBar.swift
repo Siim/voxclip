@@ -207,10 +207,13 @@ enum ClipBarMetrics {
         picker.render()
         for view in [suggestionLabel, keep, dismiss] as [NSView] { view.isHidden = !suggested }
         let makeItClip: String? = switch variant { case .scope(let id): id; case .suggestion(let id): id; default: nil }
-        makeIt.isHidden = makeItClip.map { !model.canMakeItPostable($0) } ?? true
+        makeIt.isHidden = makeItClip.map { !model.showsMakeItPostable($0) } ?? true
         if let makeItClip, !makeIt.isHidden {
             let title = model.makeItTitle(clipID: makeItClip)
-            makeIt.toolTip = title
+            let reason = model.makeItRecordingReason(makeItClip)
+            makeIt.isEnabled = model.canMakeItPostable(makeItClip)
+            makeIt.toolTip = reason ?? title
+            makeIt.setAccessibilityHelp(reason)
             makeIt.setAccessibilityLabel(title.replacingOccurrences(of: "✦ ", with: ""))
         }
         linkKeyViews()

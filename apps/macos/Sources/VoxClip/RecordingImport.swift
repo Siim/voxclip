@@ -141,8 +141,29 @@ extension EditorModel {
     private func publishRecordingMedia(_ resolutions: [String: RecordingMediaResolution], inputs: RecordingMediaInputs) {
         let checked = RecordingMediaSnapshot(inputs: inputs, resolutions: resolutions)
         guard recordingMedia != checked else { return }
+        let bindingChanged = recordingMedia.map { previous in
+            recordingRenderRegions(in: renderTimeline).contains { previous.resolutions[$0.key] != resolutions[$0.key] }
+        } ?? false
         recordingMedia = checked
+        if bindingChanged { rebindRecordingPreview() }
         followWaveformKey()
+    }
+
+    private func recordingRenderRegions(in timeline: RenderTimeline?) -> [ProjectClock.Region] {
+        guard let timeline, let clock = recordingClock, clock.regions.count > 1 else { return [] }
+        let starts: [Int64]
+        switch timeline {
+        case .legacy(let plan): starts = plan.kept.map(\.startSample)
+        case .voiceLab(let plan): starts = plan.pieces.map(\.sourceStartSample)
+        }
+        return starts.compactMap { Int(exactly: $0).flatMap { clock.region(at: $0) } }.filter { !$0.prefix.isEmpty }
+    }
+
+    func recordingRenderReason(for target: ExportTarget? = nil) -> String? {
+        guard recordingRegions.contains(where: { !$0.prefix.isEmpty && recordingIsMissing($0.key) }) else { return nil }
+        let timeline = target == nil || target == activeExportTarget ? renderTimeline
+            : try? RenderCallerInputs.timeline(project: project, clipID: target.flatMap(ExportLedger.clipID))
+        return recordingRenderRegions(in: timeline).lazy.compactMap { self.recordingMissingReason($0) }.first
     }
 
     func recordingIsMissing(_ key: String) -> Bool {

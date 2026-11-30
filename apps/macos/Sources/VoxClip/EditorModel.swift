@@ -119,6 +119,7 @@ struct EditorRenderSnapshot {
     var error: String?
     var projectSaveNotice: String?
     var previewError: String?
+    var previewRecordingRebinding = false
     var captionError: String?
     var progress: String?
     /// Transcription's completed fraction while `progress` shows a percentage.
@@ -872,6 +873,7 @@ struct EditorRenderSnapshot {
     }
     /// "Export Video…" for the full take, "Export Clip…" for a clip (design §3.5).
     var exportTitle: String { activeClip == nil ? "Export Video…" : "Export Clip…" }
+    var activeExportTarget: ExportTarget { activeClip.map { .clip($0.id) } ?? .fullEdit }
     /// The video is there to export: not a demo, found and readable (design §5.4.4).
     var mediaExportable: Bool { !exportBlockedAsDemo && mediaUsable }
     /// Demo projects have no video to export; the smoke's S-claude-does-it-all exports its synthetic recording anyway.
@@ -899,10 +901,30 @@ struct EditorRenderSnapshot {
         if document.demo { return "Demo projects have no video to export." }
         if mediaRelinkCandidate != nil { return "Confirm the video to export." }
         if !mediaExportable { return "Locate the video to export." }
+        if let reason = recordingRenderReason() { return reason }
         if let clip = activeClip, isSuggestion(clip.id) { return "Keep this clip to export it." }
         return canExport || exporting ? nil : "Keep at least one word before exporting."
     }
-    var canExport: Bool { capabilities.export && !exportBlockedAsDemo && (voiceLabPlan.map { $0.outputSamples > 0 } ?? (words.isEmpty ? sourceDuration > 0 : editingAvailable && summary.canExport)) }
+    var canExport: Bool { canExportTarget(activeExportTarget) }
+    func canExportTarget(_ target: ExportTarget) -> Bool {
+        guard capabilities.export, !exportBlockedAsDemo, recordingRenderReason(for: target) == nil else { return false }
+        if target == activeExportTarget {
+            return voiceLabPlan.map { $0.outputSamples > 0 } ?? (words.isEmpty ? sourceDuration > 0 : editingAvailable && summary.canExport)
+        }
+        guard var state = editState() else { return target == .fullEdit && words.isEmpty && sourceDuration > 0 }
+        let clipID = ExportLedger.clipID(target)
+        guard clipID == nil || project.edits.clips.contains(where: { $0.id == clipID }) else { return false }
+        state.activeClipId = clipID
+        if state.summary.canExport { return true }
+        if case .voiceLab(let plan)? = try? RenderCallerInputs.timeline(project: project, clipID: clipID) { return plan.outputSamples > 0 }
+        return false
+    }
+    func exportRecordingReason(_ targets: [ExportTarget]) -> String? {
+        targets.lazy.compactMap { self.recordingRenderReason(for: $0) }.first
+    }
+    func canExportTargets(_ targets: [ExportTarget]) -> Bool {
+        !targets.isEmpty && targets.allSatisfy(canExportTarget)
+    }
     var playingWordID: String? {
         let transcript = words
         var lower = 0, upper = transcript.count
@@ -1760,6 +1782,7 @@ struct EditorRenderSnapshot {
         // Saving an open correction pauses (`apply`), so Space and L toggle from the state before the save.
         let wasPlaying = isPlaying
         endCorrection()
+        if [" ", "l", "p"].contains(key.lowercased()), playbackRecordingHold != nil { return }
         switch key.lowercased() {
         case " ":
             // Space is plain playback: it ends a Play range or P stop, as on Windows.
@@ -1968,6 +1991,21 @@ struct EditorRenderSnapshot {
         }
     }
     /// Reload Preview on the stage: builds the preview again; a load that works clears the message.
+    var playbackRecordingHold: String? {
+        recordingRenderReason() ?? (previewRecordingRebinding ? "Rebinding the original recording…" : nil)
+    }
+
+    func rebindRecordingPreview() {
+        previewRevision &+= 1
+        preview.pause()
+        isPlaying = false
+        previewStop = nil
+        storyPartPlaybackEnd = nil
+        previewRecordingRebinding = true
+        if let reason = recordingRenderReason() { previewError = reason }
+        schedulePreviewUpdate(mediaChanged: false)
+    }
+
     func reloadPreview() async { await updatePreview(load: true) }
     func updatePreview(load: Bool) async {
         guard mediaResolved else { return }
@@ -1983,13 +2021,17 @@ struct EditorRenderSnapshot {
             stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in
                 (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
             }
+            previewRecordingRebinding = false
             previewError = nil
         } catch is CancellationError {} catch {
             guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
             preview.close(); isPlaying = false; previewStop = nil
             stagedTimelineDucking = nil
-            let message = await app.safeError(error, context: .preview)
+            let message: String
+            if let reason = recordingRenderReason() { message = reason }
+            else { message = await app.safeError(error, context: .preview) }
             guard revision == previewRevision, snapshot.project == project, !isLeaving, !Task.isCancelled else { return }
+            previewRecordingRebinding = false
             previewError = message
         }
     }

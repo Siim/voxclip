@@ -157,9 +157,9 @@ import VoxClipMedia
         VStack(alignment: .leading, spacing: VCTokens.spacingGroupGap) {
             CaptionPropertyRow("What", marker: "export.what") {
                 Picker("What", selection: Binding(get: { job.scope }, set: { job.selectScope($0, model: model) })) {
-                    if !model.exportTargets(.thisClip, requestedIDs: job.requestedIDs).isEmpty { Text(model.exportScopeLabel(.thisClip, requestedIDs: job.requestedIDs)).tag(ExportScope.thisClip) }
-                    Text(model.exportScopeLabel(.allClips)).tag(ExportScope.allClips).disabled(model.keptClips.isEmpty)
-                    Text(model.exportScopeLabel(.fullVideo)).tag(ExportScope.fullVideo)
+                    if !model.exportTargets(.thisClip, requestedIDs: job.requestedIDs).isEmpty { exportOption(.thisClip) }
+                    exportOption(.allClips)
+                    exportOption(.fullVideo)
                 }.labelsHidden().accessibilityLabel("What")
             }
             Text("ASPECT").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
@@ -210,17 +210,30 @@ import VoxClipMedia
             Divider()
             if !model.exporting && model.exports.isEmpty && job.timelineFiles.isEmpty {
                 Text(model.exportEstimate(targets)).font(.system(size: 11)).foregroundStyle(.secondary)
+                if let reason = model.exportRecordingReason(targets) {
+                    Text(reason).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
                 let title = publishOffer.approval == nil ? model.exportPrimaryTitle(targets) : "Export & post"
                 Button { model.beginExport(targets: targets, folder: folder, publish: publishOffer.approval) } label: { Text(title).frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent)
                     .accessibilityLabel(model.exportAccessibleName(title, targets: targets))
-                    .accessibilityIdentifier("voxclip.export.primary").disabled(!model.canExport || targets.isEmpty)
+                    .accessibilityIdentifier("voxclip.export.primary").disabled(!model.canExportTargets(targets))
+                    .help(model.exportRecordingReason(targets) ?? "").accessibilityHint(model.exportRecordingReason(targets) ?? "")
                 Button("Cancel") { model.finishExportJob() }
             } else if !model.exporting {
-                if model.exportError != nil, job.timelineFiles.isEmpty { Button("Try again") { model.beginExport(targets: targets, folder: folder) } }
+                if model.exportError != nil, job.timelineFiles.isEmpty {
+                    Button("Try again") { model.beginExport(targets: targets, folder: folder) }
+                        .disabled(!model.canExportTargets(targets)).help(model.exportRecordingReason(targets) ?? "")
+                }
                 Button("Done") { model.finishExportJob() }.accessibilityIdentifier("voxclip.export.done").disabled(job.voxConvo.running)
             }
         }.padding(.horizontal, CaptionsPanelMetrics.inset).padding(.bottom, VCTokens.spacingGroupGap)
+    }
+    private func exportOption(_ scope: ExportScope) -> some View {
+        let options = model.exportTargets(scope, requestedIDs: job.requestedIDs)
+        let reason = model.exportRecordingReason(options)
+        return Text(model.exportScopeLabel(scope, requestedIDs: job.requestedIDs))
+            .tag(scope).disabled(options.isEmpty || reason != nil).help(reason ?? "").accessibilityHint(reason ?? "")
     }
     private var targets: [ExportTarget] { model.exportTargets(job.scope, requestedIDs: job.requestedIDs) }
     private var output: OutputSpec { ExportFingerprint.output(model.project) }
@@ -349,7 +362,7 @@ extension EditorModel {
     /// (Claude mode's Export all) a file that fails is named in `exportFileFailures` and the rest still render.
     func beginExport(targets: [ExportTarget], folder: URL, aspects: [AspectRatio]? = nil, postTexts: [String: String] = [:], keepGoing: Bool = false,
                      checkExports: Bool = true, publish: VoxConvoExportState.Approval? = nil) {
-        guard !exporting, !exportJob.voxConvo.running, !targets.isEmpty, canExport, mediaExportable else { return }
+        guard !exporting, !exportJob.voxConvo.running, canExportTargets(targets), mediaExportable else { return }
         // A new render has a new disclosure snapshot. Keep an edited caption, then
         // lazily load fresh drafts (and the off-default opt-in) from its result.
         exportJob.draft.commit(model: self)

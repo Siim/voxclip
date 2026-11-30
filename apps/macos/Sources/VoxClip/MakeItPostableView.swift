@@ -143,9 +143,10 @@ import VoxClipCore
                 } else if case .failed = run.phase {
                     Button("Try Again") { model.makeIt.forget(run.clipID); model.makeItPostable(run.clipID) }
                         .buttonStyle(.borderedProminent).disabled(!model.canMakeItPostable(run.clipID))
+                        .help(model.makeItRecordingReason(run.clipID) ?? "")
                         .columnLayoutEvidence("makeIt.tryAgain", text: "Try Again")
                 } else if !run.proposalUndone {
-                    let reason = run.seriesColourPending ? EditorModel.seriesColourPendingReason : model.exportUnavailable
+                    let reason = run.seriesColourPending ? EditorModel.seriesColourPendingReason : model.recordingRenderReason(for: .clip(run.clipID))
                     Button { model.makeItExport(run) } label: { Text(exportTitle).frame(maxWidth: .infinity) }
                         .buttonStyle(.borderedProminent).disabled(!model.canMakeItExport(run))
                         .help(reason ?? "").accessibilityHint(reason ?? "")
@@ -393,12 +394,14 @@ import VoxClipCore
     let action: () -> Void
     var body: some View {
         let title = model.makeItTitle(clipID: clipID)
+        let reason = model.makeItRecordingReason(clipID)
         Button(action: action) {
             Text("✦").font(.system(size: 12)).foregroundStyle(DesignValues.color("ai.tint"))
                 .frame(width: 22, height: 20).contentShape(Rectangle())
         }
         .buttonStyle(.borderless).focusable(false)
-        .help(title)
+        .disabled(!model.canMakeItPostable(clipID))
+        .help(reason ?? title).accessibilityHint(reason ?? "")
         .accessibilityLabel(title.replacingOccurrences(of: "✦ ", with: ""))
         .columnLayoutEvidence("explorer.clipMakeIt", text: title)
     }

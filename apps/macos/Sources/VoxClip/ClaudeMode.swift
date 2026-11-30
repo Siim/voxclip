@@ -519,11 +519,13 @@ extension EditorModel {
     }
 
     var claudeExportAllUnavailable: String? {
-        claudeModeReady.contains(where: \.seriesColourPending) ? Self.seriesColourPendingReason : exportUnavailable
+        if claudeModeReady.contains(where: \.seriesColourPending) { return Self.seriesColourPendingReason }
+        let targets = claudeModeReady.map { ExportTarget.clip($0.clipID) }
+        return exportRecordingReason(targets) ?? (canExportTargets(targets) ? nil : exportUnavailable)
     }
 
     var canClaudeExportAll: Bool {
-        !claudeModeReady.isEmpty && !claudeModeReady.contains(where: \.seriesColourPending) && canExport && mediaExportable && !exporting
+        !claudeModeReady.contains(where: \.seriesColourPending) && canExportTargets(claudeModeReady.map { .clip($0.clipID) }) && mediaExportable && !exporting
     }
 
     /// Card D's next step.

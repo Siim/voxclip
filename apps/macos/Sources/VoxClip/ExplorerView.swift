@@ -367,7 +367,7 @@ import VoxClipCore
             if editor.containsAISpeech(clipID: clip.id) { ExplorerVoiceGlyph() }
             if showsActions, metadata.badge == nil {
                 HStack(spacing: 2) {
-                    if editor.canMakeItPostable(clip.id) {
+                    if editor.showsMakeItPostable(clip.id) {
                         MakeItRowButton(model: editor, clipID: clip.id) { editor.makeItPostable(clip.id) }
                     }
                     if shell.canRewriteExplorerClip(clip.id) {
@@ -419,8 +419,9 @@ import VoxClipCore
         .accessibilityLabel((suggested ? "Suggested clip \(number), \(title), \(SidebarStyle.spokenDuration(duration))" : "Clip \(number), \(title), \(SidebarStyle.spokenDuration(duration))") + (editor.containsAISpeech(clipID: clip.id) ? ", AI modified" : ""))
         .accessibilityHint((suggested ? reason : exportStatus.label) + (editor.containsAISpeech(clipID: clip.id) ? ", AI modified" : ""))
         .accessibilityActions {
-            if editor.canMakeItPostable(clip.id) {
+            if editor.showsMakeItPostable(clip.id) {
                 Button("Make It Postable") { editor.makeItPostable(clip.id) }
+                    .disabled(!editor.canMakeItPostable(clip.id)).accessibilityHint(editor.makeItRecordingReason(clip.id) ?? "")
             }
             if shell.canRewriteExplorerClip(clip.id) {
                 Button("Rewrite Clip \(number)") { shell.rewriteExplorerClip(clip.id) }
@@ -428,6 +429,7 @@ import VoxClipCore
             Button("Captions") { shell.captionExplorerClip(clip.id) }
             Button("Find More Clips") { shell.findMoreClips() }.disabled(!shell.canFindMoreClips)
             Button("Export Clip") { shell.exportExplorerClip(clip.id) }.disabled(!shell.canExportExplorerClip(clip.id))
+                .accessibilityHint(editor.recordingRenderReason(for: .clip(clip.id)) ?? "")
             if suggested {
                 Button("Keep") { editor.keep(clip.id) }.disabled(!editor.capabilities.edit)
                 Button("Dismiss") { editor.dismiss(clip.id) }.disabled(!editor.capabilities.edit)
@@ -435,7 +437,7 @@ import VoxClipCore
                 Button("Rename") { shell.beginRename(clip.id) }.disabled(!editor.capabilities.edit)
                 Button("Remove") { editor.removeClip(clip.id) }.disabled(!editor.capabilities.edit)
                 if exportStatus == .failed {
-                    Button("Retry export") { editor.retryExport(clip.id) }.disabled(!editor.canExport || !editor.mediaExportable)
+                    Button("Retry export") { editor.retryExport(clip.id) }.disabled(!shell.canExportExplorerClip(clip.id))
                 }
             }
         }
@@ -493,6 +495,7 @@ import VoxClipCore
             }
             Button(editor.makeItTitle(clipID: clip.id)) { editor.makeItPostable(clip.id) }
                 .disabled(!editor.canMakeItPostable(clip.id))
+                .help(editor.makeItRecordingReason(clip.id) ?? "").accessibilityHint(editor.makeItRecordingReason(clip.id) ?? "")
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
@@ -524,8 +527,10 @@ import VoxClipCore
     let clip: ClipRange
     let suggested: Bool
     var body: some View {
-        if editor.canMakeItPostable(clip.id) {
+        let voiceReason = editor.recordingVoiceReason(for: .clip(clip.id))
+        if editor.showsMakeItPostable(clip.id) {
             Button(editor.makeItTitle(clipID: clip.id)) { editor.makeItPostable(clip.id) }
+                .disabled(!editor.canMakeItPostable(clip.id)).help(editor.makeItRecordingReason(clip.id) ?? "")
         }
         if shell.canRewriteExplorerClip(clip.id) {
             Button("Rewrite Clip \(editor.clipNumber(clip.id) ?? 0)") { shell.rewriteExplorerClip(clip.id) }
@@ -534,17 +539,21 @@ import VoxClipCore
             }
         }
         if let parts = clip.parts {
-            Button("Rewrite As") {}.disabled(true).help(StoryClipPresentation.rewriteReason)
+            Button("Rewrite As") {}.disabled(true).help(voiceReason ?? StoryClipPresentation.rewriteReason)
             Button("Revoice Whole Clip, with Lip Sync") {}.disabled(true)
-                .help(StoryClipPresentation.lipSyncReason(partCount: parts.count))
+                .help(voiceReason ?? StoryClipPresentation.lipSyncReason(partCount: parts.count))
             Button("Voice Options") { editor.openExplorerWholeClipVoice(clip.id) }
         } else {
+            if let voiceReason {
+                Button("Rewrite As") {}.disabled(true).help(voiceReason)
+            }
             Button("Revoice Whole Clip, with Lip Sync") { editor.openExplorerWholeClipVoice(clip.id) }
+                .disabled(voiceReason != nil).help(voiceReason ?? "")
         }
         Button("Voice Only the Changed Phrases") { editor.openExplorerWholeClipVoice(clip.id, whole: false) }
-            .disabled(clip.parts != nil).help(clip.parts == nil ? "" : StoryClipPresentation.rewriteReason)
+            .disabled(clip.parts != nil || voiceReason != nil).help(voiceReason ?? (clip.parts == nil ? "" : StoryClipPresentation.rewriteReason))
         Button("Redo Voice and Lip Sync") { editor.openExplorerWholeClipVoice(clip.id) }
-            .disabled(clip.parts != nil).help(clip.parts.map { StoryClipPresentation.lipSyncReason(partCount: $0.count) } ?? "")
+            .disabled(clip.parts != nil || voiceReason != nil).help(voiceReason ?? clip.parts.map { StoryClipPresentation.lipSyncReason(partCount: $0.count) } ?? "")
             .disabled(!WholeClipRevoice.isRevoiced(clipId: clip.id, in: editor.project))
         // ✦ Ask Claude on the whole clip (design.md §6.8): the clip opens and the right panel takes the request.
         // Offered only when it can act: an editable project with an AI, on a kept clip.
@@ -554,13 +563,15 @@ import VoxClipCore
         Button("Captions") { shell.captionExplorerClip(clip.id) }
         Button("Find More Clips") { shell.findMoreClips() }.disabled(!shell.canFindMoreClips)
         Button("Export Clip…") { shell.exportExplorerClip(clip.id) }.disabled(!shell.canExportExplorerClip(clip.id))
+            .help(editor.recordingRenderReason(for: .clip(clip.id)) ?? "")
         Divider()
         if suggested {
             Button("Keep Clip") { editor.keep(clip.id) }.disabled(!editor.capabilities.edit)
             Button("Dismiss") { editor.dismiss(clip.id) }.disabled(!editor.capabilities.edit)
         } else {
             if editor.exportRowStatus(clip.id) == .failed {
-                Button("Retry export") { editor.retryExport(clip.id) }.disabled(!editor.canExport || !editor.mediaExportable)
+                Button("Retry export") { editor.retryExport(clip.id) }.disabled(!shell.canExportExplorerClip(clip.id))
+                    .help(editor.recordingRenderReason(for: .clip(clip.id)) ?? "")
             }
             Button("Rename…") { shell.beginRename(clip.id) }.disabled(!editor.capabilities.edit)
             Button("Copy Text") { copyText(clipText) }
@@ -604,6 +615,9 @@ private struct ExplorerVoiceGlyph: View {
     let editor: EditorModel
     let count: Int
     var body: some View {
+        let eligible = editor.makeTopEligibleClips.count
+        let count = eligible == 0 ? self.count : min(self.count, eligible)
+        let reason = editor.makeTopRecordingReason
         Button { editor.makeTopPostable(count) } label: {
             HStack(spacing: VCTokens.spacingLabelGap) {
                 Text("✦").font(.system(size: 12)).foregroundStyle(DesignValues.color("ai.tint"))
@@ -614,7 +628,8 @@ private struct ExplorerVoiceGlyph: View {
         }
         .buttonStyle(.borderless)
         .disabled(!editor.canMakeTopPostable)
-        .help("Claude makes the \(count) best suggestions postable, one after another. Each keeps its own spend cap.")
+        .help(reason ?? "Claude makes the \(count) best suggestions postable, one after another. Each keeps its own spend cap.")
+        .accessibilityHint(reason ?? "")
         .accessibilityLabel("Make top \(count) postable")
         .columnLayoutEvidence("explorer.makeTop", text: "Make top \(count) postable")
     }

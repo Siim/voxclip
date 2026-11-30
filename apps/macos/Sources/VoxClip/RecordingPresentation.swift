@@ -89,19 +89,24 @@ extension EditorModel {
 
     func recordingVoiceRegion(for scope: RewriteScope? = nil) -> ProjectClock.Region? {
         guard hasSeveralRecordings else { return nil }
-        if scope == nil, let region = selectedIDs.lazy.compactMap({ self.recordingClock?.region(of: $0) }).first(where: { !$0.prefix.isEmpty }) {
-            return region
+        func preferred(_ regions: [ProjectClock.Region]) -> ProjectClock.Region? {
+            let spoken = regions.filter { !$0.prefix.isEmpty }
+            return spoken.first { recordingIsMissing($0.key) } ?? spoken.first
         }
-        if case .fullTake = scope { return recordingRegions.dropFirst().first }
+        if case .selection(let range) = scope {
+            return preferred(words.indices.clamped(to: range.lowerBound..<(range.upperBound + 1)).compactMap { recordingClock?.region(of: words[$0].id) })
+        }
+        if scope == nil, let region = preferred(selectedIDs.compactMap({ recordingClock?.region(of: $0) })) { return region }
+        if case .fullTake = scope { return preferred(recordingRegions) }
         let clip: ClipRange?
         if case .clip(let id) = scope { clip = project.edits.clips.first { $0.id == id } }
         else { clip = activeClip }
-        return clip?.playParts.lazy.compactMap { self.recordingClock?.region(of: $0.startWordId) }.first { !$0.prefix.isEmpty }
+        return preferred(clip?.playParts.compactMap { recordingClock?.region(of: $0.startWordId) } ?? [])
     }
 
     func recordingVoiceReason(for scope: RewriteScope? = nil) -> String? {
         guard let first = recordingRegions.first, let other = recordingVoiceRegion(for: scope) else { return nil }
-        return "Voice changes work on \(first.label)'s words for now. Open \(other.label) on its own to change its voice."
+        return recordingMissingReason(other) ?? "Voice changes work on \(first.label)'s words for now. Open \(other.label) on its own to change its voice."
     }
 
     func chooseRecordingShortcut(_ number: Int) {
