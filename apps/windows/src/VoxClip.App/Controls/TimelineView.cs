@@ -136,7 +136,6 @@ public sealed partial class TimelineView : UserControl
     private bool wordAnchored;
     /// <summary>A Shift+press with a range or words: a click extends them on release; a 3 epx move makes it the Shift+drag scrub.</summary>
     private bool extendPending;
-    private TimelineScrubRange? scrubRange;
     private readonly TextBlock videoName = new() { FontSize = 9, IsHitTestVisible = false, TextTrimming = TextTrimming.CharacterEllipsis };
     private TimelineTrackGeometry metrics = TimelineLayout.Tracks(1);
     private TimelineWaveform? envelope;
@@ -331,15 +330,15 @@ public sealed partial class TimelineView : UserControl
         overview.Set = value => ChangeWindow(new(value, value + view.Duration));
         overview.PointerPressed += OverviewPressed;
         overview.PointerMoved += OverviewMoved;
-        overview.PointerReleased += (_, args) => { overviewDragging = false; overview.ReleasePointerCapture(args.Pointer); args.Handled = true; };
-        overview.PointerCanceled += (_, _) => overviewDragging = false;
-        overview.PointerCaptureLost += (_, _) => overviewDragging = false;
+        overview.PointerReleased += (_, args) => { FinishOverviewDrag(); overview.ReleasePointerCapture(args.Pointer); args.Handled = true; };
+        overview.PointerCanceled += (_, _) => FinishOverviewDrag();
+        overview.PointerCaptureLost += (_, _) => FinishOverviewDrag();
         overview.KeyDown += OverviewKeyDown;
         scrollRange.Read = overview.Read; scrollRange.Set = overview.Set;
         scrollRange.PointerPressed += OverviewPressed; scrollRange.PointerMoved += OverviewMoved;
-        scrollRange.PointerReleased += (_, args) => { overviewDragging = false; scrollRange.ReleasePointerCapture(args.Pointer); args.Handled = true; };
-        scrollRange.PointerCanceled += (_, _) => overviewDragging = false;
-        scrollRange.PointerCaptureLost += (_, _) => overviewDragging = false;
+        scrollRange.PointerReleased += (_, args) => { FinishOverviewDrag(); scrollRange.ReleasePointerCapture(args.Pointer); args.Handled = true; };
+        scrollRange.PointerCanceled += (_, _) => FinishOverviewDrag();
+        scrollRange.PointerCaptureLost += (_, _) => FinishOverviewDrag();
         scrollRange.KeyDown += OverviewKeyDown;
         slider.Read = ReadPlayhead;
         slider.Set = SeekDisplay;
@@ -501,7 +500,7 @@ public sealed partial class TimelineView : UserControl
     public void Detach()
     {
         if (model is not null) { model.Changed -= Changed; model.SelectionChanged -= SelectionChanged; model.PropertyChanged -= PropertyChanged; model.AskClaudeChanged -= AskClaudeChanged; model.CutEdgesChanged -= CutEdgesChanged; }
-        disposed = true; CancelTrim(); EndTimelineCapture(); ResetItemAudio(); itemPeers.Children.Clear(); itemNodes.Clear(); ClearFilmstrip(); waveformRequest?.Cancel();
+        disposed = true; CancelTrim(); EndTimelineCapture(); FinishOverviewDrag(); ResetItemAudio(); itemPeers.Children.Clear(); itemNodes.Clear(); keyframeNodes.Clear(); ClearFilmstrip(); waveformRequest?.Cancel();
         model?.CancelShowCutsSeek();
         model = null; plan = null; envelope = null; captionPages = []; captionCues = []; captionSnapshot = null; storyRendering = null; story = null;
         scene.Tiles.Clear(); geometryCache.Clear(); attachedSource = null;
@@ -666,11 +665,11 @@ public sealed partial class TimelineView : UserControl
         var point = args.GetCurrentPoint(track).Position;
         if (ItemPressed(point, args)) return;
         ClearItemSelection();
+        scrubOrigin = CaptureDragPosition();
         var control = InputState.Down(VirtualKey.Control); var shift = InputState.Down(VirtualKey.Shift);
         if (control && shift && point.Y >= metrics.EffectsTop && point.Y < metrics.EffectsTop + metrics.EffectsHeight)
         {
             model.ClearExactRange();
-            priorAskRange = model.AskClaude.TimeRange;
             ranging = true; rangeAnchor = PointerTime(args);
             model.SetAskClaudeTimeRange(null);
             slider.Focus(FocusState.Pointer); slider.CapturePointer(args.Pointer); args.Handled = true;
@@ -682,10 +681,6 @@ public sealed partial class TimelineView : UserControl
         extendPending = shift && !control && !ruler && model.TimelineActionRange is not null;
         // A click clears a range dragged in the FX lane; the exact range stays, so I and O can follow a scrub.
         if (!extendPending && model.AskClaude.TimeRange is not null && model.ExactRange is null) model.SetAskClaudeTimeRange(null);
-        scrubOrigin = model.SourceTime;
-        scrubOriginEdited = story?.PreviewClock is { } clock && Edited ? (DisplayedPlayhead, clock) : null;
-        scrubSelection = model.HasSelection ? (model.SelectionStart, model.SelectionEnd) : null;
-        scrubRange = model.CaptureScrubRange();
         // The ruler only scrubs; Ctrl+drag on the tracks selects: words with Snap on, else an exact range.
         scrubbing = true; selecting = control && !ruler && model.Words.Count > 0;
         selectAnchor = view.Time(point.X, track.ActualWidth); selectOrigin = point; selectMoved = false; wordAnchored = false;
@@ -752,14 +747,14 @@ public sealed partial class TimelineView : UserControl
         if (ItemReleased(args)) return;
         if (ranging)
         {
-            ranging = false; slider.ReleasePointerCapture(args.Pointer); args.Handled = true;
+            ranging = false; scrubOrigin = null; slider.ReleasePointerCapture(args.Pointer); args.Handled = true;
             model?.SetAskClaudeTimeRange(Ordered(rangeAnchor, PointerTime(args)));
             return;
         }
         if (!scrubbing) return;
         Scrub(args);
         if (extendPending && model is not null) { extendPending = false; model.ExtendTimelineSelection(view.Time(args.GetCurrentPoint(track).Position.X, track.ActualWidth), exact: !SnapsSelection, FromDisplay, Edited, plan?.SampleRate ?? 48000, story); Draw(); }
-        scrubbing = selecting = false; slider.ReleasePointerCapture(args.Pointer); args.Handled = true;
+        scrubbing = selecting = false; scrubOrigin = null; slider.ReleasePointerCapture(args.Pointer); args.Handled = true;
     }
     private void RestoreCut(object sender, DoubleTappedRoutedEventArgs args)
     {
@@ -1265,6 +1260,7 @@ public sealed partial class TimelineView : UserControl
     {
         if (!args.GetCurrentPoint(overview).Properties.IsLeftButtonPressed) return;
         overviewOrigin = view;
+        overviewPosition = CaptureDragPosition();
         var time = Math.Clamp(args.GetCurrentPoint(track).Position.X / Math.Max(1, track.ActualWidth), 0, 1) * AxisDuration;
         overviewGrab = time >= view.Start && time <= view.End ? time - view.Start : view.Duration / 2;
         var target = (TimelineRangeControl)sender;
@@ -1277,6 +1273,7 @@ public sealed partial class TimelineView : UserControl
         var time = Math.Clamp(args.GetCurrentPoint(track).Position.X / Math.Max(1, track.ActualWidth), 0, 1) * AxisDuration;
         ChangeWindow(new(time - overviewGrab, time - overviewGrab + view.Duration)); args.Handled = true;
     }
+    private void FinishOverviewDrag() { overviewDragging = false; overviewPosition = null; }
     private void OverviewKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (args.Key is not (VirtualKey.Left or VirtualKey.Right or VirtualKey.Home or VirtualKey.End)) return;

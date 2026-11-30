@@ -285,6 +285,92 @@ public sealed class TimelineTests
     }
 
     [Theory]
+    [InlineData("EarlierFrame", true, .2166666667, -8, -6, "Move volume keyframe")]
+    [InlineData("LaterFrame", true, .2833333333, -8, -6, "Move volume keyframe")]
+    [InlineData("VolumeUp", true, .25, -7, -6, "Move volume keyframe")]
+    [InlineData("VolumeDown", true, .25, -9, -6, "Move volume keyframe")]
+    [InlineData("VolumeUp", false, .25, -8, -5, "Change volume")]
+    [InlineData("VolumeDown", false, .25, -8, -7, "Change volume")]
+    public void GainShortcutsEditExactlyOnce(string key, bool keyframe, double time, double db, double volume, string undoName)
+    {
+        var model = PlacementModel("sound");
+        var scope = model.Project.Edits.ActiveClipId;
+        var session = new TimelineEditSession(model, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, session.Plan, scope, TimelineAxis.Source).Items, item => item.Kind == "sound");
+        var details = TimelineItemDetails.Read(model.Project, scope, item);
+        var edit = TimelineItemEditing.GainShortcut(Enum.Parse<TimelineShortcut>(key), item, session.Plan, details,
+            keyframe ? details.Points![0] : null, model.TimelineFrameRate);
+        Assert.NotNull(edit);
+        Assert.True(session.Commit([edit]), session.Reason);
+        var sound = ClipEffect.Parse(Assert.Single(model.Project.ClipEffects));
+        Assert.Equal(time, sound.GainPoints![0].T, 5);
+        Assert.Equal(db, sound.GainPoints[0].Db);
+        Assert.Equal(new GainPoint(.75, -12), sound.GainPoints[1]);
+        Assert.Equal(volume, sound.GainDb);
+        Assert.Equal(undoName, model.UndoActionName);
+        model.Undo();
+        Assert.False(model.CanUndo);
+        Assert.Equal(session.Baseline.ClipEffects[0].GetRawText(), Assert.Single(model.Project.ClipEffects).GetRawText());
+        Assert.Equal(undoName, model.RedoActionName);
+    }
+
+    [Fact]
+    public void TabCyclesKeyframesWithoutAnUndoStep()
+    {
+        var model = PlacementModel("sound");
+        var scope = model.Project.Edits.ActiveClipId;
+        var plan = RenderCallerInputs.PlacementPlan(model.Project, scope);
+        var item = Assert.Single(TimelineItems.Layout(model.Project, plan, scope, TimelineAxis.Source).Items, item => item.Kind == "sound");
+        var details = TimelineItemDetails.Read(model.Project, scope, item);
+        var first = TimelineItemEditing.CycleKeyframe(details, null, backwards: false);
+        var last = TimelineItemEditing.CycleKeyframe(details, first, backwards: false);
+        Assert.Equal(new GainPoint(.25, -8), first);
+        Assert.Equal(new GainPoint(.75, -12), last);
+        Assert.Equal(first, TimelineItemEditing.CycleKeyframe(details, last, backwards: false));
+        Assert.Equal(last, TimelineItemEditing.CycleKeyframe(details, first, backwards: true));
+        Assert.False(model.CanUndo);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void EscapeRestoresDragSelectionAndPlayhead(bool overview)
+    {
+        var model = PlacementModel("story");
+        model.Select(2);
+        model.Select(0, true);
+        model.SetAskClaudeTimeRange((.25, .75));
+        var seek = new TimelineSeek(1.125, overview ? null : 1.375, overview ? 1.625 : null);
+        model.BeginTimelineSeek(seek);
+        var origin = model.CaptureTimelineDrag(seek);
+        model.Select(3);
+        model.BeginTimelineSeek(new(2, null));
+        model.SetAskClaudeTimeRange((2, 3));
+
+        model.RestoreTimelineDrag(origin, model.BeginTimelineSeek);
+
+        Assert.Equal((0, 2), (model.SelectionStart, model.SelectionEnd));
+        Assert.Equal(1.125, model.SourceTime);
+        Assert.Equal(seek.Edited, model.TimelineEditedTime);
+        Assert.Equal(seek.ShowCutsPosition, model.ShowCutsPlayhead);
+        Assert.Equal((.25, .75), model.AskClaude.TimeRange);
+        Assert.False(model.CanUndo);
+        model.Select(1, true);
+        Assert.Equal((1, 2), (model.SelectionStart, model.SelectionEnd));
+    }
+
+    [Theory]
+    [InlineData("Footage", "FootagePlacement")]
+    [InlineData("Motion", "ZoomTiming")]
+    [InlineData("Music", "Music")]
+    [InlineData("Effect", "Effect")]
+    [InlineData("Part", "None")]
+    public void DoubleClickRoutesToTheExistingItemEditor(string type, string target)
+    {
+        Assert.Equal(target, TimelineItemEditing.OpenTarget(Enum.Parse<TimelineItemType>(type)).ToString());
+    }
+
+    [Theory]
     [InlineData("Split sound")]
     [InlineData("Split all")]
     [InlineData("Duplicate sound")]

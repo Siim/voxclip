@@ -8,6 +8,7 @@ using VoxClip.Core.Domain.Shared;
 namespace VoxClip.App.ViewModels;
 
 internal enum TimelineItemGesture { Move, Duplicate, Start, End, FadeIn, FadeOut, Slip, Volume, Keyframe, Dip }
+internal enum TimelineItemEditor { None, Music, Effect, FootagePlacement, ZoomTiming }
 
 internal sealed record TimelineItemDetails(string Title, double Offset = 0, double Available = 0,
     double FadeIn = 0, double FadeOut = 0, double Gain = 0, double TrackGain = 0, bool Loop = false,
@@ -42,6 +43,48 @@ internal readonly record struct TimelineGestureEdit(IReadOnlyList<TimelineEdit> 
 
 internal static class TimelineItemEditing
 {
+    internal static TimelineItemEditor OpenTarget(TimelineItemType type) => type switch
+    {
+        TimelineItemType.Music => TimelineItemEditor.Music,
+        TimelineItemType.Effect => TimelineItemEditor.Effect,
+        TimelineItemType.Footage => TimelineItemEditor.FootagePlacement,
+        TimelineItemType.Motion => TimelineItemEditor.ZoomTiming,
+        _ => TimelineItemEditor.None
+    };
+
+    internal static GainPoint? GainPointAt(TimelineItemDetails details, double? time) => time is null ? null :
+        (details.Points ?? []).Where(point => point.T == time).Select(point => (GainPoint?)point).FirstOrDefault();
+
+    internal static GainPoint? CycleKeyframe(TimelineItemDetails details, GainPoint? selected, bool backwards)
+    {
+        if (details.Points is not { Count: > 0 } points) return null;
+        var direction = backwards ? -1 : 1;
+        var index = backwards ? 0 : -1;
+        for (var candidate = 0; candidate < points.Count; candidate++)
+            if (points[candidate].T == selected?.T) { index = candidate; break; }
+        return points[(index + direction + points.Count) % points.Count];
+    }
+
+    internal static TimelineEdit? GainShortcut(TimelineShortcut shortcut, TimelineItem item, EditPlan plan,
+        TimelineItemDetails details, GainPoint? selected, double fps)
+    {
+        if (!Audio(item)) return null;
+        var point = item.EditedIntervals.Count > 0 ? GainPointAt(details, selected?.T) : null;
+        return shortcut switch
+        {
+            TimelineShortcut.EarlierFrame when point is { } earlier => SetKeyframe(item, plan, earlier, earlier.T - 1 / fps, earlier.Db),
+            TimelineShortcut.LaterFrame when point is { } later => SetKeyframe(item, plan, later, later.T + 1 / fps, later.Db),
+            TimelineShortcut.VolumeUp when point is { } louder => SetKeyframe(item, plan, louder, louder.T, louder.Db + 1),
+            TimelineShortcut.VolumeDown when point is { } quieter => SetKeyframe(item, plan, quieter, quieter.T, quieter.Db - 1),
+            TimelineShortcut.VolumeUp => details.SetGain(item.Id, details.Level + 1),
+            TimelineShortcut.VolumeDown => details.SetGain(item.Id, details.Level - 1),
+            _ => null
+        };
+    }
+
+    internal static TimelineEdit.MoveGainPoint SetKeyframe(TimelineItem item, EditPlan plan, GainPoint point, double time, double db) =>
+        new(item.Id, point.T, plan.SourceTime(item.EditedIntervals[0].Start + Math.Clamp(time, 0, Length(item))), Math.Clamp(db, -60, 12));
+
     internal const string Help = "Split: B. Duplicate: Ctrl+D. Delete: Delete. Trim to playhead: Ctrl+Shift+[ or ].";
     internal static string Name(string kind) => kind switch
     {
@@ -173,9 +216,9 @@ internal enum TimelineShortcut { None, Select, Next, Previous, EarlierFrame, Lat
 
 internal static class TimelineKeys
 {
-    internal static TimelineShortcut Resolve(int key, bool control, bool shift, bool alt)
+    internal static TimelineShortcut Resolve(int key, bool control, bool shift, bool alt, bool textFocus = false)
     {
-        if (alt) return TimelineShortcut.None;
+        if (alt || textFocus) return TimelineShortcut.None;
         return (key, control, shift) switch
         {
             (13, false, false) => TimelineShortcut.Select,

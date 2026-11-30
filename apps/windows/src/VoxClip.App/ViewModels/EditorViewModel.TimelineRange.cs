@@ -12,6 +12,8 @@ namespace VoxClip.App.ViewModels;
 /// selection, never part of the project. Twin of the Mac <c>TimelineRange</c>.</summary>
 internal sealed record TimelineExactRange(string? Recording, double Start, double End);
 internal sealed record TimelineScrubRange(Project Project, TimelineExactRange Range);
+internal sealed record TimelineDragOrigin(Project Project, int Anchor, int End, TimelineScrubRange? Range,
+    (double Start, double End)? AskRange, TimelineSeek Playhead);
 
 /// <summary>Playhead steps on the timeline (issue #41): , and . move one frame with nothing selected.</summary>
 internal static class TimelinePrecision
@@ -271,6 +273,23 @@ public sealed partial class EditorViewModel
     }
 
     internal TimelineScrubRange? CaptureScrubRange() => exactRange is { } range ? new(Project, range) : null;
+
+    internal TimelineDragOrigin CaptureTimelineDrag(TimelineSeek playhead) =>
+        new(Project, selectionAnchor, selectionEnd, CaptureScrubRange(), AskClaude.TimeRange, playhead);
+
+    internal void RestoreTimelineDrag(TimelineDragOrigin saved, Action<TimelineSeek> seek)
+    {
+        if (!ReferenceEquals(saved.Project, Project)) return;
+        if (exactRange != saved.Range?.Range)
+        {
+            if (saved.Range is { } range) RestoreExactRange(range);
+            else DropExactRange();
+        }
+        if (selectionAnchor != saved.Anchor || selectionEnd != saved.End)
+            SetSelectionIndices(saved.Anchor, saved.End);
+        if (AskClaude.TimeRange != saved.AskRange) SetAskClaudeTimeRange(saved.AskRange);
+        seek(saved.Playhead);
+    }
 
     /// <summary>Puts back the stored range without rounding its edges again, if the scrub's project is still current.</summary>
     internal void RestoreExactRange(TimelineScrubRange saved)
