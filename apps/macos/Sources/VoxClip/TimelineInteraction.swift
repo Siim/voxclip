@@ -56,7 +56,6 @@ import VoxClipCore
     private var keyAnchor: String?
     private var keyHead: String?
     private var keySelection: Set<String> = []
-    private var keyframeFocus: (id: TimelineItemID, time: Double)?
     var active: Bool { drag != nil }
     var trimHint: String? {
         guard case .trim(_, let start, _, let index?, _) = drag else { return nil }
@@ -76,15 +75,15 @@ import VoxClipCore
     }
     func reconcile() {
         if (active && context != current) || (audioSelection != nil && audioSelection?.context != current) { cancel() }
-        if let keyframeFocus, model.timelineItemSelection != [keyframeFocus.id] { clearKeyframeFocus() }
+        if let focused = model.timelineKeyframeFocus, model.timelineItemSelection != [focused.id] { clearKeyframeFocus() }
     }
 
-    func clearKeyframeFocus() { keyframeFocus = nil }
+    func clearKeyframeFocus() { model.timelineKeyframeFocus = nil }
 
-    func focusKeyframe(_ time: Double, on id: TimelineItemID) { keyframeFocus = (id, time) }
+    func focusKeyframe(_ time: Double, on id: TimelineItemID) { model.timelineKeyframeFocus = (id, time) }
 
     func keyframeIsFocused(_ point: GainPoint, on id: TimelineItemID) -> Bool {
-        model.timelineItemSelection == [id] && keyframeFocus?.id == id && keyframeFocus?.time == point.t
+        model.timelineItemSelection == [id] && model.timelineKeyframeFocus?.id == id && model.timelineKeyframeFocus?.time == point.t
     }
 
     private func rememberDragSelection() {
@@ -521,7 +520,7 @@ import VoxClipCore
                 if let saved { restoreDragSelection(saved) }
                 canvas.renderContent(); return true
             }
-            if let keyframeFocus, model.timelineItemSelection == [keyframeFocus.id] {
+            if let focused = model.timelineKeyframeFocus, model.timelineItemSelection == [focused.id] {
                 clearKeyframeFocus(); canvas.apply(); return true
             }
             if !model.timelineItemSelection.isEmpty {

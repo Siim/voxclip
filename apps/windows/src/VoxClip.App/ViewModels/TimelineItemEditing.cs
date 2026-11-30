@@ -100,6 +100,19 @@ internal static class TimelineItemEditing
         return new(item.Id, point.T, plan.SourceTime(Math.Min(edited, lastSample)), Math.Clamp(db, -60, 12));
     }
 
+    internal static bool TryBarNumber(string text, out double value) =>
+        double.TryParse(text.Replace('−', '-'), NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
+
+    internal static (TimelineEdit.DipGainOnItem? Edit, string? Reason) DipVolume(TimelineItem item, string startText, string endText, string depthText)
+    {
+        if (!Audio(item) || !Editable(item) || item.EditedIntervals.Count == 0) return (null, "Choose a sound or music item.");
+        if (!TryBarNumber(startText, out var start) || !TryBarNumber(endText, out var end) || start < 0 || start >= end || end > Length(item))
+            return (null, "Enter a start and end inside the item, with start before end.");
+        if (!TryBarNumber(depthText, out var depth) || depth < -60 || depth >= 0)
+            return (null, "Enter a depth from −60 dB up to, but not including, 0 dB.");
+        return (new(item.Id, start, end, depth), null);
+    }
+
     internal const string Help = "Split: B. Duplicate: Ctrl+D. Delete: Delete. Trim to playhead: Ctrl+Shift+[ or ].";
     internal static string Name(string kind) => kind switch
     {

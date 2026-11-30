@@ -62,6 +62,8 @@ public abstract record TimelineEdit
     public sealed record SetTrackGain(string Track, double Db) : TimelineEdit;
     /// <summary>Dip an item's envelope over a range in source seconds.</summary>
     public sealed record DipGain(TimelineItemId Item, double FromSource, double ToSource, double ByDb) : TimelineEdit;
+    /// <summary>Dip an item's envelope over a range in item-relative played seconds.</summary>
+    public sealed record DipGainOnItem(TimelineItemId Item, double Start, double End, double ByDb) : TimelineEdit;
     /// <summary>Insert a point on the item's gain envelope.</summary>
     /// <param name="Item">Sound or music segment.</param>
     /// <param name="AtSource">Point position in source seconds.</param>
@@ -72,7 +74,8 @@ public abstract record TimelineEdit
     /// <param name="From">Existing point's item-local time.</param>
     /// <param name="ToSource">Requested position in source seconds, or null to keep the existing local time.</param>
     /// <param name="Db">Relative gain in dB.</param>
-    public sealed record MoveGainPoint(TimelineItemId Item, double From, double? ToSource, double Db) : TimelineEdit;
+    /// <param name="ToItemTime">Requested position on the item's played clock, if specified instead of source time.</param>
+    public sealed record MoveGainPoint(TimelineItemId Item, double From, double? ToSource, double Db, double? ToItemTime = null) : TimelineEdit;
     /// <summary>Remove an envelope point.</summary>
     /// <param name="Item">Sound or music segment.</param>
     /// <param name="At">Existing point's item-local time.</param>
@@ -236,11 +239,13 @@ public static class TimelineEdits
                     return "Change volume";
                 }
                 case TimelineEdit.DipGain dip:
-                    DipGain(dip.Item, dip.FromSource, dip.ToSource, dip.ByDb); return "Dip volume";
+                    DipGain(dip.Item, dip.FromSource, dip.ToSource, dip.ByDb, itemRelative: false); return "Dip volume";
+                case TimelineEdit.DipGainOnItem dip:
+                    DipGain(dip.Item, dip.Start, dip.End, dip.ByDb, itemRelative: true); return "Dip volume";
                 case TimelineEdit.AddGainPoint point:
                     GainPoint(point.Item, null, (point.AtSource, point.Db)); return "Add volume keyframe";
                 case TimelineEdit.MoveGainPoint point:
-                    GainPoint(point.Item, point.From, (point.ToSource, point.Db)); return "Move volume keyframe";
+                    GainPoint(point.Item, point.From, (point.ToItemTime ?? point.ToSource, point.Db), point.ToItemTime.HasValue); return "Move volume keyframe";
                 case TimelineEdit.RemoveGainPoint point:
                     GainPoint(point.Item, point.At, null); return "Remove volume keyframe";
                 case TimelineEdit.Slip slip:
@@ -487,7 +492,17 @@ public static class TimelineEdits
             return result;
         }
 
-        private void GainPoint(TimelineItemId id, double? removing, (double? Source, double Db)? adding)
+        private double ItemEdgeSample(TimelineEntry item) =>
+            Math.Round(Length(item, item.Span) * clock.Plan.SampleRate, MidpointRounding.AwayFromZero);
+
+        private static bool IsWithinItemSamples(double samples, double edgeSample)
+        {
+            var ulp = edgeSample == double.MaxValue ? edgeSample - Math.BitDecrement(edgeSample) : Math.BitIncrement(edgeSample) - edgeSample;
+            var roundoff = 2 * ulp;
+            return double.IsFinite(samples) && samples >= -roundoff && samples <= edgeSample + roundoff;
+        }
+
+        private void GainPoint(TimelineItemId id, double? removing, (double? Position, double Db)? adding, bool itemRelative = false)
         {
             var item = Audio(id);
             var points = (item.Points ?? []).ToList();
@@ -496,15 +511,24 @@ public static class TimelineEdits
                 var original = Time(time);
                 var index = points.FindIndex(point => clock.Round(point.T) == original);
                 if (index < 0) throw new Refusal("Choose a volume keyframe.");
-                if (adding is { Source: null } level)
+                if (adding is { Position: null } level)
                     points[index] = points[index] with { Db = Level(level.Db, -60, 12) };
                 else
                     points.RemoveAt(index);
             }
-            if (adding is { Source: { } source } point)
+            if (adding is { Position: { } requested } point)
             {
-                var position = Local(Time(source), item);
-                if (position < 0 || position > Length(item, item.Span)) throw new Refusal("Place the keyframe inside the item.");
+                var position = itemRelative ? Time(requested) : Local(Time(requested), item);
+                bool outsideItem;
+                if (itemRelative)
+                {
+                    var targetSamples = requested * clock.Plan.SampleRate;
+                    var targetSample = Math.Round(targetSamples, MidpointRounding.AwayFromZero);
+                    var edgeSample = ItemEdgeSample(item);
+                    outsideItem = targetSample < 0 || targetSample > edgeSample || !IsWithinItemSamples(targetSamples, edgeSample);
+                }
+                else outsideItem = position < 0 || position > Length(item, item.Span);
+                if (outsideItem) throw new Refusal("Place the keyframe inside the item.");
                 if (points.Any(point => clock.Round(point.T) == position)) throw new Refusal("There is already a volume keyframe here.");
                 if (points.Count >= ItemShape.MaximumGainPoints) throw new Refusal("An item can have up to 64 volume keyframes.");
                 points.Add(new(position, Level(point.Db, -60, 12)));
@@ -513,11 +537,19 @@ public static class TimelineEdits
             Write(item, new Draft(item, clock) { Points = points });
         }
 
-        private void DipGain(TimelineItemId id, double from, double to, double db)
+        private void DipGain(TimelineItemId id, double from, double to, double db, bool itemRelative)
         {
             var item = Audio(id);
-            var start = Local(Time(from), item);
-            var end = Local(Time(to), item);
+            if (itemRelative)
+            {
+                var sampleRate = clock.Plan.SampleRate;
+                var edgeSample = ItemEdgeSample(item);
+                if (from >= to || !IsWithinItemSamples(from * sampleRate, edgeSample) || !IsWithinItemSamples(to * sampleRate, edgeSample))
+                    throw new Refusal("Enter a start and end inside the item, with start before end.");
+                if (!(db >= -60 && db < 0)) throw new Refusal("Enter a depth from −60 dB up to, but not including, 0 dB.");
+            }
+            var start = itemRelative ? Time(from) : Local(Time(from), item);
+            var end = itemRelative ? Time(to) : Local(Time(to), item);
             var ramp = Math.Min(0.05, (end - start) / 3);
             var innerStart = clock.Round(start + ramp);
             var innerEnd = clock.Round(end - ramp);
