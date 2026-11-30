@@ -98,9 +98,12 @@ internal sealed partial class RewriteSession
     internal VoiceLabDispatchBinding WholeClipBinding() => wholeClipGate.Capture();
     internal static string WholeClipHash(string value) => Convert.ToHexStringLower(
         System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
-    private static string WholeClipBaseKey(Project project, string clipId) => WholeClipRevoice.OutputScope(clipId).ClipId is { } id
-        ? WholeClipHash(ProjectVoiceTakeIdentity.IdentityKey(project, RewriteScope.Clip(id), id))
-        : WholeClipHash(ProjectVoiceTakeIdentity.IdentityKey(project, RewriteScope.FullTake, null));
+    private static string WholeClipBaseKey(Project project, string clipId)
+    {
+        var id = WholeClipRevoice.OutputScope(clipId).ClipId;
+        var inputs = ProjectVoiceTakeIdentity.IdentityKey(project, id is null ? RewriteScope.FullTake : RewriteScope.Clip(id), id);
+        return WholeClipHash($"whole-clip-base/2\n{inputs}");
+    }
 
     private static string WholeClipLegacyBaseKey(Project project, string clipId)
     {
@@ -149,11 +152,21 @@ internal sealed partial class RewriteSession
 
     internal Task PriceWholeClipAsync(WholeClipIntent intent) => WorkWholeClipAsync(async (progress, ct) =>
     {
-        if (WholeClipBlocked is not null || wholeClipPrice is null || Envelope is not { } envelope || !OffersWholeClip) return;
-        var clipId = WholeClipScopeId;
-        var kept = KeptWholeClip;
+        if (WholeClipBlocked is not null || wholeClipPrice is null || !OffersWholeClip) return;
         WholeClipPrice = null;
         progress.Report("Checking the whole-clip price…");
+        if (BuildWholeClipSelection(intent) is not { } selection) return;
+        var quote = await wholeClipPrice(selection, WholeClipLipsyncValues.Standard, ct);
+        if (!WholeClipCurrent(selection)) return;
+        WholeClipPrice = quote;
+        WholeClipStatus = "";
+    });
+
+    internal WholeClipSelection? BuildWholeClipSelection(WholeClipIntent intent)
+    {
+        if (Envelope is not { } envelope) return null;
+        var clipId = WholeClipScopeId;
+        var kept = KeptWholeClip;
         var selection = wholeClipSelection;
         var basis = Editor.Project;
         var baseKey = WholeClipBaseKey(basis, clipId);
@@ -165,14 +178,14 @@ internal sealed partial class RewriteSession
         }
         if (intent == WholeClipIntent.RedoLipSync)
         {
-            if (kept is null) return;
+            if (kept is null) return null;
             var recovery = new WholeClipVoiceRecovery(baseKey, WholeClipSelection.PictureRedoIdentity(kept.Id, baseKey, intent.ToString()),
                 clipId, kept.ConsentRecordId, kept.Script);
             selection = new(basis, null, recovery, revision, [], intent, kept, Legacy(recovery, kept.Id));
         }
         else if (intent == WholeClipIntent.RedoVoice || selection is null || WholeClipVoice is null || !WholeClipCurrent(selection))
         {
-            if ((Generation?.VoiceId ?? kept?.ConsentRecordId) is not { } recordId) return;
+            if ((Generation?.VoiceId ?? kept?.ConsentRecordId) is not { } recordId) return null;
             var operations = LocalOperations();
             var edited = Editor.ProjectWithLocalOperations(basis, operations);
             var plan = WholeClipRevoicePlan.Create(edited, clipId, envelope, IncludedHunks.Where(hunk => hunk.Kind == VoiceLabDiffHunkKind.Voice).ToArray());
@@ -181,11 +194,8 @@ internal sealed partial class RewriteSession
             var recovery = new WholeClipVoiceRecovery(baseKey, identity, clipId, recordId, plan.Script.Text);
             selection = new(edited, plan, recovery, revision, operations, intent, kept, Legacy(recovery));
         }
-        var quote = await wholeClipPrice(selection, WholeClipLipsyncValues.Standard, ct);
-        if (!WholeClipCurrent(selection)) return;
-        WholeClipPrice = quote;
-        WholeClipStatus = "";
-    });
+        return selection;
+    }
 
     internal Task RestoreWholeClipAsync() => WorkWholeClipAsync((_, _) =>
     {

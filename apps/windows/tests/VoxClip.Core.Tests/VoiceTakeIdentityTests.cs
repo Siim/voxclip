@@ -305,42 +305,97 @@ public sealed class VoiceTakeIdentitySessionTests
     [InlineData("unrelated", false)]
     public async Task PaidWholeClipRecoveryAcceptsOnlyMatchingBaseKeys(string storedKey, bool recovered)
     {
-        var (basis, _, row) = SharedKeyCase();
-        var (scope, _) = Scope(row["scope"]!);
-        var clipId = scope.ClipId!;
-        var legacyKey = row["windowsLegacyCheckpointBaseKey"]!.GetValue<string>();
-        var activeKey = RewriteSession.WholeClipHash(ProjectVoiceTakeIdentity.IdentityKey(basis, scope, clipId));
-        Assert.NotEqual(activeKey, legacyKey);
+        var (inactive, active, row) = SharedKeyCase();
+        var (scope, enclosing) = Scope(row["scope"]!);
+        Assert.Equal(row["windowsLegacyCheckpointBaseKey"]!.GetValue<string>(),
+            RewriteSession.WholeClipHash(ProjectVoiceTakeIdentity.IdentityKey(active, scope, enclosing)));
+        var basis = LengthenForWholeClip(inactive);
         var root = Directory.CreateTempSubdirectory("voxclip-whole-clip-identity-").FullName;
         try
         {
-            var draft = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/voice-lab/passage-render-v3.voxclip"));
-            var segment = Assert.Single(draft.VoiceLab.Segments) with { Id = Guid.NewGuid().ToString("D") };
-            draft = draft with { VoiceLab = draft.VoiceLab with { Segments = [segment] } };
-            var activeIdentity = new string('a', 64);
-            var legacyIdentity = new string('d', 64);
-            var baseKey = storedKey switch { "active" => activeKey, "legacy" => legacyKey, _ => new string('b', 64) };
-            var info = new WholeClipVoiceRecovery(baseKey, storedKey == "legacy" ? legacyIdentity : activeIdentity,
-                clipId, Guid.NewGuid().ToString("D"), "Paid script");
-            WholeClipVoiceCheckpoint.Keep(root, new(draft, [segment.Id], 1.25m) { Recovery = info });
-
             using var session = new RewriteSession(new EditorViewModel(basis), 0, 1, Envelope(), null, scope: scope);
-            session.ConfigureWholeClip((_, _, _) => throw new InvalidOperationException("No paid work should be sent."),
-                (id, key) => WholeClipVoiceCheckpoint.ReadLatest(root, id, key), _ => { }, (_, _, _, _) => Task.CompletedTask);
+            var selection = await SelectWholeClipAsync(session);
+            var legacy = Assert.IsType<WholeClipVoiceRecovery>(selection.LegacyRecovery);
+            var oldBaseKey = RewriteSession.WholeClipHash(ProjectVoiceTakeIdentity.IdentityKey(LengthenForWholeClip(active), scope, enclosing));
+            Assert.Equal(oldBaseKey, legacy.BaseKey);
+            Assert.NotEqual(selection.Recovery.BaseKey, legacy.BaseKey);
+            var info = storedKey switch { "active" => selection.Recovery, "legacy" => legacy, _ => legacy with { BaseKey = new string('b', 64) } };
+            WriteWholeClipCheckpoint(root, info);
+
+            Assert.Equal(recovered ? info : null, selection.ReadCheckpoint(root)?.Recovery);
+            ConfigureWholeClipRecovery(session, root);
             Assert.True(session.CanRestoreWholeClip);
             await session.RestoreWholeClipAsync();
-            Assert.Equal(recovered, session.WholeClipVoice is not null);
-            if (recovered) Assert.Equal(info, session.WholeClipVoice!.Recovery);
-
-            var current = info with { BaseKey = activeKey, Identity = activeIdentity };
-            var fallback = info with { BaseKey = legacyKey, Identity = legacyIdentity };
-            var selection = new WholeClipSelection(basis, null, current, 0, [], LegacyRecovery: fallback);
-            Assert.Equal(recovered, selection.ReadCheckpoint(root) is not null);
-            var wrongIdentity = new string('c', 64);
-            Assert.Null((selection with { Recovery = current with { Identity = wrongIdentity },
-                LegacyRecovery = fallback with { Identity = wrongIdentity } }).ReadCheckpoint(root));
+            Assert.Equal(recovered ? info : null, session.WholeClipVoice?.Recovery);
+            Assert.Equal(info, WholeClipVoiceCheckpoint.Read(root, basis.Id, info.BaseKey, info.Identity)?.Recovery);
         }
         finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task CurrentWholeClipCheckpointDoesNotRestoreAfterSharedEdgeDeactivates()
+    {
+        var (inactive, active, row) = SharedKeyCase();
+        var (scope, _) = Scope(row["scope"]!);
+        var root = Directory.CreateTempSubdirectory("voxclip-whole-clip-identity-").FullName;
+        try
+        {
+            using (var session = new RewriteSession(new EditorViewModel(LengthenForWholeClip(active)), 0, 1, Envelope(), null, scope: scope))
+            {
+                var selection = await SelectWholeClipAsync(session);
+                WriteWholeClipCheckpoint(root, selection.Recovery);
+                Assert.Equal(selection.Recovery, selection.ReadCheckpoint(root)?.Recovery);
+            }
+            var checkpoint = Assert.Single(Directory.GetFiles(root, "*.draft", SearchOption.AllDirectories));
+            var contents = File.ReadAllBytes(checkpoint);
+
+            using var reopened = new RewriteSession(new EditorViewModel(LengthenForWholeClip(inactive)), 0, 1, Envelope(), null, scope: scope);
+            ConfigureWholeClipRecovery(reopened, root);
+            Assert.True(reopened.CanRestoreWholeClip);
+            await reopened.RestoreWholeClipAsync();
+
+            Assert.Null(reopened.WholeClipVoice);
+            Assert.Equal(checkpoint, Assert.Single(Directory.GetFiles(root, "*.draft", SearchOption.AllDirectories)));
+            Assert.Equal(contents, File.ReadAllBytes(checkpoint));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private static Project LengthenForWholeClip(Project project)
+    {
+        const int scale = 5;
+        var transcript = project.Transcript!;
+        var words = transcript.Words.Select(word => word with
+            { Start = word.Start * scale, End = word.End * scale, RawStart = word.RawStart * scale, RawEnd = word.RawEnd * scale }).ToArray();
+        return project with
+        {
+            Media = project.Media with { Source = project.Media.Source with { DurationSeconds = project.Media.Source.DurationSeconds * scale } },
+            Transcript = transcript with { Words = words, DurationSeconds = transcript.DurationSeconds * scale },
+            Edits = project.Edits with { CutEdges = project.Edits.CutEdges!.ToDictionary(edge => edge.Key, edge => edge.Value * scale) },
+        };
+    }
+
+    private static async Task<WholeClipSelection> SelectWholeClipAsync(RewriteSession session)
+    {
+        var recordId = Guid.NewGuid().ToString("D");
+        var generation = new RewriteGeneration(new UnusedRunner(), _ => Task.FromResult(new RewriteGenerationChoices([new(recordId, "My voice")], [])),
+            (_, _, _, _) => Task.FromResult<VoiceLabTakeInput?>(null), _ => Task.FromResult(true), _ => Task.FromResult<decimal?>(null),
+            () => session.GenerationIsCurrent, action => { action(); return Task.CompletedTask; });
+        session.ConfigureGeneration(generation);
+        await generation.DiscoverAsync();
+        return Assert.IsType<WholeClipSelection>(session.BuildWholeClipSelection(WholeClipIntent.Revoice));
+    }
+
+    private static void ConfigureWholeClipRecovery(RewriteSession session, string root) =>
+        session.ConfigureWholeClip((_, _, _) => throw new InvalidOperationException("No paid work should be sent."),
+            (id, key) => WholeClipVoiceCheckpoint.ReadLatest(root, id, key), _ => { }, (_, _, _, _) => Task.CompletedTask);
+
+    private static void WriteWholeClipCheckpoint(string root, WholeClipVoiceRecovery info)
+    {
+        var draft = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/voice-lab/passage-render-v3.voxclip"));
+        var segment = Assert.Single(draft.VoiceLab.Segments) with { Id = Guid.NewGuid().ToString("D") };
+        draft = draft with { VoiceLab = draft.VoiceLab with { Segments = [segment] } };
+        WholeClipVoiceCheckpoint.Keep(root, new(draft, [segment.Id], 1.25m) { Recovery = info });
     }
 
     [Fact]
