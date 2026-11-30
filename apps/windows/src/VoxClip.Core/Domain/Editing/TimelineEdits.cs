@@ -70,9 +70,9 @@ public abstract record TimelineEdit
     /// <summary>Change a gain point's position and level.</summary>
     /// <param name="Item">Sound or music segment.</param>
     /// <param name="From">Existing point's item-local time.</param>
-    /// <param name="ToSource">Requested position in source seconds.</param>
+    /// <param name="ToSource">Requested position in source seconds, or null to keep the existing local time.</param>
     /// <param name="Db">Relative gain in dB.</param>
-    public sealed record MoveGainPoint(TimelineItemId Item, double From, double ToSource, double Db) : TimelineEdit;
+    public sealed record MoveGainPoint(TimelineItemId Item, double From, double? ToSource, double Db) : TimelineEdit;
     /// <summary>Remove an envelope point.</summary>
     /// <param name="Item">Sound or music segment.</param>
     /// <param name="At">Existing point's item-local time.</param>
@@ -487,7 +487,7 @@ public static class TimelineEdits
             return result;
         }
 
-        private void GainPoint(TimelineItemId id, double? removing, (double Source, double Db)? adding)
+        private void GainPoint(TimelineItemId id, double? removing, (double? Source, double Db)? adding)
         {
             var item = Audio(id);
             var points = (item.Points ?? []).ToList();
@@ -496,11 +496,14 @@ public static class TimelineEdits
                 var original = Time(time);
                 var index = points.FindIndex(point => clock.Round(point.T) == original);
                 if (index < 0) throw new Refusal("Choose a volume keyframe.");
-                points.RemoveAt(index);
+                if (adding is { Source: null } level)
+                    points[index] = points[index] with { Db = Level(level.Db, -60, 12) };
+                else
+                    points.RemoveAt(index);
             }
-            if (adding is { } point)
+            if (adding is { Source: { } source } point)
             {
-                var position = Local(Time(point.Source), item);
+                var position = Local(Time(source), item);
                 if (position < 0 || position > Length(item, item.Span)) throw new Refusal("Place the keyframe inside the item.");
                 if (points.Any(point => clock.Round(point.T) == position)) throw new Refusal("There is already a volume keyframe here.");
                 if (points.Count >= ItemShape.MaximumGainPoints) throw new Refusal("An item can have up to 64 volume keyframes.");

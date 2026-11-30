@@ -1786,8 +1786,9 @@ struct EditorRenderSnapshot {
         seekPreview(edited: renderTimeline.mapTime(source), source: source, stop: stop.map(renderTimeline.mapEndTime))
     }
 
-    func seekPreview(edited: Double, source: Double, stop: Double? = nil, play: Bool = false) {
-        guard let origin = renderTimeline else { return }
+    func seekPreview(edited: Double, source: Double, on timeline: RenderTimeline? = nil,
+                     stop: Double? = nil, play: Bool = false) {
+        guard let origin = timeline ?? renderTimeline else { return }
         previewStop = nil
         seekIntent &+= 1
         let intent = seekIntent

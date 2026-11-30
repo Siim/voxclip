@@ -6,6 +6,7 @@ extension TimelineCanvasView {
         let visible = Dictionary(grouping: itemFragments, by: \.display.item.id)
         itemAXElements = itemAXElements.filter { visible[$0.key] != nil }
         itemAXEdges = itemAXEdges.filter { visible[$0.key] != nil }
+        itemAXKeyframes = itemAXKeyframes.filter { visible[$0.key] != nil }
         for lane in TimelineItemLane.allCases {
             let items = content.items.filter { $0.item.lane == lane && visible[$0.item.id] != nil }
             guard !items.isEmpty else { itemAXGroups.removeValue(forKey: lane); continue }
@@ -33,11 +34,53 @@ extension TimelineCanvasView {
                 children.append(element)
                 if item.movable, !item.item.hidden, model.capabilities.edit {
                     children += accessibleItemEdges(item, fragments: fragments, parent: group)
+                    children += accessibleKeyframes(item, fragments: fragments, parent: group)
+                } else {
+                    itemAXKeyframes.removeValue(forKey: id)
                 }
             }
             group.setAccessibilityChildren(children)
             itemAXGroups[lane] = group
         }
+    }
+
+    private func accessibleKeyframes(_ item: TimelineItemDisplay, fragments: [TimelineItemFragment], parent: NSAccessibilityElement) -> [TimelineSliderElement] {
+        let id = item.item.id, points = item.audio?.points ?? []
+        let previous = itemAXKeyframes[id] ?? [:]
+        var elements: [Int: TimelineSliderElement] = [:]
+        var frames: [Double: NSRect] = [:]
+        for fragment in fragments {
+            for point in fragment.volumePoints {
+                let target = NSRect(x: point.center.x - 5, y: point.center.y - 5, width: 10, height: 10)
+                let frame = target.intersection(itemClip)
+                if !frame.isEmpty { frames[point.gain.t] = frame }
+            }
+        }
+        var children: [TimelineSliderElement] = []
+        for (index, point) in points.enumerated() {
+            guard let frame = frames[point.t] else { continue }
+            let element = previous[index] ?? TimelineSliderElement()
+            element.setAccessibilityParent(parent)
+            element.setAccessibilityIdentifier("voxclip.timeline.item.\(id.value).keyframe.\(index)")
+            element.setAccessibilityFrameInParentSpace(frame)
+            element.setAccessibilityLabel("Volume keyframe \(index + 1) · \(item.title)")
+            element.setAccessibilitySelected(interaction.keyframeIsFocused(point, on: id))
+            element.read = { (point.db, -60...12, timelineKeyframeValue(point)) }
+            element.adjust = { [weak self] up in self?.interaction.adjustKeyframe(point, in: item, by: .decibels(up ? 1 : -1)) }
+            func action(_ title: String, _ adjustment: TimelineKeyframeAdjustment) -> NSAccessibilityCustomAction {
+                NSAccessibilityCustomAction(name: title) { [weak self] in
+                    MainActor.assumeIsolated { self?.interaction.adjustKeyframe(point, in: item, by: adjustment) ?? false }
+                }
+            }
+            element.setAccessibilityCustomActions([
+                action("Move one frame earlier", .frames(-1)), action("Move one frame later", .frames(1)),
+                action("Volume up 1 dB", .decibels(1)), action("Volume down 1 dB", .decibels(-1))
+            ])
+            elements[index] = element
+            children.append(element)
+        }
+        itemAXKeyframes[id] = elements
+        return children
     }
 
     private func adjustAccessibleItem(_ id: TimelineItemID, up: Bool) {

@@ -32,6 +32,7 @@ public sealed partial class TimelineView
     private readonly TextBlock itemReason = new() { FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly List<(Button Button, Func<TimelineEdit?> Edit, string Unavailable)> barCommands = [];
     private Project? barProject;
+    private TextBox? itemStartField;
     private TimelineItemId[] barSelection = [];
     private bool barEditable;
     private double barHead = double.NaN;
@@ -56,7 +57,7 @@ public sealed partial class TimelineView
         if (model is null || itemLayout is null || itemPlan is null || selectedItems.Count == 0)
         {
             // With no item selected the row holds the edit bar's range actions instead (issue #41).
-            itemBar.Visibility = Visibility.Collapsed; barSelection = []; barCommands.Clear();
+            itemBar.Visibility = Visibility.Collapsed; barSelection = []; barCommands.Clear(); itemStartField = null;
             itemBarHeight = RefreshEditBar() ? EditBarHeight : 0; return;
         }
         editBar.Visibility = Visibility.Collapsed;
@@ -65,11 +66,18 @@ public sealed partial class TimelineView
             RefreshItemActions(true); return;
         }
         barProject = model.Project; barSelection = selectedItems.ToArray(); barEditable = CanEditItems; barHead = double.NaN;
-        itemBar.Visibility = Visibility.Visible; itemFields.Children.Clear(); itemActions.Children.Clear(); barCommands.Clear();
+        itemBar.Visibility = Visibility.Visible; itemFields.Children.Clear(); itemActions.Children.Clear(); barCommands.Clear(); itemStartField = null;
         var items = barSelection.Select(id => itemLayout.Items.FirstOrDefault(item => item.Id == id)).OfType<TimelineItem>().ToArray();
         var single = items.Length == 1 ? items[0] : null;
         var editable = CanEditItems && items.All(TimelineItemEditing.Editable);
-        itemFields.Children.Add(BarLabel(single is not null ? TimelineItemDetails.Read(model.Project, model.Project.Edits.ActiveClipId, single).Title : $"{items.Length} items"));
+        var barName = single is not null ? TimelineItemEditing.OpenTarget(single.Id.Type) switch
+        {
+            TimelineItemEditor.FootagePlacement => $"{TimelineItemEditing.Name(single.Kind)} placement",
+            TimelineItemEditor.ZoomTiming => "Zoom timing",
+            _ => null
+        } : null;
+        AutomationProperties.SetName(itemBar, barName ?? "Selected timeline items");
+        itemFields.Children.Add(BarLabel(single is not null ? barName ?? TimelineItemDetails.Read(model.Project, model.Project.Edits.ActiveClipId, single).Title : $"{items.Length} items"));
         if (single is { Hidden: false } item && item.EditedIntervals.Count > 0)
         {
             var id = item.Id;
@@ -77,7 +85,8 @@ public sealed partial class TimelineView
             var start = item.SourceAnchor;
             var length = TimelineItemEditing.Length(item);
             var startEdited = item.EditedIntervals[0].Start;
-            Exact("Start", start, "s", editable && TimelineItemEditing.Connected(item), value => new TimelineEdit.Move([id], value));
+            itemStartField = Exact("Start", start, "s", editable && TimelineItemEditing.Connected(item), value => new TimelineEdit.Move([id], value));
+            if (barName is not null) AutomationProperties.SetName(itemStartField, $"{barName} start in seconds");
             itemFields.Children.Add(BarLabel(TimelineItemEditing.Word(model.Words, start)));
             Exact("Length", length, "s", editable, value => new TimelineEdit.Trim(id, TimelineEdge.End,
                 EndSource(startEdited + value, itemPlan)));
@@ -139,7 +148,7 @@ public sealed partial class TimelineView
 
     private TextBlock BarLabel(string label) => new() { Text = label, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Foreground = Brush("VcTextSecondaryBrush") };
 
-    private void Exact(string label, double value, string unit, bool editable, Func<double, TimelineEdit> edit)
+    private TextBox Exact(string label, double value, string unit, bool editable, Func<double, TimelineEdit> edit)
     {
         var original = value.ToString("0.###", CultureInfo.InvariantCulture);
         var field = new TextBox { Text = original, IsReadOnly = !editable, Width = 64, MinWidth = 0, Height = 30, MinHeight = 30, Padding = new(4, 2, 4, 2) };
@@ -161,6 +170,7 @@ public sealed partial class TimelineView
         };
         field.LostFocus += (_, _) => CommitField();
         itemFields.Children.Add(BarLabel(label)); itemFields.Children.Add(field); itemFields.Children.Add(BarLabel(unit));
+        return field;
     }
 
     private void AddCommand(string label, Func<TimelineEdit?> edit, string help)
@@ -233,7 +243,8 @@ public sealed partial class TimelineView
         var full = TimelineItemEditing.Label(hit.Item, hit.Details, hit.Item.AxisIntervals.FirstOrDefault().Start, hit.Item.AxisIntervals.LastOrDefault().End, selected);
         AutomationProperties.SetName(nodes.Item, full);
         AutomationProperties.SetName(nodes.Start, name + " start"); AutomationProperties.SetName(nodes.End, name + " end");
-        AutomationProperties.SetHelpText(nodes.Item, TimelineItemEditing.Help);
+        AutomationProperties.SetHelpText(nodes.Item, TimelineItemEditing.Help + (hit.Details.Points is { Count: > 0 }
+            ? " Tab selects a volume keyframe. Comma and period move it one frame. Ctrl+Shift+Equals and Ctrl+Shift+Minus adjust its level." : ""));
         AutomationProperties.SetHelpText(nodes.Start, "Trim start one word with Left or Right. Trim to playhead: Ctrl+Shift+[.");
         AutomationProperties.SetHelpText(nodes.End, "Trim end one word with Left or Right. Trim to playhead: Ctrl+Shift+].");
         var writable = CanEditItems && TimelineItemEditing.Editable(hit.Item) && model?.Words.Count > 0;
@@ -248,6 +259,86 @@ public sealed partial class TimelineView
         {
             Canvas.SetLeft(peer, x); Canvas.SetTop(peer, hit.Rect.Top); peer.Width = width; peer.Height = hit.Rect.Height; peer.Refresh();
         }
+    }
+
+    private void PlaceKeyframePeers()
+    {
+        var visible = new HashSet<(TimelineItemId, int)>();
+        if (model is not null && itemPlan is { } placement && selectedItems.Count == 1)
+        {
+            var id = selectedItems[0];
+            var hits = itemHits.Where(hit => hit.Item.Id == id && !hit.Item.Hidden).ToArray();
+            if (hits.FirstOrDefault() is { Details.Points: { Count: > 0 } points })
+                for (var index = 0; index < points.Count; index++)
+                {
+                    var point = points[index];
+                    var hit = hits.FirstOrDefault(hit =>
+                    {
+                        var x = AudioX(hit, point.T);
+                        return hit.Rect.Left <= x && x <= hit.Rect.Right;
+                    });
+                    if (hit is null) continue;
+                    var key = (id, index);
+                    visible.Add(key);
+                    if (!keyframeNodes.TryGetValue(key, out var nodes))
+                    {
+                        nodes = (KeyframeControl(id, index, "Time", "time in seconds"), KeyframeControl(id, index, "Level", "level in decibels"));
+                        keyframeNodes.Add(key, nodes);
+                    }
+                    var left = AudioX(hit, point.T) - 4;
+                    var top = VolumeY(hit, hit.Details.Level + point.Db) - 4;
+                    var canSet = CanEditItems && TimelineItemEditing.Editable(hit.Item);
+                    var fps = model.TimelineFrameRate;
+                    Place(nodes.Time, left, new(0, TimelineItemEditing.Length(hit.Item), point.T, 1 / fps, $"{point.T:0.###} seconds"),
+                        canSet ? time => Change(TimelineItemEditing.SetKeyframe(hit.Item, placement, point, time, point.Db)) : null);
+                    Place(nodes.Level, left + 4, new(-60, 12, point.Db, 1, $"{point.Db:0.#} dB"),
+                        canSet ? db => Change(TimelineItemEditing.SetKeyframeLevel(hit.Item, point, db)) : null);
+
+                    void Change(TimelineEdit.MoveGainPoint edit)
+                    {
+                        selectedGainPoint = point;
+                        CommitKeyframe(hit.Item, hit.Details, edit);
+                    }
+
+                    void Place(TimelineRangeControl control, double leftEdge, TimelineRange range, Action<double>? change)
+                    {
+                        control.Read = () => range;
+                        control.Set = change;
+                        Canvas.SetLeft(control, leftEdge); Canvas.SetTop(control, top);
+                        control.Refresh();
+                    }
+                }
+        }
+        foreach (var key in keyframeNodes.Keys.Where(key => !visible.Contains(key)).ToArray())
+        {
+            var nodes = keyframeNodes[key];
+            itemPeers.Children.Remove(nodes.Time); itemPeers.Children.Remove(nodes.Level);
+            keyframeNodes.Remove(key);
+        }
+    }
+
+    private TimelineRangeControl KeyframeControl(TimelineItemId id, int index, string dimension, string name)
+    {
+        var control = new TimelineRangeControl($"Volume keyframe {index + 1} {name}")
+        {
+            Width = 4, Height = 8, UseSystemFocusVisuals = false
+        };
+        AutomationProperties.SetAutomationId(control, $"Timeline.Item.{id.Type}.{id.Value}.Keyframe.{index}.{dimension}");
+        control.GotFocus += (_, _) =>
+        {
+            var points = itemHits.FirstOrDefault(hit => hit.Item.Id == id)?.Details.Points;
+            if (points is null || index >= points.Count || selectedGainPoint == points[index]) return;
+            selectedGainPoint = points[index]; RedrawItems();
+        };
+        control.KeyDown += (_, args) =>
+        {
+            if (args.Key is not (VirtualKey.Left or VirtualKey.Right) || control.Set is null || InputState.Down(VirtualKey.Control) || InputState.Down(VirtualKey.Menu)) return;
+            var range = control.Read();
+            control.Set(Math.Clamp(range.Value + (args.Key == VirtualKey.Right ? range.SmallChange : -range.SmallChange), range.Minimum, range.Maximum));
+            args.Handled = true;
+        };
+        itemPeers.Children.Add(control);
+        return control;
     }
 
     private TimelineRange ReadItemRange(TimelineItemId id, TimelineEdge? edge)

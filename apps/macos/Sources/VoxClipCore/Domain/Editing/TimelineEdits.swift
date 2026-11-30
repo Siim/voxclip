@@ -15,6 +15,7 @@ public enum TimelineEdit: Sendable {
     case addGainPoint(item: TimelineItemID, atSource: Double, db: Double)
     case dipGain(item: TimelineItemID, fromSource: Double, toSource: Double, byDb: Double)
     case moveGainPoint(item: TimelineItemID, from: Double, toSource: Double, db: Double)
+    case moveGainPointOnItem(item: TimelineItemID, from: Double, to: Double, db: Double)
     case removeGainPoint(item: TimelineItemID, at: Double)
     case slip(item: TimelineItemID, bySeconds: Double)
     case setLoop(item: TimelineItemID, Bool)
@@ -158,13 +159,16 @@ private struct TimelineReducer {
             if gain != project.music[index].gainDb { project.music[index].gainDb = gain }
             return "Change volume"
         case .addGainPoint(let id, let source, let db):
-            try gainPoint(id, removing: nil, adding: (source, db))
+            try gainPoint(id, removing: nil, adding: (.source(source), db))
             return "Add volume keyframe"
         case .dipGain(let id, let from, let to, let db):
             try dipGain(id, from: from, to: to, by: db)
             return "Dip volume"
         case .moveGainPoint(let id, let from, let source, let db):
-            try gainPoint(id, removing: from, adding: (source, db))
+            try gainPoint(id, removing: from, adding: (.source(source), db))
+            return "Move volume keyframe"
+        case .moveGainPointOnItem(let id, let from, let position, let db):
+            try gainPoint(id, removing: from, adding: (.local(position), db))
             return "Move volume keyframe"
         case .removeGainPoint(let id, let at):
             try gainPoint(id, removing: at, adding: nil)
@@ -403,7 +407,9 @@ private struct TimelineReducer {
         return result
     }
 
-    mutating func gainPoint(_ id: TimelineItemID, removing oldTime: Double?, adding point: (Double, Double)?) throws {
+    private enum GainPointPosition { case source(Double), local(Double) }
+
+    private mutating func gainPoint(_ id: TimelineItemID, removing oldTime: Double?, adding point: (GainPointPosition, Double)?) throws {
         let item = try audio(id)
         var points = item.points ?? []
         if let oldTime {
@@ -412,8 +418,21 @@ private struct TimelineReducer {
             points.remove(at: index)
         }
         if let point {
-            let position = local(try time(point.0), for: item)
-            guard position >= 0, position <= length(item, item.span) else { throw TimelineEditRefusal("Place the keyframe inside the item.") }
+            let offset: Double
+            switch point.0 {
+            case .source(let source): offset = local(try time(source), for: item)
+            case .local(let value): offset = value
+            }
+            let position = try time(offset)
+            let sampleRate = clock.plan.sampleRate
+            let targetSamples = offset * sampleRate
+            let targetSample = targetSamples.rounded(.toNearestOrAwayFromZero)
+            let edgeSample = (length(item, item.span) * sampleRate).rounded(.toNearestOrAwayFromZero)
+            let roundoff = 2 * edgeSample.ulp
+            guard targetSample >= 0, targetSample <= edgeSample,
+                  targetSamples >= -roundoff, targetSamples <= edgeSample + roundoff else {
+                throw TimelineEditRefusal("Place the keyframe inside the item.")
+            }
             guard !points.contains(where: { clock.round($0.t) == position }) else { throw TimelineEditRefusal("There is already a volume keyframe here.") }
             guard points.count < ItemShape.maximumGainPoints else { throw TimelineEditRefusal("An item can have up to 64 volume keyframes.") }
             points.append(.init(t: position, db: try level(point.1, range: -60...12)))
