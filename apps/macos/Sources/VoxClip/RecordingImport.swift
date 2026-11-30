@@ -121,16 +121,19 @@ extension EditorModel {
         if isCurrent { recordingMediaRevision &+= 1 }
         let revision = recordingMediaRevision
         let previous = recordingIdentityCache
-        let (resolutions, cache) = await Task.detached(priority: .utility) { [checking] in
-            var cache = RecordingIdentityCache()
-            var resolved: [String: RecordingMediaResolution] = [:]
-            for reference in inputs.references where resolved[reference.contentKey] == nil {
-                resolved[reference.contentKey] = JSONProjectStore.resolveRecording(reference, beside: inputs.primary, projectURL: inputs.projectURL) { url, reference in
-                    cache.check(url, reference, reusing: previous, checking: checking)
+        let result: ([String: RecordingMediaResolution], RecordingIdentityCache) = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                var cache = RecordingIdentityCache()
+                var resolved: [String: RecordingMediaResolution] = [:]
+                for reference in inputs.references where resolved[reference.contentKey] == nil {
+                    resolved[reference.contentKey] = JSONProjectStore.resolveRecording(reference, beside: inputs.primary, projectURL: inputs.projectURL) { url, reference in
+                        cache.check(url, reference, reusing: previous, checking: checking)
+                    }
                 }
+                continuation.resume(returning: (resolved, cache))
             }
-            return (resolved, cache)
-        }.value
+        }
+        let (resolutions, cache) = result
         if isCurrent, !Task.isCancelled, !isLeaving, revision == recordingMediaRevision, inputs == recordingMediaInputs {
             recordingIdentityCache = cache
             publishRecordingMedia(resolutions, inputs: inputs)
