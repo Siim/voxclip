@@ -29,7 +29,7 @@ struct RewriteTakeCurrencyTests {
     }
 
     @Test func casesHaveTheirSchemaAndCount() {
-        #expect(Swift.Set(raw.keys) == ["schema", "caseCount", "project", "base", "cases"])
+        #expect(Swift.Set(raw.keys) == ["schema", "caseCount", "project", "base", "cases", "sharedKeyCase"])
         #expect(cases.schema == "voxclip-voice-take-identity/1" && cases.caseCount == 37 && cases.cases.count == cases.caseCount)
         #expect(Swift.Set(cases.cases.map(\.id)).count == cases.caseCount)
     }

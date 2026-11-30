@@ -23,6 +23,7 @@
 // (setPauseThreshold has no caller), so no app path puts a cut pause at a keyed boundary. Validation accepts any value in
 // (0, 10], so a project file written outside the apps with a threshold under 0.2 s could; this check does not cover that.
 import * as ce from './cutedges.mjs'
+import { ACTIVE_IDENTITY_PREFIX, activeCutEdges, cutIdentity, isCurrent } from './voice-take-identity.mjs'
 
 const SETUPS = [
   // 48 kHz: touching words with one 0.04 s gap; every word edge falls on a whole sample.
@@ -73,7 +74,7 @@ const DURATION = 3
  */
 export function holdSelfCheck({ buildMediaEditPlan, clipTimes, toReferenceSegments, stableByStart }) {
   let steps = 0
-  const misses = [], shared = [], holds = new Map()
+  const misses = [], activeMisses = [], shared = [], holds = new Map()
   for (const { rate, words: raw } of SETUPS) {
     const words = raw.map(([id, start, end]) => ({ id, start, end })), n = words.length
     const index = new Map(words.map((word, i) => [word.id, i]))
@@ -105,13 +106,14 @@ export function holdSelfCheck({ buildMediaEditPlan, clipTimes, toReferenceSegmen
       plans.set(key, result)
       return result
     }
-    const identity = ([lo, hi], cut, edges) => words.map((word, i) => {
-      const inside = i >= lo && i <= hi
-      return (inside && cut.has(word.id) ? 'x' : '') + (inside || (i - 1 >= lo && i - 1 <= hi) ? edges[word.id] ?? '' : '')
-    }).join(',')
     // What a scope's identity and plan are in one state, compared across a step.
-    const read = (scope, cut, edges) => [identity(scope, cut, edges), planned(scope, cut, edges)]
-    const missed = ([id, plan], [nextId, nextPlan]) => (id !== nextId) !== (plan !== nextPlan)
+    const read = (scope, cut, edges) => {
+      const plan = keys => planned(scope, cut, keys)
+      const active = activeCutEdges(edges, plan)
+      return [cutIdentity(words, scope, cut, edges), plan(edges), ACTIVE_IDENTITY_PREFIX + cutIdentity(words, scope, cut, active)]
+    }
+    const missed = ([id, plan], [nextId, nextPlan, nextActive]) => !isCurrent(id, nextId, nextActive) !== (plan !== nextPlan)
+    const activeMissed = ([, plan, id], [nextId, nextPlan, nextActive]) => !isCurrent(id, nextId, nextActive) !== (plan !== nextPlan)
     // One commit toggling `toggled`: seat the boundaries it changed unless frozen, then normalize with `freeze` held.
     const commit = (freeze, seatAt, cut, next, edges, toggled) => {
       const changed = new Set([toggled]), boundaries = ce.changed(words, cut, next), seated = {}
@@ -144,6 +146,8 @@ export function holdSelfCheck({ buildMediaEditPlan, clipTimes, toReferenceSegmen
           const path = () => [...route, (next.has(toggled.id) ? 'cut ' : 'restore ') + toggled.id]
           scopes.forEach((scope, s) => {
             const now = read(scope, next, after), ownNow = own && read(scope, next, ownAfter[s])
+            if (own && activeMissed(ownBefore[s], ownNow)) activeMisses.push(describe(scope, seatAt, path(), own[s]) + ' (held alone)')
+            if (activeMissed(before[s], now)) activeMisses.push(describe(scope, seatAt, path(), edges))
             if (own && missed(ownBefore[s], ownNow)) misses.push(describe(scope, seatAt, path(), own[s]) + ' (held alone)')
             if (own && !seatAt && before[s][0] === ownBefore[s][0] && now[0] !== ownNow[0]) holds.set(layout, (holds.get(layout) ?? 0) + 1)
             if (!missed(before[s], now)) return
@@ -170,5 +174,5 @@ export function holdSelfCheck({ buildMediaEditPlan, clipTimes, toReferenceSegmen
       }
     }
   }
-  return { steps, misses, shared, holds }
+  return { steps, misses, activeMisses, shared, holds }
 }
