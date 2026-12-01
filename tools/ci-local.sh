@@ -327,7 +327,9 @@ deps() {
 }
 
 count_tests() {
+  # Strip colour codes first: the xUnit runner can colour its summary line even when it writes to a log file.
   awk '
+    { gsub(/\033\[[0-9;]*m/, "") }
     /Test run with [0-9]+ test/ { for (field = 1; field < NF; field++) if ($field == "with") swift += $(field + 1) }
     $1 == "Executed" { xctest = $2 }
     $1 == "Ran" && $3 ~ /^tests?$/ { python += $2 }
