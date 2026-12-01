@@ -1857,12 +1857,9 @@ extension EditorModel {
         #endif
     }
 
-    func registerUndo(_ snapshot: EditorUndoSnapshot, name: String, restoresRecordingScope: Bool = false,
-                      rewriteFinish: RewriteFinishUndo? = nil) {
+    func registerUndo(_ snapshot: EditorUndoSnapshot, name: String, restoresRecordingScope: Bool = false) {
         undoManager?.registerUndo(withTarget: self) { model in
-            let redoFinish = rewriteFinish?.closeForRedo() == true
-            model.replace(snapshot.resolved, name: name, restoringSnapshot: true, restoresRecordingScope: restoresRecordingScope,
-                          rewriteFinish: rewriteFinish?.inverse)
+            model.replace(snapshot.resolved, name: name, restoringSnapshot: true, restoresRecordingScope: restoresRecordingScope)
             if let history = model.seriesLookHistory {
                 let restored = snapshot.seriesID == history.id ? snapshot.looks : []
                 for look in history.active where !restored.contains(where: { $0 === look }) { look.updateReview?(false) }
@@ -1871,8 +1868,6 @@ extension EditorModel {
                     if let after = look.after { look.updateReview?(look.hasColor(after, in: model.project)) }
                 }
             }
-            if redoFinish { rewriteFinish?.saveDraft(after: model.project) }
-            rewriteFinish?.reopenAfterUndo()
         }
         undoManager?.setActionName(name)
     }

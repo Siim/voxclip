@@ -3973,7 +3973,6 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         let fixture = try await fixture(); defer { try? FileManager.default.removeItem(at: fixture.root) }
         let (editor, session) = session(fixture); defer { editor.close() }
         installReview(session, fixture: fixture, withFreeChanges: true)
-        session.takePlanOrdinals = [3, 4, 5]
         let original = editor.project
         #expect(!editor.document.isDocumentEdited)
         let undo = UndoManager(); undo.groupsByEvent = false; editor.undoManager = undo
@@ -3982,8 +3981,6 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(fixture.plan.audition.isPlaying)
         try chooseSourceDuration(fixture.plan)
         session.showProposal()
-        let beforeUse = session.task.state
-        let beforeUseTitle = try #require(session.task.footer.primary?.title)
         #expect(session.task.footer.primary?.id == "useTakes")
         undo.beginUndoGrouping()
         #expect(session.task.pressReturn(command: true))
@@ -4013,27 +4010,11 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(ViewerSection.tag(for: editor, standIn: false) == .aiVoice)
         #expect(editor.undoVoiceRewrite())
         #expect(editor.project == original && editor.currentVoiceFeedback == nil && !undo.canUndo)
-        #expect(editor.openRewrite?.task.state == beforeUse)
-        #expect(editor.openRewrite?.task.footer.primary?.title == beforeUseTitle)
         #expect(!editor.document.isDocumentEdited)
         #expect(!editor.containsAISpeech(clipID: nil) && !editor.voiceRewriteToastVisible)
         undo.redo()
         #expect(editor.project.voiceLab.segments.count == 3 && editor.currentVoiceFeedback == nil)
-        #expect(editor.openRewrite == nil)
         #expect(editor.document.isDocumentEdited)
-        let stub = ScopeStub { _ in [] }
-        editor.app.connectorOverride = { _ in stub }
-        editor.app.providerKeyStoreOverride = DirectorFixtureKeys()
-        editor.app.connectorConsentOverride = { _, _, _ in true }
-        editor.app.settings.values["llm.connector"] = .string("ollama")
-        editor.app.settings.values["llm.model.ollama"] = .string("fixture-local")
-        editor.waveform = WaveformData(fine: fixture.envelope.levels)
-        editor.runRewrite(scope: session.rewriteScope)
-        await editor.rewriteOpenTask?.value
-        let reopened = try #require(editor.openRewrite, "\(editor.rewriteNotice ?? editor.lastAnnouncement)")
-        await reopened.actionTask?.value
-        let requests = await stub.requests.count
-        #expect(reopened.task.headline.text == "Already revoiced" && requests == 0)
     }
 
     @Test func stalePublicationNeverShowsSuccessOrRegistersUndo() async throws {

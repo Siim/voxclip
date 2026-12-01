@@ -11,8 +11,7 @@ extension EditorModel {
     /// Commits all included takes, cuts and fixes through one native project-snapshot undo transaction.
     func applyVoiceLab(_ segments: [VoiceLabSegment], assets: [VoiceLabAsset], voice: VoiceLabVoiceReference?,
                       scope: RewriteScope, localCommands: [EditCommand] = [], videoAssets: [VoiceLabVideoAsset] = [],
-                      wholeClip: WholeClipRevoiceRecord? = nil, replacing replacement: RewriteReplacement? = nil,
-                      rewriteFinish: RewriteFinishUndo? = nil) throws {
+                      wholeClip: WholeClipRevoiceRecord? = nil, replacing replacement: RewriteReplacement? = nil) throws {
         let output: VoiceLabOutputScope
         let words: DirectorScope
         switch scope {
@@ -38,7 +37,7 @@ extension EditorModel {
             changed.voiceLab.wholeClipRevoices = (changed.voiceLab.wholeClipRevoices ?? []) + [wholeClip]
             try VoiceLabProject.validate(changed)
         }
-        replace(changed, name: wholeClip == nil && replacement == nil ? words.title : "Revoice Whole Clip", rewriteFinish: rewriteFinish)
+        replace(changed, name: wholeClip == nil && replacement == nil ? words.title : "Revoice Whole Clip")
     }
 
     /// Whether these takes would go into the project as Use puts them, without changing it: how Use finds the phrase
