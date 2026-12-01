@@ -239,6 +239,50 @@ struct RewriteTakeCurrencyTests {
         #expect(session.takePlan === plan && !plan.isRetired)
     }
 
+    @Test @MainActor func onlyIncludedPhrasesMakePaidTakesStaleAfterBridgeCorrections() async throws {
+        let original = try project(applying: [])
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        app.settings.values["voiceLab.enabled"] = .bool(true)
+        app.settings.values["voiceLab.betaNoticeAccepted"] = .bool(true)
+        app.settings.values["voiceLab.providerConsent.elevenlabs"] = .bool(true)
+        await app.shell.attachForTesting(VoxClipDocument(project: original, demo: true), selection: .fullTake)
+        let editor = try #require(app.shell.editor)
+        defer { editor.close(); try? FileManager.default.removeItem(at: root) }
+        editor.mediaResolved = true
+        editor.refresh()
+        let session = RewriteSession(editor: editor, scope: .selection(2...6),
+            envelope: AudioEnvelope(sampleRate: 48_000, levels: Array(repeating: 0.01, count: 10_000)), connector: nil)
+        editor.rewrite = session
+        try session.receivePassage("tomorrow we shipped uh our")
+        session.finishRun(seconds: 1)
+        let review = try #require(session.review)
+        try #require(review.voiceHunks.count == 2)
+        try #require(review.voiceHunks[0].window?.leftBridgeWordIds.contains("w2") == true)
+        try #require(review.voiceHunks[1].window?.rightBridgeWordIds.contains("w8") == true)
+        let changes = try #require(session.ownProposal).changes.filter { $0.kind == .voice }
+        try #require(changes.count == 2)
+        session.leaveOutChange(changes[1].ordinal)
+        try DebugRewriteGeneration.install("ready", in: session)
+        session.takePlanReview = review
+        let plan = try #require(session.takePlan)
+        try #require(session.takePlanOrdinals == [changes[0].ordinal] && session.paidTakeCount > 0)
+
+        let before = editor.project
+        var moved: [Bool] = []
+        for (word, correction) in [("w8", "tool."), ("w2", "well,")] {
+            var corrected = before
+            corrected.edits.corrections[word] = correction
+            try #require(session.voiceIdentity(corrected) == session.voiceIdentity(before))
+            editor.replace(corrected, name: "Correct bridge word", restoringSnapshot: true)
+            await session.reviewing?.value
+            try #require(session.takePlan === plan && !plan.isRetired)
+            moved.append(session.takeWindowsMoved)
+        }
+        #expect(moved == [false, true])
+    }
+
     @Test(arguments: ["passage-project", "lipsync-render-v3"])
     func existingPaidProjectsReopenUnchanged(_ name: String) throws {
         let data = try Data(contentsOf: shared.appendingPathComponent("fixtures/voice-lab/\(name).voxclip"))

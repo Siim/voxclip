@@ -1408,7 +1408,7 @@ struct RewriteChange: Equatable, Sendable {
         }
         rebuildReview(baseline.hunks, inputs: reviewInputs(for: next, transcript: Self.corrected(next))) { [self] built in
             guard plan === takePlan, !plan.isRetired else { return }
-            followTakeWindows(moved: !((try? built.get())?.makesTheSameTakes(as: baseline) ?? false))
+            followTakeWindows(moved: !((try? built.get())?.makesTheSameTakes(as: baseline, including: takePlanOrdinals) ?? false))
         }
     }
     /// Moves the session on to `next`, past an edit outside the scope, which never waits for Core (impl-plan §3.1). A
@@ -1438,7 +1438,7 @@ struct RewriteChange: Equatable, Sendable {
             case .success(let fresh):
                 review = fresh; problem = ""
                 if kept != nil {
-                    followTakeWindows(moved: !(takePlanReview.map(fresh.makesTheSameTakes) ?? false))
+                    followTakeWindows(moved: !(takePlanReview.map { fresh.makesTheSameTakes(as: $0, including: takePlanOrdinals) } ?? false))
                 } else if requote || previous.map({ !fresh.makesTheSameTakes(as: $0) }) ?? true { generation?.inputsChanged() }
             case .failure(let error):
                 review = nil; problem = reported(error, stage: "review")

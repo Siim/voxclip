@@ -34,8 +34,16 @@ struct RewriteReview: Sendable {
     let summary: VoiceLabDiffSummaryResult?
 
     /// Takes are made from each voice change's window and patch text, so takes made for `other` fit this review too.
-    func makesTheSameTakes(as other: RewriteReview) -> Bool {
-        voiceHunks.map(\.window) == other.voiceHunks.map(\.window) && voiceHunks.map(\.patchText) == other.voiceHunks.map(\.patchText) && voiceHunks.map { $0.hunk.audioTags } == other.voiceHunks.map { $0.hunk.audioTags }
+    func makesTheSameTakes(as other: RewriteReview, including ordinals: [Int]? = nil) -> Bool {
+        func selected(_ review: RewriteReview) -> [RewriteHunkReview?] {
+            guard let ordinals else { return review.voiceHunks.map(Optional.some) }
+            let voiceOrdinals = review.hunks.enumerated().compactMap { index, hunk in hunk.kind == .voice ? index + 1 : nil }
+            let byOrdinal = Dictionary(uniqueKeysWithValues: zip(voiceOrdinals, review.voiceHunks))
+            return ordinals.map { byOrdinal[$0] }
+        }
+        return selected(self).elementsEqual(selected(other)) { before, after in
+            before?.window == after?.window && before?.patchText == after?.patchText && before?.hunk.audioTags == after?.hunk.audioTags
+        }
     }
 
     static func build(_ hunks: [VoiceLabDiffHunk], _ inputs: Inputs) throws -> RewriteReview {
