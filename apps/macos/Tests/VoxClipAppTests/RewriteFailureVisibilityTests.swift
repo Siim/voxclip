@@ -75,6 +75,7 @@ private actor RewriteFailureRunner: ProcessRunner {
         app.settings.values["llm.model.claude-code"] = .string("opus")
         app.settings.values["voiceLab.enabled"] = .bool(false)
         var fixture = try DemoEditing.loadFixture(shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip"))
+        fixture.id = UUID().uuidString.lowercased()
         if clip {
             let words = try #require(fixture.transcript?.words)
             fixture.edits.clips = [ClipRange(id: "failure-clip", startWordId: words[0].id, endWordId: words[5].id)]
