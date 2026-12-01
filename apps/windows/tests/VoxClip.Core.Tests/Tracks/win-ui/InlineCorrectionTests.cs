@@ -310,6 +310,6 @@ public sealed class InlineCorrectionTests
     }
 
     private static string AppSource(string path) =>
-        File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App", path));
+        File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.WinUI", path));
 }
 #endif

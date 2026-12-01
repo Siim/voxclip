@@ -271,7 +271,7 @@ that keeps its executable open for three seconds, plus failure-path fixtures.
   The corresponding-source archive contains the release commit's recipe, pin,
   build notes, original source/build-tool archives and selected AMF subset.
   See `doc/release.md` section 3.3 for the staging and archive contract.
-- `src/VoxClip.App/Assets/VoxClip.ico` must exist for production packaging.
+- `src/VoxClip.WinUI/Assets/VoxClip.ico` must exist for production packaging.
 - The repository has no `.config/dotnet-tools.json`. The root `CHANGELOG.md`
   exists, and production requires its section for the current version, which is
   passed to Velopack as release notes. A repository local-tool manifest remains an

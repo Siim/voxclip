@@ -13,7 +13,7 @@ $receipt=Join-Path $DataRoot 'windows-runtime-agreement.txt'
 if(-not (Test-Path -LiteralPath $receipt) -or (Get-Content -LiteralPath $receipt -TotalCount 1) -cne 'format=voxclip-windows-runtime-agreement/2'){throw 'Accept the bundled Windows runtime terms explicitly in this isolated data root before the walk (a format-2 receipt; roots accepted before 2026-10-31 must accept again).'}
 $env:VOXCLIP_SHARED_DIR=Join-Path $root 'shared'
 $platform=if($RuntimeIdentifier -eq 'win-arm64'){'ARM64'}else{'x64'}
-$exe=Join-Path $root "apps\windows\src\VoxClip.App\bin\$platform\Debug\net10.0-windows10.0.26100.0\$RuntimeIdentifier\VoxClip.exe"
+$exe=Join-Path $root "apps\windows\src\VoxClip.WinUI\bin\$platform\Debug\net10.0-windows10.0.26100.0\$RuntimeIdentifier\VoxClip.exe"
 $started=[DateTime]::UtcNow
 $owned=@{}
 $result=[ordered]@{homeRenderedSelfCheck=$false; homeLaunch=$false; editorRenderedSelfCheck=$false; editorUiAObserved=$false; editorScreenshotCaptured=$false; normalOpen=$false; paneRows=$false; keyboardClip=$false; correctionTextIsolated=$false; clipRowScope=$false; paneShortcuts=$false; escapeFullTake=$false; f6Order=$false; homeKeepsEditor=$false; findAction=$false; compactPane=$false; sameWindowReopen=$false; noArgumentReactivation=$false; fileActivationAfterNoArgument=$false; keyboardWalk=$false; providerDispatched=$false; exportStarted=$false}

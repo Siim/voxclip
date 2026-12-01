@@ -513,21 +513,21 @@ public sealed class ReleaseAssemblyInspectionTests
     {
         var root = Root;
         DocumentKind Kind(string path) => Rules.Classify(path, root).Kind;
-        Assert.Equal(DocumentKind.HandWritten, Kind(Path.Combine(root, "apps/windows/src/VoxClip.App/App.xaml.cs")));
-        Assert.Equal(DocumentKind.HandWritten, Kind("/_/apps/windows/src/VoxClip.App/App.xaml.cs"));
+        Assert.Equal(DocumentKind.HandWritten, Kind(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/App.xaml.cs")));
+        Assert.Equal(DocumentKind.HandWritten, Kind("/_/apps/windows/src/VoxClip.WinUI/App.xaml.cs"));
         Assert.Equal(DocumentKind.Unrecognized, Kind("/_/src/SomePackage/Library.cs"));
-        Assert.Equal(DocumentKind.BuildOutput, Kind(Path.Combine(root, "apps/windows/src/VoxClip.App/obj/x64/Release/net10.0-windows10.0.26100.0/win-x64/Pages/EditorPage.g.cs")));
+        Assert.Equal(DocumentKind.BuildOutput, Kind(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/obj/x64/Release/net10.0-windows10.0.26100.0/win-x64/Pages/EditorPage.g.cs")));
         Assert.Equal(DocumentKind.BuildOutput, Kind(Path.Combine(root, "apps/windows/tests/VoxClip.App.TypeCheck/obj/Release/net10.0-windows10.0.26100.0/Generated.g.cs")));
         Assert.Equal(DocumentKind.ToolchainGenerator, Kind(Path.Combine(root,
             "apps/windows/src/VoxClip.Core/obj/x64/Release/net10.0/System.Text.Json.SourceGeneration/System.Text.Json.SourceGeneration.JsonSourceGenerator/ProjectJsonContext.g.cs")));
         Assert.Equal(DocumentKind.ToolchainGenerator, Kind(Path.Combine(root,
-            "apps/windows/src/VoxClip.App/obj/x64/Release/net10.0-windows10.0.26100.0/win-x64/WinRT.SourceGenerator/Generator.WinRTAotSourceGenerator/WinRTCCWVtable.g.cs")));
+            "apps/windows/src/VoxClip.WinUI/obj/x64/Release/net10.0-windows10.0.26100.0/win-x64/WinRT.SourceGenerator/Generator.WinRTAotSourceGenerator/WinRTCCWVtable.g.cs")));
         Assert.Equal(DocumentKind.Generator, Kind(Path.Combine(root,
             "apps/windows/src/VoxClip.Core/obj/Release/net10.0/System.Text.RegularExpressions.Generator/System.Text.RegularExpressions.Generator.RegexGenerator/RegexGenerator.g.cs")));
         Assert.Equal(DocumentKind.Generator, Kind(Path.Combine(root,
-            "apps/windows/src/VoxClip.App/obj/Release/CommunityToolkit.Mvvm.SourceGenerators/CommunityToolkit.Mvvm.SourceGenerators.ObservablePropertyGenerator/X.g.cs")));
+            "apps/windows/src/VoxClip.WinUI/obj/Release/CommunityToolkit.Mvvm.SourceGenerators/CommunityToolkit.Mvvm.SourceGenerators.ObservablePropertyGenerator/X.g.cs")));
         Assert.Equal(DocumentKind.Package, Kind("C:/Users/runneradmin/.nuget/packages/microsoft.windowsappsdk.foundation/2.3.12/include/WindowsAppRuntimeAutoInitializer.cs"));
-        Assert.Equal(DocumentKind.Mapped, Kind(Path.Combine(root, "apps/windows/src/VoxClip.App/Pages/EditorPage.xaml")));
+        Assert.Equal(DocumentKind.Mapped, Kind(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.xaml")));
         Assert.Equal(DocumentKind.Unrecognized, Kind("/src/Fixture.cs"));
         Assert.Equal(DocumentKind.Unrecognized, Kind(Path.Combine(root, "../elsewhere/Fixture.cs")));
         // An inventory with a PDB but no hand-written type at all has collapsed.
@@ -552,7 +552,7 @@ public sealed class ReleaseAssemblyInspectionTests
         }
         // DEBUG-only App harnesses compile only in DEBUG, so the shipping App allowlist can never name them.
         var app = Allowlist.Read(Path.Combine(Root, ReleaseCheck.AllowlistDirectory, "VoxClip.txt"));
-        var appSource = Path.Combine(Root, "apps/windows/src/VoxClip.App");
+        var appSource = Path.Combine(Root, "apps/windows/src/VoxClip.WinUI");
         var debugOnly = Directory.EnumerateFiles(appSource, "Debug*.cs", SearchOption.AllDirectories)
             .Where(path => !path.Contains("/obj/", StringComparison.Ordinal) && !path.Contains("/bin/", StringComparison.Ordinal))
             .Select(Path.GetFileNameWithoutExtension).ToArray();

@@ -236,7 +236,7 @@ public sealed class TranscriptV2Tests
     public void TranscriptProductionSurfaceHasNoPopupOrUnsupportedInsertionCommand()
     {
         var root = RepositoryRoot();
-        var directory = Path.Combine(root, "apps/windows/src/VoxClip.App/Controls");
+        var directory = Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls");
         var view = File.ReadAllText(Path.Combine(directory, "TranscriptView.cs"));
         var presentation = File.ReadAllText(Path.Combine(directory, "TranscriptView.Presentation.cs"));
         var editing = File.ReadAllText(Path.Combine(directory, "TranscriptView.InlineEditing.cs"));

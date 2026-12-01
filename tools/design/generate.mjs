@@ -6,7 +6,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const header = 'GENERATED from shared/design/tokens.json - do not edit';
 const namespace = 'com.voxconvo.voxclip';
 const swiftTarget = 'apps/macos/Sources/VoxClip/Design/Tokens.swift';
-const xamlTarget = 'apps/windows/src/VoxClip.App/Themes/Tokens.xaml';
+const xamlTarget = 'apps/windows/src/VoxClip.WinUI/Themes/Tokens.xaml';
 const assetCatalog = 'apps/macos/Resources/Assets.xcassets';
 // macOS typography families that are the system font rather than a fontFiles token.
 const systemDesigns = { system: '', 'SF Mono': ', design: .monospaced' };

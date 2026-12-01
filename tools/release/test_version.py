@@ -57,14 +57,14 @@ class VersionTests(unittest.TestCase):
 
     def test_only_explicit_generated_paths_and_name_patterns_are_excluded(self):
         for relative in ("apps/macos/Sources/VoxClip/Design/Tokens.swift",
-                         "apps/windows/src/VoxClip.App/Themes/Tokens.xaml",
+                         "apps/windows/src/VoxClip.WinUI/Themes/Tokens.xaml",
                          "apps/windows/src/VoxClip.Core/Input.g.cs", "apps/windows/src/VoxClip.Core/Input.g.i.cs",
                          "apps/windows/src/VoxClip.Core/Input.designer.cs",
                          "apps/macos/Sources/VoxClipCore/Input.generated.swift"):
             self.source(relative, f'let version = "{self.version}"\n')
         self.assertEqual(self.check().returncode, 0)
         for relative in ("apps/windows/src/Generated/Input.cs", "apps/macos/Sources/VoxClipCore/Tokens.swift",
-                         "apps/windows/src/VoxClip.App/Design/Tokens.xaml"):
+                         "apps/windows/src/VoxClip.WinUI/Design/Tokens.xaml"):
             with self.subTest(path=relative):
                 self.source(relative, f'let version = "{self.version}"\n')
                 self.assertEqual(self.check().returncode, 1)

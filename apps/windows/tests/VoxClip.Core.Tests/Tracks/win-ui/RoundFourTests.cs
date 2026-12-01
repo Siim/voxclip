@@ -14,15 +14,15 @@ public sealed class RoundFourTests(ITestOutputHelper output)
     public void NativeAllocationGateMeasuresPositionAndGuardsAllPropertyEvents()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var control = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/TimelineRangeControl.cs"));
+        var control = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/TimelineRangeControl.cs"));
         Assert.Contains("AutomationPeer.ListenerExists(AutomationEvents.PropertyChanged) && FrameworkElementAutomationPeer.FromElement(this)", control);
         Assert.DoesNotContain("AutomationProperties.SetHelpText", control);
         Assert.Contains("GetHelpTextCore() => AutomationProperties.GetHelpText(owner) is { Length: > 0 } help ? help : owner.Read().Text", control);
-        var timeline = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/TimelineView.cs"));
+        var timeline = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/TimelineView.cs"));
         var position = timeline[timeline.IndexOf("public void Position", StringComparison.Ordinal)..timeline.IndexOf("private TimelineRange ReadPlayhead", StringComparison.Ordinal)];
         Assert.Contains("ComputePlayhead", position);
         Assert.DoesNotContain("UpdateViewport", position);
-        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Services/TimelineNativeProbe.cs"));
+        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Services/TimelineNativeProbe.cs"));
         Assert.Contains("longTimeline.Position(1200 + index * 0.02)", probe);
         Assert.Contains("playheadBytes == 0", probe);
         Assert.Contains("No actual property-changed listener attached", probe);
@@ -90,7 +90,7 @@ public sealed class RoundFourTests(ITestOutputHelper output)
     {
         var shared = Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR");
         Assert.False(string.IsNullOrEmpty(shared));
-        var app = Path.Combine(Path.GetDirectoryName(shared)!, "apps", "windows", "src", "VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(shared)!, "apps", "windows", "src", "VoxClip.WinUI");
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
         var tokens = XDocument.Load(Path.Combine(app, "Themes", "Tokens.xaml"));
         var contrast = tokens.Descendants().Single(element => (string?)element.Attribute(xaml + "Key") == "HighContrast");

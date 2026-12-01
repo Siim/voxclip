@@ -507,7 +507,7 @@ public sealed class TimelinePrecisionTests
     {
         // TimelineView needs WinUI, so its pointer wiring is checked in the source (CI's Windows run drives it).
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/TimelineView.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/TimelineView.cs"));
         string Body(string name)
         {
             var start = source.IndexOf($"private void {name}(", StringComparison.Ordinal);
@@ -1150,7 +1150,7 @@ public sealed class TimelinePrecisionTests
     /// <summary>Where the page seeks the preview for a timeline seek (EditorPage.SeekSourceCoreAsync).</summary>
     private static double PageSeek(RenderTimeline timeline, (double Source, double? Edited) seek) =>
         seek.Edited is { } at ? Math.Clamp(at, 0, timeline.Duration) : timeline.MapTime(seek.Source);
-    private static string AppRoot => Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.App");
+    private static string AppRoot => Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.WinUI");
     private static string EditBarSource => File.ReadAllText(Path.Combine(AppRoot, "Controls", "TimelineView.EditBar.cs"));
 
     private static ClipEffect Effect(EditorViewModel model, string id) =>

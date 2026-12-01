@@ -49,7 +49,7 @@ voxclip/
 │       ├── src/
 │       │   ├── VoxClip.Core/             net10.0: pure domain + platform-neutral services
 │       │   ├── VoxClip.Media/            net10.0: FFmpeg engine, Skia/HarfBuzz captions, Whisper.net
-│       │   ├── VoxClip.App/              net10.0-windows10.0.26100.0: WinUI 3 app
+│       │   ├── VoxClip.WinUI/              net10.0-windows10.0.26100.0: WinUI 3 app
 │       │   └── VoxClip.Cli/              net10.0 console, AssemblyName voxclip-cli
 │       ├── tests/
 │       │   ├── VoxClip.Core.Tests/       net10.0, runs on macOS, Linux, Windows

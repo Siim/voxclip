@@ -13,6 +13,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../../apps/windows/src/VoxClip.Core/VoxClip.Core.csproj" />
-    <Compile Include="../../../apps/windows/src/VoxClip.App/Services/WindowsFrameText.cs" Link="WindowsFrameText.cs" />
+    <Compile Include="../../../apps/windows/src/VoxClip.WinUI/Services/WindowsFrameText.cs" Link="WindowsFrameText.cs" />
   </ItemGroup>
 </Project>

@@ -14,7 +14,7 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 
 public sealed class RewriteGenerationTests
 {
-    private static string Source(string path) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.App", path));
+    private static string Source(string path) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.WinUI", path));
     [Fact]
     public void ProductGenerationShipsWhileFixturesStayDebugOnlyAndUseNativeErrorAndCostControls()
     {

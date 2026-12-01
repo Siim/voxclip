@@ -452,7 +452,7 @@ Produced by `tooling`, with the names below fixed:
 
 | Path | Defined by | Consumers |
 |---|---|---|
-| `apps/macos/Sources/VoxClip/Design/Tokens.swift`, `apps/windows/src/VoxClip.App/Themes/Tokens.xaml` | design.md 16 | mac-app, win-app |
+| `apps/macos/Sources/VoxClip/Design/Tokens.swift`, `apps/windows/src/VoxClip.WinUI/Themes/Tokens.xaml` | design.md 16 | mac-app, win-app |
 | `tools/release/set-version.sh`, `tools/release/check-version.sh` | release.md 4 | lead, CI |
 | `shared/fixtures/llm/{format-transcript,to-fixed,finalize-clips,extensions,clip-finder-requests}.json` | ai.md 13.1 | mac-core, win-core |
 | `shared/fixtures/transcription/` (README, word-assembly and pipeline cases, `elevenlabs/` canned responses) | transcription.md 16.1, 16.2 | mac-core, win-core |
@@ -469,7 +469,7 @@ Each brief stands on its own. Section 1 applies to every track.
 
 **Worktree.** Repository `<repo>`, your own worktree, branch `m1/tooling`.
 
-**You own only these paths:** `tools/design/`, `tools/release/`, `tools/fixtures/llm/`, `tools/fixtures/media/`, `tools/schemas/`, `shared/fixtures/llm/`, `shared/fixtures/transcription/`, `shared/fixtures/media/`, `shared/fixtures/ingest/`, plus exactly two generated files in app trees: `apps/macos/Sources/VoxClip/Design/Tokens.swift` and `apps/windows/src/VoxClip.App/Themes/Tokens.xaml`. Change nothing else.
+**You own only these paths:** `tools/design/`, `tools/release/`, `tools/fixtures/llm/`, `tools/fixtures/media/`, `tools/schemas/`, `shared/fixtures/llm/`, `shared/fixtures/transcription/`, `shared/fixtures/media/`, `shared/fixtures/ingest/`, plus exactly two generated files in app trees: `apps/macos/Sources/VoxClip/Design/Tokens.swift` and `apps/windows/src/VoxClip.WinUI/Themes/Tokens.xaml`. Change nothing else.
 
 **Read first:** `AGENTS.md`; `doc/plan.md` sections 1 and 4.4; `doc/design.md` section 16 and `shared/design/tokens.json`; `doc/release.md` section 4 (steps 1 and 2); `doc/spec/ai.md` sections 11.3 to 11.7 and 13; `shared/prompts/README.md`; `doc/spec/transcription.md` sections 3, 6, 8.2, 9 (token handling), 14.2 and 16; `doc/spec/editing.md` sections 5 and 11.4; `doc/architecture.md` sections 2.4, 9.5 and 12; `doc/spec/ingest.md` sections 3.1, 18.2 and 18.9; `shared/schemas/project.schema.json`.
 
@@ -485,7 +485,7 @@ Each brief stands on its own. Section 1 applies to every track.
 
 **Acceptance criteria:**
 
-- Running `npm --prefix tools/design run generate` twice leaves `git status` clean. `cd apps/macos && swift build` compiles with the generated `Tokens.swift`. `python3 -c "import xml.dom.minidom,sys; xml.dom.minidom.parse(sys.argv[1])" apps/windows/src/VoxClip.App/Themes/Tokens.xaml` succeeds. Every colour token appears in both files.
+- Running `npm --prefix tools/design run generate` twice leaves `git status` clean. `cd apps/macos && swift build` compiles with the generated `Tokens.swift`. `python3 -c "import xml.dom.minidom,sys; xml.dom.minidom.parse(sys.argv[1])" apps/windows/src/VoxClip.WinUI/Themes/Tokens.xaml` succeeds. Every colour token appears in both files.
 - `bash tools/release/check-version.sh` exits 0 on the tree. A run of `set-version.sh 0.1.1` on a temporary copy of the two files changes exactly the three values.
 - `npm --prefix tools/fixtures/llm run check` passes, and regeneration leaves `shared/fixtures/llm` unchanged.
 - `swift tools/fixtures/media/generate.swift --verify shared/fixtures/media` passes, and `python3 tools/schemas/validate.py` passes.
@@ -623,7 +623,7 @@ grep -rn "NotImplemented" src/VoxClip.Core/Domain src/VoxClip.Core/Services/{Pro
 
 **Worktree.** Repository `<repo>`, your own worktree, branch `m1/win-app`.
 
-**You own only these paths (under `apps/windows/`):** `src/VoxClip.Core/Services/Media/`, `Logging/`, `Updates/`; a new `src/VoxClip.Core/Domain/Publishing/` for the pure share helpers; `src/VoxClip.Media/Ffmpeg/`, `Pipeline/`, `Audio/`; `src/VoxClip.App/` (including `VoxClip.App.csproj`) except the generated `Themes/Tokens.xaml`; `src/VoxClip.Cli/` (including `VoxClip.Cli.csproj`); `tests/VoxClip.Media.Tests/` except its `Captions/` and `Speech/` folders and the `.csproj`; `tests/VoxClip.Core.Tests/Tracks/UiPlaceholderTests.cs` and a new `tests/VoxClip.Core.Tests/Tracks/win-app/`; `build/`; `README.md`.
+**You own only these paths (under `apps/windows/`):** `src/VoxClip.Core/Services/Media/`, `Logging/`, `Updates/`; a new `src/VoxClip.Core/Domain/Publishing/` for the pure share helpers; `src/VoxClip.Media/Ffmpeg/`, `Pipeline/`, `Audio/`; `src/VoxClip.WinUI/` (including `VoxClip.App.csproj`) except the generated `Themes/Tokens.xaml`; `src/VoxClip.Cli/` (including `VoxClip.Cli.csproj`); `tests/VoxClip.Media.Tests/` except its `Captions/` and `Speech/` folders and the `.csproj`; `tests/VoxClip.Core.Tests/Tracks/UiPlaceholderTests.cs` and a new `tests/VoxClip.Core.Tests/Tracks/win-app/`; `build/`; `README.md`.
 
 **Depends on.** The `win-core` API in `doc/plan.md` section 4.2 (code against those signatures), and the `tooling` outputs in section 4.4 (`Tokens.xaml`, `shared/fixtures/media`, the camera-file fixture).
 
@@ -658,8 +658,8 @@ bash -n build/release-windows.sh && shellcheck build/release-windows.sh
 pwsh -NoProfile -Command '$e=$null; foreach($f in Get-ChildItem build/*.ps1){[void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName,[ref]$null,[ref]$e); if($e){$e; exit 1}}'
 # Windows VM (PowerShell, in apps\windows):
 #   powershell -NoProfile -File build\Fetch-Ffmpeg.ps1 -RuntimeIdentifier win-x64
-#   dotnet build src\VoxClip.App -c Release -r win-x64 -p:Platform=x64 -m:1
-#   dotnet build src\VoxClip.App -c Release -r win-arm64 -p:Platform=ARM64 -m:1
+#   dotnet build src\VoxClip.WinUI -c Release -r win-x64 -p:Platform=x64 -m:1
+#   dotnet build src\VoxClip.WinUI -c Release -r win-arm64 -p:Platform=ARM64 -m:1
 #   dotnet test --project tests\VoxClip.Media.Tests -c Release
 ```
 

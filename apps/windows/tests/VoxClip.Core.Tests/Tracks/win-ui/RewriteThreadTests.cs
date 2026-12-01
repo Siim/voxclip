@@ -768,6 +768,6 @@ public sealed class RewriteThreadTests
     }
 
     static string AppSource(string folder, string file) =>
-        File.ReadAllText(Path.Combine(SharedResources.ResolveRoot(), "..", "apps", "windows", "src", "VoxClip.App", folder, file));
+        File.ReadAllText(Path.Combine(SharedResources.ResolveRoot(), "..", "apps", "windows", "src", "VoxClip.WinUI", folder, file));
 }
 #endif

@@ -19,7 +19,7 @@ public sealed class VoiceCreationFlowTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
     private static Task Dispatch(Action action) { action(); return Task.CompletedTask; }
-    private static string AppFile(string file) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App", file));
+    private static string AppFile(string file) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.WinUI", file));
     private static VoiceConsentRecord Record() => JsonSerializer.Deserialize<VoiceConsentRecord>(File.ReadAllBytes(Path.Combine(SharedResources.ResolveRoot(), "fixtures/voice-lab/consent-record.json")), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
 
     [Fact]

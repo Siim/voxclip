@@ -63,7 +63,7 @@
     <Compile Include="../../../../build/ReleaseBoundary/AssemblyInventory.cs" Link="Build/AssemblyInventory.cs" />
     <Compile Include="../../../../build/ReleaseBoundary/ReleaseCheck.cs" Link="Build/ReleaseCheck.cs" />
     <Compile Include="RewriteTakeReviewTests.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/RewriteGenerationBackend.cs" Link="Services/RewriteGenerationBackend.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/RewriteGenerationBackend.cs" Link="Services/RewriteGenerationBackend.cs" />
     <Compile Include="EditorVoiceLabPresentationTests.cs" />
     <Compile Include="EditorVoiceLabHistoryTests.cs" />
     <Compile Include="WindowsV4ExportHistoryTests.cs" />
@@ -80,11 +80,11 @@
     <Compile Include="VoiceLabReviewTests.cs" />
     <Compile Include="CreateVoiceTests.cs" />
     <Compile Include="VoiceCreationFlowTests.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/DebugVoiceCreationBackend.cs" Link="Services/DebugVoiceCreationBackend.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/VoiceStatementBackend.cs" Link="Services/VoiceStatementBackend.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/DebugConsentScribe.cs" Link="Services/DebugConsentScribe.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/VoiceLabBackend.cs" Link="Services/VoiceLabBackend.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/DebugVoiceLabBackend.cs" Link="Services/DebugVoiceLabBackend.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/DebugVoiceCreationBackend.cs" Link="Services/DebugVoiceCreationBackend.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/VoiceStatementBackend.cs" Link="Services/VoiceStatementBackend.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/DebugConsentScribe.cs" Link="Services/DebugConsentScribe.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/VoiceLabBackend.cs" Link="Services/VoiceLabBackend.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/DebugVoiceLabBackend.cs" Link="Services/DebugVoiceLabBackend.cs" />
     <Compile Include="ConnectorPreflightTests.cs" />
     <Compile Include="ExportWorkflowTests.cs" />
     <Compile Include="../../../../src/VoxClip.Media/VoiceLab/VoiceEnrollment.cs" Link="Enrollment/VoiceEnrollment.cs" />
@@ -128,19 +128,19 @@
     <Compile Include="FootageUndoTests.cs" />
     <Compile Include="WindowsSettingsCopyTests.cs" />
     <Compile Include="CacheUpkeepTests.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/StartupCheck.cs" Link="Services/StartupCheck.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/RedirectedLaunchSelection.cs" Link="Services/RedirectedLaunchSelection.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/RecordingImportRow.cs" Link="Services/RecordingImportRow.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/UpdateRestartCoordinator.cs" Link="Services/UpdateRestartCoordinator.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/VelopackUpdates.cs" Link="Services/VelopackUpdates.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/SettingsWriteQueue.cs" Link="Services/SettingsWriteQueue.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/ExportLedger.cs" Link="Services/ExportLedger.cs" />
-    <Compile Include="../../../../src/VoxClip.App/ViewModels/*.cs" LinkBase="ViewModels" />
-    <Compile Include="../../../../src/VoxClip.App/Services/DemoProject.cs" Link="Services/DemoProject.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/Thumbnails.cs" Link="Services/Thumbnails.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/Waveform.cs" Link="Services/Waveform.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/CaptionCards.cs" Link="Services/CaptionCards.cs" />
-    <Compile Include="../../../../src/VoxClip.App/Services/CaptionGalleryRenderer.cs" Link="Services/CaptionGalleryRenderer.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/StartupCheck.cs" Link="Services/StartupCheck.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/RedirectedLaunchSelection.cs" Link="Services/RedirectedLaunchSelection.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/RecordingImportRow.cs" Link="Services/RecordingImportRow.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/UpdateRestartCoordinator.cs" Link="Services/UpdateRestartCoordinator.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/VelopackUpdates.cs" Link="Services/VelopackUpdates.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/SettingsWriteQueue.cs" Link="Services/SettingsWriteQueue.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/ExportLedger.cs" Link="Services/ExportLedger.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/ViewModels/*.cs" LinkBase="ViewModels" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/DemoProject.cs" Link="Services/DemoProject.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/Thumbnails.cs" Link="Services/Thumbnails.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/Waveform.cs" Link="Services/Waveform.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/CaptionCards.cs" Link="Services/CaptionCards.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Services/CaptionGalleryRenderer.cs" Link="Services/CaptionGalleryRenderer.cs" />
   </ItemGroup>
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
   <!-- Real Release (and one Debug) compilations that ReleaseAssemblyInspectionTests feeds to the Release boundary checker. -->

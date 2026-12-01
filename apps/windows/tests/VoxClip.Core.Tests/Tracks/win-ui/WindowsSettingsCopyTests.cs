@@ -67,7 +67,7 @@ public sealed class WindowsSettingsCopyTests
         finally { directory.Delete(recursive: true); }
     }
 
-    private static string AppRoot => Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App");
+    private static string AppRoot => Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.WinUI");
 
     [Fact]
     public void AiMessagesPointAtProvidersAndKeys()

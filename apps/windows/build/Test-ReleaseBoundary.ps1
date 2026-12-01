@@ -17,7 +17,7 @@ function Get-TargetPath([string]$Project, [string[]]$Properties) {
     return $path
 }
 
-$project = Join-Path $windows 'src/VoxClip.App/VoxClip.App.csproj'
+$project = Join-Path $windows 'src/VoxClip.WinUI/VoxClip.App.csproj'
 $target = Get-TargetPath $project @('-p:Configuration=Release', "-p:RuntimeIdentifier=$RuntimeIdentifier", "-p:Platform=$platform")
 Write-Host "Inspecting the exact $RuntimeIdentifier Release App TargetPath: $target"
 

@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = $Root
 $env:VOXCLIP_DATA_DIR = Join-Path $root 'capture-data'
 $platform = if ($RuntimeIdentifier -eq 'win-arm64') { 'ARM64' } else { 'x64' }
-$exe = Join-Path $root "apps\windows\src\VoxClip.App\bin\$platform\$Configuration\net10.0-windows10.0.26100.0\$RuntimeIdentifier\VoxClip.exe"
+$exe = Join-Path $root "apps\windows\src\VoxClip.WinUI\bin\$platform\$Configuration\net10.0-windows10.0.26100.0\$RuntimeIdentifier\VoxClip.exe"
 if (-not (Test-Path -LiteralPath $exe)) { throw "Build the $RuntimeIdentifier $Configuration App before capturing." }
 $captureFixture = Join-Path $root 'capture-project.voxclip'
 $fixture = if (Test-Path $captureFixture) { $captureFixture } else { Join-Path $root 'shared\fixtures\projects\interview-take.voxclip' }

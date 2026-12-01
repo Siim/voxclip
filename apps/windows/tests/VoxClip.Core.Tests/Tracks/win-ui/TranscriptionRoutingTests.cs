@@ -339,7 +339,7 @@ public sealed class TranscriptionRoutingTests
         }
     }
 
-    private static string AppRoot => Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App");
+    private static string AppRoot => Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.WinUI");
     private static string AppFile(string file) => File.ReadAllText(Path.Combine(AppRoot, file));
 }
 #endif

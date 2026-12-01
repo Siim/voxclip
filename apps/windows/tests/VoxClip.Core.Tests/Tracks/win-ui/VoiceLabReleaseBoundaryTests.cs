@@ -17,7 +17,7 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 public sealed class VoiceLabReleaseBoundaryTests
 {
     private static string Root => Path.GetDirectoryName(SharedResources.ResolveRoot())!;
-    private static string AppDirectory => Path.Combine(Root, "apps/windows/src/VoxClip.App");
+    private static string AppDirectory => Path.Combine(Root, "apps/windows/src/VoxClip.WinUI");
     private static string Source(string path) => File.ReadAllText(Path.Combine(AppDirectory, path));
     public static IEnumerable<object[]> Flags()
     {
@@ -254,18 +254,19 @@ public sealed class VoiceLabReleaseBoundaryTests
     }
 
     [Theory]
-    [InlineData("VoxClip.App", "win-x64", "x64")]
-    [InlineData("VoxClip.App", "win-arm64", "ARM64")]
-    [InlineData("VoxClip.Cli", "win-x64", null)]
-    [InlineData("VoxClip.Cli", "win-arm64", null)]
-    public async Task ReleasePublishOfTheShippedProjectsNeverDefinesTheDevelopmentConstant(string project, string runtime, string? platform)
+    [InlineData("src/VoxClip.WinUI/VoxClip.App.csproj", "win-x64", "x64")]
+    [InlineData("src/VoxClip.WinUI/VoxClip.App.csproj", "win-arm64", "ARM64")]
+    [InlineData("src/VoxClip.Cli/VoxClip.Cli.csproj", "win-x64", null)]
+    [InlineData("src/VoxClip.Cli/VoxClip.Cli.csproj", "win-arm64", null)]
+    public async Task ReleasePublishOfTheShippedProjectsNeverDefinesTheDevelopmentConstant(string projectPath, string runtime, string? platform)
     {
         // vm-release.ps1 publishes each shipped project like this. dotnet publish passes -c, -r and --self-contained to MSBuild as the
         // properties below and sets _IsPublishing; EnableWindowsTargeting lets the App evaluate off Windows.
         var release = File.ReadAllText(Path.Combine(Root, "apps/windows/build/vm-release.ps1"));
-        Assert.Contains("@('publish', (Join-Path $windows \"src\\$project\\$project.csproj\"), '-c', 'Release', '-r', $rid, '--self-contained', ", release);
+        Assert.Contains($"'{projectPath.Replace('/', '\\')}'", release);
+        Assert.Contains("@('publish', (Join-Path $windows $projectPath), '-c', 'Release', '-r', $rid, '--self-contained', ", release);
         Assert.Contains("$arguments += \"-p:Platform=$platform\"", release);
-        string[] arguments = ["src/" + project + "/" + project + ".csproj", "-p:Configuration=Release", "-p:RuntimeIdentifier=" + runtime,
+        string[] arguments = [projectPath, "-p:Configuration=Release", "-p:RuntimeIdentifier=" + runtime,
             "-p:_CommandLineDefinedRuntimeIdentifier=true", "-p:SelfContained=true", "-p:_CommandLineDefinedSelfContained=true",
             "-p:_IsPublishing=true", "-p:UseSharedCompilation=false", "-p:EnableWindowsTargeting=true"];
         if (platform is not null) arguments = [.. arguments, "-p:Platform=" + platform];

@@ -61,7 +61,7 @@ public sealed class ConnectorPreflightTests
     public void ElevenLabsRequiresInlinePrivacyAndPriceApprovalBeforeAudioAndKeepsTheActionDiscoverable()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/TranscriptionDialog.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/TranscriptionDialog.cs"));
         Assert.DoesNotContain("cloudConsent.IsChecked", source);
         Assert.Contains("PrimaryButtonVisible = true", source);
         Assert.Contains("cloud ? keySaved && allowCloud.IsChecked == true && price is not null", source);
@@ -171,7 +171,7 @@ public sealed class ConnectorPreflightTests
     [Fact]
     public void OpeningRetryAndAllThreeRequestsUseExplicitDetectionAndConsentRoutes()
     {
-        var root = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.App");
+        var root = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.WinUI");
         var find = File.ReadAllText(Path.Combine(root, "Controls/FindClipsJob.cs"));
         // Opening, Find and Claude mode's headless start (which probes, then starts only when no send asks first).
         Assert.Equal(3, find.Split("ProviderCatalog.ProbeAsync").Length - 1);
