@@ -27,7 +27,7 @@ jobs:
   macos:
     name: macOS (${{ matrix.suite }})
     runs-on: macos-26
-    timeout-minutes: 75
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -151,8 +151,9 @@ jobs:
         if: ${{ !cancelled() && matrix.suite == 'app' && steps.swift_build.outcome == 'success' }}
         # 814 tests ran 592 s on 2026-11-03; 1,012 ran 15 min on 2026-11-05 and 1,060 ran 19 min 58 s on 2026-11-06
         # (slower runners add ~25% per test). On 2026-11-25, 98cc8ae8b was still running at 30 min. The 354–355 s
-        # suites waited for the shared fixture lane, not individual test deadlines. Keep headroom.
-        timeout-minutes: 45
+        # suites waited for the shared fixture lane, not individual test deadlines. On parallel runners after the split
+        # it ran 41-45 min (2026-12-01). Keep headroom.
+        timeout-minutes: 60
         working-directory: apps/macos
         env:
           VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
@@ -162,8 +163,9 @@ jobs:
       - name: Swift test (VoxClipMediaTests)
         if: ${{ !cancelled() && matrix.suite == 'media' && steps.swift_build.outcome == 'success' }}
         # 21 min 35 s on 2026-11-07 (adb367f2); loudness, frames and the autopilot benchmark added suites and the export
-        # pre-pass, and 0f952b0b was still running at 25 min. Keep headroom.
-        timeout-minutes: 40
+        # pre-pass, and 0f952b0b was still running at 25 min. On parallel runners after the split it ran
+        # 36-40 min (2026-12-01). Keep headroom.
+        timeout-minutes: 60
         working-directory: apps/macos
         env:
           VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
