@@ -286,6 +286,8 @@ internal static class VoiceTakeIdentityVectors
 /// AI connector no longer ends takes.</summary>
 public sealed class VoiceTakeIdentitySessionTests
 {
+    private const double WholeClipExtraSeconds = 4;
+
     [Fact]
     public void ASharedKeyGoesStaleInALiveRewrite()
     {
@@ -320,7 +322,7 @@ public sealed class VoiceTakeIdentitySessionTests
             Assert.Equal(oldBaseKey, legacy.BaseKey);
             Assert.NotEqual(selection.Recovery.BaseKey, legacy.BaseKey);
             var info = storedKey switch { "active" => selection.Recovery, "legacy" => legacy, _ => legacy with { BaseKey = new string('b', 64) } };
-            WriteWholeClipCheckpoint(root, info);
+            WriteWholeClipCheckpoint(root, selection.Edited, info);
 
             Assert.Equal(recovered ? info : null, selection.ReadCheckpoint(root)?.Recovery);
             ConfigureWholeClipRecovery(session, root);
@@ -332,8 +334,10 @@ public sealed class VoiceTakeIdentitySessionTests
         finally { Directory.Delete(root, true); }
     }
 
-    [Fact]
-    public async Task CurrentWholeClipCheckpointDoesNotRestoreAfterSharedEdgeDeactivates()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WholeClipCheckpointDoesNotRestoreAfterSharedEdgeDeactivates(bool legacy)
     {
         var (inactive, active, row) = SharedKeyCase();
         var (scope, _) = Scope(row["scope"]!);
@@ -343,8 +347,9 @@ public sealed class VoiceTakeIdentitySessionTests
             using (var session = new RewriteSession(new EditorViewModel(LengthenForWholeClip(active)), 0, 1, Envelope(), null, scope: scope))
             {
                 var selection = await SelectWholeClipAsync(session);
-                WriteWholeClipCheckpoint(root, selection.Recovery);
-                Assert.Equal(selection.Recovery, selection.ReadCheckpoint(root)?.Recovery);
+                var info = legacy ? Assert.IsType<WholeClipVoiceRecovery>(selection.LegacyRecovery) : selection.Recovery;
+                WriteWholeClipCheckpoint(root, selection.Edited, info);
+                Assert.Equal(info, selection.ReadCheckpoint(root)?.Recovery);
             }
             var checkpoint = Assert.Single(Directory.GetFiles(root, "*.draft", SearchOption.AllDirectories));
             var contents = File.ReadAllBytes(checkpoint);
@@ -355,6 +360,7 @@ public sealed class VoiceTakeIdentitySessionTests
             await reopened.RestoreWholeClipAsync();
 
             Assert.Null(reopened.WholeClipVoice);
+            Assert.Equal("No unused whole-clip voice matches this clip as edited.", reopened.WholeClipStatus);
             Assert.Equal(checkpoint, Assert.Single(Directory.GetFiles(root, "*.draft", SearchOption.AllDirectories)));
             Assert.Equal(contents, File.ReadAllBytes(checkpoint));
         }
@@ -363,15 +369,20 @@ public sealed class VoiceTakeIdentitySessionTests
 
     private static Project LengthenForWholeClip(Project project)
     {
-        const int scale = 5;
+        const double extra = WholeClipExtraSeconds;
         var transcript = project.Transcript!;
-        var words = transcript.Words.Select(word => word with
-            { Start = word.Start * scale, End = word.End * scale, RawStart = word.RawStart * scale, RawEnd = word.RawEnd * scale }).ToArray();
+        var words = transcript.Words.Select((word, index) => word with
+        {
+            Start = index == 0 ? word.Start : word.Start + extra,
+            End = word.End + extra,
+            RawStart = index == 0 ? word.RawStart : word.RawStart + extra,
+            RawEnd = word.RawEnd + extra,
+        }).ToArray();
         return project with
         {
-            Media = project.Media with { Source = project.Media.Source with { DurationSeconds = project.Media.Source.DurationSeconds * scale } },
-            Transcript = transcript with { Words = words, DurationSeconds = transcript.DurationSeconds * scale },
-            Edits = project.Edits with { CutEdges = project.Edits.CutEdges!.ToDictionary(edge => edge.Key, edge => edge.Value * scale) },
+            Media = project.Media with { Source = project.Media.Source with { DurationSeconds = project.Media.Source.DurationSeconds + extra } },
+            Transcript = transcript with { Words = words, DurationSeconds = transcript.DurationSeconds + extra },
+            Edits = project.Edits with { CutEdges = project.Edits.CutEdges!.ToDictionary(edge => edge.Key, edge => edge.Value + extra) },
         };
     }
 
@@ -390,11 +401,36 @@ public sealed class VoiceTakeIdentitySessionTests
         session.ConfigureWholeClip((_, _, _) => throw new InvalidOperationException("No paid work should be sent."),
             (id, key) => WholeClipVoiceCheckpoint.ReadLatest(root, id, key), _ => { }, (_, _, _, _) => Task.CompletedTask);
 
-    private static void WriteWholeClipCheckpoint(string root, WholeClipVoiceRecovery info)
+    private static void WriteWholeClipCheckpoint(string root, Project edited, WholeClipVoiceRecovery info)
     {
-        var draft = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/voice-lab/passage-render-v3.voxclip"));
-        var segment = Assert.Single(draft.VoiceLab.Segments) with { Id = Guid.NewGuid().ToString("D") };
-        draft = draft with { VoiceLab = draft.VoiceLab with { Segments = [segment] } };
+        var fixture = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/voice-lab/passage-render-v3.voxclip"));
+        var fixtureRate = fixture.Media.Source.Audio!.SampleRate;
+        var grid = new VoiceLabSampleGrid(edited.Media.Source.Audio!.SampleRate);
+        long Scale(long sample) => (long)grid.Sample(sample / (double)fixtureRate);
+        long Shift(long sample) => (long)grid.Sample(sample / (double)fixtureRate + WholeClipExtraSeconds);
+        VoiceLabSeam ScaleSeam(VoiceLabSeam seam) => seam with
+            { FadeSamples = Scale(seam.FadeSamples), SourceHandleSamples = Scale(seam.SourceHandleSamples) };
+        var template = Assert.Single(fixture.VoiceLab.Segments);
+        var segment = template with
+        {
+            Id = Guid.NewGuid().ToString("D"),
+            Replace = template.Replace with { Start = template.Replace.Start + WholeClipExtraSeconds, End = template.Replace.End + WholeClipExtraSeconds },
+            Candidates = template.Candidates.Select(candidate =>
+            {
+                var recipe = candidate.Recipe!;
+                var chunk = Assert.Single(recipe.Chunks);
+                var tone = recipe.RoomTone!;
+                return candidate with { Recipe = recipe with
+                {
+                    Chunks = [chunk with { SourceStartSample = Shift(chunk.SourceStartSample), SourceEndSample = Shift(chunk.SourceEndSample) }],
+                    RoomTone = tone with { SourceStartSample = Shift(tone.SourceStartSample), SourceEndSample = Shift(tone.SourceEndSample) },
+                    Seams = new(ScaleSeam(recipe.Seams.In), ScaleSeam(recipe.Seams.Out)),
+                    Video = recipe.Video with { SourceStartSample = Shift(recipe.Video.SourceStartSample),
+                        SourceEndSample = Shift(recipe.Video.SourceEndSample), OutputSamples = Scale(recipe.Video.OutputSamples) },
+                } };
+            }).ToArray(),
+        };
+        var draft = edited with { VoiceLab = fixture.VoiceLab with { Segments = [segment] } };
         WholeClipVoiceCheckpoint.Keep(root, new(draft, [segment.Id], 1.25m) { Recovery = info });
     }
 
