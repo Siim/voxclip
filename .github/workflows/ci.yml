@@ -125,7 +125,7 @@ jobs:
         name: Swift build
         id: swift_build
         if: steps.detect.outputs.swift == 'true'
-        timeout-minutes: 10
+        timeout-minutes: 20
         working-directory: apps/macos
         run: swift build --jobs 2
 
