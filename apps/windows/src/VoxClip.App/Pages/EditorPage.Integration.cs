@@ -114,7 +114,7 @@ public sealed partial class EditorPage
         Transcript.AttachProposal(null);
         Transcript.KeepChangeRequested = null;
         Transcript.ExcludeChangeRequested = null;
-        if (previous is { IsOpen: true }) previous.Dispose();
+        previous?.Dispose();
         if (previous is not null) retiredRewriteWork.Add(previous.GenerationCleanup);
     }
 
@@ -125,7 +125,6 @@ public sealed partial class EditorPage
         Transcript.AttachProposal(session);
         void Publish(object? sender, EventArgs args)
         {
-            if (!session.IsOpen) session.Changed -= Publish;
             if (!ReferenceEquals(rewrite, session)) return;
             Transcript.SetProposal(session.IsOpen ? session.Review : null, session.Source, session.InsertionAfter, session.ChangeStates);
             owner.RefreshShellChrome();

@@ -290,7 +290,9 @@ internal sealed partial class RewriteSession
     internal bool ApplyTextFixesOnly()
     {
         if (!IsOpen || !wordingInputsCurrent || TextFixCount == 0 || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
-        return FinishEdit(() => Editor.ApplyBatch(LocalOperations()), FinishProposal.Save);
+        var applied = Editor.ApplyBatch(LocalOperations());
+        if (applied) Dispose();
+        return applied;
     }
 
     /// <summary>The footer's next step (Mac <c>takesNextStep</c>): never a state with nothing to do.</summary>

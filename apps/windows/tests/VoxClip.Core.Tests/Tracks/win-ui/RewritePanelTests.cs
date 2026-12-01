@@ -129,25 +129,6 @@ public sealed class RewritePanelTests
         public void Dispose() => root.Delete(true);
     }
 
-    [Fact]
-    public async Task UndoTextFixFinishReopensClaudeProposalAndRedoFinishesAgain()
-    {
-        using var draft = new DraftFixture();
-        using var session = draft.Open();
-        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
-        Assert.True(session.ApplyTextFixesOnly());
-        Assert.False(session.IsOpen);
-        draft.Editor.Undo();
-        Assert.True(session.IsOpen);
-        Assert.Contains("clearer words", session.NewWords);
-        Assert.Equal(1, session.TextFixCount);
-        Assert.False(draft.Editor.Project.Edits.Corrections.ContainsKey("w10"));
-        draft.Editor.Redo();
-        Assert.False(session.IsOpen);
-        Assert.Equal("WORD10", draft.Editor.Project.Edits.Corrections["w10"]);
-        Assert.Single(draft.Connector.Requests);
-    }
-
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
