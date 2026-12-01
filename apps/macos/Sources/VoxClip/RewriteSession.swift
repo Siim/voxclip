@@ -590,11 +590,11 @@ struct RewriteChange: Equatable, Sendable {
             return true
         } catch VoiceLabWordDiffError.tokenLimit {
             // A reply too long to review shows its problem (R1x).
-            guard isOpen, revision == expected, current else { return false }
+            guard isOpen, revision == expected, task.state != .changed else { return false }
             fail(.message(VoiceLabPatchBudget.disabledCopy))
             return false
         } catch {
-            guard isOpen, revision == expected, current else { return false }
+            guard isOpen, revision == expected, task.state != .changed else { return false }
             await fail(error is CancellationError ? LLMError.cancelled : error, expected: expected)
             return false
         }
