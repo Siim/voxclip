@@ -1,4 +1,5 @@
 #pragma warning disable CS1591
+using System.Text.Json;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.Project;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
@@ -194,7 +195,7 @@ public sealed partial class AgentChatSession
             {
                 if (stopping || ct.IsCancellationRequested) break;
                 if (index > 0 && await PreflightAsync(ct) is { } blocker) { Finish(run, blocker, resumable: true); return; }
-                foreach (var addition in steering) run.Steering.Add(AgentChatPrompt.Json(addition));
+                foreach (var addition in steering) run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
                 steering.Clear();
                 SetStatus(new SessionStatus.Running(run.Turn.Summary));
                 var snapshot = Project;
@@ -334,7 +335,7 @@ public sealed partial class AgentChatSession
 
     private async Task<LlmRequest> MakeRequestAsync(Run run, CancellationToken ct)
     {
-        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), AgentChatPrompt.Json(run.Turn.Request)!, run.Results, run.Steering, run.Feedback);
+        var instruction = prompt.Instruction(await DigestAsync(ct), History(run.Turn.Id), JsonSerializer.SerializeToNode(run.Turn.Request, Wire.AgentRequest)!, run.Results, run.Steering, run.Feedback);
         return new(LlmFeature.AgentChat, prompt.System, null, instruction, prompt.SchemaName, prompt.Schema, 4096,
             effort, TimeSpan.FromSeconds(120), null, "agent-chat-v1") { Images = run.Images, AgentChatKeyApproved = keyApprovedThreads.Contains(ThreadId) };
     }

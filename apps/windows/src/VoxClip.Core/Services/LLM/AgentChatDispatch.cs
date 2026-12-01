@@ -11,7 +11,8 @@ namespace VoxClip.Core.Services.LLM;
 
 public sealed partial class AgentChatSession
 {
-    private static readonly JsonElement EmptyArguments = JsonSerializer.SerializeToElement(new { });
+    private static readonly JsonElement EmptyArguments = JsonElement.Parse("{}");
+    private static readonly AgentChatJsonContext Wire = AgentChatJsonContext.Default;
 
     private async Task PerformAsync(AgentChatReply.Call call, Run run, bool stale, CancellationToken ct)
     {
@@ -26,7 +27,7 @@ public sealed partial class AgentChatSession
             if (!HarnessToolDefinition.AgentTools.TryGetValue(call.Tool, out var tool)) throw new HarnessException($"Unknown tool: {call.Tool}");
             if (tool == HarnessTool.ProposeTimeline && stale) throw new HarnessException("stale: the words changed");
             if (tool == HarnessTool.ProposeTimeline && Mode == AgentMode.AskFirst) throw new HarnessException("Waiting for Go.");
-            var arguments = JsonSerializer.SerializeToElement(call.Args);
+            var arguments = JsonSerializer.SerializeToElement(call.Args, Wire.JsonObject);
             var revision = tool == HarnessTool.ProposeTimeline ? HarnessChatTools.Timeline(arguments).Revises : null;
             var basis = snapshot;
             if (revision is not null)
@@ -39,10 +40,10 @@ public sealed partial class AgentChatSession
             if (stopping || ct.IsCancellationRequested) return;
             if (tool == HarnessTool.ProposeTimeline && snapshot != Project) throw new HarnessException("stale: the words changed");
             candidate = Project;
-            output = AgentChatPrompt.Json(result.Fields)!.AsObject();
+            output = result.Fields;
             var firstOffer = turn.Offers.Count;
             if (result.Proposal is { } wire)
-                (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire)), result, output, basis, candidate, turn, revision, run);
+                (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, basis, candidate, turn, revision, run);
             if (tool == HarnessTool.Offer)
                 turn = turn with { Offers = [.. turn.Offers, AgentOfferCatalog.Make($"{turn.Id}-o{turn.Offers.Count + 1}", output, candidate)] };
             if (tool == HarnessTool.Check) turn = turn with { Check = ReadCheck(output["checks"]) };
@@ -52,7 +53,7 @@ public sealed partial class AgentChatSession
             if (turn.Offers.Count > firstOffer)
             {
                 output.Remove("offerId");
-                output["offers"] = AgentChatPrompt.Json(turn.Offers.Skip(firstOffer).ToArray());
+                output["offers"] = JsonSerializer.SerializeToNode(turn.Offers.Skip(firstOffer).ToArray(), Wire.IReadOnlyListAgentOffer);
             }
             var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);
             if (refusal is not null || run.RefusedTool == call.Tool)
@@ -74,7 +75,7 @@ public sealed partial class AgentChatSession
         }
         var digest = string.Concat(AgentChatPrompt.Text(output).EnumerateRunes().Take(240).Select(rune => rune.ToString()));
         turn = turn with { Steps = [.. turn.Steps, new(call.Tool, ok, digest, (int)Math.Min(int.MaxValue, stopwatch.ElapsedMilliseconds))] };
-        run.Results.Add(new JsonObject { ["tool"] = call.Tool, ["args"] = call.Args.DeepClone(), ["result"] = output, ["ok"] = ok });
+        run.Results.Add((JsonNode)new JsonObject { ["tool"] = call.Tool, ["args"] = call.Args.DeepClone(), ["result"] = output, ["ok"] = ok });
         Save(turn, candidate);
         run.Turn = turn;
     }
@@ -128,7 +129,7 @@ public sealed partial class AgentChatSession
         var snapshot = Project;
         var clip = OpenClipId;
         var listing = await ReadAsync(HarnessTool.ReadClips, EmptyArguments);
-        var digest = new JsonObject { ["mode"] = AgentChatPrompt.Json(Mode), ["openClip"] = clip, ["playhead"] = LiveContext.Playhead,
+        var digest = new JsonObject { ["mode"] = JsonSerializer.SerializeToNode(Mode, Wire.AgentMode), ["openClip"] = clip, ["playhead"] = LiveContext.Playhead,
             ["capLeft"] = LiveContext.CapLeft?.ToString(CultureInfo.InvariantCulture) };
         void Add(string name, JsonNode? value)
         {
@@ -145,21 +146,22 @@ public sealed partial class AgentChatSession
                 Add(name, kept);
             }
         }
-        AddRows("selection", (LiveContext.Selection ?? []).Select(AgentChatPrompt.Json));
-        Add("style", AgentChatPrompt.Json(snapshot.ClipStyle));
-        if (clip is not null && await ReadAsync(HarnessTool.ReadDecisions, JsonSerializer.SerializeToElement(new { clipId = clip })) is { } decisions)
+        AddRows("selection", (LiveContext.Selection ?? []).Select(item => JsonSerializer.SerializeToNode(item, Wire.AgentContext)));
+        Add("style", snapshot.ClipStyle is { } style ? JsonSerializer.SerializeToNode(style, Wire.ClipStyle) : null);
+        if (clip is not null && await ReadAsync(HarnessTool.ReadDecisions, JsonSerializer.SerializeToElement(new JsonObject { ["clipId"] = clip }, Wire.JsonObject)) is { } decisions)
             Add("openClipDecisions", decisions);
         AddRows("recordings", listing?["recordings"] as JsonArray ?? []);
         AddRows("clips", (listing?["clips"] as JsonArray ?? []).OrderByDescending(row => AgentChatPrompt.String(row?["id"]) == clip));
         var turns = snapshot.AgentThread?.Turns ?? [];
-        AddRows("pending", turns.Where(turn => turn.IsPending).Select(turn => AgentChatPrompt.Json(new { id = turn.Id, changes = turn.Changes.Select(change => change.Label) })));
+        AddRows("pending", turns.Where(turn => turn.IsPending).Select(turn => new JsonObject
+            { ["id"] = turn.Id, ["changes"] = new JsonArray([.. turn.Changes.Select(change => JsonValue.Create(change.Label))]) }));
         AddRows("handEdits", turns.TakeLast(2).SelectMany(turn => turn.Events).Where(item => item.Kind == AgentEventKind.Hand)
-            .Select(item => AgentChatPrompt.Json(new { name = item.UndoName, target = item.Target })));
+            .Select(item => new JsonObject { ["name"] = item.UndoName, ["target"] = item.Target }));
         return digest;
 
         async Task<JsonNode?> ReadAsync(HarnessTool tool, JsonElement arguments)
         {
-            try { return AgentChatPrompt.Json((await HarnessTools.Call(tool, arguments, snapshot, sharedRoot, ct: ct)).Fields); }
+            try { return (await HarnessTools.Call(tool, arguments, snapshot, sharedRoot, ct: ct)).Fields; }
             catch (HarnessException) { return null; }
         }
     }
@@ -172,10 +174,12 @@ public sealed partial class AgentChatSession
             var fields = new JsonObject { ["id"] = turn.Id, ["user"] = turn.Request.Text, ["summary"] = turn.Summary };
             if (index >= turns.Length - 6)
             {
-                fields["state"] = AgentChatPrompt.Json(turn.State);
-                fields["changes"] = AgentChatPrompt.Json(turn.Changes.Select(change => new { label = change.Label, state = change.State }));
-                fields["offers"] = AgentChatPrompt.Json(turn.Offers);
-                fields["events"] = AgentChatPrompt.Json(turn.Events.Select(item => new { kind = item.Kind, name = item.UndoName, target = item.Target }));
+                fields["state"] = JsonSerializer.SerializeToNode(turn.State, Wire.AgentTurnState);
+                fields["changes"] = new JsonArray([.. turn.Changes.Select(change => new JsonObject
+                    { ["label"] = change.Label, ["state"] = JsonSerializer.SerializeToNode(change.State, Wire.AgentChangeState) })]);
+                fields["offers"] = JsonSerializer.SerializeToNode(turn.Offers, Wire.IReadOnlyListAgentOffer);
+                fields["events"] = new JsonArray([.. turn.Events.Select(item => new JsonObject
+                    { ["kind"] = JsonSerializer.SerializeToNode(item.Kind, Wire.AgentEventKind), ["name"] = item.UndoName, ["target"] = item.Target })]);
             }
             return (JsonNode)fields;
         }).ToArray());

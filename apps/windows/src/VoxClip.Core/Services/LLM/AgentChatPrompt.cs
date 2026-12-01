@@ -1,5 +1,7 @@
-using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
+using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.Project;
 
 namespace VoxClip.Core.Services.LLM;
@@ -25,7 +27,7 @@ internal sealed class AgentChatPrompt
         headings = request;
         fields["args"] = JsonNode.Parse("""{"type":"object","additionalProperties":false,"required":["json"],"properties":{"json":{"type":"string"}}}""");
         Schema = LlmConnector.HttpStructuredSchema(schema).AsObject();
-        tools = Text(Json(HarnessToolDefinition.AgentDefinitions(sharedRoot)));
+        tools = Text(HarnessToolDefinition.AgentDefinitions(sharedRoot));
     }
 
     internal string Instruction(JsonNode digest, JsonNode thread, JsonNode message, JsonNode results, JsonArray steering, string? feedback)
@@ -44,9 +46,20 @@ internal sealed class AgentChatPrompt
 
     internal static string? String(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : null;
     internal static string Text(JsonNode? node) => node?.ToJsonString(LlmRuntime.CompactJson) ?? "null";
-    internal static JsonNode? Json<T>(T value) => JsonSerializer.SerializeToNode(value, JsonSerializerOptions.Web);
     internal static LlmException Invalid(string detail) => LlmErrors.Create(LlmErrorKind.InvalidOutput, "", feature: LlmFeature.AgentChat, detail: detail);
 }
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(AgentChangeState))]
+[JsonSerializable(typeof(AgentContext))]
+[JsonSerializable(typeof(AgentEventKind))]
+[JsonSerializable(typeof(AgentMode))]
+[JsonSerializable(typeof(AgentRequest))]
+[JsonSerializable(typeof(AgentTurnState))]
+[JsonSerializable(typeof(ClipStyle))]
+[JsonSerializable(typeof(IReadOnlyList<AgentOffer>))]
+[JsonSerializable(typeof(JsonObject))]
+internal partial class AgentChatJsonContext : JsonSerializerContext;
 
 internal sealed record AgentChatReply(string Say, IReadOnlyList<AgentChatReply.Call> Calls, bool Done, AgentChatSession.Question? Question, IReadOnlyList<string> Next)
 {

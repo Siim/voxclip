@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.ContextDemo;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Music;
@@ -49,13 +51,26 @@ public sealed record HarnessFrame(double Requested, double Actual, string Jpeg);
 /// <param name="Frames">JPEGs sent out of band in MCP.</param>
 /// <param name="Proposal">A validated sidecar document for the saved-file host.</param>
 /// <param name="PreparedMusic">Free tracks to supply when reviewing the live proposal.</param>
-public sealed record HarnessResult(object Fields, IReadOnlyList<HarnessFrame>? Frames = null, JsonObject? Proposal = null,
+public sealed record HarnessResult(JsonObject Fields, IReadOnlyList<HarnessFrame>? Frames = null, JsonObject? Proposal = null,
     IReadOnlyList<ProjectMusic>? PreparedMusic = null);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(ClipEffectRect?))]
+[JsonSerializable(typeof(IReadOnlyList<HarnessTools.Recording>))]
+[JsonSerializable(typeof(IReadOnlyList<TakeMatch.Beat>))]
+[JsonSerializable(typeof(IReadOnlyList<TakeMatch.SoloRun>))]
+[JsonSerializable(typeof(JsonElement))]
+[JsonSerializable(typeof(MotionCue[]))]
+[JsonSerializable(typeof(ProjectClipControls))]
+[JsonSerializable(typeof(TimeRange))]
+[JsonSerializable(typeof(WordKind))]
+internal partial class HarnessJsonContext : JsonSerializerContext;
 
 /// <summary>Dispatches tools against a supplied project snapshot without writing the project or staging a sidecar.</summary>
 public static class HarnessTools
 {
     private static readonly JsonElement Empty = JsonElement.Parse("{}");
+    private static readonly HarnessJsonContext Wire = HarnessJsonContext.Default;
 
     /// <summary>Run one tool, using only the host-supplied services for frame decoding, checks and free music.</summary>
     public static async Task<HarnessResult> Call(HarnessTool tool, JsonElement arguments, ClipProject project, string? sharedRoot,
@@ -85,7 +100,12 @@ public static class HarnessTools
                 HarnessTimeline.RequireObject(arguments, []);
                 var clock = ProjectClock.Build(project);
                 var matches = TakeMatch.Build(clock);
-                return new(new { matches.Beats, matches.Solo, recordings = Recordings(project, clock) });
+                return new(new()
+                {
+                    ["beats"] = JsonSerializer.SerializeToNode(matches.Beats, Wire.IReadOnlyListBeat),
+                    ["solo"] = JsonSerializer.SerializeToNode(matches.Solo, Wire.IReadOnlyListSoloRun),
+                    ["recordings"] = JsonSerializer.SerializeToNode(Recordings(project, clock), Wire.IReadOnlyListRecording)
+                });
             case HarnessTool.ReadDecisions:
                 HarnessTimeline.RequireObject(arguments, ["clipId"]);
                 return Decisions(project, arguments.TryGetProperty("clipId", out var clip) && clip.ValueKind == JsonValueKind.String ? clip.GetString() : null);
@@ -104,9 +124,9 @@ public static class HarnessTools
                     .Except(project.Music.Select(track => track.Id), StringComparer.Ordinal).Order(StringComparer.Ordinal);
                 var imported = musicLibrary is null ? [] : await musicLibrary.PrepareAsync(requestedTracks, project.Id, ct).ConfigureAwait(false);
                 var proposal = new HarnessProposal(timelines, project);
-                var pricedActions = new List<object>();
-                var freeActions = new List<object>();
-                var refusals = new List<object>();
+                var pricedActions = new JsonArray();
+                var freeActions = new JsonArray();
+                var refusals = new JsonArray();
                 const string approval = "In VoxClip only; the app confirms the price for the open clip.";
                 for (var index = 0; index < timelines.Length; index++)
                 {
@@ -116,46 +136,46 @@ public static class HarnessTools
                     try { review = proposal.Review(project, shared, index, transcript, preview: true, preparedMusic: imported); }
                     catch (HarnessTimelineEditException refusal)
                     {
-                        refusals.Add(new { timelineIndex = index, reason = refusal.Message });
+                        refusals.Add((JsonNode)new JsonObject { ["timelineIndex"] = index, ["reason"] = refusal.Message });
                         continue;
                     }
-                    if (key is not null) freeActions.Add(new { kind = "useRecording", key, timelineIndex = index });
+                    if (key is not null) freeActions.Add((JsonNode)new JsonObject { ["kind"] = "useRecording", ["key"] = key, ["timelineIndex"] = index });
                     foreach (var operation in review.Pending.OrderBy(operation => operation.Decision == ClipAutopilotDecision.Music ? 0 : 1))
                     {
                         switch (operation.Action)
                         {
                             case ClipAutopilotAction.Music music:
-                                pricedActions.Add(new { kind = "generateMusic", prompt = music.Cue.Picked.Prompt,
-                                    price = proposal.EstimatedMusicPrice(review.Project, shared, index), approval, timelineIndex = index });
+                                pricedActions.Add((JsonNode)new JsonObject { ["kind"] = "generateMusic", ["prompt"] = music.Cue.Picked.Prompt,
+                                    ["price"] = proposal.EstimatedMusicPrice(review.Project, shared, index), ["approval"] = approval, ["timelineIndex"] = index });
                                 break;
                             case ClipAutopilotAction.Asset { Kind: "illustration" } asset:
-                                pricedActions.Add(new { kind = "generateIllustration", prompt = asset.Text, price = ClipIllustrationQuote.Load(shared).Price,
-                                    approval, timelineIndex = index });
+                                pricedActions.Add((JsonNode)new JsonObject { ["kind"] = "generateIllustration", ["prompt"] = asset.Text,
+                                    ["price"] = ClipIllustrationQuote.Load(shared).Price, ["approval"] = approval, ["timelineIndex"] = index });
                                 break;
                             case ClipAutopilotAction.Asset asset:
-                                freeActions.Add(new { kind = "findSound", query = asset.Text, timelineIndex = index });
+                                freeActions.Add((JsonNode)new JsonObject { ["kind"] = "findSound", ["query"] = asset.Text, ["timelineIndex"] = index });
                                 break;
                             case ClipAutopilotAction.Rewrite rewrite:
                                 var estimate = VoiceLabPricing.Estimate(VoiceLabPricedOperation.ElevenLabsTextToSpeech, "eleven_multilingual_v2",
                                     VoiceLabTextLength.Length(rewrite.Text), 1, null, VoiceLabPrices.Load(shared));
-                                pricedActions.Add(new { kind = "rewrite", text = rewrite.Text,
-                                    price = estimate.Usd is { } usd ? VoiceLabCostPresentation.Format(usd) : null, approval, timelineIndex = index });
+                                pricedActions.Add((JsonNode)new JsonObject { ["kind"] = "rewrite", ["text"] = rewrite.Text,
+                                    ["price"] = estimate.Usd is { } usd ? VoiceLabCostPresentation.Format(usd) : null, ["approval"] = approval, ["timelineIndex"] = index });
                                 break;
                         }
                     }
                 }
                 var wire = proposal.ToJson();
-                var response = new Dictionary<string, object> { ["proposal"] = wire, ["pricedActions"] = pricedActions, ["freeActions"] = freeActions };
+                var response = new JsonObject { ["proposal"] = wire.DeepClone(), ["pricedActions"] = pricedActions, ["freeActions"] = freeActions };
                 if (refusals.Count != 0) response["refusals"] = refusals;
                 if (revises is not null) response["revises"] = revises;
-                if (labels.Any(label => label is not null)) response["labels"] = labels;
+                if (labels.Any(label => label is not null)) response["labels"] = new JsonArray([.. labels.Select(label => JsonValue.Create(label))]);
                 return new(response, Proposal: wire, PreparedMusic: imported);
             case HarnessTool.Check:
                 HarnessTimeline.RequireObject(arguments, ["clipId", "targets"]);
                 var clipId = HarnessChatTools.Text(arguments, "clipId", 200) ?? throw new HarnessException("Unexpected or invalid text argument.");
                 var targets = HarnessChatTools.Strings(arguments, "targets", 8, 32);
                 if (check is null) throw new HarnessException("Timeline checks aren’t available in this host.");
-                return new(new { checks = check(project, clipId, targets) });
+                return new(new() { ["checks"] = JsonSerializer.SerializeToNode(check(project, clipId, targets), Wire.JsonElement) });
             case HarnessTool.FindMusic:
                 HarnessTimeline.RequireObject(arguments, ["mood", "lengthSeconds"]);
                 var mood = HarnessChatTools.Text(arguments, "mood", 200) ?? throw new HarnessException("Unexpected or invalid text argument.");
@@ -163,7 +183,7 @@ public static class HarnessTools
                     !double.IsFinite(field.GetDouble()) || field.GetDouble() <= 0)
                     throw new HarnessException("Give a positive music length in seconds.");
                 var tracks = musicLibrary is null ? [] : await musicLibrary.SearchAsync(mood, field.GetDouble(), ct).ConfigureAwait(false);
-                return new(new { tracks });
+                return new(new() { ["tracks"] = new JsonArray([.. tracks]) });
             case HarnessTool.Offer:
                 HarnessTimeline.RequireObject(arguments, ["kind", "target", "brief", "words"]);
                 return HarnessChatTools.Offer(arguments, project, sharedRoot ?? SharedResources.ResolveRoot(), postableCap);
@@ -185,11 +205,13 @@ public static class HarnessTools
         {
             var word = words[index];
             var region = clock.RegionOf(word.Id);
-            return new { index, word.Id, word.Kind, word.Start, word.End, recording = region?.Label, recordingKey = region?.Key,
-                text = project.Edits.Corrections.GetValueOrDefault(word.Id, word.Text), cut = cut.Contains(word.Id) };
-        }).ToArray();
-        return new(new { words = page, total = words.Count, nextOffset = first + count < words.Count ? (int?)(first + count) : null,
-            language = clock.Transcript?.Language, recordings = Recordings(project, clock) });
+            return new JsonObject { ["index"] = index, ["id"] = word.Id, ["kind"] = JsonSerializer.SerializeToNode(word.Kind, Wire.WordKind),
+                ["start"] = word.Start, ["end"] = word.End, ["recording"] = region?.Label, ["recordingKey"] = region?.Key,
+                ["text"] = project.Edits.Corrections.GetValueOrDefault(word.Id, word.Text), ["cut"] = cut.Contains(word.Id) };
+        });
+        return new(new() { ["words"] = new JsonArray([.. page]), ["total"] = words.Count,
+            ["nextOffset"] = first + count < words.Count ? first + count : (int?)null, ["language"] = clock.Transcript?.Language,
+            ["recordings"] = JsonSerializer.SerializeToNode(Recordings(project, clock), Wire.IReadOnlyListRecording) });
     }
 
     private static HarnessResult Clips(ClipProject project)
@@ -197,27 +219,30 @@ public static class HarnessTools
         var clock = ProjectClock.Build(project);
         var indices = clock.Words.Select((word, index) => (word.Id, index))
             .ToDictionary(item => item.Id, item => (int?)item.index, StringComparer.Ordinal);
-        var clips = project.Edits.Clips.Select(clip => new
+        var clips = project.Edits.Clips.Select(clip => new JsonObject
         {
-            clip.Id, clip.Title, clip.Selected, startWord = indices.GetValueOrDefault(clip.StartWordId), endWord = indices.GetValueOrDefault(clip.EndWordId),
-            kind = clip.Kind == StoryClipKind.Showreel ? "showreel" : clip.Parts is null ? "stretch" : "story",
-            parts = clip.PlayParts.Where(part => indices.ContainsKey(part.StartWordId) && indices.ContainsKey(part.EndWordId))
+            ["id"] = clip.Id, ["title"] = clip.Title, ["selected"] = clip.Selected,
+            ["startWord"] = indices.GetValueOrDefault(clip.StartWordId), ["endWord"] = indices.GetValueOrDefault(clip.EndWordId),
+            ["kind"] = clip.Kind == StoryClipKind.Showreel ? "showreel" : clip.Parts is null ? "stretch" : "story",
+            ["parts"] = new JsonArray([.. clip.PlayParts.Where(part => indices.ContainsKey(part.StartWordId) && indices.ContainsKey(part.EndWordId))
                 .Select(part =>
                 {
                     var region = clock.RegionOf(part.StartWordId);
-                    return new { startWord = indices[part.StartWordId], endWord = indices[part.EndWordId],
-                        recording = region?.Label, recordingKey = region?.Key };
-                }),
-            sourceSpan = ClipControlsProject.SourceSpan(clip.Id, project) is { } span ? new TimeRange(span.Start, span.End) : (TimeRange?)null
-        }).ToArray();
-        var footageSources = (project.Media.AdditionalSources ?? []).Where(source => source.Video is not null).Select(source => new
-        {
-            sourceKey = source.FootageKey, duration = source.DurationSeconds, name = Path.GetFileName(source.AbsolutePath)
+                    return new JsonObject { ["startWord"] = indices[part.StartWordId], ["endWord"] = indices[part.EndWordId],
+                        ["recording"] = region?.Label, ["recordingKey"] = region?.Key };
+                })]),
+            ["sourceSpan"] = ClipControlsProject.SourceSpan(clip.Id, project) is { } span
+                ? JsonSerializer.SerializeToNode(new TimeRange(span.Start, span.End), Wire.TimeRange) : null
         });
-        return new(new { projectId = project.Id, clips, footageSources, recordings = Recordings(project, clock) });
+        var footageSources = (project.Media.AdditionalSources ?? []).Where(source => source.Video is not null).Select(source => new JsonObject
+        {
+            ["sourceKey"] = source.FootageKey, ["duration"] = source.DurationSeconds, ["name"] = Path.GetFileName(source.AbsolutePath)
+        });
+        return new(new() { ["projectId"] = project.Id, ["clips"] = new JsonArray([.. clips]), ["footageSources"] = new JsonArray([.. footageSources]),
+            ["recordings"] = JsonSerializer.SerializeToNode(Recordings(project, clock), Wire.IReadOnlyListRecording) });
     }
 
-    private sealed record Recording(string Key, string Label, double DurationSeconds, int? FirstWord, int? LastWord, bool Transcribed, double GainDb);
+    internal sealed record Recording(string Key, string Label, double DurationSeconds, int? FirstWord, int? LastWord, bool Transcribed, double GainDb);
 
     private static IReadOnlyList<Recording> Recordings(ClipProject project, ProjectClock clock)
     {
@@ -245,16 +270,19 @@ public static class HarnessTools
             ?? throw new HarnessException("Choose a clip id from read_clips.");
         var result = project.Ai.Results.FirstOrDefault(item => item.Id == clip.AiResultId);
         var found = result is not null && clip.AiClipIndex is >= 0 and var index && index < result.Clips.Count ? result.Clips[index] : null;
-        return new(new
+        return new(new()
         {
-            clipId, clip.Title, findReason = found?.Reason, openingLeadInSeconds = clip.LeadInSeconds, timeline = TimelineDecisions.Read(project, clipId),
-            controls = ClipControlsProject.Controls(clipId, project), captionStyle = project.CaptionsFor(clipId).StyleId,
-            musicTracks = project.Music.Select(item => new { item.Id, item.Title, item.ClipId }).ToArray(),
-            effects = project.ClipEffects.Select(ClipEffect.Parse).Where(effect => effect.ClipId == clipId).Select(effect => new
+            ["clipId"] = clipId, ["title"] = clip.Title, ["findReason"] = found?.Reason, ["openingLeadInSeconds"] = clip.LeadInSeconds,
+            ["timeline"] = TimelineDecisions.Read(project, clipId),
+            ["controls"] = ClipControlsProject.Controls(clipId, project) is { } controls ? JsonSerializer.SerializeToNode(controls, Wire.ProjectClipControls) : null,
+            ["captionStyle"] = project.CaptionsFor(clipId).StyleId,
+            ["musicTracks"] = new JsonArray([.. project.Music.Select(item => new JsonObject { ["id"] = item.Id, ["title"] = item.Title, ["clipId"] = item.ClipId })]),
+            ["effects"] = new JsonArray([.. project.ClipEffects.Select(ClipEffect.Parse).Where(effect => effect.ClipId == clipId).Select(effect => new JsonObject
             {
-                effect.Id, effect.Kind, effect.Start, effect.End, effect.Text, effect.Rect
-            }).ToArray(),
-            zooms = project.MotionCues.Where(cue => cue.ClipID == clipId).ToArray()
+                ["id"] = effect.Id, ["kind"] = effect.Kind, ["start"] = effect.Start, ["end"] = effect.End, ["text"] = effect.Text,
+                ["rect"] = JsonSerializer.SerializeToNode(effect.Rect, Wire.NullableClipEffectRect)
+            })]),
+            ["zooms"] = JsonSerializer.SerializeToNode(project.MotionCues.Where(cue => cue.ClipID == clipId).ToArray(), Wire.MotionCueArray)
         });
     }
 
@@ -288,7 +316,8 @@ public static class HarnessTools
                 (target.Index, new HarnessFrame(target.Time, target.Offset + frame.Actual, frame.Jpeg))));
         }
         var frames = indexedFrames.OrderBy(item => item.Index).Select(item => item.Frame).ToArray();
-        return new(new { frames = frames.Select(frame => new { frame.Requested, frame.Actual }).ToArray() }, frames);
+        return new(new() { ["frames"] = new JsonArray([.. frames.Select(frame => new JsonObject
+            { ["requested"] = frame.Requested, ["actual"] = frame.Actual })]) }, frames);
     }
 
     private static async Task<string> ResolveSourceAsync(MediaReference source, string? projectPath, CancellationToken ct)
