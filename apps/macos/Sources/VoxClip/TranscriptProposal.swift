@@ -515,7 +515,7 @@ extension EditorModel {
     /// Keep All (impl-plan item 7): every change still pending. The free ones apply as one
     /// undo step named for the scope ("Rewrite clip 1") and the voice ones are included for
     /// takes; all of them are `.kept`, so a later edit of their words never brings them back.
-    @discardableResult func keepAllChanges() -> Bool {
+    @discardableResult func keepAllChanges(rewriteFinish: RewriteFinishUndo? = nil) -> Bool {
         openRewrite?.stopWordingFit(refresh: false)
         guard capabilities.edit, var proposal else { return false }
         let reader = TranscriptChangeReader(self)
@@ -532,8 +532,8 @@ extension EditorModel {
         let free = kept.flatMap(commands)
         // Its undo step also takes every change it kept back to pending.
         if !free.isEmpty {
-            guard apply(free, name: proposal.title) else { return false }
-            registerProposalUndo(id: id, focused: focused, reviews: reviews)
+            guard apply(free, name: proposal.title, rewriteFinish: rewriteFinish) else { return false }
+            if rewriteFinish == nil { registerProposalUndo(id: id, focused: focused, reviews: reviews) }
         }
         self.proposal = proposal
         announce(kept.count == 1 ? "Applied 1 change" : "Applied \(kept.count) changes")

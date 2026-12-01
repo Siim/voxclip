@@ -365,7 +365,7 @@ struct EditorRenderSnapshot {
         let paid = session.hasUnusedPaidWork
         let send: @MainActor () -> Void = { [weak self, weak session] in
             guard let self, let session else { return }
-            session.forgetDraft()
+            session.discardDraft()
             if paid { session.discardWholeClipWork() }
             sendAgain(session, instruction: instruction, feedback: feedback)
         }
@@ -997,6 +997,7 @@ struct EditorRenderSnapshot {
         if mediaUsable { await updatePreview(load: true); await transcription.openOnImport() }
     }
     func close() {
+        undoManager?.removeAllActions(withTarget: self)
         recordingMediaRevision &+= 1
         recordingMediaCheck = nil
         stopRecordingAudition(restore: false)
@@ -1214,7 +1215,7 @@ struct EditorRenderSnapshot {
         return EditPlan(sampleRate: 48_000, totalSamples: total, cuts: [], kept: total > 0 ? [MediaInterval(startSample: 0, endSample: total)] : [])
     }
     func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false,
-                 joinsEarlierUndo: Bool = false) {
+                 joinsEarlierUndo: Bool = false, rewriteFinish: RewriteFinishUndo? = nil) {
         // A Versions-browser version is read-only.
         guard capabilities.writable, capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return }
         // The title follows the document's name, not the edit history (design §2), so
@@ -1246,7 +1247,8 @@ struct EditorRenderSnapshot {
                 }
             } else {
                 if !restoringSnapshot, let group = undoGroup { flush(group) }
-                registerUndo(EditorUndoSnapshot(project: previous, history: seriesLookHistory), name: name, restoresRecordingScope: restoresRecordingScope)
+                registerUndo(EditorUndoSnapshot(project: previous, history: seriesLookHistory), name: name,
+                             restoresRecordingScope: restoresRecordingScope, rewriteFinish: rewriteFinish)
                 #if DEBUG
                 undoSteps += 1
                 #endif
@@ -1451,7 +1453,7 @@ struct EditorRenderSnapshot {
         announce(message ?? announcement(command, before: state, after: changed, fallback: name))
     }
     /// Applies several commands as one undo step. Returns false when nothing changed.
-    @discardableResult func apply(_ commands: [EditCommand], name: String) -> Bool {
+    @discardableResult func apply(_ commands: [EditCommand], name: String, rewriteFinish: RewriteFinishUndo? = nil) -> Bool {
         guard capabilities.edit, let state = editState() else { return false }
         preview.pause(); isPlaying = false
         if history?.state != state { history = EditHistory(state: state) }
@@ -1470,7 +1472,7 @@ struct EditorRenderSnapshot {
         let clipIDs = Set(changed.clips.map(\.id))
         next.share.captions = next.share.captions.filter { $0.key == "full" || clipIDs.contains($0.key) }
         if onlyScopeDiffers(next) { return setScope(next.edits.activeClipId) }
-        replace(next, name: name)
+        replace(next, name: name, rewriteFinish: rewriteFinish)
         return true
     }
     func announcement(_ command: EditCommand, before: EditState, after: EditState, fallback: String) -> String {

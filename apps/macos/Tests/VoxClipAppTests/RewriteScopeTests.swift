@@ -10,7 +10,7 @@ import Testing
 /// A stub connector for Rewrite: a selection's passage request gets "A clearer passage"; a clip's or Full take's
 /// `patch_edits` request gets the edits `reply` builds from the request's own lines. It records each request and, with
 /// `hold`, waits for `release()` before answering; `untilWaiting()` returns once it waits. Nothing leaves the Mac.
-private actor ScopeStub: LLMConnector {
+actor ScopeStub: LLMConnector {
     typealias Edit = (line: String, text: String, reason: String)
     nonisolated let id: ConnectorID
     private let authMethod: String?
@@ -563,6 +563,31 @@ private final class WorkThreads: Sendable {
         #expect(editor.openRewrite == nil && editor.project.edits.corrections["w25"] == "Word25")
         let reopened = try await rewrite(editor, scope: session.rewriteScope)
         #expect(proposal(reopened)?.items.filter { $0.kind == .voice }.map(\.newWords) == [["thirty"]])
+        #expect(await stub.requests.count == 1)
+    }
+
+    @Test func undoingTextFixesReopensTheReviewAndRedoAppliesThemAgain() async throws {
+        let stub = ScopeStub { lines in
+            lines.filter { $0.label == "[20-39]" }.map { line in
+                (line.label, line.words.map { $0 == "word25" ? "Word25" : $0 == "word30" ? "thirty" : $0 }.joined(separator: " "), "Fix")
+            }
+        }
+        let (app, _) = app("ollama", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let before = try #require(proposal(session))
+        let apply = try #require(session.task.footer.primary)
+        step(undo) { apply.perform() }
+        #expect(editor.openRewrite == nil && editor.project.edits.corrections["w25"] == "Word25")
+        undo.undo()
+        #expect(editor.project.edits.corrections["w25"] == nil)
+        #expect(editor.openRewrite.flatMap(proposal) == before)
+        #expect(editor.openRewrite?.task.footer.primary?.title == apply.title)
+        undo.redo()
+        #expect(editor.openRewrite == nil && editor.project.edits.corrections["w25"] == "Word25")
+        undo.undo()
+        #expect(editor.openRewrite.flatMap(proposal) == before)
         #expect(await stub.requests.count == 1)
     }
 
