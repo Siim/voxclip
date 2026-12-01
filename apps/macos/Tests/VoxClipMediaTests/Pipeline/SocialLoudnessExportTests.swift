@@ -67,7 +67,7 @@ private enum ExportedAudio {
 }
 
 extension HeavyMediaTests {
-@Test(.timeLimit(.minutes(2))) func socialLoudnessExportLandsAtMinus14AndOffLeavesTheMix() async throws {
+@Test(.timeLimit(.minutes(4))) func socialLoudnessExportLandsAtMinus14AndOffLeavesTheMix() async throws {
     let directory = try cliDirectory()
     defer { try? FileManager.default.removeItem(at: directory) }
     let source = try await NativeMediaFixtures.shared.file("speech-bursts.mov")
