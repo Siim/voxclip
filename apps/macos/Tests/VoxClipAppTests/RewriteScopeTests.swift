@@ -10,7 +10,7 @@ import Testing
 /// A stub connector for Rewrite: a selection's passage request gets "A clearer passage"; a clip's or Full take's
 /// `patch_edits` request gets the edits `reply` builds from the request's own lines. It records each request and, with
 /// `hold`, waits for `release()` before answering; `untilWaiting()` returns once it waits. Nothing leaves the Mac.
-private actor ScopeStub: LLMConnector {
+actor ScopeStub: LLMConnector {
     typealias Edit = (line: String, text: String, reason: String)
     nonisolated let id: ConnectorID
     private let authMethod: String?
@@ -564,6 +564,44 @@ private final class WorkThreads: Sendable {
         let reopened = try await rewrite(editor, scope: session.rewriteScope)
         #expect(proposal(reopened)?.items.filter { $0.kind == .voice }.map(\.newWords) == [["thirty"]])
         #expect(await stub.requests.count == 1)
+    }
+
+    @Test func applyingFreeChangesKeepsAnIndividuallyKeptVoiceChangeInTheDraft() async throws {
+        let replacement = "that point needs a few more words to make it clear"
+        let stub = ScopeStub(id: .claudeCode, authMethod: "claude.ai") { lines in
+            lines.filter { $0.label == "[20-39]" }.map { line in
+                (line.label, line.words.map { $0 == "word25" ? "Word25" : $0 == "word30" ? replacement : $0 }.joined(separator: " "), "Fix")
+            }
+        }
+        let (app, _) = app("claude-code", stub: stub)
+        enableVoiceLab(app)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let voice = try #require(session.ownProposal?.changes.first { !$0.isFree })
+        try #require(editor.keepChange(voice.ordinal))
+        session.showProposal()
+        let apply = try #require(session.task.footer.primary)
+        try #require(apply.id == "apply", "\(session.task.footer)")
+        step(undo) { apply.perform() }
+        let sendsBeforeReopen = await stub.requests.count
+        let reopened = try await rewrite(editor, scope: session.rewriteScope)
+        let restored = reopened.ownProposal?.changes.first { !$0.isFree }
+        let sends = await stub.requests.count
+        #expect(restored?.state == .kept && restored?.parts.flatMap(\.newTokens).joined(separator: " ") == replacement && sends == sendsBeforeReopen)
+    }
+
+    @Test func closingAfterIndividuallyKeepingEveryFreeChangeClearsTheDraft() async throws {
+        let stub = ScopeStub(id: .claudeCode, authMethod: "claude.ai")
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let cut = try #require(session.ownProposal?.changes.first { $0.kind == .cut })
+        let draftURL = try #require(session.draftProposalURL)
+        step(undo) { _ = editor.keepChange(cut.ordinal) }
+        session.task.close.perform()
+        #expect(editor.openRewrite == nil && !FileManager.default.fileExists(atPath: draftURL.path))
     }
 
     @Test(arguments: [false, true]) func emptyOrFullyAppliedRewriteDoesNotReopenAProposal(applied: Bool) async throws {

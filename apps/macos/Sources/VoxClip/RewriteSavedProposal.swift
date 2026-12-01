@@ -122,11 +122,12 @@ extension RewriteSavedProposal.Change {
 /// audio and video files there, so it never takes one. A launch sweeps the records 60 days unused (`sweepStale`).
 enum RewriteSavedProposalStore {
     static let folderName = "rewrite"
+    private static let draftSuffix = ".draft"
 
     static func url(paidRoot: URL, projectId: String, scope: String, draft: Bool = false) -> URL? {
         guard !projectId.isEmpty, projectId != ".", projectId != "..", !projectId.contains("/") else { return nil }
         return paidRoot.appendingPathComponent(projectId, isDirectory: true).appendingPathComponent(folderName, isDirectory: true)
-            .appendingPathComponent(VoiceLabFingerprint.bytes(Data(scope.utf8)) + (draft ? ".draft.json" : ".json"))
+            .appendingPathComponent(VoiceLabFingerprint.bytes(Data(scope.utf8)) + (draft ? draftSuffix : ".json"))
     }
 
     /// The record at `url`; one of another schema, unreadable or older than its lifetime is removed and nil.
@@ -135,7 +136,7 @@ enum RewriteSavedProposalStore {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let saved = try? decoder.decode(RewriteSavedProposal.self, from: data), saved.schema == RewriteSavedProposal.schema,
-              url.lastPathComponent.hasSuffix(".draft.json") || now.timeIntervalSince(saved.savedAt) < RewriteSavedProposal.lifetime else {
+              url.lastPathComponent.hasSuffix(draftSuffix) || now.timeIntervalSince(saved.savedAt) < RewriteSavedProposal.lifetime else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
@@ -245,19 +246,25 @@ extension RewriteSession {
     }
 
     @discardableResult func persistDraft(_ found: [RewriteChange], proposal: TranscriptProposal? = nil,
-                                         in finishedProject: Project? = nil) -> RewriteSavedProposal? {
-        guard !found.isEmpty, let url = draftProposalURL,
+                                         in finishedProject: Project? = nil, omitting applied: Set<Int> = []) -> RewriteSavedProposal? {
+        let remaining = found.indices.filter { !applied.contains($0 + 1) }
+        guard !remaining.isEmpty, let url = draftProposalURL,
               let inputs = finishedProject.map({ Self.inputsDigest(inside(Self.asReopened($0))) }) ?? savedProposalInputs else { return nil }
         let states = Dictionary(uniqueKeysWithValues: (proposal?.changes ?? []).map {
             ($0.ordinal, leftOutUnavailable.contains($0.ordinal) ? .pending : $0.state)
         })
+        func remap(_ ordinals: Set<Int>) -> [Int] {
+            remaining.enumerated().compactMap { ordinals.contains($0.element + 1) ? $0.offset + 1 : nil }
+        }
         let record = RewriteSavedProposal(projectId: project.id, scope: savedProposalScope, inputs: inputs,
             instruction: draftInstruction ?? restoredProposal?.instruction ?? instruction,
-            changes: found.enumerated().map { .init($0.element, state: states[$0.offset + 1] ?? .pending) },
-            kept: wordingFit.kept.sorted(), pricedAnyway: pricedAnyway.sorted(), voiceRecordID: nil,
+            changes: remaining.map { .init(found[$0], state: states[$0 + 1] ?? .pending) },
+            kept: remap(wordingFit.kept), pricedAnyway: remap(pricedAnyway), voiceRecordID: nil,
             patchTakes: 0, patchUSD: 0, patchRequests: [], wholeClip: nil, savedAt: Date())
         do {
-            try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(record), to: url)
+            let data = try RewriteSavedProposalStore.encode(record)
+            try RewriteSavedProposalStore.write(data, to: url)
+            draftProposalData = data
         } catch {
             Task { [log = editor.app.log] in await log.write(LogEntry(level: .warn, category: "voice-lab", message: "rewrite draft save failed")) }
         }
@@ -267,6 +274,13 @@ extension RewriteSession {
     func forgetDraft() {
         RewriteSavedProposalStore.remove(draftProposalURL)
         setAsideDraft = nil
+        draftProposalData = nil
+    }
+
+    func forgetMatchingDraft() {
+        guard let url = draftProposalURL, let draftProposalData,
+              (try? Data(contentsOf: url)) == draftProposalData else { return }
+        forgetDraft()
     }
 
     /// The digest of what the scope reads (`inside`), as a relaunch reads it: the same after a relaunch when nothing in the
