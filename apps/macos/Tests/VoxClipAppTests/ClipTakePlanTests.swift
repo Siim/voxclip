@@ -2862,6 +2862,32 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(plan.isRetired && session.takePlan !== plan)
     }
 
+    @Test(arguments: ["w8", "w7"])
+    func useTakesChecksAReviewStartedDuringPublication(correctedWord: String) async throws {
+        let fixture = try await fixture(indices: [10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let (editor, session) = try await productionSession(fixture, scope: .selection(9...10)) { source in
+            if let start = source.transcript?.words[9].start { source.transcript?.words[8].end = start }
+        }
+        defer { editor.close() }
+        let plan = try await makeTakes(session)
+        try #require(plan.phrases[0].window.leftBridgeWordIds == ["w8", "w9"])
+        var reviewStarted = false
+        plan.publishOverride = { _, published in
+            var edited = editor.project
+            edited.edits.corrections[correctedWord] = "earlier"
+            editor.replace(edited, name: "Correct word", restoringSnapshot: true)
+            reviewStarted = session.reviewing != nil
+            return published
+        }
+        let used = await useFirstTakes(session, plan)
+        try #require(reviewStarted)
+        if correctedWord == "w8" {
+            #expect(!used && editor.project.voiceLab.segments.isEmpty && session.takePlan === plan && !plan.isRetired)
+        } else {
+            #expect(used && editor.project.voiceLab.segments.count == 1)
+        }
+    }
+
     /// A Rewrite of selected words voices a bridge word beside them (w8, which touches w9). Cutting it is an edit beside
     /// the scope, not in it: the paid take stays listed but no longer fits, the footer asks Keep Working or Discard Takes,
     /// and an undo makes it current and usable again.

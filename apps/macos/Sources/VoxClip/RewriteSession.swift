@@ -1228,6 +1228,7 @@ struct RewriteChange: Equatable, Sendable {
                 guard voiceSpendCurrent else { throw ClipTakePlan.Failure.stale }
                 let made = try await takePlan.acceptance()
                 output = made
+                while self.takePlan === takePlan, let reviewing { await reviewing.value }
                 guard self.takePlan === takePlan else { return false }
                 guard voiceSpendCurrent, takePlan.stillCurrent else { throw ClipTakePlan.Failure.stale }
                 let cuts = pendingFree.filter { $0.kind == .cut }.count
