@@ -190,6 +190,7 @@ extension RewriteSession {
                 task.dismissConfirm()
                 // The user let the paid work go: it is not offered back after a relaunch either.
                 forgetSavedProposal()
+                discardDraft()
                 perform()
             }))
         bringQuestionForward("discardPaidWork")

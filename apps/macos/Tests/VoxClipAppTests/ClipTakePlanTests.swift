@@ -806,9 +806,8 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(!FileManager.default.fileExists(atPath: url.path), "a used proposal is not offered back")
     }
 
-    /// A saved proposal whose scope reads differently when Rewrite opens (an edit since) is not restored, and the new run
-    /// it falls through to leaves the record alone: an Undo that makes the scope match again finds it. It used to be
-    /// deleted by the refused restore's new run.
+    /// A paid proposal whose scope changed is not restored. The draft is set aside, and Rewrite Again leaves the paid
+    /// record alone so an Undo that makes its scope match can still find it.
     @Test func aRefusedRestoreKeepsTheSavedRecord() async throws {
         let fixture = try await fixture(indices: [10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
         let (editor, session) = try await productionSession(fixture)
@@ -820,8 +819,12 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         let (reopened, again, _) = try await relaunch(fixture, editor, session) { $0.edits.cutWordIds.append("w2") }
         defer { reopened.close() }
         again.start()
-        await again.waitForSend()
-        #expect(again.restoredProposal == nil && again.hasRun, "nothing was restored over other inputs, and a new run began")
+        let rewriteAgain = try #require(again.task.footer.primary)
+        try #require(rewriteAgain.id == "rewriteAgain")
+        rewriteAgain.perform()
+        await reopened.rewriteOpenTask?.value
+        await again.actionTask?.value
+        #expect(again.restoredProposal == nil && again.hasRun, "nothing was restored over other inputs, and Rewrite Again began a new run")
         #expect(FileManager.default.fileExists(atPath: url.path), "the saved record stays for an Undo")
     }
 
@@ -1238,6 +1241,31 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         try #require(whole.phase == .review && Self.showsProposal(rewrite), "\(whole.phase)")
         try standInWholeClipUse(whole, rewrite, editor, plan: fixture.plan)
         return (fixture, editor, rewrite, whole, script, undoManager)
+    }
+
+    @Test func usingTheWholeClipClearsTheDraftAndClosingDoesNotSaveItAgain() async throws {
+        let fixture = try await fixture(indices: [3]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let (editor, rewrite) = try await productionSession(fixture, prepare: false, script: draftScript()) { $0.transcript?.words[3].text = "third" }
+        defer { editor.close() }
+        let url = try #require(rewrite.draftProposalURL)
+        try #require(RewriteSavedProposalStore.load(url) != nil)
+        let words = try #require(editor.project.transcript?.words)
+        let script = try #require(WholeClipScript.assemble(words: words, cutWordIds: [], voiceHunks: rewrite.changes.map(\.hunk)))
+        ClipTakeHTTP.state.withLock { $0.duration = fittingSyntheticDuration(fixture.plan.phrases[0].window) }
+        let whole = try wholeClipRelaunchRevoice(fixture, rewrite, script: script, restoring: false, voiceRecord: fixture.record.id) { _ in }
+        var backend = try #require(whole.backend)
+        backend.canReword = { false }
+        backend.lipsync = { _, factor, model, _ in .init(model: model, usd: 0, factor: factor) }
+        whole.backend = backend
+        whole.start()
+        await whole.waitForRun()
+        try #require(whole.phase == .review)
+        await rewrite.useWholeClip().value
+        try #require(whole.phase == .used, "\(String(describing: whole.stopError))")
+        #expect(!FileManager.default.fileExists(atPath: url.path), "Use Whole Clip removes the matching draft")
+        rewrite.task.close.perform()
+        try #require(editor.openRewrite == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path), "Close does not resave the applied proposal")
     }
 
     /// Use Whole Clip is Rewrite's own commit: the card shows it used ("✓ Whole clip revoiced and in your clip. Undo takes it
@@ -2349,7 +2377,7 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
     private func productionSession(_ fixture: Fixture, touchingVoices: Bool = false, exactSourceEnvelope: Bool = false,
                                    rewriteConnector: (any LLMConnector)? = nil, v4Available: Bool = true,
                                    voices: [Int]? = nil, extraHunks: [VoiceLabDiffHunk] = [], prepare: Bool = true,
-                                   connectorSignature: Bool = false, scope: RewriteScope = .fullTake,
+                                   connectorSignature: Bool = false, scope: RewriteScope = .fullTake, script: ScopeStub? = nil,
                                    edit: (inout Project) -> Void = { _ in }) async throws -> (EditorModel, RewriteSession) {
         ClipTakeHTTP.state.withLock { $0.listsDialogue = v4Available }
         var source = fixture.source
@@ -2385,14 +2413,27 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
             app.settings.values["llm.model.claude-code"] = .string("opus")
         }
         let signature = editor.rewriteConnectorSignature
-        let session = RewriteSession(editor: editor, scope: scope, envelope: envelope, connector: connector,
-            connectorIsCurrent: { [weak editor] in editor?.rewriteConnectorSignature == signature })
-        editor.rewrite = session
-        let fix = VoiceLabDiffHunk(kind: .textOnly, sourceWordIds: ["w9"], newTokens: ["Corrected"], correctedTexts: ["Corrected"],
-            absorbedItemIds: [], bridgeWordIds: [], sourceStartIndex: 9, sourceEndIndex: 10, anchorSeconds: nil)
-        let received = ([fix] + hunks(voices ?? (touchingVoices ? [10, 11] : [10])) + extraHunks).sorted { $0.sourceStartIndex < $1.sourceStartIndex }
-        session.receive(received.map { RewriteChange(hunk: $0) })
-        session.finishRun(seconds: 1); session.showProposal()
+        let session: RewriteSession
+        if let script {
+            app.settings.values["llm.connector"] = .string(script.id.rawValue)
+            app.settings.values["llm.model.\(script.id.rawValue)"] = .string("fixture-local")
+            app.connectorOverride = { _ in script }
+            app.providerKeyStoreOverride = DirectorFixtureKeys()
+            app.connectorConsentOverride = { _, _, _ in true }
+            editor.mediaResolved = true; editor.refresh()
+            editor.waveformTask?.cancel()
+            editor.waveform = WaveformData(fine: envelope.levels)
+            session = try await scriptedRewrite(editor, scope: scope)
+        } else {
+            session = RewriteSession(editor: editor, scope: scope, envelope: envelope, connector: connector,
+                connectorIsCurrent: { [weak editor] in editor?.rewriteConnectorSignature == signature })
+            editor.rewrite = session
+            let fix = VoiceLabDiffHunk(kind: .textOnly, sourceWordIds: ["w9"], newTokens: ["Corrected"], correctedTexts: ["Corrected"],
+                absorbedItemIds: [], bridgeWordIds: [], sourceStartIndex: 9, sourceEndIndex: 10, anchorSeconds: nil)
+            let received = ([fix] + hunks(voices ?? (touchingVoices ? [10, 11] : [10])) + extraHunks).sorted { $0.sourceStartIndex < $1.sourceStartIndex }
+            session.receive(received.map { RewriteChange(hunk: $0) })
+            session.finishRun(seconds: 1); session.showProposal()
+        }
         for ordinal in session.blockedVoiceOrdinals { session.pricedAnyway.insert(ordinal) }
         session.showProposal()
         session.configureGeneration(client: fixture.client, store: fixture.store,
@@ -2426,11 +2467,109 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         await session.prepareTakes()
         let plan = try #require(session.takePlan)
         #expect(plan.problem.isEmpty, "\(plan.problem), \(generation.problem)")
-        #expect(plan.phrases[0].text.contains("Corrected"))
-        #expect(plan.phrases[0].window.leftBridgeWordIds.contains("w9"))
+        if script == nil {
+            #expect(plan.phrases[0].text.contains("Corrected"))
+            #expect(plan.phrases[0].window.leftBridgeWordIds.contains("w9"))
+        }
         #expect(plan.approvalID != nil && plan.stillCurrent)
         ClipTakeHTTP.state.withLock { $0.duration = fittingSyntheticDuration(plan.phrases[0].window); $0.echoQA = true }
         return (editor, session)
+    }
+
+    private func scriptedRewrite(_ editor: EditorModel, scope: RewriteScope) async throws -> RewriteSession {
+        editor.runRewrite(scope: scope)
+        await editor.rewriteOpenTask?.value
+        let session = try #require(editor.openRewrite)
+        await session.actionTask?.value
+        return session
+    }
+
+    private func draftScript() -> ScopeStub {
+        ScopeStub(id: .claudeCode, authMethod: "claude.ai") { lines in
+            lines.map { line in
+                (line.label, line.words.map { word in
+                    switch word {
+                    case "third": "first"
+                    case "tenth": "fresh"
+                    default: word
+                    }
+                }.joined(separator: " "), "Clarify")
+            }
+        }
+    }
+
+    @Test func partialUseRestoresOnlyTheUncommittedVoiceChanges() async throws {
+        let fixture = try await fixture(indices: [3, 10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let script = draftScript()
+        let (editor, session) = try await productionSession(fixture, script: script) { project in
+            project.transcript?.words[3].text = "third"
+            project.transcript?.words[10].text = "tenth"
+        }
+        defer { editor.close() }
+        let plan = try await makeTakes(session)
+        try #require(plan.phrases.count == 2)
+        plan.leaveOut(phrase: plan.phrases[1].id)
+        _ = plan.chooseVideo(.source, phrase: plan.phrases[0].id)
+        session.showProposal()
+        let use = try #require(session.task.footer.primary)
+        try #require(use.id == "useTakes")
+        use.perform()
+        await session.takesTask?.value
+        try #require(editor.openRewrite == nil && editor.project.voiceLab.segments.count == 1, "\(session.problem); \(plan.problem); \(session.task.footer)")
+        let sendsBeforeReopen = await script.requests.count
+        let reopened = try await scriptedRewrite(editor, scope: session.rewriteScope)
+        let sends = await script.requests.count
+        #expect(reopened.changes.map(\.hunk.newTokens) == [["fresh"]] && sends == sendsBeforeReopen)
+    }
+
+    @Test(arguments: [false, true]) func discardingAnOlderPaidProposalDoesNotDiscardTheNewerDraft(rewriteAgain: Bool) async throws {
+        let fixture = try await fixture(indices: [10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let script = draftScript()
+        let (editor, session) = try await productionSession(fixture, script: script) { $0.transcript?.words[10].text = "tenth" }
+        defer { editor.close() }
+        _ = try await makeTakes(session)
+        session.showProposal()
+        let undo = UndoManager(); undo.groupsByEvent = false; editor.undoManager = undo
+        undo.beginUndoGrouping(); editor.apply(.cutSelection(ids: ["w17"]), name: "Cut selection"); undo.endUndoGrouping()
+        try #require(session.task.state == .changed)
+        let newer = EditorModel(document: VoxClipDocument(project: editor.project, demo: true), app: editor.app, preview: DemoPreviewEngine())
+        defer { newer.close() }
+        newer.mediaResolved = true; newer.refresh()
+        newer.waveformTask?.cancel(); newer.waveform = editor.waveform
+        let newerSession = try await scriptedRewrite(newer, scope: session.rewriteScope)
+        let again = try #require(newerSession.task.footer.primary)
+        try #require(again.id == "rewriteAgain")
+        again.perform()
+        await newer.rewriteOpenTask?.value
+        await newerSession.actionTask?.value
+        newerSession.task.close.perform()
+        let url = try #require(session.draftProposalURL)
+        let newerDraft = try #require(RewriteSavedProposalStore.load(url))
+        try #require(newerDraft.inputs != session.savedProposalInputs)
+        undo.undo()
+        await Task.yield()
+        if rewriteAgain {
+            var declinedSend = false
+            editor.app.settings.values["llm.cloudConsent.\(script.id.rawValue)"] = .bool(false)
+            editor.app.connectorConsentOverride = { _, _, _ in declinedSend = true; return false }
+            editor.runRewrite(scope: session.rewriteScope)
+            let discard = try #require(session.task.confirm?.confirm)
+            try #require(discard.id == "discardChanges")
+            discard.perform()
+            await editor.rewriteOpenTask?.value
+            await session.actionTask?.value
+            try #require(declinedSend)
+            #expect(RewriteSavedProposalStore.load(url) == newerDraft, "A declined Rewrite Again leaves the newer draft untouched")
+            session.task.close.perform()
+            try #require(editor.openRewrite == nil)
+            #expect(RewriteSavedProposalStore.load(url) == newerDraft, "Close does not overwrite the newer draft with the discarded review")
+            return
+        }
+        session.task.close.perform()
+        let discard = try #require(session.task.confirm?.confirm)
+        try #require(discard.title == "Discard and Close")
+        discard.perform()
+        #expect(editor.openRewrite == nil && RewriteSavedProposalStore.load(url) == newerDraft)
     }
 
     /// MVP48: one phrase that can't be placed stopped the whole plan after Claude's rewrite, with "This change can't be

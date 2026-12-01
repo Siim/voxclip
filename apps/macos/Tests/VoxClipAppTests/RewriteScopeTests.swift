@@ -10,7 +10,7 @@ import Testing
 /// A stub connector for Rewrite: a selection's passage request gets "A clearer passage"; a clip's or Full take's
 /// `patch_edits` request gets the edits `reply` builds from the request's own lines. It records each request and, with
 /// `hold`, waits for `release()` before answering; `untilWaiting()` returns once it waits. Nothing leaves the Mac.
-private actor ScopeStub: LLMConnector {
+actor ScopeStub: LLMConnector {
     typealias Edit = (line: String, text: String, reason: String)
     nonisolated let id: ConnectorID
     private let authMethod: String?
@@ -142,8 +142,8 @@ private final class WorkThreads: Sendable {
         return (editor, undo)
     }
     /// ⇧⌘R on the scope now, waiting for its run.
-    private func rewrite(_ editor: EditorModel) async throws -> RewriteSession {
-        editor.runRewrite()
+    private func rewrite(_ editor: EditorModel, scope: RewriteScope? = nil) async throws -> RewriteSession {
+        editor.runRewrite(scope: scope)
         await editor.rewriteOpenTask?.value
         let session = try #require(editor.openRewrite)
         await session.actionTask?.value
@@ -520,6 +520,109 @@ private final class WorkThreads: Sendable {
         #expect(editor.project.edits == before.edits && !undo.canUndo)
     }
 
+    @Test(arguments: ["close", "AI change", "scope edit"]) func reopeningAFinishedRewriteDoesNotSendAgain(reason: String) async throws {
+        let stub = ScopeStub()
+        let (app, _) = app("ollama", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let original = try #require(proposal(session))
+        if reason == "scope edit" {
+            step(undo) { editor.apply(.cutSelection(ids: ["w30"]), name: "Cut selection") }
+            try #require(session.task.footer.link).perform()
+        } else if reason == "AI change" {
+            #expect(app.set("llm.model.ollama", .string("fixture-other")))
+            editor.rewriteConnectorChanged()
+            #expect(editor.openRewrite == nil)
+        } else {
+            session.task.close.perform()
+        }
+        let reopened = try await rewrite(editor)
+        if reason == "scope edit" {
+            #expect(reopened.task.state == .changed && reopened.task.headline.text == "Clip 1 changed")
+            undo.undo()
+            await Task.yield()
+        }
+        #expect(proposal(reopened) == original)
+        #expect(await stub.requests.count == 1)
+    }
+
+    @Test func applyingTextFixesLeavesTheVoiceProposalAvailableWithoutSendingAgain() async throws {
+        let stub = ScopeStub { lines in
+            lines.filter { $0.label == "[20-39]" }.map { line in
+                (line.label, line.words.map { $0 == "word25" ? "Word25" : $0 == "word30" ? "thirty" : $0 }.joined(separator: " "), "Fix")
+            }
+        }
+        let (app, _) = app("ollama", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let apply = try #require(session.task.footer.primary)
+        #expect(apply.title == "Apply 1 Free Change")
+        step(undo) { apply.perform() }
+        #expect(editor.openRewrite == nil && editor.project.edits.corrections["w25"] == "Word25")
+        let reopened = try await rewrite(editor, scope: session.rewriteScope)
+        #expect(proposal(reopened)?.items.filter { $0.kind == .voice }.map(\.newWords) == [["thirty"]])
+        #expect(await stub.requests.count == 1)
+    }
+
+    @Test func applyingFreeChangesKeepsAnIndividuallyKeptVoiceChangeInTheDraft() async throws {
+        let replacement = "that point needs a few more words to make it clear"
+        let stub = ScopeStub(id: .claudeCode, authMethod: "claude.ai") { lines in
+            lines.filter { $0.label == "[20-39]" }.map { line in
+                (line.label, line.words.map { $0 == "word25" ? "Word25" : $0 == "word30" ? replacement : $0 }.joined(separator: " "), "Fix")
+            }
+        }
+        let (app, _) = app("claude-code", stub: stub)
+        enableVoiceLab(app)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let voice = try #require(session.ownProposal?.changes.first { !$0.isFree })
+        try #require(editor.keepChange(voice.ordinal))
+        session.showProposal()
+        let apply = try #require(session.task.footer.primary)
+        try #require(apply.id == "apply", "\(session.task.footer)")
+        step(undo) { apply.perform() }
+        let sendsBeforeReopen = await stub.requests.count
+        let reopened = try await rewrite(editor, scope: session.rewriteScope)
+        let restored = reopened.ownProposal?.changes.first { !$0.isFree }
+        let sends = await stub.requests.count
+        #expect(restored?.state == .kept && restored?.parts.flatMap(\.newTokens).joined(separator: " ") == replacement && sends == sendsBeforeReopen)
+    }
+
+    @Test func closingAfterIndividuallyKeepingEveryFreeChangeClearsTheDraft() async throws {
+        let stub = ScopeStub(id: .claudeCode, authMethod: "claude.ai")
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let cut = try #require(session.ownProposal?.changes.first { $0.kind == .cut })
+        let draftURL = try #require(session.draftProposalURL)
+        step(undo) { _ = editor.keepChange(cut.ordinal) }
+        session.task.close.perform()
+        #expect(editor.openRewrite == nil && !FileManager.default.fileExists(atPath: draftURL.path))
+    }
+
+    @Test(arguments: [false, true]) func emptyOrFullyAppliedRewriteDoesNotReopenAProposal(applied: Bool) async throws {
+        let stub = ScopeStub { lines in applied ? ScopeStub.cutFirstWord(lines) : [] }
+        let (app, _) = app("ollama", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        if applied {
+            let apply = try #require(session.task.footer.primary)
+            step(undo) { apply.perform() }
+            #expect(editor.cutWordIDs.contains("w10"))
+        } else {
+            #expect(proposal(session)?.items.isEmpty == true)
+            session.task.close.perform()
+        }
+        #expect(editor.openRewrite == nil)
+        _ = try await rewrite(editor, scope: session.rewriteScope)
+        #expect(await stub.requests.count == 2)
+    }
+
     /// Full take reads every kept word, and its Apply is named "Rewrite full take". Over 3,000 entries the plan refuses
     /// before anything is sent: R1x names the count and offers Find Clips.
     @Test func aFullTakeRewritesEveryKeptWordAndRefusesOverTheLimit() async throws {
@@ -809,8 +912,7 @@ private final class WorkThreads: Sendable {
         #expect(proposal(session) != nil && session.current)
     }
 
-    /// An edit inside the scope while R1 runs stops it: nothing is applied and the late reply changes nothing.
-    @Test func anEditInTheScopeWhileItRunsStopsTheRun() async throws {
+    @Test func aLateReplyAfterAScopeEditComesBackOnUndo() async throws {
         let stub = ScopeStub(hold: true)
         let (app, _) = app("ollama", stub: stub)
         let (editor, undo) = try editor(app)
@@ -819,14 +921,16 @@ private final class WorkThreads: Sendable {
         await editor.rewriteOpenTask?.value
         let session = try #require(editor.openRewrite)
         await stub.untilWaiting()
+        let sending = try #require(session.sending)
         #expect(session.task.state == .running)
         step(undo) { editor.apply(.cutSelection(ids: ["w30"]), name: "Cut selection") }
         #expect(session.task.state == .changed && session.task.headline.text == "Clip 1 changed")
         await stub.release()
-        #expect(await session.sending?.value == false)
-        #expect(session.task.state == .changed && session.changes.isEmpty && !editor.llmRuns.isBusy)
+        _ = await sending.value
+        #expect(session.task.state == .changed && !editor.llmRuns.isBusy)
         undo.undo()
-        #expect(session.task.state == .changed, "no proposal to go back to")
+        await Task.yield()
+        #expect(proposal(session)?.items.map(\.sourceWordIDs) == [["w10"]])
     }
 
     // MARK: The send's confirmation
