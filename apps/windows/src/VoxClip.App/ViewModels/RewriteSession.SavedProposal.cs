@@ -8,6 +8,9 @@ namespace VoxClip.App.ViewModels;
 internal sealed partial class RewriteSession
 {
     private SavedRewriteProposalStore? proposalStore;
+    private SavedRewriteProposalStore? draftStore;
+    private SavedRewriteProposal? setAsideDraft;
+    private bool ownsDraft;
     private SavedRewriteProposal? restoredProposal;
     private string? proposalInputs;
     private string? answeredInstruction;
@@ -18,7 +21,8 @@ internal sealed partial class RewriteSession
     private readonly Dictionary<Guid, decimal> journaledTakes = [];
 
     internal string? RestoredVoice => RestoredTakesPending > 0 ? restoredProposal?.VoiceRecordId : null;
-    internal bool HasRestoredProposal => restoredProposal is not null;
+    internal bool HasRestoredProposal => restoredProposal is not null || restoredDraft;
+    private bool restoredDraft;
     private bool HasSessionTakes => generationWindows.Any(window => window.HasPaidTakes);
     private int RestoredTakesPending => HasSessionTakes ? 0 : recoverableTakes;
     internal bool CanDiscardPaidProposal => !IsGeneratingBatch && !applyingBatch && AutoFix.Work is null &&
@@ -42,9 +46,25 @@ internal sealed partial class RewriteSession
     {
         if (proposalStore is not null) return false;
         proposalStore = new(paidRoot, Project.Id, identityScope, identityClipId);
+        draftStore = new(paidRoot, Project.Id, identityScope, identityClipId, draft: true);
         Changed += SaveOnChanged;
-        if (!restore || ProposalRevision != 0 || proposalStore.Load(Project, DateTimeOffset.UtcNow) is not { } saved) return false;
+        if (!restore || ProposalRevision != 0) return false;
+        var now = DateTimeOffset.UtcNow;
+        if (proposalStore.Load(Project, now) is { } paid && RestoreProposal(paid))
+        {
+            var requests = VoiceLabTakeJournalSettlement.RecoverableRequests(Project.Id, paidRoot, now);
+            recoverableTakes = Math.Min(paid.PatchTakes, paid.PatchRequests.Distinct().Count(requests.Contains));
+            return true;
+        }
+        if (draftStore.Load(Project, now, includeSetAside: true) is not { } saved) return false;
+        if (saved.Inputs == draftStore.Inputs(Project)) return RestoreProposal(saved);
+        setAsideDraft = saved;
+        wordingInputsCurrent = false;
+        return true;
+    }
 
+    private bool RestoreProposal(SavedRewriteProposal saved)
+    {
         var tokens = Source.Where(word => word.Kind == Core.Domain.Shared.WordKind.Word)
             .Sum(word => EditingAlgorithms.SplitWords(word.Text).Count);
         var limit = 0;
@@ -81,10 +101,8 @@ internal sealed partial class RewriteSession
         Instruction = answeredInstruction = saved.Instruction;
         WordingFitCompleted = true;
         proposalInputs = saved.Inputs;
-        restoredProposal = saved;
-        ownsSavedProposal = true;
-        var requests = VoiceLabTakeJournalSettlement.RecoverableRequests(Project.Id, paidRoot, DateTimeOffset.UtcNow);
-        recoverableTakes = Math.Min(saved.PatchTakes, saved.PatchRequests.Distinct().Count(requests.Contains));
+        if (saved.PatchTakes > 0) { restoredProposal = saved; ownsSavedProposal = true; }
+        else { restoredDraft = true; ownsDraft = true; }
         ProposalRevision++;
         return true;
     }
@@ -104,7 +122,8 @@ internal sealed partial class RewriteSession
     {
         if (!IsOpen || suppressProposalWrite || proposalStore is not { } store || takePlanReview is not { Diff.Hunks.Count: > 0 } review) return;
         var paidRows = generationWindows.SelectMany(window => window.Rows).Where(row => row.AcceptedRequestIds.Count > 0).ToArray();
-        if (restoredProposal is null && paidRows.Length == 0 && journaledTakes.Count == 0) return;
+        var paid = restoredProposal is not null || paidRows.Length > 0 || journaledTakes.Count > 0;
+        if (!paid && (ProposalRevision == 0 || draftStore is null)) return;
         var changes = review.Diff.Hunks.Select((hunk, index) =>
         {
             var meta = scopeHunks?.ElementAtOrDefault(index);
@@ -121,14 +140,24 @@ internal sealed partial class RewriteSession
             .ToDictionary(pair => pair.Key, pair => pair.Value);
         try
         {
-            store.Save(new(proposalInputs ??= store.Inputs(Project), answeredInstruction ?? Instruction, changes, fitKept.Order().ToArray(),
-                priceOverrides.Order().ToArray(), paidVoice ?? restoredProposal?.VoiceRecordId ?? Generation?.VoiceId,
+            (paid ? store : draftStore!).Save(new(proposalInputs ??= store.Inputs(Project), answeredInstruction ?? Instruction, changes, fitKept.Order().ToArray(),
+                priceOverrides.Order().ToArray(), paid ? paidVoice ?? restoredProposal?.VoiceRecordId ?? Generation?.VoiceId : null,
                 Math.Max(requests.Length, Math.Max(restoredProposal?.PatchTakes ?? 0, paidRows.Length)),
                 (restoredProposal?.PatchUsd ?? 0) + journaledTakes.Values.Sum() + rowsUsd, requests, reviewedWords, typed.Count == 0 ? null : typed), DateTimeOffset.UtcNow);
-            ownsSavedProposal = true;
+            if (paid) ownsSavedProposal = true; else ownsDraft = true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException)
         { UiError.WriteFailure(error, "Rewrite proposal save"); }
+    }
+
+    private void ForgetDraft()
+    {
+        if (!ownsDraft && setAsideDraft is null) return;
+        try { draftStore?.Remove(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        { UiError.WriteFailure(error, "Rewrite draft discard"); }
+        ownsDraft = restoredDraft = false;
+        setAsideDraft = null;
     }
 
     internal void ForgetSavedProposal()

@@ -575,9 +575,9 @@ public sealed class VoiceTakeIdentitySessionTests
         // A cut outside the selection's words is outside what it reads, too.
         Assert.True(editor.Apply(new EditOperation.SetWordCuts(["w40"], true)));
         Assert.True(session.IsOpen && ReferenceEquals(session.Generation, generation) && session.GenerationIsCurrent);
-        // One inside them closes the Rewrite, as before.
         Assert.True(editor.Apply(new EditOperation.SetWordCuts(["w11"], true)));
-        Assert.False(session.IsOpen);
+        Assert.True(session.IsOpen);
+        Assert.Equal("These words changed", session.ScopeChangedHeadline);
         Assert.Null(session.Generation);
     }
 

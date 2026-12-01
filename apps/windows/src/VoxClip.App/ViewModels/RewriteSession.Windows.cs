@@ -153,7 +153,7 @@ internal sealed partial class RewriteSession
         first.LastWordId == second.LastWordId && first.LeftSeam == second.LeftSeam && first.RightSeam == second.RightSeam &&
         first.LeftBridgeWordIds.SequenceEqual(second.LeftBridgeWordIds) && first.RightBridgeWordIds.SequenceEqual(second.RightBridgeWordIds);
 
-    private void RetireGenerationWindows()
+    private void RetireGenerationWindows(bool preserveWording = false)
     {
         foreach (var generation in generationWindows)
         {
@@ -167,7 +167,7 @@ internal sealed partial class RewriteSession
         Generation = null;
         AutoFix.Reset();
         VoiceChecks.Reset();
-        ResetWordings();
+        if (!preserveWording) ResetWordings();
         CancelPhraseMicrophone();
     }
 

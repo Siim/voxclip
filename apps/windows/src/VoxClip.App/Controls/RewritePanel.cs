@@ -58,10 +58,17 @@ internal sealed partial class RewritePanel : Grid
     private readonly InfoBar generationError = new() { Severity = InfoBarSeverity.Error, IsClosable = false };
     private readonly TextBlock nonePassed = Ui.Text(RewriteGeneration.NonePassed);
     private readonly TextBlock restoredProposalNote = Ui.Text("");
+    private readonly StackPanel proposalBody = Ui.Stack(12);
+    private readonly StackPanel scopeChangedBody = Ui.Stack(8);
+    private readonly TextBlock scopeChangedHeadline = Ui.Text("", "BodyStrongTextBlockStyle");
+    private readonly TextBlock scopeChangedExplanation = Ui.Text("");
+    private readonly TextBlock scopeChangedSend = Ui.Text("");
+    private readonly Button rewriteAgain = new() { Content = "Rewrite Again" };
+    private readonly Border proposalFooter = new() { Padding = new(16, 12, 16, 12), BorderThickness = new(0, 1, 0, 0) };
     private Button? discardPaidProposal;
     private TextBlock? discardWait;
     private string generationAnnouncement = "";
-    internal Control FocusTarget => instruction;
+    internal Control FocusTarget => session.ScopeChangedHeadline is null ? instruction : rewriteAgain;
     internal bool IsSessionOpen => session.IsOpen;
     internal void CloseForHost() => Close();
     internal bool ReturnFocusOnClose { get; private set; }
@@ -130,6 +137,29 @@ internal sealed partial class RewritePanel : Grid
         close.Click += (_, _) => RequestClose();
         Grid.SetColumn(close, 3); header.Children.Add(close);
         body.Children.Add(header);
+        var layout = body;
+        layout.Children.Add(scopeChangedBody);
+        scopeChangedBody.Children.Add(scopeChangedHeadline);
+        scopeChangedExplanation.TextWrapping = TextWrapping.Wrap;
+        scopeChangedBody.Children.Add(scopeChangedExplanation);
+        var scopeChangedActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        scopeChangedActions.Children.Add(Ui.Button("Close", RequestClose));
+        AutomationProperties.SetAutomationId(rewriteAgain, "Rewrite.RewriteAgain");
+        rewriteAgain.Click += async (_, _) =>
+        {
+            if (!await session.PrepareRewriteAgainAsync()) return;
+            updating = true;
+            instruction.Text = session.Instruction;
+            updating = false;
+            await SendNowAsync();
+        };
+        scopeChangedActions.Children.Add(rewriteAgain);
+        scopeChangedBody.Children.Add(scopeChangedActions);
+        scopeChangedSend.FontSize = 11;
+        scopeChangedSend.TextWrapping = TextWrapping.Wrap;
+        scopeChangedBody.Children.Add(Themed(scopeChangedSend, TextBlock.ForegroundProperty, "VcTextSecondaryBrush"));
+        layout.Children.Add(proposalBody);
+        body = proposalBody;
         body.Children.Add(taskStatus);
         SetName(instruction, "What should change?"); SetName(words, "New words"); SetName(propose, "Rewrite");
         instruction.TextChanged += async (_, _) => { if (!updating) await session.SetInstructionAsync(instruction.Text); };
@@ -164,7 +194,7 @@ internal sealed partial class RewritePanel : Grid
         body.Children.Add(nextSteps);
         BuildGeneration();
         body.Children.Add(generationBody);
-        var scroll = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var scroll = new ScrollViewer { Content = layout, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         AutomationProperties.SetAutomationId(scroll, "Rewrite.Scroll");
         Children.Add(scroll);
         var footerContent = Ui.Stack(12);
@@ -183,9 +213,9 @@ internal sealed partial class RewritePanel : Grid
         footerContent.Children.Add(acceptBlocker);
         footerContent.Children.Add(apply);
         apply.Click += async (_, _) => await ApplyFooterAsync();
-        var footer = Themed(new Border { Padding = new(16, 12, 16, 12), BorderThickness = new(0, 1, 0, 0),
-            Child = footerContent }, Border.BorderBrushProperty, "VcLineDefaultBrush");
-        Grid.SetRow(footer, 1); Children.Add(footer);
+        proposalFooter.Child = footerContent;
+        Themed(proposalFooter, Border.BorderBrushProperty, "VcLineDefaultBrush");
+        Grid.SetRow(proposalFooter, 1); Children.Add(proposalFooter);
         session.Changed += Changed;
         Loaded += (_, _) =>
         {
@@ -341,6 +371,19 @@ internal sealed partial class RewritePanel : Grid
     private void Render()
     {
         if (approval is { IsPending: false } stale) stale.Cancel();
+        var changed = session.ScopeChangedHeadline;
+        scopeChangedBody.Visibility = changed is null ? Visibility.Collapsed : Visibility.Visible;
+        proposalBody.Visibility = proposalFooter.Visibility = changed is null ? Visibility.Visible : Visibility.Collapsed;
+        if (changed is not null)
+        {
+            if (scopeChangedHeadline.Text != changed) Ui.Announce(this, changed, "rewrite", AutomationNotificationProcessing.ImportantMostRecent);
+            scopeChangedHeadline.Text = changed;
+            scopeChangedExplanation.Text = session.ScopeChangedBody;
+            scopeChangedSend.Text = SendLine;
+            rewriteAgain.IsEnabled = !session.IsProposing && session.Connector is not null;
+            return;
+        }
+        scopeChangedHeadline.Text = "";
         taskStatus.Text = task.Snapshot.Status;
         updating = true;
         if (words.Text != session.NewWords) words.Text = session.NewWords;

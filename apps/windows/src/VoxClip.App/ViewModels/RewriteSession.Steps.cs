@@ -300,6 +300,7 @@ internal sealed partial class RewriteSession
     {
         get
         {
+            if (ScopeChangedHeadline is not null) return new(ScopeChangedBody, null, RewriteFooterAction.None);
             if (ReaskingLine is { } asking) return new(asking, "Stop", RewriteFooterAction.StopReask);
             if (IsProposing) return new($"Asking {AiName}…", null, RewriteFooterAction.None);
             if (WordingIsLocked) return new(WordingFitAwaitingApproval ? "Approve the wording fit above, or skip it." : "Fitting the wording to the video…", null, RewriteFooterAction.None);
