@@ -324,6 +324,7 @@ import VoxClipMedia
     /// Where microphone takes are written: the project's Voice Lab folders, as for paid takes.
     @ObservationIgnored var microphoneStorage: VoiceLabTakeStorage?
     @ObservationIgnored var onMeasuredTakesChanged: (@MainActor () -> Void)?
+    @ObservationIgnored var onPhraseInclusionChanged: (@MainActor () -> Void)?
     @ObservationIgnored private var nextSeeds: [UInt32] = []
     /// The held quote: a run's first part until the approval, then the part that runs. Dropping it drops the later parts.
     @ObservationIgnored private var batch: VoiceLabTakeBatch? { didSet { if batch == nil { laterParts = [] } } }
@@ -843,15 +844,18 @@ import VoxClipMedia
     /// Keeps the phrase as recorded: no take is used for it, and every take stays listed (design.md R2 "Automatic fixes").
     func leaveOut(phrase index: Int) {
         guard phrases.indices.contains(index), !lipsync.blocksMutation(index) else { return }
+        let wasLeftOut = phrases[index].leftOut
         stopAudition(); clearPreparedVideo()
         phrases[index].leftOut = true; phrases[index].selectedID = nil; phrases[index].videoChoice = nil
         phrases[index].explicitlySelected = false
+        if !wasLeftOut { onPhraseInclusionChanged?() }
     }
     /// Undo of `leaveOut`: the best passing take is chosen again, if there is one.
     func restore(phrase index: Int) {
         guard phrases.indices.contains(index), phrases[index].leftOut else { return }
         phrases[index].leftOut = false
         phrases[index].selectedID = chooseAutomatically(phrase: index)
+        onPhraseInclusionChanged?()
         onMeasuredTakesChanged?()
     }
     /// A new expression for one phrase (design.md R2 "Expressions"): only this phrase's text tags change, its takes so far
@@ -1256,6 +1260,7 @@ import VoxClipMedia
         }
         phrases[phrase].selectedID = take
         phrases[phrase].explicitlySelected = true
+        let wasLeftOut = phrases[phrase].leftOut
         phrases[phrase].leftOut = false
         if let microphone = microphoneTakes[take] {
             phrases[phrase].text = microphone.text; phrases[phrase].audioTags = []
@@ -1265,6 +1270,7 @@ import VoxClipMedia
             }
             phrases[phrase].text = input.text; phrases[phrase].audioTags = input.audioTags
         }
+        if wasLeftOut { onPhraseInclusionChanged?() }
         onMeasuredTakesChanged?()
         return true
     }

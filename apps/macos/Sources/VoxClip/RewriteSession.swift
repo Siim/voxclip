@@ -117,8 +117,10 @@ struct RewriteChange: Equatable, Sendable {
     var takePlan: ClipTakePlan? {
         didSet {
             guard takePlan !== oldValue else { return }
+            oldValue?.onPhraseInclusionChanged = nil
             takeWindowsMoved = false
             if takePlan != nil { paidWorkUsed = false }
+            takePlan?.onPhraseInclusionChanged = { [weak self] in self?.recheckTakeInclusion() }
         }
     }
     /// Use put this Rewrite's paid work into the project (`acceptTakes`), so nothing paid is left to protect. A new plan
@@ -1410,8 +1412,23 @@ struct RewriteChange: Equatable, Sendable {
         }
         rebuildReview(baseline.hunks, inputs: reviewInputs(for: next, transcript: Self.corrected(next))) { [self] built in
             guard plan === takePlan, !plan.isRetired else { return }
-            followTakeWindows(moved: !((try? built.get())?.makesTheSameTakes(as: baseline, including: takePlanOrdinals) ?? false))
+            followTakeReview(try? built.get(), plan: plan)
         }
+    }
+    private func recheckTakeInclusion() {
+        guard reviewing == nil, hasPaidPatchWork, let plan = takePlan, !plan.isRetired, takePlanReview != nil else { return }
+        if setAside?.takePlanInputs != nil {
+            let next = editor.project.scoped(to: project.edits.activeClipId)
+            recheckSetAsidePlan(in: next, voiceMatches: voiceIdentity(next) == voiceIdentity(project))
+        } else {
+            followTakeReview(review, plan: plan)
+        }
+    }
+    private func followTakeReview(_ fresh: RewriteReview?, plan: ClipTakePlan) {
+        let ordinals = plan.phrases.filter { !$0.leftOut }.flatMap(\.indices)
+            .compactMap { takePlanOrdinals.indices.contains($0) ? takePlanOrdinals[$0] : nil }
+        let matches = takePlanReview.flatMap { fresh?.makesTheSameTakes(as: $0, including: ordinals) } ?? false
+        followTakeWindows(moved: !ordinals.isEmpty && !matches)
     }
     /// Moves the session on to `next`, past an edit outside the scope, which never waits for Core (impl-plan §3.1). A
     /// voice change's window can read the kept words and pauses beside the scope, so the review is built again off the
@@ -1439,12 +1456,12 @@ struct RewriteChange: Equatable, Sendable {
             switch built {
             case .success(let fresh):
                 review = fresh; problem = ""
-                if kept != nil {
-                    followTakeWindows(moved: !(takePlanReview.map { fresh.makesTheSameTakes(as: $0, including: takePlanOrdinals) } ?? false))
+                if let kept {
+                    followTakeReview(fresh, plan: kept)
                 } else if requote || previous.map({ !fresh.makesTheSameTakes(as: $0) }) ?? true { generation?.inputsChanged() }
             case .failure(let error):
                 review = nil; problem = reported(error, stage: "review")
-                if kept != nil { followTakeWindows(moved: true) } else { generation?.inputsChanged() }
+                if let kept { followTakeReview(nil, plan: kept) } else { generation?.inputsChanged() }
             }
         }
     }
