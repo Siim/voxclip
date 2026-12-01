@@ -755,6 +755,38 @@
       "why": "Cutting a word and restoring it leaves the edits as they were; only the written version moved, from 4 through 8 to 6."
     },
     {
+      "id": "cut-edge-clipped-to-same-boundary",
+      "scope": { "kind": "clip", "clipId": "clip-main" },
+      "before": [
+        { "path": "/schemaVersion", "value": 8 },
+        { "path": "/transcript/words/3/end", "value": 2.62 },
+        { "path": "/edits/pauseThresholdSeconds", "value": 0.15 },
+        { "path": "/edits/cutPauseIds", "value": ["pause-after-w4"] },
+        { "path": "/edits/cutWordIds", "value": ["w5"] },
+        { "path": "/edits/cutEdges", "value": { "w5": 2.78 } }
+      ],
+      "set": [{ "path": "/edits/cutEdges", "value": { "w5": 2.79 } }],
+      "sameIdentity": true,
+      "sameRewriteInputs": false,
+      "why": "Both stored edges overlap the cut pause, so both cuts start at 2.77 s. Without the key the cut starts at 2.71 s."
+    },
+    {
+      "id": "cut-edge-clipped-to-different-boundary",
+      "scope": { "kind": "clip", "clipId": "clip-main" },
+      "before": [
+        { "path": "/schemaVersion", "value": 8 },
+        { "path": "/transcript/words/3/end", "value": 2.62 },
+        { "path": "/edits/pauseThresholdSeconds", "value": 0.15 },
+        { "path": "/edits/cutPauseIds", "value": ["pause-after-w4"] },
+        { "path": "/edits/cutWordIds", "value": ["w5"] },
+        { "path": "/edits/cutEdges", "value": { "w5": 2.78 } }
+      ],
+      "set": [{ "path": "/edits/cutEdges", "value": { "w5": 2.75 } }],
+      "sameIdentity": false,
+      "sameRewriteInputs": false,
+      "why": "The first cut starts at the cut pause's 2.77 s boundary; the second starts earlier at 2.75 s."
+    },
+    {
       "id": "agent-thread",
       "scope": {
         "kind": "clip",

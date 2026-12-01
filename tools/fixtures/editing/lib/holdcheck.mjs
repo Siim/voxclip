@@ -93,7 +93,8 @@ export function holdSelfCheck({ buildMediaEditPlan, clipTimes, toReferenceSegmen
     const read = (scope, cut, edges) => {
       const plan = keys => planned(scope, cut, keys)
       const active = activeCutEdges(edges, plan)
-      return [cutIdentity(words, scope, cut, active), plan(edges)]
+      const cuts = plan(edges)
+      return [cutIdentity(words, scope, cut, active, cuts), cuts]
     }
     const missed = ([id, plan], [nextId, nextPlan]) => (id !== nextId) !== (plan !== nextPlan)
     // One commit toggling `toggled`: seat the boundaries it changed unless frozen, then normalize with `freeze` held.
