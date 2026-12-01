@@ -13388,6 +13388,7 @@ member VoxClip.Core.Domain.VoiceLab.PlacedOrRefused+Refused :: method public set
 member VoxClip.Core.Domain.VoiceLab.PlacedOrRefused+Refused :: method public set_Reason(VoxClip.Core.Domain.VoiceLab.VoiceLabWindowRefusal)
 member VoxClip.Core.Domain.VoiceLab.ProjectVoiceTakeIdentity :: field private EmptyObject
 member VoxClip.Core.Domain.VoiceLab.ProjectVoiceTakeIdentity :: method private .cctor()
+member VoxClip.Core.Domain.VoiceLab.ProjectVoiceTakeIdentity :: method private ActiveVoiceCutEdges(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyDictionary`2<string,double>,VoxClip.Core.Domain.VoiceLab.RewriteScope,string)
 member VoxClip.Core.Domain.VoiceLab.ProjectVoiceTakeIdentity :: method public IdentityKey(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.VoiceLab.RewriteScope,string)
 member VoxClip.Core.Domain.VoiceLab.ProjectVoiceTakeIdentity :: method public Key(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.VoiceLab.ProjectVoiceTakeIdentity :: method public Of(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.VoiceLab.RewriteScope,string)
