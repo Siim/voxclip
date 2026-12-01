@@ -7279,6 +7279,7 @@ member VoxClip.App.ViewModels.RewriteGeneration :: field internal FixedModelUnav
 member VoxClip.App.ViewModels.RewriteGeneration :: field internal NonePassed
 member VoxClip.App.ViewModels.RewriteGeneration :: field internal SendLine
 member VoxClip.App.ViewModels.RewriteGeneration :: field private Changed
+member VoxClip.App.ViewModels.RewriteGeneration :: field private InclusionChanged
 member VoxClip.App.ViewModels.RewriteGeneration :: field private accepting
 member VoxClip.App.ViewModels.RewriteGeneration :: field private automaticVoice
 member VoxClip.App.ViewModels.RewriteGeneration :: field private autoplayed
@@ -7376,6 +7377,7 @@ member VoxClip.App.ViewModels.RewriteGeneration :: method internal Slot(VoxClip.
 member VoxClip.App.ViewModels.RewriteGeneration :: method internal StopForSourceAsync()
 member VoxClip.App.ViewModels.RewriteGeneration :: method internal UseShortTakePool(VoxClip.Media.VoiceLab.VoiceLabShortTakePool)
 member VoxClip.App.ViewModels.RewriteGeneration :: method internal add_Changed(System.EventHandler)
+member VoxClip.App.ViewModels.RewriteGeneration :: method internal add_InclusionChanged(System.EventHandler)
 member VoxClip.App.ViewModels.RewriteGeneration :: method internal get_AcceptTitle()
 member VoxClip.App.ViewModels.RewriteGeneration :: method internal get_AnchorVoice()
 member VoxClip.App.ViewModels.RewriteGeneration :: method internal get_Announcement()
@@ -7441,6 +7443,7 @@ member VoxClip.App.ViewModels.RewriteGeneration :: method internal get_VoiceId()
 member VoxClip.App.ViewModels.RewriteGeneration :: method internal get_Voices()
 member VoxClip.App.ViewModels.RewriteGeneration :: method internal get_WaitsOnBlock()
 member VoxClip.App.ViewModels.RewriteGeneration :: method internal remove_Changed(System.EventHandler)
+member VoxClip.App.ViewModels.RewriteGeneration :: method internal remove_InclusionChanged(System.EventHandler)
 member VoxClip.App.ViewModels.RewriteGeneration :: method internal set_AnchorVoice(System.Func`1<string>)
 member VoxClip.App.ViewModels.RewriteGeneration :: method internal set_FixedModelId(string)
 member VoxClip.App.ViewModels.RewriteGeneration :: method internal set_OtherVideoVoices(System.Func`1<System.Collections.Generic.IReadOnlySet`1<string>>)
@@ -7455,7 +7458,7 @@ member VoxClip.App.ViewModels.RewriteGeneration :: method private ConfirmAsync(s
 member VoxClip.App.ViewModels.RewriteGeneration :: method private DiscoverCurrentAsync()
 member VoxClip.App.ViewModels.RewriteGeneration :: method private Fail(System.Exception)
 member VoxClip.App.ViewModels.RewriteGeneration :: method private FinishTakes(VoxClip.Core.Domain.VoiceLab.VoiceLabTakeRunResult)
-member VoxClip.App.ViewModels.RewriteGeneration :: method private Notify()
+member VoxClip.App.ViewModels.RewriteGeneration :: method private Notify(bool)
 member VoxClip.App.ViewModels.RewriteGeneration :: method private Options(VoxClip.Core.Domain.VoiceLab.VoiceLabTakeRow)
 member VoxClip.App.ViewModels.RewriteGeneration :: method private PrepareAsync(long,System.Threading.CancellationTokenSource)
 member VoxClip.App.ViewModels.RewriteGeneration :: method private PrepareRecordedAcceptanceAsync(VoxClip.App.ViewModels.EditorViewModel,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.EditOperation>,VoxClip.Core.Domain.VoiceLab.VoiceLabTakeRow)
@@ -7989,7 +7992,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method internal ConfigureMicroph
 member VoxClip.App.ViewModels.RewriteSession :: method internal ConfigureRateCalibrations(VoxClip.App.ViewModels.RateCalibrations)
 member VoxClip.App.ViewModels.RewriteSession :: method internal ConfigureSavedProposal(string,bool)
 member VoxClip.App.ViewModels.RewriteSession :: method internal ConfigureVideoVoice(VoxClip.App.ViewModels.VoiceLabSession,System.Func`1<string>)
-member VoxClip.App.ViewModels.RewriteSession :: method internal ConfigureWholeClip(System.Func`4<VoxClip.App.ViewModels.WholeClipSelection,VoxClip.Core.Domain.VoiceLab.WholeClipLipsync,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.App.ViewModels.WholeClipOffer>>,System.Func`3<string,string,VoxClip.Media.VoiceLab.SavedWholeClipVoice>,System.Action`1<string>,System.Func`5<VoxClip.Core.Domain.Shared.Project,string,bool,System.Threading.CancellationToken,System.Threading.Tasks.Task>)
+member VoxClip.App.ViewModels.RewriteSession :: method internal ConfigureWholeClip(System.Func`4<VoxClip.App.ViewModels.WholeClipSelection,VoxClip.Core.Domain.VoiceLab.WholeClipLipsync,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.App.ViewModels.WholeClipOffer>>,System.Func`3<string,string,System.Collections.Generic.IEnumerable`1<VoxClip.Media.VoiceLab.SavedWholeClipVoice>>,System.Action`1<string>,System.Func`5<VoxClip.Core.Domain.Shared.Project,string,bool,System.Threading.CancellationToken,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.RewriteSession :: method internal ConfirmCostAsync(VoxClip.Core.Domain.VoiceLab.VoiceLabPreparedAction,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<bool>>)
 member VoxClip.App.ViewModels.RewriteSession :: method internal ConfirmPaidReviewChangeAsync(VoxClip.App.ViewModels.RewritePaidReviewChange)
 member VoxClip.App.ViewModels.RewriteSession :: method internal CurrentWording(int)
@@ -8322,6 +8325,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method private FitCandidates()
 member VoxClip.App.ViewModels.RewriteSession :: method private FollowTakeWindows(bool)
 member VoxClip.App.ViewModels.RewriteSession :: method private ForgetThread(int)
 member VoxClip.App.ViewModels.RewriteSession :: method private GenerationChanged(object,System.EventArgs)
+member VoxClip.App.ViewModels.RewriteSession :: method private GenerationInclusionChanged(object,System.EventArgs)
 member VoxClip.App.ViewModels.RewriteSession :: method private GenerationSelectionChanged(object,System.EventArgs)
 member VoxClip.App.ViewModels.RewriteSession :: method private GiveUp(int)
 member VoxClip.App.ViewModels.RewriteSession :: method private InvalidateEstimates()
@@ -8390,6 +8394,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method private WidenToSentenceAs
 member VoxClip.App.ViewModels.RewriteSession :: method private WorkWholeClipAsync(System.Func`3<System.IProgress`1<string>,System.Threading.CancellationToken,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.RewriteSession :: method private get_BillingCurrent()
 member VoxClip.App.ViewModels.RewriteSession :: method private get_HasSessionTakes()
+member VoxClip.App.ViewModels.RewriteSession :: method private get_IncludedWindows()
 member VoxClip.App.ViewModels.RewriteSession :: method private get_Language()
 member VoxClip.App.ViewModels.RewriteSession :: method private get_OffersVideoVoiceHere()
 member VoxClip.App.ViewModels.RewriteSession :: method private get_ProposalTitle()
