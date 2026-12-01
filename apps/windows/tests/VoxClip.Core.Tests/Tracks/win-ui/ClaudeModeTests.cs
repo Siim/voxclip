@@ -395,7 +395,7 @@ public sealed class ClaudeModeTests
     [Fact]
     public void TheCardsSettingsAndHooksAreWired()
     {
-        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");
         var window = File.ReadAllText(Path.Combine(app, "MainWindow.xaml"));
         Assert.Contains("x:Name=\"ClaudeModeHost\"", window);
         var import = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));

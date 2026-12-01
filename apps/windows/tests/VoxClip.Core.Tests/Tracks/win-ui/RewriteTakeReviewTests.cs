@@ -17,7 +17,7 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 
 public sealed class RewriteTakeReviewTests
 {
-    private static string AppSource(string path) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App", path));
+    private static string AppSource(string path) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.WinUI", path));
     [Fact]
     public void NativeRowsUseSharedNamesSingleSelectionAndFortyEpxAtThreeHundred()
     {

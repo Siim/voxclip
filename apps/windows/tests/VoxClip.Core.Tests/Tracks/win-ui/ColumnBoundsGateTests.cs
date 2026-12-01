@@ -12,10 +12,10 @@ public sealed class ColumnBoundsGateTests
         var viewers = new[] { (Enabled: false, Height: 120.0), (Enabled: true, Height: 0.0), (Enabled: true, Height: 240.0) };
         Assert.Equal(2, Array.FindIndex(viewers, viewer => ColumnBoundsGate.OwnsVerticalScroll(viewer.Enabled, viewer.Height)));
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Pages/EditorPage.FitProbe.cs"));
+        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.FitProbe.cs"));
         Assert.Contains("ColumnBoundsGate.OwnsVerticalScroll(viewer.VerticalScrollMode != ScrollMode.Disabled, viewer.ScrollableHeight)", probe);
         Assert.Contains("rewritePanel?.DebugFitRequiredIds()", probe);
-        var panel = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/RewritePanel.cs"));
+        var panel = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/RewritePanel.cs"));
         Assert.Contains("AutomationProperties.SetAutomationId(scroll, \"Rewrite.Scroll\")", panel);
         Assert.Contains("DebugFitRequiredIds()", panel);
     }

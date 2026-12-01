@@ -45,7 +45,7 @@ Which source renders which size:
 ## Using them
 
 - macOS: the app bundle takes `macos/AppIcon.icns` (`CFBundleIconFile` `AppIcon`, [release.md](../../doc/release.md)). For the macOS 26 icon variants, build `AppIcon.icon` in Icon Composer from the `icon-composer/` layers and keep it next to the `.icns`, as [architecture.md](../../doc/architecture.md) describes.
-- Windows: `windows/app.ico` is the application icon (`ApplicationIcon`, the window icon, and Velopack's `--icon`, which release.md points at `src\VoxClip.App\Assets\VoxClip.ico`).
+- Windows: `windows/app.ico` is the application icon (`ApplicationIcon`, the window icon, and Velopack's `--icon`, which release.md points at `src\VoxClip.WinUI\Assets\VoxClip.ico`).
 - Keep the seam coral and the bars paper on the icons. On light backgrounds the mark and wordmark are ink with a `#C4453F` seam; on dark backgrounds, paper with `#F38F83`. Do not recolour, outline, rotate or add effects.
 - Smallest sizes: the icons at 16 px (hinted), the mark at 16 px tall, the wordmark at 20 px tall. Around the wordmark, keep clear space equal to the gap between the mark and the "v".
 

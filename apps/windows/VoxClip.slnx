@@ -1,7 +1,7 @@
 <Solution>
   <Project Path="src/VoxClip.Core/VoxClip.Core.csproj" />
   <Project Path="src/VoxClip.Media/VoxClip.Media.csproj" />
-  <Project Path="src/VoxClip.App/VoxClip.App.csproj" />
+  <Project Path="src/VoxClip.WinUI/VoxClip.App.csproj" />
   <Project Path="src/VoxClip.Cli/VoxClip.Cli.csproj" />
   <Project Path="tests/VoxClip.Core.Tests/VoxClip.Core.Tests.csproj" />
   <Project Path="tests/VoxClip.Media.Tests/VoxClip.Media.Tests.csproj" />

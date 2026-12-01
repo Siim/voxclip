@@ -792,7 +792,7 @@ public sealed class MakeItPostableTests
     [Fact]
     public void TheClipRowsMenuBarAndPaletteOfferMakeItPostable()
     {
-        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");
         var window = File.ReadAllText(Path.Combine(app, "MainWindow.xaml"));
         foreach (var key in new[] { "ClipRow", "SuggestionRow" })
         {

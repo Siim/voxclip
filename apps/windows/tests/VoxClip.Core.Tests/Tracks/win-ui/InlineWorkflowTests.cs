@@ -249,7 +249,7 @@ public sealed class InlineWorkflowTests
 
     private static InlineApproval Approval(object snapshot, Func<bool>? current = null, CancellationToken token = default) =>
         new(new(Guid.NewGuid(), snapshot, "Send?", "Transcript only", "Price unknown", "Send", true), current ?? (() => true), token, 1000);
-    private static string Source(string name) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.App", "Controls", name));
+    private static string Source(string name) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.WinUI", "Controls", name));
     private static EditorViewModel Editor()
     {
         var project = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(SharedResources.ResolveRoot(), "fixtures", "projects", "interview-take.voxclip")));

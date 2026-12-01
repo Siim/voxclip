@@ -95,7 +95,7 @@ native_voice_lab_step() {
     "$TIMEOUT" 540 ssh -o ConnectTimeout=8 -o BatchMode=yes "$REMOTE" "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\\voxclip-build\\win-ui\\apps\\windows\\tests\\VoxClip.Core.Tests\\Tracks\\win-ui\\native-accessibility-walk.ps1 -Root C:\\voxclip-build\\win-ui -DataRoot C:\\voxclip-build\\win-ui\\capture-data -EvidenceDir C:\\voxclip-build\\win-ui\\$INPUT_EVIDENCE -RuntimeIdentifier $rid -Configuration $configuration -VoiceLabStep $step -Schedule"
 }
 clear_voice_lab_build() {
-    "$TIMEOUT" 90 ssh -o ConnectTimeout=8 -o BatchMode=yes "$REMOTE" 'powershell.exe -NoProfile -NonInteractive -Command "Remove-Item -LiteralPath '\''C:\voxclip-build\win-ui\apps\windows\src\VoxClip.App\bin'\'', '\''C:\voxclip-build\win-ui\apps\windows\src\VoxClip.App\obj'\'' -Recurse -Force -ErrorAction SilentlyContinue"'
+    "$TIMEOUT" 90 ssh -o ConnectTimeout=8 -o BatchMode=yes "$REMOTE" 'powershell.exe -NoProfile -NonInteractive -Command "Remove-Item -LiteralPath '\''C:\voxclip-build\win-ui\apps\windows\src\VoxClip.WinUI\bin'\'', '\''C:\voxclip-build\win-ui\apps\windows\src\VoxClip.WinUI\obj'\'' -Recurse -Force -ErrorAction SilentlyContinue"'
 }
 if [ "${3:-}" = voice-lab ]; then
     owed=0

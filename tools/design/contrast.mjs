@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-export const appXamlPath = 'apps/windows/src/VoxClip.App/App.xaml';
+export const appXamlPath = 'apps/windows/src/VoxClip.WinUI/App.xaml';
 // exception: text kept under 4.5:1 on purpose, with the reason in its label, that must still
 // reach 3:1 and reaches its full minimum under Increase Contrast (impl-plan item 6).
 export const minimums = { text: 4.5, accent: 4.5, ui: 3, exception: 3 };

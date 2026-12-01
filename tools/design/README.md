@@ -14,7 +14,7 @@ npm --prefix tools/design run contrast   # print every contrast pair
 hand:
 
 - `apps/macos/Sources/VoxClip/Design/Tokens.swift`;
-- `apps/windows/src/VoxClip.App/Themes/Tokens.xaml`;
+- `apps/windows/src/VoxClip.WinUI/Themes/Tokens.xaml`;
 - `apps/macos/Resources/Assets.xcassets/AccentColor.colorset/Contents.json`,
   one colorset per `macosAsset` token.
 

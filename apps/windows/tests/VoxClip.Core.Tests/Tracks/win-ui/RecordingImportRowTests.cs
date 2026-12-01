@@ -19,7 +19,7 @@ public sealed class RecordingImportRowTests : IDisposable
     public void PreviewOpenAndFingerprintRunOffTheDispatcher()
     {
         var shared = Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR")!;
-        var source = File.ReadAllText(Path.Combine(shared, "../apps/windows/src/VoxClip.App/Services/RecordingImportSpeech.cs"));
+        var source = File.ReadAllText(Path.Combine(shared, "../apps/windows/src/VoxClip.WinUI/Services/RecordingImportSpeech.cs"));
         Assert.Contains("Task.Run(() => ExtractAsync(preview, ct), ct)", source);
         var worker = source.Split("private static async Task<PreviewAudio?> ExtractAsync(", StringSplitOptions.None)[1]
             .Split("internal static async Task<Transcript?> TryTranscribeAsync(", StringSplitOptions.None)[0];

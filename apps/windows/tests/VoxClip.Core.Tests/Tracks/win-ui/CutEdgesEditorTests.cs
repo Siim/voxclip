@@ -20,7 +20,7 @@ namespace VoxClip.Ui.Tests;
 public sealed class CutEdgesEditorTests
 {
     private static string Shared => SharedResources.ResolveRoot();
-    private static string AppRoot => Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.App");
+    private static string AppRoot => Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.WinUI");
 
     /// <summary>300 frames of 10 ms at 16 kHz: room tone at 2^-9, speech at 0.5 over frames 30–189, and the dips given at 0.0625.</summary>
     private static AudioEnvelope Levels(params int[][] dips)

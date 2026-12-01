@@ -216,7 +216,7 @@ public sealed class VoiceLabSettingsTests
     }
 
     private static string Shared => Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR")!;
-    private static string AppSource(string file) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.App", file));
+    private static string AppSource(string file) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.WinUI", file));
 
     [Fact]
     public void PaneIsVisibleForShippingOptInEvenWhenDisabled() =>
@@ -466,7 +466,7 @@ public sealed class VoiceLabSettingsTests
         Assert.Contains("session.GenerationIsCurrent && App.Services.VoiceLabEnabled", editor);
         Assert.DoesNotContain("Title = \"Turn on Voice Lab\"", editor);
         Assert.DoesNotContain("EnablementCopy", AppSource(Path.Combine("ViewModels", "RewriteEntryPolicy.cs")));
-        var app = Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.WinUI");
         var hardCoded = Directory.EnumerateFiles(app, "*.cs", SearchOption.AllDirectories)
             .Where(path => !path.Split(Path.DirectorySeparatorChar).Any(part => part is "obj" or "bin"))
             .Where(path => File.ReadAllText(path).Contains("VoiceLabLabelPosition.TopRight", StringComparison.Ordinal)).ToArray();

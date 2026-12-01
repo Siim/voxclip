@@ -232,7 +232,7 @@ public sealed class UpdateRestartTests
             Assert.DoesNotContain("save", RestartNotice.HeldByPaidWork, StringComparison.OrdinalIgnoreCase);
             Assert.Contains("paid takes", RestartNotice.HeldByPaidWork, StringComparison.Ordinal);
             var window = File.ReadAllText(Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!,
-                "apps", "windows", "src", "VoxClip.App", "MainWindow.xaml.cs"));
+                "apps", "windows", "src", "VoxClip.WinUI", "MainWindow.xaml.cs"));
             Assert.Contains("return current.LeaveHeldByPaidWork ? RestartPreparation.HeldByPaidWork : RestartPreparation.SaveFailed;", window);
             Assert.Contains("RestartResult.HeldByPaidWork => RestartNotice.HeldByPaidWork,", window);
             var severity = window[window.IndexOf("WindowNotice.Severity = result is", StringComparison.Ordinal)..];

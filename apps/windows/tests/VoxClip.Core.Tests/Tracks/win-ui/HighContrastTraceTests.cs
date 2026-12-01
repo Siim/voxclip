@@ -9,7 +9,7 @@ public sealed class HighContrastTraceTests
     public void ThemeChangesReprepareAllInlineTranscriptPaint()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/TranscriptView.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/TranscriptView.cs"));
         Assert.Contains("ActualThemeChanged += (_, _) => RebuildThemeVisuals()", source);
         Assert.Contains("DispatcherQueue.TryEnqueue(RebuildThemeVisuals)", source);
         Assert.Contains("RebuildRealized()", source);
@@ -19,8 +19,8 @@ public sealed class HighContrastTraceTests
     public void DebugThemeEvidenceIncludesTheSnapshotAndPostRenderPalette()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var ui = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/Ui.cs"));
-        var transcript = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/TranscriptView.cs"));
+        var ui = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/Ui.cs"));
+        var transcript = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/TranscriptView.cs"));
         // The trace and every caller compile only in DEBUG, so Release ships neither the writer nor an empty stub.
         Assert.DoesNotContain("Conditional(\"DEBUG\")", ui);
         Assert.True(InsideDebug(ui, "internal static void TraceEffects("));

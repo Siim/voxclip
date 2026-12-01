@@ -13,7 +13,7 @@
     <ExpandPriResources>false</ExpandPriResources>
     <RootNamespace>VoxClip.App</RootNamespace>
     <AssemblyName>VoxClip.WinCheck</AssemblyName>
-    <AppDir>$(MSBuildThisFileDirectory)../../src/VoxClip.App</AppDir>
+    <AppDir>$(MSBuildThisFileDirectory)../../src/VoxClip.WinUI</AppDir>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>

@@ -246,7 +246,7 @@ public sealed class VideoVoiceFlowTests
         Assert.True(h.Session.ShowsVideoVoiceRows);
         Assert.Equal("siim", h.Session.AnchorName(null));
         Assert.Equal("siim · car (VoxClip) · 41 s of car, background noise removed", h.Session.VideoLine(Assert.Single(h.Session.PerVideoBook.Videos)));
-        var app = Path.Combine(Directory.GetParent(SharedResources.ResolveRoot())!.FullName, "apps", "windows", "src", "VoxClip.App");
+        var app = Path.Combine(Directory.GetParent(SharedResources.ResolveRoot())!.FullName, "apps", "windows", "src", "VoxClip.WinUI");
         var pane = File.ReadAllText(Path.Combine(app, "Controls", "VoiceLabSettingsPane.cs"));
         Assert.Equal(1, pane.Split("SetLiveSetting").Length - 1);
         Assert.Contains("if (session.ShowsVideoVoiceRows) AddVideoVoiceRows();", pane);

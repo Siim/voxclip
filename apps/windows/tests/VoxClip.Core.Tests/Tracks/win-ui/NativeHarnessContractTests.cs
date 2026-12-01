@@ -26,7 +26,7 @@ public sealed class NativeHarnessContractTests
     public void TranscriptDecorationGateRemovesGlyphInkAndRejectsMissingPaint()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Services/TranscriptNativeProbe.cs"));
+        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Services/TranscriptNativeProbe.cs"));
         Assert.Contains("DebugHideGlyphs(retainDecorations: true)", probe);
         Assert.Contains("CheckStrikes(decorationPixels)", probe);
         Assert.Contains("CheckCaret(decorationPixels)", probe);
@@ -34,7 +34,7 @@ public sealed class NativeHarnessContractTests
         Assert.Contains("Require(rejected,", probe);
         Assert.Contains("CheckStrikes(restored); CheckCaret(restored)", probe);
         Assert.Contains("Math.Abs(caret.Width - 2) <= 0.01", probe);
-        var transcript = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/TranscriptView.cs"));
+        var transcript = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/TranscriptView.cs"));
         Assert.Contains("if (!retainDecorations) visual.Overlay.DebugClearAbove()", transcript);
     }
 
@@ -42,12 +42,12 @@ public sealed class NativeHarnessContractTests
     public void BoundsMatrixContinuesAfterAStateFailureButStillFailsClosed()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var captions = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/CaptionsPanel.cs"));
+        var captions = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/CaptionsPanel.cs"));
         Assert.Contains("await Inspect(\"fine-tune\")", captions);
         Assert.Contains("await Inspect(\"captions-off\")", captions);
         Assert.Contains("await Inspect(\"caption-error\")", captions);
         Assert.Contains("throw new AggregateException(\"Caption state bounds failed.\", failures)", captions);
-        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Pages/EditorPage.NativeProbe.cs"));
+        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.NativeProbe.cs"));
         Assert.Contains("await Inspect(() => captions!.DebugFitStatesAsync", probe);
         Assert.Contains("throw new AggregateException(\"Right-column matrix bounds failed.\", failures)", probe);
         Assert.Contains("exception is not OutOfMemoryException", probe);
@@ -57,7 +57,7 @@ public sealed class NativeHarnessContractTests
     public void FineTuneScrollsWithinItsAllocatedRowAndReservesOneGalleryTile()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var captions = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/CaptionsPanel.cs"));
+        var captions = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/CaptionsPanel.cs"));
         Assert.Contains("details.Children.Add(notice); details.Children.Add(fineTune)", captions);
         Assert.Contains("fineTuneViewport.Content = details", captions);
         Assert.Contains("fineTune.Content = controls", captions);
@@ -69,9 +69,9 @@ public sealed class NativeHarnessContractTests
         Assert.Contains("args.ItemContainer.Visibility = Visibility.Visible", captions);
         Assert.Contains("body.RowDefinitions[2].MinHeight = minimum", captions);
         Assert.DoesNotContain("MaxHeight = 300", captions);
-        var editor = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Pages/EditorPage.xaml.cs"));
+        var editor = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.xaml.cs"));
         Assert.Contains("captions.FitChanged += (_, _) => SizeStage()", editor);
-        var column = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/RightColumn.cs"));
+        var column = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/RightColumn.cs"));
         Assert.Contains("captions.ConstrainHeight(surface.ActualHeight)", column);
     }
 
@@ -79,7 +79,7 @@ public sealed class NativeHarnessContractTests
     public void BoundsRealizeEveryGalleryChoiceAndDoNotAcceptParkingCoordinates()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Pages/EditorPage.FitProbe.cs"));
+        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.FitProbe.cs"));
         Assert.Contains("DebugFitAllGalleryIds()", probe);
         Assert.Contains("DebugFitRealizeChoice(id)", probe);
         Assert.Contains("containerBounds.Contains(measurement.Bounds)", probe);
@@ -110,7 +110,7 @@ public sealed class NativeHarnessContractTests
         Assert.Contains("native-flow-result.json", flow);
         Assert.Contains("EnvironmentVariables.Remove('VOXCLIP_NATIVE_DIAGNOSTIC')", flow);
         Assert.Contains("$result.PSObject.Properties.Name -contains 'diagnostic'", flow);
-        var shell = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Services/ShellNativeProbe.cs"));
+        var shell = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Services/ShellNativeProbe.cs"));
         Assert.Contains("status = \"diagnostic\"", shell);
         Assert.Contains("FAILED native gate:", flow);
         Assert.DoesNotContain("$deadline=[DateTime]", flow);
@@ -130,9 +130,9 @@ public sealed class NativeHarnessContractTests
     public void TimelinePreservesTokenOpacityAndExactHatchPixelAssertionsInHighContrast()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var timeline = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/TimelineView.cs"));
+        var timeline = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/TimelineView.cs"));
         Assert.Contains("IsHitTestVisible = false, HighContrastAdjustment = ElementHighContrastAdjustment.None", timeline);
-        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Services/TimelineNativeProbe.cs"));
+        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Services/TimelineNativeProbe.cs"));
         Assert.Contains("HighContrastAdjustment = ElementHighContrastAdjustment.None", probe);
         Assert.Contains("Difference(pixels, 15, 6) <= 2 && Difference(pixels, 15, 9) > 10", probe);
         Assert.Contains("Difference(pixels, 47, 9) <= 2 && Difference(pixels, 47, 6) > 10", probe);
@@ -142,7 +142,7 @@ public sealed class NativeHarnessContractTests
     public void SidebarProbeWaitsForTheNamedHeaderControl()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Services/ShellNativeProbe.cs"));
+        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Services/ShellNativeProbe.cs"));
         Assert.Contains("window.Content.UpdateLayout()", probe);
         Assert.Contains("return control is { ActualWidth: > 0, Visibility: Visibility.Visible }", probe);
         Assert.Contains("control!.IsEnabled && peer.IsEnabled() && peer.IsControlElement()", probe);
@@ -173,10 +173,10 @@ public sealed class NativeHarnessContractTests
     public void DecorativeChecksAreRawAndScrollbarsMeasureTheirOwnedViewport()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var captions = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/CaptionsPanel.cs"));
+        var captions = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/CaptionsPanel.cs"));
         Assert.Contains("Text='&#xE73E;'", captions);
         Assert.Contains("AutomationProperties.AccessibilityView='Raw'", captions);
-        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Pages/EditorPage.FitProbe.cs"));
+        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.FitProbe.cs"));
         Assert.Contains("GetAccessibilityView(owner) != AccessibilityView.Raw", probe);
         Assert.Contains("peer.IsControlElement() || peer.IsContentElement()", probe);
         Assert.Contains("owner is ScrollBar && ScrollOwner(owner) is { } scrollOwner", probe);
@@ -187,7 +187,7 @@ public sealed class NativeHarnessContractTests
     public void ClipExportHasAStableAccessibleTarget()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/ExportDialog.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/ExportDialog.cs"));
         Assert.Contains("SetAutomationId(currentClip, \"Export.ThisClip\")", source);
         Assert.Contains("SetName(currentClip, $\"This clip, Clip", source);
         var launcher = File.ReadAllText(Path.Combine(root, "apps/windows/tests/VoxClip.Core.Tests/Tracks/win-ui/launch-windows.ps1"));
@@ -196,7 +196,7 @@ public sealed class NativeHarnessContractTests
         Assert.Contains("& $exe $ordinaryProject --self-check", launcher);
         Assert.Contains("$Exercise -and $capture -eq 'editor'", runner);
         Assert.Contains("' -OrdinaryEditor'", runner);
-        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Pages/EditorPage.NativeProbe.cs"));
+        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.NativeProbe.cs"));
         Assert.Contains("var originalPaneOpen = window.DebugNavigationPaneOpen", probe);
         Assert.Contains("window.DebugNavigationPaneOpen = originalPaneOpen", probe);
     }

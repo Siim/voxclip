@@ -353,7 +353,7 @@ public sealed class VoiceLabSessionTests
     [Fact]
     public void NativeAndSettingsSourceContracts()
     {
-        var app = Path.Combine(Directory.GetParent(SharedResources.ResolveRoot())!.FullName, "apps", "windows", "src", "VoxClip.App");
+        var app = Path.Combine(Directory.GetParent(SharedResources.ResolveRoot())!.FullName, "apps", "windows", "src", "VoxClip.WinUI");
         var pane = File.ReadAllText(Path.Combine(app, "Controls", "VoiceLabSettingsPane.cs"));
         Assert.Contains("SetHeadingLevel", pane); Assert.DoesNotContain("Colors.Red", pane);
         Assert.Contains("VoiceLabActionNames.ForRecord(\"Delete voice\"", pane);

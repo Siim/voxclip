@@ -18,7 +18,7 @@ SOURCE_EXTENSIONS = {".swift", ".cs", ".xaml", ".c", ".h", ".cpp", ".hpp", ".m",
 EXCLUDED_DIRECTORIES = {"tests", "test", "fixtures", "fixture", ".build", "bin", "obj", ".git"}
 GENERATED_PATHS = {
     "apps/macos/Sources/VoxClip/Design/Tokens.swift",
-    "apps/windows/src/VoxClip.App/Themes/Tokens.xaml",
+    "apps/windows/src/VoxClip.WinUI/Themes/Tokens.xaml",
 }
 VERSION_TOKEN = re.compile(r"(?<![0-9A-Za-z.])" + VERSION.pattern + r"(?![0-9A-Za-z]|\.[0-9]|-beta)")
 # The allow marker must be the line's trailing comment: its reason runs to the end of the line and holds no quote,
