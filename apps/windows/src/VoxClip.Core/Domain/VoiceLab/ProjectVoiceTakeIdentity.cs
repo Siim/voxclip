@@ -84,20 +84,22 @@ public static class ProjectVoiceTakeIdentity
         };
     }
 
-    /// <summary>What the scope's paid voice work is made from: <see cref="RewriteInputs"/> with the clean-audio choice and only
-    /// the cut edges used by the scope's plan. A project from before schema v3 has no choice, which is clean audio off.</summary>
+    /// <summary>The projection used by checkpoints that stored the raw times of active cut edges.</summary>
     public static Project Of(Project project, RewriteScope scope, string? enclosingClipId)
     {
-        var inputs = RewriteInputs(project, scope, enclosingClipId);
-        return inputs with
-        {
-            Edits = inputs.Edits with { CutEdges = ActiveVoiceCutEdges(project, inputs.Edits.CutEdges, scope, enclosingClipId) },
-            VoiceLab = inputs.VoiceLab with { CleanAudio = project.VoiceLab.CleanAudio ?? new(VoiceLabCleanAudioMode.Off, null, null) },
-        };
+        var inputs = VoiceInputs(project, RewriteInputs(project, scope, enclosingClipId));
+        var active = new SortedDictionary<string, double>(StringComparer.Ordinal);
+        VoiceCutEdgePlan(project, inputs.Edits.CutEdges, scope, enclosingClipId, active);
+        return inputs with { Edits = inputs.Edits with { CutEdges = active.Count > 0 ? active : null } };
     }
 
-    private static IReadOnlyDictionary<string, double>? ActiveVoiceCutEdges(Project project, IReadOnlyDictionary<string, double>? edges,
-        RewriteScope scope, string? enclosingClipId)
+    private static Project VoiceInputs(Project project, Project inputs) => inputs with
+    {
+        VoiceLab = inputs.VoiceLab with { CleanAudio = project.VoiceLab.CleanAudio ?? new(VoiceLabCleanAudioMode.Off, null, null) },
+    };
+
+    private static MediaInterval[]? VoiceCutEdgePlan(Project project, IReadOnlyDictionary<string, double>? edges,
+        RewriteScope scope, string? enclosingClipId, SortedDictionary<string, double>? rawActive = null)
     {
         if (edges is not { Count: > 0 }) return null;
         try
@@ -128,15 +130,17 @@ public static class ProjectVoiceTakeIdentity
 
             var baseline = Cuts(state).ToArray();
             var without = new Dictionary<string, double>(state.CutEdges, StringComparer.Ordinal);
-            var active = new SortedDictionary<string, double>(StringComparer.Ordinal);
             foreach (var index in candidates)
             {
                 var id = words[index].Id;
                 if (!without.Remove(id, out var edge)) continue;
-                if (!baseline.SequenceEqual(Cuts(state with { CutEdges = without }))) active.Add(id, edges[id]);
+                var active = !baseline.SequenceEqual(Cuts(state with { CutEdges = without }));
                 without.Add(id, edge);
+                if (!active) continue;
+                if (rawActive is null) return baseline;
+                rawActive.Add(id, edges[id]);
             }
-            return active.Count == 0 ? null : active;
+            return null;
         }
         catch (Exception error) when (error is VoxClipException or ArgumentException) { return null; }
     }
@@ -144,8 +148,15 @@ public static class ProjectVoiceTakeIdentity
     /// <summary>A normalized project's comparable form: two are the same inputs exactly when their keys are equal.</summary>
     public static string Key(Project normalized) => JsonSerializer.Serialize(normalized, ProjectJsonContext.Default.Project);
 
-    /// <summary>The comparable form of <see cref="Of"/>.</summary>
-    public static string IdentityKey(Project project, RewriteScope scope, string? enclosingClipId) => Key(Of(project, scope, enclosingClipId));
+    /// <summary>What paid voice work uses: wording inputs, the clean-audio choice and the boundaries affected by cut edges.</summary>
+    public static string IdentityKey(Project project, RewriteScope scope, string? enclosingClipId)
+    {
+        var inputs = VoiceInputs(project, RewriteInputs(project, scope, enclosingClipId));
+        var plan = VoiceCutEdgePlan(project, inputs.Edits.CutEdges, scope, enclosingClipId);
+        var key = Key(inputs with { Edits = inputs.Edits with { CutEdges = null } });
+        return plan is null ? key : key + "\ncut-edge-plan/1\n" +
+            string.Join(',', plan.Select(cut => FormattableString.Invariant($"{cut.StartSample}:{cut.EndSample}")));
+    }
     /// <summary>The comparable form of <see cref="RewriteInputs"/>.</summary>
     public static string RewriteInputsKey(Project project, RewriteScope scope, string? enclosingClipId) => Key(RewriteInputs(project, scope, enclosingClipId));
 }
