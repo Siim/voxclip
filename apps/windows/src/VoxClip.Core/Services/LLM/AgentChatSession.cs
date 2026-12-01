@@ -140,15 +140,16 @@ public sealed partial class AgentChatSession
     {
         if (active || suspended is not { } run || Project.AgentThread?.Turns.LastOrDefault() is not { } last || last.Id != run.Turn.Id ||
             (Status is SessionStatus.Waiting && answer is null)) return;
-        run.Turn = last;
         if (answer is not null) steering.Add(answer);
         active = true;
         stopping = false;
         try
         {
             if (await PreflightAsync(ct) is { } blocker) { SetStatus(blocker); return; }
+            if (Project.AgentThread is not { } thread || thread.Turns.LastOrDefault() is not { } current || current.Id != last.Id) return;
             suspended = null;
-            run.Turn = last with { State = AgentTurnState.Running };
+            run.Turn = current with { State = AgentTurnState.Running };
+            Project = Project with { AgentThread = thread with { Turns = [.. thread.Turns.SkipLast(1), run.Turn] } };
             await ExecuteAsync(run, ct);
         }
         finally { active = false; }
