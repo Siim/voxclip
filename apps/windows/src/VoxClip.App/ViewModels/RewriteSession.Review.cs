@@ -137,6 +137,7 @@ internal sealed partial class RewriteSession
         StopWordingFit();
         return BeginAutomaticWordingFitAsync();
     }
+    internal bool HasPhrasesToPrice => PricedVoiceHunks.Count > 0 && IncludedWindows.Any() && !EveryPhraseSettled;
     internal string GetPriceTitle
     {
         get
