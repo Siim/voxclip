@@ -56,18 +56,33 @@ public static class WholeClipVoiceCheckpoint
         if (draft.Id != projectId || ids.Any(id => !draft.VoiceLab.Segments.Any(segment => segment.Id == id && segment.Enabled && segment.Kind == VoiceLabSegmentKind.Tts)))
             throw Invalid();
         var info = JsonSerializer.Deserialize<WholeClipVoiceRecovery>(recovery);
-        if (info is null || info.BaseKey != baseKey || info.Identity != identity || info.Script.Length is < 1 or > 100_000 ||
+        if (info is null || info.BaseKey != baseKey || info.Identity != identity || info.Script is not { Length: >= 1 and <= 100_000 } ||
             !Guid.TryParseExact(info.RecordId, "D", out _) || info.ClipId != WholeClipRevoice.FullTakeId &&
             !draft.Edits.Clips.Any(clip => clip.Id == info.ClipId)) throw Invalid();
         return new(draft, ids, spent) { Recovery = info };
     }
 
-    public static SavedWholeClipVoice? ReadLatest(string paidRoot, string projectId, string baseKey)
+    public static SavedWholeClipVoice? ReadLatest(string paidRoot, string projectId, string baseKey) =>
+        ReadNewestFirst(paidRoot, projectId, baseKey).FirstOrDefault();
+
+    internal static IEnumerable<SavedWholeClipVoice> ReadNewestFirst(string paidRoot, string projectId, string baseKey)
     {
         var folder = Folder(paidRoot, projectId, baseKey, false);
-        if (!Directory.Exists(folder)) return null;
-        var draft = new DirectoryInfo(folder).EnumerateFiles("*.draft").MaxBy(file => file.LastWriteTimeUtc);
-        return draft is null ? null : Read(paidRoot, projectId, baseKey, Path.GetFileNameWithoutExtension(draft.Name));
+        if (!Directory.Exists(folder)) yield break;
+        foreach (var draft in new DirectoryInfo(folder).EnumerateFiles("*.draft").OrderByDescending(file => file.LastWriteTimeUtc))
+        {
+            SavedWholeClipVoice? saved;
+            try
+            {
+                saved = Read(paidRoot, projectId, baseKey, Path.GetFileNameWithoutExtension(draft.Name));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or FormatException
+                or VoxClipException { Code: VoxClipErrorCode.ProjectUnreadable or VoxClipErrorCode.ProjectTooNew })
+            {
+                continue;
+            }
+            if (saved is not null) yield return saved;
+        }
     }
 
     public static void Keep(string paidRoot, SavedWholeClipVoice saved)

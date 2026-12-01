@@ -147,7 +147,7 @@ public sealed partial class EditorPage
                 return await new WholeClipPictureRun(activeFal, consent, paidRoot, scratchRoot, edited.Id, spend).ExecuteAsync(pictureIdentity, saved,
                     snapshot, selection.Recovery.Script, offer.Model, offer.Picture, storeRecord, binding, services.FrameFaces, progress, token);
             });
-        }, (id, key) => WholeClipVoiceCheckpoint.ReadLatest(paidRoot, id, key), recordId => consent.ValidateUse(consent.Load(recordId)),
+        }, (id, key) => WholeClipVoiceCheckpoint.ReadNewestFirst(paidRoot, id, key), recordId => consent.ValidateUse(consent.Load(recordId)),
         async (project, clipId, audioOnly, ct) =>
         {
             if (preview is not { } player) return;

@@ -119,6 +119,7 @@ internal sealed partial class RewriteGeneration : IDisposable
     internal Task Cleanup { get; private set; } = Task.CompletedTask;
     internal Task DeferredCleanup { get; private set; } = Task.CompletedTask;
     internal void ConfigureSpendObserver(Func<Task> observer) => spendObserver = observer;
+    internal event EventHandler? InclusionChanged;
     internal event EventHandler? Changed;
 
     internal RewriteGeneration(IVoiceLabTakeRunner takeRunner,
@@ -425,7 +426,12 @@ internal sealed partial class RewriteGeneration : IDisposable
         Announcement = Problem;
         if (runStarted || !Rows.Any(row => row.Selectable)) Phase = RewriteGenerationPhase.Failed;
     }
-    private void Notify() { if (!closed) Changed?.Invoke(this, EventArgs.Empty); }
+    private void Notify(bool inclusionChanged = false)
+    {
+        if (closed) return;
+        if (inclusionChanged) InclusionChanged?.Invoke(this, EventArgs.Empty);
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
     private static void Cancel(CancellationTokenSource? source)
     {
         try { source?.Cancel(); } catch (ObjectDisposedException) { }

@@ -39,7 +39,7 @@ internal sealed partial class RewriteSession
 {
     private Func<WholeClipSelection, WholeClipLipsync, CancellationToken, Task<WholeClipOffer>>? wholeClipPrice;
     private Func<Project, string, bool, CancellationToken, Task>? wholeClipPreview;
-    private Func<string, string, SavedWholeClipVoice?>? wholeClipRestore;
+    private Func<string, string, IEnumerable<SavedWholeClipVoice>>? wholeClipRestore;
     private Action<string>? wholeClipValidateUse;
     private CancellationTokenSource? wholeClipWork;
     private readonly VoiceLabDispatchGate wholeClipGate = new();
@@ -114,7 +114,7 @@ internal sealed partial class RewriteSession
     }
 
     internal void ConfigureWholeClip(Func<WholeClipSelection, WholeClipLipsync, CancellationToken, Task<WholeClipOffer>> price,
-        Func<string, string, SavedWholeClipVoice?> restore, Action<string> validateUse, Func<Project, string, bool, CancellationToken, Task> preview)
+        Func<string, string, IEnumerable<SavedWholeClipVoice>> restore, Action<string> validateUse, Func<Project, string, bool, CancellationToken, Task> preview)
     {
         wholeClipPrice = price;
         wholeClipRestore = restore;
@@ -204,40 +204,35 @@ internal sealed partial class RewriteSession
         var clipId = WholeClipScopeId;
         var basis = Editor.Project;
         var baseKey = WholeClipBaseKey(basis, clipId);
-        var saved = wholeClipRestore?.Invoke(basis.Id, baseKey);
-        var lookupKey = baseKey;
-        if (saved is null)
-        {
-            lookupKey = WholeClipLegacyBaseKey(basis, clipId);
-            if (lookupKey != baseKey) saved = wholeClipRestore?.Invoke(basis.Id, lookupKey);
-        }
-        if (saved?.Recovery is not { } info || info.BaseKey != lookupKey || info.ClipId != clipId ||
-            saved.SegmentIds.Any(id => basis.VoiceLab.Segments.Any(segment => segment.Id == id)))
-        {
-            WholeClipStatus = noMatch;
-            return Task.CompletedTask;
-        }
+        var current = wholeClipRestore?.Invoke(basis.Id, baseKey).FirstOrDefault();
+        var lookupKey = current is null ? WholeClipLegacyBaseKey(basis, clipId) : baseKey;
+        IEnumerable<SavedWholeClipVoice> candidates = current is not null ? [current] :
+            lookupKey != baseKey ? wholeClipRestore?.Invoke(basis.Id, lookupKey) ?? [] : [];
         var savedScope = clipId == WholeClipRevoice.FullTakeId ? RewriteScope.FullTake : RewriteScope.Clip(clipId);
-        var savedEdits = ProjectVoiceTakeIdentity.RewriteInputs(saved.Draft, savedScope, savedScope.ClipId).Edits;
-        var addedCuts = savedEdits.CutWordIds.Except(basis.Edits.CutWordIds, StringComparer.Ordinal).ToArray();
-        List<EditOperation> operations = [];
-        if (addedCuts.Length > 0) operations.Add(new EditOperation.SetWordCuts(addedCuts, true));
-        foreach (var (id, text) in savedEdits.Corrections)
-            if (basis.Edits.Corrections.GetValueOrDefault(id) != text) operations.Add(new EditOperation.Correct(id, text));
-        var edited = Editor.ProjectWithLocalOperations(basis, operations);
-        if (lookupKey != baseKey && !MatchesWholeClipCutPlan(edited, saved.Draft, savedScope.ClipId))
+        foreach (var saved in candidates)
         {
-            WholeClipStatus = noMatch;
+            if (saved.Recovery is not { } info || info.BaseKey != lookupKey || info.ClipId != clipId ||
+                saved.SegmentIds.Any(id => basis.VoiceLab.Segments.Any(segment => segment.Id == id))) continue;
+
+            var savedEdits = ProjectVoiceTakeIdentity.RewriteInputs(saved.Draft, savedScope, savedScope.ClipId).Edits;
+            var addedCuts = savedEdits.CutWordIds.Except(basis.Edits.CutWordIds, StringComparer.Ordinal).ToArray();
+            List<EditOperation> operations = [];
+            if (addedCuts.Length > 0) operations.Add(new EditOperation.SetWordCuts(addedCuts, true));
+            foreach (var (id, text) in savedEdits.Corrections)
+                if (basis.Edits.Corrections.GetValueOrDefault(id) != text) operations.Add(new EditOperation.Correct(id, text));
+            var edited = Editor.ProjectWithLocalOperations(basis, operations);
+            if (lookupKey != baseKey && !MatchesWholeClipCutPlan(edited, saved.Draft, savedScope.ClipId)) continue;
+            if (Generation?.VoiceId is { } selected && selected != info.RecordId)
+            {
+                WholeClipStatus = "Choose the voice the saved clip was made with. Nothing was sent.";
+                return Task.CompletedTask;
+            }
+            KeepWholeClipVoice(new(edited, null, info with { BaseKey = baseKey }, revision, operations,
+                LegacyRecovery: lookupKey == baseKey ? null : info), saved);
+            WholeClipStatus = "Your voice is saved. Play it before continuing lip sync.";
             return Task.CompletedTask;
         }
-        if (Generation?.VoiceId is { } selected && selected != info.RecordId)
-        {
-            WholeClipStatus = "Choose the voice the saved clip was made with. Nothing was sent.";
-            return Task.CompletedTask;
-        }
-        KeepWholeClipVoice(new(edited, null, info with { BaseKey = baseKey }, revision, operations,
-            LegacyRecovery: lookupKey == baseKey ? null : info), saved);
-        WholeClipStatus = "Your voice is saved. Play it before continuing lip sync.";
+        WholeClipStatus = noMatch;
         return Task.CompletedTask;
     });
 

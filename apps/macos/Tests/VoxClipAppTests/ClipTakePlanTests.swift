@@ -2862,6 +2862,85 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(plan.isRetired && session.takePlan !== plan)
     }
 
+    @Test func editingAnAudioTagSupersedesAReviewBeforeUseTakes() async throws {
+        let fixture = try await fixture(indices: [10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let (editor, session) = try await productionSession(fixture, scope: .selection(9...10))
+        defer { editor.close() }
+
+        var edited = editor.project
+        edited.edits.corrections["w7"] = "earlier"
+        editor.replace(edited, name: "Correct word", restoringSnapshot: true)
+        let pending = try #require(session.reviewing)
+        session.updateAudioTags([.init(beforeToken: 1, tag: "laughs")], ordinal: 2)
+        await pending.value
+        try #require(session.reviewing == nil)
+
+        await session.takesTask?.value
+        let plan = try await makeTakes(session)
+        #expect(await useFirstTakes(session, plan))
+    }
+
+    @Test(arguments: ["w8", "w7"])
+    func useTakesChecksAReviewStartedDuringPublication(correctedWord: String) async throws {
+        let fixture = try await fixture(indices: [10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let (editor, session) = try await productionSession(fixture, scope: .selection(9...10)) { source in
+            if let start = source.transcript?.words[9].start { source.transcript?.words[8].end = start }
+        }
+        defer { editor.close() }
+        let plan = try await makeTakes(session)
+        try #require(plan.phrases[0].window.leftBridgeWordIds == ["w8", "w9"])
+        var reviewStarted = false
+        plan.publishOverride = { _, published in
+            var edited = editor.project
+            edited.edits.corrections[correctedWord] = "earlier"
+            editor.replace(edited, name: "Correct word", restoringSnapshot: true)
+            reviewStarted = session.reviewing != nil
+            return published
+        }
+        let used = await useFirstTakes(session, plan)
+        try #require(reviewStarted)
+        if correctedWord == "w8" {
+            #expect(!used && editor.project.voiceLab.segments.isEmpty && session.takePlan === plan && !plan.isRetired)
+        } else {
+            #expect(used && editor.project.voiceLab.segments.count == 1)
+        }
+    }
+
+    @Test func useTakesLocksSelectionWhileWaitingForTheLatestReview() async throws {
+        let fixture = try await fixture(indices: [10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let (editor, session) = try await productionSession(fixture, scope: .selection(9...10)) { source in
+            if let start = source.transcript?.words[9].start { source.transcript?.words[8].end = start }
+        }
+        defer { editor.close() }
+        let plan = try await makeTakes(session)
+        await plan.prepareAnother(phrase: 0)
+        await plan.tryAnother(phrase: 0, approved: true)
+        await settle(session)
+        let choices = plan.phrases[0].takes.filter { $0.row.selectable }
+        try #require(choices.count == 2)
+        session.pickTake(choices[0].id, phrase: 0)
+        _ = plan.chooseVideo(.source, phrase: 0)
+
+        let finishReview = DispatchSemaphore(value: 0)
+        var switchTake: Task<Void, any Error>?
+        plan.publishOverride = { _, published in
+            editor.rewriteWorkProbe = { _ in _ = finishReview.wait(timeout: .now() + 5) }
+            var edited = editor.project
+            edited.edits.corrections["w7"] = "earlier"
+            editor.replace(edited, name: "Correct word", restoringSnapshot: true)
+            switchTake = Task { @MainActor in
+                defer { finishReview.signal() }
+                try #require(!plan.publishing && session.reviewing != nil)
+                session.pickTake(choices[1].id, phrase: 0)
+                #expect(plan.phrases[0].selectedID == choices[0].id)
+            }
+            return published
+        }
+        let used = await session.acceptTakes()
+        try await #require(switchTake).value
+        #expect(used)
+    }
+
     /// A Rewrite of selected words voices a bridge word beside them (w8, which touches w9). Cutting it is an edit beside
     /// the scope, not in it: the paid take stays listed but no longer fits, the footer asks Keep Working or Discard Takes,
     /// and an undo makes it current and usable again.

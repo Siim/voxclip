@@ -137,7 +137,15 @@ internal sealed partial class RewriteSession
         StopWordingFit();
         return BeginAutomaticWordingFitAsync();
     }
-    internal string GetPriceTitle => $"Get Price · {PricedVoiceHunks.Count} " + (PricedVoiceHunks.Count == 1 ? "phrase" : "phrases");
+    internal string GetPriceTitle
+    {
+        get
+        {
+            var count = PricedVoiceHunks.Count;
+            if (generationWindows.Count == count) count = IncludedWindows.Count();
+            return $"Get Price · {count} " + (count == 1 ? "phrase" : "phrases");
+        }
+    }
     internal bool CanPriceHunk(RewriteHunkReview hunk) => hunk.Fit is { } fit &&
         (HasPaidTakes && generatedVoiceHunks.Length > 0
             ? generatedVoiceHunks.Any(previous => previous.Ordinals.SequenceEqual(hunk.Ordinals))

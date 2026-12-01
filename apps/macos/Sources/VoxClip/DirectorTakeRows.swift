@@ -119,7 +119,10 @@ extension RewriteSession {
         guard plan.phrases[phrase].selectedID != take else { return }
         mutateLipsync(phrase: phrase) { _ = plan.select(take: take, phrase: phrase) }
     }
-    var takesBusy: Bool { takePlan.map { $0.preparing || $0.generating || $0.publishing || $0.preparingVideo } ?? false }
+    var takesBusy: Bool {
+        guard let takePlan else { return false }
+        return finishingTakeAcceptance || takePlan.preparing || takePlan.generating || takePlan.publishing || takePlan.preparingVideo
+    }
     /// The take rows' voice can't change now (its name shows, not a picker): takes are being made, paid work made with it
     /// is kept (the patch's takes, a whole clip's voice or lip sync: `hasPaidWork`), or there is only one voice. A whole
     /// clip restored after a relaunch whose voice isn't chosen locks nothing: choosing it puts that voice back.

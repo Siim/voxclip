@@ -172,7 +172,8 @@ struct RewriteTakeCurrencyTests {
         }
     }
 
-    @Test @MainActor func setAsidePaidPlanFollowsBridgeWordCorrections() async throws {
+    @Test(arguments: [false, true]) @MainActor
+    func setAsidePaidPlanFollowsBridgeWordCorrections(leftOut: Bool) async throws {
         var original = try project(applying: [])
         original.edits.cutWordIds = ["w2"]
         let scope = RewriteScope.selection(2...4)
@@ -218,6 +219,7 @@ struct RewriteTakeCurrencyTests {
         await session.reviewing?.value
         try #require(session.task.state == .changed)
         try #require(session.staleCause(basis, generation: generation) == nil)
+        if leftOut { plan.leaveOut(phrase: 0) }
 
         var corrected = editor.project
         corrected.edits.corrections["w6"] = "and"
@@ -226,7 +228,14 @@ struct RewriteTakeCurrencyTests {
         editor.replace(corrected, name: "Correct bridge word", restoringSnapshot: true)
         undo.endUndoGrouping()
         await session.reviewing?.value
-        #expect(session.staleCause(basis, generation: generation) == .beside(session.staleBeside))
+        let moved = session.staleCause(basis, generation: generation)
+        if leftOut {
+            plan.restore(phrase: 0)
+            await session.reviewing?.value
+            #expect([moved, session.staleCause(basis, generation: generation)] == [nil, .beside(session.staleBeside)])
+        } else {
+            #expect(moved == .beside(session.staleBeside))
+        }
 
         undo.undo()
         await session.reviewing?.value
@@ -237,6 +246,61 @@ struct RewriteTakeCurrencyTests {
         #expect(session.staleCause(basis, generation: generation) == nil)
         #expect(session.ownProposal?.id == proposal.id)
         #expect(session.takePlan === plan && !plan.isRetired)
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func onlyIncludedPhrasesMakePaidTakesStaleAfterBridgeCorrections(paidBeforeLeavingOut: Bool) async throws {
+        let original = try project(applying: [["path": "/transcript/words/4/end", "value": 2.95]])
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        app.settings.values["voiceLab.enabled"] = .bool(true)
+        app.settings.values["voiceLab.betaNoticeAccepted"] = .bool(true)
+        app.settings.values["voiceLab.providerConsent.elevenlabs"] = .bool(true)
+        await app.shell.attachForTesting(VoxClipDocument(project: original, demo: true), selection: .fullTake)
+        let editor = try #require(app.shell.editor)
+        defer { editor.close(); try? FileManager.default.removeItem(at: root) }
+        editor.mediaResolved = true
+        editor.refresh()
+        let session = RewriteSession(editor: editor, scope: .selection(2...6),
+            envelope: AudioEnvelope(sampleRate: 48_000, levels: Array(repeating: 0.01, count: 10_000)), connector: nil)
+        editor.rewrite = session
+        try session.receivePassage("tomorrow we shipped uh our")
+        session.finishRun(seconds: 1)
+        let review = try #require(session.review)
+        try #require(review.voiceHunks.count == 2)
+        try #require(review.voiceHunks[0].window?.leftBridgeWordIds.contains("w2") == true)
+        try #require(review.voiceHunks[1].window?.rightBridgeWordIds.contains("w8") == true)
+        let changes = try #require(session.ownProposal).changes.filter { $0.kind == .voice }
+        try #require(changes.count == 2)
+        if !paidBeforeLeavingOut { session.leaveOutChange(changes[1].ordinal) }
+        try DebugRewriteGeneration.install("ready", in: session)
+        session.takePlanReview = review
+        let plan = try #require(session.takePlan)
+        let included = paidBeforeLeavingOut ? changes : Array(changes.prefix(1))
+        try #require(session.takePlanOrdinals == included.map(\.ordinal) && session.paidTakeCount > 0)
+        if paidBeforeLeavingOut {
+            try #require(plan.phrases.count == 2, "\(plan.phrases.map(\.indices))")
+            session.keepOriginal(phrase: 1)
+            try #require(plan.phrases[1].leftOut)
+        }
+
+        let before = editor.project
+        var moved: [Bool] = []
+        for (word, correction) in [("w8", "tool."), ("w2", "well,")] {
+            var corrected = before
+            corrected.edits.corrections[word] = correction
+            try #require(session.voiceIdentity(corrected) == session.voiceIdentity(before))
+            editor.replace(corrected, name: "Correct bridge word", restoringSnapshot: true)
+            await session.reviewing?.value
+            try #require(session.takePlan === plan && !plan.isRetired)
+            moved.append(session.takeWindowsMoved)
+            if paidBeforeLeavingOut && word == "w8" {
+                session.undoKeepOriginal(phrase: 1)
+                moved.append(session.takeWindowsMoved)
+            }
+        }
+        #expect(moved == (paidBeforeLeavingOut ? [false, true, true] : [false, true]))
     }
 
     @Test(arguments: ["passage-project", "lipsync-render-v3"])

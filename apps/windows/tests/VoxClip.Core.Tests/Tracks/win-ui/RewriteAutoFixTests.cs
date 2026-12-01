@@ -2,6 +2,7 @@
 using System.Reflection;
 using System.Text.Json.Nodes;
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
@@ -140,6 +141,63 @@ public sealed class RewriteAutoFixTests
         Assert.Equal([0], session.LeftOutPhrases);
         Assert.True(session.UndoKeepOriginal(0));
         Assert.Equal(take, window.SelectedTakeId);
+    }
+
+    [Fact]
+    public async Task OnlyIncludedPaidPhrasesMakeTakesStaleAfterBridgeCorrections()
+    {
+        const string rewrite = "much clearer word11 word12 word13 a much warmer and brighter phrasing";
+        var connector = new Connector(rewrite, (_, ordinals) => Rows(ordinals, "x"));
+        var project = Editor().Project;
+        var transcript = project.Transcript!;
+        var words = transcript.Words.Select(word => word.Id == "w14" ? word with { End = 15.98 } : word).ToArray();
+        Runner[] runners = [new((_, _) => (Fit, Passed)), new((_, _) => (Fit, Passed))];
+        using var session = Session(connector, last: 14, editor: new(project with { Transcript = transcript with { Words = words } }));
+        Assert.True(await ProposeAsync(session));
+        RewriteOwnTakeTests.ConfigureWithSource(session, index => runners[index]);
+        Assert.True(session.GenerationWindows.Count == 2, string.Join("; ", session.Review!.VoiceHunks.Select(hunk => $"{hunk.PatchText}: {hunk.SpokenTiming}")));
+        Assert.DoesNotContain("w15", session.PricedVoiceHunks[0].Window!.RightBridgeWordIds);
+        Assert.Contains("w15", session.PricedVoiceHunks[1].Window!.RightBridgeWordIds);
+        await session.DiscoverWindowsAsync();
+        foreach (var window in session.GenerationWindows) await window.PendingUpdate;
+        var batch = Assert.IsType<VoiceLabTakeRunParts>(session.PreparedBatch);
+        session.MarkBatchEstimateShown(batch);
+        await session.GenerateWindowsAsync((_, _, _, _) => Task.FromResult(true), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+        await SettleAsync(session);
+        var paidTakeIds = session.GenerationWindows.Select(window => Assert.Single(window.Rows).Id).ToArray();
+        var originalPrice = batch.Windows.Select(window => window.Input.Text).ToArray();
+        string[] PricedPhrases() => session.PreparedBatch?.Windows.Select(window => window.Input.Text).ToArray() ?? [];
+        Assert.True(session.KeepOriginal(1));
+        var priceAfterOmission = PricedPhrases();
+        Assert.True(session.UndoKeepOriginal(1));
+        var priceAfterRestore = PricedPhrases();
+        Assert.True(session.KeepOriginal(1));
+
+        Assert.True(session.Editor.Apply(new EditOperation.Correct("w15", "corrected")));
+        Assert.True(session.VoiceSpendCurrent);
+        Assert.True(session.GenerationIsCurrent);
+
+        var priceTitle = session.GetPriceTitle;
+        var previousPrepares = runners.Select(runner => runner.Prepares).ToArray();
+        await session.DiscoverWindowsAsync();
+        var pricePrepares = runners.Select((runner, index) => runner.Prepares - previousPrepares[index]).ToArray();
+        var retry = Assert.IsType<VoiceLabTakeRunParts>(session.PreparedBatch);
+        session.MarkBatchEstimateShown(retry);
+        var previousSends = runners.Select(runner => runner.Sends).ToArray();
+        await session.GenerateWindowsAsync((_, _, _, _) => Task.FromResult(true), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+        await SettleAsync(session);
+        Assert.Multiple(
+            () => Assert.Equal([originalPrice[0]], priceAfterOmission),
+            () => Assert.Equal(originalPrice, priceAfterRestore),
+            () => Assert.Equal("Get Price · 1 phrase", priceTitle),
+            () => Assert.Equal([1, 0], pricePrepares),
+            () => Assert.Equal([originalPrice[0]], retry.Windows.Select(window => window.Input.Text)),
+            () => Assert.Equal([1, 0], runners.Select((runner, index) => runner.Sends - previousSends[index])));
+
+        Assert.True(session.UndoKeepOriginal(1));
+        Assert.True(session.TakeWindowsMoved);
+        Assert.False(session.GenerationIsCurrent);
+        Assert.All(session.GenerationWindows, (window, index) => Assert.Contains(window.Rows, row => row.Id == paidTakeIds[index]));
     }
 
     /// <summary>Mac <c>anOverBudgetLineIsRepairedOnceThenKeptAsRecorded</c> (ADR-R42): one free fit round, then a change still longer than its
