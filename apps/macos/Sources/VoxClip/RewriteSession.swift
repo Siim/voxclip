@@ -695,6 +695,9 @@ struct RewriteChange: Equatable, Sendable {
     }
     /// What the review reads now.
     var reviewInputs: RewriteReview.Inputs {
+        reviewInputs(for: project, transcript: transcript)
+    }
+    private func reviewInputs(for project: Project, transcript: [TimedWord]) -> RewriteReview.Inputs {
         RewriteReview.Inputs(transcript: transcript, project: wholeClipReplacement?.removing(from: project) ?? project,
             scope: scope, envelope: envelope, prices: prices, synthesisModel: synthesisModel,
             voiceCalibration: voiceCalibration)
@@ -1358,7 +1361,11 @@ struct RewriteChange: Equatable, Sendable {
         let wordingMatches = after == before
         let paidReviewMatches = !wordingMatches && hasPaidWork && voiceIdentity(next) == voiceIdentity(project)
         if task.state == .changed {
-            guard wordingMatches || (paidReviewMatches && setAside?.proposal == nil) else { return }
+            guard wordingMatches || (paidReviewMatches && setAside?.proposal == nil) else {
+                recheckSetAsidePlan(in: next, voiceMatches: paidReviewMatches)
+                return
+            }
+            if next == project { recheckSetAsidePlan(in: next, voiceMatches: true) }
             move(to: next)
             if let setAside {
                 self.setAside = nil
@@ -1380,12 +1387,24 @@ struct RewriteChange: Equatable, Sendable {
             setAside = SetAside(proposal: ownProposal, shown: task.shown, takePlanInputs: takePlanInputs)
             clearProposal()
             showChanged()
+            recheckSetAsidePlan(in: next, voiceMatches: paidReviewMatches)
         case .running:
             invalidate()
             setAside = nil
             showChanged()
         default:
             move(to: next)
+        }
+    }
+    private func recheckSetAsidePlan(in next: Project, voiceMatches: Bool) {
+        guard setAside?.takePlanInputs != nil, hasPaidPatchWork, let plan = takePlan, let baseline = takePlanReview else { return }
+        guard voiceMatches else {
+            reviewing?.cancel(); reviewing = nil
+            return
+        }
+        rebuildReview(baseline.hunks, inputs: reviewInputs(for: next, transcript: Self.corrected(next))) { [self] built in
+            guard plan === takePlan, !plan.isRetired else { return }
+            followTakeWindows(moved: !((try? built.get())?.makesTheSameTakes(as: baseline) ?? false))
         }
     }
     /// Moves the session on to `next`, past an edit outside the scope, which never waits for Core (impl-plan §3.1). A
@@ -1409,12 +1428,7 @@ struct RewriteChange: Equatable, Sendable {
         project = next; derive()
         let previous = review
         guard previous.map({ !$0.voiceHunks.isEmpty }) ?? changes.contains(where: { $0.hunk.kind == .voice }) else { return }
-        reviewing?.cancel()
-        let hunks = changes.map(\.hunk), inputs = reviewInputs, version = revision
-        reviewing = Task { [self] in
-            guard let built = try? await offMain({ Result { try RewriteReview.build(hunks, inputs) } }),
-                  !Task.isCancelled, isOpen, revision == version else { return }
-            reviewing = nil
+        rebuildReview(changes.map(\.hunk), inputs: reviewInputs) { [self] built in
             let kept = keptPlan.flatMap { $0 === takePlan && !$0.isRetired ? $0 : nil }
             switch built {
             case .success(let fresh):
@@ -1426,6 +1440,17 @@ struct RewriteChange: Equatable, Sendable {
                 review = nil; problem = reported(error, stage: "review")
                 if kept != nil { followTakeWindows(moved: true) } else { generation?.inputsChanged() }
             }
+        }
+    }
+    private func rebuildReview(_ hunks: [VoiceLabDiffHunk], inputs: RewriteReview.Inputs,
+                               finish: @escaping (Result<RewriteReview, Error>) -> Void) {
+        reviewing?.cancel()
+        let version = revision
+        reviewing = Task { [self] in
+            guard let built = try? await offMain({ Result { try RewriteReview.build(hunks, inputs) } }),
+                  !Task.isCancelled, isOpen, revision == version else { return }
+            reviewing = nil
+            finish(built)
         }
     }
     /// A rebuilt review moved the kept plan's windows, or an undo moved them back. Moved: the takes are stale, nothing new

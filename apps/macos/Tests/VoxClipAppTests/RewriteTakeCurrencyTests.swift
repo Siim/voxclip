@@ -172,6 +172,73 @@ struct RewriteTakeCurrencyTests {
         }
     }
 
+    @Test @MainActor func setAsidePaidPlanFollowsBridgeWordCorrections() async throws {
+        var original = try project(applying: [])
+        original.edits.cutWordIds = ["w2"]
+        let scope = RewriteScope.selection(2...4)
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        app.settings.values["voiceLab.enabled"] = .bool(true)
+        app.settings.values["voiceLab.betaNoticeAccepted"] = .bool(true)
+        app.settings.values["voiceLab.providerConsent.elevenlabs"] = .bool(true)
+        await app.shell.attachForTesting(VoxClipDocument(project: original, demo: true), selection: .fullTake)
+        let editor = try #require(app.shell.editor)
+        defer { editor.close(); try? FileManager.default.removeItem(at: root) }
+        editor.mediaResolved = true
+        editor.refresh()
+        let session = RewriteSession(editor: editor, scope: scope,
+            envelope: AudioEnvelope(sampleRate: 48_000, levels: Array(repeating: 0.01, count: 10_000)), connector: nil)
+        editor.rewrite = session
+        try session.receivePassage("today we made")
+        session.finishRun(seconds: 1)
+        let proposal = try #require(session.ownProposal)
+        try DebugRewriteGeneration.install("ready", in: session)
+        let plan = try #require(session.takePlan)
+        try #require(session.paidTakeCount > 0)
+        let review = try #require(session.review)
+        session.takePlanReview = review
+        let generation = try #require(session.generation)
+        let model = try #require(generation.selectedModelID)
+        let basis = TakePlanBasis(identity: session.voiceIdentity(original), revision: session.revision,
+            ordinals: session.includedVoice, commands: session.localCommands, changes: session.changes,
+            proposalChanges: proposal.changes, recordID: try #require(generation.selectedVoiceID), modelID: { model }, region: session.takeRegion)
+        try #require(session.staleCause(basis, generation: generation) == nil)
+        try #require(review.voiceHunks.contains { $0.window?.rightBridgeWordIds.contains("w6") == true })
+
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        var edged = editor.project
+        edged.edits.cutEdges["w3"] = 1.04
+        try #require(session.voiceIdentity(edged) == basis.identity)
+        undo.beginUndoGrouping()
+        editor.replace(edged, name: "Move cut edge", restoringSnapshot: true)
+        undo.endUndoGrouping()
+        await session.reviewing?.value
+        try #require(session.task.state == .changed)
+        try #require(session.staleCause(basis, generation: generation) == nil)
+
+        var corrected = editor.project
+        corrected.edits.corrections["w6"] = "and"
+        try #require(session.voiceIdentity(corrected) == basis.identity)
+        undo.beginUndoGrouping()
+        editor.replace(corrected, name: "Correct bridge word", restoringSnapshot: true)
+        undo.endUndoGrouping()
+        await session.reviewing?.value
+        #expect(session.staleCause(basis, generation: generation) == .beside(session.staleBeside))
+
+        undo.undo()
+        await session.reviewing?.value
+        #expect(session.staleCause(basis, generation: generation) == nil)
+        #expect(session.ownProposal == nil)
+        undo.undo()
+        await session.reviewing?.value
+        #expect(session.staleCause(basis, generation: generation) == nil)
+        #expect(session.ownProposal?.id == proposal.id)
+        #expect(session.takePlan === plan && !plan.isRetired)
+    }
+
     @Test(arguments: ["passage-project", "lipsync-render-v3"])
     func existingPaidProjectsReopenUnchanged(_ name: String) throws {
         let data = try Data(contentsOf: shared.appendingPathComponent("fixtures/voice-lab/\(name).voxclip"))
