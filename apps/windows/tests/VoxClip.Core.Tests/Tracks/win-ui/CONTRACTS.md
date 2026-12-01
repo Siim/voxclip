@@ -431,7 +431,7 @@ From `apps/windows`, all commands were bounded with `timeout`:
 - `timeout 180 dotnet test --project
   tests/VoxClip.Core.Tests/Tracks/win-ui/VoxClip.Ui.Tests.csproj -c Release`:
   31 passed, 0 skipped, 0 failed, including four new startup probe regressions.
-- `timeout 120 dotnet build src/VoxClip.App -c Release -r win-arm64
+- `timeout 120 dotnet build src/VoxClip.WinUI -c Release -r win-arm64
   -p:Platform=ARM64`: expected NETSDK1100 on macOS, 0 warnings; no Windows
   compilation or runtime success is inferred from the cross-platform checks.
 - `bash -n .../verify-windows.sh` and `git diff --check`: passed.

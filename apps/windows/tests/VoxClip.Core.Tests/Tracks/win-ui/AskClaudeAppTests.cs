@@ -512,7 +512,7 @@ public sealed class AskClaudeAppTests
     [Fact]
     public void TheEntryPointsAreWiredWhereTheCreatorAsks()
     {
-        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");
         var flyout = File.ReadAllText(Path.Combine(app, "Controls", "SelectionFlyout.cs"));
         // ✦ Ask Claude is the flyout's first command, with a divider after it.
         Assert.True(flyout.IndexOf("flyout.PrimaryCommands.Add(askClaude);", StringComparison.Ordinal) < flyout.IndexOf("flyout.PrimaryCommands.Add(make);", StringComparison.Ordinal));

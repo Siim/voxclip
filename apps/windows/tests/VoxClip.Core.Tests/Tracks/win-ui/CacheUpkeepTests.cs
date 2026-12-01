@@ -146,7 +146,7 @@ public sealed class CacheUpkeepTests
     public void SettingsOfferClearCacheAndClearEverythingWithTheMacCopy()
     {
         var repository = Path.GetDirectoryName(SharedResources.ResolveRoot())!;
-        var settings = File.ReadAllText(Path.Combine(repository, "apps/windows/src/VoxClip.App/SettingsWindow.xaml.cs"));
+        var settings = File.ReadAllText(Path.Combine(repository, "apps/windows/src/VoxClip.WinUI/SettingsWindow.xaml.cs"));
         var mac = File.ReadAllText(Path.Combine(repository, "apps/macos/Sources/VoxClip/SettingsView.swift"));
         Assert.Equal("Clear cache", CacheUpkeep.ClearCacheLabel);
         Assert.Equal("Clear everything", CacheUpkeep.ClearEverythingLabel);
@@ -169,7 +169,7 @@ public sealed class CacheUpkeepTests
     [Fact]
     public void EveryCacheHolderInTheAppTakesItsLease()
     {
-        var app = Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.WinUI");
         string Source(string path) => File.ReadAllText(Path.Combine(app, path));
         var services = Source("Services/AppServices.cs");
         Assert.Contains("CacheUpkeep.Started();", services);

@@ -156,7 +156,7 @@ test('CLI detects drift and missing files through symlinked paths without writin
     const copied = path.join(temporary, 'repository');
     const linked = path.join(temporary, 'linked');
     const swiftPath = 'apps/macos/Sources/VoxClip/Design/Tokens.swift';
-    const xamlPath = 'apps/windows/src/VoxClip.App/Themes/Tokens.xaml';
+    const xamlPath = 'apps/windows/src/VoxClip.WinUI/Themes/Tokens.xaml';
     const assetPath = 'apps/macos/Resources/Assets.xcassets/AccentColor.colorset/Contents.json';
     for (const relative of ['tools/design/generate.mjs', 'shared/design/tokens.json', swiftPath, xamlPath, assetPath]) {
       const destination = path.join(copied, relative);

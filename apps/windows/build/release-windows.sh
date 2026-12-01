@@ -96,7 +96,7 @@ if [ "$DRY_RUN" = true ]; then
         echo 'Would filter allowed signing names on the Mac and stream SSH stdin; never a VM credential file or secret argv.'
         echo 'Would stage pinned local self-built FFmpeg ZIPs/source, publish both apps, sign every unverified PE, pack, verify and install/uninstall.'
         echo 'Would verify corresponding source, copy assets/evidence back, and write SHA256SUMS-windows.txt.'
-        [ -f "$REPO_ROOT/apps/windows/src/VoxClip.App/Assets/VoxClip.ico" ] || echo 'Preflight finding: VoxClip.ico is missing (win-ui).'
+        [ -f "$REPO_ROOT/apps/windows/src/VoxClip.WinUI/Assets/VoxClip.ico" ] || echo 'Preflight finding: VoxClip.ico is missing (win-ui).'
         python3 -I - "$REPO_ROOT/apps/windows/build/ffmpeg.json" <<'PY'
 import json, sys
 pin = json.load(open(sys.argv[1]))
@@ -152,7 +152,7 @@ if [ "$UPLOAD_ONLY" = true ]; then
 fi
 if [ "$SKELETON_TEST" = false ]; then
     python3 -I "$BUILD_SCRIPTS/release-assets.py" check-pin "$REPO_ROOT/apps/windows/build/ffmpeg.json"
-    [ -f "$REPO_ROOT/apps/windows/src/VoxClip.App/Assets/VoxClip.ico" ] || { echo 'Missing release VoxClip.ico (win-ui); refusing release packaging.' >&2; exit 1; }
+    [ -f "$REPO_ROOT/apps/windows/src/VoxClip.WinUI/Assets/VoxClip.ico" ] || { echo 'Missing release VoxClip.ico (win-ui); refusing release packaging.' >&2; exit 1; }
 fi
 [ -r "$SIGNING_ENV" ] || { echo 'Signing env file is missing/unreadable; refusing an unsigned build.' >&2; exit 1; }
 [ -n "$HOST" ] || { echo 'Set VOXCLIP_WIN_HOST=user@vm.' >&2; exit 1; }

@@ -795,7 +795,7 @@ public sealed class RewritePanelTests
         Assert.Contains("internal string? HeldJobLabel => job?.JobLabel;", column);
     }
 
-    private static string AppSource(string directory, string name) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.App", directory, name));
+    private static string AppSource(string directory, string name) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.WinUI", directory, name));
 
     private static string Shared => Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR")!;
     private static EditorViewModel Editor(params TimedWord[] words)
@@ -814,7 +814,7 @@ public sealed class RewritePanelTests
     [Fact]
     public void CaptionRegionOnlyFocusesAVisibleTileOrItsVisibleToggle()
     {
-        var panel = File.ReadAllText(Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.App", "Controls", "CaptionsPanel.cs"));
+        var panel = File.ReadAllText(Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.WinUI", "Controls", "CaptionsPanel.cs"));
         Assert.Contains("gallery.IsEnabled && gallery.ActualHeight > 0", panel);
         Assert.Contains("gallery.ScrollIntoView(selected, ScrollIntoViewAlignment.Leading);", panel);
         Assert.Contains("gallery.ContainerFromItem(selected) is Control target", panel);
@@ -827,7 +827,7 @@ public sealed class RewritePanelTests
     [Fact]
     public void PanelUsesTheRightColumnFocusSlotAndExactControlNames()
     {
-        var app = Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.WinUI");
         var panel = File.ReadAllText(Path.Combine(app, "Controls", "RewritePanel.cs"));
         var column = File.ReadAllText(Path.Combine(app, "Controls", "RightColumn.cs"));
         var page = File.ReadAllText(Path.Combine(app, "Pages", "EditorPage.xaml.cs"));
@@ -1230,7 +1230,7 @@ public sealed class RewritePanelTests
         AssertFindEntries(editor, true, false);
         using var next = editor.LlmRuns.TryAcquire();
         Assert.NotNull(next);
-        var source = Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.App", "Controls", "FindClipsJob.cs");
+        var source = Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.WinUI", "Controls", "FindClipsJob.cs");
         var find = File.ReadAllText(source);
         Assert.Contains("using var run = model.LlmRuns.TryAcquire()", find);
         Assert.True(find.IndexOf("model.LlmRuns.TryAcquire()", StringComparison.Ordinal) < find.IndexOf("await ChosenAsync()", find.IndexOf("private async Task FindAsync()", StringComparison.Ordinal), StringComparison.Ordinal));
@@ -1246,7 +1246,7 @@ public sealed class RewritePanelTests
         Assert.Equal(busy, action.IsLlmBusy);
         Assert.Equal(enabled, shell.Rows.Single(row => row.Kind == SidebarKind.NoneFound).Edits);
         Assert.Equal(enabled, shell.Rows.Single(row => row.Kind == SidebarKind.Callout).IsEnabled);
-        var app = Path.Combine(Path.GetDirectoryName(Shared)!, "apps/windows/src/VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Shared)!, "apps/windows/src/VoxClip.WinUI");
         var page = File.ReadAllText(Path.Combine(app, "Pages/EditorPage.xaml.cs"));
         Assert.Contains("FindClipsCommand.IsEnabled = ViewModel.CanFindClips", page);
         Assert.Contains("FindClipsBusy.IsActive = ViewModel.LlmRuns.IsBusy", page);
@@ -1380,7 +1380,7 @@ public sealed class RewritePanelTests
         Assert.Equal(opens, session is not null);
         if (opens) Assert.Equal("word10 word11 word12", session!.NewWords);
         else Assert.Equal(-1, editor.RewriteStart);
-        var app = Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.WinUI");
         Assert.Contains("opening == rewriteOpenRevision && passage.IsCurrent", File.ReadAllText(Path.Combine(app, "Pages", "EditorPage.xaml.cs")));
         Assert.Contains("model?.RewriteCaretChanged()", File.ReadAllText(Path.Combine(app, "Controls", "TranscriptView.InlineEditing.cs")));
     }
@@ -1441,7 +1441,7 @@ public sealed class RewritePanelTests
         }, CancellationToken.None);
         Assert.Equal(158_760_000, frames);
         Assert.Contains("RewriteSourceRequest.Reader(() => media?.Path ?? \"\", VoiceLabSourceAudio.RewriteSourceAsync)", AppSource("Pages", "EditorPage.xaml.cs"));
-        var app = Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.WinUI");
         foreach (var file in Directory.EnumerateFiles(app, "*.cs", SearchOption.AllDirectories).Where(file => !file.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar)))
         {
             var text = File.ReadAllText(file);

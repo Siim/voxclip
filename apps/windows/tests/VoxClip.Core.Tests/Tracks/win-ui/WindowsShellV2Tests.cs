@@ -153,7 +153,7 @@ public sealed class WindowsShellV2Tests
     public void ClipRowActionsReuseTheContextMenuAndDoNotSelectOrAddKeyboardStops()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var app = Path.Combine(root, "apps/windows/src/VoxClip.App");
+        var app = Path.Combine(root, "apps/windows/src/VoxClip.WinUI");
         var window = File.ReadAllText(Path.Combine(app, "MainWindow.xaml"));
         var clip = window.Split("x:Key=\"ClipRow\"")[1].Split("</DataTemplate>")[0];
         var suggestion = window.Split("x:Key=\"SuggestionRow\"")[1].Split("</DataTemplate>")[0];
@@ -447,7 +447,7 @@ public sealed class WindowsShellV2Tests
         // The managed surrogate cannot apply WinUI styles on this host. Protect the
         // composition that keeps TabView's native runtime type for its default style.
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/EditorTabStrip.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/EditorTabStrip.cs"));
         Assert.Matches(@"class\s+EditorTabStrip\s*:\s*Grid\b", source);
         Assert.Contains("private readonly TabView tabs = new();", source);
         Assert.Contains("Children.Add(tabs);", source);
@@ -461,7 +461,7 @@ public sealed class WindowsShellV2Tests
     public void ShellSourceMountsExistingChildrenAndHasNoReplacementModalOrInsertionRoute()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var app = Path.Combine(root, "apps/windows/src/VoxClip.App");
+        var app = Path.Combine(root, "apps/windows/src/VoxClip.WinUI");
         var window = File.ReadAllText(Path.Combine(app, "MainWindow.xaml"));
         var page = File.ReadAllText(Path.Combine(app, "Pages/EditorPage.xaml"));
         var code = File.ReadAllText(Path.Combine(app, "Pages/EditorPage.xaml.cs"));

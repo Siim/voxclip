@@ -415,7 +415,7 @@ public sealed class EditorVoiceLabHistoryTests
 #else
         Assert.DoesNotContain(assembly.GetTypes(), type => type.Name.StartsWith("DebugVoiceLabAction", StringComparison.Ordinal));
 #endif
-        var source = File.ReadAllText(Path.Combine(Path.GetDirectoryName(Shared)!, "apps/windows/src/VoxClip.App/Controls/TranscriptView.cs"));
+        var source = File.ReadAllText(Path.Combine(Path.GetDirectoryName(Shared)!, "apps/windows/src/VoxClip.WinUI/Controls/TranscriptView.cs"));
         var action = source.IndexOf("DebugVoiceLabActions.For", StringComparison.Ordinal);
         Assert.True(action >= 0);
         var start = source.LastIndexOf("#if DEBUG", action, StringComparison.Ordinal);

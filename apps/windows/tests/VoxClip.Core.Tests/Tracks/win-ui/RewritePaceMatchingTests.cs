@@ -117,7 +117,7 @@ public sealed class RewritePaceMatchingTests
         Assert.Equal(fitting.Fit.Copy, fitting.SpokenTiming);
         Assert.Contains("fits", fitting.SpokenTiming);
         Assert.Contains("at 0.85× pace", fitting.SpokenTiming);
-        var root = Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App");
+        var root = Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.WinUI");
         var rows = File.ReadAllText(Path.Combine(root, "Controls/RewritePanel.Review.cs"));
         Assert.Contains("voiceHunk?.SpokenTiming", rows);
         Assert.Contains("SetName(row,", rows);
@@ -456,7 +456,7 @@ public sealed class RewritePaceMatchingTests
     [Fact]
     public void ShortFitRecoveryUsesAnInlineSentenceReviewInsteadOfAskingAgain()
     {
-        var root = Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App");
+        var root = Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.WinUI");
         foreach (var file in new[] { "Controls/RewritePanel.Review.cs", "Controls/RewritePanel.Takes.cs" })
         {
             var source = File.ReadAllText(Path.Combine(root, file));

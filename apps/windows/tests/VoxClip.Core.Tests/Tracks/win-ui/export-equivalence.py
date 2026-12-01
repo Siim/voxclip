@@ -34,8 +34,8 @@ def run(command, *, cwd=ROOT, env=None, log=None):
 
 
 def baseline_routing():
-    dialog = run(["git", "show", f"{BASELINE}:apps/windows/src/VoxClip.App/Controls/ExportDialog.cs"])
-    factory = run(["git", "show", f"{BASELINE}:apps/windows/src/VoxClip.App/Services/ProjectFactory.cs"])
+    dialog = run(["git", "show", f"{BASELINE}:apps/windows/src/VoxClip.WinUI/Controls/ExportDialog.cs"])
+    factory = run(["git", "show", f"{BASELINE}:apps/windows/src/VoxClip.WinUI/Services/ProjectFactory.cs"])
     routing = dialog[dialog.index('                    var aspectName ='):dialog.index('                    var result = await App.Services.Exporter.ExportAsync')]
     routing = '\n'.join(line for line in routing.splitlines() if 'var pattern = App.Services.Get' not in line)
     for old, new in (("aspect.SelectedIndex", "(int)aspect"), ("model.Title", "project"), ("clip?.Title", "clip"), ("folder.Text", "folder"), ("ProjectFactory.AvailablePath", "AvailablePath")):

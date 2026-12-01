@@ -33,7 +33,7 @@ public sealed class EditorVoiceLabPresentationTests
 
     private static string Shared => Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR")!;
     private static Project Fixture(string name) => ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Shared, "fixtures", "voice-lab", name + ".voxclip")));
-    private static string Source(string file) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(Shared)!, "apps/windows/src/VoxClip.App", file));
+    private static string Source(string file) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(Shared)!, "apps/windows/src/VoxClip.WinUI", file));
 
     [Theory]
     [InlineData("passage-render-v3")]

@@ -48,13 +48,13 @@ try {
     # through the save-before-leaving boundary, in the real window.
     $phase = 'build shell'
     Assert-BuildSpace
-    & 'C:\Program Files\dotnet\dotnet.exe' build (Join-Path $Root 'apps\windows\src\VoxClip.App\VoxClip.App.csproj') -c Debug -r $RuntimeIdentifier "-p:Platform=$platform" -m:1 --disable-build-servers '-p:UseSharedCompilation=false' 2>&1 | Tee-Object (Join-Path $evidence 'app-debug-build.log')
+    & 'C:\Program Files\dotnet\dotnet.exe' build (Join-Path $Root 'apps\windows\src\VoxClip.WinUI\VoxClip.App.csproj') -c Debug -r $RuntimeIdentifier "-p:Platform=$platform" -m:1 --disable-build-servers '-p:UseSharedCompilation=false' 2>&1 | Tee-Object (Join-Path $evidence 'app-debug-build.log')
     if ($LASTEXITCODE -ne 0) { throw 'Debug App build for the shell probe failed.' }
     New-Item -ItemType Directory -Force $probeData | Out-Null
     Copy-Item -LiteralPath $receipt -Destination $probeData
     $probe = Join-Path $evidence 'shell-probe'
     $report = Join-Path $probe 'shell-native-result.json'
-    $start = New-Object System.Diagnostics.ProcessStartInfo((Join-Path $Root "apps\windows\src\VoxClip.App\bin\$platform\Debug\net10.0-windows10.0.26100.0\$RuntimeIdentifier\VoxClip.exe"))
+    $start = New-Object System.Diagnostics.ProcessStartInfo((Join-Path $Root "apps\windows\src\VoxClip.WinUI\bin\$platform\Debug\net10.0-windows10.0.26100.0\$RuntimeIdentifier\VoxClip.exe"))
     $start.UseShellExecute = $false
     $start.Arguments = "--shell-probe `"$probe`""
     $start.EnvironmentVariables['VOXCLIP_DATA_DIR'] = $probeData

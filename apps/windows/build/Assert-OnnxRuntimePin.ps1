@@ -11,7 +11,7 @@ in the folder, and neither may Windows ML, DirectML or the excluded Windows App 
 CI runs it on both Release build outputs; vm-release.ps1 runs it on both published release payloads before signing.
 
 .EXAMPLE
-build/Assert-OnnxRuntimePin.ps1 -AppDirectory src/VoxClip.App/bin/x64/Release/net10.0-windows10.0.26100.0/win-x64 -RuntimeIdentifier win-x64
+build/Assert-OnnxRuntimePin.ps1 -AppDirectory src/VoxClip.WinUI/bin/x64/Release/net10.0-windows10.0.26100.0/win-x64 -RuntimeIdentifier win-x64
 #>
 param(
     [Parameter(Mandatory = $true)][string] $AppDirectory,

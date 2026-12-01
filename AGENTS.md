@@ -16,7 +16,7 @@ VoxClip is an open-source (MIT) desktop clipper for talking-head video on macOS 
 
 ```text
 apps/macos/     SwiftPM package: VoxClipCore, VoxClipMedia, VoxClip (app), voxclip-cli, tests; bundle.sh
-apps/windows/   VoxClip.slnx: src/VoxClip.Core, VoxClip.Media, VoxClip.App (WinUI 3), VoxClip.Cli; tests/; build/
+apps/windows/   VoxClip.slnx: src/VoxClip.Core, VoxClip.Media, VoxClip.WinUI (WinUI 3), VoxClip.Cli; tests/; build/
 shared/         source of truth: design tokens, fonts, caption styles, prompts, schemas, model catalogue, fixtures
 tools/          generators and checks (fixtures, fonts, tokens, version); nothing here ships
 doc/            specifications
@@ -67,8 +67,8 @@ Windows (Windows 11, .NET 10 SDK, Windows SDK):
 cd apps\windows
 dotnet test --project tests\VoxClip.Core.Tests -c Release
 dotnet test --project tests\VoxClip.Media.Tests -c Release
-dotnet build src\VoxClip.App -c Release -r win-x64 -p:Platform=x64 -m:1
-dotnet build src\VoxClip.App -c Release -r win-arm64 -p:Platform=ARM64 -m:1
+dotnet build src\VoxClip.WinUI -c Release -r win-x64 -p:Platform=x64 -m:1
+dotnet build src\VoxClip.WinUI -c Release -r win-arm64 -p:Platform=ARM64 -m:1
 dotnet build src\VoxClip.Cli -c Release
 ```
 
