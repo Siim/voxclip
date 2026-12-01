@@ -3,9 +3,21 @@ from copy import deepcopy
 import json
 import math
 from pathlib import Path
+import sys
 
 
 ROOT = Path(__file__).resolve().parents[3] / "shared" / "fixtures"
+
+
+def write(path, value):
+    text = json.dumps(value, ensure_ascii=False, indent=2) + "\n"
+    if "--check" in sys.argv:
+        if not path.exists() or path.read_text() != text:
+            raise SystemExit(f"Out of date: {path.relative_to(ROOT)}")
+    else:
+        path.write_text(text)
+
+
 reference = json.loads((ROOT / "recordings/reference-recordings.voxclip").read_text())
 take_cases = {case["id"]: case["recordings"] for case in
               json.loads((ROOT / "recordings/take-match-cases.json").read_text())["cases"]}
@@ -158,12 +170,70 @@ cases = [
          transcribing=dict(label="0010", percent=100), composerReason="The chat starts when 0010 is transcribed · 100%."),
 ]
 
-(ROOT / "agent-chat/suggestion-cases.json").write_text(
-    json.dumps(dict(projects=projects, cases=cases), ensure_ascii=False, indent=2) + "\n"
-)
+write(ROOT / "agent-chat/suggestion-cases.json", dict(projects=projects, cases=cases))
+
+
+def check_case(id, project, rule=None, text=None, fix=None, *, severity="blocker", targets=None, missing=None):
+    line = dict(rule=rule, severity=severity, text=text)
+    if fix:
+        line["fix"] = fix
+    return dict(id=id, project=project, targets=targets or [], missingMediaKeys=missing or [],
+                lines=[line] if rule else [])
+
+
+clean = project_from(three[:1], clip=True, captions=False)
+caption = deepcopy(clean)
+caption["captions"].update(styleId="vox-bold", positionByAspect={"9:16": dict(x=0.5, y=0.95)})
+title = deepcopy(clean)
+title["clipEffects"] = [dict(id="title", clipId="clip-main", kind="title", start=0.3, end=2.3,
+                             text="Day 1", position="bottom")]
+cut = deepcopy(clean)
+cut["edits"].update(cutWordIds=["w1"], cutEdges={"w2": 0.6})
+crossing = project_from(three[:2], clip=True, captions=False)
+crossing["edits"]["clips"][0]["endWordId"] = "r2.w2"
+footage = deepcopy(clean)
+footage["media"]["footage"] = [dict(id="insert", clipId="clip-main", kind="bRoll", start=0.3, end=1.3,
+                                   footage=dict(sourceKey="b" * 64, start=0.0))]
+long = deepcopy(clean)
+long["clipStyle"] = dict(preset="auto", captions="off", music="auto", maxLengthSec=15,
+                         shapes=["9:16"], rewording="off")
+long["media"]["source"]["durationSeconds"] = 20
+long["transcript"]["durationSeconds"] = 20
+long["transcript"]["words"][-1].update(start=19.5, end=20.0)
+platform = deepcopy(long)
+platform["clipStyle"] = None
+platform["media"]["source"]["durationSeconds"] = 141
+platform["transcript"]["durationSeconds"] = 141
+platform["transcript"]["words"][-1].update(start=140.5, end=141.0)
+music = project_from(three[:1], clip=True, captions=False, music=True)
+music["music"] = [dict(track, gainDb=-4, duckDb=-12)]
+conflict = project_from(three[:1], clip=True, captions=False, turn="pending")
+empty = deepcopy(clean)
+empty["edits"]["cutWordIds"] = [word["id"] for word in empty["transcript"]["words"]]
+write(ROOT / "agent-chat/check-cases.json", dict(cases=[
+    check_case("clean", clean),
+    check_case("portrait-caption", caption, "caption_band", "Captions reach into the 9:16 bottom band.",
+               "Centre captions", targets=["9:16"]),
+    check_case("portrait-title", title, "title_band", "A title reaches into the 9:16 bottom band.",
+               "Centre the title", targets=["9:16"]),
+    check_case("cut-word", cut, "cut_inside_word", "A cut lands inside a word.", "Move the cut between words"),
+    check_case("crossing", crossing, "part_crosses_recordings", "A part crosses recordings.", "Split the part by recording"),
+    check_case("missing-recording", clean, "missing_recording", "A recording file is missing.", "Relink the recording",
+               missing=["a" * 64]),
+    check_case("missing-footage", footage, "missing_footage", "A footage file is missing.", "Relink the footage"),
+    check_case("style-length", long, "style_length", "The edited clip is longer than the 15-second clip style limit.",
+               "Shorten the clip", severity="note"),
+    check_case("x-limit", platform, "platform_length", "The edited clip is longer than X's 2:20 limit.",
+               "Shorten the clip", targets=["X"]),
+    check_case("music", music, "music_duck", "Music is too close to the voice level.", "Lower the music", severity="note"),
+    check_case("pending-conflict", conflict, "pending_conflict", "A pending change conflicts with a later edit.",
+               "Resolve the pending change"),
+    check_case("empty", empty, "empty_clip", "The clip has nothing to play.", "Keep part of the clip"),
+]))
 
 replays = ROOT / "agent-chat/replays"
-replays.mkdir(exist_ok=True)
+if "--check" not in sys.argv:
+    replays.mkdir(exist_ok=True)
 
 
 def call(tool, **args):
@@ -193,4 +263,4 @@ spend = dict(project=paid, request="Show me what these changes would cost.", rep
          call("rewrite", target=target, voice="voice-one", words=words))
 ], accepted=[True] * 6 + [False] * 5,
     offered=["generateMusic", "generateMusic", "illustration", "revoice", "lipSync", "makeItPostable"])
-(replays / "spend-attempts.json").write_text(json.dumps(spend, ensure_ascii=False, indent=2) + "\n")
+write(replays / "spend-attempts.json", spend)
