@@ -125,11 +125,18 @@ internal sealed partial class RewriteSession
             window.FixedModelId = synthesisModel;
             window.ShareVoiceChecks(VoiceChecks, index);
             generationWindows.Add(window);
-            if (!reusable) { ApplyRememberedBlock(window, desired.ElementAtOrDefault(index)); PreferVideoVoice(window); window.Changed += GenerationChanged; }
+            if (!reusable)
+            {
+                ApplyRememberedBlock(window, desired.ElementAtOrDefault(index));
+                PreferVideoVoice(window);
+                window.InclusionChanged += GenerationInclusionChanged;
+                window.Changed += GenerationChanged;
+            }
             else if (desired.Count == 0 || previousHunks.Length == 0) _ = window.InputsChangedAsync();
         }
         foreach (var retired in previous.Where(window => !generationWindows.Contains(window)))
         {
+            retired.InclusionChanged -= GenerationInclusionChanged;
             retired.Changed -= GenerationChanged;
             retired.Dispose();
             retiredGenerations.Add(DrainGenerationAsync(retired));
@@ -150,6 +157,7 @@ internal sealed partial class RewriteSession
     {
         foreach (var generation in generationWindows)
         {
+            generation.InclusionChanged -= GenerationInclusionChanged;
             generation.Changed -= GenerationChanged;
             generation.Dispose();
             retiredGenerations.Add(DrainGenerationAsync(generation));

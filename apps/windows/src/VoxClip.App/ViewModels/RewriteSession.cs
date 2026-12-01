@@ -152,8 +152,13 @@ internal sealed partial class RewriteSession : IDisposable
         Generation = generation;
         Editor.SelectionChanged -= GenerationSelectionChanged;
         Editor.SelectionChanged += GenerationSelectionChanged;
+        generation.InclusionChanged += GenerationInclusionChanged;
         generation.Changed += GenerationChanged;
         Changed?.Invoke(this, EventArgs.Empty);
+    }
+    private void GenerationInclusionChanged(object? sender, EventArgs args)
+    {
+        if (HasPaidTakes && takePlanReview is not null && VoiceSpendCurrent) FollowTakeWindows(!SameWindows());
     }
     private void GenerationChanged(object? sender, EventArgs args)
     {
@@ -586,14 +591,16 @@ internal sealed partial class RewriteSession : IDisposable
         };
         return $"The words beside {beside} changed after these takes were made, so they can't go in as they are. {kept}: undo the edit to use {pronoun}.";
     }
-    /// <summary>The review built for the project now places every phrase the generation windows were made for where it was.</summary>
+    /// <summary>The review built for the project now places every included phrase where it was.</summary>
     private bool SameWindows()
     {
         try
         {
-            var made = generatedVoiceHunks.Length > 0 ? generatedVoiceHunks : PricedVoiceHunks.ToArray();
+            var made = (generatedVoiceHunks.Length > 0 ? generatedVoiceHunks : PricedVoiceHunks)
+                .Where((_, index) => generationWindows.ElementAtOrDefault(index) is not { LeftOut: true }).ToArray();
+            if (made.Length == 0) return true;
             var fresh = RewriteReview.Build(this, prices, synthesisModel).VoiceHunks.Where(CanPriceHunk).ToArray();
-            return fresh.Length == made.Length && fresh.Zip(made).All(pair => SameVoicePhrase(pair.First, pair.Second));
+            return made.All(phrase => fresh.Any(candidate => SameVoicePhrase(phrase, candidate)));
         }
         catch (VoiceLabWordDiffException) { return false; }
     }

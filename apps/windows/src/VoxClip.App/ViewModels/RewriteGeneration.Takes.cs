@@ -143,7 +143,7 @@ internal sealed partial class RewriteGeneration
         selectionRevision++;
         if (takes is not null) _ = takes.Audition.StopAsync();
         LeftOut = true; explicitSelection = null; BestTakeId = null; Select(null); VideoChoice = null;
-        Phase = ReviewPhase(); Notify();
+        Phase = ReviewPhase(); Notify(inclusionChanged: true);
         return true;
     }
     /// <summary>Undo of <see cref="LeaveOut"/>: the automatic take is used again, if there is one.</summary>
@@ -153,7 +153,7 @@ internal sealed partial class RewriteGeneration
         LeftOut = false;
         BestTakeId = AutomaticTake()?.Id;
         Select(BestTakeId); VideoChoice = null; AutoChooseVideo();
-        Phase = ReviewPhase(); Notify();
+        Phase = ReviewPhase(); Notify(inclusionChanged: true);
         return true;
     }
     /// <summary>The slot the take was made for: its window's source length, in seconds.</summary>
@@ -297,7 +297,8 @@ internal sealed partial class RewriteGeneration
         var version = ++selectionRevision;
         if (takes is not null) await takes.Audition.TakeChangedAsync(id);
         if (closed || version != selectionRevision || !current() || !Rows.Any(row => row.Id == id)) return false;
-        explicitSelection = id; LeftOut = false; Select(id); VideoChoice = null; AutoChooseVideo(); Phase = ReviewPhase(); Notify();
+        var wasLeftOut = LeftOut;
+        explicitSelection = id; LeftOut = false; Select(id); VideoChoice = null; AutoChooseVideo(); Phase = ReviewPhase(); Notify(inclusionChanged: wasLeftOut);
         if (pendingInput is { } input && RetryPace(input) != input.Pace) await InputsChangedAsync(preserveReview: true);
         return true;
     }
