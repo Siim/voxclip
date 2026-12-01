@@ -108,12 +108,12 @@ internal sealed partial class RewriteSession
 
     private void ReconcileGenerationWindows(bool preserve = false)
     {
-        if (generationFactory is null || ReferenceEquals(generatedReview, Review)) return;
+        if (generationFactory is null || ReferenceEquals(generatedReview, takePlanReview)) return;
         var previous = generationWindows.ToArray();
         var previousHunks = generatedVoiceHunks;
         var desired = PricedVoiceHunks;
         generationWindows.Clear();
-        generatedReview = Review;
+        generatedReview = takePlanReview;
         generatedVoiceHunks = desired.ToArray();
         var count = Math.Max(1, Math.Min(VoiceLabTakeBatch.MaximumRunPhrases, PricedVoiceHunks.Count));
         for (var index = 0; index < count; index++)
@@ -271,7 +271,7 @@ internal sealed partial class RewriteSession
     {
         get
         {
-            if (ScreeningVoice || Review is null || generationWindows.Count != PricedVoiceHunks.Count || generationWindows.Count == 0) return null;
+            if (ScreeningVoice || takePlanReview is null || generationWindows.Count != PricedVoiceHunks.Count || generationWindows.Count == 0) return null;
             var windows = PricedWindows.Select(window => window.PreparedWindow).ToArray();
             if (windows.Length == 0 || windows.Any(window => window is null)) return null;
             try { return new(windows.Select(window => window!).ToArray()); }

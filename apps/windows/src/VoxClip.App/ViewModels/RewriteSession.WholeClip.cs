@@ -9,14 +9,27 @@ namespace VoxClip.App.ViewModels;
 internal enum WholeClipIntent { Revoice, RedoVoice, RedoLipSync }
 
 internal sealed record WholeClipSelection(Project Edited, WholeClipRevoicePlan? Plan, WholeClipVoiceRecovery Recovery,
-    int Revision, IReadOnlyList<EditOperation> Operations, WholeClipIntent Intent = WholeClipIntent.Revoice, WholeClipRevoiceRecord? Kept = null)
+    int Revision, IReadOnlyList<EditOperation> Operations, WholeClipIntent Intent = WholeClipIntent.Revoice, WholeClipRevoiceRecord? Kept = null,
+    WholeClipVoiceRecovery? LegacyRecovery = null)
 {
     internal string ClipId => Recovery.ClipId;
     internal string RecordId => Recovery.RecordId;
     internal string Identity => Recovery.Identity;
-    internal string? LegacyPictureIdentity => Intent == WholeClipIntent.RedoLipSync && Kept is { } kept
-        ? Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes($"picture-redo/1\n{kept.Id}\n{Recovery.BaseKey}\nSharper"))) : null;
+    internal SavedWholeClipVoice? ReadCheckpoint(string paidRoot) =>
+        WholeClipVoiceCheckpoint.Read(paidRoot, Edited.Id, Recovery.BaseKey, Identity) ??
+        (LegacyRecovery is { } legacy ? WholeClipVoiceCheckpoint.Read(paidRoot, Edited.Id, legacy.BaseKey, legacy.Identity) : null);
+
+    internal IEnumerable<string> PictureIdentityFallbacks()
+    {
+        if (Intent != WholeClipIntent.RedoLipSync || Kept is not { } kept) yield break;
+        yield return PictureRedoIdentity(kept.Id, Recovery.BaseKey, "Sharper");
+        if (LegacyRecovery is not { } legacy) yield break;
+        yield return legacy.Identity;
+        yield return PictureRedoIdentity(kept.Id, legacy.BaseKey, "Sharper");
+    }
+
+    internal static string PictureRedoIdentity(string keptId, string baseKey, string intent) =>
+        RewriteSession.WholeClipHash($"picture-redo/1\n{keptId}\n{baseKey}\n{intent}");
 }
 
 internal sealed record WholeClipOffer(WholeClipSelection Selection, WholeClipLipsync Model, decimal VoicePrice, WholeClipPictureApproval Picture,
@@ -83,11 +96,22 @@ internal sealed partial class RewriteSession
         Editor.Project.Edits.ActiveClipId == WholeClipRevoice.OutputScope(selection.ClipId).ClipId && WholeClipBaseKey(Editor.Project, selection.ClipId) == selection.Recovery.BaseKey &&
         (selection.Kept is null || KeptWholeClip?.Id == selection.Kept.Id);
     internal VoiceLabDispatchBinding WholeClipBinding() => wholeClipGate.Capture();
-    private static string WholeClipHash(string value) => Convert.ToHexStringLower(
+    internal static string WholeClipHash(string value) => Convert.ToHexStringLower(
         System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
-    private static string WholeClipBaseKey(Project project, string clipId) => WholeClipRevoice.OutputScope(clipId).ClipId is { } id
-        ? WholeClipHash(ProjectVoiceTakeIdentity.IdentityKey(project, RewriteScope.Clip(id), id))
-        : WholeClipHash(ProjectVoiceTakeIdentity.IdentityKey(project, RewriteScope.FullTake, null));
+    private static string WholeClipBaseKey(Project project, string clipId)
+    {
+        var id = WholeClipRevoice.OutputScope(clipId).ClipId;
+        var inputs = ProjectVoiceTakeIdentity.IdentityKey(project, id is null ? RewriteScope.FullTake : RewriteScope.Clip(id), id);
+        return WholeClipHash($"whole-clip-base/2\n{inputs}");
+    }
+
+    private static string WholeClipLegacyBaseKey(Project project, string clipId)
+    {
+        var id = WholeClipRevoice.OutputScope(clipId).ClipId;
+        var inputs = ProjectVoiceTakeIdentity.RewriteInputs(project, id is null ? RewriteScope.FullTake : RewriteScope.Clip(id), id);
+        var audio = project.VoiceLab.CleanAudio ?? new(VoiceLabCleanAudioMode.Off, null, null);
+        return WholeClipHash(ProjectVoiceTakeIdentity.Key(inputs with { VoiceLab = inputs.VoiceLab with { CleanAudio = audio } }));
+    }
 
     internal void ConfigureWholeClip(Func<WholeClipSelection, WholeClipLipsync, CancellationToken, Task<WholeClipOffer>> price,
         Func<string, string, SavedWholeClipVoice?> restore, Action<string> validateUse, Func<Project, string, bool, CancellationToken, Task> preview)
@@ -128,50 +152,69 @@ internal sealed partial class RewriteSession
 
     internal Task PriceWholeClipAsync(WholeClipIntent intent) => WorkWholeClipAsync(async (progress, ct) =>
     {
-        if (WholeClipBlocked is not null || wholeClipPrice is null || Envelope is not { } envelope || !OffersWholeClip) return;
-        var clipId = WholeClipScopeId;
-        var kept = KeptWholeClip;
+        if (WholeClipBlocked is not null || wholeClipPrice is null || !OffersWholeClip) return;
         WholeClipPrice = null;
         progress.Report("Checking the whole-clip price…");
-        var selection = wholeClipSelection;
-        var basis = Editor.Project;
-        var baseKey = WholeClipBaseKey(basis, clipId);
-        if (intent == WholeClipIntent.RedoLipSync)
-        {
-            if (kept is null) return;
-            var identity = WholeClipHash($"picture-redo/1\n{kept.Id}\n{baseKey}\n{intent}");
-            selection = new(basis, null, new(baseKey, identity, clipId, kept.ConsentRecordId, kept.Script), revision, [], intent, kept);
-        }
-        else if (intent == WholeClipIntent.RedoVoice || selection is null || WholeClipVoice is null || !WholeClipCurrent(selection))
-        {
-            if ((Generation?.VoiceId ?? kept?.ConsentRecordId) is not { } recordId) return;
-            var operations = LocalOperations();
-            var edited = Editor.ProjectWithLocalOperations(basis, operations);
-            var plan = WholeClipRevoicePlan.Create(edited, clipId, envelope, IncludedHunks.Where(hunk => hunk.Kind == VoiceLabDiffHunkKind.Voice).ToArray());
-            var identity = plan.Identity(recordId, edited.Media.Source.ContentKey, synthesisModel, edited.Edits.PauseThresholdSeconds);
-            if (kept is not null && intent == WholeClipIntent.RedoVoice) identity = WholeClipHash($"voice-redo/1\n{kept.Id}\n{identity}");
-            selection = new(edited, plan, new(baseKey, identity, clipId, recordId, plan.Script.Text), revision, operations, intent, kept);
-        }
+        if (BuildWholeClipSelection(intent) is not { } selection) return;
         var quote = await wholeClipPrice(selection, WholeClipLipsyncValues.Standard, ct);
         if (!WholeClipCurrent(selection)) return;
         WholeClipPrice = quote;
         WholeClipStatus = "";
     });
 
+    internal WholeClipSelection? BuildWholeClipSelection(WholeClipIntent intent)
+    {
+        if (Envelope is not { } envelope) return null;
+        var clipId = WholeClipScopeId;
+        var kept = KeptWholeClip;
+        var selection = wholeClipSelection;
+        var basis = Editor.Project;
+        var baseKey = WholeClipBaseKey(basis, clipId);
+        WholeClipVoiceRecovery? Legacy(WholeClipVoiceRecovery recovery, string? pictureId = null)
+        {
+            var oldBaseKey = WholeClipLegacyBaseKey(basis, clipId);
+            return oldBaseKey == baseKey ? null : recovery with { BaseKey = oldBaseKey,
+                Identity = pictureId is null ? recovery.Identity : WholeClipSelection.PictureRedoIdentity(pictureId, oldBaseKey, intent.ToString()) };
+        }
+        if (intent == WholeClipIntent.RedoLipSync)
+        {
+            if (kept is null) return null;
+            var recovery = new WholeClipVoiceRecovery(baseKey, WholeClipSelection.PictureRedoIdentity(kept.Id, baseKey, intent.ToString()),
+                clipId, kept.ConsentRecordId, kept.Script);
+            selection = new(basis, null, recovery, revision, [], intent, kept, Legacy(recovery, kept.Id));
+        }
+        else if (intent == WholeClipIntent.RedoVoice || selection is null || WholeClipVoice is null || !WholeClipCurrent(selection))
+        {
+            if ((Generation?.VoiceId ?? kept?.ConsentRecordId) is not { } recordId) return null;
+            var operations = LocalOperations();
+            var edited = Editor.ProjectWithLocalOperations(basis, operations);
+            var plan = WholeClipRevoicePlan.Create(edited, clipId, envelope, IncludedHunks.Where(hunk => hunk.Kind == VoiceLabDiffHunkKind.Voice).ToArray());
+            var identity = plan.Identity(recordId, edited.Media.Source.ContentKey, synthesisModel, edited.Edits.PauseThresholdSeconds);
+            if (kept is not null && intent == WholeClipIntent.RedoVoice) identity = WholeClipHash($"voice-redo/1\n{kept.Id}\n{identity}");
+            var recovery = new WholeClipVoiceRecovery(baseKey, identity, clipId, recordId, plan.Script.Text);
+            selection = new(edited, plan, recovery, revision, operations, intent, kept, Legacy(recovery));
+        }
+        return selection;
+    }
+
     internal Task RestoreWholeClipAsync() => WorkWholeClipAsync((_, _) =>
     {
         if (!CanRestoreWholeClip) return Task.CompletedTask;
+        const string noMatch = "No unused whole-clip voice matches this clip as edited.";
         var clipId = WholeClipScopeId;
         var basis = Editor.Project;
-        var saved = wholeClipRestore?.Invoke(basis.Id, WholeClipBaseKey(basis, clipId));
-        if (saved?.Recovery is not { } info || info.ClipId != clipId || saved.SegmentIds.Any(id => basis.VoiceLab.Segments.Any(segment => segment.Id == id)))
+        var baseKey = WholeClipBaseKey(basis, clipId);
+        var saved = wholeClipRestore?.Invoke(basis.Id, baseKey);
+        var lookupKey = baseKey;
+        if (saved is null)
         {
-            WholeClipStatus = "No unused whole-clip voice matches this clip as edited.";
-            return Task.CompletedTask;
+            lookupKey = WholeClipLegacyBaseKey(basis, clipId);
+            if (lookupKey != baseKey) saved = wholeClipRestore?.Invoke(basis.Id, lookupKey);
         }
-        if (Generation?.VoiceId is { } selected && selected != info.RecordId)
+        if (saved?.Recovery is not { } info || info.BaseKey != lookupKey || info.ClipId != clipId ||
+            saved.SegmentIds.Any(id => basis.VoiceLab.Segments.Any(segment => segment.Id == id)))
         {
-            WholeClipStatus = "Choose the voice the saved clip was made with. Nothing was sent.";
+            WholeClipStatus = noMatch;
             return Task.CompletedTask;
         }
         var savedScope = clipId == WholeClipRevoice.FullTakeId ? RewriteScope.FullTake : RewriteScope.Clip(clipId);
@@ -182,10 +225,35 @@ internal sealed partial class RewriteSession
         foreach (var (id, text) in savedEdits.Corrections)
             if (basis.Edits.Corrections.GetValueOrDefault(id) != text) operations.Add(new EditOperation.Correct(id, text));
         var edited = Editor.ProjectWithLocalOperations(basis, operations);
-        KeepWholeClipVoice(new(edited, null, info, revision, operations), saved);
+        if (lookupKey != baseKey && !MatchesWholeClipCutPlan(edited, saved.Draft, savedScope.ClipId))
+        {
+            WholeClipStatus = noMatch;
+            return Task.CompletedTask;
+        }
+        if (Generation?.VoiceId is { } selected && selected != info.RecordId)
+        {
+            WholeClipStatus = "Choose the voice the saved clip was made with. Nothing was sent.";
+            return Task.CompletedTask;
+        }
+        KeepWholeClipVoice(new(edited, null, info with { BaseKey = baseKey }, revision, operations,
+            LegacyRecovery: lookupKey == baseKey ? null : info), saved);
         WholeClipStatus = "Your voice is saved. Play it before continuing lip sync.";
         return Task.CompletedTask;
     });
+
+    private static bool MatchesWholeClipCutPlan(Project edited, Project draft, string? clipId)
+    {
+        static EditPlan? Plan(Project project, string? clipId)
+        {
+            if (EditingEngine.FromProject(project) is not { } state ||
+                clipId is not null && !state.Clips.Any(clip => clip.Id == clipId)) return null;
+            var rate = state.ProjectClock?.SampleRate ?? project.Media.Source.Audio?.SampleRate ?? 48000;
+            return EditingEngine.BuildPlan(state with { ActiveClipId = clipId }, project.Media.Source.DurationSeconds, rate);
+        }
+
+        return Plan(edited, clipId) is { } current && Plan(draft, clipId) is { } saved &&
+            current.SampleRate == saved.SampleRate && current.Kept.SequenceEqual(saved.Kept);
+    }
 
     internal Task MakeWholeClipAsync() => WorkWholeClipAsync(async (progress, ct) =>
     {

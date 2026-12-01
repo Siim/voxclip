@@ -7918,6 +7918,7 @@ member VoxClip.App.ViewModels.RewriteSession :: field private requireLocalConsen
 member VoxClip.App.ViewModels.RewriteSession :: field private restoredProposal
 member VoxClip.App.ViewModels.RewriteSession :: field private retiredGenerations
 member VoxClip.App.ViewModels.RewriteSession :: field private reviewProblem
+member VoxClip.App.ViewModels.RewriteSession :: field private reviewedWords
 member VoxClip.App.ViewModels.RewriteSession :: field private revision
 member VoxClip.App.ViewModels.RewriteSession :: field private scopeHunks
 member VoxClip.App.ViewModels.RewriteSession :: field private scopePlan
@@ -7928,6 +7929,7 @@ member VoxClip.App.ViewModels.RewriteSession :: field private service
 member VoxClip.App.ViewModels.RewriteSession :: field private sessionRates
 member VoxClip.App.ViewModels.RewriteSession :: field private suppressProposalWrite
 member VoxClip.App.ViewModels.RewriteSession :: field private synthesisModel
+member VoxClip.App.ViewModels.RewriteSession :: field private takePlanReview
 member VoxClip.App.ViewModels.RewriteSession :: field private takeWindowsMovedLine
 member VoxClip.App.ViewModels.RewriteSession :: field private threads
 member VoxClip.App.ViewModels.RewriteSession :: field private videoMedia
@@ -7941,6 +7943,8 @@ member VoxClip.App.ViewModels.RewriteSession :: field private wholeClipRestore
 member VoxClip.App.ViewModels.RewriteSession :: field private wholeClipSelection
 member VoxClip.App.ViewModels.RewriteSession :: field private wholeClipValidateUse
 member VoxClip.App.ViewModels.RewriteSession :: field private wholeClipWork
+member VoxClip.App.ViewModels.RewriteSession :: field private wordingInputs
+member VoxClip.App.ViewModels.RewriteSession :: field private wordingInputsCurrent
 member VoxClip.App.ViewModels.RewriteSession :: field private wordings
 member VoxClip.App.ViewModels.RewriteSession :: method internal .ctor(VoxClip.App.ViewModels.EditorViewModel,int,int,VoxClip.Core.Domain.Transcript.AudioEnvelope,VoxClip.App.ViewModels.RewriteConnector,System.Nullable`1<int>,VoxClip.Core.Domain.VoiceLab.VoiceLabPriceCatalog,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<bool>>,System.Func`1<bool>,System.Func`2<string,bool>,VoxClip.Core.Domain.VoiceLab.RewriteScope,string)
 member VoxClip.App.ViewModels.RewriteSession :: method internal AcceptSurroundingSentence(VoxClip.App.ViewModels.RewriteSentenceReview)
@@ -7963,6 +7967,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method internal BeginAutomaticWo
 member VoxClip.App.ViewModels.RewriteSession :: method internal BlockedCopy(System.Exception)
 member VoxClip.App.ViewModels.RewriteSession :: method internal BridgeFor(int)
 member VoxClip.App.ViewModels.RewriteSession :: method internal BridgeWords(int)
+member VoxClip.App.ViewModels.RewriteSession :: method internal BuildWholeClipSelection(VoxClip.App.ViewModels.WholeClipIntent)
 member VoxClip.App.ViewModels.RewriteSession :: method internal CalibratedRates()
 member VoxClip.App.ViewModels.RewriteSession :: method internal CanPriceHunk(VoxClip.App.ViewModels.RewriteHunkReview)
 member VoxClip.App.ViewModels.RewriteSession :: method internal CancelOwnWordsAdvice()
@@ -8113,6 +8118,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method internal UnplaceableReaso
 member VoxClip.App.ViewModels.RewriteSession :: method internal UnusableNote(int)
 member VoxClip.App.ViewModels.RewriteSession :: method internal WholeClipBinding()
 member VoxClip.App.ViewModels.RewriteSession :: method internal WholeClipCurrent(VoxClip.App.ViewModels.WholeClipSelection)
+member VoxClip.App.ViewModels.RewriteSession :: method internal WholeClipHash(string)
 member VoxClip.App.ViewModels.RewriteSession :: method internal Wording(int)
 member VoxClip.App.ViewModels.RewriteSession :: method internal add_Changed(System.EventHandler)
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_AcceptanceBlocker()
@@ -8326,6 +8332,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method private LandReply(VoxClip
 member VoxClip.App.ViewModels.RewriteSession :: method private LocalOperations()
 member VoxClip.App.ViewModels.RewriteSession :: method private ManualStepAsync(System.Func`1<System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.RewriteSession :: method private MatchThisVideoAsync()
+member VoxClip.App.ViewModels.RewriteSession :: method private MatchesWholeClipCutPlan(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.App.ViewModels.RewriteSession :: method private MeasureVideoVoiceMatch()
 member VoxClip.App.ViewModels.RewriteSession :: method private MeasuredRoundOwns(int)
 member VoxClip.App.ViewModels.RewriteSession :: method private MicrophoneChanged(object,System.EventArgs)
@@ -8378,7 +8385,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method private UseAnchorForVideo
 member VoxClip.App.ViewModels.RewriteSession :: method private VideoVoiceLabChanged(object,System.EventArgs)
 member VoxClip.App.ViewModels.RewriteSession :: method private WholeClipBaseKey(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.App.ViewModels.RewriteSession :: method private WholeClipExceedsLimit()
-member VoxClip.App.ViewModels.RewriteSession :: method private WholeClipHash(string)
+member VoxClip.App.ViewModels.RewriteSession :: method private WholeClipLegacyBaseKey(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.App.ViewModels.RewriteSession :: method private WidenToSentenceAsync(int)
 member VoxClip.App.ViewModels.RewriteSession :: method private WorkWholeClipAsync(System.Func`3<System.IProgress`1<string>,System.Threading.CancellationToken,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.RewriteSession :: method private get_BillingCurrent()
@@ -10886,15 +10893,17 @@ member VoxClip.App.ViewModels.WholeClipOffer :: method public set_Model(VoxClip.
 member VoxClip.App.ViewModels.WholeClipOffer :: method public set_Picture(VoxClip.Media.VoiceLab.WholeClipPictureApproval)
 member VoxClip.App.ViewModels.WholeClipOffer :: method public set_Selection(VoxClip.App.ViewModels.WholeClipSelection)
 member VoxClip.App.ViewModels.WholeClipOffer :: method public set_VoicePrice(System.Decimal)
+member VoxClip.App.ViewModels.WholeClipSelection :: method internal PictureIdentityFallbacks()
+member VoxClip.App.ViewModels.WholeClipSelection :: method internal PictureRedoIdentity(string,string,string)
+member VoxClip.App.ViewModels.WholeClipSelection :: method internal ReadCheckpoint(string)
 member VoxClip.App.ViewModels.WholeClipSelection :: method internal get_ClipId()
 member VoxClip.App.ViewModels.WholeClipSelection :: method internal get_Identity()
-member VoxClip.App.ViewModels.WholeClipSelection :: method internal get_LegacyPictureIdentity()
 member VoxClip.App.ViewModels.WholeClipSelection :: method internal get_RecordId()
 member VoxClip.App.ViewModels.WholeClipSelection :: method private .ctor(VoxClip.App.ViewModels.WholeClipSelection)
 member VoxClip.App.ViewModels.WholeClipSelection :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.ViewModels.WholeClipSelection :: method private get_EqualityContract()
-member VoxClip.App.ViewModels.WholeClipSelection :: method public .ctor(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.VoiceLab.WholeClipRevoicePlan,VoxClip.Media.VoiceLab.WholeClipVoiceRecovery,int,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.EditOperation>,VoxClip.App.ViewModels.WholeClipIntent,VoxClip.Core.Domain.VoiceLab.WholeClipRevoiceRecord)
-member VoxClip.App.ViewModels.WholeClipSelection :: method public Deconstruct(VoxClip.Core.Domain.Shared.Project&,VoxClip.Core.Domain.VoiceLab.WholeClipRevoicePlan&,VoxClip.Media.VoiceLab.WholeClipVoiceRecovery&,int&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.EditOperation>&,VoxClip.App.ViewModels.WholeClipIntent&,VoxClip.Core.Domain.VoiceLab.WholeClipRevoiceRecord&)
+member VoxClip.App.ViewModels.WholeClipSelection :: method public .ctor(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.VoiceLab.WholeClipRevoicePlan,VoxClip.Media.VoiceLab.WholeClipVoiceRecovery,int,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.EditOperation>,VoxClip.App.ViewModels.WholeClipIntent,VoxClip.Core.Domain.VoiceLab.WholeClipRevoiceRecord,VoxClip.Media.VoiceLab.WholeClipVoiceRecovery)
+member VoxClip.App.ViewModels.WholeClipSelection :: method public Deconstruct(VoxClip.Core.Domain.Shared.Project&,VoxClip.Core.Domain.VoiceLab.WholeClipRevoicePlan&,VoxClip.Media.VoiceLab.WholeClipVoiceRecovery&,int&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.EditOperation>&,VoxClip.App.ViewModels.WholeClipIntent&,VoxClip.Core.Domain.VoiceLab.WholeClipRevoiceRecord&,VoxClip.Media.VoiceLab.WholeClipVoiceRecovery&)
 member VoxClip.App.ViewModels.WholeClipSelection :: method public Equals(VoxClip.App.ViewModels.WholeClipSelection)
 member VoxClip.App.ViewModels.WholeClipSelection :: method public Equals(object)
 member VoxClip.App.ViewModels.WholeClipSelection :: method public GetHashCode()
@@ -10902,6 +10911,7 @@ member VoxClip.App.ViewModels.WholeClipSelection :: method public ToString()
 member VoxClip.App.ViewModels.WholeClipSelection :: method public get_Edited()
 member VoxClip.App.ViewModels.WholeClipSelection :: method public get_Intent()
 member VoxClip.App.ViewModels.WholeClipSelection :: method public get_Kept()
+member VoxClip.App.ViewModels.WholeClipSelection :: method public get_LegacyRecovery()
 member VoxClip.App.ViewModels.WholeClipSelection :: method public get_Operations()
 member VoxClip.App.ViewModels.WholeClipSelection :: method public get_Plan()
 member VoxClip.App.ViewModels.WholeClipSelection :: method public get_Recovery()
@@ -10911,6 +10921,7 @@ member VoxClip.App.ViewModels.WholeClipSelection :: method public op_Inequality(
 member VoxClip.App.ViewModels.WholeClipSelection :: method public set_Edited(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.WholeClipSelection :: method public set_Intent(VoxClip.App.ViewModels.WholeClipIntent)
 member VoxClip.App.ViewModels.WholeClipSelection :: method public set_Kept(VoxClip.Core.Domain.VoiceLab.WholeClipRevoiceRecord)
+member VoxClip.App.ViewModels.WholeClipSelection :: method public set_LegacyRecovery(VoxClip.Media.VoiceLab.WholeClipVoiceRecovery)
 member VoxClip.App.ViewModels.WholeClipSelection :: method public set_Operations(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.EditOperation>)
 member VoxClip.App.ViewModels.WholeClipSelection :: method public set_Plan(VoxClip.Core.Domain.VoiceLab.WholeClipRevoicePlan)
 member VoxClip.App.ViewModels.WholeClipSelection :: method public set_Recovery(VoxClip.Media.VoiceLab.WholeClipVoiceRecovery)

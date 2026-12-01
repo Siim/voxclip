@@ -707,9 +707,9 @@
           }
         }
       ],
-      "sameIdentity": false,
+      "sameIdentity": true,
       "sameRewriteInputs": false,
-      "why": "A cut edge on the clip's first word moves the clip's own edge, so it counts even though the cut word is outside the clip."
+      "why": "The clip already cuts the audio before its first word, so the stored edge does not change the clip's plan."
     },
     {
       "id": "cut-edge-inside-clip",
@@ -795,7 +795,7 @@
                 "changes": [
                   {
                     "id": "captions",
-                    "label": "Captions \u00b7 Vox Bold",
+                    "label": "Captions · Vox Bold",
                     "undoName": "Change caption style",
                     "state": "applied",
                     "patch": [
@@ -824,5 +824,61 @@
       "sameRewriteInputs": true,
       "why": "The agent thread is the chat beside the edits: a turn's changes count by what they change, never by the thread that records them."
     }
-  ]
+  ],
+  "sharedKeyCase": {
+    "id": "cut-edge-shared-key-reactivated",
+    "scope": {
+      "kind": "clip",
+      "clipId": "clip-main"
+    },
+    "before": [
+      {
+        "path": "/schemaVersion",
+        "value": 8
+      },
+      {
+        "path": "/edits/clips",
+        "value": [
+          {
+            "id": "clip-main",
+            "startWordId": "w1",
+            "endWordId": "w2",
+            "title": "Synthetic clip",
+            "origin": "manual",
+            "aiResultId": null,
+            "aiClipIndex": null,
+            "selected": true
+          },
+          {
+            "id": "clip-right",
+            "startWordId": "w3",
+            "endWordId": "w4",
+            "title": "Synthetic clip",
+            "origin": "manual",
+            "aiResultId": null,
+            "aiClipIndex": null,
+            "selected": false
+          }
+        ]
+      },
+      {
+        "path": "/edits/cutEdges",
+        "value": {
+          "w3": 1.01
+        }
+      }
+    ],
+    "set": [
+      {
+        "path": "/edits/cutWordIds",
+        "value": [
+          "w3"
+        ]
+      }
+    ],
+    "sameIdentity": false,
+    "sameRewriteInputs": true,
+    "windowsLegacyCheckpointBaseKey": "76781d608b72d6f014f5727e204dbe999c2148c86910e8465bd822f015c4f6c4",
+    "why": "Restoring w2 leaves a shared w3 key held but inactive. Cutting w3 activates the key and shortens the left clip, so its take goes stale."
+  }
 }

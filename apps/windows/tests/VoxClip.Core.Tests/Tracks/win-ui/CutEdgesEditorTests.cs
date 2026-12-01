@@ -302,7 +302,7 @@ public sealed class CutEdgesEditorTests
     /// revoice or saved proposal over w2–w3, and a Rewrite of a selection inside that clip, keep the key and their identity, because the
     /// clip's plan cut w1 and w2 both before the commit. A Rewrite of a selection outside every clip is heard through the full take,
     /// where the key kept w2's head audible and the cut closes it, so the key goes. An open Rewrite with no takes yet is not paid work
-    /// (spec §3.2 b), so it holds nothing whatever its plan.</summary>
+    /// (spec §3.2 b), so it holds nothing, but dropping the unused key leaves its clip-plan voice identity unchanged.</summary>
     [Fact]
     public void CuttingBesideACutEdgeWordHoldsTheKeyOnlyForAClipPlan()
     {
@@ -314,14 +314,14 @@ public sealed class CutEdgesEditorTests
             var clip = RewriteScope.Clip("c23");
             var outside = RewriteScope.Selection(1, 2);
             var inside = RewriteScope.Selection(1, 1);
-            var cases = new (string Name, bool Clip, RewriteScope Scope, string? Enclosing, bool Held, bool Revoiced, bool Saved, Func<EditorViewModel, RewriteSession>? Open)[]
+            var cases = new (string Name, bool Clip, RewriteScope Scope, string? Enclosing, bool Held, bool IdentityUnchanged, bool Revoiced, bool? ProposalLoads, Func<EditorViewModel, RewriteSession>? Open)[]
             {
-                ("whole-clip revoice", true, clip, null, true, true, false, null),
-                ("saved clip proposal", true, clip, null, true, false, true, null),
-                ("open selection outside every clip", false, outside, null, false, false, false, model => new RewriteSession(model, 1, 2, null, null)),
-                ("saved selection outside every clip", false, outside, null, false, false, true, null),
-                ("open selection inside the clip, no takes yet", true, inside, "c23", false, false, false, model => new RewriteSession(model, 1, 1, null, null, forClipId: "c23")),
-                ("saved selection inside the clip", true, inside, "c23", true, false, true, null),
+                ("whole-clip revoice", true, clip, null, true, true, true, null, null),
+                ("saved clip proposal", true, clip, null, true, true, false, true, null),
+                ("open selection outside every clip", false, outside, null, false, false, false, null, model => new RewriteSession(model, 1, 2, null, null)),
+                ("saved selection outside every clip", false, outside, null, false, false, false, false, null),
+                ("open selection inside the clip, no takes yet", true, inside, "c23", false, true, false, null, model => new RewriteSession(model, 1, 1, null, null, forClipId: "c23")),
+                ("saved selection inside the clip", true, inside, "c23", true, true, false, true, null),
             };
             foreach (var test in cases)
             {
@@ -336,7 +336,7 @@ public sealed class CutEdgesEditorTests
                     },
                     VoiceLab = test.Revoiced ? cut.VoiceLab with { WholeClipRevoices = [record] } : cut.VoiceLab,
                 };
-                var store = test.Saved ? SavePaidProposal(root, project, test.Scope, test.Enclosing) : null;
+                var store = test.ProposalLoads.HasValue ? SavePaidProposal(root, project, test.Scope, test.Enclosing) : null;
                 var model = Editor(project, LateBoundary());
                 model.SetCutEdgePaidRoot(root);
                 using var session = test.Open?.Invoke(model);
@@ -346,9 +346,9 @@ public sealed class CutEdgesEditorTests
                 Assert.Equal(["w1", "w2"], model.Project.Edits.CutWordIds.Order(StringComparer.Ordinal));
                 if (test.Held) Assert.Equal(Sorted(Edges(("w2", 0.905))), Sorted(model.Project.Edits.CutEdges));
                 else Assert.Null(model.Project.Edits.CutEdges);
-                Assert.Equal(test.Held, ProjectVoiceTakeIdentity.IdentityKey(model.Project, test.Scope, test.Enclosing) ==
+                Assert.Equal(test.IdentityUnchanged, ProjectVoiceTakeIdentity.IdentityKey(model.Project, test.Scope, test.Enclosing) ==
                     ProjectVoiceTakeIdentity.IdentityKey(before, test.Scope, test.Enclosing));
-                if (store is not null) Assert.Equal(test.Held, store.Load(model.Project, DateTimeOffset.UtcNow) is not null);
+                if (store is not null) Assert.Equal(test.ProposalLoads, store.Load(model.Project, DateTimeOffset.UtcNow) is not null);
                 model.Undo();
                 Assert.Equal(EditsJson(before), EditsJson(model.Project));
                 store?.Remove();

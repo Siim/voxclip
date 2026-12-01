@@ -16,6 +16,7 @@ import { makeTake, takeInput, makeLevels, levelsInput } from './lib/audio.mjs'
 import * as vc from './lib/voxclip.mjs'
 import * as ce from './lib/cutedges.mjs'
 import { holdSelfCheck } from './lib/holdcheck.mjs'
+import { voiceTakeIdentityVectors } from './lib/voice-take-identity.mjs'
 
 const CHECK = process.argv.includes('--check')
 const ROOT = new URL('../../../', import.meta.url)
@@ -514,6 +515,7 @@ const edgePlan = (words, cut, edges, duration, sampleRate, mod) => {
   return built.cuts.map(c => [c.startSample, c.endSample])
 }
 const edgeTimeline = await timelineWith({ cutEdges: true })
+const cutPlanTools = { buildMediaEditPlan: edgeTimeline.buildMediaEditPlan, clipTimes, toReferenceSegments: vc.toReferenceSegments, stableByStart: vc.stableByStart }
 // `mode: 'fix'` seats as Fix cut edges and the offer do, with nothing being cut; otherwise as the commit that changed
 // `changedWordIds` (by default the cut words, just cut).
 function cutEdges({ id, description, words = edgeWords(), cut = ['w2'], runs, sampleRate = 48000, freeze, existing, mode, changedWordIds }) {
@@ -717,23 +719,10 @@ function edgeProject({ id, description, base, ops, clip, commit }) {
 // ---------- self-checks ----------
 {
   // Normalize's hold (§5.10 "Normalize"), exhaustively over small projects: at every step of every 1-3 toggle sequence, a paid
-  // scope's identity changes exactly when what it plans changes (lib/holdcheck.mjs). The one known exception is a key two scopes
-  // count. One scope holding it while the other would drop it happens wherever two scopes count it, and is harmless in most
-  // layouts. It shows as a false current only where they meet at its word boundary, or share the edge word with different plans
-  // (a clip and a full-take selection from the same first word or to the same last word): the held key moves the other's edge,
-  // at that step or a later one, while its identity stays.
-  const { steps, misses, shared, holds } = holdSelfCheck({ buildMediaEditPlan: edgeTimeline.buildMediaEditPlan, clipTimes, toReferenceSegments: vc.toReferenceSegments, stableByStart: vc.stableByStart })
+  // scope's identity changes exactly when what it plans changes (lib/holdcheck.mjs), even when another scope holds a key.
+  const { steps, misses } = holdSelfCheck(cutPlanTools)
   assert(!misses.length, `${misses.length} of ${steps} commits change a paid scope's identity and its plan apart, first: ${misses[0]}`)
-  const odd = shared.find(miss => !(miss.meets || miss.sharesEdge) || miss.identity !== 'kept' || miss.plan !== 'changed')
-  assert(!odd, `a key two scopes count misses outside the known limit: ${odd?.line}`)
-  // Holding for another scope is not enough to show the limit: it also happens where the scopes overlap or share an edge word
-  // with the same plan, and those layouts have no misses (the assertion above).
-  const harmless = ['overlapping clips', 'a clip overlapping a selection', 'overlapping selections', 'clips from the same word',
-    'selections from the same word', 'a clip inside the full take'].filter(layout => !holds.get(layout))
-  assert(!harmless.length, `no scope holds a key for another in ${harmless.join(', ')}`)
-  console.log(`hold self-check: ${steps} steps, ${misses.length} rule misses, ${shared.length} known-limit misses ` +
-    `(${shared.filter(miss => miss.meets).length} where scopes meet, ${shared.filter(miss => miss.sharesEdge).length} where they share an edge word), ` +
-    `${[...holds.values()].reduce((sum, count) => sum + count, 0)} holds for another scope in ${holds.size} layouts`)
+  console.log(`hold self-check: ${steps} steps, ${misses.length} identity misses`)
 }
 {
   let seed = 99
@@ -768,6 +757,12 @@ function edgeProject({ id, description, base, ops, clip, commit }) {
 }
 
 // ---------- write or check ----------
+const voiceInputs = JSON.parse(readFileSync(new URL('./voice-take-identity-inputs.json', import.meta.url), 'utf8'))
+const voiceProject = JSON.parse(readFileSync(new URL(`shared/${voiceInputs.project}`, ROOT), 'utf8'))
+const voiceOutput = new URL('shared/fixtures/voice-lab/voice-take-identity-cases.json', ROOT)
+const voiceText = JSON.stringify(voiceTakeIdentityVectors(voiceInputs, voiceProject, cutPlanTools), null, 2) + '\n'
+if (CHECK) assert(readFileSync(voiceOutput, 'utf8') === voiceText, 'voice-take-identity-cases.json differs; run npm run generate')
+else writeFileSync(voiceOutput, voiceText)
 fixtures.sort((a, b) => a.id < b.id ? -1 : 1)
 const expectedFiles = new Map(fixtures.map(f => [`${f.id}.json`, formatJson(f)]))
 const existing = []

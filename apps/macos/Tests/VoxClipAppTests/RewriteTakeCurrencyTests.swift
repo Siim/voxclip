@@ -1,4 +1,5 @@
 #if DEBUG
+import AppKit
 import Foundation
 import Testing
 @testable import VoxClipCore
@@ -15,7 +16,7 @@ struct RewriteTakeCurrencyTests {
         struct Set: Decodable { let path: String }
         struct Scope: Decodable { let kind: String; let clipId: String?; let first: Int?; let last: Int?; let enclosingClipId: String? }
         struct Case: Decodable { let id: String; let scope: Scope; let set: [Set]; let sameIdentity: Bool; let sameRewriteInputs: Bool; let why: String }
-        let schema: String; let caseCount: Int; let project: String; let base: [Set]; let cases: [Case]
+        let schema: String; let caseCount: Int; let project: String; let base: [Set]; let cases: [Case]; let sharedKeyCase: Case
     }
     private static let file = "fixtures/voice-lab/voice-take-identity-cases.json"
     private let raw: [String: Any]
@@ -29,7 +30,7 @@ struct RewriteTakeCurrencyTests {
     }
 
     @Test func casesHaveTheirSchemaAndCount() {
-        #expect(Swift.Set(raw.keys) == ["schema", "caseCount", "project", "base", "cases"])
+        #expect(Swift.Set(raw.keys) == ["schema", "caseCount", "project", "base", "cases", "sharedKeyCase"])
         #expect(cases.schema == "voxclip-voice-take-identity/1" && cases.caseCount == 37 && cases.cases.count == cases.caseCount)
         #expect(Swift.Set(cases.cases.map(\.id)).count == cases.caseCount)
     }
@@ -50,6 +51,201 @@ struct RewriteTakeCurrencyTests {
             #expect(inputs == item.sameRewriteInputs, "\(item.id) (rewrite inputs): \(item.why)")
             #expect(changed != base, "\(item.id) changes nothing")
         }
+    }
+
+    @Test @MainActor func activatingASharedKeyChangesALiveRewritesVoiceIdentity() async throws {
+        let row = try #require(raw["sharedKeyCase"] as? [String: Any])
+        let before = try #require(raw["base"] as? [[String: Any]]) + #require(row["before"] as? [[String: Any]])
+        let paid = try project(applying: before)
+        let changed = try project(applying: before + #require(row["set"] as? [[String: Any]]))
+        let item = cases.sharedKeyCase
+        let (scope, _) = try Self.scope(item.scope)
+        let clip = try #require(item.scope.clipId)
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        await app.shell.attachForTesting(VoxClipDocument(project: paid, demo: true), selection: .clip(clip))
+        let editor = try #require(app.shell.editor)
+        defer { editor.close(); try? FileManager.default.removeItem(at: root) }
+        let session = RewriteSession(editor: editor, scope: scope, envelope: nil, connector: nil)
+        let identity = session.voiceIdentity(session.project), inputs = session.inside(session.project)
+        session.follow(changed)
+        #expect(session.project.edits.cutWordIds == changed.edits.cutWordIds)
+        #expect((session.voiceIdentity(session.project) == identity) == item.sameIdentity)
+        #expect((session.inside(session.project) == inputs) == item.sameRewriteInputs)
+    }
+
+    @Test(arguments: [false, true], [false, true]) @MainActor
+    func followingACutEdgeEditUsesPaidCurrencyOnlyWithPaidWork(activeEdge: Bool, paid: Bool) async throws {
+        let caseID = activeEdge ? "cut-edge-inside-clip" : "cut-edge-at-clip-edge"
+        let rows = try #require(raw["cases"] as? [[String: Any]])
+        let row = try #require(rows.first { $0["id"] as? String == caseID })
+        let changed = try project(applying: #require(raw["base"] as? [[String: Any]]) + #require(row["set"] as? [[String: Any]]))
+        var original = changed
+        original.edits.cutEdges.removeValue(forKey: activeEdge ? "w5" : "w3")
+        let scope = RewriteScope.clip("clip-main")
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        app.settings.values["voiceLab.enabled"] = .bool(true)
+        app.settings.values["voiceLab.betaNoticeAccepted"] = .bool(true)
+        app.settings.values["voiceLab.providerConsent.elevenlabs"] = .bool(true)
+        await app.shell.attachForTesting(VoxClipDocument(project: original, demo: true), selection: .clip("clip-main"))
+        let editor = try #require(app.shell.editor)
+        defer { editor.close(); try? FileManager.default.removeItem(at: root) }
+        editor.mediaResolved = true
+        editor.refresh()
+        let session = RewriteSession(editor: editor, scope: scope,
+            envelope: AudioEnvelope(sampleRate: 48_000, levels: Array(repeating: 0.01, count: 10_000)), connector: nil)
+        editor.rewrite = session
+        try session.receivePassage(activeEdge ? "Today made uh the" : "Today we made uh the")
+        session.finishRun(seconds: 1)
+        guard case .proposal = session.task.state else { Issue.record("Expected a wording proposal"); return }
+        let identity = session.voiceIdentity(original)
+        try #require(session.inside(original) != session.inside(changed))
+        try #require((identity != session.voiceIdentity(changed)) == activeEdge)
+        let plan: ClipTakePlan?
+        let basis: TakePlanBasis?
+        if paid {
+            try DebugRewriteGeneration.install("ready", in: session)
+            let fixture = try #require(session.takePlan)
+            try #require(session.paidTakeCount > 0)
+            plan = fixture
+            session.takePlanReview = try #require(session.review)
+            let voice = try #require(session.generation?.selectedVoiceID)
+            let model = try #require(session.generation?.selectedModelID)
+            let madeFrom = TakePlanBasis(identity: identity, revision: session.revision, ordinals: session.includedVoice,
+                commands: session.localCommands, changes: session.changes, proposalChanges: session.ownProposal?.changes,
+                recordID: voice, modelID: { model }, region: session.takeRegion)
+            try #require(session.staleCause(madeFrom, generation: session.generation) == nil)
+            basis = madeFrom
+        } else {
+            plan = nil; basis = nil
+        }
+
+        if paid && !activeEdge {
+            let proposalID = try #require(session.ownProposal?.id)
+            try #require(!session.localCommands.isEmpty)
+            var matching = original
+            matching.modifiedAt = original.modifiedAt.addingTimeInterval(1)
+            try #require(session.inside(matching) == session.inside(original))
+            editor.replace(matching, name: "Update timestamp", restoringSnapshot: true)
+            await session.reviewing?.value
+            #expect(session.ownProposal?.id == proposalID)
+            #expect(!session.localCommands.isEmpty)
+
+            var corrected = original
+            corrected.edits.corrections["w6"] = "and"
+            try #require(identity != session.voiceIdentity(corrected))
+            editor.replace(corrected, name: "Correct word", restoringSnapshot: true)
+            try #require(session.task.state == .changed)
+            editor.replace(changed, name: "Restore with a different cut edge", restoringSnapshot: true)
+            await session.reviewing?.value
+            #expect(session.voiceSpendCurrent)
+            #expect(session.task.state == .changed)
+            #expect(session.ownProposal == nil, "Matching paid voice cannot restore a proposal for different wording inputs")
+            #expect(session.localCommands.isEmpty)
+
+            editor.replace(original, name: "Restore original inputs", restoringSnapshot: true)
+            await session.reviewing?.value
+            #expect(session.ownProposal?.id == proposalID)
+            if let plan, let basis {
+                #expect(session.takePlan === plan && !plan.isRetired)
+                #expect(session.staleCause(basis, generation: session.generation) == nil)
+            }
+        }
+
+        editor.replace(changed, name: "Move cut edge", restoringSnapshot: true)
+        await session.reviewing?.value
+
+        #expect(session.task.state == .changed)
+        #expect(session.ownProposal == nil, "Changed wording inputs set aside the proposal even when paid voice matches")
+        #expect(session.localCommands.isEmpty)
+        if paid && !activeEdge {
+            #expect(session.voiceSpendCurrent)
+        }
+        if let plan, let basis {
+            #expect(session.takePlan === plan && !plan.isRetired)
+            let cause = session.staleCause(basis, generation: session.generation)
+            if activeEdge { #expect(cause != nil) } else { #expect(cause == nil) }
+            #expect(session.paidTakeCount > 0)
+        }
+    }
+
+    @Test @MainActor func setAsidePaidPlanFollowsBridgeWordCorrections() async throws {
+        var original = try project(applying: [])
+        original.edits.cutWordIds = ["w2"]
+        let scope = RewriteScope.selection(2...4)
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
+        app.settings.values["voiceLab.enabled"] = .bool(true)
+        app.settings.values["voiceLab.betaNoticeAccepted"] = .bool(true)
+        app.settings.values["voiceLab.providerConsent.elevenlabs"] = .bool(true)
+        await app.shell.attachForTesting(VoxClipDocument(project: original, demo: true), selection: .fullTake)
+        let editor = try #require(app.shell.editor)
+        defer { editor.close(); try? FileManager.default.removeItem(at: root) }
+        editor.mediaResolved = true
+        editor.refresh()
+        let session = RewriteSession(editor: editor, scope: scope,
+            envelope: AudioEnvelope(sampleRate: 48_000, levels: Array(repeating: 0.01, count: 10_000)), connector: nil)
+        editor.rewrite = session
+        try session.receivePassage("today we made")
+        session.finishRun(seconds: 1)
+        let proposal = try #require(session.ownProposal)
+        try DebugRewriteGeneration.install("ready", in: session)
+        let plan = try #require(session.takePlan)
+        try #require(session.paidTakeCount > 0)
+        let review = try #require(session.review)
+        session.takePlanReview = review
+        let generation = try #require(session.generation)
+        let model = try #require(generation.selectedModelID)
+        let basis = TakePlanBasis(identity: session.voiceIdentity(original), revision: session.revision,
+            ordinals: session.includedVoice, commands: session.localCommands, changes: session.changes,
+            proposalChanges: proposal.changes, recordID: try #require(generation.selectedVoiceID), modelID: { model }, region: session.takeRegion)
+        try #require(session.staleCause(basis, generation: generation) == nil)
+        try #require(review.voiceHunks.contains { $0.window?.rightBridgeWordIds.contains("w6") == true })
+
+        let undo = UndoManager()
+        undo.groupsByEvent = false
+        editor.undoManager = undo
+        var edged = editor.project
+        edged.edits.cutEdges["w3"] = 1.04
+        try #require(session.voiceIdentity(edged) == basis.identity)
+        undo.beginUndoGrouping()
+        editor.replace(edged, name: "Move cut edge", restoringSnapshot: true)
+        undo.endUndoGrouping()
+        await session.reviewing?.value
+        try #require(session.task.state == .changed)
+        try #require(session.staleCause(basis, generation: generation) == nil)
+
+        var corrected = editor.project
+        corrected.edits.corrections["w6"] = "and"
+        try #require(session.voiceIdentity(corrected) == basis.identity)
+        undo.beginUndoGrouping()
+        editor.replace(corrected, name: "Correct bridge word", restoringSnapshot: true)
+        undo.endUndoGrouping()
+        await session.reviewing?.value
+        #expect(session.staleCause(basis, generation: generation) == .beside(session.staleBeside))
+
+        undo.undo()
+        await session.reviewing?.value
+        #expect(session.staleCause(basis, generation: generation) == nil)
+        #expect(session.ownProposal == nil)
+        undo.undo()
+        await session.reviewing?.value
+        #expect(session.staleCause(basis, generation: generation) == nil)
+        #expect(session.ownProposal?.id == proposal.id)
+        #expect(session.takePlan === plan && !plan.isRetired)
+    }
+
+    @Test(arguments: ["passage-project", "lipsync-render-v3"])
+    func existingPaidProjectsReopenUnchanged(_ name: String) throws {
+        let data = try Data(contentsOf: shared.appendingPathComponent("fixtures/voice-lab/\(name).voxclip"))
+        let project = try JSONProjectStore.decode(data)
+        let reopened = try JSONProjectStore.decode(JSONProjectStore.encode(project))
+        #expect(!project.voiceLab.segments.isEmpty)
+        #expect(reopened == project)
     }
 
     /// The brief's own list, on the Rewrite fixture project: what a save, the tab, music, captions, clip controls, the

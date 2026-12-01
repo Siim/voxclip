@@ -102,7 +102,7 @@ internal sealed partial class RewriteSession
 
     private void PersistSavedProposal()
     {
-        if (!IsOpen || suppressProposalWrite || proposalStore is not { } store || Review is not { Diff.Hunks.Count: > 0 } review) return;
+        if (!IsOpen || suppressProposalWrite || proposalStore is not { } store || takePlanReview is not { Diff.Hunks.Count: > 0 } review) return;
         var paidRows = generationWindows.SelectMany(window => window.Rows).Where(row => row.AcceptedRequestIds.Count > 0).ToArray();
         if (restoredProposal is null && paidRows.Length == 0 && journaledTakes.Count == 0) return;
         var changes = review.Diff.Hunks.Select((hunk, index) =>
@@ -124,7 +124,7 @@ internal sealed partial class RewriteSession
             store.Save(new(proposalInputs ??= store.Inputs(Project), answeredInstruction ?? Instruction, changes, fitKept.Order().ToArray(),
                 priceOverrides.Order().ToArray(), paidVoice ?? restoredProposal?.VoiceRecordId ?? Generation?.VoiceId,
                 Math.Max(requests.Length, Math.Max(restoredProposal?.PatchTakes ?? 0, paidRows.Length)),
-                (restoredProposal?.PatchUsd ?? 0) + journaledTakes.Values.Sum() + rowsUsd, requests, NewWords, typed.Count == 0 ? null : typed), DateTimeOffset.UtcNow);
+                (restoredProposal?.PatchUsd ?? 0) + journaledTakes.Values.Sum() + rowsUsd, requests, reviewedWords, typed.Count == 0 ? null : typed), DateTimeOffset.UtcNow);
             ownsSavedProposal = true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException)
