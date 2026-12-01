@@ -3636,6 +3636,7 @@ member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method internal ReadNe
 member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method private Folder(string,string,string,bool)
 member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method private Invalid()
 member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method private Key(string)
+member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method private ProjectFolder(string,string,bool)
 member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method private Write(string,byte[])
 member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method public Keep(string,VoxClip.Media.VoiceLab.SavedWholeClipVoice)
 member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method public Read(string,string,string,string)
