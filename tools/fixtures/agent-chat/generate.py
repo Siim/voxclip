@@ -188,15 +188,16 @@ title = deepcopy(clean)
 title["clipEffects"] = [dict(id="title", clipId="clip-main", kind="title", start=0.3, end=2.3,
                              text="Day 1", position="bottom")]
 cut = deepcopy(clean)
+cut["schemaVersion"] = 8
 cut["edits"].update(cutWordIds=["w1"], cutEdges={"w2": 0.6})
 crossing = project_from(three[:2], clip=True, captions=False)
 crossing["edits"]["clips"][0]["endWordId"] = "r2.w2"
 footage = deepcopy(clean)
-footage["media"]["footage"] = [dict(id="insert", clipId="clip-main", kind="bRoll", start=0.3, end=1.3,
+footage["media"]["footage"] = [dict(id="insert", clipID="clip-main", kind="bRoll", start=0.3, end=1.3,
                                    footage=dict(sourceKey="b" * 64, start=0.0))]
 long = deepcopy(clean)
 long["clipStyle"] = dict(preset="auto", captions="off", music="auto", maxLengthSec=15,
-                         shapes=["9:16"], rewording="off")
+                         shapes=["9:16"], rewording="off", captionPicks={})
 long["media"]["source"]["durationSeconds"] = 20
 long["transcript"]["durationSeconds"] = 20
 long["transcript"]["words"][-1].update(start=19.5, end=20.0)
@@ -206,10 +207,12 @@ platform["media"]["source"]["durationSeconds"] = 141
 platform["transcript"]["durationSeconds"] = 141
 platform["transcript"]["words"][-1].update(start=140.5, end=141.0)
 music = project_from(three[:1], clip=True, captions=False, music=True)
+music["schemaVersion"] = 8
 music["music"] = [dict(track, gainDb=-4, duckDb=-12)]
 conflict = project_from(three[:1], clip=True, captions=False, turn="pending")
 empty = deepcopy(clean)
 empty["edits"]["cutWordIds"] = [word["id"] for word in empty["transcript"]["words"]]
+empty["media"]["source"]["durationSeconds"] = empty["transcript"]["durationSeconds"] = empty["transcript"]["words"][-1]["end"]
 write(ROOT / "agent-chat/check-cases.json", dict(cases=[
     check_case("clean", clean),
     check_case("portrait-caption", caption, "caption_band", "Captions reach into the 9:16 bottom band.",
