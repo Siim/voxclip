@@ -1294,6 +1294,7 @@ extension RewriteSession {
             try editor.applyVoiceLab(made.segments, assets: made.assets, voice: made.voice, scope: rewriteScope,
                                      localCommands: localCommands, videoAssets: made.videoAssets, wholeClip: record, replacing: wholeClipReplacement)
         }
+        discardDraft()
         wholeClipUsedPlanIdentity = wholeClipIdentity(editor.project)
         editor.announce("Whole clip revoiced. Undo takes it back.")
         return record
@@ -1311,6 +1312,7 @@ extension RewriteSession {
             try editor.applyVoiceLab(made.segments, assets: made.assets, voice: made.voice, scope: rewriteScope,
                                      localCommands: localCommands, videoAssets: made.videoAssets, replacing: wholeClipReplacement)
         }
+        discardDraft()
         editor.announce("Whole-clip voice put in without lip sync. Undo takes it back.")
     }
 }

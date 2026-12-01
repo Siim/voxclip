@@ -1243,6 +1243,31 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         return (fixture, editor, rewrite, whole, script, undoManager)
     }
 
+    @Test func usingTheWholeClipClearsTheDraftAndClosingDoesNotSaveItAgain() async throws {
+        let fixture = try await fixture(indices: [3]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let (editor, rewrite) = try await productionSession(fixture, prepare: false, script: draftScript()) { $0.transcript?.words[3].text = "third" }
+        defer { editor.close() }
+        let url = try #require(rewrite.draftProposalURL)
+        try #require(RewriteSavedProposalStore.load(url) != nil)
+        let words = try #require(editor.project.transcript?.words)
+        let script = try #require(WholeClipScript.assemble(words: words, cutWordIds: [], voiceHunks: rewrite.changes.map(\.hunk)))
+        ClipTakeHTTP.state.withLock { $0.duration = fittingSyntheticDuration(fixture.plan.phrases[0].window) }
+        let whole = try wholeClipRelaunchRevoice(fixture, rewrite, script: script, restoring: false, voiceRecord: fixture.record.id) { _ in }
+        var backend = try #require(whole.backend)
+        backend.canReword = { false }
+        backend.lipsync = { _, factor, model, _ in .init(model: model, usd: 0, factor: factor) }
+        whole.backend = backend
+        whole.start()
+        await whole.waitForRun()
+        try #require(whole.phase == .review)
+        await rewrite.useWholeClip().value
+        try #require(whole.phase == .used, "\(String(describing: whole.stopError))")
+        #expect(!FileManager.default.fileExists(atPath: url.path), "Use Whole Clip removes the matching draft")
+        rewrite.task.close.perform()
+        try #require(editor.openRewrite == nil)
+        #expect(!FileManager.default.fileExists(atPath: url.path), "Close does not resave the applied proposal")
+    }
+
     /// Use Whole Clip is Rewrite's own commit: the card shows it used ("✓ Whole clip revoiced and in your clip. Undo takes it
     /// back."), never R3. The commit used to go in outside `ownEdit`, so `follow` took it for an edit of the scope and said
     /// "Nothing was applied. Your paid whole-clip voice is kept until you close this; Undo brings it back." over a voice that
