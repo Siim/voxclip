@@ -557,11 +557,11 @@ internal sealed partial class RewriteSession : IDisposable
         if (ReferenceEquals(next, Project)) return;
         var holdsPaidWork = HoldsPaidWork;
         var wordingMatches = ProjectVoiceTakeIdentity.RewriteInputsKey(next, identityScope, identityClipId) == wordingInputs;
-        if (setAsideDraft is { } draft)
+        if (preparingRewriteAgain && !wordingMatches && (!IsProposing || !dispatched))
+            CancelRewriteAgainPreparation();
+        if (!preparingRewriteAgain && setAsideDraft is { } draft)
         {
-            var matches = draft.Inputs == DraftInputs(next);
-            if (preparingRewriteAgain) CancelRewriteAgainPreparation();
-            if (!matches) return;
+            if (draft.Inputs != DraftInputs(next)) return;
             setAsideDraft = null;
             ResetScopeInputs(next);
             wordingInputsCurrent = true;

@@ -101,6 +101,34 @@ public sealed class RewritePanelTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
+    public async Task SentRewriteAgainReplySurvivesALaterProjectEdit(bool editWithinScope)
+    {
+        using var draft = new DraftFixture();
+        using (var original = draft.Open()) Assert.True(await RewriteAutoFixTests.ProposeAsync(original), original.Problem);
+        Assert.True(draft.Editor.Apply(new EditOperation.Correct("w10", "changed")));
+        using var session = draft.Open();
+        Assert.True(await session.PrepareRewriteAgainAsync());
+        var action = Assert.IsType<VoiceLabPreparedAction>(session.Prepared);
+        session.MarkEstimateShown(action);
+        Assert.True(await session.ConfirmCostAsync(action, _ => Task.FromResult(true)));
+
+        var pending = draft.Connector.Pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var send = session.ProposeAsync(action, true);
+        Assert.Equal(2, draft.Connector.Requests.Count);
+        Assert.True(draft.Editor.Apply(new EditOperation.Correct(editWithinScope ? "w11" : "w20", "edited")));
+        pending.SetResult(new(null, new JsonObject { ["rewrite"] = "changed word11 newer draft word14" }, "chosen", new StopKind.Complete(), null, "fake"));
+        var proposed = await send;
+        session.Dispose();
+
+        using var reopened = draft.Open();
+        var setAside = reopened.ScopeChangedHeadline is not null;
+        if (editWithinScope) draft.Editor.Undo();
+        Assert.Equal((!editWithinScope, editWithinScope, true), (proposed, setAside, reopened.NewWords.Contains("newer draft", StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task RewriteAgainAsksBeforeReplacingAnEditedSetAsideReview(bool reopen)
     {
         using var draft = new DraftFixture();
@@ -1428,7 +1456,7 @@ public sealed class RewritePanelTests
         internal List<string> Calls { get; } = [];
         internal List<LlmRequest> Requests { get; } = [];
         internal Exception? Failure { get; set; }
-        internal TaskCompletionSource<RawCompletion>? Pending { get; init; }
+        internal TaskCompletionSource<RawCompletion>? Pending { get; set; }
         internal bool IgnoreCancellation { get; init; }
         internal string Rewrite { get; init; } = "Better passage";
         internal JsonArray? Edits { get; set; }
