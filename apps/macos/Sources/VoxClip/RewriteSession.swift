@@ -1077,6 +1077,7 @@ struct RewriteChange: Equatable, Sendable {
         takePlan?.invalidate(); takePlan = nil
         speechContextOffer = nil; speechContextReview = nil; acceptedSpeechContext = nil
         surroundingSentenceOrdinal = nil; takeQuotePhrase = nil
+        reviewing?.cancel(); reviewing = nil
         revision += 1
         for (index, tags) in changed {
             changes[index].hunk.audioTags = VoiceLabAudioTags.validated(tags, text: changes[index].hunk.newTokens.joined(separator: " "))
@@ -1452,9 +1453,10 @@ struct RewriteChange: Equatable, Sendable {
         reviewing?.cancel()
         let version = revision
         reviewing = Task { [self] in
-            guard let built = try? await offMain({ Result { try RewriteReview.build(hunks, inputs) } }),
-                  !Task.isCancelled, isOpen, revision == version else { return }
+            let built = try? await offMain { Result { try RewriteReview.build(hunks, inputs) } }
+            guard !Task.isCancelled else { return }
             reviewing = nil
+            guard let built, isOpen, revision == version else { return }
             finish(built)
         }
     }

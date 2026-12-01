@@ -2862,6 +2862,24 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(plan.isRetired && session.takePlan !== plan)
     }
 
+    @Test func editingAnAudioTagSupersedesAReviewBeforeUseTakes() async throws {
+        let fixture = try await fixture(indices: [10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let (editor, session) = try await productionSession(fixture, scope: .selection(9...10))
+        defer { editor.close() }
+
+        var edited = editor.project
+        edited.edits.corrections["w7"] = "earlier"
+        editor.replace(edited, name: "Correct word", restoringSnapshot: true)
+        let pending = try #require(session.reviewing)
+        session.updateAudioTags([.init(beforeToken: 1, tag: "laughs")], ordinal: 2)
+        await pending.value
+        try #require(session.reviewing == nil)
+
+        await session.takesTask?.value
+        let plan = try await makeTakes(session)
+        #expect(await useFirstTakes(session, plan))
+    }
+
     @Test(arguments: ["w8", "w7"])
     func useTakesChecksAReviewStartedDuringPublication(correctedWord: String) async throws {
         let fixture = try await fixture(indices: [10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
