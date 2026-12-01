@@ -224,7 +224,7 @@ jobs:
         name: Build the Release CLI
         id: release_cli
         if: ${{ !cancelled() && steps.swift_resolve.outcome == 'success' }}
-        timeout-minutes: 12
+        timeout-minutes: 30
         working-directory: apps/macos
         shell: bash
         run: |
