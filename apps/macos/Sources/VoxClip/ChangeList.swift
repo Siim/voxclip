@@ -660,7 +660,7 @@ extension RewriteSession {
     }
     /// Use Take {n}: the take with the free changes still pending, one undo step.
     func useTake() {
-        guard takePlan?.lipsync.usingTakes != true else { return }
+        guard !finishingTakeAcceptance, takePlan?.lipsync.usingTakes != true else { return }
         takesTask?.cancel()
         takesTask = Task { [weak self] in _ = await self?.acceptTakes() }
     }

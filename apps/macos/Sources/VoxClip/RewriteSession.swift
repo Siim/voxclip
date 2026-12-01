@@ -306,6 +306,7 @@ struct RewriteChange: Equatable, Sendable {
     @ObservationIgnored var proposalObservation = 0
     /// Voice Lab's work a footer started (finding voices, Use Take); closing the session cancels it.
     @ObservationIgnored var takesTask: Task<Void, Never>?
+    private(set) var finishingTakeAcceptance = false
     /// The session applies its own changes (Apply, Use Takes): the edit that follows is not an edit in its scope. Set only
     /// around the synchronous edit (`ownEdit`), so an edit the user makes while takes publish is still followed.
     @ObservationIgnored private var applying = false
@@ -1231,6 +1232,8 @@ struct RewriteChange: Equatable, Sendable {
                 guard voiceSpendCurrent else { throw ClipTakePlan.Failure.stale }
                 let made = try await takePlan.acceptance()
                 output = made
+                finishingTakeAcceptance = true
+                defer { finishingTakeAcceptance = false }
                 while self.takePlan === takePlan, let reviewing { await reviewing.value }
                 guard self.takePlan === takePlan else { return false }
                 guard voiceSpendCurrent, takePlan.stillCurrent else { throw ClipTakePlan.Failure.stale }

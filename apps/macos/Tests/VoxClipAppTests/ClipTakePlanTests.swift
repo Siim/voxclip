@@ -2906,6 +2906,41 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         }
     }
 
+    @Test func useTakesLocksSelectionWhileWaitingForTheLatestReview() async throws {
+        let fixture = try await fixture(indices: [10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let (editor, session) = try await productionSession(fixture, scope: .selection(9...10)) { source in
+            if let start = source.transcript?.words[9].start { source.transcript?.words[8].end = start }
+        }
+        defer { editor.close() }
+        let plan = try await makeTakes(session)
+        await plan.prepareAnother(phrase: 0)
+        await plan.tryAnother(phrase: 0, approved: true)
+        await settle(session)
+        let choices = plan.phrases[0].takes.filter { $0.row.selectable }
+        try #require(choices.count == 2)
+        session.pickTake(choices[0].id, phrase: 0)
+        _ = plan.chooseVideo(.source, phrase: 0)
+
+        let finishReview = DispatchSemaphore(value: 0)
+        var switchTake: Task<Void, any Error>?
+        plan.publishOverride = { _, published in
+            editor.rewriteWorkProbe = { _ in _ = finishReview.wait(timeout: .now() + 5) }
+            var edited = editor.project
+            edited.edits.corrections["w7"] = "earlier"
+            editor.replace(edited, name: "Correct word", restoringSnapshot: true)
+            switchTake = Task { @MainActor in
+                defer { finishReview.signal() }
+                try #require(!plan.publishing && session.reviewing != nil)
+                session.pickTake(choices[1].id, phrase: 0)
+                #expect(plan.phrases[0].selectedID == choices[0].id)
+            }
+            return published
+        }
+        let used = await session.acceptTakes()
+        try await #require(switchTake).value
+        #expect(used)
+    }
+
     /// A Rewrite of selected words voices a bridge word beside them (w8, which touches w9). Cutting it is an edit beside
     /// the scope, not in it: the paid take stays listed but no longer fits, the footer asks Keep Working or Discard Takes,
     /// and an undo makes it current and usable again.
