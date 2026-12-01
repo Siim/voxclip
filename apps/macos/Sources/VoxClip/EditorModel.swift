@@ -365,7 +365,7 @@ struct EditorRenderSnapshot {
         let paid = session.hasUnusedPaidWork
         let send: @MainActor () -> Void = { [weak self, weak session] in
             guard let self, let session else { return }
-            session.forgetDraft()
+            session.discardDraft()
             if paid { session.discardWholeClipWork() }
             sendAgain(session, instruction: instruction, feedback: feedback)
         }

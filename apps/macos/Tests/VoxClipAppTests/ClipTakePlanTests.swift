@@ -2497,7 +2497,7 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(reopened.changes.map(\.hunk.newTokens) == [["fresh"]] && sends == sendsBeforeReopen)
     }
 
-    @Test func discardingAnOlderPaidProposalDoesNotDiscardTheNewerDraft() async throws {
+    @Test(arguments: [false, true]) func discardingAnOlderPaidProposalDoesNotDiscardTheNewerDraft(rewriteAgain: Bool) async throws {
         let fixture = try await fixture(indices: [10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
         let script = draftScript()
         let (editor, session) = try await productionSession(fixture, script: script) { $0.transcript?.words[10].text = "tenth" }
@@ -2523,6 +2523,23 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         try #require(newerDraft.inputs != session.savedProposalInputs)
         undo.undo()
         await Task.yield()
+        if rewriteAgain {
+            var declinedSend = false
+            editor.app.settings.values["llm.cloudConsent.\(script.id.rawValue)"] = .bool(false)
+            editor.app.connectorConsentOverride = { _, _, _ in declinedSend = true; return false }
+            editor.runRewrite(scope: session.rewriteScope)
+            let discard = try #require(session.task.confirm?.confirm)
+            try #require(discard.id == "discardChanges")
+            discard.perform()
+            await editor.rewriteOpenTask?.value
+            await session.actionTask?.value
+            try #require(declinedSend)
+            #expect(RewriteSavedProposalStore.load(url) == newerDraft, "A declined Rewrite Again leaves the newer draft untouched")
+            session.task.close.perform()
+            try #require(editor.openRewrite == nil)
+            #expect(RewriteSavedProposalStore.load(url) == newerDraft, "Close does not overwrite the newer draft with the discarded review")
+            return
+        }
         session.task.close.perform()
         let discard = try #require(session.task.confirm?.confirm)
         try #require(discard.title == "Discard and Close")
