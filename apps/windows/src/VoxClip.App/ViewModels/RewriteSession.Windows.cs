@@ -430,31 +430,42 @@ internal sealed partial class RewriteSession
     private async Task<bool> ApplyReviewedWindowsAsync()
     {
         if (!CanAcceptAll) return false;
-        var settled = new HashSet<int>();
-        while (true)
+        var settled = new HashSet<RewriteGeneration>();
+        try
         {
-            if (await TryApplyReviewedWindowsAsync(settled) is { } done) return done;
-            if (!CanAcceptAll) return false;
+            while (true)
+            {
+                if (await TryApplyReviewedWindowsAsync(settled) is { } done) return done;
+                if (!CanAcceptAll) return false;
+            }
+        }
+        finally
+        {
+            if (IsOpen)
+                foreach (var window in generationWindows.Where(settled.Contains).ToArray()) window.LeaveOut();
         }
     }
 
     /// <summary>True or false when Use finished; null when it settled a phrase and should run again.</summary>
-    private async Task<bool?> TryApplyReviewedWindowsAsync(HashSet<int> settled)
+    private async Task<bool?> TryApplyReviewedWindowsAsync(HashSet<RewriteGeneration> settled)
     {
         applyingBatch = true;
         var identity = ReviewIdentity;
         var windows = generationWindows.ToArray();
         var operations = LocalOperations();
+        var proposal = settled.Count > 0 || windows.Any(window => window.WaitsOnBlock)
+            ? FinishProposal.KeepUnappliedDraft : FinishProposal.Consume;
+        bool Skipped(RewriteGeneration window) => window.LeftOut || window.WaitsOnBlock || settled.Contains(window);
         List<(int Index, RewriteAcceptance Accepted)> prepared = [];
         try
         {
             // A phrase kept as recorded, or one the guard blocked that still waits, adds no segment: it keeps its original audio (Mac
             // `blockedUseLine`); its text fixes still apply.
-            if (windows.All(window => window.LeftOut || window.WaitsOnBlock)) return operations.Count > 0 && Editor.ApplyBatch(operations);
+            if (windows.All(Skipped)) return operations.Count > 0 && FinishEdit(() => Editor.ApplyBatch(operations), proposal);
             for (var index = 0; index < windows.Length; index++)
             {
                 var generation = windows[index];
-                if (generation.LeftOut || generation.WaitsOnBlock) continue;
+                if (Skipped(generation)) continue;
                 var accepted = await generation.PrepareAcceptanceAsync(Editor, Project, operations);
                 if (!GenerationIsCurrent || ReviewIdentity != identity || !generationWindows.SequenceEqual(windows)) return false;
                 if (accepted is null)
@@ -470,8 +481,8 @@ internal sealed partial class RewriteSession
             if (prepared.Any(item => !item.Accepted.IsCurrent()) || voices.Length > 1) return false;
             var assets = prepared.SelectMany(item => item.Accepted.Assets).ToArray();
             if (assets.GroupBy(asset => asset.Id).Any(group => group.Distinct().Count() != 1)) return false;
-            if (Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(), assets.DistinctBy(asset => asset.Id).ToArray(),
-                voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates())) return true;
+            if (FinishEdit(() => Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(), assets.DistinctBy(asset => asset.Id).ToArray(),
+                voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates()), proposal)) return true;
             Log?.Write(VoxClip.Core.Services.Logging.LogLevel.Warn, "rewrite", "rewrite failure stage=use type=EditorViewModel case=applyVoiceLabRefused");
             // The project refused the takes together: the phrases it refuses alone can't go into the video (leave-one-out, Mac
             // `unusablePhrases`); the others are used on the next pass.
@@ -487,9 +498,9 @@ internal sealed partial class RewriteSession
 
     /// <summary>Phrase <paramref name="index"/> keeps its original audio because its take can't be made part of the video (Mac
     /// <c>keepUnusable</c>/<c>noteUnusable</c>), announced once.</summary>
-    private bool SettleUnusable(int index, HashSet<int> settled)
+    private bool SettleUnusable(int index, HashSet<RewriteGeneration> settled)
     {
-        if (!settled.Add(index) || generationWindows.ElementAtOrDefault(index) is not { } window || !window.LeaveOut()) return false;
+        if (generationWindows.ElementAtOrDefault(index) is not { } window || !settled.Add(window)) return false;
         var note = UnusableNote(index + 1);
         AutoFix.Notes.Add(note);
         AutoFix.Announcement = note;

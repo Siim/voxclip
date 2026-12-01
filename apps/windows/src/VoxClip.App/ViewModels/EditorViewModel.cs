@@ -17,7 +17,8 @@ public sealed partial class EditorViewModel : ObservableObject
     private readonly Func<EditState, EditSummary> summarize;
     private readonly Func<DateTimeOffset> now;
     private sealed record History(EditState? State, Project Project, bool IsDirty, string? ActionName = null,
-        Guid? LookSeriesId = null, IReadOnlyList<(MakeItDeferredLook Look, bool Pending)>? DeferredLooks = null);
+        Guid? LookSeriesId = null, IReadOnlyList<(MakeItDeferredLook Look, bool Pending)>? DeferredLooks = null,
+        RewriteSession? FinishedRewrite = null);
     private readonly Stack<History> undo = new();
     private readonly Stack<History> redo = new();
     private Project project;
@@ -719,6 +720,26 @@ public sealed partial class EditorViewModel : ObservableObject
 
     public void Undo() => MoveHistory(undo, redo);
     public void Redo() => MoveHistory(redo, undo);
+
+    internal event Action<RewriteSession>? RewriteReopened;
+
+    internal bool RememberRewriteFinish(Project before, RewriteSession session)
+    {
+        if (!undo.TryPeek(out var step) || !ReferenceEquals(step.Project, before) || step.FinishedRewrite is not null) return false;
+        var finished = step with { FinishedRewrite = session };
+        undo.Pop();
+        undo.Push(finished);
+        if (undoGroup is { } group && ReferenceEquals(group.Top, step)) group.Top = finished;
+        return true;
+    }
+
+    internal Task ReleaseFinishedRewrites()
+    {
+        var sessions = undo.Concat(redo).Select(entry => entry.FinishedRewrite).OfType<RewriteSession>().Distinct().ToArray();
+        foreach (var session in sessions) session.ReleaseClosedFinish();
+        return Task.WhenAll(sessions.Select(session => session.GenerationCleanup));
+    }
+
     private void MoveHistory(Stack<History> from, Stack<History> to)
     {
         if (isLeaving || from.Count == 0 || IsReadOnly && (!ReferenceEquals(from.Peek().State, state) ||
@@ -726,7 +747,8 @@ public sealed partial class EditorViewModel : ObservableObject
         CaptionDrag.Cancel();
         if (undoGroup is not null) undoGroup.Interrupted = true;
         var next = from.Pop();
-        to.Push(CaptureHistory(next.ActionName));
+        to.Push(CaptureHistory(next.ActionName) with { FinishedRewrite = next.FinishedRewrite });
+        if (ReferenceEquals(from, redo)) next.FinishedRewrite?.CloseAfterRedo();
         var restored = next.Project;
         foreach (var (look, pending) in next.DeferredLooks ?? [])
             if (pending && look.After is { } after && look.CanReplay(restored))
@@ -752,6 +774,13 @@ public sealed partial class EditorViewModel : ObservableObject
         }
         Refresh();
         if (reviewChanged) MakeItNotify();
+        if (ReferenceEquals(from, undo) && next.FinishedRewrite is { } rewrite &&
+            !openRewrites.Any(other => !ReferenceEquals(other, rewrite) && other.HoldsPaidWork) && rewrite.CanReopenFinish)
+        {
+            foreach (var other in openRewrites.ToArray()) other.Dispose();
+            rewrite.ReopenFinish();
+            RewriteReopened?.Invoke(rewrite);
+        }
     }
 
     public void SetCaptionStyle(string id)
@@ -851,6 +880,7 @@ public sealed partial class EditorViewModel : ObservableObject
             project = EditingEngine.ApplyToProject(project, state);
         }
         else project = ProjectStore.ReplaceTranscript(project, value);
+        _ = ReleaseFinishedRewrites();
         undo.Clear(); redo.Clear(); seriesLookHistory = null; selectionAnchor = -1; selectionEnd = -1; DropExactRange();
         InitializeState(); Refresh();
         Transcribed?.Invoke(this, EventArgs.Empty);

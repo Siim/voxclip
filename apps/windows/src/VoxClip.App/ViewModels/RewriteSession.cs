@@ -64,6 +64,11 @@ internal sealed partial class RewriteSession : IDisposable
     internal RewriteConnector? Connector { get; }
     internal int? InsertionAfter { get; }
     internal bool IsOpen { get; private set; } = true;
+    private enum FinishProposal { Save, Consume, KeepUnappliedDraft }
+    private readonly (int First, int Last) editorRange;
+    private bool finishingEdit;
+    private FinishProposal finishedProposal;
+    private bool retired;
     internal bool IsProposing { get; private set; }
     internal int ProposalRevision { get; private set; }
     internal string Instruction { get; private set; } = "";
@@ -250,7 +255,8 @@ internal sealed partial class RewriteSession : IDisposable
         NewWords = string.Join(" ", Source.Where(word => word.Kind == WordKind.Word).Select(word => word.Text));
         var start = insertionAfter is { } after ? Transcript[after].End : Source.FirstOrDefault()?.Start ?? 0;
         Header = $"{Source.Count(word => word.Kind == WordKind.Word)} words at {EditorViewModel.Timecode(start)}";
-        editor.SetRewriteRange(insertionAfter ?? first, insertionAfter is null ? last : insertionAfter.Value + 1);
+        editorRange = (insertionAfter ?? first, insertionAfter is null ? last : insertionAfter.Value + 1);
+        editor.SetRewriteRange(editorRange.First, editorRange.Last);
         editor.Changed += EditorChanged;
         editor.PropertyChanged += EditorPropertyChanged;
         editor.RewriteOpened(this);
@@ -502,9 +508,7 @@ internal sealed partial class RewriteSession : IDisposable
     internal bool ApplyLocalChanges()
     {
         if (!IsOpen || !wordingInputsCurrent || LocalAction is null || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
-        var applied = Editor.ApplyBatch(LocalOperations());
-        if (applied) { ForgetDraft(); ForgetSavedProposal(); Dispose(); }
-        return applied;
+        return FinishEdit(() => Editor.ApplyBatch(LocalOperations()), FinishProposal.Consume);
     }
 
     private IReadOnlyList<EditOperation> LocalOperations()
@@ -519,16 +523,12 @@ internal sealed partial class RewriteSession : IDisposable
         }
         return operations;
     }
-    internal async Task<bool> ApplyTakeAsync()
-    {
-        var applied = await ApplyReviewedWindowsAsync();
-        if (applied) { ForgetDraft(); ForgetSavedProposal(); Dispose(); }
-        return applied;
-    }
+    internal Task<bool> ApplyTakeAsync() => ApplyReviewedWindowsAsync();
 
     private void InvalidateProposal() { revision++; InvalidateWholeClip(); sending?.Cancel(); confirming?.Cancel(); }
     internal void SettingsChanged(bool voiceLabEnabled)
     {
+        if (!IsOpen) return;
         if (!voiceLabEnabled) InvalidateWholeClip();
         // Another AI connector ends what was proposed, but paid takes stay: they never read the connector.
         if (!contextIsCurrent() || !connectorIsCurrent() && !HoldsPaidWork) Dispose();
@@ -542,7 +542,7 @@ internal sealed partial class RewriteSession : IDisposable
     }
     private void EditorChanged(object? sender, EventArgs args)
     {
-        if (!IsOpen) return;
+        if (!IsOpen || finishingEdit) return;
         var next = Editor.Project;
         if (ReferenceEquals(next, Project)) return;
         var holdsPaidWork = HoldsPaidWork;
@@ -693,27 +693,97 @@ internal sealed partial class RewriteSession : IDisposable
 
     public void Dispose()
     {
-        if (!IsOpen) return;
+        if (!IsOpen) { RetireResources(); return; }
         PersistSavedProposal();
-        Changed -= SaveOnChanged;
         IsOpen = false;
+        RetireResources();
+        DetachEditor();
+    }
+
+    private void RetireResources()
+    {
+        if (retired) return;
+        retired = true;
+        Changed -= SaveOnChanged;
         ResetThreads();
         StopReask();
         StopWordingFit();
         AutoFix.Reset();
         if (PhraseMicrophone is { } microphone) { microphone.Changed -= MicrophoneChanged; _ = microphone.DisposeAsync(); }
-        Editor.SelectionChanged -= GenerationSelectionChanged;
         DisconnectVideoVoice();
         RetireGenerationWindows();
         InvalidateProposal();
         lifetime.Cancel();
         if (!dispatched) Interlocked.Exchange(ref proposalLease, null)?.Dispose();
         lifetime.Dispose();
+    }
+
+    private void DetachEditor()
+    {
+        Editor.SelectionChanged -= GenerationSelectionChanged;
         Editor.Changed -= EditorChanged;
         Editor.PropertyChanged -= EditorPropertyChanged;
         Editor.SetRewriteRange(-1, -1);
         Editor.RewriteClosed(this);
         Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private bool FinishEdit(Func<bool> apply, FinishProposal proposal)
+    {
+        var before = Project;
+        finishingEdit = true;
+        try
+        {
+            if (!apply()) return false;
+            finishedProposal = proposal;
+            if (Editor.RememberRewriteFinish(before, this)) CloseAfterRedo();
+            else { SaveOrConsumeFinish(); Dispose(); }
+            return true;
+        }
+        finally { finishingEdit = false; }
+    }
+
+    private void SaveOrConsumeFinish()
+    {
+        if (finishedProposal == FinishProposal.Save) { PersistSavedProposal(); return; }
+        if (finishedProposal == FinishProposal.KeepUnappliedDraft) PersistSavedProposal(draftOnly: true);
+        else ForgetDraft();
+        ForgetSavedProposal();
+    }
+
+    internal void CloseAfterRedo()
+    {
+        if (!IsOpen) return;
+        SaveOrConsumeFinish();
+        IsOpen = false;
+        StopReask();
+        StopWordingFit();
+        if (AutoFix.Running) StopAutoFix();
+        CancelPhraseMicrophone();
+        InvalidateProposal();
+        foreach (var generation in generationWindows) _ = generation.StopForSourceAsync();
+        DetachEditor();
+    }
+
+    internal bool CanReopenFinish => !retired && !IsOpen &&
+        ProjectVoiceTakeIdentity.RewriteInputsKey(Editor.Project, identityScope, identityClipId) == wordingInputs;
+
+    internal void ReopenFinish()
+    {
+        Project = Editor.Project;
+        suppressProposalWrite = false;
+        IsOpen = true;
+        Editor.Changed += EditorChanged;
+        Editor.PropertyChanged += EditorPropertyChanged;
+        if (Generation is not null) Editor.SelectionChanged += GenerationSelectionChanged;
+        Editor.SetRewriteRange(editorRange.First, editorRange.Last);
+        Editor.RewriteOpened(this);
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal void ReleaseClosedFinish()
+    {
+        if (!IsOpen) RetireResources();
     }
 }
 

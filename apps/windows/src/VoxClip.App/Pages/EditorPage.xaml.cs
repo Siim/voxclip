@@ -127,6 +127,7 @@ public sealed partial class EditorPage : Page
         Hook(preview);
         ViewModel.Changed += ModelChanged;
         ViewModel.SelectionChanged += SelectionChanged;
+        ViewModel.RewriteReopened += ReopenFinishedRewrite;
         ViewModel.SaveRequested += SaveRequested;
         AttachCutEdges();
         pauseBreath = App.Services.Get("editing.pauseBreath", "natural");
@@ -814,6 +815,12 @@ public sealed partial class EditorPage : Page
         ViewModel.Notice = RewriteSession.ReplaceHeldNotice(rightContent?.HeldJobLabel);
         return true;
     }
+    private void ReopenFinishedRewrite(RewriteSession session)
+    {
+        rewriteOpenRevision++;
+        ShowRewriteSession(session, session.Instruction);
+    }
+
     /// <summary>Shows <paramref name="rewrite"/> in the Rewrite panel: a new one, or Make it postable's with paid takes.</summary>
     private void ShowRewriteSession(RewriteSession rewrite, string? instruction)
     {
@@ -827,6 +834,7 @@ public sealed partial class EditorPage : Page
         if (instruction is not null && panel.FocusTarget is TextBox field) field.Text = instruction;
         panel.Closed += (_, _) =>
         {
+            if (!ReferenceEquals(rewritePanel, panel)) return;
             var insidePanel = InputState.DescendsFrom(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject, panel);
             if (FocusCycle.RestoreRewriteFocus(insidePanel, panel.ReturnFocusOnClose, disposed)) FocusTranscript();
             rightContent.CloseRewrite();
@@ -1474,6 +1482,7 @@ public sealed partial class EditorPage : Page
         {
             ViewModel.Changed -= ModelChanged;
             ViewModel.SelectionChanged -= SelectionChanged;
+            ViewModel.RewriteReopened -= ReopenFinishedRewrite;
             ViewModel.SaveRequested -= SaveRequested;
             DetachCutEdges();
         }
@@ -1483,6 +1492,7 @@ public sealed partial class EditorPage : Page
         frameText?.Dispose();
         CaptionDrag.Cancel();
         RetireRewrite();
+        if (ViewModel is not null) retiredRewriteWork.Add(ViewModel.ReleaseFinishedRewrites());
         SettleTakeJournal();
         TranscriptionSpendState.Shared.Changed -= WorkflowStatusChanged;
         WorkflowSpendCache.Changed -= WorkflowStatusChanged;

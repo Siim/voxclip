@@ -118,11 +118,11 @@ internal sealed partial class RewriteSession
 
     private void SaveOnChanged(object? sender, EventArgs args) => PersistSavedProposal();
 
-    private void PersistSavedProposal()
+    private void PersistSavedProposal(bool draftOnly = false)
     {
         if (!IsOpen || suppressProposalWrite || proposalStore is not { } store || takePlanReview is not { Diff.Hunks.Count: > 0 } review) return;
         var paidRows = generationWindows.SelectMany(window => window.Rows).Where(row => row.AcceptedRequestIds.Count > 0).ToArray();
-        var paid = restoredProposal is not null || paidRows.Length > 0 || journaledTakes.Count > 0;
+        var paid = !draftOnly && (restoredProposal is not null || paidRows.Length > 0 || journaledTakes.Count > 0);
         if (!paid && (ProposalRevision == 0 || draftStore is null)) return;
         var changes = review.Diff.Hunks.Select((hunk, index) =>
         {
@@ -142,8 +142,9 @@ internal sealed partial class RewriteSession
         {
             (paid ? store : draftStore!).Save(new(proposalInputs ??= store.Inputs(Project), answeredInstruction ?? Instruction, changes, fitKept.Order().ToArray(),
                 priceOverrides.Order().ToArray(), paid ? paidVoice ?? restoredProposal?.VoiceRecordId ?? Generation?.VoiceId : null,
-                Math.Max(requests.Length, Math.Max(restoredProposal?.PatchTakes ?? 0, paidRows.Length)),
-                (restoredProposal?.PatchUsd ?? 0) + journaledTakes.Values.Sum() + rowsUsd, requests, reviewedWords, typed.Count == 0 ? null : typed), DateTimeOffset.UtcNow);
+                paid ? Math.Max(requests.Length, Math.Max(restoredProposal?.PatchTakes ?? 0, paidRows.Length)) : 0,
+                paid ? (restoredProposal?.PatchUsd ?? 0) + journaledTakes.Values.Sum() + rowsUsd : 0,
+                paid ? requests : [], reviewedWords, typed.Count == 0 ? null : typed), DateTimeOffset.UtcNow);
             if (paid) ownsSavedProposal = true; else ownsDraft = true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException)

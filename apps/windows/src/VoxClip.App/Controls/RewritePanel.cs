@@ -362,6 +362,7 @@ internal sealed partial class RewritePanel : Grid
     {
         if (!session.IsOpen)
         {
+            session.Changed -= Changed;
             approval?.Cancel(); task.Dispose();
             if (applyingTake) return;
             Closed?.Invoke(this, EventArgs.Empty); return;
