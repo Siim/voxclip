@@ -94,6 +94,12 @@ struct RewriteChange: Equatable, Sendable {
     var calibratedTakeIDs: Set<UUID> = []
     /// The takes footer's Apply with every phrase kept as recorded: no take could be used, so nothing asks to discard.
     @ObservationIgnored var applyingTextFixesOnly = false
+    private struct TextFixApplication {
+        let proposalID: UUID
+        let ordinals: Set<Int>
+        let project: Project
+    }
+    private var textFixApplication: TextFixApplication?
     /// The scope's items in order: the selection's, a clip's from its first to its last word, or the take's.
     private(set) var source: [TimedWord]
     /// Where voice changes are placed (`VoiceLabWindowPlanner`): the clip of a clip, or of a selection inside the tab's
@@ -1230,6 +1236,39 @@ struct RewriteChange: Equatable, Sendable {
     }
     /// The proposal has phrases in your voice and Voice Lab is on: R2's Beta tag shows (design.md §6.3.4).
     var showsVoiceLab: Bool { review?.voiceHunks.isEmpty == false && editor.app.voiceLabRewriteEnabled }
+    /// Text fixes applied from a mixed proposal by "Apply N text fixes" while Rewrite stays open on Claude's new words.
+    var appliedTextFixCount: Int {
+        guard let application = textFixApplication, let proposal = ownProposal, proposal.id == application.proposalID else { return 0 }
+        return proposal.changes.count { $0.state == .kept && application.ordinals.contains($0.ordinal) }
+    }
+
+    func applyTextFixesKeepingVoice() {
+        guard current, !isProposing, let proposal = ownProposal, case .proposal(let set) = task.state,
+              !pendingNewWords(in: set).isEmpty, !hasPaidWork else { return }
+        let ordinals = Set(pendingFree.map(\.ordinal))
+        guard !ordinals.isEmpty, editor.keepAllChanges(textOnly: true) else { return }
+        textFixApplication = TextFixApplication(proposalID: proposal.id, ordinals: ordinals, project: editor.project)
+        showProposal()
+        editor.announce(task.headline.text)
+        if let proposal = ownProposal { persistDraft(changes, proposal: proposal, in: editor.project) }
+    }
+
+    var undoTextFixesAction: PanelAction? {
+        guard let undo = textFixesUndoManager else { return nil }
+        return PanelAction(id: "undoTextFixes", title: "Undo") { [weak self, weak undo] in
+            guard let self, let undo, current, textFixesUndoManager === undo else { return }
+            undo.undo()
+            showProposal()
+            if let restored = ownProposal { persistDraft(changes, proposal: restored, in: editor.project) }
+        }
+    }
+
+    private var textFixesUndoManager: UndoManager? {
+        guard let proposal = ownProposal, appliedTextFixCount > 0, editor.project == textFixApplication?.project,
+              let undo = editor.undoManager, undo.canUndo, undo.undoActionName == proposal.title else { return nil }
+        return undo
+    }
+
     /// Applies every change still pending (Keep All) as one undo step named for the scope ("Rewrite clip 1", design.md
     /// R2), announces "Applied {c} changes", closes Rewrite and moves focus to the first changed word. Voice changes that
     /// wait are left out first: nothing voices them once Rewrite closes.

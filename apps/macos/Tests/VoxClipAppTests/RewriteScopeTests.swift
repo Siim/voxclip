@@ -510,14 +510,23 @@ private final class WorkThreads: Sendable {
         #expect(set.items.map(\.sourceWordIDs) == [["w10"], ["w25"], ["w30"]] && set.items.map(\.newWords) == [[], ["Word25"], ["thirty"]])
         #expect(session.task.headline == PanelHeadline(text: "3 changes", sub: "1 cut · 1 fix · 1 phrase in your voice"))
         #expect(editor.announcements == ["Rewriting clip 1", "3 changes proposed. 1 needs your voice."])
-        #expect(session.applyTitle == "Apply 2 Free Changes")
+        let apply = try #require(session.task.footer.primary)
+        #expect(apply.title == "Apply 2 text fixes")
+        let beforeFooter = session.task.footer
+        let beforeHeadline = session.task.headline
         let before = editor.project
-        step(undo) { #expect(session.applyFreeChanges()) }
+        step(undo) { apply.perform() }
         #expect(undo.undoActionName == "Rewrite clip 1" && editor.undoSteps == 1)
         #expect(editor.cutWordIDs.contains("w10") && editor.project.edits.corrections["w25"] == "Word25" && editor.project.edits.corrections["w30"] == nil)
-        #expect(!session.isOpen && editor.openRewrite == nil && editor.announcements.last == "Applied 2 changes" && editor.selectedWordIDs == ["w10"])
-        undo.undo()
+        #expect(editor.openRewrite === session && session.isOpen)
+        #expect(session.task.headline.text == "2 text fixes applied. 1 phrase left: it needs your voice.")
+        let undoTextFixes = try #require(session.task.footer.link)
+        #expect(undoTextFixes.title == "Undo")
+        undoTextFixes.perform()
         #expect(editor.project.edits == before.edits && !undo.canUndo)
+        #expect(editor.openRewrite === session && session.isOpen)
+        #expect(proposal(session) == set && session.task.headline == beforeHeadline && session.task.footer == beforeFooter)
+        #expect(await stub.requests.count == 1)
     }
 
     @Test(arguments: ["close", "AI change", "scope edit"]) func reopeningAFinishedRewriteDoesNotSendAgain(reason: String) async throws {
@@ -548,22 +557,46 @@ private final class WorkThreads: Sendable {
     }
 
     @Test func applyingTextFixesLeavesTheVoiceProposalAvailableWithoutSendingAgain() async throws {
-        let stub = ScopeStub { lines in
-            lines.filter { $0.label == "[20-39]" }.map { line in
-                (line.label, line.words.map { $0 == "word25" ? "Word25" : $0 == "word30" ? "thirty" : $0 }.joined(separator: " "), "Fix")
+        let stub = ScopeStub(id: .claudeCode, authMethod: "claude.ai") { lines in
+            lines.filter { $0.label == "[20-39]" || $0.label == "[40-45]" }.map { line in
+                let replacements = ["word25": "Word25", "word30": "hit", "word42": "packed"]
+                return (line.label, line.words.map { replacements[$0] ?? $0 }.joined(separator: " "), "Fix")
             }
         }
-        let (app, _) = app("ollama", stub: stub)
+        let (app, _) = app("claude-code", stub: stub)
         let (editor, undo) = try editor(app)
         defer { editor.close() }
         let session = try await rewrite(editor)
         let apply = try #require(session.task.footer.primary)
-        #expect(apply.title == "Apply 1 Free Change")
+        #expect(apply.title == "Apply 1 text fix")
+        #expect(session.task.footer.note == "Claude's new words (\"hit\", \"packed\") need your voice and aren't applied yet.")
+        #expect(session.task.footer.link?.title == "Turn On Voice Lab")
         step(undo) { apply.perform() }
-        #expect(editor.openRewrite == nil && editor.project.edits.corrections["w25"] == "Word25")
-        let reopened = try await rewrite(editor, scope: session.rewriteScope)
-        #expect(proposal(reopened)?.items.filter { $0.kind == .voice }.map(\.newWords) == [["thirty"]])
+        #expect(editor.project.edits.corrections["w25"] == "Word25")
+        #expect(editor.openRewrite === session && session.isOpen)
+        let headline = "1 text fix applied. 2 phrases left: they need your voice."
+        #expect(session.task.headline.text == headline && editor.announcements.last == headline)
+        #expect(proposal(session)?.items.filter { $0.kind == .voice && $0.state == .pending }.map(\.newWords) == [["hit"], ["packed"]])
+        #expect(session.task.footer.primary?.title == "Turn On Voice Lab")
         #expect(await stub.requests.count == 1)
+        if session.isOpen { session.task.close.perform() }
+        let reopened = try await rewrite(editor, scope: session.rewriteScope)
+        #expect(proposal(reopened)?.items.filter { $0.kind == .voice }.map(\.newWords) == [["hit"], ["packed"]])
+        #expect(await stub.requests.count == 1)
+    }
+
+    @Test func applyingATextOnlyProposalStillClosesRewrite() async throws {
+        let stub = ScopeStub(id: .claudeCode, authMethod: "claude.ai")
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let apply = try #require(session.task.footer.primary)
+        #expect(apply.title == "Apply 1 Change")
+        #expect(session.task.footer.note == "No AI voice needed. Nothing is sent." && session.task.footer.link == nil)
+        step(undo) { apply.perform() }
+        #expect(editor.cutWordIDs.contains("w10"))
+        #expect(!session.isOpen && editor.openRewrite == nil && editor.announcements.last == "Applied 1 change")
     }
 
     @Test func applyingFreeChangesKeepsAnIndividuallyKeptVoiceChangeInTheDraft() async throws {

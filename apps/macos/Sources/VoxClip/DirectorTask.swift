@@ -127,6 +127,7 @@ struct PanelFooter: Equatable {
     var note: String? = nil
     var link: PanelAction? = nil
     var primary: PanelAction? = nil
+    var noteBelowActions = false
 }
 
 /// A question the task asks in place of its footer before it drops the user's work (impl-plan §13.1: inline, not an

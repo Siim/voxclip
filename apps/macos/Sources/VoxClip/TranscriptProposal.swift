@@ -515,18 +515,20 @@ extension EditorModel {
     /// Keep All (impl-plan item 7): every change still pending. The free ones apply as one
     /// undo step named for the scope ("Rewrite clip 1") and the voice ones are included for
     /// takes; all of them are `.kept`, so a later edit of their words never brings them back.
-    @discardableResult func keepAllChanges() -> Bool {
+    @discardableResult func keepAllChanges(textOnly: Bool = false) -> Bool {
         openRewrite?.stopWordingFit(refresh: false)
         guard capabilities.edit, var proposal else { return false }
         let reader = TranscriptChangeReader(self)
-        let kept = proposal.changes.filter { $0.state == .pending && !reader.isApplied($0) }
+        let kept = proposal.changes.filter { $0.state == .pending && !reader.isApplied($0) && (!textOnly || $0.isFree) }
         guard !kept.isEmpty else { return false }
-        if confirmPaidProposalChange({ [weak self] in _ = self?.keepAllChanges() }) { return false }
+        if !textOnly, confirmPaidProposalChange({ [weak self] in _ = self?.keepAllChanges() }) { return false }
         let id = proposal.id, focused = proposal.focused
         var reviews: [Int: ProposalReview] = [:]
+        let ordinals = Set(kept.map(\.ordinal))
         for index in proposal.changes.indices where proposal.changes[index].state == .pending {
+            if textOnly, !ordinals.contains(proposal.changes[index].ordinal) { continue }
             proposal.changes[index].state = .kept
-            proposal.threads[proposal.changes[index].ordinal] = nil
+            if !textOnly { proposal.threads[proposal.changes[index].ordinal] = nil }
             reviews[proposal.changes[index].ordinal] = ProposalReview(before: .pending, after: .kept)
         }
         let free = kept.flatMap(commands)
@@ -536,7 +538,7 @@ extension EditorModel {
             registerProposalUndo(id: id, focused: focused, reviews: reviews)
         }
         self.proposal = proposal
-        announce(kept.count == 1 ? "Applied 1 change" : "Applied \(kept.count) changes")
+        if !textOnly { announce(kept.count == 1 ? "Applied 1 change" : "Applied \(kept.count) changes") }
         return true
     }
 

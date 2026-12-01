@@ -455,28 +455,41 @@ import VoxClipCore
     /// A question's focus on its safe answer, the primary.
     var answerFocus: FocusState<Bool>.Binding?
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: VCTokens.spacingGroupGap) {
-                if footer.note == nil { Spacer(minLength: 0) }
-                else { note.frame(minWidth: 150, idealWidth: 150, maxWidth: .infinity, alignment: .leading) }
-                buttons
+        layout
+            .padding(.horizontal, VCTokens.spacingPanePaddingMacos).padding(.vertical, VCTokens.spacingFooterPaddingY)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DesignValues.color("bg.window"))
+            .overlay(alignment: .top) { Rectangle().fill(DesignValues.color("line.default")).frame(height: 1) }
+            .columnLayoutEvidence("director.footer")
+    }
+    @ViewBuilder private var layout: some View {
+        if footer.noteBelowActions {
+            VStack(alignment: .trailing, spacing: VCTokens.spacingRowGap) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: VCTokens.spacingRowGap) { buttons }
+                    VStack(alignment: .trailing, spacing: VCTokens.spacingRowGap) { buttons }
+                }
+                note.multilineTextAlignment(.trailing)
             }
-            VStack(alignment: .leading, spacing: VCTokens.spacingRowGap) {
-                note
-                HStack(spacing: VCTokens.spacingRowGap) { Spacer(minLength: 0); buttons }
-            }
-            VStack(alignment: .leading, spacing: VCTokens.spacingRowGap) {
-                note
-                VStack(alignment: .trailing, spacing: VCTokens.spacingRowGap) { buttons }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: VCTokens.spacingGroupGap) {
+                    if footer.note == nil { Spacer(minLength: 0) }
+                    else { note.frame(minWidth: 150, idealWidth: 150, maxWidth: .infinity, alignment: .leading) }
+                    buttons
+                }
+                VStack(alignment: .leading, spacing: VCTokens.spacingRowGap) {
+                    note
+                    HStack(spacing: VCTokens.spacingRowGap) { Spacer(minLength: 0); buttons }
+                }
+                VStack(alignment: .leading, spacing: VCTokens.spacingRowGap) {
+                    note
+                    VStack(alignment: .trailing, spacing: VCTokens.spacingRowGap) { buttons }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
         }
-        .padding(.horizontal, VCTokens.spacingPanePaddingMacos).padding(.vertical, VCTokens.spacingFooterPaddingY)
-
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignValues.color("bg.window"))
-        .overlay(alignment: .top) { Rectangle().fill(DesignValues.color("line.default")).frame(height: 1) }
-        .columnLayoutEvidence("director.footer")
     }
     @ViewBuilder private var note: some View {
         if let text = footer.note {
