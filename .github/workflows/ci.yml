@@ -25,21 +25,26 @@ env:
 
 jobs:
   macos:
-    name: macOS (Swift app, .NET core on macOS)
+    name: macOS (${{ matrix.suite }})
     runs-on: macos-26
-    # Every step after setup has its own budget; the job limit is their sum plus about five minutes of setup.
-    timeout-minutes: 210
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [core, app, media, caption]
     steps:
       - uses: actions/checkout@v5
 
-      - name: Require integrated macOS and .NET test projects
+      - &require-macos-test-projects
+        name: Require integrated macOS and .NET test projects
         shell: bash
         run: |
           for file in apps/macos/Package.swift apps/windows/tests/VoxClip.Core.Tests/VoxClip.Core.Tests.csproj apps/windows/tests/VoxClip.Core.Tests/Tracks/win-ui/VoxClip.Ui.Tests.csproj apps/windows/tests/VoxClip.Media.Tests/VoxClip.Media.Tests.csproj tools/captions/parity.sh; do
             test -f "$file" || { echo "::error file=$file::Required test project or parity script is missing"; exit 1; }
           done
 
-      - name: Detect projects
+      - &detect-macos-projects
+        name: Detect projects
         id: detect
         shell: bash
         run: |
@@ -53,7 +58,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
-      - name: Select the newest Xcode
+      - &select-xcode
+        name: Select the newest Xcode
         if: steps.detect.outputs.swift == 'true'
         shell: bash
         run: |
@@ -65,27 +71,23 @@ jobs:
           echo "macOS SDK $SDK"
           [ "${SDK%%.*}" -ge 26 ] || { echo "::error::macOS SDK $SDK is older than the macOS 26 minimum"; exit 1; }
 
-      - name: Release accent asset catalog (actool)
-        if: steps.detect.outputs.swift == 'true'
-        timeout-minutes: 5
-        shell: bash
-        run: python3 apps/macos/scripts/test_release.py -k asset_catalog
-
       - name: Probe the video encoder (diagnostic only)
-        if: steps.detect.outputs.swift == 'true'
+        if: matrix.suite == 'media' && steps.detect.outputs.swift == 'true'
         continue-on-error: true
         timeout-minutes: 5
         shell: bash
         run: swift tools/ci/macos-encoder-probe.swift "$(xcrun --sdk macosx --show-sdk-version)" || echo "::warning::The encoder probe exited with status $?"
 
-      - name: Set up Python (schema check and caption image comparator, macOS)
+      - &setup-macos-python
+        name: Set up Python (schema check and caption image comparator, macOS)
         id: py
         if: steps.detect.outputs.swift == 'true' || steps.detect.outputs.core_tests == 'true' || steps.detect.outputs.media_tests == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Install the Draft 2020-12 validator and numpy (macOS)
+      - &install-macos-python-deps
+        name: Install the Draft 2020-12 validator and numpy (macOS)
         if: steps.detect.outputs.swift == 'true' || steps.detect.outputs.core_tests == 'true' || steps.detect.outputs.media_tests == 'true'
         shell: bash
         run: python -m pip install "jsonschema==4.26.0" "numpy==2.5.4"
@@ -93,7 +95,8 @@ jobs:
       # GitHub release downloads (whisper.cpp's xcframework) returned 504 for over half an hour on 2026-11-08, so
       # SwiftPM's binary-artifact cache is kept between runs. The prefix restore key reuses an older cache after a
       # manifest edit; SwiftPM still checks every zip against the checksum pinned in Package.swift.
-      - name: Cache Swift binary artifacts
+      - &cache-swift-artifacts
+        name: Cache Swift binary artifacts
         if: steps.detect.outputs.swift == 'true'
         uses: actions/cache@v4
         with:
@@ -104,7 +107,9 @@ jobs:
 
       # Binary targets such as ONNX Runtime download from vendor hosts that sometimes time out, so
       # resolution is retried before the build instead of failing the job on one slow request.
-      - name: Resolve Swift packages
+      - &resolve-swift-packages
+        name: Resolve Swift packages
+        id: swift_resolve
         if: steps.detect.outputs.swift == 'true'
         timeout-minutes: 10
         working-directory: apps/macos
@@ -116,43 +121,23 @@ jobs:
           done
           exit 1
 
-      - name: Swift build
+      - &build-swift-debug
+        name: Swift build
         id: swift_build
         if: steps.detect.outputs.swift == 'true'
-        timeout-minutes: 10
+        timeout-minutes: 20
         working-directory: apps/macos
         run: swift build --jobs 2
 
       - name: Replay the project harness contract offline
-        if: ${{ !cancelled() && steps.swift_build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'core' && steps.swift_build.outcome == 'success' }}
         timeout-minutes: 3
         run: '"${{ steps.py.outputs.python-path }}" tools/schemas/test_harness_contract.py'
-
-      # Whole-module Release compile errors show here within minutes; E2E, plan parity and caption parity
-      # use this binary. A failed build is rebuilt once with -debug-cycles, which names the declarations
-      # behind a compiler request cycle ("<unknown>:0: error: circular reference").
-      - name: Build the Release CLI
-        id: release_cli
-        if: ${{ !cancelled() && steps.swift_build.outcome == 'success' }}
-        timeout-minutes: 12
-        working-directory: apps/macos
-        shell: bash
-        run: |
-          swift build -c release --jobs 2 --product voxclip-cli && exit 0
-          echo "::group::Release CLI rebuild with -debug-cycles"
-          swift build -c release --jobs 2 --product voxclip-cli -Xswiftc -Xfrontend -Xswiftc -debug-cycles > "$RUNNER_TEMP/release-cli-cycles.log" 2>&1 || true
-          grep -n -A 150 'CYCLE DETECTED' "$RUNNER_TEMP/release-cli-cycles.log" | head -n 1200 || tail -n 200 "$RUNNER_TEMP/release-cli-cycles.log"
-          echo "::endgroup::"
-          exit 1
-
-      - name: Release own-voice access boundary
-        if: ${{ !cancelled() && steps.release_cli.outcome == 'success' }}
-        run: python3 tools/voice-lab/check_release_boundary.py --bin-path "$(swift build --package-path apps/macos -c release --show-bin-path)"
 
       # Core, Media and CaptionParityTests run as separate processes with separate budgets; together they are the
       # whole suite.
       - name: Swift test (VoxClipCoreTests)
-        if: ${{ !cancelled() && steps.swift_build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'core' && steps.swift_build.outcome == 'success' }}
         timeout-minutes: 20
         working-directory: apps/macos
         env:
@@ -163,7 +148,7 @@ jobs:
         run: python3 scripts/test-watchdog.py --label core -- swift test --jobs 2 --filter VoxClipCoreTests
 
       - name: Swift test (headless Voice Lab app model)
-        if: ${{ !cancelled() && steps.swift_build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'app' && steps.swift_build.outcome == 'success' }}
         # 814 tests ran 592 s on 2026-11-03; 1,012 ran 15 min on 2026-11-05 and 1,060 ran 19 min 58 s on 2026-11-06
         # (slower runners add ~25% per test). On 2026-11-25, 98cc8ae8b was still running at 30 min. The 354–355 s
         # suites waited for the shared fixture lane, not individual test deadlines. Keep headroom.
@@ -175,10 +160,9 @@ jobs:
         run: python3 scripts/test-watchdog.py --label app -- swift test --jobs 2 --filter VoxClipAppTests
 
       - name: Swift test (VoxClipMediaTests)
-        if: ${{ !cancelled() && steps.swift_build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'media' && steps.swift_build.outcome == 'success' }}
         # 21 min 35 s on 2026-11-07 (adb367f2); loudness, frames and the autopilot benchmark added suites and the export
-        # pre-pass, and 0f952b0b was still running at 25 min. A step killed at its limit leaves SwiftPM's lock held, so
-        # the next step waits it out too. Keep headroom.
+        # pre-pass, and 0f952b0b was still running at 25 min. Keep headroom.
         timeout-minutes: 40
         working-directory: apps/macos
         env:
@@ -197,7 +181,7 @@ jobs:
       # The caption golden renders keep all three runner cores busy for minutes, so they run alone instead
       # of beside the one-minute heavy media tests.
       - name: Swift test (CaptionParityTests)
-        if: ${{ !cancelled() && steps.swift_build.outcome == 'success' }}
+        if: ${{ !cancelled() && matrix.suite == 'caption' && steps.swift_build.outcome == 'success' }}
         timeout-minutes: 25
         working-directory: apps/macos
         env:
@@ -205,11 +189,7 @@ jobs:
           VOXCLIP_CAPTION_PYTHON: ${{ steps.py.outputs.python-path }}
           VOXCLIP_SCHEMA_PYTHON: ${{ steps.py.outputs.python-path }}
           VOXCLIP_REQUIRE_SCHEMA_PYTHON: "1"
-        # A step killed at its limit leaves its test process holding SwiftPM's lock; end it so this step doesn't wait it out.
-        run: |
-          pkill -f swiftpm-testing-helper || true
-          pkill -f VoxClipPackageTests || true
-          python3 scripts/test-watchdog.py --label caption-parity -- swift test --jobs 2 --filter CaptionParityTests
+        run: python3 scripts/test-watchdog.py --label caption-parity -- swift test --jobs 2 --filter CaptionParityTests
 
       # test-watchdog.py writes here only when a Swift test step hung: no output and no CPU for 6 min, or no output for
       # 20 min. See apps/macos/CONTRACTS.md for how to read it.
@@ -218,12 +198,47 @@ jobs:
         timeout-minutes: 5
         uses: actions/upload-artifact@v4
         with:
-          name: macos-swift-test-stacks
+          name: macos-swift-test-stacks${{ matrix.suite != 'media' && format('-{0}', matrix.suite) || '' }}
           path: ${{ runner.temp }}/voxclip-test-stacks
           if-no-files-found: ignore
           retention-days: 14
 
-      # Runs after a Swift test failure too, with the Release CLI built above.
+  macos-e2e:
+    name: macOS (Release CLI E2E)
+    runs-on: macos-26
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v5
+
+      - *require-macos-test-projects
+      - *detect-macos-projects
+
+      - *select-xcode
+      - *cache-swift-artifacts
+      - *resolve-swift-packages
+
+      # Whole-module Release compile errors show here within minutes; E2E, plan parity and caption parity
+      # use this binary. A failed build is rebuilt once with -debug-cycles, which names the declarations
+      # behind a compiler request cycle ("<unknown>:0: error: circular reference").
+      - &build-swift-release-cli
+        name: Build the Release CLI
+        id: release_cli
+        if: ${{ !cancelled() && steps.swift_resolve.outcome == 'success' }}
+        timeout-minutes: 30
+        working-directory: apps/macos
+        shell: bash
+        run: |
+          swift build -c release --jobs 2 --product voxclip-cli && exit 0
+          echo "::group::Release CLI rebuild with -debug-cycles"
+          swift build -c release --jobs 2 --product voxclip-cli -Xswiftc -Xfrontend -Xswiftc -debug-cycles > "$RUNNER_TEMP/release-cli-cycles.log" 2>&1 || true
+          grep -n -A 150 'CYCLE DETECTED' "$RUNNER_TEMP/release-cli-cycles.log" | head -n 1200 || tail -n 200 "$RUNNER_TEMP/release-cli-cycles.log"
+          echo "::endgroup::"
+          exit 1
+
+      - name: Release own-voice access boundary
+        if: ${{ !cancelled() && steps.release_cli.outcome == 'success' }}
+        run: python3 tools/voice-lab/check_release_boundary.py --bin-path "$(swift build --package-path apps/macos -c release --show-bin-path)"
+
       - name: Canonical macOS CLI E2E (Release)
         if: ${{ !cancelled() && steps.release_cli.outcome == 'success' }}
         # Most of this step is compiling every test target in Release before the E2E filter runs (about 22 minutes on hosted runners).
@@ -257,7 +272,21 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-      - name: Set up .NET 10
+  macos-dotnet:
+    name: macOS (.NET tests)
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - *require-macos-test-projects
+      - *detect-macos-projects
+
+      - *setup-macos-python
+      - *install-macos-python-deps
+
+      - &setup-macos-dotnet
+        name: Set up .NET 10
         if: ${{ !cancelled() && (steps.detect.outputs.core_tests == 'true' || steps.detect.outputs.media_tests == 'true') }}
         timeout-minutes: 5
         uses: actions/setup-dotnet@v5
@@ -275,15 +304,6 @@ jobs:
         run: |
           dotnet build tests/VoxClip.Core.Tests/VoxClip.Core.Tests.csproj -c Release -m:1 -nodeReuse:false -p:UseSharedCompilation=false
           dotnet test --project tests/VoxClip.Core.Tests/VoxClip.Core.Tests.csproj -c Release --no-build
-
-      - name: Replay the overlay proposal with the .NET CLI offline
-        if: ${{ !cancelled() && steps.detect.outputs.core_tests == 'true' }}
-        timeout-minutes: 5
-        working-directory: apps/windows
-        run: |
-          dotnet build src/VoxClip.Cli/VoxClip.Cli.csproj -c Release -m:1 -nodeReuse:false -p:UseSharedCompilation=false
-          VOXCLIP_CLI="$PWD/src/VoxClip.Cli/bin/Release/net10.0/voxclip-cli.dll" \
-            "${{ steps.py.outputs.python-path }}" ../../tools/schemas/test_harness_contract.py -k overlay_proposal
 
       # The Windows App's view models, layout, navigation and Home rules (VoxClip.App ViewModels and services built under
       # WIN_UI_TESTS). They need no Windows APIs; the two cases that need the ARM64 VM's native media skip themselves.
@@ -308,6 +328,35 @@ jobs:
         run: |
           dotnet build tests/VoxClip.Media.Tests/VoxClip.Media.Tests.csproj -c Release -m:1 -nodeReuse:false -p:UseSharedCompilation=false
           dotnet test --project tests/VoxClip.Media.Tests/VoxClip.Media.Tests.csproj -c Release --no-build --filter "Category!=RequiresFFmpeg&Category!=RequiresWindows"
+
+  macos-parity:
+    name: macOS (Swift and .NET parity)
+    runs-on: macos-26
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v5
+
+      - *require-macos-test-projects
+      - *detect-macos-projects
+
+      - *select-xcode
+      - *cache-swift-artifacts
+      - *resolve-swift-packages
+
+      - *setup-macos-python
+      - *install-macos-python-deps
+
+      - *setup-macos-dotnet
+      - *build-swift-release-cli
+
+      - name: Replay the overlay proposal with the .NET CLI offline
+        if: ${{ !cancelled() && steps.detect.outputs.core_tests == 'true' }}
+        timeout-minutes: 5
+        working-directory: apps/windows
+        run: |
+          dotnet build src/VoxClip.Cli/VoxClip.Cli.csproj -c Release -m:1 -nodeReuse:false -p:UseSharedCompilation=false
+          VOXCLIP_CLI="$PWD/src/VoxClip.Cli/bin/Release/net10.0/voxclip-cli.dll" \
+            "${{ steps.py.outputs.python-path }}" ../../tools/schemas/test_harness_contract.py -k overlay_proposal
 
       - name: Shared project plan parity
         if: ${{ !cancelled() && steps.release_cli.outcome == 'success' && steps.detect.outputs.media_tests == 'true' }}
@@ -337,6 +386,28 @@ jobs:
           path: ${{ runner.temp }}/caption-parity/diff
           if-no-files-found: warn
           retention-days: 7
+
+  macos-release:
+    name: macOS (bundle and recorder)
+    runs-on: macos-26
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v5
+
+      - *require-macos-test-projects
+      - *detect-macos-projects
+
+      - *select-xcode
+
+      - name: Release accent asset catalog (actool)
+        if: steps.detect.outputs.swift == 'true'
+        timeout-minutes: 5
+        shell: bash
+        run: python3 apps/macos/scripts/test_release.py -k asset_catalog
+
+      - *cache-swift-artifacts
+      - *resolve-swift-packages
+      - *build-swift-debug
 
       - name: Build and test the standalone window recorder
         if: ${{ !cancelled() }}
@@ -383,22 +454,24 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  windows:
-    name: Windows (.NET tests, WinUI x64 + arm64)
+  windows-native:
+    name: Windows (native media and CLI E2E)
     needs: hevc-fixture
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
 
-      - name: Require integrated Windows test inputs
+      - &require-windows-test-inputs
+        name: Require integrated Windows test inputs
         shell: bash
         run: |
           for file in apps/windows/tests/VoxClip.Core.Tests/VoxClip.Core.Tests.csproj apps/windows/tests/VoxClip.Media.Tests/VoxClip.Media.Tests.csproj apps/windows/src/VoxClip.Cli/VoxClip.Cli.csproj apps/windows/tests/VoxClip.Media.Tests/generate-fixtures.sh apps/windows/build/Fetch-Ffmpeg.ps1 shared/fixtures/media/index.json; do
             test -f "$file" || { echo "::error file=$file::Required native or CLI test input is missing"; exit 1; }
           done
 
-      - name: Detect projects
+      - &detect-windows-projects
+        name: Detect projects
         id: detect
         shell: bash
         run: |
@@ -411,48 +484,41 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
-      - name: Set up .NET 10
+      - &setup-windows-dotnet
+        name: Set up .NET 10
         if: steps.detect.outputs.core_tests == 'true' || steps.detect.outputs.media_tests == 'true' || steps.detect.outputs.app == 'true' || steps.detect.outputs.cli == 'true'
         uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "10.0.402"
 
-      - name: Set up Python for schema and image checks
+      - &setup-windows-python
+        name: Set up Python for schema and image checks
         id: py
         if: steps.detect.outputs.core_tests == 'true' || steps.detect.outputs.media_tests == 'true'
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
 
-      - name: Install pinned schema and image comparison prerequisites
+      - &install-windows-python-deps
+        name: Install pinned schema and image comparison prerequisites
         if: steps.detect.outputs.core_tests == 'true' || steps.detect.outputs.media_tests == 'true'
         shell: bash
         run: |
           python -m pip install "jsonschema==4.26.0" "numpy==2.5.4"
           python -I -c 'import jsonschema, numpy'
 
-      - name: .NET core tests
-        if: steps.detect.outputs.core_tests == 'true'
-        shell: bash
-        working-directory: apps/windows
-        env:
-          VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
-          VOXCLIP_SCHEMA_PYTHON: ${{ steps.py.outputs.python-path }}
-          VOXCLIP_REQUIRE_SCHEMA_PYTHON: "1"
-        run: |
-          dotnet build tests/VoxClip.Core.Tests/VoxClip.Core.Tests.csproj -c Release -m:1 -nodeReuse:false -p:UseSharedCompilation=false
-          dotnet test --project tests/VoxClip.Core.Tests/VoxClip.Core.Tests.csproj -c Release --no-build
-
       # BtbN prunes its dated autobuilds after about two weeks, so the pinned test-only archive is cached by its pin
       # (Fetch-Ffmpeg.ps1 skips the download when the archive is present and always checks its SHA-256).
-      - name: Cache pinned test-only FFmpeg tools
+      - &cache-windows-test-ffmpeg
+        name: Cache pinned test-only FFmpeg tools
         if: steps.detect.outputs.media_tests == 'true'
         uses: actions/cache@v4
         with:
           path: apps/windows/build/.cache/ffmpeg/win-x64/test-tools.zip
           key: ffmpeg-test-tools-win-x64-${{ hashFiles('apps/windows/build/ffmpeg.json') }}
 
-      - name: Fetch pinned test-only FFmpeg tools
+      - &fetch-windows-test-ffmpeg
+        name: Fetch pinned test-only FFmpeg tools
         if: steps.detect.outputs.media_tests == 'true'
         shell: pwsh
         run: apps/windows/build/Fetch-Ffmpeg.ps1 -RuntimeIdentifier win-x64 -TestTools
@@ -584,6 +650,34 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  windows:
+    name: Windows (.NET tests, WinUI x64 + arm64)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+
+      - *require-windows-test-inputs
+      - *detect-windows-projects
+      - *setup-windows-dotnet
+      - *setup-windows-python
+      - *install-windows-python-deps
+
+      - name: .NET core tests
+        if: steps.detect.outputs.core_tests == 'true'
+        shell: bash
+        working-directory: apps/windows
+        env:
+          VOXCLIP_SHARED_DIR: ${{ github.workspace }}/shared
+          VOXCLIP_SCHEMA_PYTHON: ${{ steps.py.outputs.python-path }}
+          VOXCLIP_REQUIRE_SCHEMA_PYTHON: "1"
+        run: |
+          dotnet build tests/VoxClip.Core.Tests/VoxClip.Core.Tests.csproj -c Release -m:1 -nodeReuse:false -p:UseSharedCompilation=false
+          dotnet test --project tests/VoxClip.Core.Tests/VoxClip.Core.Tests.csproj -c Release --no-build
+
+      - *cache-windows-test-ffmpeg
+      - *fetch-windows-test-ffmpeg
+
       - name: Build WinUI app (win-x64)
         if: ${{ !cancelled() && steps.detect.outputs.app == 'true' }}
         shell: bash
@@ -668,7 +762,7 @@ jobs:
           retention-days: 14
 
       - name: Build CLI
-        if: steps.detect.outputs.cli == 'true' && steps.detect.outputs.media_tests != 'true'
+        if: steps.detect.outputs.cli == 'true'
         shell: bash
         working-directory: apps/windows
         run: dotnet build src/VoxClip.Cli/VoxClip.Cli.csproj -c Release -m:1 -nodeReuse:false -p:UseSharedCompilation=false
@@ -709,9 +803,10 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+
   e2e-parity:
     name: macOS and Windows CLI E2E parity
-    needs: [macos, windows]
+    needs: [macos-e2e, windows-native]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
