@@ -5,7 +5,10 @@
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="VoxClip" />
     <InternalsVisibleTo Include="VoxClip.Media.Tests" />
+    <InternalsVisibleTo Include="VoxClip.Ui.Tests" />
+    <InternalsVisibleTo Include="VoxClip.WinCheck" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../VoxClip.Core/VoxClip.Core.csproj" />

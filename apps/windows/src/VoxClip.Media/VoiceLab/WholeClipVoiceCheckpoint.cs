@@ -62,12 +62,15 @@ public static class WholeClipVoiceCheckpoint
         return new(draft, ids, spent) { Recovery = info };
     }
 
-    public static SavedWholeClipVoice? ReadLatest(string paidRoot, string projectId, string baseKey)
+    public static SavedWholeClipVoice? ReadLatest(string paidRoot, string projectId, string baseKey) =>
+        ReadNewestFirst(paidRoot, projectId, baseKey).FirstOrDefault();
+
+    internal static IEnumerable<SavedWholeClipVoice> ReadNewestFirst(string paidRoot, string projectId, string baseKey)
     {
         var folder = Folder(paidRoot, projectId, baseKey, false);
-        if (!Directory.Exists(folder)) return null;
-        var draft = new DirectoryInfo(folder).EnumerateFiles("*.draft").MaxBy(file => file.LastWriteTimeUtc);
-        return draft is null ? null : Read(paidRoot, projectId, baseKey, Path.GetFileNameWithoutExtension(draft.Name));
+        if (!Directory.Exists(folder)) yield break;
+        foreach (var draft in new DirectoryInfo(folder).EnumerateFiles("*.draft").OrderByDescending(file => file.LastWriteTimeUtc))
+            if (Read(paidRoot, projectId, baseKey, Path.GetFileNameWithoutExtension(draft.Name)) is { } saved) yield return saved;
     }
 
     public static void Keep(string paidRoot, SavedWholeClipVoice saved)

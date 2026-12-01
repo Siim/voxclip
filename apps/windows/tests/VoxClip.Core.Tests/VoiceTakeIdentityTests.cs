@@ -367,6 +367,35 @@ public sealed class VoiceTakeIdentitySessionTests
         finally { Directory.Delete(root, true); }
     }
 
+    [Fact]
+    public async Task WholeClipRestoreSkipsNewerLegacyCheckpointWithDifferentCutPlan()
+    {
+        var (inactive, active, row) = SharedKeyCase();
+        var (scope, _) = Scope(row["scope"]!);
+        var basis = LengthenForWholeClip(inactive);
+        var root = Directory.CreateTempSubdirectory("voxclip-whole-clip-identity-").FullName;
+        try
+        {
+            using var session = new RewriteSession(new EditorViewModel(basis), 0, 1, Envelope(), null, scope: scope);
+            var selection = await SelectWholeClipAsync(session);
+            var older = Assert.IsType<WholeClipVoiceRecovery>(selection.LegacyRecovery);
+            WriteWholeClipCheckpoint(root, selection.Edited, older);
+            var olderPath = Assert.Single(Directory.GetFiles(root, "*.draft", SearchOption.AllDirectories));
+            File.SetLastWriteTimeUtc(olderPath, DateTime.UtcNow.AddMinutes(-1));
+            var newer = older with { Identity = RewriteSession.WholeClipHash("different cut plan") };
+            WriteWholeClipCheckpoint(root, LengthenForWholeClip(active), newer);
+            var newerPath = Assert.Single(Directory.GetFiles(root, "*.draft", SearchOption.AllDirectories), path => path != olderPath);
+            var newerContents = File.ReadAllBytes(newerPath);
+
+            ConfigureWholeClipRecovery(session, root);
+            await session.RestoreWholeClipAsync();
+
+            Assert.Equal(older, session.WholeClipVoice?.Recovery);
+            Assert.Equal(newerContents, File.ReadAllBytes(newerPath));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     private static Project LengthenForWholeClip(Project project)
     {
         const double extra = WholeClipExtraSeconds;
@@ -399,7 +428,7 @@ public sealed class VoiceTakeIdentitySessionTests
 
     private static void ConfigureWholeClipRecovery(RewriteSession session, string root) =>
         session.ConfigureWholeClip((_, _, _) => throw new InvalidOperationException("No paid work should be sent."),
-            (id, key) => WholeClipVoiceCheckpoint.ReadLatest(root, id, key), _ => { }, (_, _, _, _) => Task.CompletedTask);
+            (id, key) => WholeClipVoiceCheckpoint.ReadNewestFirst(root, id, key), _ => { }, (_, _, _, _) => Task.CompletedTask);
 
     private static void WriteWholeClipCheckpoint(string root, Project edited, WholeClipVoiceRecovery info)
     {
