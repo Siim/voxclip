@@ -1042,15 +1042,58 @@ VoxClip sends no analytics, crash reports or usage pings. The only network reque
 
 ## 12. Continuous integration
 
+### 12.1 Local merge gate
+
+Run `tools/ci-local.sh` from a clean checkout on an Apple silicon Mac with Xcode
+and the macOS 26 SDK or newer, the pinned .NET 10 SDK, Python 3 and Node 22 or
+newer with npm. It sets up a temporary Python environment unless
+`VOXCLIP_CI_PYTHON` points to a prepared interpreter. The script shares builds
+between lanes, runs independent checks in parallel, prints the results and log
+directory, and exits nonzero if any lane fails.
+
+Merge after a full run prints `LOCAL CI OK <sha>` for the commit being merged and
+the hosted **Shared fixtures and repo hygiene** and **Windows (.NET tests, WinUI
+x64 + arm64)** checks pass. Use `tools/ci-local.sh --list` to see the lanes and
+`tools/ci-local.sh --only <lane>` to run one with its prerequisites. A single-lane
+run does not satisfy the merge gate.
+
+| Local lanes | Coverage |
+|---|---|
+| `python-setup`, `swift-debug-build`, `swift-release-build`, `dotnet-build` | Shared test prerequisites and builds |
+| `swift-core`, `swift-app`, `swift-media`, `swift-caption` | Swift Core, headless app, Media and caption golden tests |
+| `dotnet-core`, `dotnet-media`, `dotnet-ui` | Portable .NET Core, Media and WinUI view-model tests |
+| `macos-e2e`, `harness`, `plan-parity`, `caption-parity` | Ten macOS Release CLI E2E reports, offline harness replay, and Swift/C# plan and caption comparisons |
+| `hygiene`, `recorder`, `hevc-fixture`, `release-checks`, `release-boundary`, `release-bundle` | Fixture and repo checks, standalone recorder tests, Windows Main 10 fixture generation and verification, and macOS release safety, access and licence checks |
+
+Only hosted CI checks the macOS 26 runner with its Xcode 26 toolchain, builds
+WinUI for x64 and arm64 and checks the shipping assemblies, and launches the
+Windows editor on a hosted desktop. It also runs the native Windows media and
+CLI E2E suites and compares their reports with those from the hosted macOS CLI.
+The local gate cannot replace those results.
+
+### 12.2 Hosted jobs
+
 `.github/workflows/ci.yml` runs on every push to `main`, every pull request and on manual dispatch. The current projects and native fixtures are required; a missing native or Python prerequisite fails the corresponding job.
 
 | Job | Runner | Steps |
 |---|---|---|
-| `macos` | `macos-26` (arm64), newest Xcode on the image | release accent asset catalog check (`test_release.py -k asset_catalog`, actool only); diagnostic VideoToolbox encoder probe (`tools/ci/macos-encoder-probe.swift`: CPUs, memory, OS, SDK, encoder list and timed hardware-required and software H.264 encodes; never fails the job); `swift build` with two compile jobs, then the Release `voxclip-cli` (rebuilt once with `-debug-cycles` if it fails); separate Core (`--filter VoxClipCoreTests`), Media (`--filter VoxClipMediaTests --skip CaptionParityTests`) and `CaptionParityTests` `swift test` steps, each running whenever the debug build succeeded; selected Release CLI E2E writes and uploads ten reports; Core and non-FFmpeg/non-Windows Media tests with one .NET compile job; the win-ui view-model tests (`tests/VoxClip.Core.Tests/Tracks/win-ui/VoxClip.Ui.Tests.csproj`, `WIN_UI_TESTS`; two VM-only cases skip); pinned `jsonschema` and `numpy`, strict caption Python cross-check, Swift/C# caption parity, shared project plan parity, and uploaded caption diff artifacts. Every step after setup has its own timeout, and the 195-minute job limit is their sum plus about five minutes of setup, including the standalone recorder’s three-minute budget. The standalone recorder builds with Swift type-check diagnostics and runs its tests after the app steps with `!cancelled()`. Two release-gate steps follow it, also with `!cancelled()`: the whole offline `test_release.py` suite (signing, notarization, GitHub and Swift are mocked; only the catalogue check runs the real actool), then, when the debug build succeeded, an ad-hoc `./bundle.sh` that applies the SDK pin, tracked-resource, asset-catalogue, `nm`/`otool` licence and entitlement gates to the real bundle, followed by the release-only framework notice gate on that bundle. Neither needs a signing identity, notary profile or network. The E2E, .NET and parity steps also run after a failed Swift step unless the run is cancelled; E2E and both parity steps need the Release CLI, and the uploads stay on `always()` |
-| `hevc-fixture` | `macos-26` (arm64) | AVFoundation/VideoToolbox generates the test-only 640×360 Main 10, two-audio MP4; AVFoundation/CoreMedia verifies its `hvc1` profile, ten-bit format, 120 frames, duration and decoded audio without `ffprobe`; uploads it for Windows; never changes the six canonical media files |
-| `windows` | `windows-latest` | pinned, test-only LGPL FFmpeg tools generate native fixtures; the prepared HEVC file is checked again; strict Core schema, Media native and ten CLI E2E cases run with a built CLI and six test DLLs copied beside it; native logs and structured E2E reports are uploaded; WinUI x64 and arm64 builds use one compile job |
-| `e2e-parity` | `ubuntu-latest` | downloads both structured report artifacts and compares exactly ten case IDs with `tools/parity/compare_e2e.py` |
+| `macos` | `macos-26` (arm64), newest Xcode on the image | Four independent Swift jobs run Core with offline harness replay, the headless app suite, Media without caption parity, and caption golden tests. Media also probes VideoToolbox encoders for diagnostics. Each job can upload stacks if its Swift test hangs. |
+| `macos-e2e` | `macos-26` (arm64) | Builds the Release CLI, checks the own-voice access boundary, and validates and uploads ten structured CLI E2E reports. |
+| `macos-dotnet` | `macos-26` (arm64) | Runs .NET Core, portable Media and WinUI view-model tests. |
+| `macos-parity` | `macos-26` (arm64) | Builds both CLIs, replays the .NET overlay proposal offline, checks shared plan and caption parity, and uploads caption differences. |
+| `macos-release` | `macos-26` (arm64) | Checks release accents with `actool`, builds and tests the standalone recorder, tests mocked signing and notarization, and checks licences, entitlements and framework notices on an ad-hoc bundle. |
+| `hevc-fixture` | `macos-26` (arm64) | Generates and verifies the test-only 640×360 Main 10 MP4 with two audio tracks. Uploads it for `windows-native` without changing the six canonical media files. |
+| `windows` | `windows-latest` | Runs strict .NET Core schema tests, builds the CLI and WinUI for x64 and arm64, checks shipping assemblies, and runs an Editor smoke test on the hosted desktop. |
+| `windows-native` | `windows-latest` | Checks the prepared Main 10 file again and uses pinned, test-only LGPL FFmpeg tools to generate the other native fixtures. Runs strict native Media and ten CLI E2E cases, then uploads logs and reports. |
+| `e2e-parity` | `ubuntu-latest` | Waits for `macos-e2e` and `windows-native`, then compares the ten case IDs in their report artifacts with `tools/parity/compare_e2e.py`. |
 | `fixtures` | `ubuntu-latest` | regenerate the editing fixtures with the generator's `generate` script (`npm --prefix tools/fixtures/editing run generate`; it also deletes stale fixtures) when the VoxConvo reference is available (vendored `tools/fixtures/editing/reference/*.ts`), then `git diff --exit-code` and no untracked files; without the reference, only check that every editing fixture parses and carries `"schema": "voxclip-editing-fixture/1"`; the same regenerate-and-diff for `tools/fixtures/llm` when present; caption style check (`python3 tools/captions/check_styles.py`); project and settings validation (`python3 tools/schemas/validate.py`, every `shared/fixtures/projects/*.voxclip` against `project.schema.json`); design-token regeneration check (`npm --prefix tools/design run generate`); version check (`tools/release/check-version.sh`); JSON validity of `shared/` (`*.json` and `*.voxclip`); secret-pattern/env-file/ASCII scan of tracked files with `!cancelled()`; tracked `doc/media/` budgets; pinned Pillow media unit tests (FFmpeg-dependent render tests skip when tools are absent on hosted runners); offline static-site build/tests including CSS-variable references and release-media fetching tests. Each new launch-tooling step uses `!cancelled()` so earlier failures do not hide it |
+
+The hosted macOS jobs run in parallel as a backstop, with the Swift binary
+artifact cache and the existing per-step timeouts. Separating strict native media
+into `windows-native` keeps the Main 10 coverage without making the Windows merge
+check wait for an available macOS runner. A missing Main 10 fixture still fails
+or blocks the dependent native-media and CLI comparison jobs; they do not pass
+with the fixture missing.
 
 The fixtures job also runs every `tools/fixtures/voice-lab/generate*.py` with the
 existing NumPy 2.5.4 pin and rejects any tracked or untracked output drift,
