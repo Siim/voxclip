@@ -59,7 +59,7 @@ public sealed partial class EditorPage
             var pictureIdentity = selection.Identity;
             if (selection.Intent == WholeClipIntent.RedoLipSync && saved is not null && rendered is not null &&
                 !pictureRun.HasAttempt(pictureIdentity, saved, rendered, model, fps))
-                pictureIdentity = selection.PictureIdentityFallbacks().FirstOrDefault(identity => pictureRun.HasAttempt(identity, saved, rendered, model, fps))
+                pictureIdentity = selection.PictureIdentityFallbacks(saved.Recovery).FirstOrDefault(identity => pictureRun.HasAttempt(identity, saved, rendered, model, fps))
                     ?? pictureIdentity;
             var picture = await pictureRun.PriceAsync(selection.Plan, pictureIdentity, saved, rendered, model, fps, ct);
             if (picture.Price > 0 && services.FrameFaces is null)

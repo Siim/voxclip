@@ -99,19 +99,20 @@ public sealed class VoiceTakeIdentityTests
         var root = Cases.Value;
         Assert.Equal(new[] { "schema", "caseCount", "project", "base", "cases", "sharedKeyCase" }, root.Select(pair => pair.Key));
         Assert.Equal("voxclip-voice-take-identity/1", root["schema"]!.GetValue<string>());
-        Assert.Equal(37, root["caseCount"]!.GetValue<int>());
-        Assert.Equal(37, Rows("cases").Count());
-        Assert.Equal(37, Rows("cases").Select(row => row["id"]!.GetValue<string>()).Distinct().Count());
+        Assert.Equal(39, root["caseCount"]!.GetValue<int>());
+        Assert.Equal(39, Rows("cases").Count());
+        Assert.Equal(39, Rows("cases").Select(row => row["id"]!.GetValue<string>()).Distinct().Count());
     }
 
     [Fact]
     public void EveryCaseKeepsOrChangesWhatTakesAreMadeFrom()
     {
-        var baseline = Project(Rows("base"));
         foreach (var row in Rows("cases"))
         {
             var id = row["id"]!.GetValue<string>();
-            var changed = Project(Rows("base").Concat(row["set"]!.AsArray().Select(set => set!)));
+            var before = Rows("base").Concat(row["before"]?.AsArray().Select(set => set!) ?? []);
+            var baseline = Project(before);
+            var changed = Project(before.Concat(row["set"]!.AsArray().Select(set => set!)));
             var (scope, enclosing) = Scope(row["scope"]!);
             var sameIdentity = ProjectVoiceTakeIdentity.IdentityKey(baseline, scope, enclosing) == ProjectVoiceTakeIdentity.IdentityKey(changed, scope, enclosing);
             Assert.True(sameIdentity == row["sameIdentity"]!.GetValue<bool>(), id + ": " + row["why"]!.GetValue<string>());
@@ -310,7 +311,7 @@ public sealed class VoiceTakeIdentitySessionTests
         var (inactive, active, row) = SharedKeyCase();
         var (scope, enclosing) = Scope(row["scope"]!);
         Assert.Equal(row["windowsLegacyCheckpointBaseKey"]!.GetValue<string>(),
-            RewriteSession.WholeClipHash(ProjectVoiceTakeIdentity.IdentityKey(active, scope, enclosing)));
+            RewriteSession.WholeClipHash(ProjectVoiceTakeIdentity.Key(ProjectVoiceTakeIdentity.Of(active, scope, enclosing))));
         var basis = LengthenForWholeClip(inactive);
         var root = Directory.CreateTempSubdirectory("voxclip-whole-clip-identity-").FullName;
         try
@@ -318,7 +319,7 @@ public sealed class VoiceTakeIdentitySessionTests
             using var session = new RewriteSession(new EditorViewModel(basis), 0, 1, Envelope(), null, scope: scope);
             var selection = await SelectWholeClipAsync(session);
             var legacy = Assert.IsType<WholeClipVoiceRecovery>(selection.LegacyRecovery);
-            var oldBaseKey = RewriteSession.WholeClipHash(ProjectVoiceTakeIdentity.IdentityKey(LengthenForWholeClip(active), scope, enclosing));
+            var oldBaseKey = RewriteSession.WholeClipHash(ProjectVoiceTakeIdentity.Key(ProjectVoiceTakeIdentity.Of(LengthenForWholeClip(active), scope, enclosing)));
             Assert.Equal(oldBaseKey, legacy.BaseKey);
             Assert.NotEqual(selection.Recovery.BaseKey, legacy.BaseKey);
             var info = storedKey switch { "active" => selection.Recovery, "legacy" => legacy, _ => legacy with { BaseKey = new string('b', 64) } };
@@ -363,6 +364,42 @@ public sealed class VoiceTakeIdentitySessionTests
             Assert.Equal("No unused whole-clip voice matches this clip as edited.", reopened.WholeClipStatus);
             Assert.Equal(checkpoint, Assert.Single(Directory.GetFiles(root, "*.draft", SearchOption.AllDirectories)));
             Assert.Equal(contents, File.ReadAllBytes(checkpoint));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Fact]
+    public async Task RawEdgeCheckpointRecoversOnlyWhenTheClippedPlanStillMatches()
+    {
+        var root = Directory.CreateTempSubdirectory("voxclip-whole-clip-identity-").FullName;
+        try
+        {
+            var rows = Rows("cases").Where(row => row["id"]!.GetValue<string>().StartsWith("cut-edge-clipped-to-", StringComparison.Ordinal)).ToArray();
+            var (scope, enclosing) = Scope(rows[0]["scope"]!);
+            var before = Rows("base").Concat(rows[0]["before"]!.AsArray().Select(set => set!)).ToArray();
+            var paid = LengthenForWholeClip(Project(before));
+            var oldInputs = ProjectVoiceTakeIdentity.RewriteInputs(paid, scope, enclosing);
+            var oldIdentity = ProjectVoiceTakeIdentity.Key(oldInputs with
+                { VoiceLab = oldInputs.VoiceLab with { CleanAudio = paid.VoiceLab.CleanAudio ?? new(VoiceLabCleanAudioMode.Off, null, null) } });
+            var info = new WholeClipVoiceRecovery(RewriteSession.WholeClipHash($"whole-clip-base/2\n{oldIdentity}"),
+                RewriteSession.WholeClipHash("paid voice"), scope.ClipId!, Guid.NewGuid().ToString("D"), "Paid voice");
+            WriteWholeClipCheckpoint(root, paid, info);
+
+            var recovered = new List<(bool Restore, bool BeforePricing)>();
+            foreach (var row in rows)
+            {
+                var changed = LengthenForWholeClip(Project(before.Concat(row["set"]!.AsArray().Select(set => set!))));
+                using var reopened = new RewriteSession(new EditorViewModel(changed), 2, 6, Envelope(), null, scope: scope);
+                ConfigureWholeClipRecovery(reopened, root);
+                await reopened.RestoreWholeClipAsync();
+                var currentIdentity = ProjectVoiceTakeIdentity.IdentityKey(changed, scope, enclosing);
+                var recovery = info with { BaseKey = RewriteSession.WholeClipHash($"whole-clip-base/2\n{currentIdentity}") };
+                var selection = new WholeClipSelection(changed, null, recovery, 0, []);
+                recovered.Add((reopened.WholeClipVoice is not null, selection.ReadCheckpoint(root) is not null));
+            }
+            var expected = rows.Select(row => row["sameIdentity"]!.GetValue<bool>()).Select(same => (same, same));
+            Assert.Equal(expected, recovered);
+            Assert.Equal(info, WholeClipVoiceCheckpoint.Read(root, paid.Id, info.BaseKey, info.Identity)?.Recovery);
         }
         finally { Directory.Delete(root, true); }
     }

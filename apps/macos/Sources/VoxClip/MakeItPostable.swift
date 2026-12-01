@@ -122,7 +122,7 @@ struct MakeItRewriteOutcome: Equatable {
 }
 
 struct MakeItPaidVoice {
-    let inputs: Project
+    let inputs: VoiceTakeIdentity
     let outcome: MakeItRewriteOutcome
 }
 
@@ -1210,10 +1210,10 @@ extension EditorModel {
         return row
     }
 
-    func makeItVoiceInputs(_ scope: RewriteScope, clipID: String) -> Project {
+    func makeItVoiceInputs(_ scope: RewriteScope, clipID: String) -> VoiceTakeIdentity {
         var inputs = project.voiceTakeIdentity(scope: scope, enclosingClipID: clipID)
-        inputs.voiceLab.segments.removeAll { !$0.enabled }
-        inputs.edits.clips = project.edits.clips.filter { $0.id == clipID }.map { clip in
+        inputs.inputs.voiceLab.segments.removeAll { !$0.enabled }
+        inputs.inputs.edits.clips = project.edits.clips.filter { $0.id == clipID }.map { clip in
             ClipRange(id: clip.id, startWordId: clip.startWordId, endWordId: clip.endWordId, parts: clip.parts, kind: clip.kind)
         }
         return inputs

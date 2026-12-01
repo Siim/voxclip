@@ -268,8 +268,17 @@ internal sealed partial class RewriteSession
         foreach (var generation in generationWindows.ToArray()) await generation.ChooseVoiceAsync(id);
     }
 
-    internal string TakeSendLine => RewriteGeneration.SendLine + string.Concat(generationWindows.Select((window, index) =>
-        window.NextPace is { } pace && pace != 1 ? " Phrase " + (index + 1) + " at " + pace.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "× pace." : ""));
+    internal string TakeSendLine
+    {
+        get
+        {
+            var priced = PricedWindows;
+            return RewriteGeneration.SendLine + string.Concat(generationWindows.Select((window, index) =>
+                priced.Contains(window) && window.NextPace is { } pace && pace != 1
+                    ? " Phrase " + (index + 1) + " at " + pace.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "× pace."
+                    : ""));
+        }
+    }
 
     private IEnumerable<RewriteGeneration> IncludedWindows => generationWindows.Where(window => !window.LeftOut);
     /// <summary>The phrases a price and a run cover: included phrases not settled as blocked, in order.</summary>

@@ -10,22 +10,41 @@ internal enum WholeClipIntent { Revoice, RedoVoice, RedoLipSync }
 
 internal sealed record WholeClipSelection(Project Edited, WholeClipRevoicePlan? Plan, WholeClipVoiceRecovery Recovery,
     int Revision, IReadOnlyList<EditOperation> Operations, WholeClipIntent Intent = WholeClipIntent.Revoice, WholeClipRevoiceRecord? Kept = null,
-    WholeClipVoiceRecovery? LegacyRecovery = null)
+    WholeClipVoiceRecovery? LegacyRecovery = null, WholeClipVoiceRecovery? RawEdgeRecovery = null, Project? RecoveryBasis = null)
 {
     internal string ClipId => Recovery.ClipId;
     internal string RecordId => Recovery.RecordId;
     internal string Identity => Recovery.Identity;
-    internal SavedWholeClipVoice? ReadCheckpoint(string paidRoot) =>
-        WholeClipVoiceCheckpoint.Read(paidRoot, Edited.Id, Recovery.BaseKey, Identity) ??
-        (LegacyRecovery is { } legacy ? WholeClipVoiceCheckpoint.Read(paidRoot, Edited.Id, legacy.BaseKey, legacy.Identity) : null);
+    internal SavedWholeClipVoice? ReadCheckpoint(string paidRoot)
+    {
+        if (WholeClipVoiceCheckpoint.Read(paidRoot, Edited.Id, Recovery.BaseKey, Identity) is { } current) return current;
+        if (RawEdgeRecovery is { } raw && WholeClipVoiceCheckpoint.Read(paidRoot, Edited.Id, raw.BaseKey, raw.Identity) is { } saved &&
+            RewriteSession.MatchesWholeClipCutPlan(Edited, saved.Draft, WholeClipRevoice.OutputScope(ClipId).ClipId)) return saved;
+        if (LegacyRecovery is { } legacy && WholeClipVoiceCheckpoint.Read(paidRoot, Edited.Id, legacy.BaseKey, legacy.Identity) is { } old) return old;
+        var basis = RecoveryBasis ?? Edited;
+        if (basis.Edits.CutEdges is not { Count: > 0 }) return null;
+        foreach (var candidate in WholeClipVoiceCheckpoint.ReadNewestFirst(paidRoot, Edited.Id, null))
+        {
+            if (candidate.Recovery is not { } info || info.RecordId != RecordId ||
+                info.BaseKey == Recovery.BaseKey || info.BaseKey == RawEdgeRecovery?.BaseKey || info.BaseKey == LegacyRecovery?.BaseKey) continue;
+            var previousIdentity = Intent == WholeClipIntent.RedoLipSync && Kept is { } kept
+                ? PictureRedoIdentity(kept.Id, info.BaseKey, Intent.ToString()) : Identity;
+            if (info.Identity == previousIdentity && RewriteSession.MatchesRawEdgeBaseKey(basis, ClipId, candidate) &&
+                RewriteSession.MatchesWholeClipCutPlan(Edited, candidate.Draft, WholeClipRevoice.OutputScope(ClipId).ClipId)) return candidate;
+        }
+        return null;
+    }
 
-    internal IEnumerable<string> PictureIdentityFallbacks()
+    internal IEnumerable<string> PictureIdentityFallbacks(WholeClipVoiceRecovery? savedRecovery = null)
     {
         if (Intent != WholeClipIntent.RedoLipSync || Kept is not { } kept) yield break;
         yield return PictureRedoIdentity(kept.Id, Recovery.BaseKey, "Sharper");
-        if (LegacyRecovery is not { } legacy) yield break;
-        yield return legacy.Identity;
-        yield return PictureRedoIdentity(kept.Id, legacy.BaseKey, "Sharper");
+        foreach (var prior in new[] { RawEdgeRecovery, LegacyRecovery, savedRecovery }.OfType<WholeClipVoiceRecovery>().DistinctBy(info => info.BaseKey))
+        {
+            if (prior.BaseKey == Recovery.BaseKey) continue;
+            yield return PictureRedoIdentity(kept.Id, prior.BaseKey, Intent.ToString());
+            yield return PictureRedoIdentity(kept.Id, prior.BaseKey, "Sharper");
+        }
     }
 
     internal static string PictureRedoIdentity(string keptId, string baseKey, string intent) =>
@@ -39,7 +58,7 @@ internal sealed partial class RewriteSession
 {
     private Func<WholeClipSelection, WholeClipLipsync, CancellationToken, Task<WholeClipOffer>>? wholeClipPrice;
     private Func<Project, string, bool, CancellationToken, Task>? wholeClipPreview;
-    private Func<string, string, IEnumerable<SavedWholeClipVoice>>? wholeClipRestore;
+    private Func<string, string?, IEnumerable<SavedWholeClipVoice>>? wholeClipRestore;
     private Action<string>? wholeClipValidateUse;
     private CancellationTokenSource? wholeClipWork;
     private readonly VoiceLabDispatchGate wholeClipGate = new();
@@ -113,8 +132,22 @@ internal sealed partial class RewriteSession
         return WholeClipHash(ProjectVoiceTakeIdentity.Key(inputs with { VoiceLab = inputs.VoiceLab with { CleanAudio = audio } }));
     }
 
+    private static string WholeClipRawEdgeBaseKey(Project project, string clipId)
+    {
+        var id = WholeClipRevoice.OutputScope(clipId).ClipId;
+        var inputs = ProjectVoiceTakeIdentity.Of(project, id is null ? RewriteScope.FullTake : RewriteScope.Clip(id), id);
+        return WholeClipHash($"whole-clip-base/2\n{ProjectVoiceTakeIdentity.Key(inputs)}");
+    }
+
+    internal static bool MatchesRawEdgeBaseKey(Project basis, string clipId, SavedWholeClipVoice saved)
+    {
+        if (saved.Recovery is not { } info || info.ClipId != clipId) return false;
+        var previous = basis with { Edits = basis.Edits with { CutEdges = saved.Draft.Edits.CutEdges } };
+        return info.BaseKey == WholeClipRawEdgeBaseKey(previous, clipId);
+    }
+
     internal void ConfigureWholeClip(Func<WholeClipSelection, WholeClipLipsync, CancellationToken, Task<WholeClipOffer>> price,
-        Func<string, string, IEnumerable<SavedWholeClipVoice>> restore, Action<string> validateUse, Func<Project, string, bool, CancellationToken, Task> preview)
+        Func<string, string?, IEnumerable<SavedWholeClipVoice>> restore, Action<string> validateUse, Func<Project, string, bool, CancellationToken, Task> preview)
     {
         wholeClipPrice = price;
         wholeClipRestore = restore;
@@ -170,9 +203,8 @@ internal sealed partial class RewriteSession
         var selection = wholeClipSelection;
         var basis = Editor.Project;
         var baseKey = WholeClipBaseKey(basis, clipId);
-        WholeClipVoiceRecovery? Legacy(WholeClipVoiceRecovery recovery, string? pictureId = null)
+        WholeClipVoiceRecovery? Prior(WholeClipVoiceRecovery recovery, string oldBaseKey, string? pictureId = null)
         {
-            var oldBaseKey = WholeClipLegacyBaseKey(basis, clipId);
             return oldBaseKey == baseKey ? null : recovery with { BaseKey = oldBaseKey,
                 Identity = pictureId is null ? recovery.Identity : WholeClipSelection.PictureRedoIdentity(pictureId, oldBaseKey, intent.ToString()) };
         }
@@ -181,7 +213,8 @@ internal sealed partial class RewriteSession
             if (kept is null) return null;
             var recovery = new WholeClipVoiceRecovery(baseKey, WholeClipSelection.PictureRedoIdentity(kept.Id, baseKey, intent.ToString()),
                 clipId, kept.ConsentRecordId, kept.Script);
-            selection = new(basis, null, recovery, revision, [], intent, kept, Legacy(recovery, kept.Id));
+            selection = new(basis, null, recovery, revision, [], intent, kept,
+                Prior(recovery, WholeClipLegacyBaseKey(basis, clipId), kept.Id), Prior(recovery, WholeClipRawEdgeBaseKey(basis, clipId), kept.Id), basis);
         }
         else if (intent == WholeClipIntent.RedoVoice || selection is null || WholeClipVoice is null || !WholeClipCurrent(selection))
         {
@@ -192,7 +225,8 @@ internal sealed partial class RewriteSession
             var identity = plan.Identity(recordId, edited.Media.Source.ContentKey, synthesisModel, edited.Edits.PauseThresholdSeconds);
             if (kept is not null && intent == WholeClipIntent.RedoVoice) identity = WholeClipHash($"voice-redo/1\n{kept.Id}\n{identity}");
             var recovery = new WholeClipVoiceRecovery(baseKey, identity, clipId, recordId, plan.Script.Text);
-            selection = new(edited, plan, recovery, revision, operations, intent, kept, Legacy(recovery));
+            selection = new(edited, plan, recovery, revision, operations, intent, kept,
+                Prior(recovery, WholeClipLegacyBaseKey(basis, clipId)), Prior(recovery, WholeClipRawEdgeBaseKey(basis, clipId)), basis);
         }
         return selection;
     }
@@ -204,14 +238,22 @@ internal sealed partial class RewriteSession
         var clipId = WholeClipScopeId;
         var basis = Editor.Project;
         var baseKey = WholeClipBaseKey(basis, clipId);
-        var current = wholeClipRestore?.Invoke(basis.Id, baseKey).FirstOrDefault();
-        var lookupKey = current is null ? WholeClipLegacyBaseKey(basis, clipId) : baseKey;
-        IEnumerable<SavedWholeClipVoice> candidates = current is not null ? [current] :
-            lookupKey != baseKey ? wholeClipRestore?.Invoke(basis.Id, lookupKey) ?? [] : [];
+        var knownKeys = new[] { baseKey, WholeClipRawEdgeBaseKey(basis, clipId), WholeClipLegacyBaseKey(basis, clipId) }.Distinct().ToArray();
         var savedScope = clipId == WholeClipRevoice.FullTakeId ? RewriteScope.FullTake : RewriteScope.Clip(clipId);
-        foreach (var saved in candidates)
+        IEnumerable<SavedWholeClipVoice> Candidates()
         {
-            if (saved.Recovery is not { } info || info.BaseKey != lookupKey || info.ClipId != clipId ||
+            if (wholeClipRestore is not { } restore) yield break;
+            foreach (var key in knownKeys)
+                foreach (var saved in restore(basis.Id, key))
+                    if (saved.Recovery?.BaseKey == key) yield return saved;
+            foreach (var saved in restore(basis.Id, null))
+            {
+                if (saved.Recovery is { } info && !knownKeys.Contains(info.BaseKey) && MatchesRawEdgeBaseKey(basis, clipId, saved)) yield return saved;
+            }
+        }
+        foreach (var saved in Candidates())
+        {
+            if (saved.Recovery is not { } info || info.ClipId != clipId ||
                 saved.SegmentIds.Any(id => basis.VoiceLab.Segments.Any(segment => segment.Id == id))) continue;
 
             var savedEdits = ProjectVoiceTakeIdentity.RewriteInputs(saved.Draft, savedScope, savedScope.ClipId).Edits;
@@ -221,14 +263,14 @@ internal sealed partial class RewriteSession
             foreach (var (id, text) in savedEdits.Corrections)
                 if (basis.Edits.Corrections.GetValueOrDefault(id) != text) operations.Add(new EditOperation.Correct(id, text));
             var edited = Editor.ProjectWithLocalOperations(basis, operations);
-            if (lookupKey != baseKey && !MatchesWholeClipCutPlan(edited, saved.Draft, savedScope.ClipId)) continue;
+            if (info.BaseKey != baseKey && !MatchesWholeClipCutPlan(edited, saved.Draft, savedScope.ClipId)) continue;
             if (Generation?.VoiceId is { } selected && selected != info.RecordId)
             {
                 WholeClipStatus = "Choose the voice the saved clip was made with. Nothing was sent.";
                 return Task.CompletedTask;
             }
             KeepWholeClipVoice(new(edited, null, info with { BaseKey = baseKey }, revision, operations,
-                LegacyRecovery: lookupKey == baseKey ? null : info), saved);
+                LegacyRecovery: info.BaseKey == baseKey ? null : info), saved);
             WholeClipStatus = "Your voice is saved. Play it before continuing lip sync.";
             return Task.CompletedTask;
         }
@@ -236,7 +278,7 @@ internal sealed partial class RewriteSession
         return Task.CompletedTask;
     });
 
-    private static bool MatchesWholeClipCutPlan(Project edited, Project draft, string? clipId)
+    internal static bool MatchesWholeClipCutPlan(Project edited, Project draft, string? clipId)
     {
         static EditPlan? Plan(Project project, string? clipId)
         {

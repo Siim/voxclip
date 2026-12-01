@@ -56,7 +56,7 @@ enum WholeClipAutoOutcome: Equatable {
 }
 
 struct MakeItPaidWholeClip {
-    let inputs: Project
+    let inputs: VoiceTakeIdentity
     let record: WholeClipRevoiceRecord
     let spent: Decimal
 }
