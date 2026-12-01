@@ -56,7 +56,7 @@ public static class WholeClipVoiceCheckpoint
         if (draft.Id != projectId || ids.Any(id => !draft.VoiceLab.Segments.Any(segment => segment.Id == id && segment.Enabled && segment.Kind == VoiceLabSegmentKind.Tts)))
             throw Invalid();
         var info = JsonSerializer.Deserialize<WholeClipVoiceRecovery>(recovery);
-        if (info is null || info.BaseKey != baseKey || info.Identity != identity || info.Script.Length is < 1 or > 100_000 ||
+        if (info is null || info.BaseKey != baseKey || info.Identity != identity || info.Script is not { Length: >= 1 and <= 100_000 } ||
             !Guid.TryParseExact(info.RecordId, "D", out _) || info.ClipId != WholeClipRevoice.FullTakeId &&
             !draft.Edits.Clips.Any(clip => clip.Id == info.ClipId)) throw Invalid();
         return new(draft, ids, spent) { Recovery = info };
@@ -70,7 +70,19 @@ public static class WholeClipVoiceCheckpoint
         var folder = Folder(paidRoot, projectId, baseKey, false);
         if (!Directory.Exists(folder)) yield break;
         foreach (var draft in new DirectoryInfo(folder).EnumerateFiles("*.draft").OrderByDescending(file => file.LastWriteTimeUtc))
-            if (Read(paidRoot, projectId, baseKey, Path.GetFileNameWithoutExtension(draft.Name)) is { } saved) yield return saved;
+        {
+            SavedWholeClipVoice? saved;
+            try
+            {
+                saved = Read(paidRoot, projectId, baseKey, Path.GetFileNameWithoutExtension(draft.Name));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or FormatException
+                or VoxClipException { Code: VoxClipErrorCode.ProjectUnreadable or VoxClipErrorCode.ProjectTooNew })
+            {
+                continue;
+            }
+            if (saved is not null) yield return saved;
+        }
     }
 
     public static void Keep(string paidRoot, SavedWholeClipVoice saved)

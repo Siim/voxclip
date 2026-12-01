@@ -367,8 +367,13 @@ public sealed class VoiceTakeIdentitySessionTests
         finally { Directory.Delete(root, true); }
     }
 
-    [Fact]
-    public async Task WholeClipRestoreSkipsNewerLegacyCheckpointWithDifferentCutPlan()
+    [Theory]
+    [InlineData(null, null)]
+    [InlineData(0, "corrupt")]
+    [InlineData(3, "{")]
+    [InlineData(3, null)]
+    [InlineData(4, "?")]
+    public async Task WholeClipRestoreSkipsNewerUnusableLegacyCheckpoint(int? corruptLine, string? replacement)
     {
         var (inactive, active, row) = SharedKeyCase();
         var (scope, _) = Scope(row["scope"]!);
@@ -385,6 +390,12 @@ public sealed class VoiceTakeIdentitySessionTests
             var newer = older with { Identity = RewriteSession.WholeClipHash("different cut plan") };
             WriteWholeClipCheckpoint(root, LengthenForWholeClip(active), newer);
             var newerPath = Assert.Single(Directory.GetFiles(root, "*.draft", SearchOption.AllDirectories), path => path != olderPath);
+            if (corruptLine is { } line)
+            {
+                var lines = File.ReadAllLines(newerPath);
+                lines[line] = replacement ?? System.Text.Json.JsonSerializer.Serialize(newer with { Script = null! });
+                File.WriteAllLines(newerPath, lines);
+            }
             var newerContents = File.ReadAllBytes(newerPath);
 
             ConfigureWholeClipRecovery(session, root);
