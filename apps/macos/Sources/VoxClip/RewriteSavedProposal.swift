@@ -123,10 +123,10 @@ extension RewriteSavedProposal.Change {
 enum RewriteSavedProposalStore {
     static let folderName = "rewrite"
 
-    static func url(paidRoot: URL, projectId: String, scope: String) -> URL? {
+    static func url(paidRoot: URL, projectId: String, scope: String, draft: Bool = false) -> URL? {
         guard !projectId.isEmpty, projectId != ".", projectId != "..", !projectId.contains("/") else { return nil }
         return paidRoot.appendingPathComponent(projectId, isDirectory: true).appendingPathComponent(folderName, isDirectory: true)
-            .appendingPathComponent(VoiceLabFingerprint.bytes(Data(scope.utf8)) + ".json")
+            .appendingPathComponent(VoiceLabFingerprint.bytes(Data(scope.utf8)) + (draft ? ".draft.json" : ".json"))
     }
 
     /// The record at `url`; one of another schema, unreadable or older than its lifetime is removed and nil.
@@ -135,7 +135,7 @@ enum RewriteSavedProposalStore {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         guard let saved = try? decoder.decode(RewriteSavedProposal.self, from: data), saved.schema == RewriteSavedProposal.schema,
-              now.timeIntervalSince(saved.savedAt) < RewriteSavedProposal.lifetime else {
+              url.lastPathComponent.hasSuffix(".draft.json") || now.timeIntervalSince(saved.savedAt) < RewriteSavedProposal.lifetime else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
@@ -237,6 +237,36 @@ extension RewriteSession {
     var savedProposalURL: URL? {
         RewriteSavedProposalStore.url(paidRoot: editor.app.locations.root.appendingPathComponent("VoiceLab", isDirectory: true),
                                       projectId: project.id, scope: savedProposalScope)
+    }
+
+    var draftProposalURL: URL? {
+        RewriteSavedProposalStore.url(paidRoot: editor.app.locations.root.appendingPathComponent("VoiceLab", isDirectory: true),
+                                      projectId: project.id, scope: savedProposalScope, draft: true)
+    }
+
+    @discardableResult func persistDraft(_ found: [RewriteChange], proposal: TranscriptProposal? = nil,
+                                         in finishedProject: Project? = nil) -> RewriteSavedProposal? {
+        guard !found.isEmpty, let url = draftProposalURL,
+              let inputs = finishedProject.map({ Self.inputsDigest(inside(Self.asReopened($0))) }) ?? savedProposalInputs else { return nil }
+        let states = Dictionary(uniqueKeysWithValues: (proposal?.changes ?? []).map {
+            ($0.ordinal, leftOutUnavailable.contains($0.ordinal) ? .pending : $0.state)
+        })
+        let record = RewriteSavedProposal(projectId: project.id, scope: savedProposalScope, inputs: inputs,
+            instruction: draftInstruction ?? restoredProposal?.instruction ?? instruction,
+            changes: found.enumerated().map { .init($0.element, state: states[$0.offset + 1] ?? .pending) },
+            kept: wordingFit.kept.sorted(), pricedAnyway: pricedAnyway.sorted(), voiceRecordID: nil,
+            patchTakes: 0, patchUSD: 0, patchRequests: [], wholeClip: nil, savedAt: Date())
+        do {
+            try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(record), to: url)
+        } catch {
+            Task { [log = editor.app.log] in await log.write(LogEntry(level: .warn, category: "voice-lab", message: "rewrite draft save failed")) }
+        }
+        return record
+    }
+
+    func forgetDraft() {
+        RewriteSavedProposalStore.remove(draftProposalURL)
+        setAsideDraft = nil
     }
 
     /// The digest of what the scope reads (`inside`), as a relaunch reads it: the same after a relaunch when nothing in the

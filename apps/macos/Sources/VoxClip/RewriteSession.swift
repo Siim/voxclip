@@ -279,6 +279,8 @@ struct RewriteChange: Equatable, Sendable {
         let takePlanInputs: (commands: [EditCommand], ordinals: [Int])?
     }
     @ObservationIgnored private(set) var setAside: SetAside?
+    @ObservationIgnored var setAsideDraft: RewriteSavedProposal?
+    @ObservationIgnored var draftInstruction: String?
     /// The transcript proposal this session made from the reply (`EditorModel.proposal`), which its change list reviews.
     @ObservationIgnored private(set) var proposalID: UUID?
     /// Each change's parts as the reply made them; a change whose parts differ was edited in the popover.
@@ -571,18 +573,27 @@ struct RewriteChange: Equatable, Sendable {
                 return true
             }) else { return false }
             guard acceptReply(expected: expected) else { return false }
+            draftInstruction = nil
+            if !current {
+                guard case .success = checked.review, !checked.changes.isEmpty else { return false }
+                setAsideDraft = persistDraft(checked.changes)
+                return false
+            }
+            setAsideDraft = nil
+            skipDraftOnClose = false
             receive(checked)
             reasking.suggestions = nextActions
             let elapsed = started.duration(to: .now).components
             finishRun(seconds: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
+            if let proposal = ownProposal { persistDraft(changes, proposal: proposal) }
             return true
         } catch VoiceLabWordDiffError.tokenLimit {
             // A reply too long to review shows its problem (R1x).
-            guard isOpen, revision == expected else { return false }
+            guard isOpen, revision == expected, current else { return false }
             fail(.message(VoiceLabPatchBudget.disabledCopy))
             return false
         } catch {
-            guard isOpen, revision == expected else { return false }
+            guard isOpen, revision == expected, current else { return false }
             await fail(error is CancellationError ? LLMError.cancelled : error, expected: expected)
             return false
         }
@@ -612,7 +623,7 @@ struct RewriteChange: Equatable, Sendable {
     }
     private func acceptReply(expected: Int) -> Bool {
         guard isOpen, revision == expected else { return false }
-        guard !Task.isCancelled, current else {
+        guard !Task.isCancelled, connectorIsCurrent(), current || task.state == .changed else {
             clearProposal()
             showChanged(reason: connectorIsCurrent() ? .scope : .ai)
             return false
@@ -731,9 +742,19 @@ struct RewriteChange: Equatable, Sendable {
     /// on the card (`restoreWholeClip`), and its patch takes when Make Takes adopts them from the journal. False when
     /// nothing was saved for these inputs.
     @discardableResult func restoreSavedProposal() -> Bool {
-        guard isOpen, !hasRun, let inputs = savedProposalInputs, let saved = RewriteSavedProposalStore.load(savedProposalURL),
-              saved.projectId == project.id, saved.scope == savedProposalScope, saved.inputs == inputs,
-              !saved.changes.isEmpty || saved.wholeClip != nil else { return false }
+        guard isOpen, !hasRun, let inputs = savedProposalInputs else { return false }
+        if let saved = RewriteSavedProposalStore.load(savedProposalURL),
+           saved.projectId == project.id, saved.scope == savedProposalScope, saved.inputs == inputs,
+           !saved.changes.isEmpty || saved.wholeClip != nil, restore(saved, paid: true) { return true }
+        guard let draft = RewriteSavedProposalStore.load(draftProposalURL),
+              draft.projectId == project.id, draft.scope == savedProposalScope, !draft.changes.isEmpty else { return false }
+        if draft.inputs == inputs { return restore(draft, paid: false) }
+        setAsideDraft = draft
+        showChanged()
+        return true
+    }
+
+    private func restore(_ saved: RewriteSavedProposal, paid: Bool) -> Bool {
         let found = saved.changes.map(\.change)
         receive(found)
         guard review != nil else { changes = []; problem = ""; return false }
@@ -742,7 +763,7 @@ struct RewriteChange: Equatable, Sendable {
         // proposal asked: the proposal and its paid work come back first, and a line says the instruction waits.
         let waiting = Self.waitingInstruction(instruction, saved: saved.instruction, defaultInstruction: editor.defaultRewriteItem?.instruction)
         if waiting == nil { instruction = saved.instruction }
-        restoredProposal = saved
+        if paid { restoredProposal = saved } else { draftInstruction = saved.instruction }
         restoredTakesKept = Set(saved.patchRequests).intersection(adoptableJournalRequests()).count
         wordingFit.completed = true
         wordingFit.kept = Set(saved.kept)
@@ -1204,12 +1225,23 @@ struct RewriteChange: Equatable, Sendable {
         guard current, !isProposing, var proposal = ownProposal else { return false }
         let free = pendingFree
         guard !free.isEmpty else { return false }
+        let original = proposal
         let first = free.compactMap(\.span.first).min { (editor.index($0) ?? 0) < (editor.index($1) ?? 0) }
         for index in proposal.changes.indices where !proposal.changes[index].isFree && proposal.changes[index].state == .pending {
             proposal.changes[index].state = .excluded
         }
         editor.proposal = proposal
         guard editor.keepAllChanges() else { return false }
+        if unappliedDraftVoice(in: original).isEmpty {
+            forgetDraft()
+        } else {
+            var remaining = original
+            for index in remaining.changes.indices where remaining.changes[index].isFree && remaining.changes[index].state == .pending {
+                remaining.changes[index].state = .kept
+            }
+            persistDraft(changes, proposal: remaining, in: editor.project)
+        }
+        skipDraftOnClose = true
         if applyingTextFixesOnly {
             editor.closingUnasked { editor.closeRewrite(returnFocus: false) }
         } else {
@@ -1240,6 +1272,8 @@ struct RewriteChange: Equatable, Sendable {
                 let cuts = pendingFree.filter { $0.kind == .cut }.count
                 let fixes = pendingFree.filter { $0.kind == .fix }.count
                 let used = takePlan.phrases.filter { $0.selected?.row.selectable == true }
+                let usedOrdinals = Set(takePlan.phrases.filter { made.phraseIDs.contains($0.id) }.flatMap(\.indices)
+                    .compactMap { takePlanOrdinals.indices.contains($0) ? takePlanOrdinals[$0] : nil })
                 let first = (pendingFree.compactMap(\.span.first) + made.segments.compactMap(\.replace.firstWordId))
                     .min { (editor.index($0) ?? 0) < (editor.index($1) ?? 0) }
                 try ownEdit { try editor.applyVoiceLab(made.segments, assets: made.assets, voice: made.voice,
@@ -1249,6 +1283,16 @@ struct RewriteChange: Equatable, Sendable {
                 forgetSavedProposal()
                 editor.finishVoiceRewrite(phrases: used, segments: made.segments, voice: made.voice,
                     spent: takePlan.spent, scope: task.words, cuts: cuts, fixes: fixes)
+                if let proposal = ownProposal, !unappliedDraftVoice(in: proposal).subtracting(usedOrdinals).isEmpty {
+                    var remaining = proposal
+                    for index in remaining.changes.indices where remaining.changes[index].isFree || usedOrdinals.contains(remaining.changes[index].ordinal) {
+                        if remaining.changes[index].state == .pending { remaining.changes[index].state = .kept }
+                    }
+                    persistDraft(changes, proposal: remaining, in: editor.project)
+                } else {
+                    forgetDraft()
+                }
+                skipDraftOnClose = true
                 editor.closeRewrite()
                 if let first { editor.select(first) }
                 return true
@@ -1345,8 +1389,22 @@ struct RewriteChange: Equatable, Sendable {
     }
     /// The free changes still pending as edit commands: cuts of words not cut yet, and corrections.
     var localCommands: [EditCommand] { pendingFree.flatMap(editor.commands) }
+    @ObservationIgnored private var skipDraftOnClose = false
+
+    func discardDraft() {
+        skipDraftOnClose = true
+        forgetDraft()
+    }
+
+    private func unappliedDraftVoice(in proposal: TranscriptProposal) -> Set<Int> {
+        Set(proposal.changes.filter { !$0.isFree && ($0.state == .pending || leftOutUnavailable.contains($0.ordinal)) }.map(\.ordinal))
+    }
+
     func close() {
         guard isOpen else { return }
+        if !skipDraftOnClose, let proposal = ownProposal ?? setAside?.proposal, !changes.isEmpty {
+            persistDraft(changes, proposal: proposal)
+        }
         isOpen = false; phraseMicrophone.cancel(); invalidate(); actionTask?.cancel(); takesTask?.cancel()
         wholeClip?.cancel(); wholeClipPlan?.invalidate()
         clearProposal()
@@ -1369,6 +1427,14 @@ struct RewriteChange: Equatable, Sendable {
             return
         }
         if followOwnCommit(next) { return }
+        if task.state == .changed, let draft = setAsideDraft {
+            if Self.inputsDigest(inside(Self.asReopened(next))) == draft.inputs {
+                self.setAsideDraft = nil
+                project = next; derive()
+                _ = restore(draft, paid: false)
+            }
+            return
+        }
         let wordingMatches = after == before
         let paidReviewMatches = !wordingMatches && hasPaidWork && voiceIdentity(next) == voiceIdentity(project)
         if task.state == .changed {
@@ -1400,7 +1466,7 @@ struct RewriteChange: Equatable, Sendable {
             showChanged()
             recheckSetAsidePlan(in: next, voiceMatches: paidReviewMatches)
         case .running:
-            invalidate()
+            if !sendApproved { invalidate() }
             setAside = nil
             showChanged()
         default:
