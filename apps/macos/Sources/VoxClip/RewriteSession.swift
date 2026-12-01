@@ -274,6 +274,7 @@ struct RewriteChange: Equatable, Sendable {
     struct SetAside {
         let proposal: TranscriptProposal?
         let shown: DirectorTask.Shown
+        let takePlanInputs: (commands: [EditCommand], ordinals: [Int])?
     }
     @ObservationIgnored private(set) var setAside: SetAside?
     /// The transcript proposal this session made from the reply (`EditorModel.proposal`), which its change list reviews.
@@ -1375,7 +1376,8 @@ struct RewriteChange: Equatable, Sendable {
         guard !wordingMatches, !reviews(next, name: name) else { move(to: next); return }
         switch task.state {
         case .proposal where ownProposal != nil || !paidReviewMatches:
-            setAside = SetAside(proposal: ownProposal, shown: task.shown)
+            let takePlanInputs = hasPaidPatchWork ? (commands: localCommands, ordinals: includedVoice) : nil
+            setAside = SetAside(proposal: ownProposal, shown: task.shown, takePlanInputs: takePlanInputs)
             clearProposal()
             showChanged()
         case .running:

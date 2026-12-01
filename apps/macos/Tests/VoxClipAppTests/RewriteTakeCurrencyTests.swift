@@ -166,7 +166,8 @@ struct RewriteTakeCurrencyTests {
         }
         if let plan, let basis {
             #expect(session.takePlan === plan && !plan.isRetired)
-            #expect(session.staleCause(basis, generation: session.generation) != nil)
+            let cause = session.staleCause(basis, generation: session.generation)
+            if activeEdge { #expect(cause != nil) } else { #expect(cause == nil) }
             #expect(session.paidTakeCount > 0)
         }
     }

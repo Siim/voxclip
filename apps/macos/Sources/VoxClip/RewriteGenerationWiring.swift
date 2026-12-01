@@ -210,11 +210,14 @@ extension RewriteSession {
     func staleCause(_ basis: TakePlanBasis, generation: RewriteGenerationSession?) -> ClipTakePlan.StaleStop.Cause? {
         guard isOpen, editor.capabilities.edit else { return .locked }
         guard let generation else { return .settings }
+        let heldReview = task.state == .changed ? setAside : nil
+        let heldInputs = heldReview?.takePlanInputs
         if !voiceSpendCurrent || voiceIdentity(editor.project) != basis.identity || revision != basis.revision
-            || localCommands != basis.commands || changes != basis.changes { return .words(staleWords) }
+            || (heldInputs?.commands ?? localCommands) != basis.commands || changes != basis.changes { return .words(staleWords) }
         if takeWindowsMoved { return .beside(staleBeside) }
-        if includedVoice != basis.ordinals { return .inclusion }
-        if ownProposal?.changes != basis.proposalChanges { return .words(staleWords) }
+        if (heldInputs?.ordinals ?? includedVoice) != basis.ordinals { return .inclusion }
+        let proposal = heldInputs == nil ? ownProposal : heldReview?.proposal
+        if proposal?.changes != basis.proposalChanges { return .words(staleWords) }
         if generation.selectedVoiceID != basis.recordID { return .voice }
         if generation.selectedModelID != basis.modelID() { return .model }
         if isProposing || wordingIsLocked || isReasking { return .busy }
