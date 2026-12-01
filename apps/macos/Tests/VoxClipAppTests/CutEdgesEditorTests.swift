@@ -232,7 +232,8 @@ private actor CutEdgeTestSettings: SettingsStore {
     /// whole-clip revoice or saved proposal over w2-w3, and a Rewrite of a selection inside that clip, keep the key and their
     /// identity, because the clip's plan cut w1 and w2 both before the commit. A Rewrite of a selection outside every clip is
     /// heard through the full take, where the key kept w2's head audible and the cut closes it, so the key goes. An open
-    /// Rewrite with no takes yet is not paid work (spec §3.2b), so it holds nothing whatever its plan.
+    /// Rewrite with no takes yet is not paid work (spec §3.2b), so it holds nothing, but dropping the unused key leaves
+    /// its clip-plan voice identity unchanged.
     @Test func cuttingBesideACutEdgeWordHoldsTheKeyOnlyForAClipPlan() throws {
         let app = try app()
         defer { try? FileManager.default.removeItem(at: app.locations.root) }
@@ -248,25 +249,28 @@ private actor CutEdgeTestSettings: SettingsStore {
             return project
         }
         struct Case {
-            let name: String, clip: Bool, scope: RewriteScope, enclosing: String?, held: Bool
+            let name: String, clip: Bool, scope: RewriteScope, enclosing: String?, held: Bool, identityUnchanged: Bool
             var revoiced = false
             var prepare: @MainActor (EditorModel) -> Void = { _ in }
-            var saved: String?
+            var saved: (scope: String, loads: Bool)?
         }
         let cases = [
-            Case(name: "whole-clip revoice", clip: true, scope: .clip("c23"), enclosing: nil, held: true, revoiced: true),
-            Case(name: "saved clip proposal", clip: true, scope: .clip("c23"), enclosing: nil, held: true, saved: "clip:c23"),
-            Case(name: "open selection outside every clip", clip: false, scope: .selection(1...2), enclosing: nil, held: false,
+            Case(name: "whole-clip revoice", clip: true, scope: .clip("c23"), enclosing: nil, held: true, identityUnchanged: true, revoiced: true),
+            Case(name: "saved clip proposal", clip: true, scope: .clip("c23"), enclosing: nil, held: true, identityUnchanged: true,
+                 saved: ("clip:c23", true)),
+            Case(name: "open selection outside every clip", clip: false, scope: .selection(1...2), enclosing: nil, held: false, identityUnchanged: false,
                  prepare: { $0.rewrite = RewriteSession(editor: $0, scope: .selection(1...2), envelope: nil, connector: nil) }),
-            Case(name: "saved selection outside every clip", clip: false, scope: .selection(1...2), enclosing: nil, held: false, saved: "selection:1-2:"),
-            Case(name: "open selection inside the clip, no takes yet", clip: true, scope: .selection(1...1), enclosing: "c23", held: false,
+            Case(name: "saved selection outside every clip", clip: false, scope: .selection(1...2), enclosing: nil, held: false, identityUnchanged: false,
+                 saved: ("selection:1-2:", false)),
+            Case(name: "open selection inside the clip, no takes yet", clip: true, scope: .selection(1...1), enclosing: "c23", held: false, identityUnchanged: true,
                  prepare: { $0.rewrite = RewriteSession(editor: $0, scope: .selection(1...1), envelope: nil, connector: nil, forClipID: "c23") }),
-            Case(name: "saved selection inside the clip", clip: true, scope: .selection(1...1), enclosing: "c23", held: true, saved: "selection:1-1:c23"),
+            Case(name: "saved selection inside the clip", clip: true, scope: .selection(1...1), enclosing: "c23", held: true, identityUnchanged: true,
+                 saved: ("selection:1-1:c23", true)),
         ]
         for test in cases {
             var start = try project(clip: test.clip)
             if test.revoiced { start.voiceLab.wholeClipRevoices = [record] }
-            let saved = try test.saved.map { try savePaidProposal(app, start, scope: $0, rewriteScope: test.scope, clip: test.enclosing) }
+            let saved = try test.saved.map { try savePaidProposal(app, start, scope: $0.scope, rewriteScope: test.scope, clip: test.enclosing) }
             defer { saved.map { RewriteSavedProposalStore.remove($0.0) } }
             let (model, undo) = editor(app, project: start, levels: Self.lateBoundary)
             defer { model.close() }
@@ -277,8 +281,10 @@ private actor CutEdgeTestSettings: SettingsStore {
             #expect(model.project.edits.cutWordIds == ["w1", "w2"], "\(test.name)")
             #expect(model.project.edits.cutEdges == (test.held ? ["w2": 0.905] : [:]), "\(test.name)")
             #expect((model.project.voiceTakeIdentity(scope: test.scope, enclosingClipID: test.enclosing)
-                     == before.voiceTakeIdentity(scope: test.scope, enclosingClipID: test.enclosing)) == test.held, "\(test.name)")
-            if let digest = saved?.1 { #expect((digest(model.project) == digest(before)) == test.held, "\(test.name)") }
+                     == before.voiceTakeIdentity(scope: test.scope, enclosingClipID: test.enclosing)) == test.identityUnchanged, "\(test.name)")
+            if let digest = saved?.1, let expected = test.saved?.loads {
+                #expect((digest(model.project) == digest(before)) == expected, "\(test.name)")
+            }
             undo.undo()
             #expect(model.project.edits == before.edits, "\(test.name)")
         }
