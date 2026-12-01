@@ -291,7 +291,7 @@ internal sealed partial class RewriteSession
     {
         if (!IsOpen || !wordingInputsCurrent || TextFixCount == 0 || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
         var applied = Editor.ApplyBatch(LocalOperations());
-        if (applied) Dispose();
+        if (applied) { FinishApplyingDraft(); Dispose(); }
         return applied;
     }
 

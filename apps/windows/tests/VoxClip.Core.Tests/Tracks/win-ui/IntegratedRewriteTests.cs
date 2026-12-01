@@ -8,6 +8,7 @@ using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Tests.Tracks.WinUi;
 using Xunit;
 #if DEBUG || VOXCLIP_REWRITE_FIXTURE_RUNNER
 using VoxClip.Media.Audio;
@@ -187,7 +188,8 @@ public sealed class IntegratedRewriteTests
     [Fact]
     public async Task UseKeepsABlockedPhrasesOriginalAudioWithOneClick()
     {
-        await using var test = new Harness(blocked: index => index == 0);
+        await using var test = new Harness(blocked: index => index == 0, scriptedProposal: true);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(test.Session), test.Session.Problem);
         await test.PrepareAsync();
         await test.Session.GenerateWindowsAsync((_, _, current, _) => Task.FromResult(current()), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
         var windows = test.Session.GenerationWindows;
@@ -203,6 +205,10 @@ public sealed class IntegratedRewriteTests
         Assert.Contains("better", segment.Text!.New);
         Assert.Equal("WORD15", test.Editor.Project.Edits.Corrections["w15"]);
         Assert.Contains("w18", test.Editor.Project.Edits.CutWordIds);
+        using var reopened = test.OpenSavedProposal();
+        Assert.Contains("clearer", reopened.NewWords);
+        Assert.DoesNotContain("better", reopened.NewWords);
+        Assert.Equal(0, reopened.TextFixCount);
     }
 
     [Fact]
@@ -261,12 +267,13 @@ public sealed class IntegratedRewriteTests
     private sealed class Harness : IAsyncDisposable
     {
         private readonly string root = Path.Combine(Path.GetTempPath(), "voxclip-rewrite-batch-" + Guid.NewGuid().ToString("N"));
+        private readonly RewriteConnector? connector;
         internal EditorViewModel Editor { get; }
         internal RewriteSession Session { get; }
         internal List<DebugRewriteTakeRunner> Runners { get; } = [];
         /// <param name="unusable">Phrases whose take the recipe refuses at Use (Mac S-render-recipe): publishing it throws.</param>
         /// <param name="blocked">Phrases the use-time guard refuses before anything is sent (ADR-R40).</param>
-        internal Harness(string scope = "passage", Func<int, bool>? unusable = null, Func<int, bool>? blocked = null)
+        internal Harness(string scope = "passage", Func<int, bool>? unusable = null, Func<int, bool>? blocked = null, bool scriptedProposal = false)
         {
             var fixture = HomeViewModelTests.Fixture("clip-from-long-take.voxclip");
             var words = Enumerable.Range(0, 100).Select(index => new TimedWord("w" + index, "word" + index, WordKind.Word,
@@ -283,10 +290,13 @@ public sealed class IntegratedRewriteTests
             }
             var first = scope == "full" ? 0 : 8;
             var last = scope == "full" ? 99 : 26;
-            Session = new(Editor, first, last, new(48_000, .01, Enumerable.Repeat(.01f, 10_500).ToArray()), null,
+            var wording = string.Join(" ", words.Skip(first).Take(last - first + 1).Where(word => word.Id != "w18").Select(word => word.Id switch
+            { "w9" => "clearer", "w15" => "WORD15", "w23" => "better", _ => word.Text }));
+            if (scriptedProposal) connector = new(new RewritePanelTests.RecordingConnector { Rewrite = wording }, "chosen", "Claude", "local", "");
+            Session = new(Editor, first, last, new(48_000, .01, Enumerable.Repeat(.01f, 10_500).ToArray()), connector,
                 scope: scope == "full" ? RewriteScope.FullTake : scope == "clip" ? RewriteScope.Clip(Editor.Project.Edits.ActiveClipId!) : null);
-            Session.Edit(string.Join(" ", words.Skip(first).Take(last - first + 1).Where(word => word.Id != "w18").Select(word => word.Id switch
-            { "w9" => "clearer", "w15" => "WORD15", "w23" => "better", _ => word.Text })));
+            if (scriptedProposal) Session.ConfigureSavedProposal(root);
+            else Session.Edit(wording);
             Session.ConfigureGenerationFactory(index =>
             {
                 var runner = new DebugRewriteTakeRunner(Path.Combine(SharedResources.ResolveRoot(), "fixtures/voice-lab/take-run-cases.json"),
@@ -301,6 +311,12 @@ public sealed class IntegratedRewriteTests
                     ? (_, _, _) => throw new VoiceLabProjectException(VoiceLabProjectErrorCode.QaRejected) : runner.PublishAsync));
                 return generation;
             });
+        }
+        internal RewriteSession OpenSavedProposal()
+        {
+            var reopened = new RewriteSession(Editor, 8, 26, new(48_000, .01, Enumerable.Repeat(.01f, 10_500).ToArray()), connector);
+            reopened.ConfigureSavedProposal(root);
+            return reopened;
         }
         internal async Task PrepareAsync()
         {

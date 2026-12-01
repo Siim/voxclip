@@ -431,6 +431,7 @@ internal sealed partial class RewriteSession : IDisposable
             ReaskProblem = ""; LastReask = null;
             ResetThreads();
             NewWords = resultText;
+            draftId = Guid.NewGuid();
             answeredInstruction = string.IsNullOrWhiteSpace(Instruction) && requestedScope is not null ? "Fix mistakes" : Instruction;
             suppressProposalWrite = false;
             RefreshReview();
@@ -522,7 +523,7 @@ internal sealed partial class RewriteSession : IDisposable
     internal async Task<bool> ApplyTakeAsync()
     {
         var applied = await ApplyReviewedWindowsAsync();
-        if (applied) { ForgetDraft(); ForgetSavedProposal(); Dispose(); }
+        if (applied) { ForgetSavedProposal(forgetDraft: false); Dispose(); }
         return applied;
     }
 
@@ -602,7 +603,8 @@ internal sealed partial class RewriteSession : IDisposable
         var instruction = setAsideDraft?.Instruction ?? answeredInstruction ?? Instruction;
         PersistSavedProposal();
         setAsideDraft = null;
-        ownsDraft = restoredDraft = false;
+        draftId = null;
+        restoredDraft = false;
         proposalInputs = null;
         ProposalRevision = 0;
         scopeHunks = null;

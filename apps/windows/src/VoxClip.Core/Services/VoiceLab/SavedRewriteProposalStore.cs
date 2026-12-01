@@ -24,6 +24,8 @@ public sealed record SavedRewriteProposal(string Inputs, string Instruction, IRe
     public string ProjectId { get; init; } = "";
     /// <summary>The full take, a clip, or a selection with its enclosing clip.</summary>
     public string Scope { get; init; } = "";
+    /// <summary>Links an unpaid draft to a paid checkpoint for the same proposal, not just the same scope.</summary>
+    public Guid? DraftId { get; init; }
     /// <summary>When the creator last changed the saved review or its paid work.</summary>
     public DateTimeOffset SavedAt { get; init; }
 }
@@ -43,7 +45,7 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
     private string? lastShape;
     private string Scope => scope.ClipId is { } clip ? "clip:" + clip : scope.First is { } first && scope.Last is { } last
         ? FormattableString.Invariant($"selection:{first}-{last}:{enclosingClipId}") : "full";
-    private const string DraftSuffix = ".draft.json";
+    private const string DraftSuffix = ".draft";
     private string? PathFor => ValidId(projectId) ? Path.Combine(paidRoot, projectId, Folder, Hash(Scope) + (draft ? DraftSuffix : ".json")) : null;
 
     /// <summary>Hashes the existing shared Rewrite identity after the project has gone through its save/load wire form.</summary>
@@ -112,7 +114,7 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
                     foreach (var file in Directory.EnumerateFiles(folder))
                     {
                         if (IsLink(file)) continue;
-                        if (file.EndsWith(".json", StringComparison.Ordinal)) Read(file, now);
+                        if (file.EndsWith(".json", StringComparison.Ordinal) || file.EndsWith(DraftSuffix, StringComparison.Ordinal)) Read(file, now);
                         else if (Path.GetFileName(file).StartsWith('.') && (file.EndsWith(".tmp", StringComparison.Ordinal) || file.EndsWith(".tmp.bak", StringComparison.Ordinal)) &&
                             now - File.GetLastWriteTimeUtc(file) >= TimeSpan.FromHours(1)) File.Delete(file);
                     }

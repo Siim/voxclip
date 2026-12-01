@@ -1,4 +1,6 @@
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.VoiceLab;
 using VoxClip.Media.VoiceLab;
@@ -10,7 +12,7 @@ internal sealed partial class RewriteSession
     private SavedRewriteProposalStore? proposalStore;
     private SavedRewriteProposalStore? draftStore;
     private SavedRewriteProposal? setAsideDraft;
-    private bool ownsDraft;
+    private Guid? draftId;
     private SavedRewriteProposal? restoredProposal;
     private string? proposalInputs;
     private string? answeredInstruction;
@@ -101,8 +103,9 @@ internal sealed partial class RewriteSession
         Instruction = answeredInstruction = saved.Instruction;
         WordingFitCompleted = true;
         proposalInputs = saved.Inputs;
+        draftId = saved.DraftId;
         if (saved.PatchTakes > 0) { restoredProposal = saved; ownsSavedProposal = true; }
-        else { restoredDraft = true; ownsDraft = true; }
+        else restoredDraft = true;
         ProposalRevision++;
         return true;
     }
@@ -124,13 +127,8 @@ internal sealed partial class RewriteSession
         var paidRows = generationWindows.SelectMany(window => window.Rows).Where(row => row.AcceptedRequestIds.Count > 0).ToArray();
         var paid = restoredProposal is not null || paidRows.Length > 0 || journaledTakes.Count > 0;
         if (!paid && (ProposalRevision == 0 || draftStore is null)) return;
-        var changes = review.Diff.Hunks.Select((hunk, index) =>
-        {
-            var meta = scopeHunks?.ElementAtOrDefault(index);
-            var state = changeStates.GetValueOrDefault(index + 1) switch
-            { TranscriptChangeState.Kept => "kept", TranscriptChangeState.Excluded => "excluded", _ => "pending" };
-            return new SavedRewriteChange(hunk, meta?.InsertionAfterItemId, meta?.CheckThis ?? false, meta?.Lines ?? [], meta?.Reasons ?? [], state);
-        }).ToArray();
+        if (ProposalRevision != 0) draftId ??= Guid.NewGuid();
+        var changes = SavedChanges(review);
         var requests = journaledTakes.Keys.Concat(restoredProposal?.PatchRequests ?? [])
             .Concat(paidRows.Select(row => row.Receipt?.ActionId).OfType<Guid>()).Distinct().Order().ToArray();
         var restoredRequests = restoredProposal?.PatchRequests.ToHashSet() ?? [];
@@ -143,27 +141,101 @@ internal sealed partial class RewriteSession
             (paid ? store : draftStore!).Save(new(proposalInputs ??= store.Inputs(Project), answeredInstruction ?? Instruction, changes, fitKept.Order().ToArray(),
                 priceOverrides.Order().ToArray(), paid ? paidVoice ?? restoredProposal?.VoiceRecordId ?? Generation?.VoiceId : null,
                 Math.Max(requests.Length, Math.Max(restoredProposal?.PatchTakes ?? 0, paidRows.Length)),
-                (restoredProposal?.PatchUsd ?? 0) + journaledTakes.Values.Sum() + rowsUsd, requests, reviewedWords, typed.Count == 0 ? null : typed), DateTimeOffset.UtcNow);
-            if (paid) ownsSavedProposal = true; else ownsDraft = true;
+                (restoredProposal?.PatchUsd ?? 0) + journaledTakes.Values.Sum() + rowsUsd, requests, reviewedWords, typed.Count == 0 ? null : typed)
+                { DraftId = draftId }, DateTimeOffset.UtcNow);
+            if (paid) ownsSavedProposal = true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException)
         { UiError.WriteFailure(error, "Rewrite proposal save"); }
     }
 
+    private SavedRewriteChange[] SavedChanges(RewriteReview review) => review.Diff.Hunks.Select((hunk, index) =>
+    {
+        var meta = scopeHunks?.ElementAtOrDefault(index);
+        var state = changeStates.GetValueOrDefault(index + 1) switch
+        { TranscriptChangeState.Kept => "kept", TranscriptChangeState.Excluded => "excluded", _ => "pending" };
+        return new SavedRewriteChange(hunk, meta?.InsertionAfterItemId, meta?.CheckThis ?? false, meta?.Lines ?? [], meta?.Reasons ?? [], state);
+    }).ToArray();
+
+    private void FinishApplyingDraft(IReadOnlySet<int>? finishedVoiceOrdinals = null)
+    {
+        suppressProposalWrite = true;
+        if (draftStore is not { } store || ProposalRevision == 0 || takePlanReview is not { } review) return;
+        var remaining = SavedChanges(review).Select((change, index) => (Change: change, Ordinal: index + 1))
+            .Where(item => item.Change.Hunk.Kind == VoiceLabDiffHunkKind.Voice && item.Change.State != "excluded" &&
+                finishedVoiceOrdinals?.Contains(item.Ordinal) != true).ToArray();
+        if (remaining.Length == 0) { ForgetDraft(); return; }
+        try
+        {
+            var next = Editor.Project;
+            var source = requestedScope is { } scope
+                ? ScopeRewritePlan.Make(next, scope, "Fix mistakes", next.Transcript?.Language ?? "en", Envelope).Lines.SelectMany(line => line.Items)
+                : Editor.Words.Skip(identityScope.First!.Value).Take(identityScope.Last!.Value - identityScope.First.Value + 1)
+                    .Select(word => word with { Text = Editor.DisplayText(word) });
+            var before = DraftTokens(Source).ToArray();
+            var after = DraftTokens(source).ToArray();
+            var positions = after.Select((token, index) => (Key: (token.Id, token.Offset), Index: index))
+                .ToDictionary(item => item.Key, item => item.Index);
+            var changes = new List<SavedRewriteChange>();
+            var wording = new List<string>();
+            var cursor = 0;
+            foreach (var (change, _) in remaining)
+            {
+                var hunk = change.Hunk;
+                var start = hunk.SourceStartIndex;
+                var end = hunk.SourceEndIndex;
+                if (start == end)
+                {
+                    while (start < before.Length && !positions.ContainsKey((before[start].Id, before[start].Offset))) start++;
+                    start = end = start == before.Length ? after.Length : positions[(before[start].Id, before[start].Offset)];
+                }
+                else
+                {
+                    if (!positions.TryGetValue((before[start].Id, before[start].Offset), out var first) ||
+                        !positions.TryGetValue((before[end - 1].Id, before[end - 1].Offset), out var last)) return;
+                    start = first;
+                    end = last + 1;
+                }
+                if (start < cursor || end < start) return;
+                wording.AddRange(after.Skip(cursor).Take(start - cursor).Select(token => token.Text));
+                wording.AddRange(hunk.NewTokens);
+                changes.Add(change with { Hunk = hunk with { SourceStartIndex = start, SourceEndIndex = end } });
+                cursor = end;
+            }
+            wording.AddRange(after.Skip(cursor).Select(token => token.Text));
+            var kept = remaining.Select((item, index) => (item.Ordinal, New: index + 1)).Where(item => fitKept.Contains(item.Ordinal)).Select(item => item.New).ToArray();
+            var priced = remaining.Select((item, index) => (item.Ordinal, New: index + 1)).Where(item => priceOverrides.Contains(item.Ordinal)).Select(item => item.New).ToArray();
+            store.Save(new(store.Inputs(next), answeredInstruction ?? Instruction, changes, kept, priced, null, 0, 0, [], string.Join(" ", wording))
+                { DraftId = Guid.NewGuid() }, DateTimeOffset.UtcNow);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException or ScopeRewritePlanException)
+        { UiError.WriteFailure(error, "Rewrite draft rebase"); }
+    }
+
+    private static IEnumerable<(string Id, int Offset, string Text)> DraftTokens(IEnumerable<TimedWord> words) => words
+        .Where(word => word.Kind == WordKind.Word)
+        .SelectMany(word => EditingAlgorithms.SplitWords(word.Text).Select((token, index) => (word.Id, index, token)));
+
     private void ForgetDraft()
     {
-        if (!ownsDraft && setAsideDraft is null) return;
-        try { draftStore?.Remove(); }
+        var id = setAsideDraft?.DraftId ?? draftId;
+        try
+        {
+            if (id is not null && draftStore?.Load(Project, DateTimeOffset.UtcNow, includeSetAside: true)?.DraftId == id)
+                draftStore.Remove();
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         { UiError.WriteFailure(error, "Rewrite draft discard"); }
-        ownsDraft = restoredDraft = false;
+        draftId = null;
+        restoredDraft = false;
         setAsideDraft = null;
     }
 
-    internal void ForgetSavedProposal()
+    internal void ForgetSavedProposal(bool forgetDraft = true)
     {
         if (ownsSavedProposal)
         {
+            if (forgetDraft) ForgetDraft();
             try { proposalStore?.Remove(); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             { UiError.WriteFailure(error, "Rewrite proposal discard"); }

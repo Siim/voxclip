@@ -13,13 +13,23 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 public sealed class RewritePanelTests
 {
     [Theory]
-    [InlineData("close")]
-    [InlineData("AI change")]
-    [InlineData("text fixes")]
-    public async Task ReopeningRestoresUnpaidClaudeProposalWithoutSending(string finish)
+    [InlineData("close", false)]
+    [InlineData("AI change", false)]
+    [InlineData("text fixes", false)]
+    [InlineData("text fixes", true)]
+    public async Task ReopeningRestoresUnpaidClaudeProposalWithoutSending(string finish, bool clip)
     {
         using var draft = new DraftFixture();
-        using (var session = draft.Open())
+        RewriteScope? scope = null;
+        if (clip)
+        {
+            draft.Editor.Select(10);
+            draft.Editor.Select(14, extend: true);
+            scope = RewriteScope.Clip(draft.Editor.MakeClip()!);
+            var line = ScopeRewritePlan.Make(draft.Editor.Project, scope, "Fix mistakes", "en", Envelope()).Lines[0];
+            draft.Connector.Edits = new(new JsonObject { ["line"] = line.Label, ["text"] = "WORD10 word11 clearer words word14", ["reason"] = "Clearer" });
+        }
+        using (var session = draft.Open(scope))
         {
             Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
             Assert.Equal(1, session.TextFixCount);
@@ -32,18 +42,44 @@ public sealed class RewritePanelTests
             }
             Assert.False(session.IsOpen);
         }
-        if (finish == "text fixes")
-        {
-            using var setAside = draft.Open();
-            Assert.Contains("Nothing was applied, and no takes were paid for.", setAside.FooterStep.Line);
-            Assert.True(draft.Editor.Apply(new EditOperation.Correct("w10", "word10")));
-            Assert.Contains("clearer words", setAside.NewWords);
-        }
         draft.ConnectorCurrent = true;
-        using var reopened = draft.Open();
+        using var reopened = draft.Open(scope);
         Assert.Contains("clearer words", reopened.NewWords);
-        Assert.Equal(1, reopened.TextFixCount);
+        Assert.Equal(finish == "text fixes" ? 0 : 1, reopened.TextFixCount);
         Assert.Single(draft.Connector.Requests);
+    }
+
+    [Fact]
+    public async Task PaidOnlySweepDoesNotSeeAnUnpaidDraft()
+    {
+        using var draft = new DraftFixture();
+        using (var session = draft.Open()) Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        var folder = Path.Combine(draft.Root, draft.Editor.Project.Id, "rewrite");
+        foreach (var path in Directory.EnumerateFiles(folder, "*.json")) File.Delete(path);
+        using var reopened = draft.Open();
+        Assert.True(reopened.HasRestoredProposal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiscardOrFullApplyOfAPaidCheckpointDoesNotReviveItsDraft(bool apply)
+    {
+        using var draft = new DraftFixture("WORD10 word11 word12 word13 word14");
+        using (var session = draft.Open())
+        {
+            Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+            session.PaidTakeSaved(Guid.NewGuid(), "voice", 0.1m);
+        }
+        using (var paid = draft.Open())
+        {
+            Assert.NotNull(paid.SavedProposalNote);
+            if (apply) Assert.True(paid.ApplyLocalChanges());
+            else paid.ForgetSavedProposal();
+        }
+        if (apply) draft.Editor.Undo();
+        using var reopened = draft.Open();
+        Assert.False(reopened.HasRestoredProposal);
     }
 
     [Fact]
@@ -114,6 +150,7 @@ public sealed class RewritePanelTests
     private sealed class DraftFixture(string reply = "WORD10 word11 clearer words word14", TaskCompletionSource<RawCompletion>? pending = null) : IDisposable
     {
         private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("voxclip-rewrite-");
+        internal string Root => root.FullName;
         internal EditorViewModel Editor { get; } = RewritePanelTests.Editor();
         internal RecordingConnector Connector { get; } = new() { Rewrite = reply, Pending = pending, IgnoreCancellation = true };
         internal bool ConnectorCurrent { get; set; } = true;
@@ -1353,7 +1390,7 @@ public sealed class RewritePanelTests
         }
     }
 
-    private sealed class RecordingConnector : ILlmConnector
+    internal sealed class RecordingConnector : ILlmConnector
     {
         internal List<string> Calls { get; } = [];
         internal List<LlmRequest> Requests { get; } = [];

@@ -450,7 +450,14 @@ internal sealed partial class RewriteSession
         {
             // A phrase kept as recorded, or one the guard blocked that still waits, adds no segment: it keeps its original audio (Mac
             // `blockedUseLine`); its text fixes still apply.
-            if (windows.All(window => window.LeftOut || window.WaitsOnBlock)) return operations.Count > 0 && Editor.ApplyBatch(operations);
+            var finished = generatedVoiceHunks.Where((_, index) => windows[index].LeftOut || !windows[index].WaitsOnBlock)
+                .SelectMany(hunk => hunk.Ordinals).ToHashSet();
+            if (windows.All(window => window.LeftOut || window.WaitsOnBlock))
+            {
+                if (operations.Count == 0 || !Editor.ApplyBatch(operations)) return false;
+                FinishApplyingDraft(finished);
+                return true;
+            }
             for (var index = 0; index < windows.Length; index++)
             {
                 var generation = windows[index];
@@ -471,7 +478,11 @@ internal sealed partial class RewriteSession
             var assets = prepared.SelectMany(item => item.Accepted.Assets).ToArray();
             if (assets.GroupBy(asset => asset.Id).Any(group => group.Distinct().Count() != 1)) return false;
             if (Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(), assets.DistinctBy(asset => asset.Id).ToArray(),
-                voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates())) return true;
+                voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates()))
+            {
+                FinishApplyingDraft(finished);
+                return true;
+            }
             Log?.Write(VoxClip.Core.Services.Logging.LogLevel.Warn, "rewrite", "rewrite failure stage=use type=EditorViewModel case=applyVoiceLabRefused");
             // The project refused the takes together: the phrases it refuses alone can't go into the video (leave-one-out, Mac
             // `unusablePhrases`); the others are used on the next pass.
