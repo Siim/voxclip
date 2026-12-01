@@ -45,15 +45,20 @@ public sealed partial class AgentChatSession
             if (result.Proposal is { } wire)
                 (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, basis, candidate, turn, revision, run);
             if (tool == HarnessTool.Offer)
-                turn = turn with { Offers = [.. turn.Offers, AgentOfferCatalog.Make($"{turn.Id}-o{turn.Offers.Count + 1}", output, candidate)] };
+            {
+                var offer = AgentOfferCatalog.Make($"{turn.Id}-o{turn.Offers.Count + 1}", output, candidate);
+                turn = turn with { Offers = [.. turn.Offers, offer] };
+                output = QuoteResult(offer);
+            }
             if (tool == HarnessTool.Check) turn = turn with { Check = ReadCheck(output["checks"]) };
             if (tool == HarnessTool.ReadFrames)
                 run.Images = (result.Frames ?? []).Take(4).Select(frame => new LlmImage($"Source frame at {frame.Actual} seconds",
                     "image/jpeg", Convert.FromBase64String(frame.Jpeg), 0, 0)).ToArray();
-            if (turn.Offers.Count > firstOffer)
+            if (tool == HarnessTool.ProposeTimeline)
             {
-                output.Remove("offerId");
-                output["offers"] = JsonSerializer.SerializeToNode(turn.Offers.Skip(firstOffer).ToArray(), Wire.IReadOnlyListAgentOffer);
+                output.Remove("pricedActions");
+                if (turn.Offers.Count > firstOffer)
+                    output["offers"] = new JsonArray(turn.Offers.Skip(firstOffer).Select(QuoteResult).ToArray());
             }
             var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);
             if (refusal is not null || run.RefusedTool == call.Tool)
@@ -116,6 +121,8 @@ public sealed partial class AgentChatSession
         run.Claims.AddRange(AgentChatMatch.Kinds(revised.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? []));
         return (revised, turn);
     }
+
+    private static JsonObject QuoteResult(AgentOffer offer) => new() { ["offerId"] = offer.Id, ["quote"] = offer.QuoteUSD };
 
     private static AgentCheck? ReadCheck(JsonNode? value) => value is JsonObject fields && fields["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var flag)
         ? new(flag, (fields["lines"] as JsonArray ?? []).Select(AgentChatPrompt.String).OfType<string>().ToArray()) : null;

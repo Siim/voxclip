@@ -51,7 +51,7 @@ internal static partial class AgentOfferCatalog
         return decimal.TryParse(number, NumberStyles.AllowDecimalPoint | NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out var amount) ? amount : null;
     }
 
-    [GeneratedRegex(@"\A\s*(?:(?:up to|about)\s+)?\$?(?<amount>[0-9][0-9,]*(?:\.[0-9]+)?)\s*\z", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\A\s*(?:(?:up to|about)\s+)?(?:≈\s*|<\s*)?\$?(?<amount>[0-9][0-9,]*(?:\.[0-9]+)?)\s*\z", RegexOptions.CultureInvariant)]
     private static partial Regex Price();
 
     internal static string Currency(decimal amount) => amount.ToString("0.00", CultureInfo.InvariantCulture);
