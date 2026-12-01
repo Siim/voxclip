@@ -31,17 +31,19 @@ struct RewriteTakeCurrencyTests {
 
     @Test func casesHaveTheirSchemaAndCount() {
         #expect(Swift.Set(raw.keys) == ["schema", "caseCount", "project", "base", "cases", "sharedKeyCase"])
-        #expect(cases.schema == "voxclip-voice-take-identity/1" && cases.caseCount == 37 && cases.cases.count == cases.caseCount)
+        #expect(cases.schema == "voxclip-voice-take-identity/1" && cases.caseCount == 39 && cases.cases.count == cases.caseCount)
         #expect(Swift.Set(cases.cases.map(\.id)).count == cases.caseCount)
     }
 
     @Test func everyCaseKeepsOrChangesWhatTakesAreMadeFrom() throws {
-        let base = try project(applying: try #require(raw["base"] as? [[String: Any]]))
+        let baseSets = try #require(raw["base"] as? [[String: Any]])
         let rows = try #require(raw["cases"] as? [[String: Any]])
         for (row, item) in zip(rows, cases.cases) {
+            let before = baseSets + (row["before"] as? [[String: Any]] ?? [])
+            let base = try project(applying: before)
             let sets = try #require(row["set"] as? [[String: Any]])
             let changed: Project
-            do { changed = try project(applying: (raw["base"] as? [[String: Any]] ?? []) + sets) } catch {
+            do { changed = try project(applying: before + sets) } catch {
                 Issue.record("\(item.id) does not decode: \(error)"); continue
             }
             let (scope, enclosing) = try Self.scope(item.scope)
@@ -317,7 +319,7 @@ struct RewriteTakeCurrencyTests {
     /// change and clean audio are.
     @Test func editsOutsideWhatTakesAreMadeFromKeepTheIdentity() throws {
         let base = try project(applying: try #require(raw["base"] as? [[String: Any]]))
-        func identity(_ project: Project) -> Project { project.voiceTakeIdentity(scope: .clip("clip-main"), enclosingClipID: nil) }
+        func identity(_ project: Project) -> VoiceTakeIdentity { project.voiceTakeIdentity(scope: .clip("clip-main"), enclosingClipID: nil) }
         var same = base
         same.modifiedAt = base.modifiedAt.addingTimeInterval(5)
         same.savedBy = ProjectWriter(version: "9.9")

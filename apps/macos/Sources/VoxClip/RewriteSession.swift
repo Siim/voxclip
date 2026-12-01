@@ -148,7 +148,7 @@ struct RewriteChange: Equatable, Sendable {
     @ObservationIgnored var wholeClipPlan: ClipTakePlan?
     @ObservationIgnored var wholeClipPlanScript: WholeClipScript?
     @ObservationIgnored var wholeClipPlanSettled = false
-    @ObservationIgnored var wholeClipUsedPlanIdentity: Project?
+    @ObservationIgnored var wholeClipUsedPlanIdentity: VoiceTakeIdentity?
     var voicePanelAsEdited = false
     var retiredWholeClipVoiceSpend: Decimal = 0
     var speechContextOffer: RewriteSpeechContextReview?
@@ -1543,7 +1543,7 @@ struct RewriteChange: Equatable, Sendable {
     }
     /// What this Rewrite's paid voice work is made from (`Project.voiceTakeIdentity`), read with `inside`'s scope and
     /// enclosing clip: plans compare it with the identity they were made from.
-    func voiceIdentity(_ project: Project) -> Project {
+    func voiceIdentity(_ project: Project) -> VoiceTakeIdentity {
         let clipID: String? = if case .clip(let id) = scope { id } else { nil }
         return project.voiceTakeIdentity(scope: rewriteScope, enclosingClipID: clipID)
     }

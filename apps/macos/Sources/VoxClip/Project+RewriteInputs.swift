@@ -1,6 +1,11 @@
 import Foundation
 import VoxClipCore
 
+struct VoiceTakeIdentity: Equatable {
+    var inputs: Project
+    let cutEdgePlan: [MediaInterval]?
+}
+
 extension Project {
     /// Inputs shared by opening, consent, edit following and successful-reply acceptance. The source transcript, media,
     /// pause settings and Voice Lab replacement segments remain; cuts, cut edges, corrections and clip bounds are scoped. A selection
@@ -86,24 +91,25 @@ extension Project {
     /// music (LipsyncWindowPreparation.swift strips them from the lip-sync input). The chosen voice and model are checked
     /// beside it, by the plan. Windows has the same rule (`ProjectVoiceTakeIdentity`), replayed from
     /// shared/fixtures/voice-lab/voice-take-identity-cases.json.
-    func voiceTakeIdentity(scope: RewriteScope, enclosingClipID: String?) -> Project {
+    func voiceTakeIdentity(scope: RewriteScope, enclosingClipID: String?) -> VoiceTakeIdentity {
         var project = rewriteInputs(scope: scope, enclosingClipID: enclosingClipID)
-        project.edits.cutEdges = activeVoiceCutEdges(project.edits.cutEdges, scope: scope, enclosingClipID: enclosingClipID)
+        let cutEdgePlan = voiceCutEdgePlan(project.edits.cutEdges, scope: scope, enclosingClipID: enclosingClipID)
+        project.edits.cutEdges = [:]
         // A project from before schema v3 has no clean-audio choice, which is clean audio off: the upgrade an edit such as
         // a colour makes (`ContextDemoProject.upgradeToV4`) writes it so.
         project.voiceLab.cleanAudio = voiceLab.cleanAudio ?? VoiceLabCleanAudio(mode: .off)
-        return project
+        return VoiceTakeIdentity(inputs: project, cutEdgePlan: cutEdgePlan)
     }
 
-    private func activeVoiceCutEdges(_ edges: [String: Double], scope: RewriteScope, enclosingClipID: String?) -> [String: Double] {
-        guard !edges.isEmpty, let state = try? EditState(project: self) else { return [:] }
+    private func voiceCutEdgePlan(_ edges: [String: Double], scope: RewriteScope, enclosingClipID: String?) -> [MediaInterval]? {
+        guard !edges.isEmpty, let state = try? EditState(project: self) else { return nil }
         let clipID: String? = switch scope {
         case .clip(let id): id
         case .selection: enclosingClipID
         case .fullTake: nil
         }
         let clip = state.clips.first { $0.id == clipID }
-        guard clipID == nil || clip != nil else { return [:] }
+        guard clipID == nil || clip != nil else { return nil }
         let words = state.transcript.words
         let rate = Double(state.projectClock?.sampleRate ?? media.source.audio?.sampleRate ?? 48_000)
         let duration = media.source.durationSeconds
@@ -111,7 +117,7 @@ extension Project {
             let id = words[index].id
             return edges[id] != nil && state.cutWordIds.contains(id) != state.cutWordIds.contains(words[index - 1].id) ? id : nil
         }
-        guard !candidates.isEmpty else { return [:] }
+        guard !candidates.isEmpty else { return nil }
         func cuts(_ snapshot: EditState) throws -> [MediaInterval] {
             let plan = try EditPlan.build(transcript: snapshot.transcript, editState: snapshot, activeClip: clip,
                                           duration: duration, sampleRate: rate)
@@ -128,12 +134,12 @@ extension Project {
                 return start < end ? MediaInterval(startSample: start, endSample: end) : nil
             }
         }
-        guard let baseline = try? cuts(state) else { return [:] }
-        return Dictionary(uniqueKeysWithValues: candidates.compactMap { id in
+        guard let baseline = try? cuts(state) else { return nil }
+        for id in candidates {
             var without = state
             without.cutEdges.removeValue(forKey: id)
-            guard let changed = try? cuts(without), changed != baseline, let edge = edges[id] else { return nil }
-            return (id, edge)
-        })
+            if let changed = try? cuts(without), changed != baseline { return baseline }
+        }
+        return nil
     }
 }
