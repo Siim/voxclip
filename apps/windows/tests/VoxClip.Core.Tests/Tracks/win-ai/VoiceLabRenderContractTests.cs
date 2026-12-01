@@ -216,8 +216,9 @@ public sealed class VoiceLabRenderContractTests
                 // persisted transcripts. Strict project snapshots reject these before rendering.
                 if (code is not null && !System.Text.RegularExpressions.Regex.IsMatch(code, @"\A[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*\z"))
                 {
-                    Assert.Throws<System.Text.Json.JsonException>(() =>
+                    var rejected = Assert.Throws<VoxClip.Core.Domain.Shared.VoxClipException>(() =>
                         VoiceLabRenderContract.Prepare(project, VoiceLabOutputScope.Full, VoiceLabLabelPosition.TopRight));
+                    Assert.Equal("transcript/language: invalid value", rejected.Message);
                     continue;
                 }
                 var line = VoiceLabRenderContract.Prepare(project, VoiceLabOutputScope.Full, VoiceLabLabelPosition.TopRight).Disclosure.PostText;

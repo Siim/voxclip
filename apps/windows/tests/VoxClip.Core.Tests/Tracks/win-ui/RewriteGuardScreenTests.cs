@@ -28,6 +28,19 @@ public sealed class RewriteGuardScreenTests
     }
 
     [Fact]
+    public async Task HidesTakePricingWhenEveryPhraseIsLeftOut()
+    {
+        using var session = TwoPhrases([new((_, _) => (Fit, Passed)), new((_, _) => (Fit, Passed))]);
+        Assert.True(await ProposeAsync(session));
+        Assert.Equal(2, session.GenerationWindows.Count);
+        Assert.True(session.HasPhrasesToPrice);
+        foreach (var window in session.GenerationWindows) Assert.True(window.LeaveOut());
+        Assert.False(session.HasPhrasesToPrice);
+        Assert.True(session.GenerationWindows[1].Restore());
+        Assert.True(session.HasPhrasesToPrice);
+    }
+
+    [Fact]
     public async Task GetPriceNeverPricesAPhraseTheGuardBlocks()
     {
         Runner[] runners =

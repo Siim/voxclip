@@ -288,6 +288,27 @@ def edit_vectors(project, templates, asset, track):
     edit("sound", "addGainPoint", refusal="There is already a volume keyframe here.", label="sound/reject-duplicate-keyframe",
          item=["effect", "sound"], source=2.25, db=-6)
     sound = bases["sound"]["clipEffects"][0]
+    edit("sound", "dipGainOnItem", dict(clipEffects=[dict(sound, gainPoints=[
+        dict(t=0, db=-8), dict(t=0.05, db=-20), dict(t=0.95, db=-24), dict(t=1, db=-12),
+    ])]), "Dip volume", item=["effect", "sound"], start=0, end=1, byDb=-12)
+    edit("sound", "dipGainOnItem", dict(clipEffects=[dict(sound, gainPoints=[
+        dict(t=0.125, db=-8), dict(t=0.175, db=-14), dict(t=0.825, db=-18), dict(t=0.875, db=-12),
+    ])]), "Dip volume", label="sound/dip-on-item-at-offset", item=["effect", "sound"], start=0.125, end=0.875, byDb=-6)
+    depth_refusal = "Enter a depth from −60 dB up to, but not including, 0 dB."
+    edit("sound", "dipGainOnItem", refusal=depth_refusal, label="sound/dip-on-item-depth-below-limit",
+         item=["effect", "sound"], start=0, end=1, byDb=-61)
+    edit("sound", "dipGainOnItem", refusal=depth_refusal, label="sound/dip-on-item-zero-depth",
+         item=["effect", "sound"], start=0, end=1, byDb=0)
+    range_refusal = "Enter a start and end inside the item, with start before end."
+    past_end = 1 + 0.25 / RATE
+    edit("sound", "dipGainOnItem", refusal=range_refusal, label="sound/dip-on-item-past-end",
+         item=["effect", "sound"], start=0, end=past_end, byDb=-6)
+    edit("sound", "dipGainOnItem", refusal=range_refusal, label="sound/dip-on-item-equal-times",
+         item=["effect", "sound"], start=0.5, end=0.5, byDb=-6)
+    edit("sound", "moveGainPoint", refusal="Place the keyframe inside the item.", label="sound/move-keyframe-on-item-past-end",
+         item=["effect", "sound"], old=0.25, toItemTime=past_end, db=-6)
+    edit("sound", "moveGainPoint", dict(clipEffects=[dict(sound, gainPoints=[dict(t=0.75, db=-12), dict(t=1, db=-6)])]),
+         "Move volume keyframe", label="sound/move-keyframe-on-item-to-end", item=["effect", "sound"], old=0.25, toItemTime=1, db=-6)
     edit("sound", "dipGain", dict(clipEffects=[dict(sound, gainPoints=[
         dict(t=0.125, db=-8), dict(t=0.175, db=-14), dict(t=0.825, db=-18), dict(t=0.875, db=-12),
     ])]), "Dip volume", item=["effect", "sound"], fromSource=2.125005, toSource=2.875005, byDb=-6)

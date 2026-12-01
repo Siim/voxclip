@@ -18,7 +18,10 @@ attribute VoxClip.Media.Pipeline.WindowsAdapterIdentity+AdapterDescription :: fi
 attribute VoxClip.Media.VoiceLab.LipsyncMedia :: method public PlayVoiceAsync(VoxClip.Core.Domain.Shared.ComposeSnapshot,System.Threading.CancellationToken) @ System.Runtime.Versioning.SupportedOSPlatformAttribute("windows")
 attribute VoxClip.Media.VoiceLab.VoiceLabPartialJson @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Media.VoiceLab.VoiceLabPartialEntry")
 attribute VoxClip.Media.VoiceLab.VoiceLabPartialJson @ System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute(PropertyNamingPolicy=1,UnmappedMemberHandling=1)
+attribute assembly @ System.Runtime.CompilerServices.InternalsVisibleToAttribute("VoxClip")
 attribute assembly @ System.Runtime.CompilerServices.InternalsVisibleToAttribute("VoxClip.Media.Tests")
+attribute assembly @ System.Runtime.CompilerServices.InternalsVisibleToAttribute("VoxClip.Ui.Tests")
+attribute assembly @ System.Runtime.CompilerServices.InternalsVisibleToAttribute("VoxClip.WinCheck")
 attribute assembly @ System.Runtime.CompilerServices.InternalsVisibleToAttribute("voxclip-cli")
 literal "--enable-gpl"
 literal "--enable-nonfree"
@@ -1139,12 +1142,13 @@ member VoxClip.Media.Frames.FrameAnalyzer :: field public OpeningTolerance
 member VoxClip.Media.Frames.FrameAnalyzer :: field public SentenceTolerance
 member VoxClip.Media.Frames.FrameAnalyzer :: method private AnalyzeMissingAsync(string,System.Collections.Generic.IReadOnlyList`1<double>,VoxClip.Media.Frames.FrameScanKind,System.Threading.CancellationToken)
 member VoxClip.Media.Frames.FrameAnalyzer :: method private LaneAsync(string,double[],VoxClip.Media.Frames.FrameScanKind,System.Threading.CancellationTokenSource)
-member VoxClip.Media.Frames.FrameAnalyzer :: method public .ctor(VoxClip.Core.Domain.Frames.IFrameFaces,System.Func`1<VoxClip.Core.Domain.Frames.FrameScreenScan>,VoxClip.Media.Frames.IFrameDecoding,VoxClip.Media.Frames.FrameAnalysisCache)
+member VoxClip.Media.Frames.FrameAnalyzer :: method public .ctor(VoxClip.Core.Domain.Frames.IFrameFaces,System.Func`1<VoxClip.Core.Domain.Frames.FrameScreenScan>,VoxClip.Media.Frames.IFrameDecoding,VoxClip.Media.Frames.FrameAnalysisCache,VoxClip.Core.Domain.Clips.ClipColorMeasure)
 member VoxClip.Media.Frames.FrameAnalyzer :: method public AnalyzeAsync(string,string,VoxClip.Core.Domain.Frames.FrameClip,System.Threading.CancellationToken)
 member VoxClip.Media.Frames.FrameAnalyzer :: method public ObservationsAsync(string,string,System.Collections.Generic.IReadOnlyList`1<double>,VoxClip.Media.Frames.FrameScanKind,System.Threading.CancellationToken)
 member VoxClip.Media.Frames.FrameAnalyzer :: method public ScreensWith(VoxClip.Core.Domain.Frames.IFrameTextLines)
 member VoxClip.Media.Frames.FrameAnalyzer :: method public SheetAsync(string,string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Frames.FrameObservation>,System.Collections.Generic.IReadOnlyDictionary`2<long,byte[]>,System.Threading.CancellationToken)
 member VoxClip.Media.Frames.FrameAnalyzer :: method public Tolerance(VoxClip.Media.Frames.FrameScanKind)
+member VoxClip.Media.Frames.FrameAnalyzer :: method public get_Light()
 member VoxClip.Media.Frames.FrameAnalyzer+Analyzed :: method private .ctor(VoxClip.Media.Frames.FrameAnalyzer+Analyzed)
 member VoxClip.Media.Frames.FrameAnalyzer+Analyzed :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Media.Frames.FrameAnalyzer+Analyzed :: method private get_EqualityContract()
@@ -1182,6 +1186,10 @@ member VoxClip.Media.Frames.FrameJpeg :: method private Failed()
 member VoxClip.Media.Frames.FrameJpeg :: method public Encode(VoxClip.Core.Domain.Captions.PixelBuffer,int)
 member VoxClip.Media.Frames.FrameJpeg :: method public Encode(VoxClip.Core.Domain.Captions.PixelBuffer,int,int)
 member VoxClip.Media.Frames.FrameJpeg :: method public Size(byte[])
+member VoxClip.Media.Frames.FrameLightSampling :: method private Sample(SkiaSharp.SKImage,int,System.Nullable`1<VoxClip.Core.Domain.Effects.ClipEffectRect>)
+member VoxClip.Media.Frames.FrameLightSampling :: method public Fix(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Frames.FrameSheetFrame>,VoxClip.Core.Domain.Clips.ClipColorMeasure)
+member VoxClip.Media.Frames.FrameLightSampling :: method public Sample(VoxClip.Core.Domain.Captions.PixelBuffer,int,System.Nullable`1<VoxClip.Core.Domain.Effects.ClipEffectRect>)
+member VoxClip.Media.Frames.FrameLightSampling :: method public Sample(byte[],int,System.Nullable`1<VoxClip.Core.Domain.Effects.ClipEffectRect>)
 member VoxClip.Media.Frames.FrameObservationsFound :: method private .ctor(VoxClip.Media.Frames.FrameObservationsFound)
 member VoxClip.Media.Frames.FrameObservationsFound :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Media.Frames.FrameObservationsFound :: method private get_EqualityContract()
@@ -1204,7 +1212,6 @@ member VoxClip.Media.Frames.FrameObservationsFound :: method public set_Jpegs(Sy
 member VoxClip.Media.Frames.FrameScanKind :: field public Opening
 member VoxClip.Media.Frames.FrameScanKind :: field public Sentence
 member VoxClip.Media.Frames.FrameScanKind :: field public value__
-member VoxClip.Media.Frames.HarnessFrameDecoder :: method public Decode(string,System.Collections.Generic.IReadOnlyList`1<double>,System.Threading.CancellationToken)
 member VoxClip.Media.Frames.IFrameDecoding :: method public Open(string,int,double,System.Threading.CancellationToken)
 member VoxClip.Media.Frames.IFrameReader :: method public Read(double,System.Threading.CancellationToken)
 member VoxClip.Media.Frames.OnnxFrameFaces :: field private DetectorOutputs
@@ -1272,6 +1279,7 @@ member VoxClip.Media.Frames.VideoFramePass :: method public get_Analyzed()
 member VoxClip.Media.Frames.VideoFramePass :: method public get_Cached()
 member VoxClip.Media.Frames.VideoFramePass :: method public get_Ended()
 member VoxClip.Media.Frames.VideoFramePass :: method public get_FrameCount()
+member VoxClip.Media.Frames.VideoFramePass :: method public get_Light()
 member VoxClip.Media.Frames.VideoFramePass :: method public get_Seconds()
 member VoxClip.Media.Frames.VideoFramePass :: method public get_Started()
 member VoxClip.Media.Frames.VideoFramePass+ClipFrames :: method private .ctor(VoxClip.Media.Frames.VideoFramePass+ClipFrames)
@@ -1328,20 +1336,93 @@ member VoxClip.Media.Pipeline.AudioCacheMetadata :: method public set_CreatedAt(
 member VoxClip.Media.Pipeline.AudioCacheMetadata :: method public set_Envelope(VoxClip.Media.Pipeline.EnvelopeMetadata)
 member VoxClip.Media.Pipeline.AudioCacheMetadata :: method public set_LastAccessAt(System.DateTimeOffset)
 member VoxClip.Media.Pipeline.AudioCacheMetadata :: method public set_Schema(string)
-member VoxClip.Media.Pipeline.ClipPicture :: method internal Grade(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Clips.ClipLook,VoxClip.Core.Domain.Clips.ClipColorAdjustments,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.ClipGrainField :: field private cellColumn
+member VoxClip.Media.Pipeline.ClipGrainField :: field private cellRow
+member VoxClip.Media.Pipeline.ClipGrainField :: field private cells
+member VoxClip.Media.Pipeline.ClipGrainField :: field private columns
+member VoxClip.Media.Pipeline.ClipGrainField :: field private weightX
+member VoxClip.Media.Pipeline.ClipGrainField :: field private weightY
+member VoxClip.Media.Pipeline.ClipGrainField :: method internal .ctor(int,int,uint,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.ClipGrainField :: method internal Row(int,System.Span`1<int>)
+member VoxClip.Media.Pipeline.ClipGrainField :: method public Dispose()
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method private .ctor(VoxClip.Media.Pipeline.ClipIllustrationQuote)
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method private get_EqualityContract()
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public .ctor(System.Uri,int,System.Decimal)
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public Deconstruct(System.Uri&,int&,System.Decimal&)
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public Equals(VoxClip.Media.Pipeline.ClipIllustrationQuote)
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public Equals(object)
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public GetHashCode()
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public Load(string)
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public ToString()
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public get_Endpoint()
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public get_Size()
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public get_UsdPerImage()
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public op_Equality(VoxClip.Media.Pipeline.ClipIllustrationQuote,VoxClip.Media.Pipeline.ClipIllustrationQuote)
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public op_Inequality(VoxClip.Media.Pipeline.ClipIllustrationQuote,VoxClip.Media.Pipeline.ClipIllustrationQuote)
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public set_Endpoint(System.Uri)
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public set_Size(int)
+member VoxClip.Media.Pipeline.ClipIllustrationQuote :: method public set_UsdPerImage(System.Decimal)
+member VoxClip.Media.Pipeline.ClipLookTiles :: method private Cut(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.RectD,int)
+member VoxClip.Media.Pipeline.ClipLookTiles :: method public Render(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.RectD,int,VoxClip.Core.Domain.Clips.ProjectClipControls,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.ClipPicture :: field private BlockRows
+member VoxClip.Media.Pipeline.ClipPicture :: field private Unit
+member VoxClip.Media.Pipeline.ClipPicture :: method internal Finish(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Clips.ClipGradeRecipe,uint,VoxClip.Core.Domain.Clips.ClipGrain+Hole,System.Threading.CancellationToken,bool)
+member VoxClip.Media.Pipeline.ClipPicture :: method internal Grade(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Clips.ClipGradeRecipe,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.ClipPicture :: method internal Motion(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.ContextDemo.MotionCropTransform,bool,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.ClipPicture :: method internal Orient(VoxClip.Core.Domain.Captions.PixelBuffer,System.Span`1<byte>,VoxClip.Core.Domain.Clips.ProjectClipControls,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.ClipPicture :: method internal OrientedSize(int,int,VoxClip.Core.Domain.Clips.ProjectClipControls)
 member VoxClip.Media.Pipeline.ClipPicture :: method internal Orients(VoxClip.Core.Domain.Clips.ProjectClipControls)
+member VoxClip.Media.Pipeline.ClipPicture :: method private .cctor()
+member VoxClip.Media.Pipeline.ClipPicture :: method private Clamp01(System.Runtime.Intrinsics.Vector128`1<float>)
+member VoxClip.Media.Pipeline.ClipPicture :: method private Encode(float)
+member VoxClip.Media.Pipeline.ClipPicture :: method private Luma(System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<float>)
+member VoxClip.Media.Pipeline.ClipPicture :: method private Pack(System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<uint>)
+member VoxClip.Media.Pipeline.ClipPicture :: method private Padded(int)
+member VoxClip.Media.Pipeline.ClipPicture :: method private Unpack(System.Runtime.Intrinsics.Vector128`1<uint>)
+member VoxClip.Media.Pipeline.ClipPicture+FinishRow :: method internal Run(System.Span`1<uint>,float[],float,int[],int,int)
+member VoxClip.Media.Pipeline.ClipPicture+FinishRow :: method public .ctor(float,float)
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private after
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private afterBias
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private amount
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private bias
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private curve
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private diagonal
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private fixedTables
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private tables
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: field private tone
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: method internal .ctor(VoxClip.Core.Domain.Clips.ClipGradeRecipe)
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: method internal Row(System.Span`1<byte>,float[])
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: method internal get_Mixes()
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: method internal get_Second()
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: method private Channel(float&,int,int,int,int)
+member VoxClip.Media.Pipeline.ClipPicture+GradePlan :: method private First(int,int,int,float&,float&,float&)
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: field private balance
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: field private blue
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: field private fade
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: field private green
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: field private master
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: field private red
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: field private shadowsHighlights
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: field private split
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: field private vibrance
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: method internal .ctor(VoxClip.Core.Domain.Clips.ClipGradeRecipe+ToneSteps)
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: method internal Run(System.Span`1<float>,System.Span`1<float>,System.Span`1<float>,System.ReadOnlySpan`1<float>,System.ReadOnlySpan`1<float>,System.ReadOnlySpan`1<float>,VoxClip.Media.Pipeline.ClipPicture+ToneKernel,float)
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: method private Apply(System.Runtime.Intrinsics.Vector128`1<float>&,System.Runtime.Intrinsics.Vector128`1<float>&,System.Runtime.Intrinsics.Vector128`1<float>&)
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: method private Evaluate(System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<float>[])
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: method private Fade(System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<float>)
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: method private Limit(System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<float>,System.Runtime.Intrinsics.Vector128`1<float>)
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: method private Segments(VoxClip.Core.Domain.Clips.ClipGradeRecipe+Curve)
+member VoxClip.Media.Pipeline.ClipPicture+ToneKernel :: method private Vibrant(System.Runtime.Intrinsics.Vector128`1<float>&,System.Runtime.Intrinsics.Vector128`1<float>&,System.Runtime.Intrinsics.Vector128`1<float>&,float)
 member VoxClip.Media.Pipeline.ClipPlanAssets :: field private openverse
 member VoxClip.Media.Pipeline.ClipPlanAssets :: method private Entry(VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset,string)
 member VoxClip.Media.Pipeline.ClipPlanAssets :: method private Hash(byte[])
-member VoxClip.Media.Pipeline.ClipPlanAssets :: method private IllustrationPath(VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset,string,VoxClip.Core.Domain.Effects.ClipIllustrationQuote)
+member VoxClip.Media.Pipeline.ClipPlanAssets :: method private IllustrationPath(VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset,string,VoxClip.Media.Pipeline.ClipIllustrationQuote)
 member VoxClip.Media.Pipeline.ClipPlanAssets :: method private Picture(VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset,string)
 member VoxClip.Media.Pipeline.ClipPlanAssets :: method private Save(byte[],string,string,string)
 member VoxClip.Media.Pipeline.ClipPlanAssets :: method public .ctor(VoxClip.Core.Services.Music.IMusicHttp)
-member VoxClip.Media.Pipeline.ClipPlanAssets :: method public IllustrationAsync(VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset,string,string,VoxClip.Core.Domain.Effects.ClipIllustrationQuote,string,System.Threading.CancellationToken)
-member VoxClip.Media.Pipeline.ClipPlanAssets :: method public SavedIllustration(VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset,string,string,VoxClip.Core.Domain.Effects.ClipIllustrationQuote)
+member VoxClip.Media.Pipeline.ClipPlanAssets :: method public IllustrationAsync(VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset,string,string,VoxClip.Media.Pipeline.ClipIllustrationQuote,string,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.ClipPlanAssets :: method public SavedIllustration(VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset,string,string,VoxClip.Media.Pipeline.ClipIllustrationQuote)
 member VoxClip.Media.Pipeline.ClipPlanAssets :: method public SoundAsync(VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset,string,string,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.ContextDemoFrames :: field internal MaximumBytes
 member VoxClip.Media.Pipeline.ContextDemoFrames :: field private Brands
@@ -1679,15 +1760,37 @@ member VoxClip.Media.Pipeline.FfmpegExportFile :: method public get_PicturePath(
 member VoxClip.Media.Pipeline.FfmpegExportFile :: method public get_SampleRate()
 member VoxClip.Media.Pipeline.FfmpegExportFile :: method public get_Video()
 member VoxClip.Media.Pipeline.FfmpegMediaProbe :: method internal PresentationDuration(double,System.Nullable`1<double>,double,double)
+member VoxClip.Media.Pipeline.FfmpegMediaProbe :: method internal ProbeRecordingAsync(string,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.FfmpegMediaProbe :: method internal Rotation(FFmpeg.AutoGen.AVCodecParameters*)
 member VoxClip.Media.Pipeline.FfmpegMediaProbe :: method private Probe(string,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.FfmpegMediaProbe :: method public .ctor()
 member VoxClip.Media.Pipeline.FfmpegMediaProbe :: method public ProbeAsync(string,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.FolderRecording :: method private .ctor(VoxClip.Media.Pipeline.FolderRecording)
+member VoxClip.Media.Pipeline.FolderRecording :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Media.Pipeline.FolderRecording :: method private get_EqualityContract()
+member VoxClip.Media.Pipeline.FolderRecording :: method public .ctor(VoxClip.Core.Domain.Shared.MediaInfo,long,System.DateTime,VoxClip.Core.Domain.Shared.MediaInfo)
+member VoxClip.Media.Pipeline.FolderRecording :: method public Deconstruct(VoxClip.Core.Domain.Shared.MediaInfo&,long&,System.DateTime&,VoxClip.Core.Domain.Shared.MediaInfo&)
+member VoxClip.Media.Pipeline.FolderRecording :: method public Equals(VoxClip.Media.Pipeline.FolderRecording)
+member VoxClip.Media.Pipeline.FolderRecording :: method public Equals(object)
+member VoxClip.Media.Pipeline.FolderRecording :: method public GetHashCode()
+member VoxClip.Media.Pipeline.FolderRecording :: method public ToString()
+member VoxClip.Media.Pipeline.FolderRecording :: method public get_Analysis()
+member VoxClip.Media.Pipeline.FolderRecording :: method public get_Bytes()
+member VoxClip.Media.Pipeline.FolderRecording :: method public get_ModifiedUtc()
+member VoxClip.Media.Pipeline.FolderRecording :: method public get_Original()
+member VoxClip.Media.Pipeline.FolderRecording :: method public get_Preview()
+member VoxClip.Media.Pipeline.FolderRecording :: method public op_Equality(VoxClip.Media.Pipeline.FolderRecording,VoxClip.Media.Pipeline.FolderRecording)
+member VoxClip.Media.Pipeline.FolderRecording :: method public op_Inequality(VoxClip.Media.Pipeline.FolderRecording,VoxClip.Media.Pipeline.FolderRecording)
+member VoxClip.Media.Pipeline.FolderRecording :: method public set_Bytes(long)
+member VoxClip.Media.Pipeline.FolderRecording :: method public set_ModifiedUtc(System.DateTime)
+member VoxClip.Media.Pipeline.FolderRecording :: method public set_Original(VoxClip.Core.Domain.Shared.MediaInfo)
+member VoxClip.Media.Pipeline.FolderRecording :: method public set_Preview(VoxClip.Core.Domain.Shared.MediaInfo)
 member VoxClip.Media.Pipeline.FootageFrames :: field private decoders
 member VoxClip.Media.Pipeline.FootageFrames :: method internal .ctor(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.FootageRenderLayer>)
 member VoxClip.Media.Pipeline.FootageFrames :: method public Dispose()
 member VoxClip.Media.Pipeline.FootageFrames :: method public Read(string,double,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.FootageRendering :: method public ResolveAsync(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.ComposeSnapshot,VoxClip.Core.Services.Project.IProjectStore,string,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.FrameComposer :: field private WholeFrame
 member VoxClip.Media.Pipeline.FrameComposer :: field private demos
 member VoxClip.Media.Pipeline.FrameComposer :: field private disclosures
 member VoxClip.Media.Pipeline.FrameComposer :: field private effectFrames
@@ -1698,14 +1801,16 @@ member VoxClip.Media.Pipeline.FrameComposer :: field private rasterizer
 member VoxClip.Media.Pipeline.FrameComposer :: field private sharedRoot
 member VoxClip.Media.Pipeline.FrameComposer :: field private state
 member VoxClip.Media.Pipeline.FrameComposer :: method internal .ctor(VoxClip.Core.Domain.Captions.ICaptionRasterizer,string,System.Func`2<VoxClip.Core.Domain.ContextDemo.ContextDemoRenderLayers,VoxClip.Media.Pipeline.IVideoLayerFrames>,System.Func`2<System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.FootageRenderLayer>,VoxClip.Media.Pipeline.IVideoLayerFrames>)
-member VoxClip.Media.Pipeline.FrameComposer :: method internal Compose(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,bool,VoxClip.Media.Pipeline.PreviewFrameFailures,System.Threading.CancellationToken,bool,bool,System.Nullable`1<int>)
+member VoxClip.Media.Pipeline.FrameComposer :: method internal Compose(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,bool,VoxClip.Media.Pipeline.PreviewFrameFailures,System.Threading.CancellationToken,bool,bool,System.Nullable`1<int>,VoxClip.Media.Pipeline.FrameStill)
 member VoxClip.Media.Pipeline.FrameComposer :: method internal DrawContextDemo(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,bool,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.FrameComposer :: method internal DrawOverlays(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,bool,VoxClip.Media.Pipeline.PreviewFrameFailures,System.Threading.CancellationToken)
-member VoxClip.Media.Pipeline.FrameComposer :: method internal FinishClipFrame(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,int,int,VoxClip.Core.Domain.Shared.RectD,System.Threading.CancellationToken,bool,VoxClip.Media.Pipeline.PreviewFrameFailures)
+member VoxClip.Media.Pipeline.FrameComposer :: method internal FinishClipFrame(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,int,int,VoxClip.Core.Domain.Shared.RectD,System.Threading.CancellationToken,bool,VoxClip.Media.Pipeline.PreviewFrameFailures,VoxClip.Media.Pipeline.FrameStill)
 member VoxClip.Media.Pipeline.FrameComposer :: method internal PrepareSnapshot(VoxClip.Core.Domain.Shared.ComposeSnapshot)
 member VoxClip.Media.Pipeline.FrameComposer :: method internal ReleaseSnapshot(VoxClip.Core.Domain.Shared.ComposeSnapshot)
 member VoxClip.Media.Pipeline.FrameComposer :: method internal ReleaseThreadResources()
+member VoxClip.Media.Pipeline.FrameComposer :: method internal RenderedFrameIndex(VoxClip.Core.Domain.Shared.ComposeSnapshot,double)
 member VoxClip.Media.Pipeline.FrameComposer :: method internal VideoCrop(VoxClip.Core.Domain.Shared.ComposeSnapshot,VoxClip.Core.Domain.Shared.RectD,int,int,double)
+member VoxClip.Media.Pipeline.FrameComposer :: method private .cctor()
 member VoxClip.Media.Pipeline.FrameComposer :: method private .ctor(string)
 member VoxClip.Media.Pipeline.FrameComposer :: method private DemoKey(VoxClip.Core.Domain.Shared.ComposeSnapshot)
 member VoxClip.Media.Pipeline.FrameComposer :: method private DrawBlended(VoxClip.Core.Domain.Captions.PixelBuffer,double,System.Action`1<VoxClip.Core.Domain.Captions.PixelBuffer>,System.Action`1<VoxClip.Core.Domain.Captions.PixelBuffer>)
@@ -1719,6 +1824,19 @@ member VoxClip.Media.Pipeline.FrameComposer :: method public Compose(VoxClip.Cor
 member VoxClip.Media.Pipeline.FrameComposer+ScaleState :: field internal Handle
 member VoxClip.Media.Pipeline.FrameComposer+ScaleState :: field internal Key
 member VoxClip.Media.Pipeline.FrameComposer+ScaleState :: method public .ctor()
+member VoxClip.Media.Pipeline.FrameStill :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Media.Pipeline.FrameStill :: method public .ctor(bool,VoxClip.Core.Domain.Clips.ProjectClipControls)
+member VoxClip.Media.Pipeline.FrameStill :: method public Deconstruct(bool&,VoxClip.Core.Domain.Clips.ProjectClipControls&)
+member VoxClip.Media.Pipeline.FrameStill :: method public Equals(VoxClip.Media.Pipeline.FrameStill)
+member VoxClip.Media.Pipeline.FrameStill :: method public Equals(object)
+member VoxClip.Media.Pipeline.FrameStill :: method public GetHashCode()
+member VoxClip.Media.Pipeline.FrameStill :: method public ToString()
+member VoxClip.Media.Pipeline.FrameStill :: method public get_BeforeGrade()
+member VoxClip.Media.Pipeline.FrameStill :: method public get_Colour()
+member VoxClip.Media.Pipeline.FrameStill :: method public op_Equality(VoxClip.Media.Pipeline.FrameStill,VoxClip.Media.Pipeline.FrameStill)
+member VoxClip.Media.Pipeline.FrameStill :: method public op_Inequality(VoxClip.Media.Pipeline.FrameStill,VoxClip.Media.Pipeline.FrameStill)
+member VoxClip.Media.Pipeline.FrameStill :: method public set_BeforeGrade(bool)
+member VoxClip.Media.Pipeline.FrameStill :: method public set_Colour(VoxClip.Core.Domain.Clips.ProjectClipControls)
 member VoxClip.Media.Pipeline.IExportFile :: method public Read(System.Span`1<float>,int,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.IExportFile :: method public get_Audio()
 member VoxClip.Media.Pipeline.IExportFile :: method public get_Channels()
@@ -1804,7 +1922,7 @@ member VoxClip.Media.Pipeline.PreviewEngine :: method internal .ctor(VoxClip.Cor
 member VoxClip.Media.Pipeline.PreviewEngine :: method private CapPreview(VoxClip.Core.Domain.Shared.ComposeSnapshot)
 member VoxClip.Media.Pipeline.PreviewEngine :: method private ClearPrefetch()
 member VoxClip.Media.Pipeline.PreviewEngine :: method private Clock()
-member VoxClip.Media.Pipeline.PreviewEngine :: method private Compose(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.PreviewEngine :: method private Compose(VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Captions.PixelBuffer,VoxClip.Core.Domain.Shared.ComposeSnapshot,double,System.Nullable`1<int>,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method private CreateFrames()
 member VoxClip.Media.Pipeline.PreviewEngine :: method private CreateLeases()
 member VoxClip.Media.Pipeline.PreviewEngine :: method private CreateWasapi()
@@ -1824,6 +1942,7 @@ member VoxClip.Media.Pipeline.PreviewEngine :: method private RequireSnapshot()
 member VoxClip.Media.Pipeline.PreviewEngine :: method private Resume(System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method private Seek(double,System.Threading.CancellationToken,bool)
 member VoxClip.Media.Pipeline.PreviewEngine :: method private StartAudio(double,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.PreviewEngine :: method private Still(VoxClip.Media.Pipeline.FrameStill,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method private StopAudio()
 member VoxClip.Media.Pipeline.PreviewEngine :: method private StopMedia()
 member VoxClip.Media.Pipeline.PreviewEngine :: method private ThrowPlaybackFailure()
@@ -1837,6 +1956,8 @@ member VoxClip.Media.Pipeline.PreviewEngine :: method public PlayAsync(System.Th
 member VoxClip.Media.Pipeline.PreviewEngine :: method public ReadFrameLeasesAsync(System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public ReadFramesAsync(System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public SeekAsync(double,bool,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.PreviewEngine :: method public StillAsync(VoxClip.Core.Domain.Clips.ProjectClipControls,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.PreviewEngine :: method public StillBeforeGradeAsync(System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public UpdateCaptionsAsync(VoxClip.Core.Domain.Captions.CaptionTrack,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public UpdateSnapshotAsync(VoxClip.Core.Domain.Shared.ComposeSnapshot,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.PreviewEngine :: method public add_AudioStatusChanged(System.EventHandler`1<VoxClip.Core.Services.Media.PreviewAudioStatus>)
@@ -1878,16 +1999,43 @@ member VoxClip.Media.Pipeline.PreviewFramePool :: field private free
 member VoxClip.Media.Pipeline.PreviewFramePool :: method internal .ctor(VoxClip.Core.Domain.Shared.PixelSize)
 member VoxClip.Media.Pipeline.PreviewFramePool :: method internal TryRent(double,double,long)
 member VoxClip.Media.Pipeline.PreviewFramePool :: method internal get_Size()
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method internal Matches(VoxClip.Media.Pipeline.RecordingAudioRange)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public .ctor(long,long)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public Deconstruct(long&,long&)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public Equals(VoxClip.Media.Pipeline.RecordingAudioRange)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public Equals(object)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public GetHashCode()
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public ToString()
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public get_DurationMicroseconds()
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public get_TimelineStartMicroseconds()
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public op_Equality(VoxClip.Media.Pipeline.RecordingAudioRange,VoxClip.Media.Pipeline.RecordingAudioRange)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public op_Inequality(VoxClip.Media.Pipeline.RecordingAudioRange,VoxClip.Media.Pipeline.RecordingAudioRange)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public set_DurationMicroseconds(long)
+member VoxClip.Media.Pipeline.RecordingAudioRange :: method public set_TimelineStartMicroseconds(long)
 member VoxClip.Media.Pipeline.RecordingChecks :: method internal Levels(VoxClip.Core.Domain.ExportChecks.ExportCheckExpectation+Edit,int,int,double)
 member VoxClip.Media.Pipeline.RecordingChecks :: method internal Pictures(string,VoxClip.Core.Domain.Shared.ComposeSnapshot,VoxClip.Core.Domain.ExportChecks.ExportCheckExpectation+Edit,double,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.RecordingChecks :: method private Distance(double[],double[])
 member VoxClip.Media.Pipeline.RecordingChecks :: method private Fingerprint(VoxClip.Core.Domain.Captions.PixelBuffer)
+member VoxClip.Media.Pipeline.RecordingFolder :: field private ScanOptions
+member VoxClip.Media.Pipeline.RecordingFolder :: method private .cctor()
+member VoxClip.Media.Pipeline.RecordingFolder :: method private Changed()
+member VoxClip.Media.Pipeline.RecordingFolder :: method private CopyOriginalAsync(string,string,string,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.RecordingFolder :: method private IsRecording(System.IO.FileInfo)
+member VoxClip.Media.Pipeline.RecordingFolder :: method private StemKey(System.IO.FileInfo)
+member VoxClip.Media.Pipeline.RecordingFolder :: method private TryProbeAsync(VoxClip.Media.Pipeline.FfmpegMediaProbe,string,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.RecordingFolder :: method public FingerprintAsync(string,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.RecordingFolder :: method public PrepareOriginalAsync(VoxClip.Media.Pipeline.FolderRecording,string,string,VoxClip.Core.Services.Project.IProjectStore,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.RecordingFolder :: method public ScanAsync(string,VoxClip.Media.Pipeline.FfmpegMediaProbe,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.RecordingRendering :: method internal RecordingMissing(string)
 member VoxClip.Media.Pipeline.RecordingRendering :: method internal RequirePath(VoxClip.Core.Domain.Shared.RecordingRenderSource)
 member VoxClip.Media.Pipeline.RecordingRendering :: method internal RequirePathAsync(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.ProjectClock+Region,VoxClip.Core.Services.Project.IProjectStore,string,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.RecordingRendering :: method private Reference(VoxClip.Core.Domain.Shared.Project,string)
-member VoxClip.Media.Pipeline.RecordingRendering :: method public AvailableAsync(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Services.Project.IProjectStore,string,System.Threading.CancellationToken)
-member VoxClip.Media.Pipeline.RecordingRendering :: method public BindAsync(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.ComposeSnapshot,VoxClip.Core.Services.Project.IProjectStore,string,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.RecordingRendering :: method public AvailableAsync(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Services.Project.IProjectStore,string,System.Threading.CancellationToken,string)
+member VoxClip.Media.Pipeline.RecordingRendering :: method public BindAsync(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.ComposeSnapshot,VoxClip.Core.Services.Project.IProjectStore,string,System.Threading.CancellationToken,System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Shared.MediaReference,VoxClip.Core.Services.Project.RecordingMediaResolution>)
+member VoxClip.Media.Pipeline.RecordingSourceMissingException :: method public .ctor(string,string,System.Nullable`1<bool>)
+member VoxClip.Media.Pipeline.RecordingSourceMissingException :: method public get_ChangedOnDisk()
+member VoxClip.Media.Pipeline.RecordingSourceMissingException :: method public get_SourceKey()
 member VoxClip.Media.Pipeline.RecordingVideo :: field private decoders
 member VoxClip.Media.Pipeline.RecordingVideo :: method internal Read(VoxClip.Core.Domain.Shared.RecordingRenderSource,double,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.RecordingVideo :: method public .ctor(string,bool)
@@ -3484,9 +3632,11 @@ member VoxClip.Media.VoiceLab.WholeClipPictureRun :: method public HasAttempt(st
 member VoxClip.Media.VoiceLab.WholeClipPictureRun :: method public PriceAsync(VoxClip.Core.Domain.VoiceLab.WholeClipRevoicePlan,string,VoxClip.Media.VoiceLab.SavedWholeClipVoice,VoxClip.Core.Domain.VoiceLab.VoiceLabPreparedRender,VoxClip.Core.Domain.VoiceLab.WholeClipLipsync,double,System.Threading.CancellationToken)
 member VoxClip.Media.VoiceLab.WholeClipPictureRun :: method public Recipes(VoxClip.Core.Domain.VoiceLab.VoiceLabPreparedRender,VoxClip.Media.VoiceLab.SavedWholeClipVoice)
 member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: field private Limit
+member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method internal ReadNewestFirst(string,string,string)
 member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method private Folder(string,string,string,bool)
 member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method private Invalid()
 member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method private Key(string)
+member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method private ProjectFolder(string,string,bool)
 member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method private Write(string,byte[])
 member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method public Keep(string,VoxClip.Media.VoiceLab.SavedWholeClipVoice)
 member VoxClip.Media.VoiceLab.WholeClipVoiceCheckpoint :: method public Read(string,string,string,string)
@@ -3594,9 +3744,9 @@ type VoxClip.Media.Frames.FrameAnalyzer
 type VoxClip.Media.Frames.FrameAnalyzer+Analyzed
 type VoxClip.Media.Frames.FrameClipAnalysis
 type VoxClip.Media.Frames.FrameJpeg
+type VoxClip.Media.Frames.FrameLightSampling
 type VoxClip.Media.Frames.FrameObservationsFound
 type VoxClip.Media.Frames.FrameScanKind
-type VoxClip.Media.Frames.HarnessFrameDecoder
 type VoxClip.Media.Frames.IFrameDecoding
 type VoxClip.Media.Frames.IFrameReader
 type VoxClip.Media.Frames.OnnxFrameFaces
@@ -3607,7 +3757,13 @@ type VoxClip.Media.Frames.VideoFramePass+ClipFrames
 type VoxClip.Media.Frames.VideoFramePass+Found
 type VoxClip.Media.Pipeline.AudioCacheJson
 type VoxClip.Media.Pipeline.AudioCacheMetadata
+type VoxClip.Media.Pipeline.ClipGrainField
+type VoxClip.Media.Pipeline.ClipIllustrationQuote
+type VoxClip.Media.Pipeline.ClipLookTiles
 type VoxClip.Media.Pipeline.ClipPicture
+type VoxClip.Media.Pipeline.ClipPicture+FinishRow
+type VoxClip.Media.Pipeline.ClipPicture+GradePlan
+type VoxClip.Media.Pipeline.ClipPicture+ToneKernel
 type VoxClip.Media.Pipeline.ClipPlanAssets
 type VoxClip.Media.Pipeline.ContextDemoFrames
 type VoxClip.Media.Pipeline.ContextDemoPicture
@@ -3632,10 +3788,12 @@ type VoxClip.Media.Pipeline.Exporter
 type VoxClip.Media.Pipeline.FfmpegAudioExtractor
 type VoxClip.Media.Pipeline.FfmpegExportFile
 type VoxClip.Media.Pipeline.FfmpegMediaProbe
+type VoxClip.Media.Pipeline.FolderRecording
 type VoxClip.Media.Pipeline.FootageFrames
 type VoxClip.Media.Pipeline.FootageRendering
 type VoxClip.Media.Pipeline.FrameComposer
 type VoxClip.Media.Pipeline.FrameComposer+ScaleState
+type VoxClip.Media.Pipeline.FrameStill
 type VoxClip.Media.Pipeline.IExportFile
 type VoxClip.Media.Pipeline.IPreviewVideoWorker
 type VoxClip.Media.Pipeline.IVideoLayerFrames
@@ -3647,8 +3805,11 @@ type VoxClip.Media.Pipeline.PreviewEngine+StagedMusic
 type VoxClip.Media.Pipeline.PreviewFrameFailures
 type VoxClip.Media.Pipeline.PreviewFrameLease
 type VoxClip.Media.Pipeline.PreviewFramePool
+type VoxClip.Media.Pipeline.RecordingAudioRange
 type VoxClip.Media.Pipeline.RecordingChecks
+type VoxClip.Media.Pipeline.RecordingFolder
 type VoxClip.Media.Pipeline.RecordingRendering
+type VoxClip.Media.Pipeline.RecordingSourceMissingException
 type VoxClip.Media.Pipeline.RecordingVideo
 type VoxClip.Media.Pipeline.TimelineCursor
 type VoxClip.Media.Pipeline.VideoWorker

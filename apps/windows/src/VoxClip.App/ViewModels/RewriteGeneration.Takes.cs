@@ -125,6 +125,8 @@ internal sealed partial class RewriteGeneration
     /// <summary>The phrase keeps its original words (Keep original words, or the last automatic round): no take is used and
     /// every take stays listed (Mac <c>ClipTakePlan.leaveOut</c>). <see cref="Restore"/> undoes it.</summary>
     internal bool LeftOut { get; private set; }
+    private bool automaticallyLeftOut;
+    internal bool ExplicitlyLeftOut => LeftOut && !automaticallyLeftOut;
     /// <summary>The use-time guard settled this phrase for the Rewrite (ADR-R40, voice-lab.md §6.9; Mac <c>Phrase.blocked</c>): its stop,
     /// said once. Nothing was sent for it and no priced control is offered for it again; Keep as recorded or Say it myself settles it.</summary>
     internal string? Blocked { get; private set; }
@@ -137,13 +139,14 @@ internal sealed partial class RewriteGeneration
         if (!IsRunning) Phase = ReviewPhase();
         Notify();
     }
-    internal bool LeaveOut()
+    internal bool LeaveOut(bool automatic = false)
     {
         if (closed || accepting || IsRunning || LeftOut) return false;
         selectionRevision++;
         if (takes is not null) _ = takes.Audition.StopAsync();
+        automaticallyLeftOut = automatic;
         LeftOut = true; explicitSelection = null; BestTakeId = null; Select(null); VideoChoice = null;
-        Phase = ReviewPhase(); Notify();
+        Phase = ReviewPhase(); Notify(inclusionChanged: true);
         return true;
     }
     /// <summary>Undo of <see cref="LeaveOut"/>: the automatic take is used again, if there is one.</summary>
@@ -153,7 +156,7 @@ internal sealed partial class RewriteGeneration
         LeftOut = false;
         BestTakeId = AutomaticTake()?.Id;
         Select(BestTakeId); VideoChoice = null; AutoChooseVideo();
-        Phase = ReviewPhase(); Notify();
+        Phase = ReviewPhase(); Notify(inclusionChanged: true);
         return true;
     }
     /// <summary>The slot the take was made for: its window's source length, in seconds.</summary>
@@ -297,7 +300,8 @@ internal sealed partial class RewriteGeneration
         var version = ++selectionRevision;
         if (takes is not null) await takes.Audition.TakeChangedAsync(id);
         if (closed || version != selectionRevision || !current() || !Rows.Any(row => row.Id == id)) return false;
-        explicitSelection = id; LeftOut = false; Select(id); VideoChoice = null; AutoChooseVideo(); Phase = ReviewPhase(); Notify();
+        var wasLeftOut = LeftOut;
+        explicitSelection = id; LeftOut = false; Select(id); VideoChoice = null; AutoChooseVideo(); Phase = ReviewPhase(); Notify(inclusionChanged: wasLeftOut);
         if (pendingInput is { } input && RetryPace(input) != input.Pace) await InputsChangedAsync(preserveReview: true);
         return true;
     }

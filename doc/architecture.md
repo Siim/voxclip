@@ -287,14 +287,14 @@ Project schema v5 adds story clips. A writer uses v5 only while the project cont
 
 The v6 timeline uses the pure Core `TimelineEdits` reducer for both placement previews and commits, and `TimelineItems.layout` / `Layout` for lane geometry and snap targets. See [direct timeline editing](spec/timeline-editing.md) for clocks, anchoring, and the shared replay vectors.
 
-V7 stores spoken companions on the project clock. V8 stores a project's agent thread and per-change checkpoints, and is written only when a thread exists. See [agent turns](spec/editing.md#14-agent-turns).
+V7 stores spoken companions on the project clock. V8 is one frame shared by a project's agent thread with its per-change checkpoints ([agent turns](spec/editing.md#14-agent-turns)) and by cut edges seated in the quiet ([editing §5.10](spec/editing.md#510-cut-edges-in-the-quiet-voxclip)). One `requiredVersion` decides the version written from the fields present: 8 with either, 7 with spoken companions, otherwise as before, so a project never upgrades just by opening it.
 
 The normative project format is defined by `doc/spec/editing.md` section 10 and `shared/schemas/project.schema.json`. The architecture relies on these properties:
 
 - **One portable JSON file**, extension `.voxclip`, UTF-8, no BOM, identical schema on both platforms, `"format": "voxclip-project"` plus an integer `schemaVersion`. Autosaved (debounced about 1 s) with atomic writes. macOS UTType `com.voxconvo.voxclip.project` conforming to `public.json`; Windows associates `.voxclip` with `VoxClip.exe` in the Velopack install hook (current user only).
 - **Source media by reference**: `absolutePath`, `relativePath` (relative to the project file's folder, null across volumes), `sizeBytes`, `contentKey` (section 8.1), plus probed duration and track facts. Resolution order and the relink confirmation ("This file looks different. Use it anyway?") are in editing spec section 10.3; if nothing resolves, show "Can't find {file}. Edits are saved." with **Locate…**.
 - **Source word timings never change.** `transcript.words[]` keeps raw and refined start/end per word as produced at import. Edits never rewrite them.
-- **Edits** (`EditState`, editing spec section 2.5) are a set of cut word ids, a set of cut pause ids, text corrections by word id, and an explicit **clip range layer** (`clips: [ClipRange { id, startWordId, endWordId, title?, origin: manual | ai, aiResultId?, aiClipIndex?, selected }]` plus `activeClipId`). A clip never rewrites cut flags. Segment kinds in every plan input are explicit: `word`, `pause`, `range`; no code infers a kind from an id prefix.
+- **Edits** (`EditState`, editing spec section 2.5) are a set of cut word ids, a set of cut pause ids, text corrections by word id, and an explicit **clip range layer** (`clips: [ClipRange { id, startWordId, endWordId, title?, origin: manual | ai, aiResultId?, aiClipIndex?, selected }]` plus `activeClipId`), and from v8 the cut edges (`cutEdges`, the edge at a kept/cut boundary moved into the quiet when the cut is made, in the recording's local seconds; editing §5.10). A clip never rewrites cut flags, and a cut edge never rewrites a word time. Segment kinds in every plan input are explicit: `word`, `pause`, `range`; no code infers a kind from an id prefix.
 - **Project choices**: caption style id plus overrides and placement (`captions`), export aspect, quality, SRT and folder (`export`; sizes and bitrates are derived, section 4.1), edited share captions (`share`), cached AI runs (`ai.results`). Reframe settings arrive with M2 in a new schemaVersion.
 - **Voice Lab project versions 2 and 3**: `voiceLab.assets` and typed, enabled or disabled synthetic replacement segments preserve the source transcript and edit state. Version 3 adds explicit selected candidate render recipes, chunk and seam policies, tagged video data, QA and consent evidence. Core emits ordered source/synth pieces with output timing and captions for an explicit full or clip scope; `VoiceLabRenderContract.prepare` binds them to immutable selected recipes and a pure disclosure plan (Voice Lab §10.5; ADR-R26). Mac and Windows App and CLI construct captured requests for selected, equal-rounded-length source-video v3 recipes with unity audio fit. Both Media implementations use private asset snapshots, bounded source-grid audio (staged CAF on Mac and a bounded reader/mixer on Windows), one composed frame path, a visible label, staged MP4 XMP and transactional sidecar. Both legacy CLI `plan --json` commands retain active-synth refusal. Nonunity audio fit is refused before snapshot or scratch preparation. Under ADR-R30 duration fit never time-stretches voiced speech, so the refusal is permanent until a later ADR, and offline TimePitch and audited atempo remain diagnostic paths only. Disabled or excluded plans use the legacy source audio route. This subset does not enable the complete Voice Lab generation, consent or lip-sync workflow.
 - Caches and keys are never inside the project file.
@@ -398,6 +398,7 @@ No ffmpeg ships on macOS in v1. WebM and MKV are rejected with the `unsupportedC
 - Instruction: `final class RenderInstruction: NSObject, AVVideoCompositionInstructionProtocol, @unchecked Sendable` holding immutable snapshots: time range, source track id, orientation, `CaptionTrack`, `CaptionStyle`, placement, crop track, output size. `containsTweening = true` so every frame is requested (captions animate). `enablePostProcessing = false`.
 - Instruction boundaries are the sorted, distinct start and end times of the output, zoom spans, demos, lip-sync layers, and companion footage. Collect the `CMTime` boundaries one layer at a time before mapping them to rendered time so the composition builds on Xcode 26.
 - `startRequest`: take the source frame, `CIImage(cvPixelBuffer:).oriented(orientation)`, crop to the crop rect at `compositionTime`, scale to `renderSize` (Lanczos for export, affine bilinear for preview) with one `CIContext(mtlDevice:, options: [.cacheIntermediates: false])`, render into `renderContext.newPixelBuffer()`. Then lock the buffer, wrap it in a premultiplied BGRA `CGContext` in sRGB (gamma-encoded blending, matching Skia on Windows), and call `CaptionRasterizer.draw(page, at: compositionTime)`. Finish with `finish(withComposedVideoFrame:)`. The body runs inside `autoreleasepool` on the compositor's own serial `renderQueue`.
+- The picture between the crop and the captions is one compose (`FrameCompositor.compose`, over the `CompositorFrame` protocol that AVFoundation's request and a still's captured frames share): the framed picture (lip-sync layers, context demo, illustration), the clip's grade (`ClipPicture.grade`), Ask Claude's picture effects, the motion crop, companion footage, the finish (`ClipPicture.finish`: vignette and grain by output pixel at frame index `floor(compositionTime × fps + 0.5)`), then titles and stickers. The grade's Fix, tone, Amount mix and finish are custom `CIColorKernel`s from a precompiled `-fcikernel` library embedded as base64 (`ClipGradeKernelLibrary.swift`, built by `tools/looks/build_mac_kernels.py`); without a Metal device or a loadable library, a render that needs them fails with `VoxClipError.looksNeedMetal` and the exporter checks before it starts. `ClipStillFrame` captures one rendered time's source frames through a copy of the composition whose instructions carry a capture, then redraws stills from them on its own compositor (design.md §6.9).
 - `cancelAllPendingVideoCompositionRequests` bumps a generation counter (`Mutex<UInt64>`); queued requests with an older generation finish with `finishCancelledRequest()`.
 - Caption raster cache: LRU keyed by `(pageIndex, styleHash, renderSize, animationFrameKey)`, capped at 64 MiB per window. Only static states are cached; animated frames are drawn directly.
 - Preview `renderSize` = the on-screen video rect in physical pixels, capped at the export size. Because caption sizes scale with the frame's short edge (captions 5.3, ADR-R16), preview is pixel-proportional to export.
@@ -516,11 +517,11 @@ Acceptance (the on-demand `--long-hevc` clip of section 9.5): a 10-minute 1080p 
 
 For a story spanning recordings, the Windows compose snapshot associates each kept span with its verified file and local offset. Voice readers open one decoder per content key, resample each recording to the project grid, and apply its saved gain before the bed and ducking. Captions and connected items stay on the project clock.
 
-The same mapping drives preview and export picture reads. A recording uses its own rotation, dimensions and part framing. If a used file is missing or its content key has changed, stop with “{recording} is missing. Locate it to use its words.” Unused recordings do not block the render.
+The same mapping drives preview and export picture reads. A recording uses its own rotation, dimensions and part framing. The caller passes the selected recording's rotation to the compositor; at the exact preview endpoint, this is the rotation of the recording that supplies the final playable sample. If a used file is missing or its content key has changed, stop with “{recording} is missing. Locate it to use its words.” Unused recordings do not block the render.
 
 The timeline filmstrip and poster candidates translate project time to each verified recording’s local time before opening its cache. The waveform joins the per-file envelopes on the project clock and leaves the guard gaps silent. Frame analysis uses local readers and returns observations on the project clock.
 
-The export check reports recording seams at rendered times (`at`, `from`, `to`). The words check includes cuts between recordings. Picture-source findings go in `sync`; speech-level findings go in `loudness`, including when social normalization is off.
+The export check reports recording seams at rendered times (`at`, `from`, `to`). On both platforms, CLI JSON puts them in `check.sync.items` as items with `kind: "recordingSeam"` and a `recordingSeam` object. The words check includes cuts between recordings. Picture-source findings go in `sync`; speech-level findings go in `loudness`, including when social normalization is off.
 
 The picture check samples at 0.2 s after the switch (or inside the new recording if it ends sooner), then compares 16×16 luma against candidate frames with the same layout. Audio is measured over expected speech for up to two seconds on each side; a change of more than 3 LU warns. If connected picture hides the recording or there is too little speech to meter, that measurement is unavailable.
 
@@ -669,7 +670,7 @@ the aspect used for export (including `4:5`), or omit the flag to read it from t
 | `voxclip-cli render-caption --case <layout fixture> --out <dir>` | Render every golden sample of a caption layout case into `<dir>/<case>/s<index>.png` plus `<dir>/<case>.json` (captions spec 16.4; overlay only, straight-alpha RGBA; the style comes from the case's `input`) |
 | `voxclip-cli render-caption --case <layout fixture> --sample <index> --out <file.png>` | Render one sample of a case, golden or not |
 | `voxclip-cli render-caption --tiles <preview-tiles.json> --out <dir>` | Render every gallery tile into `<dir>/tiles/` |
-| `voxclip-cli find-clips --open <project> --preset best\|hooks\|topics\|quotes\|custom [--instruction <text>] --connector <id> [--model <id>] [--no-snap] [--dry-run] --json` | Run the clip finder headless (AI spec section 10.4); never modifies the project; `--dry-run` prints the rendered prompts without sending |
+| `voxclip-cli find-clips --open <project> --preset best\|hooks\|topics\|quotes\|bestTakes\|custom [--instruction <text>] --connector <id> [--model <id>] [--no-snap] [--dry-run] --json` | Run the clip finder headless (AI spec section 10.4); never modifies the project. `bestTakes` compares the spoken recordings on the project clock. `--dry-run` prints the rendered prompts without sending. |
 | `voxclip-cli autopilot --open <project-or-media> --connector <id> [--out-dir <dir>] --json` | Plan the top clips. Reuse local saved entries that match a suggested title or mood; try the picked suggestion first. Each clip reports the attached `music` object, or `"music": "pending"` when there is no match. No music is purchased, generated or downloaded. With `--out-dir`, export the clips and save the resulting project there; leave the input project untouched. |
 | `voxclip-cli llm-test --connector <id> [--model <id>] --json` | Run the connector Test (AI spec section 10.2); exit 0 on pass |
 | `voxclip-cli encoders --json` | Windows: run the encoder probe; macOS: report VideoToolbox H.264 availability |
@@ -679,12 +680,14 @@ the aspect used for export (including `4:5`), or omit the flag to read it from t
 
 ### 9.3 Output and exit codes
 
+In a project with spoken recordings, export and check can use the saved primary metadata when that file is unavailable. They still require every recording used by the selected edit. `--range` indexes words on the joined project clock, but both ends must be in the same recording.
+
 Before preparing an export, the CLI checks the editing summary in the active clip or word-range scope. An empty output plan or `canExport == false` fails with `everythingCut` and exit 5, and no destination or sidecar is changed. An unknown clip or a word range outside the transcript is a bad argument (`usageError`, exit 2), and so is `--audio-out` for a source with no audio track ("This video has no audio track, so --audio-out has nothing to write.") and `--srt` when the effective caption style is `off` ("Captions are off, so --srt has nothing to write. Choose a caption style with --style."). SRT cues come from caption pages, and with captions off there are none. These argument checks run as soon as the source is probed, before transcription and before the `everythingCut` check, so the same flags give the same exit code on both platforms. They also cover an unknown `--clip` for a media-file input, which never has clips.
 
 Other bad arguments are usage errors (exit 2) before the input is opened, with this copy on both platforms:
 - `--fps` that is not a finite number above 0 and at most 60: "--fps must be greater than zero and at most 60".
 - An output (`--export`, `--srt`, `--audio-out`) that is an existing folder or special file: "An output must be a file path, not a folder or special file". An output whose parent folder does not exist: "The output folder does not exist for {path}". Folders are never created.
-- Outputs that overwrite an input or each other: "Output paths must not overwrite inputs or each other".
+- Outputs that overwrite an input or each other: "Output paths must not overwrite inputs or each other". Every resolved spoken recording is protected, even when the clip does not use it.
 - `--transcript` when `--open` is a `.voxclip` project: "--transcript only applies when --open is a media file." A project keeps its own transcript.
 
 Every output (video, edited WAV, SRT) is written to `<name>.partial` beside its destination, where the destination path is resolved through symlinks first. An existing regular file at a `.partial` path is a leftover from an earlier run and is replaced; a directory or symlink there is a bad argument. The WAV and SRT are finished before anything is published. Publication is all-or-nothing, in the order MP4, SRT, WAV: before the first rename, each existing destination is kept as a backup beside it (`<name>.rollback-<random>`, a copy-on-write clone where the file system supports one). If any rename fails, every destination already replaced is restored from its backup, or removed if it did not exist before, so a failure at any step leaves every existing destination unchanged. Every restore is attempted even if an earlier one fails. A backup whose restore fails is never deleted: it stays beside the destination, and the error (`exportFailed`) says "Couldn't put back {file name}. The previous version is saved as {backup file name}." Every other backup is deleted on success, failure and cancellation. Partial files are removed on success, failure and cancellation.
@@ -711,8 +714,9 @@ On failure: `{ "ok": false, "command": "export", "error": { "code": "unsupported
 
 Project validation and decoding errors give a slash-separated field path and a reason in the terminal and in
 `error.message`, for example `edits/clips/0: story clip needs schemaVersion 5` or `export/quality: invalid value`.
-Array indices start at zero. `/` means the document itself. Error messages do not include field values or quote
-parser output.
+Scalar validation names the field within an array item or map entry, for example `ai/results/0/clips/0/score: invalid value`.
+Array indices start at zero. `/` means the document itself. Rejected map keys are reported at the map path.
+Error messages do not include field values or quote parser output.
 
 | Exit | Meaning |
 |---|---|
@@ -1038,15 +1042,58 @@ VoxClip sends no analytics, crash reports or usage pings. The only network reque
 
 ## 12. Continuous integration
 
+### 12.1 Local merge gate
+
+Run `tools/ci-local.sh` from a clean checkout on an Apple silicon Mac with Xcode
+and the macOS 26 SDK or newer, the pinned .NET 10 SDK, Python 3 and Node 22 or
+newer with npm. It sets up a temporary Python environment unless
+`VOXCLIP_CI_PYTHON` points to a prepared interpreter. The script shares builds
+between lanes, runs independent checks in parallel, prints the results and log
+directory, and exits nonzero if any lane fails.
+
+Merge after a full run prints `LOCAL CI OK <sha>` for the commit being merged and
+the hosted **Shared fixtures and repo hygiene** and **Windows (.NET tests, WinUI
+x64 + arm64)** checks pass. Use `tools/ci-local.sh --list` to see the lanes and
+`tools/ci-local.sh --only <lane>` to run one with its prerequisites. A single-lane
+run does not satisfy the merge gate.
+
+| Local lanes | Coverage |
+|---|---|
+| `python-setup`, `swift-debug-build`, `swift-release-build`, `dotnet-build` | Shared test prerequisites and builds |
+| `swift-core`, `swift-app`, `swift-media`, `swift-caption` | Swift Core, headless app, Media and caption golden tests |
+| `dotnet-core`, `dotnet-media`, `dotnet-ui` | Portable .NET Core, Media and WinUI view-model tests |
+| `macos-e2e`, `harness`, `plan-parity`, `caption-parity` | Ten macOS Release CLI E2E reports, offline harness replay, and Swift/C# plan and caption comparisons |
+| `hygiene`, `recorder`, `hevc-fixture`, `release-checks`, `release-boundary`, `release-bundle` | Fixture and repo checks, standalone recorder tests, Windows Main 10 fixture generation and verification, and macOS release safety, access and licence checks |
+
+Only hosted CI checks the macOS 26 runner with its Xcode 26 toolchain, builds
+WinUI for x64 and arm64 and checks the shipping assemblies, and launches the
+Windows editor on a hosted desktop. It also runs the native Windows media and
+CLI E2E suites and compares their reports with those from the hosted macOS CLI.
+The local gate cannot replace those results.
+
+### 12.2 Hosted jobs
+
 `.github/workflows/ci.yml` runs on every push to `main`, every pull request and on manual dispatch. The current projects and native fixtures are required; a missing native or Python prerequisite fails the corresponding job.
 
 | Job | Runner | Steps |
 |---|---|---|
-| `macos` | `macos-26` (arm64), newest Xcode on the image | release accent asset catalog check (`test_release.py -k asset_catalog`, actool only); diagnostic VideoToolbox encoder probe (`tools/ci/macos-encoder-probe.swift`: CPUs, memory, OS, SDK, encoder list and timed hardware-required and software H.264 encodes; never fails the job); `swift build` with two compile jobs, then the Release `voxclip-cli` (rebuilt once with `-debug-cycles` if it fails); separate Core (`--filter VoxClipCoreTests`), Media (`--filter VoxClipMediaTests --skip CaptionParityTests`) and `CaptionParityTests` `swift test` steps, each running whenever the debug build succeeded; selected Release CLI E2E writes and uploads ten reports; Core and non-FFmpeg/non-Windows Media tests with one .NET compile job; the win-ui view-model tests (`tests/VoxClip.Core.Tests/Tracks/win-ui/VoxClip.Ui.Tests.csproj`, `WIN_UI_TESTS`; two VM-only cases skip); pinned `jsonschema` and `numpy`, strict caption Python cross-check, Swift/C# caption parity, shared project plan parity, and uploaded caption diff artifacts. Every step after setup has its own timeout, and the 195-minute job limit is their sum plus about five minutes of setup, including the standalone recorder’s three-minute budget. The standalone recorder builds with Swift type-check diagnostics and runs its tests after the app steps with `!cancelled()`. Two release-gate steps follow it, also with `!cancelled()`: the whole offline `test_release.py` suite (signing, notarization, GitHub and Swift are mocked; only the catalogue check runs the real actool), then, when the debug build succeeded, an ad-hoc `./bundle.sh` that applies the SDK pin, tracked-resource, asset-catalogue, `nm`/`otool` licence and entitlement gates to the real bundle, followed by the release-only framework notice gate on that bundle. Neither needs a signing identity, notary profile or network. The E2E, .NET and parity steps also run after a failed Swift step unless the run is cancelled; E2E and both parity steps need the Release CLI, and the uploads stay on `always()` |
-| `hevc-fixture` | `macos-26` (arm64) | AVFoundation/VideoToolbox generates the test-only 640×360 Main 10, two-audio MP4; AVFoundation/CoreMedia verifies its `hvc1` profile, ten-bit format, 120 frames, duration and decoded audio without `ffprobe`; uploads it for Windows; never changes the six canonical media files |
-| `windows` | `windows-latest` | pinned, test-only LGPL FFmpeg tools generate native fixtures; the prepared HEVC file is checked again; strict Core schema, Media native and ten CLI E2E cases run with a built CLI and six test DLLs copied beside it; native logs and structured E2E reports are uploaded; WinUI x64 and arm64 builds use one compile job |
-| `e2e-parity` | `ubuntu-latest` | downloads both structured report artifacts and compares exactly ten case IDs with `tools/parity/compare_e2e.py` |
+| `macos` | `macos-26` (arm64), newest Xcode on the image | Four independent Swift jobs run Core with offline harness replay, the headless app suite, Media without caption parity, and caption golden tests. Media also probes VideoToolbox encoders for diagnostics. Each job can upload stacks if its Swift test hangs. |
+| `macos-e2e` | `macos-26` (arm64) | Builds the Release CLI, checks the own-voice access boundary, and validates and uploads ten structured CLI E2E reports. |
+| `macos-dotnet` | `macos-26` (arm64) | Runs .NET Core, portable Media and WinUI view-model tests. |
+| `macos-parity` | `macos-26` (arm64) | Builds both CLIs, replays the .NET overlay proposal offline, checks shared plan and caption parity, and uploads caption differences. |
+| `macos-release` | `macos-26` (arm64) | Checks release accents with `actool`, builds and tests the standalone recorder, tests mocked signing and notarization, and checks licences, entitlements and framework notices on an ad-hoc bundle. |
+| `hevc-fixture` | `macos-26` (arm64) | Generates and verifies the test-only 640×360 Main 10 MP4 with two audio tracks. Uploads it for `windows-native` without changing the six canonical media files. |
+| `windows` | `windows-latest` | Runs strict .NET Core schema tests, builds the CLI and WinUI for x64 and arm64, checks shipping assemblies, and runs an Editor smoke test on the hosted desktop. |
+| `windows-native` | `windows-latest` | Checks the prepared Main 10 file again and uses pinned, test-only LGPL FFmpeg tools to generate the other native fixtures. Runs strict native Media and ten CLI E2E cases, then uploads logs and reports. |
+| `e2e-parity` | `ubuntu-latest` | Waits for `macos-e2e` and `windows-native`, then compares the ten case IDs in their report artifacts with `tools/parity/compare_e2e.py`. |
 | `fixtures` | `ubuntu-latest` | regenerate the editing fixtures with the generator's `generate` script (`npm --prefix tools/fixtures/editing run generate`; it also deletes stale fixtures) when the VoxConvo reference is available (vendored `tools/fixtures/editing/reference/*.ts`), then `git diff --exit-code` and no untracked files; without the reference, only check that every editing fixture parses and carries `"schema": "voxclip-editing-fixture/1"`; the same regenerate-and-diff for `tools/fixtures/llm` when present; caption style check (`python3 tools/captions/check_styles.py`); project and settings validation (`python3 tools/schemas/validate.py`, every `shared/fixtures/projects/*.voxclip` against `project.schema.json`); design-token regeneration check (`npm --prefix tools/design run generate`); version check (`tools/release/check-version.sh`); JSON validity of `shared/` (`*.json` and `*.voxclip`); secret-pattern/env-file/ASCII scan of tracked files with `!cancelled()`; tracked `doc/media/` budgets; pinned Pillow media unit tests (FFmpeg-dependent render tests skip when tools are absent on hosted runners); offline static-site build/tests including CSS-variable references and release-media fetching tests. Each new launch-tooling step uses `!cancelled()` so earlier failures do not hide it |
+
+The hosted macOS jobs run in parallel as a backstop, with the Swift binary
+artifact cache and the existing per-step timeouts. Separating strict native media
+into `windows-native` keeps the Main 10 coverage without making the Windows merge
+check wait for an available macOS runner. A missing Main 10 fixture still fails
+or blocks the dependent native-media and CLI comparison jobs; they do not pass
+with the fixture missing.
 
 The fixtures job also runs every `tools/fixtures/voice-lab/generate*.py` with the
 existing NumPy 2.5.4 pin and rejects any tracked or untracked output drift,

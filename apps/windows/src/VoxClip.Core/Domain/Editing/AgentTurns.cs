@@ -274,6 +274,9 @@ public static class AgentTurns
         if (project.SchemaVersion < 4) project = ContextDemoProject.UpgradeToV4(project);
         var wire = JsonSerializer.SerializeToNode(project with { AgentThread = null }, ProjectJsonContext.Default.Project)!.AsObject();
         foreach (var root in AgentPatchPath.OptionalCollections) if (!wire.ContainsKey(root)) wire[root] = new JsonArray();
+        // No cut edges is an empty map, so a turn's first or last edge is a patch at /edits/cutEdges/<id>, never the whole map; the
+        // file still omits an empty one.
+        if (wire["edits"] is JsonObject edits && edits["cutEdges"] is null) edits["cutEdges"] = new JsonObject();
         return wire;
     }
 

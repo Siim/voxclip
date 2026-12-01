@@ -13,9 +13,21 @@ import VoxClipCore
         let revision: Int
         let showsSurroundingContext: Bool
     }
+    private struct DragSelection {
+        let words: Set<String>
+        let pauses: Set<String>
+        let exactRange: TimelineRange?
+        let askRange: ClosedRange<Double>?
+        let transcriptScope: RecordingTranscriptChoice
+        let sourceTime: Double
+        let playhead: Double
+        let playheadTimeline: RenderTimeline?
+    }
     private enum Drag {
-        case overview
+        case overview, scrub
         case range(anchor: Double, point: NSPoint, moved: Bool)
+        /// ⇧-press with a range or words: a click extends them on release; a drag of 3 pt becomes the ⇧-drag word selection.
+        case extend(anchor: Double, point: NSPoint, exact: Bool)
         case trim(clip: ClipRange, start: Bool, point: NSPoint, index: Int?, time: Double?)
         case item(ItemDrag)
         case marquee(point: NSPoint, original: Set<TimelineItemID>, additive: Bool)
@@ -32,6 +44,7 @@ import VoxClipCore
         let collapseOnClick: Bool
     }
     private var drag: Drag?
+    private var selectionBeforeDrag: DragSelection?
     private var itemCommand: TimelineEdit?
     private var heldSnapKey = false
     private var pointer: NSPoint?
@@ -54,6 +67,7 @@ import VoxClipCore
 
     func cancel(keepingAudioSelection: Bool = false) {
         drag = nil; context = nil; selection = nil; itemCommand = nil; pointer = nil; heldSnapKey = false
+        selectionBeforeDrag = nil
         audioRangePreview = nil
         if !keepingAudioSelection { audioSelection = nil }
         updateAudioSelection()
@@ -61,6 +75,35 @@ import VoxClipCore
     }
     func reconcile() {
         if (active && context != current) || (audioSelection != nil && audioSelection?.context != current) { cancel() }
+        if let focused = model.timelineKeyframeFocus, model.timelineItemSelection != [focused.id] { clearKeyframeFocus() }
+    }
+
+    func clearKeyframeFocus() { model.timelineKeyframeFocus = nil }
+
+    func focusKeyframe(_ time: Double, on id: TimelineItemID) { model.timelineKeyframeFocus = (id, time) }
+
+    func keyframeIsFocused(_ point: GainPoint, on id: TimelineItemID) -> Bool {
+        model.timelineItemSelection == [id] && model.timelineKeyframeFocus?.id == id && model.timelineKeyframeFocus?.time == point.t
+    }
+
+    private func rememberDragSelection() {
+        guard selectionBeforeDrag == nil else { return }
+        let installed = model.preview.installedTimeline
+        selectionBeforeDrag = .init(words: model.selectedWordIDs, pauses: model.selectedPauseIDs,
+            exactRange: model.timelineRange, askRange: model.askClaude.timeRange, transcriptScope: model.transcriptRecordingScope,
+            sourceTime: model.sourceTime, playhead: model.playhead,
+            playheadTimeline: installed)
+    }
+
+    private func restoreDragSelection(_ saved: DragSelection) {
+        if model.transcriptRecordingScope != saved.transcriptScope {
+            model.chooseRecordingTranscript(saved.transcriptScope, announceChange: false)
+        }
+        model.selectedWordIDs = saved.words
+        model.selectedPauseIDs = saved.pauses
+        model.timelineRange = saved.exactRange
+        model.askClaude.timeRange = saved.askRange
+        model.seekPreview(edited: saved.playhead, source: saved.sourceTime, on: saved.playheadTimeline)
     }
 
     func updateAudioSelection() {
@@ -91,6 +134,7 @@ import VoxClipCore
     func mouseDown(_ event: NSEvent) {
         canvas.window?.makeFirstResponder(canvas)
         reconcile(); cancel(keepingAudioSelection: true); keyAnchor = nil; keyHead = nil
+        clearKeyframeFocus()
         let point = canvas.convert(event.locationInWindow, from: nil)
         guard point.x >= canvas.headerWidth, point.y >= 0, point.y < canvas.bounds.height - 10 else { return }
         context = current
@@ -119,6 +163,7 @@ import VoxClipCore
                 else if hit.volumeHit(point), event.modifierFlags.contains(.option) { gesture = .addKeyframe }
                 else if let keyframe = hit.volumePoint(at: point) {
                     gesture = .keyframe(keyframe.gain, time: time(keyframe.center))
+                    focusKeyframe(keyframe.gain.t, on: id)
                 }
                 else if hit.volumeHit(point), let range = audioSelection, range.id == id, range.time.contains(time(point)) {
                     gesture = .dip(range.time)
@@ -139,21 +184,37 @@ import VoxClipCore
             drag = .marquee(point: point, original: model.timelineItemSelection, additive: additive)
             if !additive { model.selectTimelineItems([]) }
         } else if point.y < canvas.overview.frame.maxY {
+            rememberDragSelection()
             drag = .overview
             seekOverview(point)
         } else if point.y < canvas.rulerRow.maxY, let target = trimTarget(point) {
             model.selectTimelineItems([])
             drag = .trim(clip: target.0, start: target.1, point: point, index: nil, time: nil)
+        } else if point.y < canvas.rulerRow.maxY {
+            // The ruler scrubs: the playhead goes exactly where the pointer is, and nothing is selected.
+            drag = .scrub
+            model.seekTimeline(time(point).clamped(to: canvas.content.displayRange), on: model.timelineAxis, exact: true)
         } else if event.clickCount == 2, point.y >= canvas.rulerRow.maxY {
             model.restoreCut(at: time(point), on: model.timelineAxis, tolerance: Double(TimelineMetrics.reach) / canvas.viewport.ptPerSecond)
-        } else {
+        } else if event.modifierFlags.contains(.shift), model.timelineActionRange != nil {
+            // ⇧-click extends the range or the words to here on release: by frame with Snapping off (or ⌥), else by word.
+            rememberDragSelection()
             model.selectTimelineItems([])
-            drag = .range(anchor: time(point), point: point, moved: false)
-            model.selectedWordIDs = []; model.selectedPauseIDs = []
-            model.askClaude.timeRange = nil
-            model.seekTimeline(time(point), on: model.timelineAxis)
+            drag = .extend(anchor: time(point), point: point, exact: !model.timelineSnapping || event.modifierFlags.contains(.option))
+        } else {
+            beginRange(at: point)
         }
         canvas.apply()
+    }
+    /// A press on the tracks: the selection goes, the playhead moves there, and a drag selects from there.
+    private func beginRange(at point: NSPoint) {
+        rememberDragSelection()
+        model.selectTimelineItems([])
+        drag = .range(anchor: time(point), point: point, moved: false)
+        model.timelineRange = nil
+        model.selectedWordIDs = []; model.selectedPauseIDs = []
+        model.askClaude.timeRange = nil
+        model.seekTimeline(time(point), on: model.timelineAxis)
     }
     func mouseDragged(_ event: NSEvent) {
         reconcile()
@@ -176,10 +237,22 @@ import VoxClipCore
             canvas.itemOverlay.preview = .init(rectangles: [rect], readout: nil, point: point, guide: nil, marquee: true)
             canvas.apply()
         case .overview?: seekOverview(point)
+        case .scrub?: model.seekTimeline(time(point).clamped(to: canvas.content.displayRange), on: model.timelineAxis, exact: true)
+        case .extend(_, let start, _)?:
+            // Moved 3 pt: not a click but the ⇧-drag, which selects words from the press (⇧ snaps it).
+            guard hypot(point.x - start.x, point.y - start.y) >= 3 else { return }
+            beginRange(at: start)
+            mouseDragged(event)
         case .range(let anchor, let start, let moved)?:
             guard moved || hypot(point.x - start.x, point.y - start.y) >= 3 else { return }
             drag = .range(anchor: anchor, point: start, moved: true)
-            selection = model.selectTimeline(from: anchor, to: time(point), on: model.timelineAxis, snap: snaps(event))
+            // Snapping selects words; with it off, or ⌥ or N held, the drag keeps an exact range (issue #41).
+            if snaps(event) {
+                model.timelineRange = nil
+                selection = model.selectTimeline(from: anchor, to: time(point), on: model.timelineAxis, snap: true)
+            } else {
+                selection = model.setTimelineRange(from: anchor, to: time(point), on: model.timelineAxis)
+            }
             // Update immediately; Observation will take the same IDs on its next turn.
             canvas.renderContent()
         case .trim(let clip, let start, let press, _, let preview)?:
@@ -205,8 +278,10 @@ import VoxClipCore
         // Take the final position too, even if AppKit coalesced the last drag event.
         if active { mouseDragged(event) }
         let ended = drag
-        let dragged = selection
         let command = itemCommand
+        if case .extend(let anchor, _, let exact)? = ended {
+            model.extendTimelineSelection(to: anchor, on: model.timelineAxis, exact: exact)
+        }
         if case .item(let item)? = ended {
             if case .audioRange = item.gesture, let range = audioRangePreview {
                 audioSelection = (item.fragment.display.item.id, range, current)
@@ -216,15 +291,18 @@ import VoxClipCore
         if case .item(let item)? = ended, case .audioRange = item.gesture { keepRange = true }
         else { keepRange = false }
         cancel(keepingAudioSelection: keepRange)
-        if let command { model.commitTimelineItemEdit(command) }
-        else if case .item(let transaction)? = ended, transaction.collapseOnClick {
+        if let command {
+            if model.commitTimelineItemEdit(command),
+               case .moveGainPoint(let id, let oldTime, _, _) = command, case .item(let transaction)? = ended {
+                let display = transaction.fragment.display
+                let otherTimes = display.audio?.points.filter { $0.t != oldTime }.map(\.t) ?? []
+                let updated = model.timelineItemDisplay(display.item, axis: canvas.content.axis, story: canvas.content.story)
+                if let point = updated.audio?.points.first(where: { !otherTimes.contains($0.t) }) {
+                    focusKeyframe(point.t, on: id)
+                }
+            }
+        } else if case .item(let transaction)? = ended, transaction.collapseOnClick {
             model.selectTimelineItems([transaction.fragment.display.item.id])
-        }
-        // A dragged range is what the toolbar's ✦ Ask Claude asks about (design.md §6.8), in source seconds.
-        if case .range(_, _, true)? = ended, let dragged {
-            let axis = model.timelineAxis
-            let lower = model.timelineSourceTime(dragged.lowerBound, on: axis), upper = model.timelineSourceTime(dragged.upperBound, on: axis)
-            model.askClaude.timeRange = upper - lower >= 0.1 ? lower...upper : nil
         }
         if case .trim(let clip, let start, _, let index?, _)? = ended {
             model.trimClip(clip, start: start, index: index)
@@ -434,12 +512,22 @@ import VoxClipCore
     /// The SwiftUI pane's F6 stop forwards here too, retaining the same range anchor.
     func key(_ code: UInt16, shift: Bool, characters: String? = nil) -> Bool {
         if code == 53 {
+            reconcile()
             if active || audioSelection != nil {
                 if case .marquee(_, let original, _)? = drag { model.selectTimelineItems(original) }
-                cancel(); canvas.renderContent(); return true
+                let saved = selectionBeforeDrag
+                cancel()
+                if let saved { restoreDragSelection(saved) }
+                canvas.renderContent(); return true
+            }
+            if let focused = model.timelineKeyframeFocus, model.timelineItemSelection == [focused.id] {
+                clearKeyframeFocus(); canvas.apply(); return true
             }
             if !model.timelineItemSelection.isEmpty {
                 model.selectTimelineItems([]); canvas.apply(); return true
+            }
+            if model.timelineRange != nil {
+                model.clearTimelineRange(); canvas.renderContent(); return true
             }
         }
         if code == 123 || code == 124 {
@@ -453,6 +541,10 @@ import VoxClipCore
             return true
         }
         keyAnchor = nil; keyHead = nil
+        // I and O on the timeline set the exact range's In and Out at the playhead (issue #41).
+        if !shift, let key = characters?.lowercased(), key == "i" || key == "o" {
+            model.setTimelineRangeEdge(start: key == "i"); canvas.renderContent(); return true
+        }
         return Self.handleKey(code, shift: shift, model: model, characters: characters)
     }
     @discardableResult static func handleKey(_ code: UInt16, shift: Bool, model: EditorModel, characters: String? = nil) -> Bool {

@@ -14,6 +14,7 @@ using VoxClip.Core.Services.Settings;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.VoiceLab;
 using System.ComponentModel;
+using RecordingTranscriptCache = VoxClip.App.Services.RecordingTranscriptCache;
 
 namespace VoxClip.App.Controls;
 
@@ -55,17 +56,20 @@ internal sealed class TranscriptionDialog : InlineEditorJob
     internal bool IsTranscribingRecording => recording is not null && running && transcribing is not null;
     private bool preparing;
     private readonly MediaReference? recording;
-    private readonly Func<Transcript, Task>? receiveRecording;
+    private readonly MediaInfo? importPreview;
+    private readonly Func<Transcript, CancellationToken, Task>? receiveRecording;
     private readonly Action<string>? recordingProgress;
     private MediaReference Source => recording ?? baseline.Project.Media.Source;
     private bool ReplacesTranscript => recording is null && model.HasTranscript;
 
     internal TranscriptionDialog(MainWindow owner, EditorViewModel model, MediaReference? recording = null, bool local = false,
-        Func<Transcript, Task>? receiveRecording = null, Action<string>? recordingProgress = null) : base(model)
+        Func<Transcript, CancellationToken, Task>? receiveRecording = null, Action<string>? recordingProgress = null,
+        MediaInfo? importPreview = null) : base(model)
     {
         JobLabel = "Transcribe";
         baseline = new(model);
         this.model = model; this.recording = recording; this.receiveRecording = receiveRecording; this.recordingProgress = recordingProgress;
+        this.importPreview = recording is null && !model.HasTranscript ? importPreview : null;
         projectPath = recording is null ? owner.ProjectPath : null;
         Title = recording is null ? ReplacesTranscript ? "Transcribe again" : "Transcribe video" : $"Transcribe {ProjectClock.Label(recording)}";
         PrimaryButtonText = "Transcribe"; CloseButtonText = "Not now";
@@ -461,7 +465,7 @@ internal sealed class TranscriptionDialog : InlineEditorJob
                     Ui.Show(notice, TranscriptionProgressCopy.Label(TranscriptionStage.Aligning, null, true));
                     var aligned = await retry.FinishAsync(token);
                     RequireCurrent();
-                    await ReceiveAsync(aligned);
+                    await ReceiveAsync(aligned, token);
                     if (!closed) Hide();
                     return;
                 }
@@ -480,8 +484,10 @@ internal sealed class TranscriptionDialog : InlineEditorJob
                 Ui.Show(notice, TranscriptionProgressCopy.ExtractingAudio);
                 var clock = recording is null && model.ClaudeMode.Armed && model.ClaudeModeOn ? model.ClaudeMode.Clock : null;
                 clock?.Begin(ClaudeModeStage.Audio);
+                using var preview = await RecordingImportSpeech.TryExtractAsync(importPreview, token);
+                var analysisKey = preview?.Key ?? source.ContentKey;
                 AudioExtractionResult audio;
-                try { audio = await App.Services.Cache.ExtractAudioAsync(App.Services.Audio, media, source.ContentKey, null, token); }
+                try { audio = preview?.Result ?? await App.Services.Cache.ExtractAudioAsync(App.Services.Audio, media, source.ContentKey, null, token); }
                 finally { clock?.End(ClaudeModeStage.Audio); }
                 RequireCurrent();
                 if (route is { Detector: not null })
@@ -491,7 +497,7 @@ internal sealed class TranscriptionDialog : InlineEditorJob
                     progress.IsIndeterminate = true;
                     Ui.Show(notice, TranscriptionRouting.Detecting);
                     route = await Route((detector, detectToken) => App.Services.DetectLanguageAsync(
-                        new(new(TranscriptEngine.Whispercpp, detector, new LanguageChoice.Auto(), new()), audio.Audio, source.ContentKey), detectToken));
+                        new(new(TranscriptEngine.Whispercpp, detector, new LanguageChoice.Auto(), new()), audio.Audio, analysisKey), detectToken));
                     RequireCurrent();
                     if (route.Plan is null) { ShowRoute(route); return; }
                 }
@@ -501,7 +507,7 @@ internal sealed class TranscriptionDialog : InlineEditorJob
                         requestedLanguage.Length == 0 || requestedLanguage == "auto" ? new LanguageChoice.Auto() : new LanguageChoice.Forced(requestedLanguage), new());
                 var cloud = !local;
                 if (cloud && approvedPrice is { } amount) { TranscriptionSpendState.Shared.Begin(jobId, amount); spentPending = true; }
-                var request = new TranscriptionRequest(plan, audio.Audio, source.ContentKey)
+                var request = new TranscriptionRequest(plan, audio.Audio, analysisKey)
                 {
                     AlignmentReady = cloud ? value => retainedWords = value : null,
                     Observe = cloud && approvedPrice is { } capturedEstimate ? evidence =>
@@ -528,8 +534,7 @@ internal sealed class TranscriptionDialog : InlineEditorJob
                 if (cloud && approvedPrice is { } paid)
                     TranscriptionSpendState.Shared.Completed(jobId, approvedDay, paid, transcript.FromCache);
                 RequireCurrent();
-                HarnessRecording.CacheTranscript(source.ContentKey, App.Services.Data.Cache, transcript);
-                await ReceiveAsync(transcript);
+                await ReceiveAsync(transcript, token);
                 if (!closed) Hide();
             }
             catch (OperationCanceledException)
@@ -567,11 +572,12 @@ internal sealed class TranscriptionDialog : InlineEditorJob
         }
     }
 
-    private async Task ReceiveAsync(Transcript transcript)
+    private async Task ReceiveAsync(Transcript transcript, CancellationToken ct)
     {
         await RecordingTranscriptCache.WriteAsync(Source.ContentKey, transcript);
+        ct.ThrowIfCancellationRequested();
         if (!baseline.IsCurrent) return;
         if (receiveRecording is null) model.SetTranscript(transcript);
-        else await receiveRecording(transcript);
+        else await receiveRecording(transcript, ct);
     }
 }

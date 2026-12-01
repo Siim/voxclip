@@ -108,12 +108,12 @@ internal sealed partial class RewriteSession
 
     private void ReconcileGenerationWindows(bool preserve = false)
     {
-        if (generationFactory is null || ReferenceEquals(generatedReview, Review)) return;
+        if (generationFactory is null || ReferenceEquals(generatedReview, takePlanReview)) return;
         var previous = generationWindows.ToArray();
         var previousHunks = generatedVoiceHunks;
         var desired = PricedVoiceHunks;
         generationWindows.Clear();
-        generatedReview = Review;
+        generatedReview = takePlanReview;
         generatedVoiceHunks = desired.ToArray();
         var count = Math.Max(1, Math.Min(VoiceLabTakeBatch.MaximumRunPhrases, PricedVoiceHunks.Count));
         for (var index = 0; index < count; index++)
@@ -125,11 +125,18 @@ internal sealed partial class RewriteSession
             window.FixedModelId = synthesisModel;
             window.ShareVoiceChecks(VoiceChecks, index);
             generationWindows.Add(window);
-            if (!reusable) { ApplyRememberedBlock(window, desired.ElementAtOrDefault(index)); PreferVideoVoice(window); window.Changed += GenerationChanged; }
+            if (!reusable)
+            {
+                ApplyRememberedBlock(window, desired.ElementAtOrDefault(index));
+                PreferVideoVoice(window);
+                window.InclusionChanged += GenerationInclusionChanged;
+                window.Changed += GenerationChanged;
+            }
             else if (desired.Count == 0 || previousHunks.Length == 0) _ = window.InputsChangedAsync();
         }
         foreach (var retired in previous.Where(window => !generationWindows.Contains(window)))
         {
+            retired.InclusionChanged -= GenerationInclusionChanged;
             retired.Changed -= GenerationChanged;
             retired.Dispose();
             retiredGenerations.Add(DrainGenerationAsync(retired));
@@ -146,10 +153,11 @@ internal sealed partial class RewriteSession
         first.LastWordId == second.LastWordId && first.LeftSeam == second.LeftSeam && first.RightSeam == second.RightSeam &&
         first.LeftBridgeWordIds.SequenceEqual(second.LeftBridgeWordIds) && first.RightBridgeWordIds.SequenceEqual(second.RightBridgeWordIds);
 
-    private void RetireGenerationWindows()
+    private void RetireGenerationWindows(bool preserveWording = false)
     {
         foreach (var generation in generationWindows)
         {
+            generation.InclusionChanged -= GenerationInclusionChanged;
             generation.Changed -= GenerationChanged;
             generation.Dispose();
             retiredGenerations.Add(DrainGenerationAsync(generation));
@@ -159,7 +167,7 @@ internal sealed partial class RewriteSession
         Generation = null;
         AutoFix.Reset();
         VoiceChecks.Reset();
-        ResetWordings();
+        if (!preserveWording) ResetWordings();
         CancelPhraseMicrophone();
     }
 
@@ -190,24 +198,25 @@ internal sealed partial class RewriteSession
     }
 
     /// <summary>Get Price (Mac <c>ClipTakePlan.prepareQuote</c>): first, with the stored answer "match", this video's own voice is made and
-    /// chosen (<see cref="EnsureVideoVoiceAsync"/>); then every phrase is discovered and quoted, and the guard screens them all before a price
+    /// chosen (<see cref="EnsureVideoVoiceAsync"/>); then the included phrases are discovered, quoted and screened before a price
     /// is shown (<see cref="ScreenWindowsAsync"/>). No price is shown or approvable while either runs.</summary>
     internal async Task DiscoverWindowsAsync()
     {
-        var windows = generationWindows.ToArray();
-        ScreeningVoice = windows.Length > 0;
+        var windows = IncludedWindows.ToArray();
+        if (windows.Length == 0) return;
+        ScreeningVoice = true;
         Changed?.Invoke(this, EventArgs.Empty);
         try
         {
             await EnsureVideoVoiceAsync();
             foreach (var window in windows)
             {
-                if (!GenerationIsCurrent || !generationWindows.SequenceEqual(windows)) return;
+                if (!GenerationIsCurrent || !IncludedWindows.SequenceEqual(windows)) return;
                 await window.DiscoverAsync();
                 if (!window.HasDiscovered) return;
             }
             foreach (var window in windows) if (window.IsPreparing) await window.PendingUpdate;
-            if (GenerationIsCurrent && generationWindows.SequenceEqual(windows)) await ScreenWindowsAsync(windows);
+            if (GenerationIsCurrent && IncludedWindows.SequenceEqual(windows)) await ScreenWindowsAsync(windows);
         }
         finally
         {
@@ -238,7 +247,7 @@ internal sealed partial class RewriteSession
         IReadOnlyList<VoxClip.Core.Services.VoiceLab.VoiceGuardVerdict> verdicts;
         try { verdicts = await windows[0].ScreenGuardAsync(screened.Select(item => item.input!).ToArray(), lifetime.Token); }
         catch (Exception error) when (error is not OutOfMemoryException) { return; }
-        if (!GenerationIsCurrent || identity != ReviewIdentity || !generationWindows.SequenceEqual(windows) || verdicts.Count != screened.Length) return;
+        if (!GenerationIsCurrent || identity != ReviewIdentity || !IncludedWindows.SequenceEqual(windows) || verdicts.Count != screened.Length) return;
         var blocked = false;
         for (var item = 0; item < screened.Length; item++)
         {
@@ -259,11 +268,21 @@ internal sealed partial class RewriteSession
         foreach (var generation in generationWindows.ToArray()) await generation.ChooseVoiceAsync(id);
     }
 
-    internal string TakeSendLine => RewriteGeneration.SendLine + string.Concat(generationWindows.Select((window, index) =>
-        window.NextPace is { } pace && pace != 1 ? " Phrase " + (index + 1) + " at " + pace.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "× pace." : ""));
+    internal string TakeSendLine
+    {
+        get
+        {
+            var priced = PricedWindows;
+            return RewriteGeneration.SendLine + string.Concat(generationWindows.Select((window, index) =>
+                priced.Contains(window) && window.NextPace is { } pace && pace != 1
+                    ? " Phrase " + (index + 1) + " at " + pace.ToString("F2", System.Globalization.CultureInfo.InvariantCulture) + "× pace."
+                    : ""));
+        }
+    }
 
-    /// <summary>The phrases a price and a run cover (Mac <c>voiceableIndices</c>): every phrase not settled as blocked, in order.</summary>
-    internal IReadOnlyList<RewriteGeneration> PricedWindows => generationWindows.Where(window => window.Blocked is null).ToArray();
+    private IEnumerable<RewriteGeneration> IncludedWindows => generationWindows.Where(window => !window.LeftOut);
+    /// <summary>The phrases a price and a run cover: included phrases not settled as blocked, in order.</summary>
+    internal IReadOnlyList<RewriteGeneration> PricedWindows => IncludedWindows.Where(window => window.Blocked is null).ToArray();
     /// <summary>The whole run's one price (Mac <c>ClipTakePlan</c> parts): every phrase's quote, in parts of at most
     /// <see cref="VoiceLabTakeBatch.MaximumWindows"/>, approved once. A phrase the guard settled earlier in this Rewrite is left out of it
     /// (<see cref="PricedWindows"/>): nothing is sent for it, so nothing is priced.</summary>
@@ -271,7 +290,7 @@ internal sealed partial class RewriteSession
     {
         get
         {
-            if (ScreeningVoice || Review is null || generationWindows.Count != PricedVoiceHunks.Count || generationWindows.Count == 0) return null;
+            if (ScreeningVoice || takePlanReview is null || generationWindows.Count != PricedVoiceHunks.Count || generationWindows.Count == 0) return null;
             var windows = PricedWindows.Select(window => window.PreparedWindow).ToArray();
             if (windows.Length == 0 || windows.Any(window => window is null)) return null;
             try { return new(windows.Select(window => window!).ToArray()); }
@@ -287,8 +306,7 @@ internal sealed partial class RewriteSession
 
     /// <summary>A phrase the guard settled is skipped by the run (nothing is sent for it); a run of only settled phrases is not offered.</summary>
     internal bool CanGenerateAll => GenerationIsCurrent && !WholeClipBusy && !IsGeneratingBatch && PreparedBatch is not null &&
-        generationWindows.All(window => window.CanExecute || window.Blocked is not null && !window.IsRunning && !window.IsPreparing) &&
-        generationWindows.Any(window => window.Blocked is null && !window.LeftOut);
+        IncludedWindows.All(window => window.CanExecute || window.Blocked is not null && !window.IsRunning && !window.IsPreparing);
     internal void MarkBatchEstimateShown(VoiceLabTakeRunParts batch)
     {
         var priced = PricedWindows;
@@ -306,13 +324,15 @@ internal sealed partial class RewriteSession
         if (!CanGenerateAll || PreparedBatch is not { } run) return;
         var identity = ReviewIdentity;
         var all = generationWindows.ToArray();
+        var included = IncludedWindows.ToArray();
         // The run covers the priced phrases only; a phrase settled earlier in this Rewrite sends nothing (ADR-R40).
         var windows = PricedWindows.ToArray();
         var quotes = run.Windows.Select(window => window.Quote).ToArray();
         var started = -1;
         var partEnd = Math.Min(VoiceLabTakeBatch.MaximumWindows, windows.Length);
         VoxClip.Media.VoiceLab.VoiceLabShortTakePool? pool = null;
-        bool Same() => GenerationIsCurrent && identity == ReviewIdentity && generationWindows.SequenceEqual(all);
+        bool Same() => GenerationIsCurrent && identity == ReviewIdentity && generationWindows.SequenceEqual(all) &&
+            IncludedWindows.SequenceEqual(included);
         // Only the running part's quotes must stay the priced ones; a later part is quoted again before it runs.
         bool Current() => Same() && Enumerable.Range(started + 1, Math.Max(0, partEnd - started - 1))
             .All(index => ReferenceEquals(windows[index].Quote, quotes[index]));
@@ -430,7 +450,16 @@ internal sealed partial class RewriteSession
         {
             // A phrase kept as recorded, or one the guard blocked that still waits, adds no segment: it keeps its original audio (Mac
             // `blockedUseLine`); its text fixes still apply.
-            if (windows.All(window => window.LeftOut || window.WaitsOnBlock)) return operations.Count > 0 && Editor.ApplyBatch(operations);
+            var finished = generatedVoiceHunks.Where((_, index) => windows[index].ExplicitlyLeftOut ||
+                    !windows[index].LeftOut && !windows[index].WaitsOnBlock)
+                .SelectMany(hunk => hunk.Ordinals).ToHashSet();
+            if (windows.All(window => window.LeftOut || window.WaitsOnBlock))
+            {
+                var typedWording = DraftOwnWords();
+                if (operations.Count == 0 || !Editor.ApplyBatch(operations)) return false;
+                FinishApplyingDraft(typedWording, finished);
+                return true;
+            }
             for (var index = 0; index < windows.Length; index++)
             {
                 var generation = windows[index];
@@ -450,8 +479,13 @@ internal sealed partial class RewriteSession
             if (prepared.Any(item => !item.Accepted.IsCurrent()) || voices.Length > 1) return false;
             var assets = prepared.SelectMany(item => item.Accepted.Assets).ToArray();
             if (assets.GroupBy(asset => asset.Id).Any(group => group.Distinct().Count() != 1)) return false;
+            var wording = DraftOwnWords();
             if (Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(), assets.DistinctBy(asset => asset.Id).ToArray(),
-                voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates())) return true;
+                voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates()))
+            {
+                FinishApplyingDraft(wording, finished);
+                return true;
+            }
             Log?.Write(VoxClip.Core.Services.Logging.LogLevel.Warn, "rewrite", "rewrite failure stage=use type=EditorViewModel case=applyVoiceLabRefused");
             // The project refused the takes together: the phrases it refuses alone can't go into the video (leave-one-out, Mac
             // `unusablePhrases`); the others are used on the next pass.
@@ -469,7 +503,7 @@ internal sealed partial class RewriteSession
     /// <c>keepUnusable</c>/<c>noteUnusable</c>), announced once.</summary>
     private bool SettleUnusable(int index, HashSet<int> settled)
     {
-        if (!settled.Add(index) || generationWindows.ElementAtOrDefault(index) is not { } window || !window.LeaveOut()) return false;
+        if (!settled.Add(index) || generationWindows.ElementAtOrDefault(index) is not { } window || !window.LeaveOut(automatic: true)) return false;
         var note = UnusableNote(index + 1);
         AutoFix.Notes.Add(note);
         AutoFix.Announcement = note;

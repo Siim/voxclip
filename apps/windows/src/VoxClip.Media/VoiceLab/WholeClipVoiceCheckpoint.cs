@@ -56,18 +56,36 @@ public static class WholeClipVoiceCheckpoint
         if (draft.Id != projectId || ids.Any(id => !draft.VoiceLab.Segments.Any(segment => segment.Id == id && segment.Enabled && segment.Kind == VoiceLabSegmentKind.Tts)))
             throw Invalid();
         var info = JsonSerializer.Deserialize<WholeClipVoiceRecovery>(recovery);
-        if (info is null || info.BaseKey != baseKey || info.Identity != identity || info.Script.Length is < 1 or > 100_000 ||
+        if (info is null || info.BaseKey != baseKey || info.Identity != identity || info.Script is not { Length: >= 1 and <= 100_000 } ||
             !Guid.TryParseExact(info.RecordId, "D", out _) || info.ClipId != WholeClipRevoice.FullTakeId &&
             !draft.Edits.Clips.Any(clip => clip.Id == info.ClipId)) throw Invalid();
         return new(draft, ids, spent) { Recovery = info };
     }
 
-    public static SavedWholeClipVoice? ReadLatest(string paidRoot, string projectId, string baseKey)
+    public static SavedWholeClipVoice? ReadLatest(string paidRoot, string projectId, string baseKey) =>
+        ReadNewestFirst(paidRoot, projectId, baseKey).FirstOrDefault();
+
+    internal static IEnumerable<SavedWholeClipVoice> ReadNewestFirst(string paidRoot, string projectId, string? baseKey)
     {
-        var folder = Folder(paidRoot, projectId, baseKey, false);
-        if (!Directory.Exists(folder)) return null;
-        var draft = new DirectoryInfo(folder).EnumerateFiles("*.draft").MaxBy(file => file.LastWriteTimeUtc);
-        return draft is null ? null : Read(paidRoot, projectId, baseKey, Path.GetFileNameWithoutExtension(draft.Name));
+        var folder = baseKey is null ? ProjectFolder(paidRoot, projectId, false) : Folder(paidRoot, projectId, baseKey, false);
+        if (!Directory.Exists(folder)) yield break;
+        var directory = new DirectoryInfo(folder);
+        var buckets = baseKey is not null ? [directory] : directory.EnumerateDirectories().Where(bucket =>
+            bucket.Name.Length == 64 && bucket.Name.All(Uri.IsHexDigit) && (bucket.Attributes & FileAttributes.ReparsePoint) == 0);
+        foreach (var draft in buckets.SelectMany(bucket => bucket.EnumerateFiles("*.draft")).OrderByDescending(file => file.LastWriteTimeUtc))
+        {
+            SavedWholeClipVoice? saved;
+            try
+            {
+                saved = Read(paidRoot, projectId, draft.Directory!.Name, Path.GetFileNameWithoutExtension(draft.Name));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or FormatException
+                or VoxClipException { Code: VoxClipErrorCode.ProjectUnreadable or VoxClipErrorCode.ProjectTooNew })
+            {
+                continue;
+            }
+            if (saved is not null) yield return saved;
+        }
     }
 
     public static void Keep(string paidRoot, SavedWholeClipVoice saved)
@@ -95,7 +113,7 @@ public static class WholeClipVoiceCheckpoint
 
     private static string Key(string value) => value.Length == 64 && value.All(Uri.IsHexDigit) ? value : throw Invalid();
 
-    private static string Folder(string paidRoot, string projectId, string baseKey, bool create)
+    private static string ProjectFolder(string paidRoot, string projectId, bool create)
     {
         _ = VoiceLabAssetNaming.File(projectId, "whole-clip", "wav");
         var root = Path.GetFullPath(paidRoot);
@@ -109,7 +127,12 @@ public static class WholeClipVoiceCheckpoint
             VoiceLabAssetStore.RequireDirectory(folder, "whole-clip", false);
             VoiceConsentPrivacy.Validate(folder, true);
         }
-        var bucket = Path.Combine(folder, Key(baseKey));
+        return folder;
+    }
+
+    private static string Folder(string paidRoot, string projectId, string baseKey, bool create)
+    {
+        var bucket = Path.Combine(ProjectFolder(paidRoot, projectId, create), Key(baseKey));
         if (create && !Directory.Exists(bucket)) VoiceConsentPrivacy.CreateDirectory(bucket);
         if (Directory.Exists(bucket))
         {

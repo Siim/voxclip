@@ -236,7 +236,12 @@ internal sealed class AskClaudePanel : InlineEditorJob
         if (row.Status == AskClaudeRowStatus.Applied)
         {
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Top };
-            if (EditorViewModel.SourceRange(row.Operation, Editor.Words) is not null) actions.Children.Add(Small("▶", "Play " + row.Title, () => Editor.PlayAskClaudeRow(row.Id)));
+            if (EditorViewModel.SourceRange(row.Operation, Editor.Words) is not null)
+            {
+                var play = Small("▶", "Play " + row.Title, () => Editor.PlayAskClaudeRow(row.Id));
+                Ui.HoldRecordingPlayback(play, Editor);
+                actions.Children.Add(play);
+            }
             if (Editor.CanAdjustAskClaude(row)) actions.Children.Add(Small("Adjust", "Adjust " + row.Title, () => Editor.ToggleAskClaudeAdjust(row.Id)));
             actions.Children.Add(Small("Undo", "Undo " + row.Title, () => Editor.UndoAskClaudeRow(row.Id)));
             Grid.SetColumn(actions, 1);

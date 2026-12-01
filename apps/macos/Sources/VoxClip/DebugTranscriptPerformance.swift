@@ -284,9 +284,9 @@ import VoxClipCore
                                 passed: zip(bulkSizes, bulkEdits).allSatisfy { size, edits in edits == (size > TranscriptRenderer.separateEdits ? 1 : size) } && bulkRebuilds == 0),
             DebugUISuite.Result(name: "\(name): a bulk fold edit stays within the 150 ms full-rebuild budget (\(String(format: "%.1f", metrics.bulkEditMaximumMS)) ms)",
                                 passed: _isDebugAssertConfiguration() || metrics.bulkEditMaximumMS <= 150),
-            DebugUISuite.Result(name: "\(name): offscreen scrolling fits the 60 fps CPU budget", passed: metrics.scrollP95MS < 1000 / 60),
+            DebugUISuite.Result(name: "\(name): offscreen scrolling fits the 60 fps CPU budget", passed: _isDebugAssertConfiguration() || metrics.scrollP95MS < 1000 / 60),
             DebugUISuite.Result(name: "\(name): offscreen scrolling with folds, the caret and a selection over several paragraphs fits the 60 fps CPU budget (p95 \(String(format: "%.2f", metrics.foldScrollP95MS)) ms, \(tintedFrames) of 120 frames tinted)",
-                                passed: tintedFrames > 0 && metrics.foldScrollP95MS < 1000 / 60),
+                                passed: tintedFrames > 0 && (_isDebugAssertConfiguration() || metrics.foldScrollP95MS < 1000 / 60)),
             DebugUISuite.Result(name: "\(name): the overview ruler's visible span costs at most 0.05 ms per viewport layout (\(String(format: "%.3f", metrics.rulerSpanMedianMS)) ms)",
                                 passed: rulerSpan != nil && (_isDebugAssertConfiguration() || metrics.rulerSpanMedianMS <= 0.05)),
             DebugUISuite.Result(name: "\(name): range map indexes last words and character intersections", passed: map.span(id: words.last!.id) == map.spans.last && map.intersecting(map.spans[5000].range).count == 1),
@@ -435,7 +435,7 @@ extension DebugTranscriptPerformance {
                   passed: keep.paragraphs <= 2 && exclude.paragraphs <= 2 && (budget || max(keep.ms, exclude.ms) < 50)),
             .init(name: "proposal: a playhead tick with 30 changes open restyles no span (\(tickRestyles) restyles, max \(String(format: "%.2f", metrics.tickMaximumMS)) ms)",
                   passed: tickRestyles == 0 && (budget || metrics.tickMaximumMS < 16.7)),
-            .init(name: "proposal: scrolling past the changes fits the 60 fps CPU budget (p95 \(String(format: "%.2f", metrics.scrollP95MS)) ms)", passed: metrics.scrollP95MS < 1000 / 60)
+            .init(name: "proposal: scrolling past the changes fits the 60 fps CPU budget (p95 \(String(format: "%.2f", metrics.scrollP95MS)) ms)", passed: budget || metrics.scrollP95MS < 1000 / 60)
         ]
     }
 }

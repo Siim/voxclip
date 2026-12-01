@@ -4,6 +4,36 @@ import Testing
 
 @Suite("Project harness proposals", .offlineFixtures)
 struct HarnessProposalTests {
+    @Test func confirmedLocalAndCloudTranscriptsStaySeparate() throws {
+        let project = try JSONProjectStore.decode(FixtureLoader.data("fixtures/recordings/two-recordings.voxclip"))
+        let key = project.media.source.contentKey
+        let cloud = try #require(project.transcript)
+        var local = cloud
+        local.engine.id = .whispercpp
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        RecordingTranscriptCache.write(cloud, key: key, cache: cache)
+        #expect(RecordingTranscriptCache.read(key, cache: cache) == cloud)
+        #expect(HarnessRecording.cachedTranscript(key, cache: cache) == nil)
+        var recent = project
+        recent.transcript = local
+        let recentURL = cache.appendingPathComponent("recent.voxclip")
+        try JSONProjectStore.encode(recent).write(to: recentURL)
+        #expect(HarnessRecording.cachedTranscript(key, cache: cache, recent: [recentURL]) == local)
+        let directory = cache.appendingPathComponent("\(key)/transcripts")
+        let legacy = directory.appendingPathComponent("confirmed-v1.json")
+        let legacyBytes = try JSONEncoder().encode(cloud)
+        try legacyBytes.write(to: legacy)
+        RecordingTranscriptCache.write(local, key: key, cache: cache)
+        RecordingTranscriptCache.write(cloud, key: key, cache: cache)
+        #expect(HarnessRecording.cachedTranscript(key, cache: cache) == local)
+        #expect(RecordingTranscriptCache.read(key, cache: cache) == local)
+        #expect(try Data(contentsOf: legacy) == legacyBytes)
+        try Data("invalid".utf8).write(to: directory.appendingPathComponent("confirmed-local-v1.json"))
+        #expect(HarnessRecording.cachedTranscript(key, cache: cache) == nil)
+        #expect(RecordingTranscriptCache.read(key, cache: cache) == cloud)
+    }
+
     @Test func aLocalCompanionAndStoryMapToTheSharedOperations() throws {
         let shared = SharedResources(root: try FixtureLoader.sharedRoot())
         struct Vector: Decodable {
@@ -63,6 +93,26 @@ struct HarnessProposalTests {
         #expect(throws: TimelineEditRefusal("Select an item on this timeline.")) {
             try invalid.review(project, shared: shared)
         }
+    }
+
+    /// Looks spec §8.5: a timeline's look is any look of shared/looks/clip-looks.json at its amount, checked against the file;
+    /// one VoxClip doesn't have refuses the proposal with the reason.
+    @Test func aTimelinesLookIsALooksFileIDAtItsAmount() throws {
+        let shared = SharedResources(root: try FixtureLoader.sharedRoot())
+        let project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/clip-from-long-take.voxclip")))
+        func proposal(_ look: String) throws -> HarnessProposal {
+            let wire = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"clipId":"clip-2f1c","reason":"Warmer.","look":\#(look)}"#.utf8))
+            return try HarnessProposal(timeline: HarnessTimeline.read(wire), project: project)
+        }
+        let kept = try proposal(#"{"id":"warmPrint","amount":70,"reason":"A memory"}"#).review(project, shared: shared).project
+        let controls = try #require(ClipControlsProject.controls(for: "clip-2f1c", in: kept))
+        #expect(controls.colorGrade?.preset == "warmPrint" && controls.colorGrade?.amount == 70)
+        #expect(try ClipLookLibrary.load(shared: shared).match(controls)?.look.id == "warmPrint")
+        let classic = try proposal(#"{"id":"warm"}"#).review(project, shared: shared).project
+        #expect(ClipControlsProject.controls(for: "clip-2f1c", in: classic)?.look == .warm)
+        #expect(ClipControlsProject.controls(for: "clip-2f1c", in: classic)?.colorGrade == nil)
+        let refusal = #expect(throws: HarnessError.self) { try proposal(#"{"id":"neonDream"}"#).review(project, shared: shared) }
+        #expect(refusal?.errorDescription == "Choose one of VoxClip's looks.")
     }
 
     @Test func newStoryPreservesPartOrderAndLeavesRewritesPending() throws {

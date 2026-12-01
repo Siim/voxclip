@@ -6,6 +6,30 @@ import Testing
 @testable import VoxClipMedia
 
 extension HeavyMediaTests {
+    @MainActor @Test func exactEndPreviewKeepsTheLastRecordingsRotation() async throws {
+        let project = try await Self.recordingStoryProject()
+        let clock = ProjectClock.build(project)
+        let rate = Int64(clock.sampleRate)
+        let end = Int64(clock.totalSamples)
+        let plan = EditPlan(sampleRate: Double(rate), totalSamples: end,
+            kept: [.init(startSample: 0, endSample: rate), .init(startSample: end - rate, endSample: end)])
+        let request = RenderRequest(sourceURL: URL(fileURLWithPath: project.media.source.absolutePath), plan: plan,
+            output: .init(size: .init(width: 256, height: 144), fps: 30, videoBitrate: 550_000))
+        let render = try RenderCallerInputs.prepare(request, project: project, clipID: nil, dataRoot: FileManager.default.temporaryDirectory)
+        let preview = PreviewPlayerController()
+        defer { preview.close() }
+        try await preview.load(render)
+        try await preview.seek(to: render.timeline.duration, exact: true)
+        #expect(abs(preview.player.currentTime().seconds - render.timeline.duration) <= 1 / Double(rate))
+
+        let still = try #require(await preview.stillFrame())
+        let frame = try await still.still(colorOf: nil)
+        let luma = try Self.luma(frame)
+        #expect(luma[17 * 160 + 80] > 220)
+        #expect(luma[45 * 160 + 80] < 90)
+        #expect(Self.counter(luma, rotated: true) == 179)
+    }
+
     @MainActor @Test func recordingsKeepTheirPictureAndVoiceThroughPreviewAndExport() async throws {
         let project = try await Self.recordingStoryProject()
         let render = try Self.recordingRender(project)
@@ -85,6 +109,33 @@ extension HeavyMediaTests {
                 #expect(SHA256.hash(data: previewFrame) == SHA256.hash(data: exportFrame))
             }
         }
+    }
+
+    /// "Don't match level" changes a recording's gain, not the timeline: the preview rebuilds its mix instead of
+    /// keeping the old one under a caption-only update.
+    @MainActor @Test func recordingGainChangeRebuildsThePreviewMix() async throws {
+        var project = try await Self.recordingStoryProject()
+        let render = try Self.recordingRender(project)
+        let preview = PreviewPlayerController()
+        defer { preview.close() }
+        try await preview.load(render)
+        let first = try #require(preview.player.currentItem)
+        let gain = try #require(project.media.spokenSources?.first?.gainDb)
+        project.media.spokenSources?[0].gainDb = gain - 6
+        let quieter = try Self.recordingRender(project)
+        #expect(quieter.timeline == render.timeline && quieter.recordings != render.recordings)
+        try await preview.update(quieter)
+        let item = try #require(preview.player.currentItem as? LeasedPlayerItem)
+        #expect(item !== first)
+        // Read the mix only after the item leaves the player: an AVAssetReader on the mix the live, tapped player item
+        // still uses can deadlock inside MediaToolbox (CI run 46272503240 hung in startReading).
+        let graph = item.renderGraph
+        preview.close()
+        let count = quieter.timeline.outputSamples
+        let previewPCM = try await Self.interleavedPCM(graph, count: count)
+        let exportPCM = try await Self.interleavedPCM(try await CompositionBuilder().build(quieter), count: count)
+        let matches = previewPCM == exportPCM
+        #expect(matches, "the preview plays the old gain")
     }
 
     @MainActor @Test func recordingSelfCheckFindsWrongPictureAndQuietSpeech() async throws {

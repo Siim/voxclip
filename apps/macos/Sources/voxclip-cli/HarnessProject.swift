@@ -86,7 +86,7 @@ struct HarnessDecisions: AsyncParsableCommand {
 }
 
 struct HarnessFrames: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(commandName: "frames", abstract: "Read local JPEG thumbnails at source times as JSON.")
+    static let configuration = CommandConfiguration(commandName: "frames", abstract: "Read local JPEG thumbnails at project times as JSON.")
     @OptionGroup var scope: HarnessProjectOptions
     @Option(name: .customLong("time"), help: "Source seconds. Repeat up to four times.") var times: [Double]
     func run() async throws {

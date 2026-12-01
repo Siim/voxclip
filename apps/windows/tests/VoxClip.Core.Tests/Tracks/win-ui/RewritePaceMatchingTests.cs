@@ -409,6 +409,22 @@ public sealed class RewritePaceMatchingTests
         Assert.All(session.GenerationWindows, generation => Assert.Empty(generation.Rows));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SendSummaryShowsOnlyPricedPhrasesAtTheirOriginalNumbers(bool leaveOut)
+    {
+        using var session = SentenceSession(5, 37);
+        Configure(session, quotedPace: 1.15);
+        await session.DiscoverWindowsAsync();
+        Assert.Equal(2, session.GenerationWindows.Count);
+        var first = session.GenerationWindows[0];
+        Assert.Equal(1.15, first.NextPace);
+        if (leaveOut) Assert.True(first.LeaveOut());
+        else first.Block("Voice check blocked the phrase.");
+        Assert.Equal(RewriteGeneration.SendLine + " Phrase 2 at 1.15× pace.", session.TakeSendLine);
+    }
+
     private static RewriteSession SentenceSession(params int[] changes)
     {
         var project = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(SharedResources.ResolveRoot(), "fixtures/projects/interview-take.voxclip")));
@@ -425,10 +441,10 @@ public sealed class RewritePaceMatchingTests
         return session;
     }
 
-    private static void Configure(RewriteSession session)
+    private static void Configure(RewriteSession session, double? quotedPace = null)
     {
         foreach (var hunk in session.BlockedVoiceHunks.ToArray()) Assert.True(session.PriceItAnyway(hunk.Ordinals[0]));
-        session.ConfigureGenerationFactory(index => new(new Runner(),
+        session.ConfigureGenerationFactory(index => new(new Runner(quotedPace),
         _ => Task.FromResult(new RewriteGenerationChoices([new("record", "My voice")],
             [new("eleven_multilingual_v2", "Multilingual v2", ["en"], true, false, 5000, 1),
              new("eleven_v4", "Dialogue", ["en"], true, false, 5000, 1)])),
@@ -512,7 +528,7 @@ public sealed class RewritePaceMatchingTests
         (_, model, _, _) => Task.FromResult<VoiceLabTakeInput?>(Input(model)), _ => Task.FromResult(true),
         _ => Task.FromResult<decimal?>(null), () => true);
 
-    private sealed class Runner : IVoiceLabTakeRunner
+    private sealed class Runner(double? quotedPace = null) : IVoiceLabTakeRunner
     {
         internal VoiceLabTakeInput? Input;
         internal int Sends;
@@ -527,7 +543,7 @@ public sealed class RewritePaceMatchingTests
                 .Invoke([Guid.NewGuid(), "fixture", DateTimeOffset.UtcNow.AddHours(1),
                     new VoiceLabEstimate("elevenlabs", operation, 1, "fixture", .01m, null, "fixture"),
                     new VoiceLabReview(operation, Guid.NewGuid(), "elevenlabs", ElevenLabsRegion.Default, "fixture", input.ModelId,
-                        "voice", null, null, input.RecordId, Pace: input.Pace)]);
+                        "voice", null, null, input.RecordId, Pace: quotedPace ?? input.Pace)]);
             pending = new(Guid.NewGuid(), Enumerable.Range(0, 3).Select(index => new VoiceLabTakeQuote(index, (uint)index,
                 Action(VoiceLabOperation.TextToSpeech), Action(VoiceLabOperation.SpeechToText))).ToArray());
             if (HoldPreparation is { } gate)

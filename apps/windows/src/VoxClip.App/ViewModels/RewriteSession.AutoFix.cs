@@ -272,7 +272,7 @@ internal sealed partial class RewriteSession
         for (var index = 0; index < generationWindows.Count; index++)
         {
             if (!generationWindows[index].FitsNoDuration || AutoFix.Lines.ContainsKey(index) || ResolverOwns(index) || MeasuredRoundOwns(index)) continue;
-            if (generationWindows[index].LeaveOut()) settled.Add(index);
+            if (generationWindows[index].LeaveOut(automatic: true)) settled.Add(index);
         }
         if (settled.Count == 0) return;
         var copy = NoDurationCopy(settled.Select(index => index + 1).ToArray());
@@ -492,7 +492,7 @@ internal sealed partial class RewriteSession
     private void GiveUp(int index)
     {
         if (!AutoFix.GaveUp.Add(index)) return;
-        generationWindows.ElementAtOrDefault(index)?.LeaveOut();
+        generationWindows.ElementAtOrDefault(index)?.LeaveOut(automatic: true);
         AutoFix.Lines.Remove(index);
         AutoFix.Announcement = $"Phrase {index + 1} kept your original audio after {AutoFix.Rounds.GetValueOrDefault(index, RewriteAutoFixState.MaximumRounds)} tries.";
         Changed?.Invoke(this, EventArgs.Empty);

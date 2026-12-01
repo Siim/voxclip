@@ -753,7 +753,7 @@ extension RewriteSession {
     /// What the whole clip's paid voice and lip sync are made from (`Project.voiceTakeIdentity` over the clip): its words,
     /// cuts, pauses and corrections, the source and its clean audio. Save metadata, the tab, music, captions, colour,
     /// motion, other clips and VoxClip's own calibration writes are not part of it (voice-lab.md "What counts as an edit").
-    func wholeClipIdentity(_ project: Project) -> Project? {
+    func wholeClipIdentity(_ project: Project) -> VoiceTakeIdentity? {
         guard wholeClipRecordScope != nil else { return nil }
         return project.voiceTakeIdentity(scope: wholeClipID.map(RewriteScope.clip) ?? .fullTake, enclosingClipID: wholeClipID)
     }
@@ -1294,6 +1294,7 @@ extension RewriteSession {
             try editor.applyVoiceLab(made.segments, assets: made.assets, voice: made.voice, scope: rewriteScope,
                                      localCommands: localCommands, videoAssets: made.videoAssets, wholeClip: record, replacing: wholeClipReplacement)
         }
+        discardDraft()
         wholeClipUsedPlanIdentity = wholeClipIdentity(editor.project)
         editor.announce("Whole clip revoiced. Undo takes it back.")
         return record
@@ -1311,6 +1312,7 @@ extension RewriteSession {
             try editor.applyVoiceLab(made.segments, assets: made.assets, voice: made.voice, scope: rewriteScope,
                                      localCommands: localCommands, videoAssets: made.videoAssets, replacing: wholeClipReplacement)
         }
+        discardDraft()
         editor.announce("Whole-clip voice put in without lip sync. Undo takes it back.")
     }
 }

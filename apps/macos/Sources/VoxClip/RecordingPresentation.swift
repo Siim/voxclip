@@ -89,19 +89,36 @@ extension EditorModel {
 
     func recordingVoiceRegion(for scope: RewriteScope? = nil) -> ProjectClock.Region? {
         guard hasSeveralRecordings else { return nil }
-        if scope == nil, let region = selectedIDs.lazy.compactMap({ self.recordingClock?.region(of: $0) }).first(where: { !$0.prefix.isEmpty }) {
-            return region
+        let missingPrimary = recordingRegions.first.flatMap { recordingIsMissing($0.key) ? $0 : nil }
+        func preferred(_ regions: [ProjectClock.Region]) -> ProjectClock.Region? {
+            let spoken = regions.filter { !$0.prefix.isEmpty }
+            return spoken.first { recordingIsMissing($0.key) } ?? spoken.first
         }
-        if case .fullTake = scope { return recordingRegions.dropFirst().first }
+        func preferredWords(_ ids: [String]) -> ProjectClock.Region? {
+            if let missingPrimary, ids.contains(where: { !cutWordIDs.contains($0) && recordingClock?.region(of: $0) == missingPrimary }) {
+                return missingPrimary
+            }
+            return preferred(ids.compactMap { recordingClock?.region(of: $0) })
+        }
+        func missingPrimaryIn(_ target: ExportTarget) -> ProjectClock.Region? {
+            guard let missingPrimary, recordingRenderRegions(for: target).contains(missingPrimary) else { return nil }
+            return missingPrimary
+        }
+        if case .selection(let range) = scope {
+            return preferredWords(words[words.indices.clamped(to: range.lowerBound..<(range.upperBound + 1))].map(\.id))
+        }
+        if scope == nil, let region = preferredWords(Array(selectedIDs)) { return region }
+        if case .fullTake = scope { return missingPrimaryIn(.fullEdit) ?? preferred(recordingRegions) }
         let clip: ClipRange?
         if case .clip(let id) = scope { clip = project.edits.clips.first { $0.id == id } }
         else { clip = activeClip }
-        return clip?.playParts.lazy.compactMap { self.recordingClock?.region(of: $0.startWordId) }.first { !$0.prefix.isEmpty }
+        return missingPrimaryIn(clip.map { .clip($0.id) } ?? .fullEdit)
+            ?? preferred(clip?.playParts.compactMap { recordingClock?.region(of: $0.startWordId) } ?? [])
     }
 
     func recordingVoiceReason(for scope: RewriteScope? = nil) -> String? {
         guard let first = recordingRegions.first, let other = recordingVoiceRegion(for: scope) else { return nil }
-        return "Voice changes work on \(first.label)'s words for now. Open \(other.label) on its own to change its voice."
+        return recordingMissingReason(other) ?? "Voice changes work on \(first.label)'s words for now. Open \(other.label) on its own to change its voice."
     }
 
     func chooseRecordingShortcut(_ number: Int) {

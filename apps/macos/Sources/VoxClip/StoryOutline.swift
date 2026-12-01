@@ -85,6 +85,8 @@ import VoxClipCore
     var body: some View {
         if let id = entry.partID, let parts = editor.activeClip?.parts {
             Button("Play Part \(entry.id + 1)") { editor.playStoryPart(at: entry.id) }
+                .disabled(editor.playbackRecordingHold != nil)
+                .help(editor.playbackRecordingHold ?? "").accessibilityHint(editor.playbackRecordingHold ?? "")
             Button("Show in Take") { shell.showStoryPartInTake(entry) }
             Divider()
             Button("Move Up") { editor.moveStoryPart(id, to: entry.id - 1) }
@@ -130,6 +132,8 @@ import VoxClipCore
                             }.disabled(!editor.capabilities.edit || missing != nil)
                             Button("Show in transcript") { editor.chooseRecordingTranscript(.recording(region.key)) }
                             if !region.prefix.isEmpty {
+                                Button("Don't match level") { editor.resetRecordingLevel(region) }
+                                    .disabled(!editor.capabilities.edit || region.gainDb == 0)
                                 Button("Remove recording \(region.label)") { editor.applyRecordingEdit(.removeSpokenSource(key: region.key)) }
                                     .disabled(removal != nil)
                             }
@@ -139,8 +143,8 @@ import VoxClipCore
                     }
                     if let missing {
                         Text(missing).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        Button("Locate…") { editor.locateRecording(region) }
                     }
+                    RecordingLocateButton(editor: editor, region: region)
                     if let removal {
                         Text(removal).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }

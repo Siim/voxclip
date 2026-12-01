@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using VoxClip.App.Controls;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
@@ -42,7 +43,7 @@ public sealed partial class EditorPage
         var faces = App.Services.FrameFaces;
         ViewModel.MakeIt.Services = new MakeItServices(MakeItPlanAsync, MakeItVoiceAsync, MakeItVoiceAvailable, MakeItExportAsync, ShareHelpers.Copy)
         {
-            SharedRoot = root, Prices = prices, Tones = tones, Assets = PlanAssets(root),
+            SharedRoot = root, Prices = prices, Tones = tones, Assets = PlanAssets(root), Looks = App.Services.Looks, PictureTab = true,
             SavedTones = MyRewriteTones.Decode(App.Services.Settings.Values.TryGetValue(RewriteToneCatalog.SettingsKey, out var saved) ? saved : null),
             FramePass = faces is null ? null : project => MakeItFramePass(faces, project)
         };
@@ -113,6 +114,9 @@ public sealed partial class EditorPage
         var finished = active is not null && ViewModel.MakeIt.Run(active) is { Running: false };
         MakeItCommand.Label = finished ? "✦ Review" : active is null ? "✦ Make it postable" : ViewModel.MakeItTitle(active);
         MakeItCommand.IsEnabled = ShellReady && active is not null && (finished || ViewModel.CanMakeItPostable(active));
+        var reason = active is not null && !finished ? ViewModel.MakeItRecordingReason(active) : null;
+        ToolTipService.SetToolTip(MakeItCommand, reason ?? MakeItCommand.Label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(MakeItCommand, reason ?? "");
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(MakeItCommand, MakeItCommand.Label);
     }
 
@@ -148,13 +152,11 @@ public sealed partial class EditorPage
 
     private async Task PlayMakeItAsync(double time)
     {
-        if (preview is null || ViewModel.IsReadOnly) return;
-        ViewModel.SourceTime = time;
-        await SourceTransportAsync(async token =>
-        {
-            await SeekSourceCoreAsync(time, token);
-            if (preview is not null && !ViewModel.IsReadOnly) await preview.PlayAsync(token);
-        });
+        if (preview is not { } engine || ViewModel.IsReadOnly || RecordingPlaybackHold is not null) return;
+        await SourceTransportAsync(token => PlaybackToggle.PlayWhenReadyAsync(
+            () => ReferenceEquals(preview, engine) && !ViewModel.IsReadOnly && RecordingPlaybackHold is null,
+            () => { ViewModel.SourceTime = time; return SeekSourceCoreAsync(time, token); },
+            () => engine.PlayAsync(token)));
     }
 
     /// <summary>Change on a row the page owns: the captions panel, Rename, or Rewrite on the phrase's words.</summary>
@@ -197,9 +199,42 @@ public sealed partial class EditorPage
         frameText ??= new WindowsFrameText();
         var clock = ProjectClock.Build(project);
         var recordings = clock.Regions.Count > 1 ? new RecordingFrameDecoder(project, clock, App.Services.Projects, owner.ProjectPath ?? path) : null;
-        var analyzer = new FrameAnalyzer(faces, FrameAnalyzer.ScreensWith(frameText), (IFrameDecoding?)recordings ?? new FfmpegFrameDecoder(), new FrameAnalysisCache());
+        IFrameDecoding decoder = (IFrameDecoding?)recordings ?? (ViewModel.ImportPreviewFor(project) is { } preview
+            ? new ImportPreviewDecoder(preview.Path) : new FfmpegFrameDecoder());
+        var analyzer = new FrameAnalyzer(faces, FrameAnalyzer.ScreensWith(frameText), decoder, new FrameAnalysisCache(),
+            App.Services.Looks?.Measure);
         return new VideoFramePass(analyzer, path, recordings?.ContentKey ?? project.Media.Source.ContentKey, recordings is null ? words : clock.Words,
             line => App.Services.Log.Write(Core.Services.Logging.LogLevel.Info, "frames", line), clock);
+    }
+
+    private sealed class ImportPreviewDecoder(string previewPath) : IFrameDecoding
+    {
+        public IFrameReader Open(string source, int maximumEdge, double tolerance, CancellationToken ct) => new Reader(source, previewPath, maximumEdge, tolerance);
+
+        private sealed class Reader(string source, string preview, int edge, double tolerance) : IFrameReader
+        {
+            private readonly FfmpegFrameDecoder decoder = new();
+            private IFrameReader? sidecar;
+            private IFrameReader? original;
+            private bool useSidecar = true;
+
+            public DecodedFrame Read(double time, CancellationToken ct)
+            {
+                if (useSidecar)
+                {
+                    try { return (sidecar ??= decoder.Open(preview, edge, tolerance, ct)).Read(time, ct); }
+                    catch (Exception error) when (error is VoxClipException or IOException or UnauthorizedAccessException)
+                    {
+                        sidecar?.Dispose();
+                        sidecar = null;
+                        useSidecar = false;
+                    }
+                }
+                return (original ??= decoder.Open(source, edge, tolerance, ct)).Read(time, ct);
+            }
+
+            public void Dispose() { sidecar?.Dispose(); original?.Dispose(); }
+        }
     }
 
     /// <summary>One OCR engine for every pass this page starts; it serialises its own recognitions.</summary>
@@ -352,9 +387,6 @@ public sealed partial class EditorPage
         try
         {
             Directory.CreateDirectory(folder);
-            var source = ViewModel.Project.Media.Source;
-            if (await App.Services.Projects.ComputeContentKeyAsync(source.AbsolutePath, null, ct) != source.ContentKey)
-                throw new InvalidOperationException("This video changed. Find the original video before exporting. Your edits are saved.");
             foreach (var shape in shapes)
             {
                 var route = new ExportDialogRouting(ViewModel, clipId, 0, EditorLayout.Frames.ToList().IndexOf(shape), (int)ViewModel.Project.Export.Quality,
@@ -363,6 +395,7 @@ public sealed partial class EditorPage
                 current = target;
                 ViewModel.SetExportActivity(target, ClipExportState.Exporting, 0);
                 var job = await route.JobAsync(target, (project, state, token) => SnapshotAsync(token, state, project), ct);
+                using var sourceReads = await route.OpenSourcesAsync(job.Snapshot, App.Services.Projects, ct);
                 var result = await App.Services.Exporter.ExportAsync(job, new Progress<ExportProgress>(value => ViewModel.SetExportActivity(target, ClipExportState.Exporting, value.Fraction)), ct);
                 await App.Services.ExportLedger.RecordAsync(route.Project, target, result.Output, CancellationToken.None,
                     job.Snapshot.VoiceLab?.Prepared.Disclosure.Position ?? VoiceLabSettingsState.LabelPosition(App.Services.Settings.GetString("voiceLab.labelPosition")));

@@ -20,26 +20,40 @@ public protocol FrameReading {
 /// `AVAssetImageGenerator` at a small size, with the track's rotation applied: hardware decode, so 4K 10-bit HEVC costs
 /// about what 1080p does.
 public struct AVFoundationFrameDecoder: FrameDecoding {
-    public init() {}
+    private let previews: [URL: URL]
+
+    public init(previews: [URL: URL] = [:]) { self.previews = previews }
     public func reader(source: URL, maximumEdge: Int, tolerance: Double) -> any FrameReading {
-        AVFoundationFrameReader(source: source, maximumEdge: maximumEdge, tolerance: tolerance)
+        AVFoundationFrameReader(source: source, preview: previews[source], maximumEdge: maximumEdge, tolerance: tolerance)
     }
 }
 
 final class AVFoundationFrameReader: FrameReading {
     private let generator: AVAssetImageGenerator
+    private let preview: AVAssetImageGenerator?
 
-    init(source: URL, maximumEdge: Int, tolerance: Double) {
-        generator = AVAssetImageGenerator(asset: AVURLAsset(url: source))
+    init(source: URL, preview: URL?, maximumEdge: Int, tolerance: Double) {
+        generator = Self.generator(source: source, maximumEdge: maximumEdge, tolerance: tolerance)
+        self.preview = preview.map { Self.generator(source: $0, maximumEdge: maximumEdge, tolerance: tolerance) }
+    }
+
+    private static func generator(source: URL, maximumEdge: Int, tolerance: Double) -> AVAssetImageGenerator {
+        let generator = AVAssetImageGenerator(asset: RecordingFolder.previewAsset(for: source))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: maximumEdge, height: maximumEdge)
         let window = CMTime(seconds: max(0, tolerance), preferredTimescale: 600)
         generator.requestedTimeToleranceBefore = window
         generator.requestedTimeToleranceAfter = window
+        return generator
     }
 
     func image(at time: Double) async throws -> (image: CGImage, time: Double) {
-        let result = try await generator.image(at: CMTime(seconds: max(0, time), preferredTimescale: 600))
+        let requested = CMTime(seconds: max(0, time), preferredTimescale: 600)
+        let result = try await {
+            if let preview, let frame = try? await preview.image(at: requested) { return frame }
+            try Task.checkCancellation()
+            return try await generator.image(at: requested)
+        }()
         let actual = result.actualTime.seconds
         return (result.image, actual.isFinite ? actual : time)
     }
@@ -75,12 +89,15 @@ public struct FrameAnalyzer: Sendable {
     let vision: any FrameObserving
     let decoder: any FrameDecoding
     let cache: FrameAnalysisCache?
+    /// The shared thresholds each sentence frame's light is measured with (looks spec §9.3); nil measures none.
+    public let light: ClipColorMeasure?
 
     public init(vision: any FrameObserving = AppleFrameVision(), decoder: any FrameDecoding = AVFoundationFrameDecoder(),
-                cache: FrameAnalysisCache?) {
+                cache: FrameAnalysisCache?, light: ClipColorMeasure? = nil) {
         self.vision = vision
         self.decoder = decoder
         self.cache = cache
+        self.light = light
     }
 
     /// A clip's sentence frames and opening scan with their timings, and the sheet of its sentence frames.
@@ -113,7 +130,8 @@ public struct FrameAnalyzer: Sendable {
     }
 
     /// The observation at each of `times`, in order: cached ones from the cache, the rest decoded and looked at in
-    /// `lanes` parallel lanes and then cached. With `sheet`, each newly decoded frame's sheet JPEG is made and cached too.
+    /// `lanes` parallel lanes and then cached. With `sheet`, each newly decoded frame's sheet JPEG is made and cached too, and
+    /// its light measured when the analyzer has thresholds.
     public func observations(source: URL, contentKey: String, times: [Double], tolerance: Double, sheet: Bool = false) async throws -> Found {
         let pass = FrameAnalysisCache.pass(tolerance: tolerance)
         let cached = cache?.observations(contentKey: contentKey, pass: pass) ?? [:]
@@ -169,7 +187,7 @@ public struct FrameAnalyzer: Sendable {
         // Contiguous runs, so each lane's generator decodes forward through its own stretch of the source.
         let size = (ordered.count + laneCount - 1) / laneCount
         let runs = stride(from: 0, to: ordered.count, by: size).map { Array(ordered[$0..<min(ordered.count, $0 + size)]) }
-        let vision = self.vision, decoder = self.decoder
+        let vision = self.vision, decoder = self.decoder, light = sheet ? self.light : nil
         return try await withThrowingTaskGroup(of: [Analyzed].self) { group in
             for run in runs {
                 group.addTask {
@@ -178,7 +196,11 @@ public struct FrameAnalyzer: Sendable {
                     for time in run {
                         try Task.checkCancellation()
                         let decoded = try await reader.image(at: time)
-                        let observation = try await Self.look(vision, image: decoded.image, time: decoded.time)
+                        var observation = try await Self.look(vision, image: decoded.image, time: decoded.time)
+                        if let light {
+                            observation.light = FrameLightSampling.sample(decoded.image, edge: light.auto.frameSize, face: observation.face?.rect)
+                                .map { FrameLight($0, measure: light) }
+                        }
                         let jpeg = sheet ? try FrameJPEG.encode(decoded.image, edge: FrameSheet.frameEdge) : nil
                         results.append(Analyzed(requested: time, observation: observation, jpeg: jpeg))
                     }

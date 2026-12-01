@@ -60,7 +60,8 @@ import VoxClipCore
                 .columnLayoutEvidence("voice.story.revoice", text: actionTitle)
             if let recordingReason, let region = model.recordingVoiceRegion(for: .clip(clip.id)) {
                 Text(recordingReason).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Button("Open \(region.label)") { model.openRecordingOnItsOwn(region) }.disabled(model.recordingIsMissing(region.key))
+                if model.recordingIsMissing(region.key) { RecordingLocateButton(editor: model, region: region) }
+                else { Button("Open \(region.label)") { model.openRecordingOnItsOwn(region) } }
             } else {
                 Text("Not available on a story clip yet. Phrases you already revoiced still play in their parts.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -235,7 +235,7 @@ extension RewriteSession {
         #if DEBUG
         await beforeFailurePresentation()
         #endif
-        guard isOpen, revision == expected else { return }
+        guard isOpen, revision == expected, task.state != .changed else { return }
         sendFailure = error as? LLMError
         fail(shown)
     }

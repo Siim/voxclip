@@ -707,9 +707,42 @@ func verify(_ directory: URL) async throws {
     print("ok transcript companions: 119/60/60 items, 59/17/60 fillers, caption gaps ≥0.25 s")
 }
 
+func generateDJIProxyFixtures(in directory: URL) async throws {
+    let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: temporary) }
+    let variants = [("DJI_0001.MP4", 640, 360, 2, true), ("matching/DJI_0001.LRF", 160, 90, 2, true),
+                    ("mismatched/DJI_0001.LRF", 160, 90, 1, true), ("silent/DJI_0001.LRF", 160, 90, 2, false)]
+    var decodedAudio: Data?
+    for (index, variant) in variants.enumerated() {
+        let (name, width, height, seconds, hasAudio) = variant
+        let output = directory.appendingPathComponent(name)
+        let mp4 = temporary.appendingPathComponent("\(index).mp4")
+        let fixture = Fixture(file: name, width: width, height: height, seconds: seconds, picture: "bars",
+                              audio: hasAudio ? "chirp" : nil, audioChannels: 2)
+        try await generate(fixture, at: mp4)
+        let data = try Data(contentsOf: mp4)
+        try require(data.count <= maximumBytes, "\(name) exceeds 2 MB")
+        if index < 2 {
+            let pcm = temporary.appendingPathComponent("\(index).wav")
+            let converter = Process()
+            converter.executableURL = URL(fileURLWithPath: "/usr/bin/afconvert")
+            converter.arguments = ["-f", "WAVE", "-d", "LEI16", mp4.path, pcm.path]
+            try converter.run()
+            converter.waitUntilExit()
+            try require(converter.terminationStatus == 0, "afconvert could not decode \(name)")
+            let audio = try Data(contentsOf: pcm)
+            try require(!audio.isEmpty && (decodedAudio == nil || decodedAudio == audio), "The matching pair must have identical audio")
+            decodedAudio = audio
+        }
+        try FileManager.default.createDirectory(at: output.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: output, options: .atomic)
+    }
+}
+
 func main() async throws {
     let arguments = Array(CommandLine.arguments.dropFirst())
-    try require(arguments.count == 2, "usage: swift tools/fixtures/media/generate.swift --out DIR | --verify DIR | --index DIR | --recordings DIR | --long-hevc FILE | --motion-60s FILE | --pocket4 FILE | --verify-pocket4 FILE | --win-hevc FILE | --verify-win-hevc FILE")
+    try require(arguments.count == 2, "usage: swift tools/fixtures/media/generate.swift --out DIR | --verify DIR | --index DIR | --recordings DIR | --dji-lrf DIR | --long-hevc FILE | --motion-60s FILE | --pocket4 FILE | --verify-pocket4 FILE | --win-hevc FILE | --verify-win-hevc FILE")
     let destination = URL(fileURLWithPath: arguments[1])
     switch arguments[0] {
     case "--out":
@@ -721,6 +754,7 @@ func main() async throws {
         try makeIndex(in: destination)
     case "--index": try makeIndex(in: destination)
     case "--verify": try await verify(destination)
+    case "--dji-lrf": try await generateDJIProxyFixtures(in: destination)
     case "--recordings":
         for fixture in recordingFixtures {
             let output = destination.appendingPathComponent(fixture.file)

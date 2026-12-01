@@ -6,7 +6,54 @@ User-facing changes, newest first, one line each. The release scripts read the s
 
 - The in-app agent toolset can find free music, quote paid steps without buying them, and link to the relevant editing panel; the saved-project CLI is unchanged.
 - Mac and Windows agent chat can suggest next steps based on the recordings, clip edits and export status.
+- Paid voice and lip sync go stale when a shared cut-edge key moves their clip, and ignore keys that do not change its audio. Windows can still resume earlier whole-clip checkpoints.
+- On Mac and Windows, DJI card and folder imports can list recordings, show thumbnails and start transcription from camera previews while the originals are fingerprinted and copied. Projects and exports still use the originals.
+- On Mac, a dragged volume keyframe stays focused for keyboard edits, a frame nudge that crosses an item edge leaves the point in place, and Tab leaves an unselected timeline.
+- On Mac, edit volume keyframes with the keyboard or VoiceOver, and press Esc during a speech range or overview drag to restore the previous selection and playhead.
+- On Mac, if the first recording changes on disk, Locate restores the original without blocking clips made only from other recordings. Locate requires the original even when companions aren't part of the spoken edit.
+- On Mac, losing a recording while preview is loading holds Play and shows the Locate reason instead of letting Space restart the old preview.
+- On Mac, returning an original recording to its saved path restores Play once the preview has loaded it again.
+- On Mac, a recording hold drops pending timeline seeks, and an older preview update can no longer restart playback.
+- On Mac, the Locate hold also covers Ask Claude playback, Explorer Rewrite, tone changes, and export history retries; existing exports can still be opened.
+- Play, Export, Make it postable, and voice tools point to Locate when a spoken recording goes missing or changes, without blocking clips that don't use it.
+- On Mac, clicking inside a just-restored cut lands at the clicked moment when the preview catches up, and Play Range keeps its start and Out while the preview updates.
+- On Windows, Esc after a scrub restores the exact range without shifting an edge.
+- On Windows, Show cuts clicks and I/O stay in the intended story part while the preview catches up after an edit.
+- On Mac, clicks and Home or End seek to the intended moment immediately, even while the preview catches up after a cut.
+- On Mac and Windows, Outline offers Locate… when a spoken recording changes on disk, and uses the original from a relocated path even if a different file sits at the old path.
+- On Mac, recording checks reuse unchanged files, and a check already in progress won't undo a successful Locate.
+- On Mac, locating a recording at its saved path restores the preview even if an older preview build fails.
+- On Windows, a missing or changed spoken recording no longer locks the editor; Locate restores the preview, and recording checks skip unchanged files and untranscribed companions.
+- CLI project load errors name the exact field in nested data, such as an AI clip score or Voice Lab segment pace, without revealing its value.
+- On Windows, the last preview frame stays upright when a clip ends on a recording with a different rotation.
+- Series colour and its review row follow Undo and Redo, including after a hand-picked look; Review switches to the next ready clip if yours was removed, and is disabled if none are ready.
+- Make it postable ignores undone or removed clips when choosing a look on Stop, restores the finished look on Redo, and skips removed clips in Review and Export all.
+- Make it postable keeps the shared look on clips already ready when you press Stop or planning fails, and waits for that look before letting you export from the review.
+- Make top clips postable and CLI exports now use the series' chosen look and amount on Mac and Windows, with a separate Fix and Undo for each clip.
+- On Mac, Picture now shows the 24 looks as tiles of your clip's own frame with Suggested first, an Amount, a Compare button (or hold the backslash key) to see the clip as filmed, previews on the paused viewer, and Fine-tune with Fix and Auto, Light, Color and Effects; the Clip section keeps a compact Look row with a link into Picture.
+- Windows now has a Picture tab beside Voice: the 24 looks as tiles of your own frame, Amount, hold-to-compare with As filmed, and Fine-tune with Fix (Exposure, Temperature, Tint, Auto), Light, Color and Effects, each change one undo step; Make it postable's All looks in Picture opens it.
+- On Mac, preview and export now render the new looks with their Amount, the Fix (Exposure, Temperature, Tint) and the new Light, Color and Effects adjustments, vignette and film grain included; the classic looks render exactly as before.
+- Windows now renders the new looks in preview and export as the Mac does: the Fix, Highlights and Shadows, Vibrance, the looks' curves, toning and Fade, Amount, the vignette and grain.
+- Make it postable now picks any of the 24 looks at an amount, using light measured on the clip's frames (a dim face never gets Moody or Teal & Amber), can fix the light first, offers Claude's alternatives, related looks and amounts under Change, and its Undo puts back the clip's whole color on Mac and Windows.
+- Mac and Windows now open and keep projects that use the new looks, their Amount and the new color adjustments (saved as project version 8, which older builds can't open), and Make it postable calls the original look As filmed on both.
+- Cutting one word out of fluent speech now ends the cut in the quiet between words, so you no longer hear part of the cut word or lose the start of the next one; word times, captions and paid voice stay as they are.
+- On Mac, older cuts can move into the quiet with one click: the timeline's edit bar offers Fix cut edges (also Edit ▸ Fix Cut Edges), and a selected cut can go back to its word edge or into the quiet again.
+- On Windows, new cuts land in the quiet too, and older ones move there with one click: the timeline offers Fix cut edges (also in the command row's ⋯ menu), and a selected cut can go back to its word edge or into the quiet again.
 - Projects on Mac and Windows can now save agent turns with their own undo history, separate from your manual edits.
+- Mark an exact timeline range with Snapping off (Ctrl+drag on Windows), step the playhead by frame with , and ., scrub exactly, and play, title, trim an item to or make a clip from the range (#41).
+- On Mac, a story clip's playhead stays in its part at the story's end with Show cuts on and when you cut the word under it.
+- On Mac, the Pan and zoom panel follows Undo and timeline edits to its cue, says why Apply is unavailable, and shows the edited keyframe in the paused viewer; the preview shows pan and zoom under Reduce Motion too, as the export does.
+- On Mac, Put Back shows leading and consecutive skipped lines and restores each in recording order.
+- On Mac, alternate versions and uninserted lines play in place without changing the clip.
+- On Mac, the timeline can open a line's other versions even when the transcript shows a single recording.
+- On Mac, added spoken recordings match the primary's speech level, with an undoable Don't match level action.
+- On Mac, Make one clip checks each metered planning request against the card's AI cap before sending.
+- On Mac, clips that mix recordings keep playing paid voice patches from the primary recording.
+- On Mac, the export check skips cutaways when checking the camera at a recording seam.
+- On Mac, a freeze holds across ordinary cuts in a recording, then stops at a recording change.
+- The CLI can export and check a clip from another recording even if the unused original is missing.
+- CLI exports on Mac and Windows protect every spoken recording in a project, even those outside the selected clip.
+- On Windows, seek and preview cuts across recordings, recover left-out lines in order, and turn off automatic recording level matching.
 - On Mac, make one clip from the best lines across card recordings, or combine them in a project without AI; the Outline’s ✦ chip runs Best versions.
 - On Windows, start a clip from one recording, audition and swap individual line versions, and insert lines only another recording says.
 - Claude Code and Codex can read recordings and matched takes and propose a story across recordings, without sending media or spending money.

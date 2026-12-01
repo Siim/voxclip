@@ -19,10 +19,11 @@ struct TimelineHandOffPreparation {
 extension EditorModel {
     func timelineHandOffSelection(_ targets: [ExportTarget], folder: URL) -> TimelineHandOffSelection {
         let pattern = exportJob.fileNamePattern.isEmpty ? app.string("export.fileNamePattern", fallback: "{project}-{clip}-{aspect}") : exportJob.fileNamePattern
-        return TimelineHandOffSelection(project: project, targets: targets, folder: folder, pattern: pattern, canExport: canExport)
+        return TimelineHandOffSelection(project: project, targets: targets, folder: folder, pattern: pattern, canExport: canExportTargets(targets))
     }
 
     func timelineExportUnavailable(_ selection: TimelineHandOffSelection) -> String? {
+        if let reason = exportRecordingReason(selection.targets) { return reason }
         guard selection.canExport, !selection.targets.isEmpty else { return "Keep part of the edit before saving a timeline." }
         for target in selection.targets {
             let id = ExportLedger.clipID(target)

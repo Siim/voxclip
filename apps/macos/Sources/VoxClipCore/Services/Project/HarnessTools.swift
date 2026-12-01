@@ -111,15 +111,7 @@ public enum HarnessTools {
                                        "text": effect.text.map(JSONValue.string) ?? .null, "rect": try Self.json(effect.rect)])
                           }), "zooms": try Self.json(project.motionCues.filter { $0.clipID == clipId })])
         case .readFrames:
-            guard case .array(let requested) = fields["times"], (1...4).contains(requested.count),
-                  requested.allSatisfy({ if case .number(let time) = $0 { return time >= 0 && time < project.media.source.durationSeconds }; return false }) else {
-                throw HarnessError.invalid("Give one to four source times inside the video.")
-            }
-            let times = requested.compactMap { if case .number(let time) = $0 { return time }; return nil }
-            let source = try sourceURL(project: project, projectURL: projectURL)
-            guard let decodeFrames else { throw HarnessError.invalid("Preview frames aren’t available in this host.") }
-            let images = try await decodeFrames(source, times)
-            return .init(["frames": try Self.json(images.map { ["requested": $0.requested, "actual": $0.actual] })], images: images)
+            return try await readFrames(fields["times"], project: project, projectURL: projectURL, decodeFrames: decodeFrames)
         case .proposeTimeline:
             let timelines = try HarnessTimeline.readSeries(arguments).map { timeline in
                 guard let key = timeline.recordingKey,
@@ -223,8 +215,39 @@ public enum HarnessTools {
         })
     }
 
-    private static func sourceURL(project: Project, projectURL: URL?) throws -> URL {
-        let media = project.media.source
+    private static func readFrames(_ value: JSONValue?, project: Project, projectURL: URL?,
+                                   decodeFrames: (@Sendable (URL, [Double]) async throws -> [HarnessResult.Frame])?) async throws -> HarnessResult {
+        let invalidTime = HarnessError.invalid("Give one to four project times inside a recording.")
+        guard case .array(let requested) = value, (1...4).contains(requested.count) else { throw invalidTime }
+        let clock = ProjectClock.build(project)
+        let rate = Double(clock.sampleRate)
+        let targets = try requested.enumerated().map { index, item in
+            guard case .number(let time) = item,
+                  let region = clock.regions.first(where: { Double($0.offsetSamples) / rate <= time && time < Double($0.endSample) / rate }) else {
+                throw invalidTime
+            }
+            return (index: index, time: time, key: region.key, offset: Double(region.offsetSamples) / rate)
+        }
+        guard let decodeFrames else { throw HarnessError.invalid("Preview frames aren’t available in this host.") }
+        let media = project.media
+        let groups = Dictionary(grouping: targets, by: \.key).values.sorted { $0[0].index < $1[0].index }
+        var frames: [(index: Int, frame: HarnessResult.Frame)] = []
+        for group in groups {
+            let key = group[0].key
+            guard let reference = ([media.source] + media.additionalSources).first(where: { $0.contentKey == key }) else {
+                throw HarnessError.invalid("The project's source video is missing. Relink it in VoxClip.")
+            }
+            let source = try sourceURL(reference, projectURL: projectURL)
+            let decoded = try await decodeFrames(source, group.map { $0.time - $0.offset })
+            for (target, frame) in zip(group, decoded) {
+                frames.append((target.index, .init(requested: target.time, actual: target.offset + frame.actual, jpeg: frame.jpeg)))
+            }
+        }
+        let images = frames.sorted { $0.index < $1.index }.map(\.frame)
+        return .init(["frames": try json(images.map { ["requested": $0.requested, "actual": $0.actual] })], images: images)
+    }
+
+    private static func sourceURL(_ media: MediaReference, projectURL: URL?) throws -> URL {
         var candidates = [URL(fileURLWithPath: media.absolutePath)]
         if let relative = media.relativePath, let projectURL { candidates.append(projectURL.deletingLastPathComponent().appendingPathComponent(relative).standardizedFileURL) }
         guard let source = candidates.first(where: { candidate in

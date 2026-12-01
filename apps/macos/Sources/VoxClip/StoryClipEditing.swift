@@ -136,7 +136,7 @@ extension EditorModel {
     }
 
     func playStoryPart(at position: Int) {
-        guard let clip = activeClip, let parts = clip.parts, parts.indices.contains(position),
+        guard playbackRecordingHold == nil, let clip = activeClip, let parts = clip.parts, parts.indices.contains(position),
               let lower = index(parts[position].startWordId), let upper = index(parts[position].endWordId),
               let timeline = renderTimeline,
               let first = timelinePieces.pieces.first(where: { $0.source.overlaps(words[lower].start..<words[upper].end) }),
@@ -145,7 +145,7 @@ extension EditorModel {
         Task {
             do {
                 try await preview.seek(to: first.edited.lowerBound, exact: true)
-                guard activeClip?.id == clip.id else { return }
+                guard activeClip?.id == clip.id, playbackRecordingHold == nil else { return }
                 playhead = first.edited.lowerBound
                 sourceTime = timeline.sourceTime(playhead)
                 storyPartPlaybackEnd = last.edited.upperBound
@@ -155,7 +155,7 @@ extension EditorModel {
         }
     }
 
-    @discardableResult func applyRecordingEdit(_ edit: RecordingEdit, preparing base: Project? = nil, message: String? = nil,
+    @discardableResult func applyRecordingEdit(_ edit: RecordingEdit, preparing base: Project? = nil, undoName: String? = nil, message: String? = nil,
                                                feedback: ((RecordingEditOutcome) -> (toast: String, announcement: String))? = nil) -> Bool {
         guard capabilities.edit else { return false }
         storyPartError = nil
@@ -163,7 +163,7 @@ extension EditorModel {
         case .success(let outcome):
             guard let step = outcome.undoStep else { return false }
             let copy = step.after.edits.activeClipId != project.edits.activeClipId
-            replace(step.after, name: step.name, restoresRecordingScope: copy)
+            replace(step.after, name: undoName ?? step.name, restoresRecordingScope: copy)
             let custom = feedback?(outcome)
             let announcement: String?
             if copy, case .swapTake = edit, let title = activeClip?.title {

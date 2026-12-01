@@ -13,6 +13,37 @@ namespace VoxClip.Core.Tests.Tracks.WinCoreNative;
 public sealed class HarnessProposalTests
 {
     [Fact]
+    public void ConfirmedLocalAndCloudTranscriptsStaySeparate()
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/recordings/two-recordings.voxclip"));
+        var key = project.Media.Source.ContentKey;
+        var cloud = project.Transcript!;
+        var local = cloud with { Engine = cloud.Engine with { Id = TranscriptEngine.Whispercpp } };
+        var cache = Directory.CreateTempSubdirectory("voxclip-recording-cache-");
+        try
+        {
+            RecordingTranscriptCache.Write(key, cache.FullName, cloud);
+            Assert.Equal(TranscriptEngine.Elevenlabs, RecordingTranscriptCache.Read(key, cache.FullName)?.Engine.Id);
+            Assert.Null(HarnessRecording.CachedTranscript(key, cache.FullName));
+            var directory = Path.Combine(cache.FullName, key, "transcripts");
+            var legacy = Path.Combine(directory, "confirmed-win-v1.json");
+            var legacyBytes = JsonSerializer.Serialize(cloud);
+            File.WriteAllText(legacy, legacyBytes);
+            File.Delete(Path.Combine(directory, "confirmed-cloud-v1.json"));
+            Assert.Equal(TranscriptEngine.Elevenlabs, RecordingTranscriptCache.Read(key, cache.FullName)?.Engine.Id);
+            HarnessRecording.CacheTranscript(key, cache.FullName, local);
+            RecordingTranscriptCache.Write(key, cache.FullName, cloud);
+            Assert.Equal(TranscriptEngine.Whispercpp, HarnessRecording.CachedTranscript(key, cache.FullName)?.Engine.Id);
+            Assert.Equal(TranscriptEngine.Whispercpp, RecordingTranscriptCache.Read(key, cache.FullName)?.Engine.Id);
+            Assert.Equal(legacyBytes, File.ReadAllText(legacy));
+            File.WriteAllText(Path.Combine(directory, "confirmed-local-v1.json"), "{}");
+            Assert.Null(HarnessRecording.CachedTranscript(key, cache.FullName));
+            Assert.Equal(TranscriptEngine.Elevenlabs, RecordingTranscriptCache.Read(key, cache.FullName)?.Engine.Id);
+        }
+        finally { cache.Delete(recursive: true); }
+    }
+
+    [Fact]
     public void ALocalCompanionAndStoryMapToTheSharedOperations()
     {
         using var input = FixtureLoader.ReadJson("fixtures/recordings/harness-cases.json");
@@ -47,6 +78,30 @@ public sealed class HarnessProposalTests
             proposal.Review(original, FixtureLoader.SharedRoot, recordingTranscript: transcript with { Language = "et" })).Message);
 
         IEnumerable<string?> Values(string field) => expected.GetProperty(field).EnumerateArray().Select(item => item.GetString());
+    }
+
+    /// <summary>Looks spec §8.5: a timeline's look is any look of shared/looks/clip-looks.json at its amount, checked against the file; one
+    /// VoxClip doesn't have refuses the proposal with the reason. Twin of the Mac <c>aTimelinesLookIsALooksFileIDAtItsAmount</c>.</summary>
+    [Fact]
+    public void ATimelinesLookIsALooksFileIdAtItsAmount()
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        HarnessProposal Proposal(string look)
+        {
+            using var wire = JsonDocument.Parse("{\"clipId\":\"clip-2f1c\",\"reason\":\"Warmer.\",\"look\":" + look + "}");
+            return new HarnessProposal(HarnessTimeline.Read(wire.RootElement), project);
+        }
+        var kept = Proposal("""{"id":"warmPrint","amount":70,"reason":"A memory"}""").Review(project, FixtureLoader.SharedRoot).Project;
+        var controls = Assert.IsType<ProjectClipControls>(ClipControlsProject.Controls("clip-2f1c", kept));
+        Assert.Equal(("warmPrint", 70), (controls.ColorGrade?.Preset, controls.ColorGrade?.Amount ?? 0));
+        Assert.Equal("warmPrint", ClipLookLibrary.Load(FixtureLoader.SharedRoot).Match(controls)?.Look.Id);
+        var classic = Proposal("""{"id":"warm"}""").Review(project, FixtureLoader.SharedRoot).Project;
+        Assert.Equal(ClipLook.Warm, ClipControlsProject.Controls("clip-2f1c", classic)?.Look);
+        Assert.Null(ClipControlsProject.Controls("clip-2f1c", classic)?.ColorGrade);
+        Assert.Equal("Choose one of VoxClip's looks.",
+            Assert.IsAssignableFrom<HarnessException>(Record.Exception(() => Proposal("""{"id":"neonDream"}""").Review(project, FixtureLoader.SharedRoot))).Message);
+        foreach (var bad in new[] { """{"id":"warm print"}""", """{"id":"warm","amount":120}""", """{"id":"warm","fix":true}""" })
+            Assert.IsAssignableFrom<HarnessException>(Record.Exception(() => Proposal(bad)));
     }
 
     [Fact]

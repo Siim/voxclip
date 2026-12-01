@@ -25,6 +25,8 @@ public sealed class CliTests
     [InlineData("captionX", "captions/position/x: invalid value")]
     [InlineData("correctionKey", "edits/corrections: invalid value")]
     [InlineData("aiPart", "ai/results/0/clips/0/parts/0/endWordId: missing required field")]
+    [InlineData("aiScore", "ai/results/0/clips/0/score: invalid value")]
+    [InlineData("segmentPace", "voiceLab/segments/0/provenance/pace: invalid value")]
     public async Task ProjectFailuresNameTheFieldAndReasonWithoutItsValue(string defect, string problem)
     {
         var directory = Directory.CreateTempSubdirectory("voxclip-project-error-").FullName;
@@ -33,18 +35,20 @@ public sealed class CliTests
         const string privateContent = "project-private-content-marker";
         try
         {
-            var project = JsonNode.Parse(FixtureLoader.ReadText("fixtures/story-clips/story-project.voxclip"))!.AsObject();
+            var fixture = defect == "segmentPace" ? "fixtures/voice-lab/passage-render-v3.voxclip" : "fixtures/story-clips/story-project.voxclip";
+            var project = JsonNode.Parse(FixtureLoader.ReadText(fixture))!.AsObject();
             project["title"] = privateContent;
             if (defect == "story") project["schemaVersion"] = 4;
             else if (defect is "aspect" or "quality") project["export"]![defect] = privateContent;
             else if (defect == "captionY") project["captions"]!["position"] = new JsonObject { ["x"] = 0.5 };
             else if (defect == "correctionKey") project["edits"]!["corrections"] = new JsonObject { ["bad\n" + privateContent] = "fixed" };
             else if (defect == "captionX") project["captions"]!["position"] = new JsonObject { ["x"] = 2, ["y"] = 0.5 };
-            else if (defect == "aiPart")
+            else if (defect is "aiPart" or "aiScore")
             {
                 var part = new JsonObject { ["startWordId"] = "w1" };
-                var clip = new JsonObject { ["title"] = privateContent, ["reason"] = "", ["score"] = 8,
-                    ["startWordId"] = "w1", ["endWordId"] = "w2", ["parts"] = new JsonArray(part) };
+                var clip = new JsonObject { ["title"] = privateContent, ["reason"] = "", ["score"] = defect == "aiScore" ? 999 : 8,
+                    ["startWordId"] = "w1", ["endWordId"] = "w2" };
+                if (defect == "aiPart") clip["parts"] = new JsonArray(part);
                 var result = new JsonObject { ["id"] = "result-1", ["createdAt"] = project["createdAt"]!.DeepClone(),
                     ["provider"] = "codex", ["model"] = privateContent, ["preset"] = "best", ["instructions"] = null,
                     ["language"] = null, ["inputSha256"] = new string('0', 64), ["clips"] = new JsonArray(clip) };
@@ -54,6 +58,7 @@ public sealed class CliTests
                 project["voiceLab"]!["assets"] = new JsonArray(new JsonObject { ["id"] = "asset-1", ["kind"] = "audio",
                     ["file"] = "asset.wav", ["sha256"] = new string('0', 64), ["durationSeconds"] = privateContent,
                     ["sampleRate"] = 48000, ["createdAt"] = project["createdAt"]!.DeepClone() });
+            else if (defect == "segmentPace") project["voiceLab"]!["segments"]![0]!["provenance"]!["pace"] = 999;
             else project["voiceLab"]!.AsObject().Remove(defect);
             var input = Path.Combine(directory, "invalid.voxclip");
             File.WriteAllText(input, project.ToJsonString());

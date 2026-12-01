@@ -233,13 +233,11 @@ public enum AgentTurns {
 
     private static func diff(_ before: Project, _ after: Project) throws -> [AgentPatch] {
         guard before.id == after.id else { throw Refusal.wrongProject }
-        let old = try ProjectValidation.map(document(before), at: "/")
-        let new = try ProjectValidation.map(document(after), at: "/")
+        let old = try ProjectValidation.map(document(before), at: "/"), new = try ProjectValidation.map(document(after), at: "/")
         var patches: [AgentPatch] = []
         for root in AgentPatchPath.roots.sorted() {
             if root == "voiceLab" {
-                let older = try ProjectValidation.map(old[root], at: root)
-                let newer = try ProjectValidation.map(new[root], at: root)
+                let older = try ProjectValidation.map(old[root], at: root), newer = try ProjectValidation.map(new[root], at: root)
                 for key in AgentPatchPath.voiceUses.sorted() { AgentPatchPath.diff(older[key], newer[key], path: "/\(root)/\(key)", into: &patches) }
             } else {
                 AgentPatchPath.diff(old[root], new[root], path: "/\(root)", into: &patches)
@@ -255,6 +253,12 @@ public enum AgentTurns {
         let data = try ProjectJSON.encoder().encode(project)
         var wire = try ProjectValidation.map(ProjectJSON.decoder().decode(JSONValue.self, from: data), at: "/")
         for root in AgentPatchPath.optionalCollections where wire[root] == nil { wire[root] = .array([]) }
+        // No cut edges is an empty map, so a turn's first or last edge is a patch at /edits/cutEdges/<id>, never the whole
+        // map; the file still omits an empty one.
+        if case .object(var edits) = wire["edits"], edits["cutEdges"] == nil {
+            edits["cutEdges"] = .object([:])
+            wire["edits"] = .object(edits)
+        }
         return .object(wire)
     }
 

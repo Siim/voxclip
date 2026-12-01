@@ -100,9 +100,12 @@
     <Compile Include="CaptionCardTests.cs" />
     <Compile Include="ClipStyleViewModelTests.cs" />
     <Compile Include="MusicPanelTests.cs" />
+    <Compile Include="PicturePanelTests.cs" />
     <Compile Include="EditorLayoutTests.cs" />
     <Compile Include="ColumnBoundsGateTests.cs" />
     <Compile Include="TimelineTests.cs" />
+    <Compile Include="TimelinePrecisionTests.cs" />
+    <Compile Include="TimelineStoryMatrixTests.cs" />
     <Compile Include="UpdateRestartTests.cs" />
     <Compile Include="VelopackUpdateTests.cs" />
     <Compile Include="VelopackUpdateTestDoubles.cs" />
@@ -111,6 +114,7 @@
     <Compile Include="HighContrastTraceTests.cs" />
     <Compile Include="RedirectedLaunchSelectionTests.cs" />
     <Compile Include="NativeIntegratedFlowTests.cs" />
+    <Compile Include="RecordingImportRowTests.cs" />
     <Compile Include="KeyboardSelectionTests.cs" />
     <Compile Include="LocalRuntimeGuardTests.cs" />
     <Compile Include="NativeCaptionHitContractTests.cs" />
@@ -119,11 +123,14 @@
     <Compile Include="InlineCorrectionTests.cs" />
     <Compile Include="ShareDisclosureTests.cs" />
     <Compile Include="CaptionUndoTests.cs" />
+    <Compile Include="CutEdgeCarryTests.cs" />
+    <Compile Include="CutEdgesEditorTests.cs" />
     <Compile Include="FootageUndoTests.cs" />
     <Compile Include="WindowsSettingsCopyTests.cs" />
     <Compile Include="CacheUpkeepTests.cs" />
     <Compile Include="../../../../src/VoxClip.App/Services/StartupCheck.cs" Link="Services/StartupCheck.cs" />
     <Compile Include="../../../../src/VoxClip.App/Services/RedirectedLaunchSelection.cs" Link="Services/RedirectedLaunchSelection.cs" />
+    <Compile Include="../../../../src/VoxClip.App/Services/RecordingImportRow.cs" Link="Services/RecordingImportRow.cs" />
     <Compile Include="../../../../src/VoxClip.App/Services/UpdateRestartCoordinator.cs" Link="Services/UpdateRestartCoordinator.cs" />
     <Compile Include="../../../../src/VoxClip.App/Services/VelopackUpdates.cs" Link="Services/VelopackUpdates.cs" />
     <Compile Include="../../../../src/VoxClip.App/Services/SettingsWriteQueue.cs" Link="Services/SettingsWriteQueue.cs" />

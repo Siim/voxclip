@@ -246,8 +246,9 @@ public sealed partial class Exporter : IExporter
                     var synced = voiceSession?.Lipsync?.Read(editedTime, ct);
                     var (recording, localTime) = cursor.Picture(snapshot, sourceTime);
                     var decoded = synced ?? decoder.Read(recording, localTime, ct);
-                    if (synced is not null && composer is FrameComposer sharedComposer)
-                        sharedComposer.Compose(decoded, bgra, snapshot, editedTime, false, null, ct, renderedVoicePicture: true);
+                    if (composer is FrameComposer sharedComposer)
+                        sharedComposer.Compose(decoded, bgra, snapshot, editedTime, false, null, ct, renderedVoicePicture: synced is not null,
+                            sourceRotation: recording?.RotationDegrees);
                     else composer.Compose(decoded, bgra, snapshot, editedTime, false, ct);
                     if (index == coverFrame) coverJpeg = CoverImage(bgra, snapshot.Clip?.Controls?.CoverTitle);
                     Native.Check(ffmpeg.av_frame_make_writable(nv12), "Reuse export video frame", VoxClipErrorCode.ExportFailed);

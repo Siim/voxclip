@@ -22,12 +22,14 @@ import VoxClipCore
     private var settingsWindow: NSWindow?
     private var terminating = false
     private var routingReady = false
+    private var compareKeyMonitor: Any?
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         #if DEBUG
         if AppModel.isTestSession && !CommandLine.arguments.contains("-sceneAudit") && !CommandLine.arguments.contains("-saveBoundaryAudit") && !CommandLine.arguments.contains("-settingsAudit") && !CommandLine.arguments.contains("-voiceRecipeAudit") { NSApp.setActivationPolicy(.prohibited) }
         #endif
         installMenus()
+        installCompareKey()
         model.fileRouter.installMovieOpener { [weak self] url in
             guard let self else { return }
             openMovie(url, app: self.model)
@@ -316,8 +318,10 @@ import VoxClipCore
             return line
         }
         if TimelineItemShortcut.focusedCanvas(responder) != nil,
-           let word = editor.words.first(where: { $0.start <= editor.sourceTime && editor.sourceTime <= $0.end }),
-           let line = editor.recordingLineWithVersions(at: word.id) { return line }
+           let line = editor.recordingClipLines.first(where: { line in
+               guard !line.alternatives.isEmpty, let first = editor.index(line.start), let last = editor.index(line.end) else { return false }
+               return editor.words[first].start <= editor.sourceTime && editor.sourceTime <= editor.words[last].end
+           }) { return line }
         return nil
     }
 
@@ -339,6 +343,7 @@ import VoxClipCore
         case 16: shell.toggleSidebar(); return
         case 56: if validateMenuItem(item) { shell.toggleTimeline() }; return
         case 64: if let window = keyShell, let editor = window.editor { window.showPicture(for: editor) }; return
+        case 78: if validateMenuItem(item), let editor = keyEditor { editor.setLookCompare(!editor.looks.comparing) }; return
         case 63: if let window = keyShell, let editor = window.editor { window.showMusic(for: editor) }; return
         // Tabs work in the key window, a Versions window too (impl-plan V3a).
         case 50, 51: keyShell?.showAdjacentTab(item.tag == 50 ? -1 : 1); return
@@ -374,6 +379,7 @@ import VoxClipCore
         case 7: editor.apply(.cutFillers, name: "Cut fillers")
         case 8: editor.apply(.tightenPauses, name: "Tighten pauses")
         case 9: editor.apply(.restoreCuts, name: "Restore cuts")
+        case 77: editor.fixCutEdges()
         case 11: editor.showPauses.toggle()
         case 12: model.shell.toggleViewer()
         case 21: editor.transport(" ")
@@ -385,8 +391,10 @@ import VoxClipCore
         case 27: editor.seek(source: 0)
         case 28: editor.seek(source: editor.sourceDuration)
         case 29: editor.makeClip()
-        case 30: editor.setClipEdge(start: true)
-        case 31: editor.setClipEdge(start: false)
+        case 30, 31:
+            // With timeline focus I and O set the exact range's In and Out at the playhead (issue #41).
+            if TimelineItemShortcut.focusedCanvas(NSApp.keyWindow?.firstResponder) != nil { editor.setTimelineRangeEdge(start: item.tag == 30) }
+            else { editor.setClipEdge(start: item.tag == 30) }
         case 32: editor.moveClip(-1)
         case 33: editor.moveClip(1)
         case 34: editor.requestFindClips(from: .clipBar)
@@ -442,6 +450,34 @@ import VoxClipCore
         return "This replaces the transcript and removes \(removed)."
     }
 
+    /// Holding the backslash key shows the open clip as filmed while it is held, anywhere in the editor but a text field
+    /// (looks spec §3.4): the press and the release go to the editor; in a text field the key types.
+    func installCompareKey() {
+        guard compareKeyMonitor == nil else { return }
+        compareKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            let handled = MainActor.assumeIsolated { self?.handleCompareKey(event) == true }
+            return handled ? nil : event
+        }
+    }
+    /// True when `event` was the backslash key's press or release and went to Compare.
+    func handleCompareKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown || event.type == .keyUp, event.charactersIgnoringModifiers == "\\",
+              event.modifierFlags.isDisjoint(with: [.command, .control, .option]), let editor = keyEditor, editor.correctionID == nil,
+              Self.compareKeyAllowed(NSApp.keyWindow?.firstResponder) else { return false }
+        if event.type == .keyUp { editor.setLookCompare(false) } else if !event.isARepeat { editor.setLookCompare(true) }
+        return true
+    }
+    /// Text fields, other text views and an input method's composition keep the key.
+    static func compareKeyAllowed(_ responder: NSResponder?) -> Bool {
+        if let input = responder as? any NSTextInputClient, input.hasMarkedText() { return false }
+        if responder is NSTextField { return false }
+        return !(responder is NSTextView) || responder is TranscriptNSTextView
+    }
+    /// True when `event` is the press of `item`'s own bare key, as AppKit's key-equivalent match sends it.
+    static func isCompareKeyEquivalent(_ item: NSMenuItem, event: NSEvent?) -> Bool {
+        guard let event, event.type == .keyDown, !item.keyEquivalent.isEmpty, item.keyEquivalentModifierMask.isEmpty else { return false }
+        return event.charactersIgnoringModifiers == item.keyEquivalent
+    }
     static func focusedControlKeepsKey(_ item: NSMenuItem, responder: NSResponder?) -> Bool {
         guard !item.keyEquivalent.isEmpty, item.keyEquivalentModifierMask.isDisjoint(with: [.command, .control, .option]) else { return false }
         if responder is NSText || responder is NSTextField || responder is NSTableView || responder is NSSlider { return false }
@@ -489,6 +525,12 @@ import VoxClipCore
                 item.title = editor?.rewriteMenuTitle ?? "Rewrite Full Take"
                 item.toolTip = editor?.storyRewriteReason(for: editor?.rewriteScopeNow)
             }
+            if [21, 22, 23, 26].contains(item.tag) {
+                let stopsAudition = item.tag == 21 && editor?.recordingAuditionTask != nil
+                item.toolTip = stopsAudition ? nil : editor?.playbackRecordingHold
+                if item.toolTip != nil { return false }
+            }
+            if item.tag == 77 { item.toolTip = editor?.fixCutEdgesReason }
             switch item.tag {
             case 97: return recordingLineForMenu() != nil
             case 90...96: return keyEditor.map { $0.hasSeveralRecordings && item.tag - 90 <= $0.recordingRegions.count } ?? false
@@ -506,6 +548,16 @@ import VoxClipCore
             case 50, 51: return keyShell.map { $0.tabsShown && $0.tabs.open.count > 1 } ?? false
             case 20, 63: return keyEditor != nil
             case 64: return keyEditor?.project.media.source.video != nil
+            case 78:
+                // View › Compare with As Filmed (looks spec §3.4): a toggle; holding \ is the key's own path (`handleCompareKey`).
+                guard let editor = keyEditor, let panel = editor.lookPanel else { item.state = .off; return false }
+                item.state = editor.looks.comparing ? .on : .off
+                let reason = panel.compareReason ?? (editor.lookPreviewsAvailable ? nil : "Previews need the source video. Looks still apply when it's back.")
+                item.toolTip = reason
+                // The bare \ never fires the item: the hold path owns it outside text, and a text field or a correction
+                // types it.
+                if Self.isCompareKeyEquivalent(item, event: MenuCommandIndex.isInvoking ? nil : commandEvent) { return false }
+                return editor.looks.comparing || reason == nil
             case 18, 19:
                 let timeline = keyEditor?.focusedPane == .timeline
                 item.title = item.tag != 19 ? (timeline ? "Zoom Timeline In" : "Bigger Text") : (timeline ? "Zoom Timeline Out" : "Smaller Text")
@@ -532,18 +584,25 @@ import VoxClipCore
                 if responder is NSTextField { return false }
                 if responder is NSTableView && ![32, 33].contains(item.tag) { return false }
             }
+            // An exact range cuts and restores nothing yet (issue #41), so the menu agrees with the edit bar's disabled Cut range.
+            if [1, 2].contains(item.tag), editor.timelineRange != nil { return false }
             switch item.tag {
-            case 1, 3, 29: return editor.capabilities.edit && !editor.selectedIDs.isEmpty
+            case 1, 3: return editor.capabilities.edit && !editor.selectedIDs.isEmpty
+            case 29: return editor.capabilities.edit && (!editor.selectedIDs.isEmpty || editor.timelineRangeClipWords != nil)
             case 48: return !editor.selectedIDs.isEmpty
             case 2: return editor.capabilities.edit && (!editor.selectedWordIDs.isDisjoint(with: editor.cutWordIDs) || !editor.selectedPauseIDs.isDisjoint(with: editor.cutPauseIDs))
             case 40, 41: return editor.capabilities.edit && selectedClipID.map(editor.isSuggestion) == true
             case 42: return editor.capabilities.edit && !editor.suggestedClips.isEmpty
             case 49: return editor.finding
             case 43, 44: return selectedClipID.map { !editor.isSuggestion($0) } == true && editor.capabilities.edit
-            case 45: return selectedClipID.map { !editor.isSuggestion($0) } == true && editor.canExport && editor.mediaExportable
+            case 45:
+                guard let id = selectedClipID else { item.toolTip = nil; return false }
+                item.toolTip = editor.exportRecordingReason([.clip(id)])
+                return !editor.isSuggestion(id) && editor.canExportTarget(.clip(id)) && editor.mediaExportable
             case 62:
                 guard let id = makeItClipID(editor) else { return false }
                 item.title = editor.makeItTitle(clipID: id).replacingOccurrences(of: "✦ Make it postable", with: "Make It Postable")
+                item.toolTip = editor.makeItRecordingReason(id)
                 return editor.canMakeItPostable(id)
             case 65, 66, 67:
                 let id = editor.project.edits.activeClipId
@@ -556,13 +615,18 @@ import VoxClipCore
                 }
                 let price = item.tag == 67 ? session?.wholeClip?.quote?.patchUSD : session?.wholeClip?.quote?.wholeUSD
                 item.title = title + (price.map { " · " + VoiceLabCostPresentation.format($0) } ?? "")
+                item.toolTip = editor.recordingVoiceRegion(for: scope).flatMap(editor.recordingMissingReason)
+                if item.toolTip != nil { return false }
                 return item.tag != 66 || WholeClipRevoice.isRevoiced(clipId: id ?? WholeClipRevoice.fullTakeID, in: editor.project)
             case 46: return editor.mediaResolved && Self.backStepEnabled(item, event: commandEvent, responder: NSApp.keyWindow?.firstResponder)
             case 47: return editor.mediaResolved
             case 7: return editor.capabilities.edit && editor.summary.canCutFillers
             case 8: return editor.capabilities.edit && editor.summary.canTighten
             case 9: return editor.capabilities.edit && editor.summary.hasEdits
-            case 30, 31: return editor.capabilities.edit && editor.activeClip != nil
+            case 77: return editor.canFixCutEdges
+            case 30, 31:
+                if TimelineItemShortcut.focusedCanvas(NSApp.keyWindow?.firstResponder) != nil { return !editor.words.isEmpty }
+                return editor.capabilities.edit && editor.activeClip != nil
             case 34: return editor.capabilities.ai && !editor.words.isEmpty
             case 11: item.title = editor.showPauses ? "Hide Pauses" : "Show Pauses"
             case 12: item.title = model.shell.viewerShown ? "Hide Viewer" : "Show Viewer"
@@ -572,7 +636,10 @@ import VoxClipCore
             default: return true
             }
         }
-        if item.action == #selector(exportProject(_:)) { return editor.map { $0.canExport && $0.exportUnavailable == nil } ?? false }
+        if item.action == #selector(exportProject(_:)) {
+            item.toolTip = editor?.exportUnavailable
+            return editor.map { $0.canExport && $0.exportUnavailable == nil } ?? false
+        }
         if item.action == #selector(revealMedia(_:)) { return editor != nil }
         return true
     }
@@ -665,6 +732,8 @@ import VoxClipCore
         command(edit, "Cut Fillers", 7, "u", [.command, .option])
         command(edit, "Tighten Pauses", 8, "p", [.command, .option])
         command(edit, "Restore All Cuts", 9, "r", [.command, .option])
+        // Always listed; `validateMenuItem` gives the reason it can't run (editing §5.10 "Existing projects").
+        command(edit, "Fix Cut Edges", 77)
         command(edit, "Transcribe Again…", 37)
         command(edit, "Split at Playhead", 71, "b")
         command(edit, "Split at Playhead", 71, "b", [])
@@ -677,7 +746,8 @@ import VoxClipCore
         command(view, "Show Pauses", 11)
         command(view, "Hide Viewer", 12, "i", [.command, .option])
         command(view, "Browse Music", 63)
-        command(view, "Picture Looks", 64)
+        command(view, "Open Picture", 64)
+        command(view, "Compare with As Filmed", 78, "\\", [])
         command(view, "Search or Run a Command…", 61, "k")
         command(view, "Home", 13, "1")
         command(view, "Full Take", 14, "2")

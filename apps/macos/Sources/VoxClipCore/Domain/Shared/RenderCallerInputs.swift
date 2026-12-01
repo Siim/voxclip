@@ -1,12 +1,23 @@
 import Foundation
 
 public enum RenderCallerInputs {
-    public static func recordingFiles(project: Project, primary: URL, projectURL: URL? = nil) -> [RenderRecording] {
-        ProjectClock.build(project).regions.compactMap { region in
-            if region.prefix.isEmpty { return RenderRecording(region: region, url: primary) }
-            guard let reference = project.media.additionalSources.first(where: { $0.contentKey == region.key }),
-                  let url = JSONProjectStore.recordingURL(reference, beside: primary, projectURL: projectURL) else { return nil }
+    public static func recordingFiles(project: Project, primary: URL, projectURL: URL? = nil,
+                                      recordingResolutions: [String: RecordingMediaResolution]? = nil) -> [RenderRecording] {
+        let regions = ProjectClock.build(project).regions
+        let resolutions = regions.count > 1 ? recordingResolutions : nil
+        return regions.compactMap { region in
+            guard let url = recordingURL(region.key, project: project, primary: primary, projectURL: projectURL,
+                                         resolutions: resolutions) else { return nil }
             return RenderRecording(region: region, url: url)
+        }
+    }
+
+    private static func recordingURL(_ key: String, project: Project, primary: URL, projectURL: URL?,
+                                     resolutions: [String: RecordingMediaResolution]?) -> URL? {
+        if let resolutions { return resolutions[key]?.url }
+        if key == project.media.source.contentKey { return primary }
+        return project.media.additionalSources.first(where: { $0.contentKey == key }).flatMap {
+            JSONProjectStore.recordingURL($0, beside: primary, projectURL: projectURL)
         }
     }
     static func scopedAnchors(project: Project, clipID: String?) -> ((Double) -> Bool)? {
@@ -61,6 +72,7 @@ public enum RenderCallerInputs {
     public static func prepare(_ request: RenderRequest, project: Project, clipID: String?, dataRoot: URL,
                                shared: SharedResources? = nil, resolveFootageURL: (URL) -> URL = { $0 },
                                projectURL: URL? = nil,
+                               recordingResolutions: [String: RecordingMediaResolution]? = nil,
                                reduceMotion: Bool = false,
                                isCancelled: @Sendable () -> Bool = { false }) throws -> RenderRequest {
         guard !isCancelled() else { throw CancellationError() }
@@ -90,11 +102,8 @@ public enum RenderCallerInputs {
             }
             let used = Set(result.spanSources)
             result.recordings = try clock.regions.filter { used.contains($0.key) }.map { region in
-                if region.prefix.isEmpty { return RenderRecording(region: region, url: request.sourceURL) }
-                guard let reference = project.media.additionalSources.first(where: { $0.contentKey == region.key }),
-                      let url = JSONProjectStore.recordingURL(reference, beside: request.sourceURL, projectURL: projectURL) else {
-                    throw VoxClipError.recordingMissing(region.label)
-                }
+                guard let url = recordingURL(region.key, project: project, primary: request.sourceURL, projectURL: projectURL,
+                                             resolutions: recordingResolutions) else { throw VoxClipError.recordingMissing(region.label) }
                 return RenderRecording(region: region, url: url)
             }
         }

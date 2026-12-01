@@ -10,6 +10,9 @@ namespace VoxClip.App.Pages;
 public sealed partial class HomePage : Page
 {
     private MainWindow? window;
+    private readonly DispatcherTimer cardTimer = new() { Interval = TimeSpan.FromSeconds(2) };
+    private string? djiCard;
+    private bool checkingCard;
     private CancellationTokenSource loads = new();
     private readonly Dictionary<string, DateTime> loadedAt = new(StringComparer.OrdinalIgnoreCase);
     private AiCallout? callout;
@@ -26,8 +29,10 @@ public sealed partial class HomePage : Page
     public HomePage()
     {
         InitializeComponent();
+        cardTimer.Tick += async (_, _) => await CheckDjiCardAsync();
+        Loaded += async (_, _) => { cardTimer.Start(); await CheckDjiCardAsync(); };
         // Metadata, thumbnail and connector reads stop while Home is hidden; the next Refresh resumes the cancelled ones.
-        Unloaded += (_, _) => { if (aiCheck is not null) aiStale = true; loads.Cancel(); loads = new(); };
+        Unloaded += (_, _) => { cardTimer.Stop(); if (aiCheck is not null) aiStale = true; loads.Cancel(); loads = new(); };
     }
     internal void Attach(MainWindow owner)
     {
@@ -42,6 +47,7 @@ public sealed partial class HomePage : Page
     /// <summary>The window closed: stop reads and drop the app-wide subscriptions.</summary>
     internal void Detach()
     {
+        cardTimer.Stop();
         loads.Cancel();
         App.Services.SettingsChanged -= SettingsChanged;
         TranscriptionActivity.Changed -= TranscriptionChanged;
@@ -259,6 +265,30 @@ public sealed partial class HomePage : Page
         TranscriptionActivity.Cancel(path);
     }
     private async void ImportClicked(object sender, RoutedEventArgs args) { if (window is not null) await window.ChooseAsync(false); }
+    private async void ImportFolderClicked(object sender, RoutedEventArgs args) { if (window is not null) await window.ChooseRecordingFolderAsync(); }
+    private async void ImportCardClicked(object sender, RoutedEventArgs args)
+    {
+        if (window is not { } owner || djiCard is not { } card) return;
+        try { await owner.ImportRecordingFolderAsync(card); }
+        catch (Exception error) { owner.ShowError(error, "Import recordings"); }
+    }
+
+    private async Task CheckDjiCardAsync()
+    {
+        if (checkingCard || !OperatingSystem.IsWindows()) return;
+        checkingCard = true;
+        var ct = loads.Token;
+        try
+        {
+            var card = await Task.Run(() => MainWindow.FindDjiCard(ct), ct);
+            if (ct.IsCancellationRequested) return;
+            djiCard = card;
+            DjiCardBar.IsOpen = card is not null;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (IOException) { DjiCardBar.IsOpen = false; }
+        finally { checkingCard = false; }
+    }
     private async void OpenClicked(object sender, RoutedEventArgs args) { if (window is not null) await window.ChooseAsync(true); }
     private async void RecentClicked(object sender, ItemClickEventArgs args)
     {

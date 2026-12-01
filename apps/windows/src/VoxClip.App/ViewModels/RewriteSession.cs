@@ -58,7 +58,7 @@ internal sealed partial class RewriteSession : IDisposable
     /// <c>RewriteSession.move</c> does.</summary>
     internal Project Project { get; private set; }
     internal IReadOnlyList<TimedWord> Transcript { get; private set; }
-    internal IReadOnlyList<TimedWord> Source { get; }
+    internal IReadOnlyList<TimedWord> Source { get; private set; }
     internal VoiceLabOutputScope Scope { get; }
     internal AudioEnvelope? Envelope { get; }
     internal RewriteConnector? Connector { get; }
@@ -67,7 +67,8 @@ internal sealed partial class RewriteSession : IDisposable
     internal bool IsProposing { get; private set; }
     internal int ProposalRevision { get; private set; }
     internal string Instruction { get; private set; } = "";
-    internal string NewWords { get; private set; }
+    private string reviewedWords = "";
+    internal string NewWords { get => wordingInputsCurrent ? reviewedWords : ""; private set => reviewedWords = value; }
     internal string Problem => proposalProblem.Length > 0 ? proposalProblem : reviewProblem;
     internal VoiceLabPreparedAction? Prepared { get; private set; }
     internal VoiceLabCostPresentationResult? Estimate { get; private set; }
@@ -76,12 +77,13 @@ internal sealed partial class RewriteSession : IDisposable
         Connector?.Group == "local" ? ProposalTitle + " · No charge" : VoiceLabCostPresentation.ButtonTitle(ProposalTitle, null, Estimate);
     internal string EstimateCopy => Estimate?.Text is { Length: > 0 } text ? text : Prepared is null ? "" : "No charge.";
     internal bool CanPropose => IsOpen && !IsProposing && !WholeClipBusy && !Editor.Busy && !Editor.IsLeaving && !Editor.IsReadOnly &&
-        ReferenceEquals(Project, Editor.Project) && connectorIsCurrent() && contextIsCurrent() && BillingCurrent && estimateShown && Prepared is not null;
+        wordingInputsCurrent && ReferenceEquals(Project, Editor.Project) && connectorIsCurrent() && contextIsCurrent() && BillingCurrent && estimateShown && Prepared is not null;
     internal void ConfigureInlineConsent(Func<CancellationToken, Task<bool>> authorize, Func<bool>? contextCurrent = null, bool localConsent = false)
     { consent = authorize; contextIsCurrent = contextCurrent ?? (() => true); requireLocalConsent = localConsent; }
     internal string Header { get; }
-    internal RewriteReview? Review { get; private set; }
-    internal string? LocalAction => IncludedHunks.Count > 0 && IncludedHunks.All(hunk => hunk.Kind != VoiceLabDiffHunkKind.Voice)
+    private RewriteReview? takePlanReview;
+    internal RewriteReview? Review { get => wordingInputsCurrent ? takePlanReview : null; private set => takePlanReview = value; }
+    internal string? LocalAction => wordingInputsCurrent && IncludedHunks.Count > 0 && IncludedHunks.All(hunk => hunk.Kind != VoiceLabDiffHunkKind.Voice)
         ? IncludedHunks.Any(hunk => hunk.Kind == VoiceLabDiffHunkKind.TextOnly) ? "Apply Correction" : "Apply Cuts" : null;
     internal string SendLine => Connector?.Group switch
     {
@@ -113,10 +115,20 @@ internal sealed partial class RewriteSession : IDisposable
     /// the selection, with the clip it opened in.</summary>
     private readonly RewriteScope identityScope;
     private readonly string? identityClipId;
+    /// <summary>The scope the voice identity reads, and a selection's clip: the editor keeps cut edges at its edges (editing §5.10).</summary>
+    internal RewriteScope IdentityScope => identityScope;
+    internal string? IdentityClipId => identityClipId;
+    private string wordingInputs;
+    private bool wordingInputsCurrent = true;
     /// <summary>What the paid voice work is made from as the session opened (<see cref="ProjectVoiceTakeIdentity.IdentityKey"/>).</summary>
-    private readonly string voiceIdentity;
+    private string voiceIdentity;
     private Project? keyedProject;
     private string keyedIdentity = "";
+    internal string? ScopeChangedHeadline => wordingInputsCurrent || HoldsPaidWork ? null : $"{ScopeDisplayName} changed";
+    private string ScopeDisplayName => requestedScope?.ClipId is { } clip
+        ? Editor.Clips.FirstOrDefault(row => row.Id == clip) is { } row ? $"Clip {row.Number}" : "Clip"
+        : requestedScope is null ? identityScope.First == identityScope.Last ? "This word" : "These words" : "Full take";
+    internal string ScopeChangedBody => $"You edited {(requestedScope is { ClipId: null } ? "the full take" : ScopeDisplayName.ToLowerInvariant())}, so these changes may no longer fit. Nothing was applied, and no takes were paid for.";
     /// <summary>A save, the tab, captions, export, the clip style, music and the rest outside what takes are made from leave this
     /// true; the scope's words, cuts, pauses and corrections, the source and clean audio make it false until they are back.</summary>
     internal bool VoiceSpendCurrent
@@ -145,8 +157,13 @@ internal sealed partial class RewriteSession : IDisposable
         Generation = generation;
         Editor.SelectionChanged -= GenerationSelectionChanged;
         Editor.SelectionChanged += GenerationSelectionChanged;
+        generation.InclusionChanged += GenerationInclusionChanged;
         generation.Changed += GenerationChanged;
         Changed?.Invoke(this, EventArgs.Empty);
+    }
+    private void GenerationInclusionChanged(object? sender, EventArgs args)
+    {
+        if (HasPaidTakes && takePlanReview is not null && VoiceSpendCurrent) FollowTakeWindows(!SameWindows());
     }
     private void GenerationChanged(object? sender, EventArgs args)
     {
@@ -167,7 +184,7 @@ internal sealed partial class RewriteSession : IDisposable
     internal async Task<VoiceLabTakeInput?> GenerationInputAsync(string recordId, string modelId, uint seed, bool providerConsent,
         RewriteSourceReader source, CancellationToken ct, int windowIndex = 0)
     {
-        if (!GenerationIsCurrent || Review is null || PricedVoiceHunks.Count == 0) return null;
+        if (!GenerationIsCurrent || takePlanReview is null || PricedVoiceHunks.Count == 0) return null;
         if (PricedVoiceHunks.Count > VoiceLabTakeBatch.MaximumRunPhrases) throw new RewriteGenerationException(TooManyPhrasesCopy(PricedVoiceHunks.Count));
         if (windowIndex < 0 || windowIndex >= PricedVoiceHunks.Count) return null;
         var hunk = PricedVoiceHunks[windowIndex];
@@ -222,6 +239,7 @@ internal sealed partial class RewriteSession : IDisposable
         requestedScope = scope;
         identityScope = scope ?? RewriteScope.Selection(first, last);
         identityClipId = scope is null ? Scope.ClipId : null;
+        wordingInputs = ProjectVoiceTakeIdentity.RewriteInputsKey(Project, identityScope, identityClipId);
         voiceIdentity = ProjectVoiceTakeIdentity.IdentityKey(Project, identityScope, identityClipId);
         if (scope is not null)
         {
@@ -235,12 +253,13 @@ internal sealed partial class RewriteSession : IDisposable
         editor.SetRewriteRange(insertionAfter ?? first, insertionAfter is null ? last : insertionAfter.Value + 1);
         editor.Changed += EditorChanged;
         editor.PropertyChanged += EditorPropertyChanged;
+        editor.RewriteOpened(this);
         RefreshReview();
     }
 
     internal async Task SetInstructionAsync(string text, bool retainFailure = false, IReadOnlyList<VoiceRewriteTimingFeedback>? shorterPhrases = null)
     {
-        if (!IsOpen) return;
+        if (!IsOpen || !wordingInputsCurrent) return;
         if (!retainFailure) StopWordingFit();
         InvalidateProposal();
         Instruction = text;
@@ -340,13 +359,18 @@ internal sealed partial class RewriteSession : IDisposable
         if (!CanPropose || confirming is not null || !ReferenceEquals(Prepared, action)) return false;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         confirming = cancellation;
+        var approved = false;
         try
         {
-            return await confirm(cancellation.Token).WaitAsync(cancellation.Token) && !cancellation.IsCancellationRequested &&
+            return approved = await confirm(cancellation.Token).WaitAsync(cancellation.Token) && !cancellation.IsCancellationRequested &&
                 CanPropose && ReferenceEquals(Prepared, action);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return false; }
-        finally { if (ReferenceEquals(confirming, cancellation)) confirming = null; }
+        finally
+        {
+            if (ReferenceEquals(confirming, cancellation)) confirming = null;
+            if (!approved && ReferenceEquals(Prepared, action)) CancelRewriteAgainPreparation();
+        }
     }
 
     /// <summary>Sends the Rewrite, then fits the reply's phrases to their slots automatically (at most three free rounds, or one
@@ -380,7 +404,7 @@ internal sealed partial class RewriteSession : IDisposable
         try
         {
             if ((Connector.Group != "local" || requireLocalConsent) && (consent is null || !await consent(cancellation.Token).WaitAsync(cancellation.Token))) return false;
-            if (!IsOpen || current != revision || cancellation.IsCancellationRequested || !connectorIsCurrent() || !contextIsCurrent() || !BillingCurrent ||
+            if (!IsOpen || !wordingInputsCurrent || current != revision || cancellation.IsCancellationRequested || !connectorIsCurrent() || !contextIsCurrent() || !BillingCurrent ||
                 !ReferenceEquals(Project, Editor.Project) || !ReferenceEquals(Prepared, action) || !ReferenceEquals(request, input) || !ReferenceEquals(scopePlan, scopedInput)) return false;
             dispatched = true;
             string resultText;
@@ -399,11 +423,11 @@ internal sealed partial class RewriteSession : IDisposable
             else
             {
                 var result = await service.ProposeAsync(input!, Connector.Connector, Connector.Model, service.Approve(action, true), cancellation.Token);
+                if (!IsOpen || revision != current) return false;
                 resultText = result.ProposedText;
                 audioTags = result.AudioTags;
                 nextActions = result.NextActions;
             }
-            if (!IsOpen || revision != current) return false;
             changeStates.Clear();
             priceOverrides.Clear();
             ResetWordingFit();
@@ -412,16 +436,20 @@ internal sealed partial class RewriteSession : IDisposable
             ReaskProblem = ""; LastReask = null;
             ResetThreads();
             NewWords = resultText;
+            preparingRewriteAgain = false;
+            setAsideDraft = null;
+            draftId = Guid.NewGuid();
+            editedProposal = false;
             answeredInstruction = string.IsNullOrWhiteSpace(Instruction) && requestedScope is not null ? "Fix mistakes" : Instruction;
             suppressProposalWrite = false;
             RefreshReview();
             ProposalRevision++;
-            return true;
+            return wordingInputsCurrent;
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return false; }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            if (IsOpen && revision == current) proposalProblem = Refusal(exception);
+            if (IsOpen && wordingInputsCurrent && revision == current) proposalProblem = Refusal(exception);
             return false;
         }
         finally
@@ -443,11 +471,12 @@ internal sealed partial class RewriteSession : IDisposable
 
     internal void Edit(string text)
     {
-        if (!IsOpen) return;
+        if (!IsOpen || !wordingInputsCurrent) return;
         if (ownsSavedProposal && DeferPaidReviewChange(() => { Edit(text); return Task.FromResult(true); })) return;
         StopWordingFit();
         StopAutoFix();
         StopReask();
+        if (ProposalRevision != 0 && text != NewWords) editedProposal = true;
         audioTags = VoiceLabAudioTags.Reanchored(ReviewAudioTags(), NewWords, text);
         InvalidateProposal();
         ResetThreads();
@@ -470,7 +499,7 @@ internal sealed partial class RewriteSession : IDisposable
         {
             Review = RewriteReview.Build(this, prices, synthesisModel);
             // A change that can't be joined to the recording keeps its original words, and the rest are placed again without it.
-            for (var pass = 0; pass < Review.Diff.Hunks.Count && KeepUnplaceable(); pass++) Review = RewriteReview.Build(this, prices, synthesisModel);
+            for (var pass = 0; pass < takePlanReview!.Diff.Hunks.Count && KeepUnplaceable(); pass++) Review = RewriteReview.Build(this, prices, synthesisModel);
         }
         catch (VoiceLabWordDiffException exception)
         {
@@ -482,9 +511,9 @@ internal sealed partial class RewriteSession : IDisposable
 
     internal bool ApplyLocalChanges()
     {
-        if (!IsOpen || LocalAction is null || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
+        if (!IsOpen || !wordingInputsCurrent || LocalAction is null || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
         var applied = Editor.ApplyBatch(LocalOperations());
-        if (applied) ForgetSavedProposal();
+        if (applied) { ForgetDraft(); ForgetSavedProposal(); Dispose(); }
         return applied;
     }
 
@@ -503,7 +532,7 @@ internal sealed partial class RewriteSession : IDisposable
     internal async Task<bool> ApplyTakeAsync()
     {
         var applied = await ApplyReviewedWindowsAsync();
-        if (applied) ForgetSavedProposal();
+        if (applied) { ForgetSavedProposal(forgetDraft: false); Dispose(); }
         return applied;
     }
 
@@ -521,28 +550,106 @@ internal sealed partial class RewriteSession : IDisposable
         }
         else foreach (var generation in generationWindows.Where(window => !window.IsRequestingConsent).ToArray()) _ = generation.InputsChangedAsync();
     }
-    /// <summary>An edit inside what the Rewrite reads closes it, as before. One outside it (captions, export, the clip style, music,
-    /// another clip, a save's write-back) moves the session on to the edited project and keeps its takes, paid ones included; their
-    /// currency is <see cref="VoiceSpendCurrent"/>. An edit of the words or cuts beside the scope can move a phrase's window: with
-    /// no paid takes the review is built again, keeping every window whose phrase did not move; with paid takes they stay and are
-    /// not current while their windows differ (<see cref="TakeWindowsMoved"/>).</summary>
     private void EditorChanged(object? sender, EventArgs args)
     {
         if (!IsOpen) return;
         var next = Editor.Project;
         if (ReferenceEquals(next, Project)) return;
-        if (ProjectVoiceTakeIdentity.RewriteInputsKey(next, identityScope, identityClipId) !=
-            ProjectVoiceTakeIdentity.RewriteInputsKey(Project, identityScope, identityClipId)) { Dispose(); return; }
+        var holdsPaidWork = HoldsPaidWork;
+        var wordingMatches = ProjectVoiceTakeIdentity.RewriteInputsKey(next, identityScope, identityClipId) == wordingInputs;
+        if (preparingRewriteAgain && !wordingMatches && (!IsProposing || !dispatched))
+            CancelRewriteAgainPreparation();
+        if (!preparingRewriteAgain && setAsideDraft is { } draft)
+        {
+            if (draft.Inputs != DraftInputs(next)) return;
+            setAsideDraft = null;
+            ResetScopeInputs(next);
+            wordingInputsCurrent = true;
+            RestoreProposal(draft);
+            Changed?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+        if (wordingInputsCurrent && !wordingMatches) proposalInputs ??= proposalStore?.Inputs(Project);
+        var wasCurrent = wordingInputsCurrent;
+        wordingInputsCurrent = wordingMatches;
+        if (!wordingInputsCurrent && !holdsPaidWork)
+        {
+            if (wasCurrent)
+            {
+                StopWordingFit();
+                StopReask();
+                RetireGenerationWindows(preserveWording: true);
+                Changed?.Invoke(this, EventArgs.Empty);
+            }
+            return;
+        }
         var placement = !ReferenceEquals(next.Edits, Project.Edits) || !ReferenceEquals(next.Transcript, Project.Transcript) ||
             !ReferenceEquals(next.Media, Project.Media);
         Project = next;
         Transcript = Editor.Words.Select(word => word.Kind == WordKind.Word ? word with { Text = Editor.DisplayText(word) } : word).ToArray();
-        if (placement && Review is not null)
+        if ((placement || !wasCurrent) && takePlanReview is not null && (!holdsPaidWork || VoiceSpendCurrent))
         {
-            if (!HasPaidTakes) { TakeWindowsMoved = false; RefreshReview(preserveGenerations: true); }
-            else FollowTakeWindows(!SameWindows());
+            if (HasPaidTakes) FollowTakeWindows(!SameWindows());
+            else if (wordingInputsCurrent) { TakeWindowsMoved = false; RefreshReview(preserveGenerations: true); }
         }
         CheckWholeClipCurrent();
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ResetScopeInputs(Project next)
+    {
+        Project = next;
+        Transcript = Editor.Words.Select(word => word.Kind == WordKind.Word ? word with { Text = Editor.DisplayText(word) } : word).ToArray();
+        scopePlan = requestedScope is { } scope ? ScopeRewritePlan.Make(next, scope, "Fix mistakes", next.Transcript?.Language ?? "en", Envelope) : null;
+        Source = scopePlan is not null ? scopePlan.Lines.SelectMany(line => line.Items).ToArray()
+            : InsertionAfter is null ? Transcript.Skip(identityScope.First!.Value).Take(identityScope.Last!.Value - identityScope.First.Value + 1).ToArray() : [];
+        wordingInputs = ProjectVoiceTakeIdentity.RewriteInputsKey(next, identityScope, identityClipId);
+        voiceIdentity = ProjectVoiceTakeIdentity.IdentityKey(next, identityScope, identityClipId);
+        keyedProject = null;
+    }
+
+    private bool preparingRewriteAgain;
+    internal int RewriteAgainEditedChangeCount => setAsideDraft is { Edited: true } saved ? saved.Changes.Count
+        : setAsideDraft is null && editedProposal ? takePlanReview?.Diff.Hunks.Count ?? 0 : 0;
+
+    internal async Task<bool> PrepareRewriteAgainAsync(bool discardEdited = false)
+    {
+        if (!IsOpen || ScopeChangedHeadline is null || IsProposing || Connector is null) return false;
+        if (!discardEdited && RewriteAgainEditedChangeCount > 0) return false;
+        var instruction = setAsideDraft?.Instruction ?? answeredInstruction ?? Instruction;
+        PersistSavedProposal();
+        if (setAsideDraft is null && ProposalRevision != 0 && takePlanReview is { Diff.Hunks.Count: > 0 } review)
+            setAsideDraft = new(proposalInputs ?? DraftInputs(Project), instruction, SavedChanges(review), fitKept.Order().ToArray(),
+                priceOverrides.Order().ToArray(), null, 0, 0, [], reviewedWords, SavedOwnWords())
+                { DraftId = draftId, Edited = editedProposal ? true : null };
+        draftId = null;
+        restoredDraft = false;
+        editedProposal = false;
+        proposalInputs = null;
+        ProposalRevision = 0;
+        scopeHunks = null;
+        changeStates.Clear(); priceOverrides.Clear(); fitKept.Clear(); ownWords.Clear(); wordings.Clear();
+        audioTags = [];
+        try { ResetScopeInputs(Editor.Project); }
+        catch (ScopeRewritePlanException) { return false; }
+        preparingRewriteAgain = true;
+        wordingInputsCurrent = true;
+        NewWords = string.Join(" ", Source.Where(word => word.Kind == WordKind.Word).Select(word => word.Text));
+        RefreshReview();
+        await SetInstructionAsync(instruction);
+        if (Prepared is not null) return true;
+        CancelRewriteAgainPreparation();
+        return false;
+    }
+
+    internal void CancelRewriteAgainPreparation()
+    {
+        if (!preparingRewriteAgain || !IsOpen) return;
+        preparingRewriteAgain = false;
+        InvalidateProposal();
+        Prepared = null;
+        Estimate = null;
+        wordingInputsCurrent = false;
         Changed?.Invoke(this, EventArgs.Empty);
     }
     /// <summary>The line the review shows while <see cref="TakeWindowsMoved"/> (Mac <c>followTakeWindows</c>' question): why Use waits,
@@ -579,14 +686,16 @@ internal sealed partial class RewriteSession : IDisposable
         };
         return $"The words beside {beside} changed after these takes were made, so they can't go in as they are. {kept}: undo the edit to use {pronoun}.";
     }
-    /// <summary>The review built for the project now places every phrase the generation windows were made for where it was.</summary>
+    /// <summary>The review built for the project now places every included phrase where it was.</summary>
     private bool SameWindows()
     {
         try
         {
-            var made = generatedVoiceHunks.Length > 0 ? generatedVoiceHunks : PricedVoiceHunks.ToArray();
+            var made = (generatedVoiceHunks.Length > 0 ? generatedVoiceHunks : PricedVoiceHunks)
+                .Where((_, index) => generationWindows.ElementAtOrDefault(index) is not { LeftOut: true }).ToArray();
+            if (made.Length == 0) return true;
             var fresh = RewriteReview.Build(this, prices, synthesisModel).VoiceHunks.Where(CanPriceHunk).ToArray();
-            return fresh.Length == made.Length && fresh.Zip(made).All(pair => SameVoicePhrase(pair.First, pair.Second));
+            return made.All(phrase => fresh.Any(candidate => SameVoicePhrase(phrase, candidate)));
         }
         catch (VoiceLabWordDiffException) { return false; }
     }
@@ -640,6 +749,7 @@ internal sealed partial class RewriteSession : IDisposable
         Editor.Changed -= EditorChanged;
         Editor.PropertyChanged -= EditorPropertyChanged;
         Editor.SetRewriteRange(-1, -1);
+        Editor.RewriteClosed(this);
         Changed?.Invoke(this, EventArgs.Empty);
     }
 }

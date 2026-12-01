@@ -16,10 +16,12 @@ public sealed partial class EditorViewModel : ObservableObject
     private readonly Func<EditState, EditOperation, EditState> reduce;
     private readonly Func<EditState, EditSummary> summarize;
     private readonly Func<DateTimeOffset> now;
-    private sealed record History(EditState? State, Project Project, bool IsDirty, string? ActionName = null);
+    private sealed record History(EditState? State, Project Project, bool IsDirty, string? ActionName = null,
+        Guid? LookSeriesId = null, IReadOnlyList<(MakeItDeferredLook Look, bool Pending)>? DeferredLooks = null);
     private readonly Stack<History> undo = new();
     private readonly Stack<History> redo = new();
     private Project project;
+    private (string OriginalContentKey, MediaInfo Media)? importPreview;
     private Project savedProject;
     private string savedJson;
     private readonly object voiceLabEdits = new();
@@ -73,6 +75,7 @@ public sealed partial class EditorViewModel : ObservableObject
     }
     public bool IsReadOnly { get; private set; }
     public bool IsRelinking { get; private set; }
+    private bool HasAdditionalSources => project.Media.AdditionalSources is { Count: > 0 };
 
     public void SetMediaUnavailable(bool unavailable)
     {
@@ -91,21 +94,45 @@ public sealed partial class EditorViewModel : ObservableObject
         {
             while (await choose() is { } selected)
             {
-                var media = await probe(selected);
-                var result = await store.RelinkAsync(project, selected, media, false, ct);
-                if (result.Decision == RelinkDecision.NeedsConfirmation)
+                var requiresOriginal = HasAdditionalSources;
+                Project relinked;
+                if (requiresOriginal)
                 {
-                    if (!await confirm()) continue;
-                    result = await store.RelinkAsync(project, selected, media, true, ct);
+                    var source = project.Media.Source;
+                    var (verified, stamp) = await CheckLocatedRecordingAsync(store, source, selected, ct);
+                    ct.ThrowIfCancellationRequested();
+                    if (isLeaving || !HasAdditionalSources || project.Media.Source != source) return false;
+                    if (verified.Path is not { } original)
+                    {
+                        RefuseDifferentRecording(source);
+                        return false;
+                    }
+                    await probe(original);
+                    if (isLeaving || !HasAdditionalSources || project.Media.Source != source) return false;
+                    relinked = project with { Media = project.Media with { Source = source with { AbsolutePath = original, RelativePath = null } } };
+                    RememberLocatedRecording(source, original, stamp);
                 }
-                if (result.Project is not { } relinked)
+                else
                 {
-                    Notice = "This video's duration doesn't match. Your media and edits are unchanged.";
-                    continue;
+                    var media = await probe(selected);
+                    var result = await store.RelinkAsync(project, selected, media, false, ct);
+                    if (result.Decision == RelinkDecision.NeedsConfirmation)
+                    {
+                        if (!await confirm()) continue;
+                        result = await store.RelinkAsync(project, selected, media, true, ct);
+                    }
+                    if (result.Project is not { } replacement)
+                    {
+                        Notice = "This video's duration doesn't match. Your media and edits are unchanged.";
+                        continue;
+                    }
+                    relinked = replacement;
                 }
                 await store.SaveAsync(relinked, projectPath, ct);
+                if (relinked.Media.Source.ContentKey != project.Media.Source.ContentKey) importPreview = null;
                 project = relinked;
                 MarkSaved(relinked);
+                if (requiresOriginal) await RefreshRecordingMediaAsync(store, projectPath, relinked.Media.Source.AbsolutePath, ct);
                 SetMediaUnavailable(false);
                 Notice = "";
                 Refresh();
@@ -136,6 +163,11 @@ public sealed partial class EditorViewModel : ObservableObject
     }
 
     public Project Project => project;
+    internal void SetImportPreview(string originalContentKey, MediaInfo media) =>
+        importPreview = originalContentKey == project.Media.Source.ContentKey ? (originalContentKey, media) : null;
+    internal MediaInfo? ImportPreviewFor(Project target) =>
+        importPreview is { } preview && preview.OriginalContentKey == target.Media.Source.ContentKey ? preview.Media : null;
+
     private static string DirtyIdentity(Project snapshot) => System.Text.Json.JsonSerializer.Serialize(
         snapshot with { Edits = snapshot.Edits with { ActiveClipId = null } }, ProjectJsonContext.Default.Project);
     public bool IsDirty => !ReferenceEquals(project, savedProject) && DirtyIdentity(project) != savedJson;
@@ -145,7 +177,8 @@ public sealed partial class EditorViewModel : ObservableObject
         savedJson = DirtyIdentity(snapshot);
         OnPropertyChanged(nameof(IsDirty));
     }
-    private History CaptureHistory(string? actionName = null) => new(state, project, IsDirty, actionName);
+    private History CaptureHistory(string? actionName = null) => new(state, project, IsDirty, actionName,
+        seriesLookHistory?.Id, seriesLookHistory?.Active.Select(look => (look, look.After is null)).ToArray());
     internal IReadOnlySet<string> VoiceLabAssetReferences(IEnumerable<Project>? otherDocuments = null)
         => new[] { project, savedProject }.Concat(undo.Select(entry => entry.Project)).Concat(redo.Select(entry => entry.Project))
             .Concat(otherDocuments ?? []).SelectMany(VoiceLabAssetRetention.References).ToHashSet(StringComparer.Ordinal);
@@ -209,11 +242,12 @@ public sealed partial class EditorViewModel : ObservableObject
     public bool Busy { get => busy || LlmRuns.IsBusy; set { if (SetProperty(ref busy, value)) { OnPropertyChanged(nameof(CanFindClips)); OnPropertyChanged(nameof(CanExport)); } } }
     public bool CanFindClips => HasTranscript && !Busy && !IsLeaving;
     public bool HasTranscript => state is not null;
-    public bool CanExport => !Busy && !isLeaving && !IsReadOnly && Summary.CanExport;
+    public bool CanExport => !Busy && !isLeaving && !IsReadOnly && Summary.CanExport && PlaybackRecordingReason is null;
     /// <summary>Why Export can't run for <paramref name="clipId"/>'s scope (null is Full take), or null when it can. The Export
     /// button, Ctrl+E and a clip row's Export clip… share it (delta §3.5).</summary>
     public string? ExportBlocked(bool demo, bool videoUnavailable, string? clipId) =>
-        EditorLayout.ExportBlocked(demo, videoUnavailable || IsReadOnly, Busy || isLeaving, ScopeKeepsWords(clipId), Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested == true);
+        RecordingRenderReason(clipId) ?? EditorLayout.ExportBlocked(demo, videoUnavailable || IsReadOnly, Busy || isLeaving,
+            ScopeKeepsWords(clipId), Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested == true);
     /// <summary>Whether <paramref name="clipId"/>'s scope keeps a word. A clip row's Export clip… names a clip that need not
     /// be active, so a scope other than the active one is summarised on its own. With no transcript there are no clips, and
     /// the Full take exports as it is (design §7.1, §13 "No audio track").</summary>
@@ -234,6 +268,47 @@ public sealed partial class EditorViewModel : ObservableObject
     public int SelectionCaret => selectionEnd;
     public bool HasSelection => SelectionStart >= 0 && SelectionEnd < Words.Count;
     public double SourceTime { get => sourceTime; set { if (SetProperty(ref sourceTime, value)) OnPropertyChanged(nameof(TimeLabel)); } }
+    private (Project Project, TimelineSeek Seek)? pendingShowCutsSeek;
+    private TimelineSeek? PendingShowCutsSeek => pendingShowCutsSeek is { } pending && ReferenceEquals(pending.Project, Project) ? pending.Seek : null;
+    internal double? ShowCutsPlayhead => PendingShowCutsSeek?.ShowCutsPosition;
+    internal double? TimelineEditedTime { get; private set; }
+    internal double StoryPlayhead(TimelineStory story, bool edited) => story.Playhead(SourceTime, edited, TimelineEditedTime, ShowCutsPlayhead);
+    internal void CancelShowCutsSeek() => pendingShowCutsSeek = null;
+    internal void BeginTimelineSeek(TimelineSeek seek)
+    {
+        pendingShowCutsSeek = seek.ShowCutsPosition is not null ? (Project, seek) : null;
+        TimelineEditedTime = seek.Edited;
+        SourceTime = seek.Source;
+    }
+    internal double? ResolveShowCutsSeek(TimelineSeek seek, TimelineStory story)
+    {
+        if (!ReferenceEquals(PendingShowCutsSeek, seek) || seek.ShowCutsPosition is not { } position || story.PreviewClock is not { } clock)
+            return null;
+        if (seek.Edited != double.PositiveInfinity && Math.Abs(story.SourceAt(position, false) - seek.Source) > 1 / clock.SampleRate)
+            return null;
+        return story.PreviewSeekTime(seek);
+    }
+    internal async Task RunTimelineSeekAsync(TimelineSeek seek, Func<Task> prepare, Func<Task<double?>> seekPreview)
+    {
+        try
+        {
+            await prepare();
+            if (seek.ShowCutsPosition is not null && !ReferenceEquals(PendingShowCutsSeek, seek)) return;
+            var edited = await seekPreview();
+            if (edited is not null && ReferenceEquals(PendingShowCutsSeek, seek)) TimelineEditedTime = edited;
+        }
+        finally
+        {
+            if (ReferenceEquals(pendingShowCutsSeek?.Seek, seek)) CancelShowCutsSeek();
+        }
+    }
+    internal bool TrySetPreviewPosition(double source, double edited)
+    {
+        if (PendingShowCutsSeek is not null) return false;
+        TimelineEditedTime = edited;
+        SourceTime = source;
+        return true;
+    }
     public string TimeLabel => Timecode(SourceTime);
     public string FillerLabel => $"Cut fillers ({Summary.FillerCount})";
     /// <summary>The command row's second line for the selected row (delta §3.5): "2:26 after cuts · 11 cuts",
@@ -260,6 +335,9 @@ public sealed partial class EditorViewModel : ObservableObject
         if (Words.Count == 0) return;
         var previousSelection = (SelectionStart, SelectionEnd);
         index = Math.Clamp(index, 0, Words.Count - 1);
+        // A word selection replaces the timeline's exact range (issue #41).
+        DropExactRange();
+        TimelineRangeMessage = null;
         if (!extend || selectionAnchor < 0) selectionAnchor = index;
         selectionEnd = index;
         RewriteSelectionRevision++;
@@ -273,7 +351,10 @@ public sealed partial class EditorViewModel : ObservableObject
 
     internal void ClearSelection()
     {
-        if (!HasSelection) return;
+        // An item selection clears the exact range too, words under it or not (issue #41).
+        var hadRange = DropExactRange();
+        if (!HasSelection && !hadRange) return;
+        TimelineRangeMessage = null;
         selectionAnchor = -1;
         selectionEnd = -1;
         RewriteSelectionRevision++;
@@ -326,8 +407,10 @@ public sealed partial class EditorViewModel : ObservableObject
             if (next == state) return false;
             CaptionDrag.Cancel();
             PushHistory(actionName);
+            var before = project;
             state = next;
             SyncProject();
+            SeatCutEdges(before);
             Refresh();
             return true;
         }
@@ -389,8 +472,11 @@ public sealed partial class EditorViewModel : ObservableObject
                 CaptionDrag.Cancel();
                 if (!ReferenceEquals(project, snapshot) || isLeaving || IsReadOnly || Busy) return false;
                 PushHistory(actionName ?? command.ActionName);
-                state = nextState;
-                project = change.Present;
+                // A local cut accepted with the takes is seated in the same step; the new segments' ranges are frozen.
+                var present = CommittingCutEdges(snapshot, change.Present);
+                state = ReferenceEquals(present, change.Present) ? nextState
+                    : nextState with { CutEdges = present.Edits.CutEdges ?? System.Collections.ObjectModel.ReadOnlyDictionary<string, double>.Empty };
+                project = present;
                 Refresh();
                 Announcement?.Invoke(this, actionName ?? command.ActionName);
                 return true;
@@ -426,6 +512,8 @@ public sealed partial class EditorViewModel : ObservableObject
 
     public void CutSelection(bool restore = false)
     {
+        // An exact range cuts nothing yet: the words under it are only its highlight (issue #41).
+        if (exactRange is not null) { Announce(TimelineCutRangeReason); return; }
         if (!HasSelection) return;
         var ids = Words.Skip(SelectionStart).Take(SelectionEnd - SelectionStart + 1).Select(word => word.Id).ToList();
         ids.AddRange(state!.Pauses.Where(pause => pause.AfterIndex >= SelectionStart && pause.AfterIndex < SelectionEnd).Select(pause => pause.Id));
@@ -496,10 +584,13 @@ public sealed partial class EditorViewModel : ObservableObject
     /// summary announcement, and the announcement says so instead of adding a duplicate.</summary>
     public string? MakeClip()
     {
-        if (!HasSelection) { Notice = "Select words to make a clip. No key or account is needed."; return null; }
+        // From an exact range the clip's edges snap to the words it covers (issue #41).
+        var range = exactRange is not null ? TimelineRangeClipWords : null;
+        if (range is null && !HasSelection) { Notice = "Select words to make a clip. No key or account is needed."; return null; }
         if (isLeaving || IsReadOnly || Busy) return null;
-        var start = Words[SelectionStart].Id;
-        var end = Words[SelectionEnd].Id;
+        var (first, last) = range ?? (SelectionStart, SelectionEnd);
+        var start = Words[first].Id;
+        var end = Words[last].Id;
         if (Clips.FirstOrDefault(clip => clip.Clip.StartWordId == start && clip.Clip.EndWordId == end) is { } existing)
         {
             Notice = "";
@@ -508,9 +599,11 @@ public sealed partial class EditorViewModel : ObservableObject
             return existing.Id;
         }
         var id = Guid.NewGuid().ToString("N");
-        var title = EditingAlgorithms.ClipTitle(Words.Skip(SelectionStart).Take(SelectionEnd - SelectionStart + 1).Select(DisplayText));
-        return Announce(ApplyBatch([new EditOperation.AddClip(new(id, start, end, title, ClipOrigin.Manual, null, null, true)), new EditOperation.SetActiveClip(id)]),
-            () => $"Clip {Number(id)} made.") ? id : null;
+        var named = Words.Skip(first).Take(last - first + 1);
+        if (range is not null) named = named.Where(word => state?.CutWordIds.Contains(word.Id) != true);
+        var title = EditingAlgorithms.ClipTitle(named.Select(DisplayText));
+        return Announce(ApplyBatch([new EditOperation.AddClip(new(id, start, end, title, ClipOrigin.Manual, null, null, true)), new EditOperation.SetActiveClip(id)],
+            range is null ? null : "Make clip"), () => $"Clip {Number(id)} made.") ? id : null;
     }
     /// <summary>Keep a suggestion: it becomes the next numbered clip.</summary>
     public bool Keep(string id)
@@ -634,15 +727,31 @@ public sealed partial class EditorViewModel : ObservableObject
         if (undoGroup is not null) undoGroup.Interrupted = true;
         var next = from.Pop();
         to.Push(CaptureHistory(next.ActionName));
+        var restored = next.Project;
+        foreach (var (look, pending) in next.DeferredLooks ?? [])
+            if (pending && look.After is { } after && look.CanReplay(restored))
+                restored = after.SettingOn(look.ClipId, restored);
         state = next.State;
         var sameSource = next.Project.Media.Source.ContentKey == project.Media.Source.ContentKey &&
             next.Project.Media.Source.SizeBytes == project.Media.Source.SizeBytes;
         project = project with { Edits = next.Project.Edits, Captions = next.Project.Captions, ClipStyle = next.Project.ClipStyle, VoiceLab = next.Project.VoiceLab,
             Media = sameSource ? next.Project.Media with { Source = project.Media.Source } : project.Media,
             ContextDemo = sameSource ? next.Project.ContextDemo : null, MotionCues = sameSource ? next.Project.MotionCues : [],
-            Music = next.Project.Music, ClipEffects = next.Project.ClipEffects, ClipControls = next.Project.ClipControls,
-            CaptionTranslations = next.Project.CaptionTranslations, SchemaVersion = next.Project.SchemaVersion, ModifiedAt = next.Project.ModifiedAt };
+            Music = next.Project.Music, ClipEffects = next.Project.ClipEffects, ClipControls = restored.ClipControls,
+            CaptionTranslations = next.Project.CaptionTranslations, SchemaVersion = restored.SchemaVersion, ModifiedAt = next.Project.ModifiedAt };
+        var reviewChanged = false;
+        if (seriesLookHistory is { } history)
+        {
+            var active = next.LookSeriesId == history.Id ? next.DeferredLooks?.Select(entry => entry.Look).ToArray() ?? [] : [];
+            foreach (var look in history.Active)
+                if (!active.Contains(look)) reviewChanged |= look.UpdateReview?.Invoke(false) == true;
+            history.Active.Clear();
+            history.Active.AddRange(active);
+            foreach (var look in active)
+                if (look.After is { } after) reviewChanged |= look.UpdateReview?.Invoke(look.HasColor(after, project)) == true;
+        }
         Refresh();
+        if (reviewChanged) MakeItNotify();
     }
 
     public void SetCaptionStyle(string id)
@@ -742,7 +851,7 @@ public sealed partial class EditorViewModel : ObservableObject
             project = EditingEngine.ApplyToProject(project, state);
         }
         else project = ProjectStore.ReplaceTranscript(project, value);
-        undo.Clear(); redo.Clear(); selectionAnchor = -1; selectionEnd = -1;
+        undo.Clear(); redo.Clear(); seriesLookHistory = null; selectionAnchor = -1; selectionEnd = -1; DropExactRange();
         InitializeState(); Refresh();
         Transcribed?.Invoke(this, EventArgs.Empty);
     }
@@ -807,9 +916,9 @@ public sealed partial class EditorViewModel : ObservableObject
         while (index > 0 && !PresentedWord(index).Visible) index--;
         return index;
     }
-    public bool CanPreviewCut => HasSelection && CanExport;
+    public bool CanPreviewCut => HasSelection && CanExport && RecordingTransportHold is null;
     internal TimeRange? PreviewCutRange() => CanPreviewCut
-        ? new TimeRange(Math.Max(0, Words[SelectionStart].Start - 2), Math.Min(project.Media.Source.DurationSeconds, Words[SelectionEnd].End + 2)) : null;
+        ? new TimeRange(ClampProjectTime(Words[SelectionStart].Start - 2), ClampProjectTime(Words[SelectionEnd].End + 2)) : null;
     /// <summary>Playhead and paragraph times as <c>m:ss.d</c>, or <c>h:mm:ss.d</c> past an hour; design §4.1 (C4).</summary>
     public static string Timecode(double seconds)
     {
@@ -858,7 +967,8 @@ public sealed partial class EditorViewModel : ObservableObject
         if (state is null) return;
         var clipIds = state.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
         project = project with { ModifiedAt = now(), Edits = new(state.PauseThresholdSeconds, state.PauseKeepSeconds,
-            state.CutWordIds.ToArray(), state.CutPauseIds.ToArray(), new Dictionary<string, string>(state.Corrections), state.Clips.ToArray(), state.ActiveClipId),
+            state.CutWordIds.ToArray(), state.CutPauseIds.ToArray(), new Dictionary<string, string>(state.Corrections), state.Clips.ToArray(), state.ActiveClipId)
+            { CutEdges = state.CutEdges.Count > 0 ? new Dictionary<string, double>(state.CutEdges, StringComparer.Ordinal) : null },
             MotionCues = project.MotionCues.Where(cue => clipIds.Contains(cue.ClipID)).ToArray(),
             Music = VoxClip.Core.Domain.Music.MusicProject.Pruned(project.Music, clipIds),
             ClipEffects = VoxClip.Core.Domain.Effects.ClipEffects.Pruned(project.ClipEffects, clipIds),
@@ -867,6 +977,8 @@ public sealed partial class EditorViewModel : ObservableObject
 
     private void Refresh()
     {
+        // Another scope, or another transcript, leaves the exact range behind (issue #41).
+        if (exactRange is not null && (state is null || state.ActiveClipId != exactRangeScope)) DropExactRange();
         RefreshClipParts();
         RefreshTranscriptParagraphs();
         Clips.Clear();

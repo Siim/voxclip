@@ -24,7 +24,12 @@ public sealed class KeyboardSelectionTests
         Assert.False(ShortcutPolicy.OpensRecordingVersions("Y", true, true, false, true, false));
         Assert.False(ShortcutPolicy.OpensRecordingVersions("Y", true, true, false, false, true));
         Assert.Equal(opening.Id, model.RecordingVersionTarget(fromTimeline: false)?.Id);
+        model.FollowRecording(model.Index(later.FirstId));
+        Assert.Equal(RecordingViewKind.Recording, model.TranscriptRecordingView.Kind);
         Assert.Equal(later.Id, model.RecordingVersionTarget(fromTimeline: true)?.Id);
+        Assert.True(model.OpenRecordingVersions(model.RecordingVersionTarget(fromTimeline: true)!));
+        Assert.Equal(RecordingViewKind.PlayOrder, model.TranscriptRecordingView.Kind);
+        Assert.Equal(later.Id, model.OpenRecordingLine?.Id);
     }
 
     [Fact]
@@ -111,6 +116,19 @@ public sealed class KeyboardSelectionTests
             Assert.Equal(command, TimelineKeys.Resolve(key, ctrl, shift, false));
             Assert.Equal(TimelineShortcut.None, TimelineKeys.Resolve(key, ctrl, shift, true));
         }
+    }
+
+    [Theory]
+    [InlineData(9, false, false, "Next")]
+    [InlineData(9, false, true, "Previous")]
+    [InlineData(188, false, false, "EarlierFrame")]
+    [InlineData(190, false, false, "LaterFrame")]
+    [InlineData(187, true, true, "VolumeUp")]
+    [InlineData(189, true, true, "VolumeDown")]
+    public void KeyframeShortcutsLeaveTextFieldsAlone(int key, bool control, bool shift, string shortcut)
+    {
+        Assert.Equal(shortcut, TimelineKeys.Resolve(key, control, shift, false, textFocus: false).ToString());
+        Assert.Equal(TimelineShortcut.None, TimelineKeys.Resolve(key, control, shift, false, textFocus: true));
     }
 
     [Fact]

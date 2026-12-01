@@ -34,20 +34,28 @@ enum ProjectValidation {
         let fields = try map(raw, at: "/")
         let wireVersion = fields["schemaVersion"]
         let isV8 = wireVersion == .number(8)
-        let hasSpokenSources = wireVersion == .number(7) || (isV8 && (try? map(fields["media"], at: "media"))?["spokenSources"] != nil)
+        let hasSpokenSources = wireVersion == .number(7) || (isV8 && (try? map(fields["media"], at: "media")["spokenSources"]) != nil)
         let isV6 = isV8 || hasSpokenSources || wireVersion == .number(6)
         let isV5 = isV6 || wireVersion == .number(5)
         let isV4 = isV5 || wireVersion == .number(4)
-        let root = try object(raw, required: "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab" + (isV8 ? " agentThread" : ""), optional: "title extensions clipStyle" + (isV4 ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : ""), at: "/")
-        if isV8 { try AgentThreadWire.validate(root["agentThread"]) }
+        let root = try object(raw, required: "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", optional: "title extensions clipStyle" + (isV4 ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (isV8 ? " agentThread" : ""), at: "/")
+        if let thread = root["agentThread"] { try AgentThreadWire.validate(thread) }
         if let clipStyle = root["clipStyle"] {
             let style = try object(clipStyle, required: "preset captions music maxLengthSec shapes rewording captionPicks", optional: "tone", at: "clipStyle")
             for (key, pick) in try map(style["captionPicks"], at: "clipStyle/captionPicks") {
                 // Optional: the clip's caption overrides and "by": "user" for the creator's own choice (design.md §6.6).
-                let path = entry("clipStyle/captionPicks", key)
+                // Only a clip ID is named in the path, as on Windows; under any other key a field reports at the map.
+                let named = matches(key, idPattern)
+                let path = named ? entry("clipStyle/captionPicks", key) : "clipStyle/captionPicks"
+                let field = { (name: String) -> String in named ? "\(path)/\(name)" : path }
                 let fields = try object(pick, required: "styleId reason", optional: "overrides by", at: path)
-                if let overrides = fields["overrides"] { _ = try map(overrides, at: "\(path)/overrides") }
-                if let by = fields["by"], by != .string("user") { try fail("invalid value", at: "\(path)/by") }
+                if let overrides = fields["overrides"] { _ = try map(overrides, at: field("overrides")) }
+                if let by = fields["by"], by != .string("user") { try fail("invalid value", at: field("by")) }
+                guard case .string(let styleId) = fields["styleId"], ClipStyle.isSlug(styleId), styleId != "auto" else {
+                    try fail("invalid value", at: field("styleId"))
+                }
+                guard case .string(let reason) = fields["reason"] else { try fail("invalid value", at: field("reason")) }
+                try text(reason, max: 120, at: field("reason"))
             }
         }
         if let title = root["title"], case .string = title {} else if root["title"] != nil { try fail("Invalid project title") }
@@ -100,13 +108,30 @@ enum ProjectValidation {
                 try transcriptWire(fields["transcript"], at: "\(path)/transcript")
             }
         }
-        let edits = try object(root["edits"], required: "pauseThresholdSeconds pauseKeepSeconds cutWordIds cutPauseIds corrections clips activeClipId", at: "edits")
+        let edits = try object(root["edits"], required: "pauseThresholdSeconds pauseKeepSeconds cutWordIds cutPauseIds corrections clips activeClipId", optional: isV8 ? "cutEdges" : "", at: "edits")
+        if let cutEdges = edits["cutEdges"] {
+            for (id, seconds) in try map(cutEdges, at: "edits/cutEdges") {
+                guard case .number(let value) = seconds, value.isFinite, value >= 0 else { try fail("expected seconds", at: "edits/cutEdges") }
+                try text(id, pattern: idPattern, at: "edits/cutEdges")
+            }
+        }
         for (index, clip) in try array(edits["clips"], at: "edits/clips").enumerated() {
             let path = "edits/clips/\(index)"
             if !isV5, case .object(let fields) = clip, fields["parts"] != nil || fields["kind"] != nil {
                 try fail("story clip needs schemaVersion 5", at: path)
             }
-            let fields = try object(clip, required: "id startWordId endWordId title origin aiResultId aiClipIndex selected", optional: "leadInSeconds" + (isV5 ? " parts kind" : ""), at: path)
+            let fields = try object(clip, required: "id startWordId endWordId title origin aiResultId aiClipIndex selected",
+                                    optional: "leadInSeconds" + (isV5 ? " parts kind" : "") + (hasSpokenSources ? " displacedVersions" : ""), at: path)
+            if let saved = fields["displacedVersions"] {
+                for (index, range) in try array(saved, at: "\(path)/displacedVersions").enumerated() {
+                    let rangePath = "\(path)/displacedVersions/\(index)"
+                    let range = try object(range, required: "startWordId endWordId", at: rangePath)
+                    for name in ["startWordId", "endWordId"] {
+                        guard let word = range[name]?.aiString else { try fail("expected a word id", at: "\(rangePath)/\(name)") }
+                        try text(word, pattern: idPattern, at: "\(rangePath)/\(name)")
+                    }
+                }
+            }
             if let kind = fields["kind"] {
                 guard fields["parts"] != nil && (kind == .string("story") || kind == .string("showreel")) else { try fail("invalid clip kind", at: "\(path)/kind") }
             }
@@ -358,53 +383,66 @@ enum ProjectValidation {
 
     static func validateModel(_ project: Project) throws {
         try ProjectJSON.validate(project)
-        try text(project.id, pattern: "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-        try text(project.title, max: 200)
+        try text(project.id, pattern: "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", at: "id")
+        try text(project.title, max: 200, at: "title")
         try require(project.savedBy.app == "VoxClip", "Invalid writer")
-        try text(project.savedBy.version, pattern: "[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?")
-        for source in [project.media.source] + project.media.additionalSources {
-            try text(source.absolutePath, min: 1, max: 4096)
-            try text(source.relativePath, min: 1, max: 4096)
+        try text(project.savedBy.version, pattern: "[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?", at: "savedBy/version")
+        let sources = [project.media.source] + project.media.additionalSources
+        for (index, source) in sources.enumerated() {
+            let path = index == 0 ? "media/source" : "media/additionalSources/\(index - 1)"
+            try text(source.absolutePath, min: 1, max: 4096, at: "\(path)/absolutePath")
+            try text(source.relativePath, min: 1, max: 4096, at: "\(path)/relativePath")
             try require(source.relativePath?.contains("\\") != true && source.sizeBytes >= 0, "Invalid source reference")
-            try text(source.contentKey, pattern: hashPattern)
-            try number(source.durationSeconds)
+            try text(source.contentKey, pattern: hashPattern, at: "\(path)/contentKey")
+            try number(source.durationSeconds, at: "\(path)/durationSeconds")
             if let video = source.video {
                 try require(video.width > 0 && video.height > 0 && [0, 90, 180, 270].contains(video.rotationDegrees), "Invalid video facts")
-                try number(video.frameRate, min: .leastNonzeroMagnitude)
+                try number(video.frameRate, min: .leastNonzeroMagnitude, at: "\(path)/video/frameRate")
             }
             if let audio = source.audio { try require(audio.sampleRate > 0 && audio.channels > 0, "Invalid audio facts") }
         }
         var media = ProjectMedia(source: project.media.source, additionalSources: project.media.additionalSources, spokenSources: project.media.spokenSources)
         var placementIDs = Set<String>()
-        for entry in project.media.footage {
-            try text(entry.id, pattern: idPattern)
-            try text(entry.clipID, pattern: idPattern)
-            try text(entry.footage.sourceKey, pattern: hashPattern)
+        for (index, entry) in project.media.footage.enumerated() {
+            let path = "media/footage/\(index)"
+            try text(entry.id, pattern: idPattern, at: "\(path)/id")
+            try text(entry.clipID, pattern: idPattern, at: "\(path)/clipID")
+            try text(entry.footage.sourceKey, pattern: hashPattern, at: "\(path)/footage/sourceKey")
             try require(placementIDs.insert(entry.id).inserted && media.storeFootage(entry, allowShortSource: project.schemaVersion >= 6), "Invalid companion footage placement")
         }
         if let transcript = project.transcript { try validateTranscript(transcript) }
-        for source in project.media.spokenSources ?? [] { try validateTranscript(source.transcript) }
+        for (index, source) in (project.media.spokenSources ?? []).enumerated() {
+            try validateTranscript(source.transcript, at: "media/spokenSources/\(index)/transcript")
+        }
         let edits = project.edits
-        try number(edits.pauseThresholdSeconds, min: .leastNonzeroMagnitude, max: 10)
-        try number(edits.pauseKeepSeconds, max: 1)
+        try number(edits.pauseThresholdSeconds, min: .leastNonzeroMagnitude, max: 10, at: "edits/pauseThresholdSeconds")
+        try number(edits.pauseKeepSeconds, max: 1, at: "edits/pauseKeepSeconds")
         try require(Set(edits.cutWordIds).count == edits.cutWordIds.count && Set(edits.cutPauseIds).count == edits.cutPauseIds.count, "Duplicate cut ids")
-        for id in edits.cutWordIds { try text(id, pattern: idPattern) }
-        for id in edits.cutPauseIds { try text(id, pattern: "pause-after-" + idPattern) }
-        for (id, correction) in edits.corrections { try text(id, pattern: idPattern, at: "edits/corrections"); try validateWordText(correction) }
-        try text(edits.activeClipId, pattern: idPattern)
+        for (index, id) in edits.cutWordIds.enumerated() { try text(id, pattern: idPattern, at: "edits/cutWordIds/\(index)") }
+        for (index, id) in edits.cutPauseIds.enumerated() { try text(id, pattern: "pause-after-" + idPattern, at: "edits/cutPauseIds/\(index)") }
+        for id in edits.cutEdges.keys { try text(id, pattern: idPattern, at: "edits/cutEdges") }
+        for (id, correction) in edits.corrections {
+            try text(id, pattern: idPattern, at: "edits/corrections")
+            try validateWordText(correction, at: entry("edits/corrections", id))
+        }
+        try text(edits.activeClipId, pattern: idPattern, at: "edits/activeClipId")
         try require(Set(edits.clips.map(\.id)).count == edits.clips.count, "Duplicate clip ids")
-        for clip in edits.clips {
-            try text(clip.id, pattern: idPattern); try text(clip.startWordId, pattern: idPattern); try text(clip.endWordId, pattern: idPattern)
-            try text(clip.title, max: EditingLimits.maxClipTitleScalars); try text(clip.aiResultId, pattern: idPattern)
+        for (index, clip) in edits.clips.enumerated() {
+            let path = "edits/clips/\(index)"
+            try text(clip.id, pattern: idPattern, at: "\(path)/id")
+            try text(clip.startWordId, pattern: idPattern, at: "\(path)/startWordId")
+            try text(clip.endWordId, pattern: idPattern, at: "\(path)/endWordId")
+            try text(clip.title, max: EditingLimits.maxClipTitleScalars, at: "\(path)/title")
+            try text(clip.aiResultId, pattern: idPattern, at: "\(path)/aiResultId")
             if let index = clip.aiClipIndex { try require(index >= 0, "Invalid AI clip index") }
             if let lead = clip.leadInSeconds {
                 try require(project.schemaVersion >= 4 && lead.isFinite && lead > 0 && lead <= FrameSampling.openingSpan + 1e-9, "Invalid clip lead-in")
             }
         }
-        try text(project.captions.styleId, pattern: slugPattern)
+        try text(project.captions.styleId, pattern: slugPattern, at: "captions/styleId")
         if let clipStyle = project.clipStyle {
             try clipStyle.validate()
-            for id in clipStyle.captionPicks.keys { try text(id, pattern: idPattern) }
+            for id in clipStyle.captionPicks.keys { try text(id, pattern: idPattern, at: "clipStyle/captionPicks") }
         }
         // The wire check already limited the aspect keys to the three shapes, so they are safe in a path.
         let positions = project.captions.positionByAspect.map { ("captions/positionByAspect/\($0.key)", $0.value) }
@@ -412,44 +450,59 @@ enum ProjectValidation {
         for (path, position) in positions {
             try number(position.x, max: 1, at: "\(path)/x"); try number(position.y, max: 1, at: "\(path)/y")
         }
-        try text(project.export.folder, min: 1, max: 4096)
-        for (id, caption) in project.share.captions { try text(id, pattern: "(?:full|" + idPattern + ")"); try text(caption, max: 3000) }
+        try text(project.export.folder, min: 1, max: 4096, at: "export/folder")
+        for (id, caption) in project.share.captions {
+            try text(id, pattern: "(?:full|" + idPattern + ")", at: "share/captions")
+            try text(caption, max: 3000, at: entry("share/captions", id))
+        }
         try require(Set(project.ai.results.map(\.id)).count == project.ai.results.count, "Duplicate AI result ids")
-        for result in project.ai.results {
-            try text(result.id, pattern: idPattern); try text(result.provider, pattern: slugPattern)
-            try text(result.model, min: 1, max: 128); try text(result.instructions, max: 500); try text(result.language, max: 35)
-            try text(result.inputSha256, pattern: hashPattern)
-            for clip in result.clips {
-                try text(clip.title, min: 1, max: 120); try text(clip.reason, max: 300)
-                try require((1...10).contains(clip.score), "Invalid clip score")
-                try text(clip.startWordId, pattern: idPattern); try text(clip.endWordId, pattern: idPattern)
+        for (index, result) in project.ai.results.enumerated() {
+            let path = "ai/results/\(index)"
+            try text(result.id, pattern: idPattern, at: "\(path)/id")
+            try text(result.provider, pattern: slugPattern, at: "\(path)/provider")
+            try text(result.model, min: 1, max: 128, at: "\(path)/model")
+            try text(result.instructions, max: 500, at: "\(path)/instructions")
+            try text(result.language, max: 35, at: "\(path)/language")
+            try text(result.inputSha256, pattern: hashPattern, at: "\(path)/inputSha256")
+            for (clipIndex, clip) in result.clips.enumerated() {
+                let clipPath = "\(path)/clips/\(clipIndex)"
+                try text(clip.title, min: 1, max: 120, at: "\(clipPath)/title")
+                try text(clip.reason, max: 300, at: "\(clipPath)/reason")
+                try number(Double(clip.score), min: 1, max: 10, at: "\(clipPath)/score")
+                try text(clip.startWordId, pattern: idPattern, at: "\(clipPath)/startWordId")
+                try text(clip.endWordId, pattern: idPattern, at: "\(clipPath)/endWordId")
             }
         }
-        for key in project.extensions?.keys ?? Dictionary<String, JSONValue>().keys { try text(key, pattern: "[a-z0-9]+(?:\\.[a-z0-9-]+)+") }
-    }
-
-    static func validateTranscript(_ transcript: Transcript, normalizeWordText: Bool = false) throws {
-        try require(transcript.schemaVersion == 1 && transcript.pipelineVersion >= 1, "Invalid transcript version")
-        try number(transcript.durationSeconds)
-        try text(transcript.language, pattern: "[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
-        if let probability = transcript.languageProbability { try number(probability, max: 1) }
-        try text(transcript.rawKey, pattern: hashPattern)
-        try text(transcript.engine.modelId, max: 128)
-        try text(transcript.engine.modelSha256, pattern: hashPattern)
-        try text(transcript.engine.engineVersion, min: 1, max: 128)
-        try text(transcript.engine.locale, max: 35)
-        for word in transcript.words {
-            try text(word.id, pattern: idPattern)
-            try validateWordText(normalizeWordText ? EditingPrimitives.nfc(word.text) : word.text)
-            if let start = word.rawStart { try number(start) }
-            if let end = word.rawEnd { try number(end) }
-            if let confidence = word.conf { try number(confidence, max: 1) }
-            try text(word.speaker, max: 64)
+        for key in project.extensions?.keys ?? Dictionary<String, JSONValue>().keys {
+            try text(key, pattern: "[a-z0-9]+(?:\\.[a-z0-9-]+)+", at: "extensions")
         }
     }
 
-    static func validateWordText(_ value: String) throws {
-        try text(value, min: 1, max: EditingLimits.maxCorrectionScalars)
-        try require(EditingPrimitives.jsTrim(value) == value && Array(EditingPrimitives.nfc(value).unicodeScalars) == Array(value.unicodeScalars), "Invalid transcript text")
+    static func validateTranscript(_ transcript: Transcript, normalizeWordText: Bool = false, at path: String = "transcript") throws {
+        try require(transcript.schemaVersion == 1 && transcript.pipelineVersion >= 1, "Invalid transcript version")
+        try number(transcript.durationSeconds, at: "\(path)/durationSeconds")
+        try text(transcript.language, pattern: "[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*", at: "\(path)/language")
+        if let probability = transcript.languageProbability { try number(probability, max: 1, at: "\(path)/languageProbability") }
+        try text(transcript.rawKey, pattern: hashPattern, at: "\(path)/rawKey")
+        try text(transcript.engine.modelId, max: 128, at: "\(path)/engine/modelId")
+        try text(transcript.engine.modelSha256, pattern: hashPattern, at: "\(path)/engine/modelSha256")
+        try text(transcript.engine.engineVersion, min: 1, max: 128, at: "\(path)/engine/engineVersion")
+        try text(transcript.engine.locale, max: 35, at: "\(path)/engine/locale")
+        for (index, word) in transcript.words.enumerated() {
+            let wordPath = "\(path)/words/\(index)"
+            try text(word.id, pattern: idPattern, at: "\(wordPath)/id")
+            try validateWordText(normalizeWordText ? EditingPrimitives.nfc(word.text) : word.text, at: "\(wordPath)/text")
+            if let start = word.rawStart { try number(start, at: "\(wordPath)/rawStart") }
+            if let end = word.rawEnd { try number(end, at: "\(wordPath)/rawEnd") }
+            if let confidence = word.conf { try number(confidence, max: 1, at: "\(wordPath)/conf") }
+            try text(word.speaker, max: 64, at: "\(wordPath)/speaker")
+        }
+    }
+
+    static func validateWordText(_ value: String, at path: String) throws {
+        try text(value, min: 1, max: EditingLimits.maxCorrectionScalars, at: path)
+        guard EditingPrimitives.jsTrim(value) == value, Array(EditingPrimitives.nfc(value).unicodeScalars) == Array(value.unicodeScalars) else {
+            try fail("invalid value", at: path)
+        }
     }
 }

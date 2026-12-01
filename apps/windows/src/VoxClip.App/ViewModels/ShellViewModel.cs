@@ -3,7 +3,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace VoxClip.App.ViewModels;
 
-public enum SidebarKind { Home, Separator, Project, FullTake, Clip, SuggestedHeader, Suggestion, Action, RecentHeader, Recent, Empty, Finding, Callout, NoneFound, ClipsHeader, OutlineHeader, Outline }
+public enum SidebarKind { Home, Separator, Project, FullTake, Clip, SuggestedHeader, Suggestion, Action, RecentHeader, Recent, Empty, Finding, Callout, NoneFound, ClipsHeader, OutlineHeader, Outline, OmittedRecordingLine }
 
 /// <summary>A callout under the sidebar actions (design §13): no connector, or a problem finding clips. See <see cref="ClipCallouts"/>.</summary>
 public sealed record SidebarCallout(string Title, string Message, string Action);
@@ -25,7 +25,7 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     private bool isPointerOver;
     private bool canRewrite;
     private bool canMakeIt, showsMakeTop, canAskClaude;
-    private string makeItName = "✦ Make it postable", makeTopName = "";
+    private string makeItName = "✦ Make it postable", makeTopName = "", recordingActionReason = "", recordingVoiceReason = "";
     private bool isEnabled = true;
     private bool isLlmBusy;
     private bool edits = true;
@@ -96,10 +96,29 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     public string RewriteName => $"Rewrite Clip {Number}";
     public string RewriteHelp => $"{RewriteName} (Ctrl+R)";
     public bool CanRewrite { get => canRewrite; set { if (SetProperty(ref canRewrite, value)) OnPropertyChanged(nameof(ShowsRewrite)); } }
-    public bool ShowsRewrite => CanRewrite || HasBadge;
+    public bool ShowsRewrite => CanRewrite || HasBadge || RecordingVoiceReason.Length > 0;
+    public string RecordingVoiceReason
+    {
+        get => recordingVoiceReason;
+        set { if (SetProperty(ref recordingVoiceReason, value)) OnPropertyChanged(nameof(ShowsRewrite)); }
+    }
     /// <summary>✦ Make it postable on the row: "✦ Make it postable · up to $0.42" (design §6.7); the row ✦ and the first menu item.</summary>
-    public string MakeItName { get => makeItName; set => SetProperty(ref makeItName, value); }
-    public bool CanMakeIt { get => canMakeIt; set => SetProperty(ref canMakeIt, value); }
+    public string MakeItName { get => makeItName; set { if (SetProperty(ref makeItName, value)) OnPropertyChanged(nameof(MakeItHint)); } }
+    public string MakeItHint => RecordingActionReason.Length == 0 ? MakeItName : RecordingActionReason;
+    public bool CanMakeIt { get => canMakeIt; set { if (SetProperty(ref canMakeIt, value)) OnPropertyChanged(nameof(ShowsMakeIt)); } }
+    public bool ShowsMakeIt => CanMakeIt || Edits && RecordingActionReason.Length > 0;
+    public string RecordingActionReason
+    {
+        get => recordingActionReason;
+        set
+        {
+            if (!SetProperty(ref recordingActionReason, value)) return;
+            OnPropertyChanged(nameof(ShowsMakeIt));
+            OnPropertyChanged(nameof(CanExportClip));
+            OnPropertyChanged(nameof(MakeItHint));
+        }
+    }
+    public bool CanExportClip => Edits && RecordingActionReason.Length == 0;
     /// <summary>A kept clip row's ⋯ "Ask Claude…" (design §6.8): asks about the whole clip.</summary>
     public bool CanAskClaude { get => canAskClaude; set => SetProperty(ref canAskClaude, value); }
     /// <summary>The Suggested header's "✦ Make top 3 postable".</summary>
@@ -125,7 +144,7 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     /// <summary>Whether the row's commands act on the open project: Keep, Dismiss, Rename, Remove, Export clip…, Keep all and
     /// Find clips…. False while Home shows, where the project's rows only navigate, because the editor they would act on
     /// is hidden (design §2). The window disables the commands and ignores any key that still reaches them.</summary>
-    public bool Edits { get => edits; set { if (SetProperty(ref edits, value)) OnPropertyChanged(nameof(ShowsRetry)); } }
+    public bool Edits { get => edits; set { if (SetProperty(ref edits, value)) { OnPropertyChanged(nameof(ShowsRetry)); OnPropertyChanged(nameof(CanExportClip)); OnPropertyChanged(nameof(ShowsMakeIt)); } } }
     /// <summary>The row's thumbnail: the take's or clip's frame, else its caption card (design §5.4).</summary>
     public MediaTile? Media { get => media; set => SetProperty(ref media, value); }
     /// <summary>The Suggested header offers Keep all from two suggestions up.</summary>
@@ -255,10 +274,12 @@ public sealed class ShellViewModel
                 var first = editor.Index(clip.Clip.StartWordId);
                 var last = editor.Index(clip.Clip.EndWordId);
                 // A suggestion's Rewrite keeps it first (MainWindow.RewriteClipClicked), so it offers Rewrite like a kept clip.
-                row.CanRewrite = !row.HasBadge && row.Edits && !editor.IsReadOnly && editor.CanFindClips && first >= 0 && last >= first
+                row.RecordingVoiceReason = row.Edits ? editor.RecordingVoiceReason(clip.Id, wholeScope: true) ?? "" : "";
+                row.CanRewrite = !row.HasBadge && row.Edits && row.RecordingVoiceReason.Length == 0 && !editor.IsReadOnly && editor.CanFindClips && first >= 0 && last >= first
                     && editor.Words.Skip(first).Take(last - first + 1).Any(word => editor.State?.CutWordIds.Contains(word.Id) != true);
+                row.RecordingActionReason = row.Edits ? editor.RecordingRenderReason(clip.Id) ?? "" : "";
                 row.CanMakeIt = row.Edits && editor.CanMakeItPostable(clip.Id);
-                if (row.CanMakeIt) row.MakeItName = editor.MakeItTitle(clip.Id);
+                if (row.ShowsMakeIt) row.MakeItName = editor.MakeItTitle(clip.Id);
                 row.CanAskClaude = row.Edits && !suggestion && editor.CanAskClaude;
                 if (suggestion && number == kept.Length + 1) next.Add(SuggestedHeader(suggested.Length, showingHome, editor));
                 next.Add(row);
@@ -290,10 +311,29 @@ public sealed class ShellViewModel
                     outline.Detail = editor.StoryRecordingHeading ?? (editor.IsStoryClip ? $"Clip {editor.Clips.FirstOrDefault(clip => clip.Id == active)?.Number} · {editor.ClipParts.Count} parts" : "");
                     outline.AccessibleName = editor.IsStoryClip ? "Outline, " + outline.Detail : "Transcript outline";
                     next.Add(outline);
+                    var parts = editor.ClipParts;
+                    var omitted = editor.OmittedRecordingLines.ToLookup(line =>
+                        parts.FirstOrDefault(part => part.Part.EndWordId == line.AfterWordId)?.Number ??
+                        (parts.FirstOrDefault(part => part.Id == line.BeforePartId)?.Number ?? parts.Count + 1) - 1);
+                    void AddOmittedLines(int slot)
+                    {
+                        foreach (var line in omitted[slot])
+                        {
+                            var row = Row(SidebarKind.OmittedRecordingLine, $"omitted:{active}:{line.Take.StartWordId}");
+                            row.WordIndex = editor.Index(line.Take.StartWordId);
+                            var words = editor.Words.Skip(row.WordIndex).Take(editor.Index(line.Take.EndWordId) - row.WordIndex + 1);
+                            row.Title = $"{line.Label} · {string.Join(" ", words.Select(editor.DisplayText))}";
+                            row.Detail = editor.RecordingUnavailable(line.Take.Key) ?? (editor.CanEditParts ? "" : "Finish the current edit first.");
+                            row.IsEnabled = row.Detail.Length == 0;
+                            row.AccessibleName = row.Title;
+                            next.Add(row);
+                        }
+                    }
                     if (editor.IsStoryClip)
                     {
-                        foreach (var part in editor.ClipParts)
+                        foreach (var part in parts)
                         {
+                            AddOmittedLines(part.Number - 1);
                             var row = Row(SidebarKind.Outline, $"outline:{active}:{part.Id}");
                             row.PartId = part.Id;
                             row.Number = part.Number.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -308,15 +348,20 @@ public sealed class ShellViewModel
                             next.Add(row);
                         }
                     }
-                    else foreach (var paragraph in editor.Paragraphs)
+                    else
                     {
-                        var row = Row(SidebarKind.Outline, "outline:" + editor.Words[paragraph.StartIndex].Id);
-                        row.WordIndex = paragraph.StartIndex;
-                        row.Title = string.Join(" ", editor.Words.Skip(paragraph.StartIndex).Take(Math.Min(8, paragraph.Count)).Select(editor.DisplayText));
-                        row.Detail = paragraph.Timecode;
-                        row.AccessibleName = $"Paragraph at {paragraph.Timecode}, {row.Title}";
-                        next.Add(row);
+                        if (parts.Count > 0) AddOmittedLines(0);
+                        foreach (var paragraph in editor.Paragraphs)
+                        {
+                            var row = Row(SidebarKind.Outline, "outline:" + editor.Words[paragraph.StartIndex].Id);
+                            row.WordIndex = paragraph.StartIndex;
+                            row.Title = string.Join(" ", editor.Words.Skip(paragraph.StartIndex).Take(Math.Min(8, paragraph.Count)).Select(editor.DisplayText));
+                            row.Detail = paragraph.Timecode;
+                            row.AccessibleName = $"Paragraph at {paragraph.Timecode}, {row.Title}";
+                            next.Add(row);
+                        }
                     }
+                    AddOmittedLines(parts.Count);
                 }
                 if (editor.ActiveClip is not null)
                 {
@@ -394,8 +439,11 @@ public sealed class ShellViewModel
         header.AccessibleName = header.Title;
         header.ShowsKeepAll = count >= 2;
         // ✦ Make top N postable (design §6.7): the best suggestions, planned at once, each its own run and undo step.
-        header.ShowsMakeTop = count >= 1 && !showingHome && editor?.CanMakeTopPostable == true;
-        header.MakeTopName = $"✦ Make top {Math.Min(3, count)} postable";
+        header.RecordingActionReason = !showingHome ? editor?.MakeTopRecordingReason ?? "" : "";
+        header.CanMakeIt = !showingHome && editor?.CanMakeTopPostable == true;
+        header.ShowsMakeTop = count >= 1 && (header.CanMakeIt || header.RecordingActionReason.Length > 0);
+        var eligible = editor?.RankedSuggestions.Count(clip => editor.MakeItRecordingReason(clip.Id) is null) ?? count;
+        header.MakeTopName = $"✦ Make top {Math.Min(3, eligible > 0 ? eligible : count)} postable";
         header.Edits = !showingHome;
         return header;
     }

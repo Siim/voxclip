@@ -30,20 +30,21 @@ internal static class ProjectValidation
         var supportsContext = schemaVersion >= 4;
         var supportsStories = schemaVersion >= 5;
         var supportsTimelineEdits = schemaVersion >= TimelineEditFields.Version;
-        var supportsThread = schemaVersion == ProjectSerialization.AgentThreadVersion;
+        var supportsFrame = schemaVersion >= ProjectSerialization.FrameVersion;
         var supportsSpokenSources = schemaVersion == ProjectSerialization.SpokenSourcesVersion ||
-            (supportsThread && root.TryGetProperty("media", out var mediaFields) && mediaFields.ValueKind == JsonValueKind.Object && mediaFields.TryGetProperty("spokenSources", out _));
-        Object(root, "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab" + (supportsThread ? " agentThread" : ""), "title extensions clipStyle" + (supportsContext ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : ""), path: "/");
+            (supportsFrame && root.TryGetProperty("media", out var mediaFields) && mediaFields.ValueKind == JsonValueKind.Object && mediaFields.TryGetProperty("spokenSources", out _));
+        Object(root, "format schemaVersion id createdAt modifiedAt savedBy media transcript edits captions export share ai voiceLab", "title extensions clipStyle" + (supportsContext ? " contextDemo motionCues music clipEffects clipControls captionTranslations" : "") + (supportsFrame ? " agentThread" : ""), path: "/");
+        if (root.TryGetProperty("agentThread", out var thread)) ExpectObject(thread, "agentThread");
         if (root.GetProperty("format").ValueKind != JsonValueKind.String || root.GetProperty("format").GetString() != "voxclip-project")
             throw Problem("format", "invalid value");
         if (schemaVersion < 1) throw Problem("schemaVersion", "expected a supported integer schema version");
-        String(root.GetProperty("id"), "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
-        Timestamp(root.GetProperty("createdAt")); Timestamp(root.GetProperty("modifiedAt"));
-        if (root.TryGetProperty("title", out var title)) Text(title, 0, 200);
+        String(root.GetProperty("id"), "id", "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+        Timestamp(root.GetProperty("createdAt"), "createdAt"); Timestamp(root.GetProperty("modifiedAt"), "modifiedAt");
+        if (root.TryGetProperty("title", out var title)) Text(title, "title", 0, 200);
         if (root.TryGetProperty("extensions", out var extensions)) Dictionary(extensions, "extensions", (_, _, _) => { }, "[a-z0-9]+(?:\\.[a-z0-9-]+)+");
         var saved = root.GetProperty("savedBy");
-        Object(saved, "app version platform", path: "savedBy"); String(saved.GetProperty("app"), "VoxClip");
-        String(saved.GetProperty("version"), "[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?"); Choice(saved.GetProperty("platform"), "macos", "windows");
+        Object(saved, "app version platform", path: "savedBy"); String(saved.GetProperty("app"), "savedBy/app", "VoxClip");
+        String(saved.GetProperty("version"), "savedBy/version", "[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?"); Choice(saved.GetProperty("platform"), "savedBy/platform", "macos", "windows");
         var media = root.GetProperty("media"); Object(media, supportsSpokenSources ? "source spokenSources" : "source", supportsContext ? "additionalSources footage" : "", path: "media");
         if (supportsSpokenSources)
         {
@@ -51,10 +52,10 @@ internal static class ProjectValidation
             Array(spoken, "media/spokenSources", (item, path) =>
             {
                 Object(item, "sourceKey offsetSeconds wordIdPrefix transcript", "gainDb label", path: path);
-                String(item.GetProperty("sourceKey"), Hash);
-                Number(item.GetProperty("offsetSeconds"), 1, int.MaxValue, true);
-                if (item.TryGetProperty("label", out var label)) Text(label, 0, 24);
-                if (item.TryGetProperty("gainDb", out var gain)) Number(gain, -12, 12);
+                String(item.GetProperty("sourceKey"), $"{path}/sourceKey", Hash);
+                Number(item.GetProperty("offsetSeconds"), $"{path}/offsetSeconds", 1, int.MaxValue, true);
+                if (item.TryGetProperty("label", out var label)) Text(label, $"{path}/label", 0, 24);
+                if (item.TryGetProperty("gainDb", out var gain)) Number(gain, $"{path}/gainDb", -12, 12);
                 Transcript(item.GetProperty("transcript"), normalizeWordText, path + "/transcript");
             });
             if (spoken.GetArrayLength() is < 1 or > 5) throw Problem("media/spokenSources", "expected one to five companion spoken recordings");
@@ -91,15 +92,15 @@ internal static class ProjectValidation
             Array(footage, "media/footage", (placement, path) =>
             {
                 Object(placement, "id clipID kind start end footage", supportsTimelineEdits ? "fadeInSeconds fadeOutSeconds" : "", path: path);
-                String(placement.GetProperty("id"), Id); String(placement.GetProperty("clipID"), Id);
-                Choice(placement.GetProperty("kind"), "bRoll", "screenshot", "videoStack");
-                Number(placement.GetProperty("start"), 0); Number(placement.GetProperty("end"), 0);
+                String(placement.GetProperty("id"), $"{path}/id", Id); String(placement.GetProperty("clipID"), $"{path}/clipID", Id);
+                Choice(placement.GetProperty("kind"), $"{path}/kind", "bRoll", "screenshot", "videoStack");
+                Number(placement.GetProperty("start"), $"{path}/start", 0); Number(placement.GetProperty("end"), $"{path}/end", 0);
                 var selected = placement.GetProperty("footage"); Object(selected, "sourceKey start", path: $"{path}/footage");
-                String(selected.GetProperty("sourceKey"), Hash); Number(selected.GetProperty("start"), 0);
+                String(selected.GetProperty("sourceKey"), $"{path}/footage/sourceKey", Hash); Number(selected.GetProperty("start"), $"{path}/footage/start", 0);
                 double? Fade(string key)
                 {
                     if (!placement.TryGetProperty(key, out var fade)) return null;
-                    Number(fade, 0, 2);
+                    Number(fade, $"{path}/{key}", 0, 2);
                     return fade.GetDouble();
                 }
                 var entry = new ProjectFootage(placement.GetProperty("id").GetString()!, placement.GetProperty("clipID").GetString()!,
@@ -118,53 +119,63 @@ internal static class ProjectValidation
         void ValidateSource(JsonElement reference, string path)
         {
             Object(reference, "absolutePath relativePath sizeBytes durationSeconds contentKey video audio", supportsContext ? "recordingHash" : "", path: path);
-            if (reference.TryGetProperty("recordingHash", out var hash)) String(hash, Hash);
-            Text(reference.GetProperty("absolutePath"), 1, 4096);
-            Nullable(reference.GetProperty("relativePath"), value => { Text(value, 1, 4096); Require(!value.GetString()!.Contains('\\')); });
-            Number(reference.GetProperty("sizeBytes"), 0, long.MaxValue, true); Number(reference.GetProperty("durationSeconds"), 0); String(reference.GetProperty("contentKey"), Hash);
+            if (reference.TryGetProperty("recordingHash", out var hash)) String(hash, $"{path}/recordingHash", Hash);
+            Text(reference.GetProperty("absolutePath"), $"{path}/absolutePath", 1, 4096);
+            Nullable(reference.GetProperty("relativePath"), value => { Text(value, $"{path}/relativePath", 1, 4096); Require(!value.GetString()!.Contains('\\'), $"{path}/relativePath"); });
+            Number(reference.GetProperty("sizeBytes"), $"{path}/sizeBytes", 0, long.MaxValue, true); Number(reference.GetProperty("durationSeconds"), $"{path}/durationSeconds", 0); String(reference.GetProperty("contentKey"), $"{path}/contentKey", Hash);
             Nullable(reference.GetProperty("video"), video =>
             {
-                Object(video, "width height frameRate rotationDegrees", path: path + "/video"); Number(video.GetProperty("width"), 1, int.MaxValue, true); Number(video.GetProperty("height"), 1, int.MaxValue, true);
-                Number(video.GetProperty("frameRate"), double.Epsilon); Require(video.GetProperty("rotationDegrees").TryGetInt32(out var rotation) && rotation is 0 or 90 or 180 or 270);
+                Object(video, "width height frameRate rotationDegrees", path: path + "/video"); Number(video.GetProperty("width"), $"{path}/video/width", 1, int.MaxValue, true); Number(video.GetProperty("height"), $"{path}/video/height", 1, int.MaxValue, true);
+                var rotation = video.GetProperty("rotationDegrees");
+                Number(video.GetProperty("frameRate"), $"{path}/video/frameRate", double.Epsilon); Require(rotation.ValueKind == JsonValueKind.Number && rotation.TryGetInt32(out var degrees) && degrees is 0 or 90 or 180 or 270, $"{path}/video/rotationDegrees");
             });
             Nullable(reference.GetProperty("audio"), audio =>
             {
-                Object(audio, "sampleRate channels", path: path + "/audio"); Number(audio.GetProperty("sampleRate"), 1, int.MaxValue, true); Number(audio.GetProperty("channels"), 1, int.MaxValue, true);
+                Object(audio, "sampleRate channels", path: path + "/audio"); Number(audio.GetProperty("sampleRate"), $"{path}/audio/sampleRate", 1, int.MaxValue, true); Number(audio.GetProperty("channels"), $"{path}/audio/channels", 1, int.MaxValue, true);
             });
         }
         Nullable(root.GetProperty("transcript"), value => Transcript(value, normalizeWordText, "transcript"));
-        var edits = root.GetProperty("edits"); Object(edits, "pauseThresholdSeconds pauseKeepSeconds cutWordIds cutPauseIds corrections clips activeClipId", path: "edits");
-        Number(edits.GetProperty("pauseThresholdSeconds"), double.Epsilon, 10); Number(edits.GetProperty("pauseKeepSeconds"), 0, 1);
+        var edits = root.GetProperty("edits"); Object(edits, "pauseThresholdSeconds pauseKeepSeconds cutWordIds cutPauseIds corrections clips activeClipId", supportsFrame ? "cutEdges" : "", path: "edits");
+        if (edits.TryGetProperty("cutEdges", out var cutEdges)) Dictionary(cutEdges, "edits/cutEdges", (_, value, path) => Number(value, path, 0), Id);
+        Number(edits.GetProperty("pauseThresholdSeconds"), "edits/pauseThresholdSeconds", double.Epsilon, 10); Number(edits.GetProperty("pauseKeepSeconds"), "edits/pauseKeepSeconds", 0, 1);
         UniqueStrings(edits.GetProperty("cutWordIds"), Id, "edits/cutWordIds"); UniqueStrings(edits.GetProperty("cutPauseIds"), "pause-after-" + Id, "edits/cutPauseIds");
-        Dictionary(edits.GetProperty("corrections"), "edits/corrections", (_, value, _) => WordText(value, normalizeWordText), Id);
+        Dictionary(edits.GetProperty("corrections"), "edits/corrections", (_, value, path) => WordText(value, normalizeWordText, path), Id);
         Array(edits.GetProperty("clips"), "edits/clips", (clip, path) =>
         {
             // leadInSeconds: schema v4 only, above 0 and at most the 0.6 s opening scan (ADR-R48 part 2).
             if (!supportsStories && clip.ValueKind == JsonValueKind.Object && (clip.TryGetProperty("kind", out _) || clip.TryGetProperty("parts", out _)))
                 throw Problem(path, "story clip needs schemaVersion 5");
-            Object(clip, "id startWordId endWordId title origin aiResultId aiClipIndex selected", supportsStories ? "leadInSeconds parts kind" : supportsContext ? "leadInSeconds" : "", path: path);
+            var optional = supportsStories ? "leadInSeconds parts kind" : supportsContext ? "leadInSeconds" : "";
+            if (supportsSpokenSources) optional += " displacedVersions";
+            Object(clip, "id startWordId endWordId title origin aiResultId aiClipIndex selected", optional, path: path);
+            if (clip.TryGetProperty("displacedVersions", out var displaced)) Array(displaced, path + "/displacedVersions", (range, rangePath) =>
+            {
+                Object(range, "startWordId endWordId", path: rangePath);
+                String(range.GetProperty("startWordId"), $"{rangePath}/startWordId", Id);
+                String(range.GetProperty("endWordId"), $"{rangePath}/endWordId", Id);
+            });
             if (clip.TryGetProperty("kind", out var kind) &&
                 (!clip.TryGetProperty("parts", out _) || kind.ValueKind != JsonValueKind.String || kind.GetString() is not ("story" or "showreel")))
                 throw Problem(path + "/kind", "invalid clip kind");
             if (clip.TryGetProperty("parts", out var parts)) Array(parts, path + "/parts", (part, partPath) =>
             {
                 Object(part, "id startWordId endWordId", supportsSpokenSources ? "reframe takeReason" : "reframe", path: partPath);
-                if (part.TryGetProperty("takeReason", out var reason)) Text(reason, 0, StoryClips.MaxTakeReasonScalars);
+                if (part.TryGetProperty("takeReason", out var reason)) Text(reason, $"{partPath}/takeReason", 0, StoryClips.MaxTakeReasonScalars);
                 if (part.TryGetProperty("reframe", out var reframe))
                 {
                     Object(reframe, "mode zoom centerX centerY", path: partPath + "/reframe");
-                    Require(reframe.GetProperty("mode").ValueKind == JsonValueKind.String && reframe.GetProperty("mode").GetString() == "face");
-                    Number(reframe.GetProperty("zoom"), 1, 1);
-                    Number(reframe.GetProperty("centerX"), 0, 1); Number(reframe.GetProperty("centerY"), 0, 1);
+                    Choice(reframe.GetProperty("mode"), $"{partPath}/reframe/mode", "face");
+                    Number(reframe.GetProperty("zoom"), $"{partPath}/reframe/zoom", 1, 1);
+                    Number(reframe.GetProperty("centerX"), $"{partPath}/reframe/centerX", 0, 1); Number(reframe.GetProperty("centerY"), $"{partPath}/reframe/centerY", 0, 1);
                 }
             });
-            if (clip.TryGetProperty("leadInSeconds", out var leadIn)) { Number(leadIn, double.Epsilon, 0.6 + 1e-9); }
-            foreach (var key in new[] { "id", "startWordId", "endWordId" }) String(clip.GetProperty(key), Id);
-            Nullable(clip.GetProperty("title"), value => Text(value, 0, 120)); Choice(clip.GetProperty("origin"), "manual", "ai");
-            Nullable(clip.GetProperty("aiResultId"), value => String(value, Id)); Nullable(clip.GetProperty("aiClipIndex"), value => Number(value, 0, int.MaxValue, true)); Boolean(clip.GetProperty("selected"));
+            if (clip.TryGetProperty("leadInSeconds", out var leadIn)) Number(leadIn, $"{path}/leadInSeconds", double.Epsilon, 0.6 + 1e-9);
+            foreach (var key in new[] { "id", "startWordId", "endWordId" }) String(clip.GetProperty(key), $"{path}/{key}", Id);
+            Nullable(clip.GetProperty("title"), value => Text(value, $"{path}/title", 0, 120)); Choice(clip.GetProperty("origin"), $"{path}/origin", "manual", "ai");
+            Nullable(clip.GetProperty("aiResultId"), value => String(value, $"{path}/aiResultId", Id)); Nullable(clip.GetProperty("aiClipIndex"), value => Number(value, $"{path}/aiClipIndex", 0, int.MaxValue, true)); Boolean(clip.GetProperty("selected"), $"{path}/selected");
         });
-        UniqueIds(edits.GetProperty("clips").EnumerateArray().Select(clip => clip.GetProperty("id").GetString()!)); Nullable(edits.GetProperty("activeClipId"), value => String(value, Id));
-        var captions = root.GetProperty("captions"); Object(captions, "styleId overrides position positionByAspect", path: "captions"); String(captions.GetProperty("styleId"), Slug);
+        UniqueIds(edits.GetProperty("clips").EnumerateArray().Select(clip => clip.GetProperty("id").GetString()!)); Nullable(edits.GetProperty("activeClipId"), value => String(value, "edits/activeClipId", Id));
+        var captions = root.GetProperty("captions"); Object(captions, "styleId overrides position positionByAspect", path: "captions"); String(captions.GetProperty("styleId"), "captions/styleId", Slug);
         ExpectObject(captions.GetProperty("overrides"), "captions/overrides");
         Nullable(captions.GetProperty("position"), position => Position(position, "captions/position"));
         Dictionary(captions.GetProperty("positionByAspect"), "captions/positionByAspect", (aspect, position, path) =>
@@ -176,20 +187,20 @@ internal static class ProjectValidation
         {
             // Project schema $defs/clipStyle (design §6.6).
             Object(clipStyle, "preset captions music maxLengthSec shapes rewording captionPicks", "tone", path: "clipStyle");
-            if (clipStyle.TryGetProperty("tone", out var tone)) { String(tone, Slug); Require(tone.GetString() != "auto" && System.Text.Encoding.UTF8.GetByteCount(tone.GetString()!) <= 64); }
-            Choice(clipStyle.GetProperty("preset"), "auto", "punchy", "calm", "demo", "mine"); String(clipStyle.GetProperty("captions"), Slug);
-            Choice(clipStyle.GetProperty("music"), "auto", "off"); Number(clipStyle.GetProperty("maxLengthSec"), 5, 600, true);
+            if (clipStyle.TryGetProperty("tone", out var tone)) { String(tone, "clipStyle/tone", Slug); Require(tone.GetString() != "auto" && System.Text.Encoding.UTF8.GetByteCount(tone.GetString()!) <= 64, "clipStyle/tone"); }
+            Choice(clipStyle.GetProperty("preset"), "clipStyle/preset", "auto", "punchy", "calm", "demo", "mine"); String(clipStyle.GetProperty("captions"), "clipStyle/captions", Slug);
+            Choice(clipStyle.GetProperty("music"), "clipStyle/music", "auto", "off"); Number(clipStyle.GetProperty("maxLengthSec"), "clipStyle/maxLengthSec", 5, 600, true);
             var shapes = clipStyle.GetProperty("shapes");
-            Array(shapes, "clipStyle/shapes", (shape, _) => Choice(shape, "16:9", "9:16", "1:1"));
+            Array(shapes, "clipStyle/shapes", (shape, path) => Choice(shape, path, "16:9", "9:16", "1:1"));
             Require(shapes.GetArrayLength() > 0 && shapes.EnumerateArray().Select(shape => shape.GetString()).Distinct().Count() == shapes.GetArrayLength());
-            Choice(clipStyle.GetProperty("rewording"), "off", "fix-only", "tighten");
+            Choice(clipStyle.GetProperty("rewording"), "clipStyle/rewording", "off", "fix-only", "tighten");
             Dictionary(clipStyle.GetProperty("captionPicks"), "clipStyle/captionPicks", (_, pick, path) =>
             {
                 // Optional: the clip's overrides and "by": "user" for the creator's own choice (design §6.6).
-                Object(pick, "styleId reason", "overrides by", path: path); String(pick.GetProperty("styleId"), Slug); Require(pick.GetProperty("styleId").GetString() != "auto");
+                Object(pick, "styleId reason", "overrides by", path: path); String(pick.GetProperty("styleId"), $"{path}/styleId", Slug); Require(pick.GetProperty("styleId").GetString() != "auto", $"{path}/styleId");
                 if (pick.TryGetProperty("overrides", out var overrides)) ExpectObject(overrides, $"{path}/overrides");
-                if (pick.TryGetProperty("by", out var by)) Require(by.ValueKind == JsonValueKind.String && by.GetString() == "user");
-                Require(pick.GetProperty("reason").ValueKind == JsonValueKind.String && pick.GetProperty("reason").GetString()!.EnumerateRunes().Count() <= 120);
+                if (pick.TryGetProperty("by", out var by)) Choice(by, $"{path}/by", "user");
+                Text(pick.GetProperty("reason"), $"{path}/reason", 0, 120);
             }, Id);
         }
         var export = root.GetProperty("export"); Object(export, "aspect quality srt folder", path: "export");
@@ -199,22 +210,22 @@ internal static class ProjectValidation
         var quality = export.GetProperty("quality");
         if (quality.ValueKind != JsonValueKind.String || quality.GetString() is not ("standard" or "high"))
             throw Problem("export/quality", "invalid value");
-        Boolean(export.GetProperty("srt")); Nullable(export.GetProperty("folder"), value => Text(value, 1, 4096));
+        Boolean(export.GetProperty("srt"), "export/srt"); Nullable(export.GetProperty("folder"), value => Text(value, "export/folder", 1, 4096));
         var share = root.GetProperty("share"); Object(share, "captions", path: "share");
-        Dictionary(share.GetProperty("captions"), "share/captions", (_, value, _) => Text(value, 0, 3000), "(?:full|" + Id + ")");
+        Dictionary(share.GetProperty("captions"), "share/captions", (_, value, path) => Text(value, path, 0, 3000), "(?:full|" + Id + ")");
         var ai = root.GetProperty("ai"); Object(ai, "results", path: "ai"); Array(ai.GetProperty("results"), "ai/results", (result, path) =>
         {
-            Object(result, "id createdAt provider model preset instructions language inputSha256 clips", path: path); String(result.GetProperty("id"), Id); Timestamp(result.GetProperty("createdAt"));
-            String(result.GetProperty("provider"), Slug); Text(result.GetProperty("model"), 1, 128); Choice(result.GetProperty("preset"), "best", "hooks", "topics", "quotes", "custom");
-            Nullable(result.GetProperty("instructions"), value => Text(value, 0, 500)); Nullable(result.GetProperty("language"), value => Text(value, 0, 35)); String(result.GetProperty("inputSha256"), Hash);
+            Object(result, "id createdAt provider model preset instructions language inputSha256 clips", path: path); String(result.GetProperty("id"), $"{path}/id", Id); Timestamp(result.GetProperty("createdAt"), $"{path}/createdAt");
+            String(result.GetProperty("provider"), $"{path}/provider", Slug); Text(result.GetProperty("model"), $"{path}/model", 1, 128); Choice(result.GetProperty("preset"), $"{path}/preset", "best", "hooks", "topics", "quotes", "custom");
+            Nullable(result.GetProperty("instructions"), value => Text(value, $"{path}/instructions", 0, 500)); Nullable(result.GetProperty("language"), value => Text(value, $"{path}/language", 0, 35)); String(result.GetProperty("inputSha256"), $"{path}/inputSha256", Hash);
             Array(result.GetProperty("clips"), $"{path}/clips", (clip, clipPath) =>
             {
                 Object(clip, "title reason score startWordId endWordId", supportsStories ? "parts notInTake" : "", path: clipPath);
                 if (clip.TryGetProperty("parts", out var parts))
                     Array(parts, $"{clipPath}/parts", (part, partPath) => Object(part, "startWordId endWordId", path: partPath));
-                if (clip.TryGetProperty("notInTake", out var note)) Text(note, 0, 200);
-                Text(clip.GetProperty("title"), 1, 120); Text(clip.GetProperty("reason"), 0, 300);
-                Number(clip.GetProperty("score"), 1, 10, true); String(clip.GetProperty("startWordId"), Id); String(clip.GetProperty("endWordId"), Id);
+                if (clip.TryGetProperty("notInTake", out var note)) Text(note, $"{clipPath}/notInTake", 0, 200);
+                Text(clip.GetProperty("title"), $"{clipPath}/title", 1, 120); Text(clip.GetProperty("reason"), $"{clipPath}/reason", 0, 300);
+                Number(clip.GetProperty("score"), $"{clipPath}/score", 1, 10, true); String(clip.GetProperty("startWordId"), $"{clipPath}/startWordId", Id); String(clip.GetProperty("endWordId"), $"{clipPath}/endWordId", Id);
             });
         });
         UniqueIds(ai.GetProperty("results").EnumerateArray().Select(result => result.GetProperty("id").GetString()!));
@@ -228,8 +239,8 @@ internal static class ProjectValidation
                     throw Problem(path, "invalid value");
                 Array(samples, path, (sample, samplePath) =>
                 {
-                    Object(sample, "id ratio", path: samplePath); Text(sample.GetProperty("id"), 1, int.MaxValue);
-                    Require(sample.GetProperty("ratio").ValueKind == JsonValueKind.Number && sample.GetProperty("ratio").GetDouble() is var ratio && double.IsFinite(ratio) && ratio > 0);
+                    Object(sample, "id ratio", path: samplePath); Text(sample.GetProperty("id"), $"{samplePath}/id", 1, int.MaxValue);
+                    Number(sample.GetProperty("ratio"), $"{samplePath}/ratio", double.Epsilon);
                 });
             });
         if (projectVersion == 1)
@@ -246,25 +257,25 @@ internal static class ProjectValidation
                 Array(revoices, "voiceLab/wholeClipRevoices", (revoice, path) =>
                 {
                     Object(revoice, "id clipId segmentIds script consentRecordId videoRetime lipsyncModel usd match createdAt", path: path);
-                    String(revoice.GetProperty("id"), Id); String(revoice.GetProperty("clipId"), Id);
-                    Array(revoice.GetProperty("segmentIds"), $"{path}/segmentIds", (segment, _) => Text(segment, 1, int.MaxValue));
-                    Text(revoice.GetProperty("script"), 1, int.MaxValue); Text(revoice.GetProperty("consentRecordId"), 1, int.MaxValue);
-                    Number(revoice.GetProperty("videoRetime"), double.MinValue);
-                    Choice(revoice.GetProperty("lipsyncModel"), "fal-ai/sync-lipsync/v2:lipsync-2", "fal-ai/sync-lipsync/v3");
-                    Nullable(revoice.GetProperty("usd"), usd => Number(usd, 0, double.MaxValue));
+                    String(revoice.GetProperty("id"), $"{path}/id", Id); String(revoice.GetProperty("clipId"), $"{path}/clipId", Id);
+                    Array(revoice.GetProperty("segmentIds"), $"{path}/segmentIds", (segment, segmentPath) => Text(segment, segmentPath, 1, int.MaxValue));
+                    Text(revoice.GetProperty("script"), $"{path}/script", 1, int.MaxValue); Text(revoice.GetProperty("consentRecordId"), $"{path}/consentRecordId", 1, int.MaxValue);
+                    Number(revoice.GetProperty("videoRetime"), $"{path}/videoRetime", double.MinValue);
+                    Choice(revoice.GetProperty("lipsyncModel"), $"{path}/lipsyncModel", "fal-ai/sync-lipsync/v2:lipsync-2", "fal-ai/sync-lipsync/v3");
+                    Nullable(revoice.GetProperty("usd"), usd => Number(usd, $"{path}/usd", 0, double.MaxValue));
                     Nullable(revoice.GetProperty("match"), match =>
                     {
-                        Object(match, "take anchorBaseline realSpeech", path: $"{path}/match"); Number(match.GetProperty("take"), -1, 1);
-                        Nullable(match.GetProperty("anchorBaseline"), score => Number(score, -1, 1));
-                        Nullable(match.GetProperty("realSpeech"), score => Number(score, -1, 1));
+                        Object(match, "take anchorBaseline realSpeech", path: $"{path}/match"); Number(match.GetProperty("take"), $"{path}/match/take", -1, 1);
+                        Nullable(match.GetProperty("anchorBaseline"), score => Number(score, $"{path}/match/anchorBaseline", -1, 1));
+                        Nullable(match.GetProperty("realSpeech"), score => Number(score, $"{path}/match/realSpeech", -1, 1));
                     });
-                    Timestamp(revoice.GetProperty("createdAt"));
+                    Timestamp(revoice.GetProperty("createdAt"), $"{path}/createdAt");
                 });
             Array(voice.GetProperty("assets"), "voiceLab/assets", (asset, path) => Object(asset, "id kind file sha256 durationSeconds sampleRate createdAt", path: path));
             Array(voice.GetProperty("segments"), "voiceLab/segments", (segment, path) =>
             {
                 Object(segment, "id kind enabled replace outDuration audio text words provenance qa candidates selectedCandidateIndex" + (projectVersion >= 3 ? " scope" : ""), projectVersion >= 3 ? "groupId" : "", path: path);
-                if (projectVersion >= 3) { Choice(segment.GetProperty("scope"), "passage", "fullTake"); Choice(segment.GetProperty("kind"), "tts", "voiceChanger", "recorded"); }
+                if (projectVersion >= 3) { Choice(segment.GetProperty("scope"), $"{path}/scope", "passage", "fullTake"); Choice(segment.GetProperty("kind"), $"{path}/kind", "tts", "voiceChanger", "recorded"); }
                 Object(segment.GetProperty("replace"), "start end firstWordId lastWordId", path: $"{path}/replace");
                 Object(segment.GetProperty("audio"), "assetId trimStart trimEnd stretch gainDb", "tiltDbPerOctave", path: $"{path}/audio");
                 Nullable(segment.GetProperty("text"), text =>
@@ -275,7 +286,7 @@ internal static class ProjectValidation
                 });
                 Nullable(segment.GetProperty("words"), words => Array(words, $"{path}/words", (word, wordPath) => Object(word, "text start end synthetic", path: wordPath)));
                 Object(segment.GetProperty("provenance"), "provider endpoint model voiceId consentRecordId requestId seed createdAt" + (projectVersion >= 3 ? " region" : ""), "pace", path: $"{path}/provenance");
-                if (segment.GetProperty("provenance").TryGetProperty("pace", out var pace)) Number(pace, VoiceLabPace.Minimum, VoiceLabPace.Maximum);
+                if (segment.GetProperty("provenance").TryGetProperty("pace", out var pace)) Number(pace, $"{path}/provenance/pace", VoiceLabPace.Minimum, VoiceLabPace.Maximum);
                 Object(segment.GetProperty("qa"), "transcriptMatch lufsJumpLu peakDbfs speakerScore", path: $"{path}/qa");
                 Array(segment.GetProperty("candidates"), $"{path}/candidates", (candidate, candidatePath) =>
                 {
@@ -289,8 +300,8 @@ internal static class ProjectValidation
             if (projectVersion >= 3)
             {
                 Object(voice.GetProperty("cleanAudio"), "mode assetId mix", path: "voiceLab/cleanAudio");
-                Choice(voice.GetProperty("cleanAudio").GetProperty("mode"), "off", "on");
-                Array(voice.GetProperty("voices"), "voiceLab/voices", (item, path) => { Object(item, "id provider voiceId consentRecordId displayName status", path: path); Choice(item.GetProperty("status"), "active", "deleted"); });
+                Choice(voice.GetProperty("cleanAudio").GetProperty("mode"), "voiceLab/cleanAudio/mode", "off", "on");
+                Array(voice.GetProperty("voices"), "voiceLab/voices", (item, path) => { Object(item, "id provider voiceId consentRecordId displayName status", path: path); Choice(item.GetProperty("status"), $"{path}/status", "active", "deleted"); });
                 Array(voice.GetProperty("videoAssets"), "voiceLab/videoAssets", (item, path) => Object(item, "id file sha256 durationSeconds frameRate width height", path: path));
             }
         }
@@ -302,7 +313,7 @@ internal static class ProjectValidation
                 ExpectObject(asset, path);
                 if (!asset.TryGetProperty("target", out var target)) throw Problem($"{path}/target", "missing required field");
                 Object(target, "kind displayName locator", path: $"{path}/target");
-                Choice(target.GetProperty("kind"), "desktopApp", "codeProject", "webPage");
+                Choice(target.GetProperty("kind"), $"{path}/target/kind", "desktopApp", "codeProject", "webPage");
             });
             ContextDemoDocument context;
             // The demo decodes as its own document, so its error paths start inside `contextDemo`.
@@ -347,80 +358,79 @@ internal static class ProjectValidation
                     Object(gain.GetProperty("wordSeconds"), "wordStartSeconds wordEndSeconds", path: $"{gainPath}/wordSeconds");
                 }
         }
-        Choice(seams.GetProperty("in").GetProperty("kind"), "none", "gap", "hard", "synthToSynth");
-        Choice(seams.GetProperty("out").GetProperty("kind"), "none", "gap", "hard", "synthToSynth");
+        Choice(seams.GetProperty("in").GetProperty("kind"), $"{path}/seams/in/kind", "none", "gap", "hard", "synthToSynth");
+        Choice(seams.GetProperty("out").GetProperty("kind"), $"{path}/seams/out/kind", "none", "gap", "hard", "synthToSynth");
         var video = recipe.GetProperty("video");
         Object(video, "mode sourceStartSample sourceEndSample outputSamples retimeFactor zoom faceX faceY assetId provider model requestId windowStartSample windowEndSample syncMode", "cuts", path: $"{path}/video");
         if (video.TryGetProperty("cuts", out var cuts)) Array(cuts, $"{path}/video/cuts", (cut, cutPath) => Object(cut, "startSample endSample", path: cutPath));
-        Choice(video.GetProperty("mode"), "source", "cut", "retimed", "zoomCover", "lipsync");
-        Choice(recipe.GetProperty("voiceSource"), "own", "stock");
+        Choice(video.GetProperty("mode"), $"{path}/video/mode", "source", "cut", "retimed", "zoomCover", "lipsync");
+        Choice(recipe.GetProperty("voiceSource"), $"{path}/voiceSource", "own", "stock");
         var qa = recipe.GetProperty("qa");
         Object(qa, "transcriptTokens transcriptExact transcriptMatch lufsJumpLu peakDbfs speakerScore speakerThreshold speakerModel speakerPassed", "shortSpeech joinAdvisory outputSpeakerCheckSkipped", path: $"{path}/qa");
-        if (qa.TryGetProperty("outputSpeakerCheckSkipped", out var skipped)) Require(skipped.ValueKind == JsonValueKind.True);
+        if (qa.TryGetProperty("outputSpeakerCheckSkipped", out var skipped)) Require(skipped.ValueKind == JsonValueKind.True, $"{path}/qa/outputSpeakerCheckSkipped");
         if (qa.TryGetProperty("joinAdvisory", out var advisory))
         {
             Object(advisory, "seams acceptedAt", path: $"{path}/qa/joinAdvisory");
             Array(advisory.GetProperty("seams"), $"{path}/qa/joinAdvisory/seams", (seam, seamPath) => {
                 Object(seam, "side excessLu", path: seamPath);
-                Choice(seam.GetProperty("side"), "left", "right");
-                Number(seam.GetProperty("excessLu"), 2);
+                Choice(seam.GetProperty("side"), $"{seamPath}/side", "left", "right");
+                Number(seam.GetProperty("excessLu"), $"{seamPath}/excessLu", 2);
             });
-            Timestamp(advisory.GetProperty("acceptedAt"));
+            Timestamp(advisory.GetProperty("acceptedAt"), $"{path}/qa/joinAdvisory/acceptedAt");
         }
         if (qa.TryGetProperty("shortSpeech", out var shortSpeech))
         {
             Object(shortSpeech, "mode recordId consentMethod voicedFrames takeCount", path: $"{path}/qa/shortSpeech");
-            Choice(shortSpeech.GetProperty("mode"), "pooled", "unmeasured");
-            Text(shortSpeech.GetProperty("recordId"), 0, int.MaxValue);
-            Choice(shortSpeech.GetProperty("consentMethod"), "recordedStatement", "projectAttestation");
-            Number(shortSpeech.GetProperty("voicedFrames"), 0, int.MaxValue, true);
-            Number(shortSpeech.GetProperty("takeCount"), 0, int.MaxValue, true);
+            Choice(shortSpeech.GetProperty("mode"), $"{path}/qa/shortSpeech/mode", "pooled", "unmeasured");
+            Text(shortSpeech.GetProperty("recordId"), $"{path}/qa/shortSpeech/recordId", 0, int.MaxValue);
+            Choice(shortSpeech.GetProperty("consentMethod"), $"{path}/qa/shortSpeech/consentMethod", "recordedStatement", "projectAttestation");
+            Number(shortSpeech.GetProperty("voicedFrames"), $"{path}/qa/shortSpeech/voicedFrames", 0, int.MaxValue, true);
+            Number(shortSpeech.GetProperty("takeCount"), $"{path}/qa/shortSpeech/takeCount", 0, int.MaxValue, true);
         }
         Object(recipe.GetProperty("provenance"), "provider endpoint model voiceId consentRecordId requestId seed createdAt region", "pace", path: $"{path}/provenance");
-        if (recipe.GetProperty("provenance").TryGetProperty("pace", out var pace)) Number(pace, VoiceLabPace.Minimum, VoiceLabPace.Maximum);
+        if (recipe.GetProperty("provenance").TryGetProperty("pace", out var pace)) Number(pace, $"{path}/provenance/pace", VoiceLabPace.Minimum, VoiceLabPace.Maximum);
         Object(recipe.GetProperty("cost"), "quoteId usd", path: $"{path}/cost");
     }
 
     private static void Transcript(JsonElement transcript, bool normalizeWordText, string path)
     {
         Object(transcript, "schemaVersion words language languageProbability durationSeconds engine verbatim refined pipelineVersion rawKey createdAt", path: path);
-        Number(transcript.GetProperty("schemaVersion"), 1, 1, true);
-        Nullable(transcript.GetProperty("language"), value => String(value, "[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")); Nullable(transcript.GetProperty("languageProbability"), value => Number(value, 0, 1));
-        Number(transcript.GetProperty("durationSeconds"), 0); Boolean(transcript.GetProperty("verbatim")); Boolean(transcript.GetProperty("refined")); Number(transcript.GetProperty("pipelineVersion"), 1, int.MaxValue, true);
-        String(transcript.GetProperty("rawKey"), Hash); Timestamp(transcript.GetProperty("createdAt"));
-        var engine = transcript.GetProperty("engine"); Object(engine, "id modelId modelSha256 engineVersion locale", path: path + "/engine"); Choice(engine.GetProperty("id"), "elevenlabs", "whispercpp", "apple-speech");
-        Nullable(engine.GetProperty("modelId"), value => Text(value, 0, 128)); Nullable(engine.GetProperty("modelSha256"), value => String(value, Hash));
-        Text(engine.GetProperty("engineVersion"), 1, 128); Nullable(engine.GetProperty("locale"), value => Text(value, 0, 35));
+        Number(transcript.GetProperty("schemaVersion"), $"{path}/schemaVersion", 1, 1, true);
+        Nullable(transcript.GetProperty("language"), value => String(value, $"{path}/language", "[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")); Nullable(transcript.GetProperty("languageProbability"), value => Number(value, $"{path}/languageProbability", 0, 1));
+        Number(transcript.GetProperty("durationSeconds"), $"{path}/durationSeconds", 0); Boolean(transcript.GetProperty("verbatim"), $"{path}/verbatim"); Boolean(transcript.GetProperty("refined"), $"{path}/refined"); Number(transcript.GetProperty("pipelineVersion"), $"{path}/pipelineVersion", 1, int.MaxValue, true);
+        String(transcript.GetProperty("rawKey"), $"{path}/rawKey", Hash); Timestamp(transcript.GetProperty("createdAt"), $"{path}/createdAt");
+        var engine = transcript.GetProperty("engine"); Object(engine, "id modelId modelSha256 engineVersion locale", path: path + "/engine"); Choice(engine.GetProperty("id"), $"{path}/engine/id", "elevenlabs", "whispercpp", "apple-speech");
+        Nullable(engine.GetProperty("modelId"), value => Text(value, $"{path}/engine/modelId", 0, 128)); Nullable(engine.GetProperty("modelSha256"), value => String(value, $"{path}/engine/modelSha256", Hash));
+        Text(engine.GetProperty("engineVersion"), $"{path}/engine/engineVersion", 1, 128); Nullable(engine.GetProperty("locale"), value => Text(value, $"{path}/engine/locale", 0, 35));
         var ids = new HashSet<string>(StringComparer.Ordinal);
         var previousStart = double.NegativeInfinity;
         Array(transcript.GetProperty("words"), path + "/words", (word, wordPath) =>
         {
-            Object(word, "id text kind start end rawStart rawEnd conf speaker timing", path: wordPath); String(word.GetProperty("id"), Id); WordText(word.GetProperty("text"), normalizeWordText); Choice(word.GetProperty("kind"), "word", "event", "unlabeledSpeech");
-            Number(word.GetProperty("start"), 0); Number(word.GetProperty("end"), 0);
+            Object(word, "id text kind start end rawStart rawEnd conf speaker timing", path: wordPath); String(word.GetProperty("id"), $"{wordPath}/id", Id); WordText(word.GetProperty("text"), normalizeWordText, $"{wordPath}/text"); Choice(word.GetProperty("kind"), $"{wordPath}/kind", "word", "event", "unlabeledSpeech");
+            Number(word.GetProperty("start"), $"{wordPath}/start", 0); Number(word.GetProperty("end"), $"{wordPath}/end", 0);
             var start = word.GetProperty("start").GetDouble();
             Require(start >= previousStart && word.GetProperty("end").GetDouble() > start && ids.Add(word.GetProperty("id").GetString()!));
             previousStart = start;
-            Nullable(word.GetProperty("rawStart"), value => Number(value, 0)); Nullable(word.GetProperty("rawEnd"), value => Number(value, 0)); Nullable(word.GetProperty("conf"), value => Number(value, 0, 1));
-            Nullable(word.GetProperty("speaker"), value => Text(value, 0, 64)); Choice(word.GetProperty("timing"), "native", "dtw", "tokenGrouped", "runGrouped", "detected");
+            Nullable(word.GetProperty("rawStart"), value => Number(value, $"{wordPath}/rawStart", 0)); Nullable(word.GetProperty("rawEnd"), value => Number(value, $"{wordPath}/rawEnd", 0)); Nullable(word.GetProperty("conf"), value => Number(value, $"{wordPath}/conf", 0, 1));
+            Nullable(word.GetProperty("speaker"), value => Text(value, $"{wordPath}/speaker", 0, 64)); Choice(word.GetProperty("timing"), $"{wordPath}/timing", "native", "dtw", "tokenGrouped", "runGrouped", "detected");
         });
     }
 
-    private static void WordText(JsonElement value, bool normalizeWordText)
+    private static void WordText(JsonElement value, bool normalizeWordText, string path)
     {
-        Require(value.ValueKind == JsonValueKind.String);
+        Require(value.ValueKind == JsonValueKind.String, path);
         var text = value.GetString()!;
         if (normalizeWordText) text = EditingAlgorithms.Nfc(text);
-        Require(text.EnumerateRunes().Count() is >= 1 and <= 200);
-        Require(text == EditingAlgorithms.JsTrim(text) && string.Equals(EditingAlgorithms.Nfc(text), text, StringComparison.Ordinal));
+        Require(text.EnumerateRunes().Count() is >= 1 and <= 200, path);
+        Require(text == EditingAlgorithms.JsTrim(text) && string.Equals(EditingAlgorithms.Nfc(text), text, StringComparison.Ordinal), path);
     }
 
     private static void Position(JsonElement position, string path)
     {
         Object(position, "x y", path: path);
-        At($"{path}/x", () => Number(position.GetProperty("x"), 0, 1)); At($"{path}/y", () => Number(position.GetProperty("y"), 0, 1));
+        Number(position.GetProperty("x"), $"{path}/x", 0, 1); Number(position.GetProperty("y"), $"{path}/y", 0, 1);
     }
 
-    // A failed value check inside an element reports that element's path, not the whole document.
     private static void At(string path, Action validate)
     {
         try { validate(); }
@@ -442,8 +452,8 @@ internal static class ProjectValidation
         return string.Join('/', segments);
     }
 
-    private static void Timestamp(JsonElement value)
-        => Require(value.ValueKind == JsonValueKind.String && UtcTimestamp.TryParse(value.GetString(), out _));
+    private static void Timestamp(JsonElement value, string path)
+        => Require(value.ValueKind == JsonValueKind.String && UtcTimestamp.TryParse(value.GetString(), out _), path);
 
     private static VoxClipException Problem(string path, string reason) => new(VoxClipErrorCode.ProjectUnreadable, $"{path}: {reason}");
 
@@ -486,7 +496,7 @@ internal static class ProjectValidation
         ExpectObject(value, path);
         foreach (var property in value.EnumerateObject())
         {
-            if (keyPattern is not null) At(path, () => Pattern(property.Name, keyPattern));
+            if (keyPattern is not null) Pattern(property.Name, path, keyPattern);
             var entryPath = Entry(path, property.Name);
             At(entryPath, () => validate(property.Name, property.Value, entryPath));
         }
@@ -498,7 +508,7 @@ internal static class ProjectValidation
     private static void UniqueStrings(JsonElement value, string pattern, string path)
     {
         var found = new HashSet<string>(StringComparer.Ordinal);
-        Array(value, path, (item, _) => { String(item, pattern); Require(found.Add(item.GetString()!)); });
+        Array(value, path, (item, itemPath) => { String(item, itemPath, pattern); Require(found.Add(item.GetString()!)); });
     }
 
     private static void UniqueIds(IEnumerable<string> ids)
@@ -508,24 +518,25 @@ internal static class ProjectValidation
     }
 
     private static void Nullable(JsonElement value, Action<JsonElement> validate) { if (value.ValueKind != JsonValueKind.Null) validate(value); }
-    private static void Boolean(JsonElement value) => Require(value.ValueKind is JsonValueKind.True or JsonValueKind.False);
-    private static void Text(JsonElement value, int minimum, int maximum)
+    private static void Boolean(JsonElement value, string path) => Require(value.ValueKind is JsonValueKind.True or JsonValueKind.False, path);
+    private static void Text(JsonElement value, string path, int minimum, int maximum)
     {
-        Require(value.ValueKind == JsonValueKind.String);
+        Require(value.ValueKind == JsonValueKind.String, path);
         var length = value.GetString()!.EnumerateRunes().Count();
-        Require(length >= minimum && length <= maximum);
+        Require(length >= minimum && length <= maximum, path);
     }
-    private static void String(JsonElement value, string pattern) { Require(value.ValueKind == JsonValueKind.String); Pattern(value.GetString()!, pattern); }
-    private static void Pattern(string value, string pattern) => Require(Regex.IsMatch(value, "\\A(?:" + pattern + ")\\z",
-        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, Regex.InfiniteMatchTimeout));
-    private static void Choice(JsonElement value, params string[] choices) => Require(value.ValueKind == JsonValueKind.String && choices.Contains(value.GetString(), StringComparer.Ordinal));
-    private static void Number(JsonElement value, double minimum, double maximum = double.MaxValue, bool integer = false)
+    private static void String(JsonElement value, string path, string pattern) { Require(value.ValueKind == JsonValueKind.String, path); Pattern(value.GetString()!, path, pattern); }
+    private static void Pattern(string value, string path, string pattern) => Require(Regex.IsMatch(value, "\\A(?:" + pattern + ")\\z",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, Regex.InfiniteMatchTimeout), path);
+    private static void Choice(JsonElement value, string path, params string[] choices) => Require(value.ValueKind == JsonValueKind.String && choices.Contains(value.GetString(), StringComparer.Ordinal), path);
+    private static void Number(JsonElement value, string path, double minimum, double maximum = double.MaxValue, bool integer = false)
     {
-        Require(value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out _));
+        Require(value.ValueKind == JsonValueKind.Number && value.TryGetDouble(out _), path);
         var number = value.GetDouble();
-        Require(double.IsFinite(number) && number >= minimum && number <= maximum && (!integer || Math.Truncate(number) == number));
+        Require(double.IsFinite(number) && number >= minimum && number <= maximum && (!integer || Math.Truncate(number) == number), path);
     }
     private static void Require(bool condition) { if (!condition) throw new JsonException("Project schema validation failed."); }
+    private static void Require(bool condition, string path) { if (!condition) throw Problem(path, "invalid value"); }
     private static void RejectDuplicateKeys(JsonElement element)
     {
         if (element.ValueKind == JsonValueKind.Object)

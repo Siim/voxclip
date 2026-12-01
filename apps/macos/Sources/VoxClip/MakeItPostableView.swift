@@ -143,10 +143,13 @@ import VoxClipCore
                 } else if case .failed = run.phase {
                     Button("Try Again") { model.makeIt.forget(run.clipID); model.makeItPostable(run.clipID) }
                         .buttonStyle(.borderedProminent).disabled(!model.canMakeItPostable(run.clipID))
+                        .help(model.makeItRecordingReason(run.clipID) ?? "")
                         .columnLayoutEvidence("makeIt.tryAgain", text: "Try Again")
                 } else if !run.proposalUndone {
+                    let reason = run.seriesColourPending ? EditorModel.seriesColourPendingReason : model.recordingRenderReason(for: .clip(run.clipID))
                     Button { model.makeItExport(run) } label: { Text(exportTitle).frame(maxWidth: .infinity) }
-                        .buttonStyle(.borderedProminent).disabled(!model.canExport || !model.mediaExportable || model.exporting)
+                        .buttonStyle(.borderedProminent).disabled(!model.canMakeItExport(run))
+                        .help(reason ?? "").accessibilityHint(reason ?? "")
                         .accessibilityLabel(exportTitle)
                         .columnLayoutEvidence("makeIt.export", text: exportTitle)
                     if run.phase != .ready, run.rows.contains(where: { $0.undoable && !$0.undone }) {
@@ -222,11 +225,11 @@ import VoxClipCore
                 actions
             }
             if row.change == .look || row.change == .speed, run.openChoice == row.id, !row.options.isEmpty, !row.undone {
-                // The other looks or speeds; a chip applies at once, as one undo step.
-                HStack(spacing: VCTokens.spacingChipGap) {
+                // The other looks and amounts (wrapping, looks spec §9.6) or speeds; a chip applies at once, as one undo step.
+                ClipStyleFlowLayout(spacing: VCTokens.spacingChipGap) {
                     ForEach(row.options, id: \.self) { option in
                         Button(option) { model.makeItChoose(option, rowID: row.id, run: run) }.buttonStyle(.bordered).controlSize(.small)
-                            .accessibilityLabel(row.change == .look ? "Use the \(option) look" : "Play at \(option)")
+                            .accessibilityLabel(row.change == .look ? EditorModel.makeItLookChipLabel(option) : "Play at \(option)")
                             .columnLayoutEvidence("makeIt.choice.\(row.id).\(option)", text: option)
                     }
                 }
@@ -260,11 +263,15 @@ import VoxClipCore
             }
             if row.change == .tone, run.openChoice == row.id, !row.undone {
                 // The tones as chips; one re-plans this clip in it (one undo step), As I said it takes the rewording back.
+                let replan = model.makeItToneReplanAvailability(run)
+                let recordingReason = replan.recordingReason ?? ""
                 ClipStyleFlowLayout(spacing: VCTokens.spacingChipGap) {
                     ForEach(model.makeItToneChoices, id: \.id) { choice in
+                        let replans = choice.id != EditorModel.makeItAsSaidID
                         RewriteToneChip(title: choice.title, selected: choice.id == run.plan?.tone?.id,
                                         identifier: "voxclip.makeIt.tone.\(choice.id)") { model.makeItChooseTone(choice.id, run: run) }
-                            .disabled(choice.id != EditorModel.makeItAsSaidID && !model.capabilities.ai)
+                            .disabled(replans && !replan.enabled).help(replans ? recordingReason : "")
+                            .accessibilityHint(replans ? recordingReason : "")
                     }
                 }
                 .padding(.leading, 22)
@@ -297,7 +304,9 @@ import VoxClipCore
         HStack(spacing: VCTokens.spacing2) {
             if row.play != nil, !row.undone {
                 Button { model.makeItPlay(row) } label: { Image(systemName: "play.fill").font(.system(size: 10)) }
-                    .buttonStyle(.borderless).help("Play from here").accessibilityLabel("Play \(model.makeItRowText(row, run: run))")
+                    .buttonStyle(.borderless).disabled(model.playbackRecordingHold != nil)
+                    .help(model.playbackRecordingHold ?? "Play from here").accessibilityLabel("Play \(model.makeItRowText(row, run: run))")
+                    .accessibilityHint(model.playbackRecordingHold ?? "")
             }
             if row.undoable, !row.undone, !run.running {
                 Button("Undo") { model.makeItUndo(row.id, in: run) }.buttonStyle(.borderless)
@@ -391,12 +400,14 @@ import VoxClipCore
     let action: () -> Void
     var body: some View {
         let title = model.makeItTitle(clipID: clipID)
+        let reason = model.makeItRecordingReason(clipID)
         Button(action: action) {
             Text("✦").font(.system(size: 12)).foregroundStyle(DesignValues.color("ai.tint"))
                 .frame(width: 22, height: 20).contentShape(Rectangle())
         }
         .buttonStyle(.borderless).focusable(false)
-        .help(title)
+        .disabled(!model.canMakeItPostable(clipID))
+        .help(reason ?? title).accessibilityHint(reason ?? "")
         .accessibilityLabel(title.replacingOccurrences(of: "✦ ", with: ""))
         .columnLayoutEvidence("explorer.clipMakeIt", text: title)
     }

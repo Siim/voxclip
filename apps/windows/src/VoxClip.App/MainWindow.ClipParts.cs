@@ -50,7 +50,9 @@ public sealed partial class MainWindow
             if (line.DataContext is not SidebarRow { PartId: { } id } || editor is not { } page || ShowingHome) return;
             var model = page.ViewModel;
             if (model.ClipParts.FirstOrDefault(part => part.Id == id) is not { } row) return;
-            Add($"Play Part {row.Number}", () => page.PlayStoryPart(id), !model.IsReadOnly && !model.Busy);
+            var playbackReason = page.RecordingPlaybackHold;
+            Add($"Play Part {row.Number}", () => page.PlayStoryPart(id), !model.IsReadOnly && !model.Busy && playbackReason is null,
+                reason: playbackReason);
             Add(model.HasSeveralRecordings ? "Show in transcript" : "Show in Take", () =>
             {
                 if (!model.HasSeveralRecordings) ShowScope(null, keepSelection: true);
@@ -132,7 +134,7 @@ public sealed partial class MainWindow
                     AutomationProperties.SetHelpText(use, reason);
                 }
                 if (model.RecordingUnavailable(version.Recording.Key) is not null)
-                    choice.Children.Add(Ui.Button("Locate…", () => page.LocateRecording(version.Recording.Key)));
+                    choice.Children.Add(RecordingShortcutRow.Locate(model, version.Recording.Key, () => page.LocateRecording(version.Recording.Key)));
                 choices.Children.Add(choice);
             }
             var fold = new Expander { Content = choices, Header = wasExpanded ? "Other versions" : $"{versions.Count + 1} versions", IsExpanded = wasExpanded,
@@ -168,8 +170,7 @@ public sealed partial class MainWindow
                     AutomationProperties.SetHelpText(start, reason ?? "");
                     host.Children.Add(start);
                     if ((reason ?? EditorViewModel.RecordingOmission(takes)) is { } detail) host.Children.Add(Ui.Text(detail, "HelperText"));
-                    if (reason?.EndsWith("Locate it to use its words.", StringComparison.Ordinal) == true)
-                        host.Children.Add(Ui.Button("Locate…", () => page.LocateRecording(region.Key)));
+                    host.Children.Add(RecordingShortcutRow.Locate(model, region.Key, () => page.LocateRecording(region.Key)));
                 }
                 foreach (var source in model.RecordingCompanions)
                 {
@@ -178,9 +179,10 @@ public sealed partial class MainWindow
                     var reason = model.RecordingUnavailable(source.ContentKey) ?? $"{label} isn't transcribed yet.";
                     host.Children.Add(RecordingShortcutRow.Action($"Start from {label}", () => { }, reason));
                     host.Children.Add(Ui.Text(reason, "HelperText"));
-                    if (reason.EndsWith("Locate it to use its words.", StringComparison.Ordinal))
-                        host.Children.Add(Ui.Button("Locate…", () => page.LocateRecording(source.ContentKey)));
-                    else host.Children.Add(Ui.Button("Transcribe on this PC", () => page.TranscribeCompanion(source)));
+                    if (model.RecordingOffersLocate(source.ContentKey))
+                        host.Children.Add(RecordingShortcutRow.Locate(model, source.ContentKey, () => page.LocateRecording(source.ContentKey)));
+                    else host.Children.Add(RecordingShortcutRow.Action("Transcribe on this PC", () => page.TranscribeCompanion(source),
+                        model.ResolvedRecordingPath(source) is null ? reason : null));
                 }
                 if (page.TranscribingRecordingLabel is { } pending)
                 {
@@ -218,17 +220,6 @@ public sealed partial class MainWindow
                     }
                     host.Children.Add(fold);
                 }
-                foreach (var omitted in model.OmittedRecordingLines)
-                {
-                    var words = string.Join(" ", model.Words.Skip(model.Index(omitted.Take.StartWordId))
-                        .Take(model.Index(omitted.Take.EndWordId) - model.Index(omitted.Take.StartWordId) + 1).Select(model.DisplayText));
-                    var reason = model.RecordingUnavailable(omitted.Take.Key);
-                    host.Children.Add(Ui.Text($"{omitted.Label} · {words}", "HelperText"));
-                    var putBack = Ui.Button("Put Back", () => model.PutBackRecordingLine(omitted));
-                    putBack.IsEnabled = reason is null && model.CanEditParts;
-                    host.Children.Add(putBack);
-                    if (reason is not null) host.Children.Add(Ui.Text(reason, "HelperText"));
-                }
                 var recordings = model.RecordingRegions.Skip(1).Select(region => (region.Key, region.Label, Region: (VoxClip.Core.Domain.Editing.ProjectClock.Region?)region))
                     .Concat(model.RecordingCompanions.Select(source => (source.ContentKey, VoxClip.Core.Domain.Editing.ProjectClock.Label(source), Region: (VoxClip.Core.Domain.Editing.ProjectClock.Region?)null)));
                 foreach (var (key, label, region) in recordings)
@@ -261,18 +252,28 @@ public sealed partial class MainWindow
                             menu.Items.Add(item);
                         }
                     }
+                    if (region is not null)
+                        host.Children.Add(RecordingShortcutRow.Locate(model, key, () => page.LocateRecording(key)));
                     if (reason is not null)
                     {
                         host.Children.Add(Ui.Text(reason, "HelperText"));
-                        if (reason.EndsWith("Locate it to use its words.", StringComparison.Ordinal))
-                            host.Children.Add(Ui.Button("Locate…", () => page.LocateRecording(key)));
-                        else if (model.RecordingReference(key) is { } source)
-                            host.Children.Add(Ui.Button("Transcribe on this PC", () => page.TranscribeCompanion(source)));
+                        if (region is null && model.RecordingOffersLocate(key))
+                            host.Children.Add(RecordingShortcutRow.Locate(model, key, () => page.LocateRecording(key)));
+                        else if (region is null && model.RecordingReference(key) is { } source)
+                            host.Children.Add(RecordingShortcutRow.Action("Transcribe on this PC", () => page.TranscribeCompanion(source),
+                                model.ResolvedRecordingPath(source) is null ? reason : null));
                     }
                 }
             }
             page.AddRecordingControl(host);
         });
+    }
+
+    private void PutBackRecordingLineClicked(object sender, RoutedEventArgs args)
+    {
+        if (sender is not FrameworkElement { DataContext: SidebarRow row } || editor?.ViewModel is not { } model) return;
+        if (model.OmittedRecordingLines.FirstOrDefault(line => model.Index(line.Take.StartWordId) == row.WordIndex) is { } omitted)
+            model.PutBackRecordingLine(omitted);
     }
 
     private void SingleRecordingActionsLoaded(object sender, RoutedEventArgs args)

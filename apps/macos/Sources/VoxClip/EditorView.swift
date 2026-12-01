@@ -64,6 +64,7 @@ import VoxClipCore
             }
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 Task { await shell.app.refreshMonthlySpend(); await shell.app.harnessSignIn.checkPending() }
+                if let editor = shell.editor, !editor.document.demo { Task { await editor.refreshRecordingMedia() } }
             }
     }
 }
@@ -159,8 +160,8 @@ import VoxClipCore
                     Text(reason).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
                     if let region = model.recordingVoiceRegion() {
-                        Button("Open \(region.label)") { model.openRecordingOnItsOwn(region) }
-                            .disabled(model.recordingIsMissing(region.key))
+                        if model.recordingIsMissing(region.key) { RecordingLocateButton(editor: model, region: region) }
+                        else { Button("Open \(region.label)") { model.openRecordingOnItsOwn(region) } }
                     } else if let clip = model.activeClip {
                         StoryPartClipButtons(model: model, clip: clip, includesAll: false)
                     }

@@ -53,6 +53,19 @@ class ProposalSchema(unittest.TestCase):
         for timelines in ([], [story] * 7, [dict(story, clipId="clip")], [dict(story, parts=story["parts"][:1])]):
             self.assertFalse(validator.is_valid(dict(envelope, version=2, timelines=timelines)))
 
+    def test_a_look_is_a_looks_file_id_with_an_amount(self):
+        # Looks spec 2026-11-28, section 8.5: any look ID of shared/looks/clip-looks.json, checked against that file at runtime,
+        # with an optional amount of 0-100.
+        validator = proposal_validator()
+        envelope = {"id": "83a63352-80f7-4500-82ca-9405899b0be6", "projectId": "project", "baseRevision": "a" * 64, "version": 2}
+        looks = [look["id"] for look in json.loads((ROOT / "shared/looks/clip-looks.json").read_text())["looks"]]
+        for look in looks:
+            timeline = {"clipId": "clip", "reason": "Warmer.", "look": {"id": look, "amount": 70, "reason": "Soft light"}}
+            validator.validate(dict(envelope, timelines=[timeline]))
+        for look in ({"id": "warm print"}, {"id": ""}, {"id": "warm", "amount": 120}, {"id": "warm", "amount": 0.7},
+                     {"id": "warm", "fix": True}):
+            self.assertFalse(validator.is_valid(dict(envelope, timelines=[{"clipId": "clip", "reason": "Warmer.", "look": look}])), look)
+
 
 class HarnessContract(unittest.TestCase):
     def setUp(self):
@@ -409,6 +422,25 @@ class HarnessContract(unittest.TestCase):
         cli = self.run_cli("frames", None, "--time", "0", "--time", "0.5")
         self.assertEqual(cli.returncode, 0, cli.stderr)
         self.assertEqual([frame["actual"] for frame in json.loads(cli.stdout)["frames"]], [0, 0.5])
+
+    def test_frames_resolve_the_recording_on_the_project_clock(self):
+        project = json.loads((ROOT / "shared/fixtures/recordings/two-recordings.voxclip").read_text())
+        sources = [project["media"]["source"], project["media"]["additionalSources"][0]]
+        for source, name in zip(sources, ("recording-0007.mp4", "recording-0010.mp4")):
+            fixture = ROOT / "shared/fixtures/media" / name
+            content = fixture.read_bytes()
+            key = hashlib.sha256(f"voxclip-source-v1\n{len(content)}\n".encode() + content).hexdigest()
+            source.update(absolutePath=str(fixture), relativePath=None, sizeBytes=len(content), contentKey=key)
+        project["media"]["spokenSources"][0]["sourceKey"] = sources[1]["contentKey"]
+        self.project.write_text(json.dumps(project))
+        offset = project["media"]["spokenSources"][0]["offsetSeconds"]
+        result, gap = self.replay(self.call("read_frames", times=[offset, 0, offset]),
+                                  self.call("read_frames", times=[offset - 0.5]))
+        self.assertNotIn("isError", result)
+        self.assertEqual([frame["actual"] for frame in result["structuredContent"]["frames"]], [offset, 0, offset])
+        first, second, repeated = [item["data"] for item in result["content"][1:]]
+        self.assertTrue(first == repeated and first != second, "Expected distinct thumbnails for distinct recordings")
+        self.assertTrue(gap["isError"])
 
     def test_live_stdio_pins_the_project_before_reading_requests(self):
         with subprocess.Popen(self.command("mcp"), env=self.environment, stdin=subprocess.PIPE,

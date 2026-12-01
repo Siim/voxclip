@@ -20,6 +20,9 @@ public sealed class RelinkViewModelTests
     {
         var original = Fixture();
         var model = new EditorViewModel(original);
+        var preview = new MediaInfo("original.LRF", original.Media.Source.DurationSeconds, null, null, new(16, 9), null, null, false, 0, 0, 0);
+        model.SetImportPreview(original.Media.Source.ContentKey, preview);
+        Assert.Same(preview, model.ImportPreviewFor(original));
         model.SetMediaUnavailable(true);
         var store = new Store(different);
         var picks = new Queue<string?>(["chosen.mp4", null]);
@@ -35,6 +38,21 @@ public sealed class RelinkViewModelTests
         Assert.Equal(original.Edits, model.Project.Edits);
         Assert.Equal(result ? "chosen.mp4" : original.Media.Source.AbsolutePath, model.Project.Media.Source.AbsolutePath);
         Assert.Equal("Locate the video to export.", model.ExportBlocked(false, true, null));
+        Assert.Same(different && confirmed ? null : preview, model.ImportPreviewFor(model.Project));
+        Assert.Same(different && confirmed ? null : preview, model.ImportPreviewFor(original));
+    }
+
+    [Fact]
+    public void IgnoresPreviewFromAnotherOriginal()
+    {
+        var project = Fixture();
+        var model = new EditorViewModel(project);
+        var preview = new MediaInfo("other.LRF", project.Media.Source.DurationSeconds, null, null, new(16, 9), null, null, false, 0, 0, 0);
+        model.SetImportPreview("another-original", preview);
+        Assert.Null(model.ImportPreviewFor(project));
+        model.SetImportPreview(project.Media.Source.ContentKey, preview);
+        var other = project with { Media = new(project.Media.Source with { ContentKey = "another-original" }) };
+        Assert.Null(model.ImportPreviewFor(other));
     }
 
     [Fact]
@@ -56,9 +74,16 @@ public sealed class RelinkViewModelTests
         public Task SaveAsync(Project project, string path, CancellationToken ct) { Saves++; return Task.CompletedTask; }
         public Task<ProjectRelinkResult> RelinkAsync(Project project, string mediaPath, MediaInfo probe, bool confirmedDifferent, CancellationToken ct) =>
             Task.FromResult(different && !confirmedDifferent ? new ProjectRelinkResult(RelinkDecision.NeedsConfirmation, null)
-                : new(different ? RelinkDecision.Different : RelinkDecision.Match, project with { Media = new(project.Media.Source with { AbsolutePath = mediaPath }) }));
+                : new(different ? RelinkDecision.Different : RelinkDecision.Match, project with { Media = new(project.Media.Source with
+                {
+                    AbsolutePath = mediaPath,
+                    ContentKey = different ? "replacement-content" : project.Media.Source.ContentKey
+                }) }));
         public Task<ProjectOpenResult> LoadAsync(string path, CancellationToken ct) => throw new NotSupportedException();
         public Task<string?> ResolveMediaAsync(MediaReference source, string projectPath, CancellationToken ct) => throw new NotSupportedException();
+        public Task<RecordingMediaResolution> ResolveRecordingAsync(MediaReference source, string projectPath, string? primaryPath, CancellationToken ct,
+            Func<MediaReference, string, CancellationToken, Task<RecordingMediaResolution>>? check = null) => throw new NotSupportedException();
+        public Task<RecordingMediaResolution> CheckRecordingAsync(MediaReference source, string path, CancellationToken ct) => throw new NotSupportedException();
         public Task<string> ComputeContentKeyAsync(string mediaPath, IProgress<double>? progress, CancellationToken ct) => throw new NotSupportedException();
     }
 }

@@ -1,6 +1,6 @@
 {
   "schema": "voxclip-voice-take-identity/1",
-  "caseCount": 32,
+  "caseCount": 39,
   "project": "fixtures/music/music-project.voxclip",
   "base": [
     {
@@ -653,6 +653,332 @@
       "sameIdentity": true,
       "sameRewriteInputs": true,
       "why": "The selection keeps the clip it opened in."
+    },
+    {
+      "id": "cut-edge-outside-clip",
+      "scope": {
+        "kind": "clip",
+        "clipId": "clip-main"
+      },
+      "set": [
+        {
+          "path": "/schemaVersion",
+          "value": 8
+        },
+        {
+          "path": "/edits/cutWordIds",
+          "value": [
+            "w2"
+          ]
+        },
+        {
+          "path": "/edits/cutEdges",
+          "value": {
+            "w2": 0.66
+          }
+        }
+      ],
+      "sameIdentity": true,
+      "sameRewriteInputs": true,
+      "why": "A cut edge whose two words are both outside the clip is outside what its takes are made from, as the cut is."
+    },
+    {
+      "id": "cut-edge-at-clip-edge",
+      "scope": {
+        "kind": "clip",
+        "clipId": "clip-main"
+      },
+      "set": [
+        {
+          "path": "/schemaVersion",
+          "value": 8
+        },
+        {
+          "path": "/edits/cutWordIds",
+          "value": [
+            "w2"
+          ]
+        },
+        {
+          "path": "/edits/cutEdges",
+          "value": {
+            "w2": 0.66,
+            "w3": 1.04
+          }
+        }
+      ],
+      "sameIdentity": true,
+      "sameRewriteInputs": false,
+      "why": "The clip already cuts the audio before its first word, so the stored edge does not change the clip's plan."
+    },
+    {
+      "id": "cut-edge-inside-clip",
+      "scope": {
+        "kind": "clip",
+        "clipId": "clip-main"
+      },
+      "set": [
+        {
+          "path": "/schemaVersion",
+          "value": 8
+        },
+        {
+          "path": "/edits/cutWordIds",
+          "value": [
+            "w4"
+          ]
+        },
+        {
+          "path": "/edits/cutEdges",
+          "value": {
+            "w5": 2.78
+          }
+        }
+      ],
+      "sameIdentity": false,
+      "sameRewriteInputs": false,
+      "why": "A cut inside the clip and its seated edge change what takes are made from."
+    },
+    {
+      "id": "cut-edge-cut-then-restore",
+      "scope": {
+        "kind": "clip",
+        "clipId": "clip-main"
+      },
+      "set": [
+        {
+          "path": "/schemaVersion",
+          "value": 6
+        }
+      ],
+      "sameIdentity": true,
+      "sameRewriteInputs": true,
+      "why": "Cutting a word and restoring it leaves the edits as they were; only the written version moved, from 4 through 8 to 6."
+    },
+    {
+      "id": "cut-edge-clipped-to-same-boundary",
+      "scope": {
+        "kind": "clip",
+        "clipId": "clip-main"
+      },
+      "before": [
+        {
+          "path": "/schemaVersion",
+          "value": 8
+        },
+        {
+          "path": "/transcript/words/3/end",
+          "value": 2.62
+        },
+        {
+          "path": "/edits/pauseThresholdSeconds",
+          "value": 0.15
+        },
+        {
+          "path": "/edits/cutPauseIds",
+          "value": [
+            "pause-after-w4"
+          ]
+        },
+        {
+          "path": "/edits/cutWordIds",
+          "value": [
+            "w5"
+          ]
+        },
+        {
+          "path": "/edits/cutEdges",
+          "value": {
+            "w5": 2.78
+          }
+        }
+      ],
+      "set": [
+        {
+          "path": "/edits/cutEdges",
+          "value": {
+            "w5": 2.79
+          }
+        }
+      ],
+      "sameIdentity": true,
+      "sameRewriteInputs": false,
+      "why": "Both stored edges overlap the cut pause, so both cuts start at 2.77 s. Without the key the cut starts at 2.71 s."
+    },
+    {
+      "id": "cut-edge-clipped-to-different-boundary",
+      "scope": {
+        "kind": "clip",
+        "clipId": "clip-main"
+      },
+      "before": [
+        {
+          "path": "/schemaVersion",
+          "value": 8
+        },
+        {
+          "path": "/transcript/words/3/end",
+          "value": 2.62
+        },
+        {
+          "path": "/edits/pauseThresholdSeconds",
+          "value": 0.15
+        },
+        {
+          "path": "/edits/cutPauseIds",
+          "value": [
+            "pause-after-w4"
+          ]
+        },
+        {
+          "path": "/edits/cutWordIds",
+          "value": [
+            "w5"
+          ]
+        },
+        {
+          "path": "/edits/cutEdges",
+          "value": {
+            "w5": 2.78
+          }
+        }
+      ],
+      "set": [
+        {
+          "path": "/edits/cutEdges",
+          "value": {
+            "w5": 2.75
+          }
+        }
+      ],
+      "sameIdentity": false,
+      "sameRewriteInputs": false,
+      "why": "The first cut starts at the cut pause's 2.77 s boundary; the second starts earlier at 2.75 s."
+    },
+    {
+      "id": "agent-thread",
+      "scope": {
+        "kind": "clip",
+        "clipId": "clip-main"
+      },
+      "set": [
+        {
+          "path": "/schemaVersion",
+          "value": 8
+        },
+        {
+          "path": "/agentThread",
+          "value": {
+            "id": "th-example",
+            "mode": "propose",
+            "turns": [
+              {
+                "id": "t1",
+                "kind": "agent",
+                "createdAt": "2026-11-27T14:12:03Z",
+                "request": {
+                  "text": "Try bold captions",
+                  "context": []
+                },
+                "connector": "claude-code",
+                "model": "default",
+                "summary": "Switched captions to Vox Bold.",
+                "steps": [
+                  {
+                    "tool": "propose_timeline",
+                    "ok": true,
+                    "digest": "Changed caption style",
+                    "ms": 120
+                  }
+                ],
+                "state": "pending",
+                "changes": [
+                  {
+                    "id": "captions",
+                    "label": "Captions · Vox Bold",
+                    "undoName": "Change caption style",
+                    "state": "applied",
+                    "patch": [
+                      {
+                        "path": "/captions/styleId",
+                        "before": "vox-highlight",
+                        "after": "vox-bold"
+                      }
+                    ]
+                  }
+                ],
+                "offers": [],
+                "check": {
+                  "ok": true,
+                  "lines": [
+                    "Caption style is installed"
+                  ]
+                },
+                "events": []
+              }
+            ]
+          }
+        }
+      ],
+      "sameIdentity": true,
+      "sameRewriteInputs": true,
+      "why": "The agent thread is the chat beside the edits: a turn's changes count by what they change, never by the thread that records them."
     }
-  ]
+  ],
+  "sharedKeyCase": {
+    "id": "cut-edge-shared-key-reactivated",
+    "scope": {
+      "kind": "clip",
+      "clipId": "clip-main"
+    },
+    "before": [
+      {
+        "path": "/schemaVersion",
+        "value": 8
+      },
+      {
+        "path": "/edits/clips",
+        "value": [
+          {
+            "id": "clip-main",
+            "startWordId": "w1",
+            "endWordId": "w2",
+            "title": "Synthetic clip",
+            "origin": "manual",
+            "aiResultId": null,
+            "aiClipIndex": null,
+            "selected": true
+          },
+          {
+            "id": "clip-right",
+            "startWordId": "w3",
+            "endWordId": "w4",
+            "title": "Synthetic clip",
+            "origin": "manual",
+            "aiResultId": null,
+            "aiClipIndex": null,
+            "selected": false
+          }
+        ]
+      },
+      {
+        "path": "/edits/cutEdges",
+        "value": {
+          "w3": 1.01
+        }
+      }
+    ],
+    "set": [
+      {
+        "path": "/edits/cutWordIds",
+        "value": [
+          "w3"
+        ]
+      }
+    ],
+    "sameIdentity": false,
+    "sameRewriteInputs": true,
+    "windowsLegacyCheckpointBaseKey": "76781d608b72d6f014f5727e204dbe999c2148c86910e8465bd822f015c4f6c4",
+    "why": "Restoring w2 leaves a shared w3 key held but inactive. Cutting w3 activates the key and shortens the left clip, so its take goes stale."
+  }
 }

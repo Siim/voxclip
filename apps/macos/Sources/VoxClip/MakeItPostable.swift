@@ -122,7 +122,7 @@ struct MakeItRewriteOutcome: Equatable {
 }
 
 struct MakeItPaidVoice {
-    let inputs: Project
+    let inputs: VoiceTakeIdentity
     let outcome: MakeItRewriteOutcome
 }
 
@@ -138,8 +138,9 @@ enum MakeItInverse {
     case voice(segments: [String])
     /// A whole-clip revoice (ADR-R46): its segments off and its record removed.
     case wholeClip(WholeClipRevoiceRecord)
-    /// The clip's look before Claude's (or the creator's) choice; the speed and the other controls stay.
-    case look(clipID: String, previous: ClipLook)
+    /// The clip's whole colour state (look, fine-tuning and grade, Fix included) before Claude's (or the creator's)
+    /// choice; the speed and the other controls stay (looks spec §9.6).
+    case look(clipID: String, previous: ClipColorState)
     /// The clip's speed before the choice; the look and the other controls stay.
     case speed(clipID: String, previous: Double)
     /// An effect the run added (the hook's title card): removed, or put back as it was when the run replaced one.
@@ -205,6 +206,8 @@ struct MakeItRow: Identifiable, Equatable {
     /// The cap plus every amount Continue approved.
     private(set) var approved: Decimal
     private(set) var spent: Decimal = 0
+    private(set) var plannerSpent: Decimal = 0
+    private var plannerReserved: Decimal = 0
     /// What the waiting step needs beyond what is left, in whole cents; nil while nothing waits.
     private(set) var needed: Decimal?
     @ObservationIgnored private var waiting: CheckedContinuation<Bool, Never>?
@@ -216,6 +219,17 @@ struct MakeItRow: Identifiable, Equatable {
     /// A $0 cap means no paid voice or music at all: fixes are cuts and wording only, and nothing asks for more.
     var paidAllowed: Bool { cap > 0 }
     func charge(_ usd: Decimal) { spent += usd }
+
+    func reservePlanner(_ estimate: Decimal) -> Bool {
+        guard estimate > 0, plannerSpent + plannerReserved + estimate <= cap else { return false }
+        plannerReserved += estimate
+        return true
+    }
+
+    func finishPlanner(reserved estimate: Decimal, charged: Decimal) {
+        plannerReserved -= estimate
+        plannerSpent += charged
+    }
 
     /// Waits at the cap for the creator: true once Continue approved `shortfall` (rounded up to the cent), false after Stop.
     func ask(_ shortfall: Decimal) async -> Bool {
@@ -257,6 +271,7 @@ struct MakeItRow: Identifiable, Equatable {
     /// Progress lines, newest last: "Reading the clip…", "Cutting 6 fillers…", "Voicing 2 fixes…", "Picking music…".
     var lines: [String] = []
     var plan: ClipAutopilotPlan?
+    var seriesColourPending = false
     var rows: [MakeItRow] = []
     var illustrationSuggestions: [EditorialIllustrationSuggestion] = []
     var spent: Decimal = 0
@@ -344,7 +359,8 @@ struct MakeItRow: Identifiable, Equatable {
     func forget(_ clipID: String) { runs[clipID] = nil; scores[clipID] = nil; if shownClipID == clipID { shownClipID = nil } }
     func insert(_ run: MakeItRun) { runs[run.clipID] = run; shownClipID = run.clipID }
     func setSeries(_ ids: [String], budget: MakeItBudget? = nil) { series = ids; queue = ids; self.budget = budget }
-    func clearQueue() { queue = []; queueTask?.cancel(); queueTask = nil }
+    func cancelQueue() { queueTask?.cancel() }
+    func finishQueue() { queue = []; queueTask = nil }
     func holdQueue(_ task: Task<Void, Never>) { queueTask = task }
     /// Waits until the series' queue has run (the smoke and tests).
     func waitForQueue() async { await queueTask?.value }
@@ -411,11 +427,19 @@ extension EditorModel {
 
     /// ✦ Make it postable can run on this clip: AI editing is available and the clip has words to keep.
     func canMakeItPostable(_ clipID: String) -> Bool {
+        makeItRecordingReason(clipID) == nil && canPlanMakeIt(clipID, in: project)
+    }
+
+    func canPlanMakeIt(_ clipID: String, in project: Project) -> Bool {
         guard capabilities.ai, capabilities.edit, makeIt.active == nil,
               let clip = project.edits.clips.first(where: { $0.id == clipID }),
               let lower = index(clip.startWordId), let upper = index(clip.endWordId), lower <= upper else { return false }
-        return words[lower...upper].contains { $0.kind == .word && !cutWordIDs.contains($0.id) }
+        let cutIDs = Set(project.edits.cutWordIds)
+        return words[lower...upper].contains { $0.kind == .word && !cutIDs.contains($0.id) }
     }
+
+    func makeItRecordingReason(_ clipID: String) -> String? { recordingRenderReason(for: .clip(clipID)) }
+    func showsMakeItPostable(_ clipID: String) -> Bool { canMakeItPostable(clipID) || makeItRecordingReason(clipID) != nil }
 
     /// The click: a suggestion is kept first, in the same undo step as everything the run applies. The click approves
     /// the cap shown on the button; the run never spends past it.
@@ -446,7 +470,7 @@ extension EditorModel {
     }
 
     func makeTopPostable(_ count: Int, budget: MakeItBudget?, clock: ClaudeModeClock? = nil, only clipIDs: Set<String>?) {
-        let chosen = suggestedClips.filter { clipIDs?.contains($0.id) ?? true }
+        let chosen = makeTopEligibleClips.filter { clipIDs?.contains($0.id) ?? true }
         let ranked = chosen.prefix(count).compactMap { clip -> (id: String, span: ClosedRange<Int>, moment: ClipAutopilotMoment)? in
             guard let lower = index(clip.startWordId), let upper = index(clip.endWordId), lower <= upper else { return nil }
             let found = foundSuggestion(clip)
@@ -486,7 +510,15 @@ extension EditorModel {
     /// stops every plan in flight and the clip being applied at its next safe point.
     private func performSeries(_ runs: [MakeItRun], spans: [ClosedRange<Int>], request: ClipAutopilotRequest, clock: ClaudeModeClock?) async {
         let services = makeIt.services ?? .live
-        defer { makeIt.clearQueue(); for run in runs where run.running { run.phase = .stopped } }
+        let lookHistory = seriesLookHistory ?? MakeItSeriesLookHistory()
+        seriesLookHistory = lookHistory
+        defer {
+            for run in runs {
+                run.seriesColourPending = false
+                if run.running { run.phase = .stopped }
+            }
+            makeIt.finishQueue()
+        }
         let (ready, plans) = AsyncStream.makeStream(of: (Int, ClipAutopilotPlan).self)
         let lines = progress(runs)
         let report: @Sendable (ClipAutopilotProgress) -> Void = { event in
@@ -504,36 +536,47 @@ extension EditorModel {
             do { return .success(try await services.plan(request, self, self.makeItFrameSource(runs.map(\.clipID)), report)) } catch { return .failure(error) }
         }
         var applied: Set<Int> = []
+        var deferredLooks: [Int: MakeItDeferredLook] = [:]
+        defer { for look in deferredLooks.values { look.readyProject = nil } }
         var stopped = false
         await withTaskCancellationHandler {
             for await (index, plan) in ready where runs.indices.contains(index) && !applied.contains(index) {
                 applied.insert(index)
                 guard !stopped else { continue }
+                let run = runs[index]
+                let look = ClipControlsProject.controls(for: run.clipID, in: project).map { MakeItDeferredLook(clipID: run.clipID, before: $0.colorState) }
+                deferredLooks[index] = look
+                run.seriesColourPending = look != nil
                 stopped = await applyPlanned(runs[index], plan: plan, span: spans[index], words: request.transcript.words,
-                                             services: services, clock: clock, clip: index + 1)
+                                             services: services, clock: clock, clip: index + 1, deferredLook: look)
                 if stopped { planning.cancel() }
             }
         } onCancel: { planning.cancel() }
         let outcome = await planning.value
-        guard !stopped else { for later in runs where later.running { later.phase = .stopped }; return }
+        if stopped || Task.isCancelled {
+            finalizeRetainedSeries(runs, deferredLooks: deferredLooks, history: lookHistory)
+            return
+        }
         let series: ClipAutopilotSeries
         switch outcome {
         case .success(let value): series = value
         case .failure(let error):
-            if error is CancellationError || (error as? LLMError) == .cancelled || Task.isCancelled {
-                for run in runs where run.running { run.phase = .stopped }
-                return
-            }
+            finalizeRetainedSeries(runs, deferredLooks: deferredLooks, history: lookHistory)
+            if error is CancellationError || (error as? LLMError) == .cancelled { return }
             let message = await app.safeError(error, context: .makeIt, messageContext: "ai:make-it")
             for (index, run) in runs.enumerated() where !applied.contains(index) {
                 run.phase = .failed(message.isEmpty ? "Claude couldn't plan these clips. Nothing was changed." : message)
             }
             return
         }
-        // A planner that sends no `ready` (a stub) leaves its clips here, applied in rank order as before.
-        for (index, run) in runs.enumerated() where !applied.contains(index) {
+        for (index, run) in runs.enumerated() {
+            let plan = series.plan(atInputIndex: index) ?? series.plans.first { spans[index].contains($0.startWord) && spans[index].contains($0.endWord) }
+            if applied.contains(index) {
+                if let look = deferredLooks[index], let plan { applySeriesLook(plan, run: run, look: look, history: lookHistory) }
+                continue
+            }
             guard run.running else { continue }
-            guard let plan = series.plans.first(where: { spans[index].contains($0.startWord) && spans[index].contains($0.endWord) }) else {
+            guard let plan else {
                 run.phase = .failed("Claude couldn't plan this clip. Nothing was changed."); continue
             }
             if await applyPlanned(run, plan: plan, span: spans[index], words: request.transcript.words,
@@ -544,10 +587,25 @@ extension EditorModel {
         }
     }
 
+    private func finalizeRetainedSeries(_ runs: [MakeItRun], deferredLooks: [Int: MakeItDeferredLook], history: MakeItSeriesLookHistory) {
+        guard let looks = ClipLookLibrary.app else { return }
+        let kept = Set(keptClips.map(\.id))
+        let retained = runs.enumerated().map { index, run -> ClipAutopilotPlan? in
+            guard run.phase == .ready, kept.contains(run.clipID), let look = deferredLooks[index], look.isActive(in: history) else { return nil }
+            return run.plan
+        }
+        let series = ClipAutopilotValidator.retainedSeries(retained, looks: looks)
+        for (index, run) in runs.enumerated() {
+            if let plan = series.plan(atInputIndex: index), let look = deferredLooks[index] {
+                applySeriesLook(plan, run: run, look: look, history: history)
+            }
+        }
+    }
+
     /// Applies one planned clip of a series as its own undo step, kept first, sharing the planner's AI lease with its own
     /// Rewrite steps while the other clips are still planned. True when the run was stopped.
     private func applyPlanned(_ run: MakeItRun, plan: ClipAutopilotPlan, span: ClosedRange<Int>, words: [TimedWord], services: MakeItServices,
-                              clock: ClaudeModeClock?, clip: Int) async -> Bool {
+                              clock: ClaudeModeClock?, clip: Int, deferredLook: MakeItDeferredLook? = nil) async -> Bool {
         guard !run.cancelled else { run.phase = .stopped; return true }
         // A plan may tighten its span; it stays inside the span it was asked for.
         guard span.contains(plan.startWord), span.contains(plan.endWord) else {
@@ -560,12 +618,54 @@ extension EditorModel {
         let reveal = run.budget == nil || claudeModeReady.isEmpty
         if reveal { makeIt.shownClipID = run.clipID }
         beginUndoGroup("Make it postable")
+        undoGroup?.deferredLook = deferredLook
         if isSuggestion(run.clipID) { _ = keepForRowAction(run.clipID) }
         if reveal { _ = setScope(run.clipID) }
-        await llmRuns.sharing { await finish(run, plan: plan, services: services) }
+        await llmRuns.sharing { await finish(run, plan: plan, services: services, series: true) }
         endUndoGroup()
+        if run.phase == .ready { deferredLook?.readyProject = project }
         if run.phase == .ready, let clock, let started { clock.record(.apply, clip: clip, since: started) }
         return run.phase == .stopped
+    }
+
+    private func applySeriesLook(_ plan: ClipAutopilotPlan, run: MakeItRun, look: MakeItDeferredLook, history: MakeItSeriesLookHistory) {
+        defer { run.seriesColourPending = false }
+        guard run.phase == .ready, capabilities.edit,
+              let index = run.proposalOperations.firstIndex(where: { $0.decision == .look }) else { return }
+        let isCurrent = look.isActive(in: history) && look.canReplay(in: project)
+        guard var next = isCurrent ? project : (look.hasUndoStep ? look.readyProject : nil), look.canReplay(in: next) else { return }
+        let operation = ClipAutopilotOperation(id: run.proposalOperations[index].id, decision: .look,
+                                               action: .look(clipID: run.clipID, look: plan.look), reason: plan.look.reason)
+        var pick: ClipLookPick?
+        guard let (inverse, row) = makeItStep(operation, plan: plan, run: run, in: &next, showOriginalLook: true,
+                                              recordLookPick: { pick = $0 }), let row else { return }
+        if inverse != nil {
+            if look.hasUndoStep {
+                if isCurrent { replace(next, name: "Make it postable", joinsEarlierUndo: true) }
+            } else {
+                beginUndoGroup("Make it postable")
+                undoGroup?.deferredLook = look
+                replace(next, name: "Make it postable")
+                endUndoGroup()
+            }
+        }
+        look.after = ClipControlsProject.controls(for: run.clipID, in: next)?.colorState
+        look.updateReview = { [weak self, weak run, pick] visible in
+            guard let self, let run, self.makeIt.run(for: run.clipID) === run else { return }
+            if !visible {
+                run.rows.removeAll { $0.id == row.id }
+                run.inverses[operation.id] = nil
+                return
+            }
+            guard !run.rows.contains(where: { $0.id == row.id && !$0.undone }) else { return }
+            run.rows.removeAll { $0.id == row.id }
+            if let pick { self.looks.picks[run.clipID] = pick }
+            if let inverse { run.inverses[operation.id] = inverse }
+            run.plan = plan
+            run.proposalOperations[index] = operation
+            run.rows.insert(row, at: run.rows.firstIndex { $0.change == .hook } ?? run.rows.endIndex)
+        }
+        if isCurrent { look.updateReview?(true) }
     }
 
     private func canEditForMakeIt(_ clipID: String) -> Bool {
@@ -608,10 +708,15 @@ extension EditorModel {
         guard !running.isEmpty else { return }
         for run in running { run.cancelled = true; run.line("Stopping after this step…") }
         makeIt.budget?.decline()
-        makeIt.clearQueue()
+        makeIt.cancelQueue()
     }
 
-    var canMakeTopPostable: Bool { !suggestedClips.isEmpty && makeIt.active == nil && capabilities.ai && capabilities.edit }
+    var makeTopEligibleClips: [ClipRange] { suggestedClips.filter { canMakeItPostable($0.id) } }
+    var canMakeTopPostable: Bool { !makeTopEligibleClips.isEmpty }
+    var makeTopRecordingReason: String? {
+        guard makeTopEligibleClips.isEmpty else { return nil }
+        return suggestedClips.lazy.compactMap { self.makeItRecordingReason($0.id) }.first
+    }
 
     // MARK: The run
 
@@ -639,7 +744,7 @@ extension EditorModel {
     }
 
     /// Applies a checked plan as the run's step, inside the undo group the caller opened.
-    private func finish(_ run: MakeItRun, plan: ClipAutopilotPlan, services: MakeItServices) async {
+    private func finish(_ run: MakeItRun, plan: ClipAutopilotPlan, services: MakeItServices, series: Bool = false) async {
         if run.proposalInput == nil {
             run.proposalInput = makeItRequest(run.clipID, consumesNote: false)
         }
@@ -648,7 +753,7 @@ extension EditorModel {
         guard !makeItStopped(run) else { run.phase = .stopped; return }
         run.phase = .applying
         undoGroup?.ownsEdits = true
-        await apply(plan, run: run, services: services)
+        await apply(plan, run: run, services: services, series: series)
         guard run.phase == .applying else { return }
         run.phase = makeItStopped(run) ? .stopped : .ready
         if run.phase == .ready, contextDemoUnavailableReason == nil {
@@ -804,7 +909,7 @@ extension EditorModel {
 
     /// Applies a plan: cuts, captions, zooms and post text in one change; then each rewrite in the creator's voice; then
     /// the music. Every step stops early once the run is cancelled, keeping what is done.
-    private func apply(_ plan: ClipAutopilotPlan, run: MakeItRun, services: MakeItServices) async {
+    private func apply(_ plan: ClipAutopilotPlan, run: MakeItRun, services: MakeItServices, series: Bool) async {
         guard let shared = app.shared, let fonts = try? ClipAutopilotFonts.load(shared: shared),
               let stickers = try? AskClaudePrompt.load(shared: shared).stickers,
               let operations = try? ClipAutopilotMapping.operations(for: plan, clipID: run.clipID, project: project, fonts: fonts, stickers: stickers) else {
@@ -822,8 +927,8 @@ extension EditorModel {
         // goes last in the review.
         var next = project
         var hookRow: MakeItRow?
-        for operation in operations {
-            guard let (inverse, row) = makeItStep(operation, plan: plan, run: run, in: &next) else { continue }
+        for operation in operations where operation.decision != .look || undoGroup?.deferredLook == nil {
+            guard let (inverse, row) = makeItStep(operation, plan: plan, run: run, in: &next, showOriginalLook: series) else { continue }
             if let inverse { run.inverses[operation.id] = inverse }
             if operation.decision == .hook { hookRow = row } else if let row { rows.append(row) }
         }
@@ -882,7 +987,8 @@ extension EditorModel {
 
     /// One pure operation applied to `project`, with how to take it back and its review row; nil for the operations a
     /// later step owns (rewrites, music).
-    private func makeItStep(_ operation: ClipAutopilotOperation, plan: ClipAutopilotPlan, run: MakeItRun, in project: inout Project) -> (MakeItInverse?, MakeItRow?)? {
+    private func makeItStep(_ operation: ClipAutopilotOperation, plan: ClipAutopilotPlan, run: MakeItRun, in project: inout Project,
+                            showOriginalLook: Bool = false, recordLookPick: ((ClipLookPick) -> Void)? = nil) -> (MakeItInverse?, MakeItRow?)? {
         let runClipID = run.clipID
         let words = project.transcript?.words ?? []
         func start(_ ids: [String]) -> Double? { ids.compactMap { id in words.first { $0.id == id }?.start }.min() }
@@ -947,15 +1053,27 @@ extension EditorModel {
             project.share.captions[clipID] = text
             return (.share(clipID: clipID, previous: previous), nil)
         case .look(let clipID, let look):
-            // The clip's look (design.md §6.9), set by the clip controls' own rule in this same step.
-            guard let previous = ClipControlsProject.controls(for: clipID, in: project)?.look,
-                  look.id != .original || previous != .original,
-                  let changed = try? ClipControlsProject.settingLook(look.id, clipId: clipID, in: project) else { return (nil, nil) }
+            // The clip's look from the looks file at Claude's amount, with the Fix measured on the clip's sheet frames when
+            // Claude asked for it (looks spec §9.6), set by the clip controls' own rule in this same step.
+            guard let looks = ClipLookLibrary.app, let preset = looks.look(look.id.rawValue),
+                  let before = ClipControlsProject.controls(for: clipID, in: project) else { return (nil, nil) }
+            let unavailable = plan.lookWasUnavailable
+            let fix = plan.look.fix ? run.frames.flatMap { FrameLightSampling.fix($0.sent.frames, measure: looks.measure) } : nil
+            guard let changed = try? ClipControlsProject.settingLookPreset(id: preset.id, amount: look.amount, fix: fix, clipId: clipID,
+                                                                           in: project, looks: looks),
+                  let after = ClipControlsProject.controls(for: clipID, in: changed) else { return (nil, nil) }
+            let applied = after.colorState != before.colorState
+            guard applied || unavailable || showOriginalLook || preset.id != ClipLook.original.rawValue else { return (nil, nil) }
             project = changed
-            let applied = previous != look.id
-            return (applied ? .look(clipID: clipID, previous: previous) : nil,
-                    MakeItRow(id: operation.id, kind: .choice, text: "Claude chose the \(Self.lookName(look.id)) look", detail: look.reason,
-                              play: clipPlay(clipID, in: project), undoable: applied, change: .look, options: Self.makeItLookOptions(except: look.id)))
+            // Picture's Claude line and ✦ tiles hold the pick for the session (looks spec §9.6).
+            if !unavailable { (recordLookPick ?? { self.looks.picks[clipID] = $0 })(ClipLookPick(look: look, fix: fix)) }
+            let fixLine = fix.map(\.summary).flatMap { $0.isEmpty ? nil : "Fix: " + $0 }
+            return (applied ? .look(clipID: clipID, previous: before.colorState) : nil,
+                    MakeItRow(id: operation.id, kind: .choice,
+                              text: unavailable ? "Claude's look wasn't available; kept as filmed" : "Claude chose " + Self.makeItLookName(preset, amount: look.amount),
+                              detail: [look.reason, fixLine].compactMap { $0?.isEmpty == false ? $0 : nil }.joined(separator: " · "),
+                              play: clipPlay(clipID, in: project), undoable: applied, change: .look,
+                              options: Self.makeItLookOptions(after, alternatives: plan.look.alternatives, looks: looks)))
         case .speed(let clipID, let speed):
             // The whole clip's speed, pitch kept (design.md §6.9), normalised as the Clip section's slider is.
             guard let previous = ClipControlsProject.controls(for: clipID, in: project)?.speed,
@@ -1092,10 +1210,10 @@ extension EditorModel {
         return row
     }
 
-    func makeItVoiceInputs(_ scope: RewriteScope, clipID: String) -> Project {
+    func makeItVoiceInputs(_ scope: RewriteScope, clipID: String) -> VoiceTakeIdentity {
         var inputs = project.voiceTakeIdentity(scope: scope, enclosingClipID: clipID)
-        inputs.voiceLab.segments.removeAll { !$0.enabled }
-        inputs.edits.clips = project.edits.clips.filter { $0.id == clipID }.map { clip in
+        inputs.inputs.voiceLab.segments.removeAll { !$0.enabled }
+        inputs.inputs.edits.clips = project.edits.clips.filter { $0.id == clipID }.map { clip in
             ClipRange(id: clip.id, startWordId: clip.startWordId, endWordId: clip.endWordId, parts: clip.parts, kind: clip.kind)
         }
         return inputs
@@ -1245,7 +1363,7 @@ extension EditorModel {
 
     /// ▶: jumps to the decision and plays.
     func makeItPlay(_ row: MakeItRow) {
-        guard let time = row.play else { return }
+        guard playbackRecordingHold == nil, let time = row.play else { return }
         seek(source: time)
         preview.play(); isPlaying = preview.isPlaying
     }
@@ -1278,10 +1396,48 @@ extension EditorModel {
 
     /// Takes back every decision of `run` still applied, inside the caller's undo group.
     func takeBackMakeIt(_ run: MakeItRun, rows: [String]? = nil) {
-        let ids = rows ?? run.rows.filter { !$0.undone && run.inverses[$0.id] != nil }.map(\.id)
+        let ids = rows ?? makeItAppliedRows(run)
         for id in ids.reversed() { makeItUndo(id, in: run) }
         // Inverses without a row (the post text) go too.
         for (id, inverse) in run.inverses { _ = undoInverse(inverse, clipID: run.clipID, name: "Undo Make it postable"); run.inverses[id] = nil }
+    }
+
+    private func makeItAppliedRows(_ run: MakeItRun) -> [String] {
+        run.rows.filter { !$0.undone && run.inverses[$0.id] != nil }.map(\.id)
+    }
+
+    func makeItPostUndoRenderInputs(_ run: MakeItRun) -> Project {
+        let rows = makeItAppliedRows(run)
+        let rowIDs = Set(rows)
+        let undoOrder = Array(rows.reversed()) + run.inverses.keys.filter { !rowIDs.contains($0) }
+        var snapshot = project
+        for id in undoOrder {
+            guard let inverse = run.inverses[id] else { continue }
+            if case .edits(let commands) = inverse, var state = editState(in: snapshot) {
+                for command in commands {
+                    state = EditReducer.reduce(state, command: command, aiResults: snapshot.ai.results)
+                }
+                snapshot.edits = state.projectEdits
+            } else if let next = undoMakeItRenderChange(inverse, clipID: run.clipID, in: snapshot) {
+                snapshot = next
+            }
+        }
+        return snapshot
+    }
+
+    private func undoMakeItRenderChange(_ inverse: MakeItInverse, clipID: String, in project: Project) -> Project? {
+        switch inverse {
+        case .wholeClip(let record):
+            return removingWholeClip(record, from: project)
+        case .voice(let segments):
+            var next = project
+            let output = VoiceLabOutputScope.clip(clipID)
+            for id in segments { next = (try? VoiceLabEditCommand.setEnabled(segmentID: id, enabled: false).applying(to: next, outputScope: output)) ?? next }
+            return next
+        case .leadIn(let clipID, let previous):
+            return ClipPicture.settingLeadIn(previous, clipID: clipID, in: project)
+        default: return nil
+        }
     }
 
     private func undoInverse(_ inverse: MakeItInverse, clipID: String, name: String) -> Bool {
@@ -1307,18 +1463,15 @@ extension EditorModel {
             guard MusicProject.entry(for: added.clipId, in: project) == added else { return true }
             guard let next = try? MusicProject.setting(previous, clipId: added.clipId, in: project) else { return false }
             replace(next, name: name); return true
-        case .wholeClip(let record):
-            let next = removingWholeClip(record, from: project)
-            guard next != project else { return false }
+        case .wholeClip, .voice:
+            guard let next = undoMakeItRenderChange(inverse, clipID: clipID, in: project), next != project else { return false }
             replace(next, name: name); return true
-        case .voice(let segments):
-            var next = project
-            let output = VoiceLabOutputScope.clip(clipID)
-            for id in segments { next = (try? VoiceLabEditCommand.setEnabled(segmentID: id, enabled: false).applying(to: next, outputScope: output)) ?? next }
-            guard next != project else { return false }
-            replace(next, name: name); return true
+        case .leadIn:
+            guard let next = undoMakeItRenderChange(inverse, clipID: clipID, in: project) else { return false }
+            if next != project { replace(next, name: name) }
+            return true
         case .look(let clipID, let previous):
-            guard let next = try? ClipControlsProject.settingLook(previous, clipId: clipID, in: project) else { return false }
+            guard let next = try? ClipControlsProject.settingColorState(previous, clipId: clipID, in: project) else { return false }
             if next != project { replace(next, name: name) }
             return true
         case .speed(let clipID, let previous):
@@ -1334,10 +1487,6 @@ extension EditorModel {
             var next = project
             next.media.footage.removeAll { $0.id == id }
             if let previous, !next.media.setFootage(previous) { return false }
-            if next != project { replace(next, name: name) }
-            return true
-        case .leadIn(let clipID, let previous):
-            guard let next = ClipPicture.settingLeadIn(previous, clipID: clipID, in: project) else { return false }
             if next != project { replace(next, name: name) }
             return true
         case .reframe(let clipID, let previous, let parts):
@@ -1392,17 +1541,27 @@ extension EditorModel {
         }
     }
 
-    /// A chip on the look or speed row: applies that look or speed to the clip at once, as one undo step (`setLook`,
-    /// `setSpeed`), and the row names the creator's choice. The row's Undo still goes back to the clip before the run.
+    /// A chip on the look or speed row: applies that look, amount or speed to the clip at once, as one undo step
+    /// (`apply(look:)`, `setSpeed`), and the row names the creator's choice. The row's Undo still goes back to the clip
+    /// before the run. "All looks in Picture ›" opens the Picture panel instead.
     func makeItChoose(_ option: String, rowID: String, run: MakeItRun) {
         guard !run.running, let index = run.rows.firstIndex(where: { $0.id == rowID }), !run.rows[index].undone,
               let controls = ClipControlsProject.controls(for: run.clipID, in: project) else { return }
         switch run.rows[index].change {
         case .look:
-            guard let look = ClipLook.allCases.first(where: { Self.lookName($0) == option }), setLook(look, clipID: run.clipID) else { return }
-            if run.inverses[rowID] == nil { run.inverses[rowID] = .look(clipID: run.clipID, previous: controls.look) }
-            run.rows[index].text = "You chose the \(option) look"
-            run.rows[index].options = Self.makeItLookOptions(except: look)
+            if option == Self.makeItAllLooks {
+                run.openChoice = nil
+                self.looks.scrollTarget = ClipLookLibrary.app?.match(controls)?.look.id
+                app.shell.choosePanelJob(.picture, for: self)
+                return
+            }
+            guard let looks = ClipLookLibrary.app,
+                  let choice = Self.makeItLookChoice(option, controls: controls, alternatives: run.plan?.look.alternatives ?? [], looks: looks),
+                  apply(look: ClipAutopilotPlan.Look(id: .init(rawValue: choice.look.id), amount: choice.amount), clipID: run.clipID),
+                  let after = ClipControlsProject.controls(for: run.clipID, in: project) else { return }
+            if run.inverses[rowID] == nil { run.inverses[rowID] = .look(clipID: run.clipID, previous: controls.colorState) }
+            run.rows[index].text = "You chose " + Self.makeItLookName(choice.look, amount: choice.amount)
+            run.rows[index].options = Self.makeItLookOptions(after, alternatives: run.plan?.look.alternatives ?? [], looks: looks)
         case .speed:
             guard let rate = ProjectClipControls.speedPresets.first(where: { ProjectClipControls.speedLabel($0) == option }),
                   setSpeed(rate, clipID: run.clipID) else { return }
@@ -1474,17 +1633,58 @@ extension EditorModel {
         return (carries ? [post] : [hook, post]).filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
-    /// The look row's other choices.
-    static func makeItLookOptions(except look: ClipLook) -> [String] { ClipLook.allCases.filter { $0 != look }.map(lookName) }
+    /// The look row's last chip: it opens the Picture panel, where every look is.
+    static let makeItAllLooks = "All looks in Picture ›"
+    static let makeItLookAmounts = [50, 70, 85, 100]
+
+    /// "Warm Print at 70%", or the label alone at the whole look and for As filmed.
+    static func makeItLookName(_ look: ClipLookPreset, amount: Int) -> String {
+        amount >= 100 || look.id == ClipLook.original.rawValue ? look.label : "\(look.label) at \(amount)%"
+    }
+
+    /// The look row's Change chips (looks spec §9.6), for the look the clip shows now: Claude's alternatives (✦), up to three
+    /// other looks of its category, As filmed, the other amounts of 50, 70, 85 and 100 (not for As filmed), and All looks in
+    /// Picture ›.
+    static func makeItLookOptions(_ controls: ProjectClipControls, alternatives: [ClipAutopilotPlan.LookPresetID], looks: ClipLookLibrary) -> [String] {
+        let current = looks.match(controls)?.look ?? looks.look(ClipLook.original.rawValue)
+        let original = ClipLook.original.rawValue
+        let suggested = alternatives.compactMap { looks.look($0.rawValue) }.filter { !$0.hidden && $0.id != current?.id }
+        let others = looks.visible.filter { look in
+            look.category == current?.category && look.id != current?.id && look.id != original && !suggested.contains { $0.id == look.id }
+        }
+        var options = suggested.map { "✦ " + $0.label } + others.prefix(3).map(\.label)
+        if let current, current.id != original {
+            if !suggested.contains(where: { $0.id == original }) { options.append(looks.look(original)?.label ?? ClipLook.original.label) }
+            let amount = controls.colorGrade?.amount ?? 100
+            options += makeItLookAmounts.filter { $0 != amount }.map { "\($0)%" }
+        }
+        return options + [makeItAllLooks]
+    }
+
+    /// The look and amount a Change chip names: an amount keeps the clip's look; Claude's alternative starts at its planner
+    /// amount (within the plan's limits), any other look at the whole look, as a hand pick does.
+    static func makeItLookChoice(_ option: String, controls: ProjectClipControls, alternatives: [ClipAutopilotPlan.LookPresetID],
+                                 looks: ClipLookLibrary) -> (look: ClipLookPreset, amount: Int)? {
+        if option.hasSuffix("%"), let amount = Int(option.dropLast()), let current = looks.match(controls)?.look { return (current, amount) }
+        let suggested = option.hasPrefix("✦ ")
+        let label = suggested ? String(option.dropFirst(2)) : option
+        guard let look = looks.visible.first(where: { $0.label == label }) else { return nil }
+        guard suggested, alternatives.contains(where: { $0.rawValue == look.id }) else { return (look, 100) }
+        return (look, min(look.strength == .strong ? 85 : 100, max(40, look.plannerAmount)))
+    }
+
+    /// The VoiceOver label of a look chip.
+    static func makeItLookChipLabel(_ option: String) -> String {
+        if option == makeItAllLooks { return "Show all looks in Picture" }
+        if option.hasSuffix("%") { return "Set the look's amount to \(option)" }
+        return "Use the \(option.replacingOccurrences(of: "✦ ", with: "")) look" + (option.hasPrefix("✦ ") ? ", Claude's alternative" : "")
+    }
 
     /// The speed row's other choices: the Clip section's presets.
     static func makeItSpeedOptions(except rate: Double) -> [String] {
         ProjectClipControls.speedPresets.filter { $0 != rate }.map(ProjectClipControls.speedLabel)
     }
 
-    static func lookName(_ id: ClipLook) -> String {
-        switch id { case .original: "original"; case .muted: "muted"; case .warm: "warm"; case .bw: "black and white" }
-    }
 
     /// Under the headline: Claude's finished length and anything the plan flags, or a clip longer than the style allows.
     func makeItLengthNotes(_ run: MakeItRun) -> [String] {
@@ -1524,10 +1724,16 @@ extension EditorModel {
 
     /// Export: one click, in the style's shapes, with the post text (and the music credit) copied beside it.
     func makeItExport(_ run: MakeItRun) {
-        guard canExport, mediaExportable, !exporting else { return }
+        guard canMakeItExport(run) else { return }
         let folder = ExportSelection.folder(project.export.folder ?? app.string("export.folder", fallback: "~/Movies/VoxClip"))
         copyMakeItPostText(run)
         beginExport(targets: [.clip(run.clipID)], folder: folder, aspects: makeItStyle.shapes)
+    }
+
+    static let seriesColourPendingReason = "Wait for the series colour before exporting."
+
+    func canMakeItExport(_ run: MakeItRun) -> Bool {
+        !run.running && !run.seriesColourPending && canExportTarget(.clip(run.clipID)) && mediaExportable && !exporting
     }
 
     /// The review's headline: "Ready to post · 0:46 · score 8/10".
@@ -1551,6 +1757,7 @@ extension EditorModel {
             return "Next: wait, or Stop to keep what's done."
         case .failed: return "Next: try again, or edit the clip yourself."
         case .stopped, .ready:
+            if run.seriesColourPending { return "Next: wait for the series colour before exporting." }
             if exporting { return "Next: wait for the export." }
             if !run.exported.isEmpty { return "Next: paste the post text where you post." }
             return "Next: Export. The post text is copied with it."
@@ -1569,11 +1776,61 @@ extension Array {
 @MainActor final class EditorUndoGroup {
     let name: String
     /// The project before the group's first change since it began or last flushed.
-    var base: Project?
+    var base: EditorUndoSnapshot?
+    var deferredLook: MakeItDeferredLook?
     var ownsEdits = true
     /// An undo or redo landed while it was open.
     var interrupted = false
     init(name: String) { self.name = name }
+}
+
+@MainActor final class MakeItDeferredLook {
+    let clipID: String
+    let before: ClipColorState
+    var readyProject: Project?
+    var after: ClipColorState?
+    var updateReview: (@MainActor (Bool) -> Void)?
+    var hasUndoStep = false
+
+    init(clipID: String, before: ClipColorState) { self.clipID = clipID; self.before = before }
+
+    func isActive(in history: MakeItSeriesLookHistory) -> Bool {
+        !hasUndoStep || history.active.contains { $0 === self }
+    }
+
+    func canReplay(in project: Project) -> Bool { hasColor(before, in: project) }
+
+    func hasColor(_ color: ClipColorState, in project: Project) -> Bool {
+        project.edits.clips.contains { $0.id == clipID && ($0.origin == .manual || $0.selected) }
+            && ClipControlsProject.controls(for: clipID, in: project)?.colorState == color
+    }
+}
+
+/// Snapshots taken after a streamed clip's undo step inherit its final colour, but not over a later hand edit.
+@MainActor final class MakeItSeriesLookHistory {
+    let id = UUID()
+    var active: [MakeItDeferredLook] = []
+}
+
+@MainActor struct EditorUndoSnapshot {
+    let project: Project
+    let seriesID: UUID?
+    let looks: [MakeItDeferredLook]
+    let pendingLooks: [MakeItDeferredLook]
+
+    init(project: Project, history: MakeItSeriesLookHistory?) {
+        self.project = project; seriesID = history?.id; looks = history?.active ?? []
+        pendingLooks = looks.filter { $0.after == nil }
+    }
+
+    var resolved: Project {
+        var result = project
+        for look in pendingLooks {
+            guard let after = look.after, look.canReplay(in: result) else { continue }
+            result = (try? ClipControlsProject.settingColorState(after, clipId: look.clipID, in: result)) ?? result
+        }
+        return result
+    }
 }
 
 extension EditorModel {
@@ -1588,17 +1845,31 @@ extension EditorModel {
         undoGroup = nil
     }
     func flush(_ group: EditorUndoGroup) {
-        guard let base = group.base, base != project else { group.base = nil; return }
+        guard let base = group.base, base.resolved != project else { group.base = nil; return }
         group.base = nil
         // A run ends in a task, outside any event: the step is its own top-level group.
         let opens = undoManager.map { $0.groupingLevel == 0 } ?? false
         if opens { undoManager?.beginUndoGrouping() }
-        undoManager?.registerUndo(withTarget: self) { model in model.replace(base, name: group.name, restoringSnapshot: true) }
-        undoManager?.setActionName(group.name)
+        registerUndo(base, name: group.name)
         if opens { undoManager?.endUndoGrouping() }
         #if DEBUG
         undoSteps += 1
         #endif
+    }
+
+    func registerUndo(_ snapshot: EditorUndoSnapshot, name: String, restoresRecordingScope: Bool = false) {
+        undoManager?.registerUndo(withTarget: self) { model in
+            model.replace(snapshot.resolved, name: name, restoringSnapshot: true, restoresRecordingScope: restoresRecordingScope)
+            if let history = model.seriesLookHistory {
+                let restored = snapshot.seriesID == history.id ? snapshot.looks : []
+                for look in history.active where !restored.contains(where: { $0 === look }) { look.updateReview?(false) }
+                history.active = restored
+                for look in restored {
+                    if let after = look.after { look.updateReview?(look.hasColor(after, in: model.project)) }
+                }
+            }
+        }
+        undoManager?.setActionName(name)
     }
 }
 

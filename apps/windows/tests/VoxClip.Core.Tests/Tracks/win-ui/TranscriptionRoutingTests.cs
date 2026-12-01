@@ -189,13 +189,16 @@ public sealed class TranscriptionRoutingTests
         var run = dialog[start..];
         Ordered(run, "var route = retry is null && local ? await Route(null) : null;",
             "if (route is { Plan: null, Detector: null }) { ShowRoute(route); return; }", "if (retry is null && !local)",
-            "if (retry is not null)", "var aligned = await retry.FinishAsync(token);", "await ReceiveAsync(aligned);", "return;",
+            "if (retry is not null)", "var aligned = await retry.FinishAsync(token);", "await ReceiveAsync(aligned, token);", "return;",
             "ExtractAudioAsync", "App.Services.DetectLanguageAsync", "service.TranscribeAsync");
         var receive = dialog.Split("private async Task ReceiveAsync", StringSplitOptions.None)[1];
-        Ordered(receive, "await RecordingTranscriptCache.WriteAsync", "if (!baseline.IsCurrent) return;", "model.SetTranscript(transcript)", "await receiveRecording(transcript)");
+        Ordered(receive, "await RecordingTranscriptCache.WriteAsync", "if (!baseline.IsCurrent) return;", "model.SetTranscript(transcript)", "await receiveRecording(transcript, ct)");
         // The local engine runs only its routed plan and never falls through to ElevenLabs.
         Ordered(run, "var plan = local ? route?.Plan ?? throw new InvalidOperationException(", ": new TranscriptionPlan(TranscriptEngine.Elevenlabs,",
-            "var request = new TranscriptionRequest(plan, audio.Audio, source.ContentKey)", "service.TranscribeAsync(request,");
+            "var request = new TranscriptionRequest(plan, audio.Audio, analysisKey)", "service.TranscribeAsync(request,");
+        // A DJI preview keys only its own audio analysis; the transcript is still cached under the original (issue #33).
+        Assert.Contains("var analysisKey = preview?.Key ?? source.ContentKey;", run);
+        Assert.Contains("await RecordingTranscriptCache.WriteAsync(Source.ContentKey, transcript);", dialog);
         Assert.DoesNotContain("route?.Plan ?? new TranscriptionPlan(TranscriptEngine.Elevenlabs", run);
         var settings = System.Xml.Linq.XDocument.Load(Path.Combine(AppRoot, "SettingsWindow.xaml"));
         Assert.Contains(settings.Descendants().Select(element => (string?)element.Attribute("Tag")), tag => tag == SettingsSections.LocalModels);

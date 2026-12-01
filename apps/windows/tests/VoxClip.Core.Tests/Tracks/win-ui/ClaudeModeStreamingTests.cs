@@ -1,6 +1,7 @@
 #if WIN_UI_TESTS
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Autopilot;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Settings;
 using Xunit;
@@ -19,7 +20,8 @@ public sealed class ClaudeModeStreamingTests
     private static ClipAutopilotPlan PlanFor(WordSpan span, int index) => Plan(span.Start, span.End, 9 - index) with
     {
         Corrections = [], Zooms = [], Questions = [], Cuts = [new(span.Start + 1, span.Start + 1, ClipAutopilotCutKind.Filler, "um")],
-        Rewrites = [new(span.Start + 3, span.Start + 4, "much clearer", "a stumble")]
+        Rewrites = [new(span.Start + 3, span.Start + 4, "much clearer", "a stumble")],
+        ClipLookChoice = new("goldenHour", "The early light") { Amount = 80 }
     };
 
     /// <summary>A planner that reports each clip as the test's <paramref name="script"/> says, as the live service does.</summary>
@@ -134,6 +136,273 @@ public sealed class ClaudeModeStreamingTests
         Assert.Equal([MakeItPhase.Ready, MakeItPhase.Stopped, MakeItPhase.Stopped], editor.ClaudeModeRuns.Select(run => run.Phase));
         Assert.Contains("w21", editor.State!.CutWordIds);
         Assert.DoesNotContain("w61", editor.State.CutWordIds);
+        AssertReadyColour(editor, editor.ClaudeModeRuns[0]);
+        editor.Undo();
+        Assert.DoesNotContain("w21", editor.State.CutWordIds);
+        Assert.Null(ClipControlsProject.Controls(editor.ClaudeModeRuns[0].ClipId, editor.Project)?.ColorGrade);
+    }
+
+    [Fact]
+    public async Task APlannerAbortFinishesTheReadyClipsColour()
+    {
+        var abort = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (editor, claude, _) = Streaming(async (plans, progress, ct) =>
+        {
+            Ready(progress, plans, 0);
+            await abort.Task.WaitAsync(ct);
+            throw new IOException("Planner aborted.");
+        });
+        await StartAsync(editor, claude);
+        await When(editor, () => editor.ClaudeModeRuns is [{ Phase: MakeItPhase.Ready }, ..]);
+        abort.SetResult();
+        await editor.ClaudeMode.WaitAsync();
+        Assert.Equal([MakeItPhase.Ready, MakeItPhase.Failed, MakeItPhase.Failed], editor.ClaudeModeRuns.Select(run => run.Phase));
+        AssertReadyColour(editor, editor.ClaudeModeRuns[0]);
+        editor.Undo();
+        Assert.DoesNotContain("w21", editor.State!.CutWordIds);
+        Assert.Null(ClipControlsProject.Controls(editor.ClaudeModeRuns[0].ClipId, editor.Project)?.ColorGrade);
+    }
+
+    [Fact]
+    public async Task AStreamedReviewWaitsForColourBeforeExporting()
+    {
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (editor, claude, stub) = Streaming(async (plans, progress, ct) =>
+        {
+            Ready(progress, plans, 0);
+            await finish.Task.WaitAsync(ct);
+            Ready(progress, plans, 1);
+            Ready(progress, plans, 2);
+        });
+        try
+        {
+            await StartAsync(editor, claude);
+            await When(editor, () => editor.ClaudeModeRuns is [{ Phase: MakeItPhase.Ready }, ..]);
+            var run = editor.ClaudeModeRuns[0];
+            Assert.False(editor.CanClaudeExportAll);
+            Assert.Equal("Next: wait for the series colour before exporting.", EditorViewModel.MakeItNextStep(run));
+            Assert.False(await editor.MakeItExportAsync(run));
+            Assert.Empty(stub.Exports);
+            finish.SetResult();
+            await editor.ClaudeMode.WaitAsync();
+            Assert.True(editor.CanClaudeExportAll);
+            Assert.True(await editor.MakeItExportAsync(run));
+        }
+        finally
+        {
+            finish.TrySetResult();
+            await editor.ClaudeMode.WaitAsync();
+            if (Directory.Exists(stub.ExportFolder)) Directory.Delete(stub.ExportFolder, true);
+        }
+    }
+
+    [Fact]
+    public async Task RemovingAStreamedClipLeavesOnlyTheOtherClipsReady()
+    {
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (editor, claude, _) = Streaming(async (plans, progress, ct) =>
+        {
+            Ready(progress, plans, 0);
+            await finish.Task.WaitAsync(ct);
+            Ready(progress, plans, 1);
+            Ready(progress, plans, 2);
+        });
+        await StartAsync(editor, claude);
+        await When(editor, () => editor.ClaudeModeRuns is [{ Phase: MakeItPhase.Ready }, ..]);
+        var id = editor.ClaudeModeRuns[0].ClipId;
+        Assert.True(editor.Remove(id));
+        finish.SetResult();
+        await editor.ClaudeMode.WaitAsync();
+        Assert.DoesNotContain(editor.Project.Edits.Clips, clip => clip.Id == id);
+        AssertReadyColour(editor, editor.ClaudeModeRuns[1]);
+        Assert.Equal(editor.ClaudeModeRuns.Skip(1).Select(run => run.ClipId), editor.ClaudeModeReady.Select(run => run.ClipId));
+        Assert.True(editor.CanClaudeExportAll);
+        editor.ReviewClaudeMode();
+        Assert.Equal(editor.ClaudeModeRuns[1].ClipId, editor.MakeIt.ShownClipId);
+    }
+
+    [Fact]
+    public async Task ReviewRetargetsAnOpenPanelAfterItsClipIsRemoved()
+    {
+        var (editor, claude, _) = Streaming((plans, progress, _) =>
+        {
+            for (var index = 0; index < plans.Count; index++) Ready(progress, plans, index);
+            return Task.CompletedTask;
+        });
+        await StartAsync(editor, claude);
+        await editor.ClaudeMode.WaitAsync();
+        editor.ReviewClaudeMode();
+
+        string? panelHeadline = null;
+        void RenderPanel() => panelHeadline = editor.MakeIt.Shown is { } shown ? editor.MakeItHeadline(shown) : null;
+        RenderPanel();
+        editor.MakeItChanged += (_, _) => RenderPanel();
+        Assert.EndsWith("score 9/10", panelHeadline);
+        Assert.True(editor.Remove(editor.ClaudeModeReady[0].ClipId));
+        editor.ReviewClaudeMode();
+        Assert.EndsWith("score 8/10", panelHeadline);
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 1)]
+    [InlineData(2, 2)]
+    public async Task StopOnlyFinishesColourForReadyClipsStillKept(int readyCount, int undoCount)
+    {
+        var (editor, claude, _) = Streaming(async (plans, progress, ct) =>
+        {
+            var choices = plans.ToArray();
+            choices[1] = choices[1] with { ClipLookChoice = new("warmPrint", "The film look") { Amount = 85 } };
+            if (readyCount == 2) Ready(progress, choices, 1);
+            Ready(progress, choices, 0);
+            await Task.Delay(Timeout.Infinite, ct);
+        });
+        await StartAsync(editor, claude);
+        await When(editor, () => editor.ClaudeModeRuns.Count(run => run.Phase == MakeItPhase.Ready) == readyCount);
+        var best = editor.ClaudeModeRuns[0];
+        var retained = editor.ClaudeModeRuns[1];
+        for (var step = 0; step < undoCount; step++) editor.Undo();
+        Assert.Contains(editor.SuggestedClips, clip => clip.Id == best.ClipId);
+        editor.StopClaudeMode();
+        await editor.ClaudeMode.WaitAsync();
+
+        Assert.Null(ClipControlsProject.Controls(best.ClipId, editor.Project)?.ColorGrade);
+        Assert.DoesNotContain(best.Rows, row => row.Change == MakeItChange.Look);
+        var retainedReady = readyCount > undoCount;
+        Assert.Equal(retainedReady ? "warmPrint" : null, ClipControlsProject.Controls(retained.ClipId, editor.Project)?.ColorGrade?.Preset);
+        Assert.Equal(retainedReady ? "Claude chose Warm Print at 85%" : null, retained.Rows.SingleOrDefault(row => row.Change == MakeItChange.Look)?.Text);
+        Assert.Equal(retainedReady ? new[] { retained.ClipId } : [], editor.ClaudeModeReady.Select(run => run.ClipId));
+        Assert.True(editor.CanRedo);
+        if (!retainedReady)
+        {
+            editor.Redo();
+            Assert.Null(ClipControlsProject.Controls(best.ClipId, editor.Project)?.ColorGrade);
+            Assert.Null(ClipControlsProject.Controls(retained.ClipId, editor.Project)?.ColorGrade);
+        }
+    }
+
+    [Fact]
+    public async Task RedoingAnUndoneStreamedClipRestoresItsAssembledColourAndReview()
+    {
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (editor, claude, _) = Streaming(async (plans, progress, ct) =>
+        {
+            Ready(progress, plans, 0);
+            await finish.Task.WaitAsync(ct);
+        }, series: plans => new([plans[0]], [], []));
+        await StartAsync(editor, claude);
+        await When(editor, () => editor.ClaudeModeRuns is [{ Phase: MakeItPhase.Ready }, ..]);
+        var run = editor.ClaudeModeRuns[0];
+        editor.Undo();
+        finish.SetResult();
+        await editor.ClaudeMode.WaitAsync();
+        Assert.Contains(editor.SuggestedClips, clip => clip.Id == run.ClipId);
+        Assert.DoesNotContain("w21", editor.State!.CutWordIds);
+        Assert.Null(ClipControlsProject.Controls(run.ClipId, editor.Project)?.ColorGrade);
+        Assert.DoesNotContain(run.Rows, row => row.Change == MakeItChange.Look);
+        Assert.Equal("Make it postable", editor.RedoActionName);
+
+        editor.Redo();
+        Assert.Contains(editor.KeptClips, clip => clip.Id == run.ClipId);
+        Assert.Contains("w21", editor.State!.CutWordIds);
+        AssertReadyColour(editor, run);
+        var row = Assert.Single(run.Rows, item => item.Change == MakeItChange.Look);
+        Assert.True(run.Inverses.ContainsKey(row.Id));
+        Assert.Equal(8, editor.Project.SchemaVersion);
+        Assert.False(editor.CanRedo);
+        editor.Undo();
+        Assert.Contains(editor.SuggestedClips, clip => clip.Id == run.ClipId);
+        Assert.Null(ClipControlsProject.Controls(run.ClipId, editor.Project)?.ColorGrade);
+        Assert.DoesNotContain(run.Rows, item => item.Change == MakeItChange.Look);
+        Assert.False(run.Inverses.ContainsKey(row.Id));
+        editor.Redo();
+        AssertReadyColour(editor, run);
+        Assert.True(run.Inverses.ContainsKey(row.Id));
+    }
+
+    [Fact]
+    public async Task UndoingAHandLookRestoresTheSeriesColourAndReview()
+    {
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (editor, claude, stub) = Streaming(async (plans, progress, ct) =>
+        {
+            Ready(progress, plans, 0);
+            await finish.Task.WaitAsync(ct);
+        }, series: plans => new([plans[0]], [], []));
+        editor.Picture.Services = new(stub.Looks);
+        await StartAsync(editor, claude);
+        await When(editor, () => editor.ClaudeModeRuns is [{ Phase: MakeItPhase.Ready }, ..]);
+        var run = editor.ClaudeModeRuns[0];
+        Assert.True(run.SeriesColourPending);
+        var applied = editor.Picture.Apply("warmPrint");
+        finish.SetResult();
+        await editor.ClaudeMode.WaitAsync();
+        Assert.Equal(PictureApplyOutcome.Applied, applied);
+        Assert.Equal("warmPrint", ClipControlsProject.Controls(run.ClipId, editor.Project)?.ColorGrade?.Preset);
+        Assert.DoesNotContain(run.Rows, row => row.Change == MakeItChange.Look);
+        editor.Undo();
+        AssertReadyColour(editor, run);
+        editor.Redo();
+        Assert.Equal("warmPrint", ClipControlsProject.Controls(run.ClipId, editor.Project)?.ColorGrade?.Preset);
+        Assert.DoesNotContain(run.Rows, row => row.Change == MakeItChange.Look);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FinishedCardDoesNotOfferReviewWithoutATarget(bool remove)
+    {
+        var (editor, claude, _) = Streaming((plans, progress, _) =>
+        {
+            Ready(progress, plans, 0);
+            return Task.CompletedTask;
+        }, series: plans => new([plans[0]], [], []));
+        await StartAsync(editor, claude);
+        await editor.ClaudeMode.WaitAsync();
+        var ready = Assert.Single(editor.ClaudeModeReady);
+        if (remove) Assert.True(editor.Remove(ready.ClipId));
+        else editor.Undo();
+        Assert.Empty(editor.ClaudeModeReady);
+        Assert.Equal("No ready clips to review.", editor.ClaudeModeReviewUnavailable);
+        Assert.Equal("Next: ✦ Make it postable on a clip.", editor.ClaudeModeNextStep);
+
+        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.App");
+        var card = File.ReadAllText(Path.Combine(app, "Controls", "ClaudeModeCard.cs"));
+        Assert.Contains("var unavailable = editor.ClaudeModeReviewUnavailable;", card);
+        Assert.Contains("review.IsEnabled = unavailable is null;", card);
+        Assert.Contains("if (unavailable is not null) AutomationProperties.SetHelpText(review, unavailable);", card);
+
+        editor.MakeIt.ShownClipId = null;
+        editor.ReviewClaudeMode();
+        Assert.Null(editor.MakeIt.Shown);
+    }
+
+    [Fact]
+    public async Task RedoingAStreamedClipsRemovalDoesNotReplayItsColour()
+    {
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var (editor, claude, _) = Streaming(async (plans, progress, ct) =>
+        {
+            Ready(progress, plans, 0);
+            await finish.Task.WaitAsync(ct);
+        }, series: plans => new([plans[0]], [], []));
+        await StartAsync(editor, claude);
+        await When(editor, () => editor.ClaudeModeRuns is [{ Phase: MakeItPhase.Ready }, ..]);
+        var run = editor.ClaudeModeRuns[0];
+        Assert.True(editor.Remove(run.ClipId));
+        editor.Undo();
+        finish.SetResult();
+        await editor.ClaudeMode.WaitAsync();
+        AssertReadyColour(editor, run);
+        editor.Redo();
+        Assert.DoesNotContain(editor.Project.Edits.Clips, clip => clip.Id == run.ClipId);
+    }
+
+    private static void AssertReadyColour(EditorViewModel editor, MakeItRun run)
+    {
+        Assert.Equal(MakeItPhase.Ready, run.Phase);
+        Assert.Equal("Claude chose Golden Hour at 80%", Assert.Single(run.Rows, row => row.Change == MakeItChange.Look).Text);
+        Assert.Equal("goldenHour", ClipControlsProject.Controls(run.ClipId, editor.Project)?.ColorGrade?.Preset);
     }
 
     [Fact]

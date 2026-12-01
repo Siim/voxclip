@@ -24,12 +24,23 @@ public sealed record SavedRewriteProposal(string Inputs, string Instruction, IRe
     public string ProjectId { get; init; } = "";
     /// <summary>The full take, a clip, or a selection with its enclosing clip.</summary>
     public string Scope { get; init; } = "";
+    /// <summary>Links an unpaid draft to a paid checkpoint for the same proposal, not just the same scope.</summary>
+    public Guid? DraftId { get; init; }
+    /// <summary>Whether the creator edited the proposal's wording.</summary>
+    public bool? Edited { get; init; }
+    /// <summary>Typed wording anchored to surviving changes after a partial finish.</summary>
+    public IReadOnlyList<SavedRewritePhraseWording>? OwnWordsByPhrase { get; init; }
     /// <summary>When the creator last changed the saved review or its paid work.</summary>
     public DateTimeOffset SavedAt { get; init; }
 }
 
+/// <summary>Typed wording for one surviving phrase in a rebased draft.</summary>
+/// <param name="Ordinals">The one-based ordinals of the phrase's changes in the draft.</param>
+/// <param name="Text">The creator's typed wording.</param>
+public sealed record SavedRewritePhraseWording(IReadOnlyList<int> Ordinals, string Text);
+
 /// <summary>The local, per-scope Rewrite checkpoint. Mismatched inputs are left intact so Undo can make them current again.</summary>
-public sealed class SavedRewriteProposalStore(string paidRoot, string projectId, RewriteScope scope, string? enclosingClipId)
+public sealed class SavedRewriteProposalStore(string paidRoot, string projectId, RewriteScope scope, string? enclosingClipId, bool draft = false)
 {
     internal const string Schema = "voxclip-rewrite-proposal/1";
     private const string Folder = "rewrite";
@@ -43,7 +54,8 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
     private string? lastShape;
     private string Scope => scope.ClipId is { } clip ? "clip:" + clip : scope.First is { } first && scope.Last is { } last
         ? FormattableString.Invariant($"selection:{first}-{last}:{enclosingClipId}") : "full";
-    private string? PathFor => ValidId(projectId) ? Path.Combine(paidRoot, projectId, Folder, Hash(Scope) + ".json") : null;
+    private const string DraftSuffix = ".draft";
+    private string? PathFor => ValidId(projectId) ? Path.Combine(paidRoot, projectId, Folder, Hash(Scope) + (draft ? DraftSuffix : ".json")) : null;
 
     /// <summary>Hashes the existing shared Rewrite identity after the project has gone through its save/load wire form.</summary>
     public string Inputs(ProjectDocument project)
@@ -54,10 +66,10 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
     }
 
     /// <summary>Reads a still-current review. An out-of-date scope or edit does not consume the sidecar.</summary>
-    public SavedRewriteProposal? Load(ProjectDocument project, DateTimeOffset now)
+    public SavedRewriteProposal? Load(ProjectDocument project, DateTimeOffset now, bool includeSetAside = false)
     {
         if (PathFor is not { } path || project.Id != projectId || Read(path, now) is not { } record || record.ProjectId != projectId ||
-            record.Scope != Scope || record.Inputs != Inputs(project)) return null;
+            record.Scope != Scope || !(draft && includeSetAside) && record.Inputs != Inputs(project)) return null;
         lastShape = Encode(record with { SavedAt = default });
         return record;
     }
@@ -111,7 +123,7 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
                     foreach (var file in Directory.EnumerateFiles(folder))
                     {
                         if (IsLink(file)) continue;
-                        if (file.EndsWith(".json", StringComparison.Ordinal)) Read(file, now);
+                        if (file.EndsWith(".json", StringComparison.Ordinal) || file.EndsWith(DraftSuffix, StringComparison.Ordinal)) Read(file, now);
                         else if (Path.GetFileName(file).StartsWith('.') && (file.EndsWith(".tmp", StringComparison.Ordinal) || file.EndsWith(".tmp.bak", StringComparison.Ordinal)) &&
                             now - File.GetLastWriteTimeUtc(file) >= TimeSpan.FromHours(1)) File.Delete(file);
                     }
@@ -120,6 +132,35 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
             }
         }
         catch (Exception error) when (IoFailure(error)) { }
+    }
+
+    /// <summary>The scopes ("full", "clip:{id}" or "selection:{first}-{last}:{clip}") of this project's saved proposals that hold paid
+    /// takes and are within their lifetime. Read without changing anything: an unreadable or expired record stays for
+    /// <see cref="Load"/> and <see cref="SweepStale"/> to settle. The editors' cut edge freeze reads it (editing §5.10).</summary>
+    public static IReadOnlyList<string> PaidScopes(string paidRoot, string projectId, DateTimeOffset now)
+    {
+        var scopes = new List<string>();
+        if (!ValidId(projectId)) return scopes;
+        var folder = Path.Combine(paidRoot, projectId, Folder);
+        try
+        {
+            if (!Directory.Exists(folder) || Links(folder)) return scopes;
+            VoiceConsentPrivacy.Validate(folder, true);
+            foreach (var file in Directory.EnumerateFiles(folder, "*.json").Order(StringComparer.Ordinal))
+            {
+                if (Path.GetFileName(file).StartsWith('.') || IsLink(file)) continue;
+                try
+                {
+                    VoiceConsentPrivacy.Validate(file, false);
+                    using var stream = File.OpenRead(file);
+                    if (JsonSerializer.Deserialize(stream, Context.SavedRewriteProposal) is { Schema: Schema, PatchTakes: > 0, Scope: { Length: > 0 } scope } record &&
+                        record.ProjectId == projectId && now - record.SavedAt < Lifetime) scopes.Add(scope);
+                }
+                catch (Exception error) when (error is JsonException || IoFailure(error)) { }
+            }
+        }
+        catch (Exception error) when (IoFailure(error)) { }
+        return scopes;
     }
 
     private static SavedRewriteProposal? Read(string path, DateTimeOffset now)
@@ -133,8 +174,9 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
             {
                 using var stream = File.OpenRead(path);
                 var record = JsonSerializer.Deserialize(stream, Context.SavedRewriteProposal);
-                if (record is { Schema: Schema, Instruction: not null, Changes.Count: > 0, PatchTakes: > 0, PatchRequests: not null, Kept: not null, PricedAnyway: not null } &&
-                    now - record.SavedAt < Lifetime && record.Changes.All(change => change is
+                if (record is { Schema: Schema, Instruction: not null, Changes.Count: > 0, PatchRequests: not null, Kept: not null, PricedAnyway: not null } &&
+                    (path.EndsWith(DraftSuffix, StringComparison.Ordinal) ? record.PatchTakes == 0 : record.PatchTakes > 0 && now - record.SavedAt < Lifetime) &&
+                    record.Changes.All(change => change is
                     { Hunk.SourceWordIds: not null, Hunk.NewTokens: not null, Hunk.CorrectedTexts: not null, Hunk.AbsorbedItemIds: not null,
                         Hunk.BridgeWordIds: not null, Hunk.AudioTags: not null, Lines: not null, Reasons: not null, State: "pending" or "kept" or "excluded" })) return record;
             }

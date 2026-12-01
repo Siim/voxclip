@@ -261,14 +261,33 @@ public static class HarnessTools
     private static async Task<HarnessResult> FramesAsync(ClipProject project, JsonElement arguments, string? projectPath,
         Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames, CancellationToken ct)
     {
-        var source = project.Media.Source;
+        const string invalidTime = "Give one to four project times inside a recording.";
         if (!arguments.TryGetProperty("times", out var requested) || requested.ValueKind != JsonValueKind.Array ||
-            requested.GetArrayLength() is < 1 or > 4 || requested.EnumerateArray().Any(time => time.ValueKind != JsonValueKind.Number ||
-                !(time.GetDouble() >= 0 && time.GetDouble() < source.DurationSeconds)))
-            throw new HarnessException("Give one to four source times inside the video.");
-        var mediaPath = await ResolveSourceAsync(source, projectPath, ct).ConfigureAwait(false);
-        var frames = (decodeFrames ?? throw new HarnessException("Preview frames aren’t available in this host."))(
-            mediaPath, requested.EnumerateArray().Select(time => time.GetDouble()).ToArray(), ct);
+            requested.GetArrayLength() is < 1 or > 4)
+            throw new HarnessException(invalidTime);
+        var clock = ProjectClock.Build(project);
+        var rate = (double)clock.SampleRate;
+        var targets = requested.EnumerateArray().Select((item, index) =>
+        {
+            if (item.ValueKind != JsonValueKind.Number) throw new HarnessException(invalidTime);
+            var time = item.GetDouble();
+            var region = clock.Regions.FirstOrDefault(region => region.OffsetSamples / rate <= time && time < region.EndSample / rate)
+                ?? throw new HarnessException(invalidTime);
+            return (Index: index, Time: time, region.Key, Offset: region.OffsetSamples / rate);
+        }).ToArray();
+        if (decodeFrames is null) throw new HarnessException("Preview frames aren’t available in this host.");
+        var indexedFrames = new List<(int Index, HarnessFrame Frame)>(targets.Length);
+        foreach (var group in targets.GroupBy(target => target.Key, StringComparer.Ordinal))
+        {
+            var source = project.Media.Source.ContentKey == group.Key ? project.Media.Source :
+                project.Media.AdditionalSources?.FirstOrDefault(source => source.ContentKey == group.Key);
+            if (source is null) throw new HarnessException("The project's source video is missing. Relink it in VoxClip.");
+            var mediaPath = await ResolveSourceAsync(source, projectPath, ct).ConfigureAwait(false);
+            var decoded = decodeFrames(mediaPath, group.Select(target => target.Time - target.Offset).ToArray(), ct);
+            indexedFrames.AddRange(group.Zip(decoded, (target, frame) =>
+                (target.Index, new HarnessFrame(target.Time, target.Offset + frame.Actual, frame.Jpeg))));
+        }
+        var frames = indexedFrames.OrderBy(item => item.Index).Select(item => item.Frame).ToArray();
         return new(new { frames = frames.Select(frame => new { frame.Requested, frame.Actual }).ToArray() }, frames);
     }
 

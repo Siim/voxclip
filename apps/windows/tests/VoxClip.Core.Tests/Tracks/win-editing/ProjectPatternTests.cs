@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
@@ -40,9 +39,10 @@ public sealed class ProjectPatternTests
         if (accepted) ProjectValidation.Validate(project.ToJsonString());
         else
         {
-            // A rejected value inside a list or map names its path as an unreadable project; elsewhere it stays a schema error.
-            var error = Record.Exception(() => ProjectValidation.Validate(project.ToJsonString()));
-            Assert.True(error is JsonException or VoxClipException { Code: VoxClipErrorCode.ProjectUnreadable }, error?.GetType().Name);
+            var error = Assert.Throws<VoxClipException>(() => ProjectValidation.Validate(project.ToJsonString()));
+            var field = path == "edits/cutPauseIds" ? $"{path}/0" : path;
+            Assert.Equal(VoxClipErrorCode.ProjectUnreadable, error.Code);
+            Assert.Equal($"{field}: invalid value", error.Message);
         }
     }
 
@@ -90,6 +90,21 @@ public sealed class ProjectPatternTests
         var error = await Assert.ThrowsAsync<VoxClipException>(() => new ProjectStore().LoadAsync(file, TestContext.Current.CancellationToken));
         Assert.Equal(VoxClipErrorCode.ProjectUnreadable, error.Code);
         Assert.Equal(json, await File.ReadAllTextAsync(file, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public void InvalidCaptionPickNamesTheMapEntryField()
+    {
+        var project = TestStorage.ProjectJson();
+        project["clipStyle"] = new JsonObject
+        {
+            ["preset"] = "auto", ["captions"] = "auto", ["music"] = "auto", ["maxLengthSec"] = 60,
+            ["shapes"] = new JsonArray("9:16"), ["rewording"] = "off",
+            ["captionPicks"] = new JsonObject { ["clip-1"] = new JsonObject { ["styleId"] = "private style", ["reason"] = "" } }
+        };
+        var error = Assert.Throws<VoxClipException>(() => ProjectSerialization.Deserialize(project.ToJsonString()));
+        Assert.Equal(VoxClipErrorCode.ProjectUnreadable, error.Code);
+        Assert.Equal("clipStyle/captionPicks/clip-1/styleId: invalid value", error.Message);
     }
 
     [Fact]

@@ -51,14 +51,14 @@
                     </ContentControl.KeyboardAccelerators>
                     <ContentControl.ContextFlyout>
                         <MenuFlyout>
-                            <MenuFlyoutItem Text="{x:Bind MakeItName, Mode=OneWay}" Tag="{x:Bind ClipId}" Click="MakeItClipClicked" Visibility="{x:Bind CanMakeIt, Mode=OneWay}"/>
-                            <MenuFlyoutItem Text="{x:Bind RewriteName, Mode=OneWay}" Tag="{x:Bind ClipId}" Click="RewriteClipClicked" IsEnabled="{x:Bind CanRewrite, Mode=OneWay}" Visibility="{x:Bind ShowsRewrite, Mode=OneWay}"/>
+                            <MenuFlyoutItem Text="{x:Bind MakeItName, Mode=OneWay}" Tag="{x:Bind ClipId}" Click="MakeItClipClicked" Visibility="{x:Bind ShowsMakeIt, Mode=OneWay}" IsEnabled="{x:Bind CanMakeIt, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RecordingActionReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingActionReason, Mode=OneWay}"/>
+                            <MenuFlyoutItem Text="{x:Bind RewriteName, Mode=OneWay}" Tag="{x:Bind ClipId}" Click="RewriteClipClicked" IsEnabled="{x:Bind CanRewrite, Mode=OneWay}" Visibility="{x:Bind ShowsRewrite, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RecordingVoiceReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingVoiceReason, Mode=OneWay}"/>
                             <MenuFlyoutSubItem Text="✦ Rewrite as" Tag="{x:Bind ClipId}" Visibility="{x:Bind ShowsRewrite, Mode=OneWay}" AutomationProperties.AutomationId="Clip.RewriteAs"/>
                             <MenuFlyoutItem Text="Ask Claude…" Tag="{x:Bind ClipId}" Click="AskClaudeClipClicked" Visibility="{x:Bind CanAskClaude, Mode=OneWay}" AutomationProperties.AutomationId="Clip.AskClaude"/>
                             <!-- On Home the project's rows only navigate: the commands that act on the hidden editor are disabled. -->
                             <MenuFlyoutItem Text="Captions" Tag="{x:Bind ClipId}" Click="CaptionsClipClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Find more clips" Tag="{x:Bind ClipId}" Click="FindMoreClipsClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
-                            <MenuFlyoutItem Text="Export clip…" Tag="{x:Bind ClipId}" Click="ExportClipClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
+                            <MenuFlyoutItem Text="Export clip…" Tag="{x:Bind ClipId}" Click="ExportClipClicked" IsEnabled="{x:Bind CanExportClip, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RecordingActionReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingActionReason, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Rename…" KeyboardAcceleratorTextOverride="F2" Tag="{x:Bind ClipId}" Click="RenameClipClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Copy text" Tag="{x:Bind ClipId}" Click="CopyClipTextClicked"/>
                             <MenuFlyoutSeparator/>
@@ -85,7 +85,7 @@
                                 <TextBlock Grid.Column="2" Text="{x:Bind MetaTime, Mode=OneWay}" FontFamily="{StaticResource VcMonoFontFamily}" FontSize="12" Foreground="{ThemeResource VcTextSecondaryBrush}" VerticalAlignment="Center" Visibility="{x:Bind ShowsDuration, Mode=OneWay}"/>
                                 <StackPanel Grid.Column="{x:Bind ActionsColumn, Mode=OneWay}" Orientation="Horizontal" Spacing="2" Visibility="{x:Bind ShowsActions, Mode=OneWay}">
                                     <Button Width="32" Height="32" Padding="0" Style="{ThemeResource SubtleButtonStyle}" IsTabStop="False" Tag="{x:Bind ClipId}" Click="MakeItClipClicked" Tapped="RowButtonTapped"
-                                        Visibility="{x:Bind CanMakeIt, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind MakeItName, Mode=OneWay}" AutomationProperties.Name="{x:Bind MakeItName, Mode=OneWay}"><TextBlock Text="✦" FontSize="14"/></Button>
+                                        Visibility="{x:Bind ShowsMakeIt, Mode=OneWay}" IsEnabled="{x:Bind CanMakeIt, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind MakeItHint, Mode=OneWay}" AutomationProperties.Name="{x:Bind MakeItName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingActionReason, Mode=OneWay}"><TextBlock Text="✦" FontSize="14"/></Button>
                                     <Button Width="32" Height="32" Padding="0" Style="{ThemeResource SubtleButtonStyle}" IsTabStop="False" Click="MoreClipClicked" Tapped="RowButtonTapped"
                                         ToolTipService.ToolTip="More" AutomationProperties.Name="More"><FontIcon Glyph="&#xE712;" FontSize="14"/></Button>
                                 </StackPanel>
@@ -101,7 +101,7 @@
                     <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <TextBlock Text="{x:Bind Title, Mode=OneWay}" VerticalAlignment="Center"/>
-                        <HyperlinkButton Grid.Column="1" Content="{x:Bind MakeTopName, Mode=OneWay}" Height="32" Padding="6,0" Click="MakeTopPostableClicked" Visibility="{x:Bind ShowsMakeTop, Mode=OneWay}" AutomationProperties.Name="{x:Bind MakeTopName, Mode=OneWay}"/>
+                        <HyperlinkButton Grid.Column="1" Content="{x:Bind MakeTopName, Mode=OneWay}" Height="32" Padding="6,0" Click="MakeTopPostableClicked" Visibility="{x:Bind ShowsMakeTop, Mode=OneWay}" IsEnabled="{x:Bind CanMakeIt, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RecordingActionReason, Mode=OneWay}" AutomationProperties.Name="{x:Bind MakeTopName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingActionReason, Mode=OneWay}"/>
                         <HyperlinkButton Grid.Column="2" Content="Keep all" Height="32" Padding="6,0" Click="KeepAllClicked" Visibility="{x:Bind ShowsKeepAll, Mode=OneWay}" IsEnabled="{x:Bind Edits, Mode=OneWay}" AutomationProperties.Name="Keep all suggested clips"/>
                     </Grid>
                 </ContentControl>
@@ -120,12 +120,12 @@
                     <ContentControl.ContextFlyout>
                         <MenuFlyout>
                             <!-- Rewrite and Export keep the suggestion first, in one undo step, then act on it as on a kept clip. -->
-                            <MenuFlyoutItem Text="{x:Bind MakeItName, Mode=OneWay}" Tag="{x:Bind ClipId}" Click="MakeItClipClicked" Visibility="{x:Bind CanMakeIt, Mode=OneWay}"/>
-                            <MenuFlyoutItem Text="{x:Bind RewriteName, Mode=OneWay}" Tag="{x:Bind ClipId}" Click="RewriteClipClicked" IsEnabled="{x:Bind CanRewrite, Mode=OneWay}" Visibility="{x:Bind ShowsRewrite, Mode=OneWay}"/>
+                            <MenuFlyoutItem Text="{x:Bind MakeItName, Mode=OneWay}" Tag="{x:Bind ClipId}" Click="MakeItClipClicked" Visibility="{x:Bind ShowsMakeIt, Mode=OneWay}" IsEnabled="{x:Bind CanMakeIt, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RecordingActionReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingActionReason, Mode=OneWay}"/>
+                            <MenuFlyoutItem Text="{x:Bind RewriteName, Mode=OneWay}" Tag="{x:Bind ClipId}" Click="RewriteClipClicked" IsEnabled="{x:Bind CanRewrite, Mode=OneWay}" Visibility="{x:Bind ShowsRewrite, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RecordingVoiceReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingVoiceReason, Mode=OneWay}"/>
                             <MenuFlyoutSubItem Text="✦ Rewrite as" Tag="{x:Bind ClipId}" Visibility="{x:Bind ShowsRewrite, Mode=OneWay}" AutomationProperties.AutomationId="Clip.RewriteAs"/>
                             <MenuFlyoutItem Text="Captions" Tag="{x:Bind ClipId}" Click="CaptionsClipClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Find more clips" Tag="{x:Bind ClipId}" Click="FindMoreClipsClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
-                            <MenuFlyoutItem Text="Export clip…" Tag="{x:Bind ClipId}" Click="ExportClipClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
+                            <MenuFlyoutItem Text="Export clip…" Tag="{x:Bind ClipId}" Click="ExportClipClicked" IsEnabled="{x:Bind CanExportClip, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RecordingActionReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingActionReason, Mode=OneWay}"/>
                             <MenuFlyoutSeparator/>
                             <MenuFlyoutItem Text="Keep clip" KeyboardAcceleratorTextOverride="Ctrl+Enter" Tag="{x:Bind ClipId}" Click="KeepClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Dismiss" KeyboardAcceleratorTextOverride="Delete" Tag="{x:Bind ClipId}" Click="DismissClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
@@ -150,7 +150,7 @@
                                 <TextBlock Grid.Column="2" Text="{x:Bind MetaTime, Mode=OneWay}" FontFamily="{StaticResource VcMonoFontFamily}" FontSize="12" Foreground="{ThemeResource VcTextSecondaryBrush}" VerticalAlignment="Center" Visibility="{x:Bind ShowsDuration, Mode=OneWay}"/>
                                 <StackPanel Grid.Column="{x:Bind ActionsColumn, Mode=OneWay}" Orientation="Horizontal" Spacing="2" Visibility="{x:Bind ShowsActions, Mode=OneWay}">
                                     <Button Width="32" Height="32" Padding="0" Style="{ThemeResource SubtleButtonStyle}" IsTabStop="False" Tag="{x:Bind ClipId}" Click="MakeItClipClicked" Tapped="RowButtonTapped"
-                                        Visibility="{x:Bind CanMakeIt, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind MakeItName, Mode=OneWay}" AutomationProperties.Name="{x:Bind MakeItName, Mode=OneWay}"><TextBlock Text="✦" FontSize="14"/></Button>
+                                        Visibility="{x:Bind ShowsMakeIt, Mode=OneWay}" IsEnabled="{x:Bind CanMakeIt, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind MakeItHint, Mode=OneWay}" AutomationProperties.Name="{x:Bind MakeItName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingActionReason, Mode=OneWay}"><TextBlock Text="✦" FontSize="14"/></Button>
                                     <Button Width="32" Height="32" Padding="0" Style="{ThemeResource SubtleButtonStyle}" IsTabStop="False" Click="MoreClipClicked" Tapped="RowButtonTapped"
                                         ToolTipService.ToolTip="More" AutomationProperties.Name="More"><FontIcon Glyph="&#xE712;" FontSize="14"/></Button>
                                 </StackPanel>
@@ -282,8 +282,17 @@
             <DataTemplate x:Key="RecordingActionsRow" x:DataType="vm:SidebarRow">
                 <StackPanel Loaded="OutlineRecordingRowsLoaded" Spacing="5" Padding="0,4"/>
             </DataTemplate>
+            <DataTemplate x:Key="OmittedRecordingLineRow" x:DataType="vm:SidebarRow">
+                <StackPanel Spacing="2" Padding="0,4">
+                    <TextBlock Text="{x:Bind Title, Mode=OneWay}" TextWrapping="Wrap" FontSize="11" Foreground="{ThemeResource VcTextSecondaryBrush}"/>
+                    <Button Content="Put Back" IsEnabled="{x:Bind IsEnabled, Mode=OneWay}" Click="PutBackRecordingLineClicked" Tapped="RowButtonTapped"
+                        Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.HelpText="{x:Bind Detail, Mode=OneWay}"/>
+                    <TextBlock Text="{x:Bind Detail, Mode=OneWay}" TextWrapping="Wrap" FontSize="11" Foreground="{ThemeResource VcTextSecondaryBrush}"/>
+                </StackPanel>
+            </DataTemplate>
             <controls:ExplorerTemplates x:Key="SidebarTemplates" Home="{StaticResource HomeRow}" Separator="{StaticResource SeparatorRow}" Project="{StaticResource ProjectRow}" Outline="{StaticResource OutlineRow}"
                 StoryPart="{StaticResource StoryPartRow}" OutlineHeader="{StaticResource OutlineHeaderRow}" AddPart="{StaticResource AddPartRow}" RecordingActions="{StaticResource RecordingActionsRow}"
+                OmittedRecordingLine="{StaticResource OmittedRecordingLineRow}"
                 FullTake="{StaticResource FullTakeRow}" Clip="{StaticResource ClipRow}" SuggestedHeader="{StaticResource SuggestedHeaderRow}" Suggestion="{StaticResource SuggestionRow}"
                 Action="{StaticResource ActionRow}" RecentHeader="{StaticResource RecentHeaderRow}" Recent="{StaticResource RecentRow}"
                 Empty="{StaticResource EmptyRow}" Finding="{StaticResource FindingRow}" Callout="{StaticResource CalloutRow}" NoneFound="{StaticResource NoneFoundRow}"/>

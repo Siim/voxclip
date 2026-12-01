@@ -22,7 +22,9 @@ import Testing
     private func openShell() async throws -> (WorkspaceShell, EditorModel, UndoManager) {
         _ = NSApplication.shared
         let shell = WorkspaceShell(app: AppModel())
-        await shell.attachForTesting(VoxClipDocument(project: try project(), demo: true), selection: .fullTake)
+        var fixture = try project()
+        fixture.id = UUID().uuidString.lowercased()
+        await shell.attachForTesting(VoxClipDocument(project: fixture, demo: true), selection: .fullTake)
         let editor = try #require(shell.editor)
         editor.mediaResolved = true
         editor.refresh()

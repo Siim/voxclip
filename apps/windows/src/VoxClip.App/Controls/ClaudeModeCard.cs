@@ -97,11 +97,7 @@ internal sealed class ClaudeModeCard : Grid
             stack.Children.Add(go);
             stack.Children.Add(Secondary($"Continue approves exactly {MakeItController.Dollars(needed)} more for voice on this video."));
         }
-        var review = Ui.Button("Review", editor.ReviewClaudeMode);
-        review.IsEnabled = editor.ClaudeModeReady.Count > 0;
-        AutomationProperties.SetAutomationId(review, "ClaudeMode.Review");
-        if (!review.IsEnabled) AutomationProperties.SetHelpText(review, "Available when the first clip is ready.");
-        stack.Children.Add(review);
+        stack.Children.Add(ReviewButton(editor));
         stack.Children.Add(Secondary(editor.ClaudeModeFooter));
     }
 
@@ -120,16 +116,21 @@ internal sealed class ClaudeModeCard : Grid
             AutomationProperties.SetAutomationId(export, "ClaudeMode.ExportAll");
             buttons.Children.Add(export);
         }
-        if (editor.ClaudeModeRuns.Count > 0)
-        {
-            var review = Ui.Button("Review", editor.ReviewClaudeMode);
-            AutomationProperties.SetAutomationId(review, "ClaudeMode.Review");
-            buttons.Children.Add(review);
-        }
+        buttons.Children.Add(ReviewButton(editor));
         stack.Children.Add(buttons);
         if (editor.ClaudeExporting) stack.Children.Add(new ProgressBar { IsIndeterminate = true });
         foreach (var problem in editor.ClaudeExportProblems) stack.Children.Add(Wrapped("⚠ " + problem));
         stack.Children.Add(Secondary(editor.ClaudeModeNextStep));
+    }
+
+    private static Button ReviewButton(EditorViewModel editor)
+    {
+        var review = Ui.Button("Review", editor.ReviewClaudeMode);
+        var unavailable = editor.ClaudeModeReviewUnavailable;
+        review.IsEnabled = unavailable is null;
+        AutomationProperties.SetAutomationId(review, "ClaudeMode.Review");
+        if (unavailable is not null) AutomationProperties.SetHelpText(review, unavailable);
+        return review;
     }
 
     private static FrameworkElement Step(ClaudeModeStep step)

@@ -58,10 +58,18 @@ internal sealed partial class RewritePanel : Grid
     private readonly InfoBar generationError = new() { Severity = InfoBarSeverity.Error, IsClosable = false };
     private readonly TextBlock nonePassed = Ui.Text(RewriteGeneration.NonePassed);
     private readonly TextBlock restoredProposalNote = Ui.Text("");
+    private readonly StackPanel proposalBody = Ui.Stack(12);
+    private readonly StackPanel scopeChangedBody = Ui.Stack(8);
+    private readonly StackPanel replaceQuestion = Ui.Stack(8);
+    private readonly TextBlock scopeChangedHeadline = Ui.Text("", "BodyStrongTextBlockStyle");
+    private readonly TextBlock scopeChangedExplanation = Ui.Text("");
+    private readonly TextBlock scopeChangedSend = Ui.Text("");
+    private readonly Button rewriteAgain = new() { Content = "Rewrite Again" };
+    private readonly Border proposalFooter = new() { Padding = new(16, 12, 16, 12), BorderThickness = new(0, 1, 0, 0) };
     private Button? discardPaidProposal;
     private TextBlock? discardWait;
     private string generationAnnouncement = "";
-    internal Control FocusTarget => instruction;
+    internal Control FocusTarget => session.ScopeChangedHeadline is null ? instruction : rewriteAgain;
     internal bool IsSessionOpen => session.IsOpen;
     internal void CloseForHost() => Close();
     internal bool ReturnFocusOnClose { get; private set; }
@@ -130,6 +138,53 @@ internal sealed partial class RewritePanel : Grid
         close.Click += (_, _) => RequestClose();
         Grid.SetColumn(close, 3); header.Children.Add(close);
         body.Children.Add(header);
+        var layout = body;
+        layout.Children.Add(scopeChangedBody);
+        scopeChangedBody.Children.Add(scopeChangedHeadline);
+        scopeChangedExplanation.TextWrapping = TextWrapping.Wrap;
+        scopeChangedBody.Children.Add(scopeChangedExplanation);
+        var scopeChangedActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        scopeChangedActions.Children.Add(Ui.Button("Close", RequestClose));
+        AutomationProperties.SetAutomationId(rewriteAgain, "Rewrite.RewriteAgain");
+        async Task RewriteAgainAsync(bool discardEdited)
+        {
+            try
+            {
+                if (!await session.PrepareRewriteAgainAsync(discardEdited)) return;
+                updating = true;
+                instruction.Text = session.Instruction;
+                updating = false;
+                await SendNowAsync();
+            }
+            finally { session.CancelRewriteAgainPreparation(); }
+        }
+        rewriteAgain.Click += async (_, _) =>
+        {
+            var count = session.RewriteAgainEditedChangeCount;
+            if (count == 0) { await RewriteAgainAsync(false); return; }
+            var question = count == 1 ? "Discard this change?" : $"Discard these {count} changes?";
+            replaceQuestion.Children.Clear();
+            replaceQuestion.Children.Add(new TextBlock { Text = question, TextWrapping = TextWrapping.Wrap });
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var keep = Ui.Button("Keep Working", KeepSetAsideReview, accent: true);
+            buttons.Children.Add(keep);
+            buttons.Children.Add(Ui.Button("Discard Changes", async () =>
+            {
+                replaceQuestion.Children.Clear();
+                await RewriteAgainAsync(true);
+            }));
+            replaceQuestion.Children.Add(buttons);
+            keep.Focus(FocusState.Programmatic);
+            Ui.Announce(this, question, "rewrite", AutomationNotificationProcessing.ImportantMostRecent);
+        };
+        scopeChangedActions.Children.Add(rewriteAgain);
+        scopeChangedBody.Children.Add(scopeChangedActions);
+        scopeChangedBody.Children.Add(replaceQuestion);
+        scopeChangedSend.FontSize = 11;
+        scopeChangedSend.TextWrapping = TextWrapping.Wrap;
+        scopeChangedBody.Children.Add(Themed(scopeChangedSend, TextBlock.ForegroundProperty, "VcTextSecondaryBrush"));
+        layout.Children.Add(proposalBody);
+        body = proposalBody;
         body.Children.Add(taskStatus);
         SetName(instruction, "What should change?"); SetName(words, "New words"); SetName(propose, "Rewrite");
         instruction.TextChanged += async (_, _) => { if (!updating) await session.SetInstructionAsync(instruction.Text); };
@@ -164,7 +219,7 @@ internal sealed partial class RewritePanel : Grid
         body.Children.Add(nextSteps);
         BuildGeneration();
         body.Children.Add(generationBody);
-        var scroll = new ScrollViewer { Content = body, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var scroll = new ScrollViewer { Content = layout, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         AutomationProperties.SetAutomationId(scroll, "Rewrite.Scroll");
         Children.Add(scroll);
         var footerContent = Ui.Stack(12);
@@ -183,9 +238,9 @@ internal sealed partial class RewritePanel : Grid
         footerContent.Children.Add(acceptBlocker);
         footerContent.Children.Add(apply);
         apply.Click += async (_, _) => await ApplyFooterAsync();
-        var footer = Themed(new Border { Padding = new(16, 12, 16, 12), BorderThickness = new(0, 1, 0, 0),
-            Child = footerContent }, Border.BorderBrushProperty, "VcLineDefaultBrush");
-        Grid.SetRow(footer, 1); Children.Add(footer);
+        proposalFooter.Child = footerContent;
+        Themed(proposalFooter, Border.BorderBrushProperty, "VcLineDefaultBrush");
+        Grid.SetRow(proposalFooter, 1); Children.Add(proposalFooter);
         session.Changed += Changed;
         Loaded += (_, _) =>
         {
@@ -341,6 +396,20 @@ internal sealed partial class RewritePanel : Grid
     private void Render()
     {
         if (approval is { IsPending: false } stale) stale.Cancel();
+        var changed = session.ScopeChangedHeadline;
+        scopeChangedBody.Visibility = changed is null ? Visibility.Collapsed : Visibility.Visible;
+        proposalBody.Visibility = proposalFooter.Visibility = changed is null ? Visibility.Visible : Visibility.Collapsed;
+        if (changed is not null)
+        {
+            if (scopeChangedHeadline.Text != changed) Ui.Announce(this, changed, "rewrite", AutomationNotificationProcessing.ImportantMostRecent);
+            scopeChangedHeadline.Text = changed;
+            scopeChangedExplanation.Text = session.ScopeChangedBody;
+            scopeChangedSend.Text = SendLine;
+            rewriteAgain.IsEnabled = !session.IsProposing && session.Connector is not null;
+            return;
+        }
+        replaceQuestion.Children.Clear();
+        scopeChangedHeadline.Text = "";
         taskStatus.Text = task.Snapshot.Status;
         updating = true;
         if (words.Text != session.NewWords) words.Text = session.NewWords;
@@ -460,7 +529,8 @@ internal sealed partial class RewritePanel : Grid
         discover.IsEnabled = VoxClip.Core.Services.VoiceLab.VoiceSpeakerCheck.WindowsNativeParityVerified && !session.IsGeneratingBatch && !session.WholeClipBusy && !generation.IsPreparing &&
             !session.WordingIsLocked;
         var unavailable = generation.Voices.Count == 0 && session.VoicesUnavailable;
-        discover.Visibility = unavailable || session.PricedVoiceHunks.Count == 0 || session.EveryPhraseSettled ? Visibility.Collapsed : Visibility.Visible;
+        var hasPhrasesToPrice = session.HasPhrasesToPrice;
+        discover.Visibility = unavailable || !hasPhrasesToPrice ? Visibility.Collapsed : Visibility.Visible;
         noVoice.Visibility = !unavailable && generation.HasDiscovered && generation.Voices.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         languageUnavailable.Visibility = unavailable ? Visibility.Visible : Visibility.Collapsed;
         var batch = session.PreparedBatch;
@@ -468,7 +538,7 @@ internal sealed partial class RewritePanel : Grid
         var title = batch is null ? actionTitle : VoiceLabCostPresentation.ButtonTitle(actionTitle, null, batch.Kind());
         generate.Content = title;
         // No priced control once every phrase is settled (ADR-R40): the footer finishes the Rewrite.
-        generate.Visibility = session.PricedVoiceHunks.Count == 0 || session.EveryPhraseSettled ? Visibility.Collapsed : Visibility.Visible;
+        generate.Visibility = hasPhrasesToPrice ? Visibility.Visible : Visibility.Collapsed;
         generate.IsEnabled = VoxClip.Core.Services.VoiceLab.VoiceSpeakerCheck.WindowsNativeParityVerified && session.CanGenerateAll;
         SetName(generate, title); ToolTipService.SetToolTip(generate, title);
         var running = session.GenerationWindows.FirstOrDefault(window => window.IsRunning);
@@ -535,8 +605,15 @@ internal sealed partial class RewritePanel : Grid
         }
         if (args.Key != VirtualKey.Escape) return;
         // Esc answers the close question with its default, Keep Working; otherwise it closes, asking first over paid takes.
-        if (session.CloseAsked) KeepWorking(); else RequestClose();
+        if (replaceQuestion.Children.Count > 0) KeepSetAsideReview();
+        else if (session.CloseAsked) KeepWorking(); else RequestClose();
         args.Handled = true;
+    }
+
+    private void KeepSetAsideReview()
+    {
+        replaceQuestion.Children.Clear();
+        rewriteAgain.Focus(FocusState.Programmatic);
     }
     /// <summary>The panel's X and Esc: closes, or asks inline first while the session holds paid takes (design.md R2 "Closing
     /// Rewrite"). Keep Working has the focus, so Enter and Esc keep the takes; only Discard and Close disposes them.</summary>

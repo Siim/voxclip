@@ -249,8 +249,12 @@ public enum RecordingEdits {
         result.extensions = extensions
         sources.remove(at: index)
         result.media.spokenSources = sources.isEmpty ? nil : sources
+        for index in result.edits.clips.indices {
+            let retained = result.edits.clips[index].displacedVersions?.filter { !uses($0.startWordId, $0.endWordId) }
+            result.edits.clips[index].displacedVersions = !sources.isEmpty && retained?.isEmpty == false ? retained : nil
+        }
         if sources.isEmpty {
-            if result.agentThread == nil { result.schemaVersion = TimelineEditFields.version }
+            result.schemaVersion = ProjectMigrations.writtenVersion(result)
             for index in result.edits.clips.indices {
                 guard let parts = result.edits.clips[index].parts else { continue }
                 result.edits.clips[index].parts = parts.map { part in

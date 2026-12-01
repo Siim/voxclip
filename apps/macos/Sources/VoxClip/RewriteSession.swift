@@ -117,8 +117,10 @@ struct RewriteChange: Equatable, Sendable {
     var takePlan: ClipTakePlan? {
         didSet {
             guard takePlan !== oldValue else { return }
+            oldValue?.onPhraseInclusionChanged = nil
             takeWindowsMoved = false
             if takePlan != nil { paidWorkUsed = false }
+            takePlan?.onPhraseInclusionChanged = { [weak self] in self?.recheckTakeInclusion() }
         }
     }
     /// Use put this Rewrite's paid work into the project (`acceptTakes`), so nothing paid is left to protect. A new plan
@@ -130,6 +132,7 @@ struct RewriteChange: Equatable, Sendable {
     @ObservationIgnored var restoredProposal: RewriteSavedProposal?
     /// What `persistPaidWork` last wrote, so an unchanged proposal is not written again.
     @ObservationIgnored var savedProposalData: Data?
+    @ObservationIgnored var draftProposalData: Data?
     /// How many of the restored proposal's paid patch takes the journal could give back when it was restored.
     @ObservationIgnored var restoredTakesKept = 0
     /// The last `savedProposalInputs` and the project it was made from.
@@ -146,7 +149,7 @@ struct RewriteChange: Equatable, Sendable {
     @ObservationIgnored var wholeClipPlan: ClipTakePlan?
     @ObservationIgnored var wholeClipPlanScript: WholeClipScript?
     @ObservationIgnored var wholeClipPlanSettled = false
-    @ObservationIgnored var wholeClipUsedPlanIdentity: Project?
+    @ObservationIgnored var wholeClipUsedPlanIdentity: VoiceTakeIdentity?
     var voicePanelAsEdited = false
     var retiredWholeClipVoiceSpend: Decimal = 0
     var speechContextOffer: RewriteSpeechContextReview?
@@ -274,8 +277,11 @@ struct RewriteChange: Equatable, Sendable {
     struct SetAside {
         let proposal: TranscriptProposal?
         let shown: DirectorTask.Shown
+        let takePlanInputs: (commands: [EditCommand], ordinals: [Int])?
     }
     @ObservationIgnored private(set) var setAside: SetAside?
+    @ObservationIgnored var setAsideDraft: RewriteSavedProposal?
+    @ObservationIgnored var draftInstruction: String?
     /// The transcript proposal this session made from the reply (`EditorModel.proposal`), which its change list reviews.
     @ObservationIgnored private(set) var proposalID: UUID?
     /// Each change's parts as the reply made them; a change whose parts differ was edited in the popover.
@@ -303,6 +309,7 @@ struct RewriteChange: Equatable, Sendable {
     @ObservationIgnored var proposalObservation = 0
     /// Voice Lab's work a footer started (finding voices, Use Take); closing the session cancels it.
     @ObservationIgnored var takesTask: Task<Void, Never>?
+    private(set) var finishingTakeAcceptance = false
     /// The session applies its own changes (Apply, Use Takes): the edit that follows is not an edit in its scope. Set only
     /// around the synchronous edit (`ownEdit`), so an edit the user makes while takes publish is still followed.
     @ObservationIgnored private var applying = false
@@ -417,11 +424,15 @@ struct RewriteChange: Equatable, Sendable {
 
     // MARK: Running
 
-    /// The scope's inputs still match, apart from save metadata and the active tab (impl-plan §3.3).
-    var current: Bool { voiceSpendCurrent && connectorIsCurrent() }
-    /// Paid voice work's currency: `current` without the AI connector, which matters only for a proposal and asking the AI
-    /// again, never for takes, a whole clip's voice or a lip sync. Plans add their own voice identity (`voiceIdentity`).
-    var voiceSpendCurrent: Bool { isOpen && !editor.transcription.isRunning && editor.capabilities.edit && inside(editor.project) == inside(project) }
+    private var canUseEditorProject: Bool { isOpen && !editor.transcription.isRunning && editor.capabilities.edit }
+    /// The wording inputs and AI connector still match (impl-plan §3.3).
+    var current: Bool { canUseEditorProject && inside(editor.project) == inside(project) && connectorIsCurrent() }
+    /// Voice work depends on the scoped voice identity, not the wording inputs or the AI connector.
+    var voiceSpendCurrent: Bool {
+        guard canUseEditorProject else { return false }
+        let edited = editor.project
+        return edited == project || voiceIdentity(edited) == voiceIdentity(project)
+    }
     /// "Rewrite", or "Rewrite…" when the send asks first (design §6.3.1): an API key, or a CLI signed in with one.
     var proposalButton: String { sendAsksFirst ? "Rewrite…" : "Rewrite" }
     /// The note beside the button that sends (design.md R1's footer); empty while no AI is chosen (R0).
@@ -563,18 +574,27 @@ struct RewriteChange: Equatable, Sendable {
                 return true
             }) else { return false }
             guard acceptReply(expected: expected) else { return false }
+            draftInstruction = nil
+            if !current {
+                guard case .success = checked.review, !checked.changes.isEmpty else { return false }
+                setAsideDraft = persistDraft(checked.changes)
+                return false
+            }
+            setAsideDraft = nil
+            skipDraftOnClose = false
             receive(checked)
             reasking.suggestions = nextActions
             let elapsed = started.duration(to: .now).components
             finishRun(seconds: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
+            if let proposal = ownProposal { persistDraft(changes, proposal: proposal) }
             return true
         } catch VoiceLabWordDiffError.tokenLimit {
             // A reply too long to review shows its problem (R1x).
-            guard isOpen, revision == expected else { return false }
+            guard isOpen, revision == expected, task.state != .changed else { return false }
             fail(.message(VoiceLabPatchBudget.disabledCopy))
             return false
         } catch {
-            guard isOpen, revision == expected else { return false }
+            guard isOpen, revision == expected, task.state != .changed else { return false }
             await fail(error is CancellationError ? LLMError.cancelled : error, expected: expected)
             return false
         }
@@ -604,7 +624,7 @@ struct RewriteChange: Equatable, Sendable {
     }
     private func acceptReply(expected: Int) -> Bool {
         guard isOpen, revision == expected else { return false }
-        guard !Task.isCancelled, current else {
+        guard !Task.isCancelled, connectorIsCurrent(), current || task.state == .changed else {
             clearProposal()
             showChanged(reason: connectorIsCurrent() ? .scope : .ai)
             return false
@@ -690,6 +710,9 @@ struct RewriteChange: Equatable, Sendable {
     }
     /// What the review reads now.
     var reviewInputs: RewriteReview.Inputs {
+        reviewInputs(for: project, transcript: transcript)
+    }
+    private func reviewInputs(for project: Project, transcript: [TimedWord]) -> RewriteReview.Inputs {
         RewriteReview.Inputs(transcript: transcript, project: wholeClipReplacement?.removing(from: project) ?? project,
             scope: scope, envelope: envelope, prices: prices, synthesisModel: synthesisModel,
             voiceCalibration: voiceCalibration)
@@ -720,9 +743,19 @@ struct RewriteChange: Equatable, Sendable {
     /// on the card (`restoreWholeClip`), and its patch takes when Make Takes adopts them from the journal. False when
     /// nothing was saved for these inputs.
     @discardableResult func restoreSavedProposal() -> Bool {
-        guard isOpen, !hasRun, let inputs = savedProposalInputs, let saved = RewriteSavedProposalStore.load(savedProposalURL),
-              saved.projectId == project.id, saved.scope == savedProposalScope, saved.inputs == inputs,
-              !saved.changes.isEmpty || saved.wholeClip != nil else { return false }
+        guard isOpen, !hasRun, let inputs = savedProposalInputs else { return false }
+        if let saved = RewriteSavedProposalStore.load(savedProposalURL),
+           saved.projectId == project.id, saved.scope == savedProposalScope, saved.inputs == inputs,
+           !saved.changes.isEmpty || saved.wholeClip != nil, restore(saved, paid: true) { return true }
+        guard let draft = RewriteSavedProposalStore.load(draftProposalURL),
+              draft.projectId == project.id, draft.scope == savedProposalScope, !draft.changes.isEmpty else { return false }
+        if draft.inputs == inputs { return restore(draft, paid: false) }
+        setAsideDraft = draft
+        showChanged()
+        return true
+    }
+
+    private func restore(_ saved: RewriteSavedProposal, paid: Bool) -> Bool {
         let found = saved.changes.map(\.change)
         receive(found)
         guard review != nil else { changes = []; problem = ""; return false }
@@ -731,7 +764,18 @@ struct RewriteChange: Equatable, Sendable {
         // proposal asked: the proposal and its paid work come back first, and a line says the instruction waits.
         let waiting = Self.waitingInstruction(instruction, saved: saved.instruction, defaultInstruction: editor.defaultRewriteItem?.instruction)
         if waiting == nil { instruction = saved.instruction }
-        restoredProposal = saved
+        if paid {
+            restoredProposal = saved
+            if let draft = RewriteSavedProposalStore.load(draftProposalURL),
+               draft.projectId == saved.projectId, draft.scope == saved.scope,
+               draft.inputs == saved.inputs, draft.instruction == saved.instruction,
+               draft.changes.map(\.change) == found {
+                draftProposalData = try? RewriteSavedProposalStore.encode(draft)
+            }
+        } else {
+            draftInstruction = saved.instruction
+            draftProposalData = try? RewriteSavedProposalStore.encode(saved)
+        }
         restoredTakesKept = Set(saved.patchRequests).intersection(adoptableJournalRequests()).count
         wordingFit.completed = true
         wordingFit.kept = Set(saved.kept)
@@ -1069,6 +1113,7 @@ struct RewriteChange: Equatable, Sendable {
         takePlan?.invalidate(); takePlan = nil
         speechContextOffer = nil; speechContextReview = nil; acceptedSpeechContext = nil
         surroundingSentenceOrdinal = nil; takeQuotePhrase = nil
+        reviewing?.cancel(); reviewing = nil
         revision += 1
         for (index, tags) in changed {
             changes[index].hunk.audioTags = VoiceLabAudioTags.validated(tags, text: changes[index].hunk.newTokens.joined(separator: " "))
@@ -1192,13 +1237,28 @@ struct RewriteChange: Equatable, Sendable {
         guard current, !isProposing, var proposal = ownProposal else { return false }
         let free = pendingFree
         guard !free.isEmpty else { return false }
+        let original = proposal
         let first = free.compactMap(\.span.first).min { (editor.index($0) ?? 0) < (editor.index($1) ?? 0) }
         for index in proposal.changes.indices where !proposal.changes[index].isFree && proposal.changes[index].state == .pending {
             proposal.changes[index].state = .excluded
         }
         editor.proposal = proposal
         guard editor.keepAllChanges() else { return false }
-        editor.closeRewrite(returnFocus: false)
+        if unappliedDraftVoice(in: original).isEmpty {
+            forgetDraft()
+        } else {
+            var remaining = original
+            for index in remaining.changes.indices where remaining.changes[index].isFree && remaining.changes[index].state == .pending {
+                remaining.changes[index].state = .kept
+            }
+            persistDraft(changes, proposal: remaining, in: editor.project)
+        }
+        skipDraftOnClose = true
+        if applyingTextFixesOnly {
+            editor.closingUnasked { editor.closeRewrite(returnFocus: false) }
+        } else {
+            editor.closeRewrite(returnFocus: false)
+        }
         if let first { editor.select(first) }
         focusTranscript(in: editor.window)
         return true
@@ -1216,11 +1276,16 @@ struct RewriteChange: Equatable, Sendable {
                 guard voiceSpendCurrent else { throw ClipTakePlan.Failure.stale }
                 let made = try await takePlan.acceptance()
                 output = made
+                finishingTakeAcceptance = true
+                defer { finishingTakeAcceptance = false }
+                while self.takePlan === takePlan, let reviewing { await reviewing.value }
                 guard self.takePlan === takePlan else { return false }
                 guard voiceSpendCurrent, takePlan.stillCurrent else { throw ClipTakePlan.Failure.stale }
                 let cuts = pendingFree.filter { $0.kind == .cut }.count
                 let fixes = pendingFree.filter { $0.kind == .fix }.count
                 let used = takePlan.phrases.filter { $0.selected?.row.selectable == true }
+                let usedOrdinals = Set(takePlan.phrases.filter { made.phraseIDs.contains($0.id) }.flatMap(\.indices)
+                    .compactMap { takePlanOrdinals.indices.contains($0) ? takePlanOrdinals[$0] : nil })
                 let first = (pendingFree.compactMap(\.span.first) + made.segments.compactMap(\.replace.firstWordId))
                     .min { (editor.index($0) ?? 0) < (editor.index($1) ?? 0) }
                 try ownEdit { try editor.applyVoiceLab(made.segments, assets: made.assets, voice: made.voice,
@@ -1230,6 +1295,16 @@ struct RewriteChange: Equatable, Sendable {
                 forgetSavedProposal()
                 editor.finishVoiceRewrite(phrases: used, segments: made.segments, voice: made.voice,
                     spent: takePlan.spent, scope: task.words, cuts: cuts, fixes: fixes)
+                if let proposal = ownProposal, !unappliedDraftVoice(in: proposal).subtracting(usedOrdinals).isEmpty {
+                    var remaining = proposal
+                    for index in remaining.changes.indices where remaining.changes[index].isFree {
+                        if remaining.changes[index].state == .pending { remaining.changes[index].state = .kept }
+                    }
+                    persistDraft(changes, proposal: remaining, in: editor.project, omitting: usedOrdinals)
+                } else {
+                    forgetDraft()
+                }
+                skipDraftOnClose = true
                 editor.closeRewrite()
                 if let first { editor.select(first) }
                 return true
@@ -1326,8 +1401,26 @@ struct RewriteChange: Equatable, Sendable {
     }
     /// The free changes still pending as edit commands: cuts of words not cut yet, and corrections.
     var localCommands: [EditCommand] { pendingFree.flatMap(editor.commands) }
+    @ObservationIgnored private var skipDraftOnClose = false
+
+    func discardDraft() {
+        skipDraftOnClose = true
+        forgetMatchingDraft()
+    }
+
+    private func unappliedDraftVoice(in proposal: TranscriptProposal) -> Set<Int> {
+        Set(proposal.changes.filter { !$0.isFree && ($0.state != .excluded || leftOutUnavailable.contains($0.ordinal)) }.map(\.ordinal))
+    }
+
     func close() {
         guard isOpen else { return }
+        if !skipDraftOnClose, let proposal = ownProposal ?? setAside?.proposal, !changes.isEmpty {
+            if proposal.changes.allSatisfy({ $0.isFree && $0.state == .kept }) {
+                forgetMatchingDraft()
+            } else {
+                persistDraft(changes, proposal: proposal)
+            }
+        }
         isOpen = false; phraseMicrophone.cancel(); invalidate(); actionTask?.cancel(); takesTask?.cancel()
         wholeClip?.cancel(); wholeClipPlan?.invalidate()
         clearProposal()
@@ -1350,9 +1443,22 @@ struct RewriteChange: Equatable, Sendable {
             return
         }
         if followOwnCommit(next) { return }
-        let unchanged = after == before
+        if task.state == .changed, let draft = setAsideDraft {
+            if Self.inputsDigest(inside(Self.asReopened(next))) == draft.inputs {
+                self.setAsideDraft = nil
+                project = next; derive()
+                _ = restore(draft, paid: false)
+            }
+            return
+        }
+        let wordingMatches = after == before
+        let paidReviewMatches = !wordingMatches && hasPaidWork && voiceIdentity(next) == voiceIdentity(project)
         if task.state == .changed {
-            guard unchanged else { return }
+            guard wordingMatches || (paidReviewMatches && setAside?.proposal == nil) else {
+                recheckSetAsidePlan(in: next, voiceMatches: paidReviewMatches)
+                return
+            }
+            if next == project { recheckSetAsidePlan(in: next, voiceMatches: true) }
             move(to: next)
             if let setAside {
                 self.setAside = nil
@@ -1367,32 +1473,59 @@ struct RewriteChange: Equatable, Sendable {
             }
             return
         }
-        guard !unchanged, !reviews(next, name: name) else { move(to: next); return }
+        guard !wordingMatches, !reviews(next, name: name) else { move(to: next); return }
         switch task.state {
-        case .proposal:
-            setAside = SetAside(proposal: ownProposal, shown: task.shown)
+        case .proposal where ownProposal != nil || !paidReviewMatches:
+            let takePlanInputs = hasPaidPatchWork ? (commands: localCommands, ordinals: includedVoice) : nil
+            setAside = SetAside(proposal: ownProposal, shown: task.shown, takePlanInputs: takePlanInputs)
             clearProposal()
             showChanged()
+            recheckSetAsidePlan(in: next, voiceMatches: paidReviewMatches)
         case .running:
-            invalidate()
+            if !sendApproved { invalidate() }
             setAside = nil
             showChanged()
         default:
             move(to: next)
         }
     }
+    private func recheckSetAsidePlan(in next: Project, voiceMatches: Bool) {
+        guard setAside?.takePlanInputs != nil, hasPaidPatchWork, let plan = takePlan, let baseline = takePlanReview else { return }
+        guard voiceMatches else {
+            reviewing?.cancel(); reviewing = nil
+            return
+        }
+        rebuildReview(baseline.hunks, inputs: reviewInputs(for: next, transcript: Self.corrected(next))) { [self] built in
+            guard plan === takePlan, !plan.isRetired else { return }
+            followTakeReview(try? built.get(), plan: plan)
+        }
+    }
+    private func recheckTakeInclusion() {
+        guard reviewing == nil, hasPaidPatchWork, let plan = takePlan, !plan.isRetired, takePlanReview != nil else { return }
+        if setAside?.takePlanInputs != nil {
+            let next = editor.project.scoped(to: project.edits.activeClipId)
+            recheckSetAsidePlan(in: next, voiceMatches: voiceIdentity(next) == voiceIdentity(project))
+        } else {
+            followTakeReview(review, plan: plan)
+        }
+    }
+    private func followTakeReview(_ fresh: RewriteReview?, plan: ClipTakePlan) {
+        let ordinals = plan.phrases.filter { !$0.leftOut }.flatMap(\.indices)
+            .compactMap { takePlanOrdinals.indices.contains($0) ? takePlanOrdinals[$0] : nil }
+        let matches = takePlanReview.flatMap { fresh?.makesTheSameTakes(as: $0, including: ordinals) } ?? false
+        followTakeWindows(moved: !ordinals.isEmpty && !matches)
+    }
     /// Moves the session on to `next`, past an edit outside the scope, which never waits for Core (impl-plan §3.1). A
     /// voice change's window can read the kept words and pauses beside the scope, so the review is built again off the
     /// main actor (`reviewing`); when a window or patch text moved, takes made for the old ones no longer fit
     /// (`inputsChanged`). A review that failed so leaves the proposal's phrases out with its problem (`voiceUnavailable`),
     /// and the next such edit tries again. Cuts and fixes read nothing outside the scope.
-    /// A plan holding paid work stays through an edit outside the scope (music, captions, colour, motion, another clip,
-    /// an undo back from R3): its takes, lip sync and speech context are kept, and a running lip sync goes on. Only a
-    /// rebuilt review that moves their windows makes the takes stale (`takeWindowsMoved`); then the user is asked, and an
-    /// undo that moves them back makes them current again. A plan with nothing paid is priced again, as before.
+    /// A plan holding paid work keeps its takes, lip sync and speech context. Its currency checks the original voice
+    /// identity and whether the rebuilt review moves its windows (`takeWindowsMoved`); an undo can make it current
+    /// again. A plan with nothing paid is priced again, as before.
     private func move(to next: Project) {
         guard next != project else { return }
-        let keptPlan = takePlan.flatMap { inside(next) == inside(project) && hasPaidPatchWork ? $0 : nil }
+        let keptPlan = hasPaidPatchWork ? takePlan : nil
         let requote = takePlan != nil && keptPlan == nil
         if keptPlan == nil {
             takePlanFailure = nil
@@ -1403,23 +1536,30 @@ struct RewriteChange: Equatable, Sendable {
         project = next; derive()
         let previous = review
         guard previous.map({ !$0.voiceHunks.isEmpty }) ?? changes.contains(where: { $0.hunk.kind == .voice }) else { return }
-        reviewing?.cancel()
-        let hunks = changes.map(\.hunk), inputs = reviewInputs, version = revision
-        reviewing = Task { [self] in
-            guard let built = try? await offMain({ Result { try RewriteReview.build(hunks, inputs) } }),
-                  !Task.isCancelled, isOpen, revision == version else { return }
-            reviewing = nil
+        rebuildReview(changes.map(\.hunk), inputs: reviewInputs) { [self] built in
             let kept = keptPlan.flatMap { $0 === takePlan && !$0.isRetired ? $0 : nil }
             switch built {
             case .success(let fresh):
                 review = fresh; problem = ""
-                if kept != nil {
-                    followTakeWindows(moved: !(takePlanReview.map(fresh.makesTheSameTakes) ?? false))
+                if let kept {
+                    followTakeReview(fresh, plan: kept)
                 } else if requote || previous.map({ !fresh.makesTheSameTakes(as: $0) }) ?? true { generation?.inputsChanged() }
             case .failure(let error):
                 review = nil; problem = reported(error, stage: "review")
-                if kept != nil { followTakeWindows(moved: true) } else { generation?.inputsChanged() }
+                if let kept { followTakeReview(nil, plan: kept) } else { generation?.inputsChanged() }
             }
+        }
+    }
+    private func rebuildReview(_ hunks: [VoiceLabDiffHunk], inputs: RewriteReview.Inputs,
+                               finish: @escaping (Result<RewriteReview, Error>) -> Void) {
+        reviewing?.cancel()
+        let version = revision
+        reviewing = Task { [self] in
+            let built = try? await offMain { Result { try RewriteReview.build(hunks, inputs) } }
+            guard !Task.isCancelled else { return }
+            reviewing = nil
+            guard let built, isOpen, revision == version else { return }
+            finish(built)
         }
     }
     /// A rebuilt review moved the kept plan's windows, or an undo moved them back. Moved: the takes are stale, nothing new
@@ -1485,7 +1625,7 @@ struct RewriteChange: Equatable, Sendable {
     }
     /// What this Rewrite's paid voice work is made from (`Project.voiceTakeIdentity`), read with `inside`'s scope and
     /// enclosing clip: plans compare it with the identity they were made from.
-    func voiceIdentity(_ project: Project) -> Project {
+    func voiceIdentity(_ project: Project) -> VoiceTakeIdentity {
         let clipID: String? = if case .clip(let id) = scope { id } else { nil }
         return project.voiceTakeIdentity(scope: rewriteScope, enclosingClipID: clipID)
     }

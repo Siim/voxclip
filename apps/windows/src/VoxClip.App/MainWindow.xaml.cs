@@ -14,7 +14,6 @@ using Windows.System;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Shared;
-using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Media.Pipeline;
 namespace VoxClip.App;
 
@@ -64,6 +63,10 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     public MainWindow()
     {
         InitializeComponent();
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState != WindowActivationState.Deactivated) editor?.RefreshRecordingMedia();
+        };
         if (Content is not FrameworkElement || Root is null || ContentFrame is null || AppTitleBar is null)
             throw new InvalidOperationException("MainWindow XAML root did not load. Check the app PRI and compiled XAML.");
         textFocus = new(Root);
@@ -285,6 +288,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 #endif
         if (App.Restart.IsPreparing) return;
         var fullPath = Path.GetFullPath(path);
+        if (Path.GetExtension(fullPath).Equals(".lrf", StringComparison.OrdinalIgnoreCase)) return;
+        folderImports.TryGetValue(fullPath, out var folderImport);
         var newImport = !Path.GetExtension(fullPath).Equals(".voxclip", StringComparison.OrdinalIgnoreCase);
         var importClock = newImport && !demo ? new ClaudeModeClock() : null;
         importClock?.Begin(ClaudeModeStage.Ingest);
@@ -354,13 +359,15 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 #endif
             ProjectPath = fullPath;
             ContentFrame.Content = incoming;
-            await incoming.OpenAsync(this, project, mediaPath, demo, lifetime.Token);
+            await incoming.OpenAsync(this, project, mediaPath, demo,
+                folderImport is { Preview: { } preview } ? (folderImport.OriginalContentKey, preview) : null, lifetime.Token);
 #if DEBUG
         OpenStage("opened");
 #endif
             Watch(previous, incoming);
             editor = incoming;
             installed = true;
+            if (folderImport is not null) folderImports.Remove(fullPath);
             UpdateShell();
             _ = RefreshTakeAsync();
             if (previous is not null)
@@ -372,14 +379,15 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             {
                 try { await App.Services.RememberAsync(fullPath, lifetime.Token); }
                 catch (Exception exception) { ShowError(exception, "Recent projects"); }
-                if (newImport)
+                if (newImport || folderImport is not null)
                 {
                     // Keep the cache under its limit after each import, once the new project's editor holds its lease (architecture §8.2).
                     App.Services.CacheUpkeep.Imported();
                     // A newly imported video: Claude mode runs on it once it is transcribed (design §6.7).
                     importClock?.End(ClaudeModeStage.Ingest);
                     incoming.ViewModel.ArmClaudeMode(importClock);
-                    await incoming.PromptTranscriptionAsync();
+                    if (incoming.ViewModel.HasTranscript) _ = incoming.ViewModel.ClaudeModeContinueAsync();
+                    else await incoming.PromptTranscriptionAsync();
                 }
             }
         }
@@ -662,7 +670,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void RewriteClipClicked(object sender, RoutedEventArgs args)
     {
         if (sender is not FrameworkElement { Tag: string id } || editor is not { } page
-            || !Shell.Rows.Any(row => row.ClipId == id && row.CanRewrite)) return;
+            || !Shell.Rows.Any(row => row.ClipId == id && row.CanRewrite) || page.ViewModel.ClipRowRewriteReason(id) is not null) return;
         // A suggestion is kept first, in one undo step with no prompt, then opens exactly as a kept clip does.
         if (!page.ViewModel.KeepForRowAction(id)) return;
         ShowScope(id);
@@ -724,27 +732,36 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (sender is not MenuFlyout menu || menu.Items.OfType<MenuFlyoutSubItem>().FirstOrDefault() is not { Tag: string id } tones) return;
         foreach (var old in menu.Items.OfType<MenuFlyoutItem>().Where(item => item.Tag is WholeClipIntent or StoryVoiceActions).ToArray()) menu.Items.Remove(old);
         AutomationProperties.SetHelpText(tones, "");
+        ToolTipService.SetToolTip(tones, null);
         if (editor is { } page && page.ViewModel.Project.Edits.Clips.Any(clip => clip.Id == id))
         {
-            if (page.ViewModel.StoryVoice(id) is { } story)
+            var rowModel = page.ViewModel;
+            if (rowModel.StoryVoice(id) is { } story)
+                menu.Items.Insert(menu.Items.IndexOf(tones) + 1, new MenuFlyoutItem { Text = story.RewriteReason, IsEnabled = false, Tag = story });
+            AddVoice("Revoice Whole Clip, with Lip Sync", WholeClipIntent.Revoice, rowModel.ClipRowRevoiceReason(id));
+            AddVoice("Redo Voice and Lip Sync", WholeClipIntent.RedoVoice, rowModel.ClipRowRevoiceReason(id, redo: true));
+            if (rowModel.ClipRowRewriteReason(id) is { } rewriteReason)
             {
                 tones.Items.Clear();
                 tones.IsEnabled = false;
-                AutomationProperties.SetHelpText(tones, story.RewriteReason);
-                menu.Items.Insert(menu.Items.IndexOf(tones) + 1, new MenuFlyoutItem { Text = story.RewriteReason, IsEnabled = false, Tag = story });
-                AddVoice("Revoice Whole Clip, with Lip Sync", WholeClipIntent.Revoice, false, story.LipSyncReason);
+                AutomationProperties.SetHelpText(tones, rewriteReason);
+                ToolTipService.SetToolTip(tones, rewriteReason);
                 return;
             }
-            var canVoice = RowEdits(id) && page.ViewModel.HasTranscript;
-            AddVoice("Revoice Whole Clip, with Lip Sync", WholeClipIntent.Revoice, canVoice, "Open an editable transcript to revoice this take.");
-            AddVoice("Redo Voice and Lip Sync", WholeClipIntent.RedoVoice, canVoice && WholeClipRevoice.IsRevoiced(id, page.ViewModel.Project),
-                canVoice ? "Use a whole-take revoice first." : "Open an editable transcript to revoice this take.");
         }
-        void AddVoice(string title, WholeClipIntent intent, bool enabled, string reason)
+        void AddVoice(string title, WholeClipIntent intent, string? reason)
         {
-            var action = new MenuFlyoutItem { Text = title, Tag = intent, IsEnabled = enabled };
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(action, enabled ? "" : reason);
-            action.Click += (_, _) => { ShowScope(id); editor?.OpenWholeTakeVoice(redo: intent == WholeClipIntent.RedoVoice); };
+            if (!RowEdits(id)) reason ??= EditorViewModel.RevoiceNeedsEditableTranscript;
+            var action = new MenuFlyoutItem { Text = title, Tag = intent, IsEnabled = reason is null };
+            AutomationProperties.SetHelpText(action, reason ?? "");
+            ToolTipService.SetToolTip(action, reason);
+            action.Click += (_, _) =>
+            {
+                var redo = intent == WholeClipIntent.RedoVoice;
+                if (editor is not { } current || !RowEdits(id) || current.ViewModel.ClipRowRevoiceReason(id, redo) is not null) return;
+                ShowScope(id);
+                if (current.ViewModel.State?.ActiveClipId == id) current.OpenWholeTakeVoice(redo);
+            };
             menu.Items.Insert(menu.Items.IndexOf(tones) + 1, action);
         }
         tones.Items.Clear();
@@ -816,7 +833,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     /// <summary>Export clip…: a suggestion is kept first, as for Rewrite.</summary>
     private async void ExportClipClicked(object sender, RoutedEventArgs args)
     {
-        if (editor is not null && sender is FrameworkElement { Tag: string id } && RowEdits(id) && editor.ViewModel.KeepForRowAction(id)) await editor.ExportClipAsync(id);
+        if (editor is not null && sender is FrameworkElement { Tag: string id } && RowEdits(id) &&
+            editor.ViewModel.RecordingRenderReason(id) is null && editor.ViewModel.KeepForRowAction(id)) await editor.ExportClipAsync(id);
     }
     /// <summary>Captions: shows the row's clip and its Captions panel. Changes nothing in the project.</summary>
     private void CaptionsClipClicked(object sender, RoutedEventArgs args)
@@ -892,7 +910,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     }
     private void EditorPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is nameof(EditorViewModel.Busy) or nameof(EditorViewModel.CanExport)) UpdateShell();
+        if (args.PropertyName is nameof(EditorViewModel.Busy) or nameof(EditorViewModel.CanExport) or nameof(EditorViewModel.RecordingMediaRevision)) UpdateShell();
         else if (args.PropertyName is nameof(EditorViewModel.TimeLabel) or nameof(EditorViewModel.Notice)) RefreshShellStatus();
     }
     private void NavSelectionChanged(object sender, SelectionChangedEventArgs args)
@@ -982,6 +1000,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     /// <summary>A dropped file replaces the open project through OpenPathAsync, which saves it first; design §7.</summary>
     internal async Task OpenDroppedAsync(string path)
     {
+        if (Directory.Exists(path)) { await ImportRecordingFolderAsync(path); return; }
         if (ShellNavigation.Route(ShellPath.Drop, false, editor is not null, path) == ShellRoute.Unsupported)
         {
             WindowNotice.Severity = InfoBarSeverity.Informational;

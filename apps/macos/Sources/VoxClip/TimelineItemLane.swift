@@ -429,6 +429,7 @@ extension TimelineCanvasView {
     }
 
     func selectAndRevealItem(_ item: TimelineItemDisplay) {
+        interaction.clearKeyframeFocus()
         model.selectTimelineItems([item.item.id])
         let row = trackRows[item.item.lane.index]
         let top = row.y + CGFloat(item.item.row) * trackHeight.heights[item.item.lane.index]

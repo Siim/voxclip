@@ -113,7 +113,9 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 var briefs = input.Moments.Count == 0 ? null : Briefs(input.Moments);
                 var items = clips.Spans.Select((span, index) => Prepare(input.ForClip(span), resources, connector.Id, briefs?[index])).ToArray();
                 var outcome = await PlanAllAsync(items, all, model, resources, frames, progress, ct).ConfigureAwait(false);
-                var series = ClipAutopilotValidator.Series(outcome.Plans, [], outcome.Failures, []);
+                // Told they are moments of one series, Find Clips' clips share one look (looks spec §9.2); spans alone are planned on their own.
+                var series = ClipAutopilotValidator.Series(outcome.Plans, [], outcome.Failures, [], input.Moments.Count == 0 ? null : resources.Prompt.Library,
+                    outcome.DimFaces);
                 return Result(series, outcome.Replies, outcome.Replies.FirstOrDefault()?.Model ?? model, resources);
             }
             default:
@@ -126,7 +128,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 if (moments.Count == 0) return Result(new ClipAutopilotSeries([], [], repairs), [reply], reply.Model, resources);
                 var items = Briefs(moments).Select(brief => Prepare(input.ForClip(new(brief.Moment.StartWord, brief.Moment.EndWord)), resources, connector.Id, brief)).ToArray();
                 var outcome = await PlanAllAsync(items, all, model, resources, frames, progress, ct).ConfigureAwait(false);
-                var series = ClipAutopilotValidator.Series(outcome.Plans, moments, outcome.Failures, repairs);
+                var series = ClipAutopilotValidator.Series(outcome.Plans, moments, outcome.Failures, repairs, resources.Prompt.Library, outcome.DimFaces);
                 return Result(series, [reply, .. outcome.Replies], outcome.Replies.FirstOrDefault()?.Model ?? reply.Model, resources);
             }
         }
@@ -162,13 +164,14 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
     }
 
     /// <summary>The clip plans of <paramref name="items"/>, each lane sending one at a time, in item order as lanes free up.</summary>
-    private async Task<(ClipAutopilotPlan?[] Plans, IReadOnlyList<LlmResult> Replies, IReadOnlyDictionary<int, string> Failures)> PlanAllAsync(
+    private async Task<(ClipAutopilotPlan?[] Plans, IReadOnlyList<LlmResult> Replies, IReadOnlyDictionary<int, string> Failures, IReadOnlySet<int> DimFaces)> PlanAllAsync(
         IReadOnlyList<Prepared> items, IReadOnlyList<ILlmConnector> lanes, string model, Resources resources, ClipAutopilotFrameSource? frames,
         Action<ClipAutopilotProgress>? progress, CancellationToken ct)
     {
         var plans = new ClipAutopilotPlan?[items.Count];
         var replies = new LlmResult?[items.Count];
         var failures = new Dictionary<int, string>();
+        var dimFaces = new HashSet<int>();
         Exception? firstError = null;
         var gate = new object();
         var next = -1;
@@ -190,11 +193,14 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                     var shown = await ShowingAsync(items[item], frames, item, resources, linked.Token).ConfigureAwait(false);
                     var reply = await SendAsync(shown, connector, model, linked.Token).ConfigureAwait(false);
                     var plan = ClipAutopilotValidator.Plan(reply.Object, shown.Context);
+                    var dimFace = ClipAutopilotValidator.DimFace(shown.Context);
+                    if (plan is not null && dimFace) plan = plan with { HasDimFace = true };
                     lock (gate)
                     {
                         if (cancelled) return;
                         replies[item] = reply;
                         plans[item] = plan;
+                        if (dimFace) dimFaces.Add(item);
                         if (plan is null) failures[item] = "the plan has no words of the clip";
                         if (plan is not null) progress?.Invoke(new ClipAutopilotProgress.Ready(item, items.Count, plan));
                         progress?.Invoke(plan is null ? new ClipAutopilotProgress.Failed(item, items.Count) : new ClipAutopilotProgress.Planned(item, items.Count));
@@ -221,7 +227,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         await Task.WhenAll(lanes.Select(Lane)).ConfigureAwait(false);
         if (cancelled) throw LlmErrors.Create(LlmErrorKind.Cancelled, "");
         if (plans.All(plan => plan is null) && firstError is not null) throw firstError;
-        return (plans, replies.OfType<LlmResult>().ToArray(), failures);
+        return (plans, replies.OfType<LlmResult>().ToArray(), failures, dimFaces);
     }
 
     private static ClipAutopilotResult Result(ClipAutopilotSeries series, IReadOnlyList<LlmResult> replies, string model, Resources resources)
