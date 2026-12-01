@@ -60,6 +60,7 @@ internal sealed partial class RewritePanel : Grid
     private readonly TextBlock restoredProposalNote = Ui.Text("");
     private readonly StackPanel proposalBody = Ui.Stack(12);
     private readonly StackPanel scopeChangedBody = Ui.Stack(8);
+    private readonly StackPanel replaceQuestion = Ui.Stack(8);
     private readonly TextBlock scopeChangedHeadline = Ui.Text("", "BodyStrongTextBlockStyle");
     private readonly TextBlock scopeChangedExplanation = Ui.Text("");
     private readonly TextBlock scopeChangedSend = Ui.Text("");
@@ -145,16 +146,40 @@ internal sealed partial class RewritePanel : Grid
         var scopeChangedActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         scopeChangedActions.Children.Add(Ui.Button("Close", RequestClose));
         AutomationProperties.SetAutomationId(rewriteAgain, "Rewrite.RewriteAgain");
+        async Task RewriteAgainAsync(bool discardEdited)
+        {
+            try
+            {
+                if (!await session.PrepareRewriteAgainAsync(discardEdited)) return;
+                updating = true;
+                instruction.Text = session.Instruction;
+                updating = false;
+                await SendNowAsync();
+            }
+            finally { session.CancelRewriteAgainPreparation(); }
+        }
         rewriteAgain.Click += async (_, _) =>
         {
-            if (!await session.PrepareRewriteAgainAsync()) return;
-            updating = true;
-            instruction.Text = session.Instruction;
-            updating = false;
-            await SendNowAsync();
+            var count = session.RewriteAgainEditedChangeCount;
+            if (count == 0) { await RewriteAgainAsync(false); return; }
+            var question = count == 1 ? "Discard this change?" : $"Discard these {count} changes?";
+            replaceQuestion.Children.Clear();
+            replaceQuestion.Children.Add(new TextBlock { Text = question, TextWrapping = TextWrapping.Wrap });
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            var keep = Ui.Button("Keep Working", KeepSetAsideReview, accent: true);
+            buttons.Children.Add(keep);
+            buttons.Children.Add(Ui.Button("Discard Changes", async () =>
+            {
+                replaceQuestion.Children.Clear();
+                await RewriteAgainAsync(true);
+            }));
+            replaceQuestion.Children.Add(buttons);
+            keep.Focus(FocusState.Programmatic);
+            Ui.Announce(this, question, "rewrite", AutomationNotificationProcessing.ImportantMostRecent);
         };
         scopeChangedActions.Children.Add(rewriteAgain);
         scopeChangedBody.Children.Add(scopeChangedActions);
+        scopeChangedBody.Children.Add(replaceQuestion);
         scopeChangedSend.FontSize = 11;
         scopeChangedSend.TextWrapping = TextWrapping.Wrap;
         scopeChangedBody.Children.Add(Themed(scopeChangedSend, TextBlock.ForegroundProperty, "VcTextSecondaryBrush"));
@@ -383,6 +408,7 @@ internal sealed partial class RewritePanel : Grid
             rewriteAgain.IsEnabled = !session.IsProposing && session.Connector is not null;
             return;
         }
+        replaceQuestion.Children.Clear();
         scopeChangedHeadline.Text = "";
         taskStatus.Text = task.Snapshot.Status;
         updating = true;
@@ -579,8 +605,15 @@ internal sealed partial class RewritePanel : Grid
         }
         if (args.Key != VirtualKey.Escape) return;
         // Esc answers the close question with its default, Keep Working; otherwise it closes, asking first over paid takes.
-        if (session.CloseAsked) KeepWorking(); else RequestClose();
+        if (replaceQuestion.Children.Count > 0) KeepSetAsideReview();
+        else if (session.CloseAsked) KeepWorking(); else RequestClose();
         args.Handled = true;
+    }
+
+    private void KeepSetAsideReview()
+    {
+        replaceQuestion.Children.Clear();
+        rewriteAgain.Focus(FocusState.Programmatic);
     }
     /// <summary>The panel's X and Esc: closes, or asks inline first while the session holds paid takes (design.md R2 "Closing
     /// Rewrite"). Keep Working has the focus, so Enter and Esc keep the takes; only Discard and Close disposes them.</summary>

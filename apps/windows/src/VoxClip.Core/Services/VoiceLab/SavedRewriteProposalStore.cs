@@ -26,6 +26,8 @@ public sealed record SavedRewriteProposal(string Inputs, string Instruction, IRe
     public string Scope { get; init; } = "";
     /// <summary>Links an unpaid draft to a paid checkpoint for the same proposal, not just the same scope.</summary>
     public Guid? DraftId { get; init; }
+    /// <summary>Whether the creator edited the proposal's wording.</summary>
+    public bool? Edited { get; init; }
     /// <summary>When the creator last changed the saved review or its paid work.</summary>
     public DateTimeOffset SavedAt { get; init; }
 }

@@ -344,6 +344,7 @@ internal sealed partial class RewriteSession
                 replacements = [metadata with { Diff = new VoiceLabDiffHunk(VoiceLabDiffHunkKind.Voice, hunk.SourceWordIds, EditingAlgorithms.SplitWords(text), [],
                     hunk.AbsorbedItemIds, [], hunk.SourceStartIndex, hunk.SourceEndIndex, hunk.AnchorSeconds) { AudioTags = tags } }];
             var dispositions = changeStates.ToArray();
+            if (ProposalRevision != 0) editedProposal = true;
             InvalidateProposal();
             priceOverrides.Clear();
             scopeHunks = proposals.Take(ordinal - 1).Concat(replacements).Concat(proposals.Skip(ordinal)).ToArray();

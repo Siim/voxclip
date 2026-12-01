@@ -13,6 +13,7 @@ internal sealed partial class RewriteSession
     private SavedRewriteProposalStore? draftStore;
     private SavedRewriteProposal? setAsideDraft;
     private Guid? draftId;
+    private bool editedProposal;
     private SavedRewriteProposal? restoredProposal;
     private string? proposalInputs;
     private string? answeredInstruction;
@@ -104,6 +105,7 @@ internal sealed partial class RewriteSession
         WordingFitCompleted = true;
         proposalInputs = saved.Inputs;
         draftId = saved.DraftId;
+        editedProposal = saved.Edited == true || saved.OwnWords?.Count > 0;
         if (saved.PatchTakes > 0) { restoredProposal = saved; ownsSavedProposal = true; }
         else restoredDraft = true;
         ProposalRevision++;
@@ -134,19 +136,28 @@ internal sealed partial class RewriteSession
         var restoredRequests = restoredProposal?.PatchRequests.ToHashSet() ?? [];
         var rowsUsd = paidRows.Sum(row => row.Quote?.PricedActions.Where(action => row.AcceptedRequestIds.Contains(action.Id) &&
             !restoredRequests.Contains(action.Id) && !journaledTakes.ContainsKey(action.Id)).Sum(action => action.Estimate.Usd ?? 0) ?? 0);
-        var typed = ownWords.Where(pair => Wording(pair.Key) == PhraseWording.OwnWords).OrderBy(pair => pair.Key)
-            .ToDictionary(pair => pair.Key, pair => pair.Value);
+        var typed = SavedOwnWords();
         try
         {
             (paid ? store : draftStore!).Save(new(proposalInputs ??= store.Inputs(Project), answeredInstruction ?? Instruction, changes, fitKept.Order().ToArray(),
                 priceOverrides.Order().ToArray(), paid ? paidVoice ?? restoredProposal?.VoiceRecordId ?? Generation?.VoiceId : null,
                 Math.Max(requests.Length, Math.Max(restoredProposal?.PatchTakes ?? 0, paidRows.Length)),
-                (restoredProposal?.PatchUsd ?? 0) + journaledTakes.Values.Sum() + rowsUsd, requests, reviewedWords, typed.Count == 0 ? null : typed)
-                { DraftId = draftId }, DateTimeOffset.UtcNow);
+                (restoredProposal?.PatchUsd ?? 0) + journaledTakes.Values.Sum() + rowsUsd, requests, reviewedWords, typed)
+                { DraftId = draftId, Edited = editedProposal ? true : null }, DateTimeOffset.UtcNow);
             if (paid) ownsSavedProposal = true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException)
         { UiError.WriteFailure(error, "Rewrite proposal save"); }
+    }
+
+    private string DraftInputs(Project project) => draftStore?.Inputs(project) ??
+        ProjectVoiceTakeIdentity.RewriteInputsKey(project, identityScope, identityClipId);
+
+    private IReadOnlyDictionary<int, string>? SavedOwnWords()
+    {
+        var typed = ownWords.Where(pair => Wording(pair.Key) == PhraseWording.OwnWords).OrderBy(pair => pair.Key)
+            .ToDictionary(pair => pair.Key, pair => pair.Value);
+        return typed.Count == 0 ? null : typed;
     }
 
     private SavedRewriteChange[] SavedChanges(RewriteReview review) => review.Diff.Hunks.Select((hunk, index) =>
@@ -206,7 +217,7 @@ internal sealed partial class RewriteSession
             var kept = remaining.Select((item, index) => (item.Ordinal, New: index + 1)).Where(item => fitKept.Contains(item.Ordinal)).Select(item => item.New).ToArray();
             var priced = remaining.Select((item, index) => (item.Ordinal, New: index + 1)).Where(item => priceOverrides.Contains(item.Ordinal)).Select(item => item.New).ToArray();
             store.Save(new(store.Inputs(next), answeredInstruction ?? Instruction, changes, kept, priced, null, 0, 0, [], string.Join(" ", wording))
-                { DraftId = Guid.NewGuid() }, DateTimeOffset.UtcNow);
+                { DraftId = Guid.NewGuid(), Edited = editedProposal ? true : null }, DateTimeOffset.UtcNow);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException or ScopeRewritePlanException)
         { UiError.WriteFailure(error, "Rewrite draft rebase"); }

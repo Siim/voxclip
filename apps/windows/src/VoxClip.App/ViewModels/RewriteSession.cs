@@ -359,13 +359,18 @@ internal sealed partial class RewriteSession : IDisposable
         if (!CanPropose || confirming is not null || !ReferenceEquals(Prepared, action)) return false;
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         confirming = cancellation;
+        var approved = false;
         try
         {
-            return await confirm(cancellation.Token).WaitAsync(cancellation.Token) && !cancellation.IsCancellationRequested &&
+            return approved = await confirm(cancellation.Token).WaitAsync(cancellation.Token) && !cancellation.IsCancellationRequested &&
                 CanPropose && ReferenceEquals(Prepared, action);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return false; }
-        finally { if (ReferenceEquals(confirming, cancellation)) confirming = null; }
+        finally
+        {
+            if (ReferenceEquals(confirming, cancellation)) confirming = null;
+            if (!approved && ReferenceEquals(Prepared, action)) CancelRewriteAgainPreparation();
+        }
     }
 
     /// <summary>Sends the Rewrite, then fits the reply's phrases to their slots automatically (at most three free rounds, or one
@@ -431,7 +436,10 @@ internal sealed partial class RewriteSession : IDisposable
             ReaskProblem = ""; LastReask = null;
             ResetThreads();
             NewWords = resultText;
+            preparingRewriteAgain = false;
+            setAsideDraft = null;
             draftId = Guid.NewGuid();
+            editedProposal = false;
             answeredInstruction = string.IsNullOrWhiteSpace(Instruction) && requestedScope is not null ? "Fix mistakes" : Instruction;
             suppressProposalWrite = false;
             RefreshReview();
@@ -468,6 +476,7 @@ internal sealed partial class RewriteSession : IDisposable
         StopWordingFit();
         StopAutoFix();
         StopReask();
+        if (ProposalRevision != 0 && text != NewWords) editedProposal = true;
         audioTags = VoiceLabAudioTags.Reanchored(ReviewAudioTags(), NewWords, text);
         InvalidateProposal();
         ResetThreads();
@@ -550,7 +559,9 @@ internal sealed partial class RewriteSession : IDisposable
         var wordingMatches = ProjectVoiceTakeIdentity.RewriteInputsKey(next, identityScope, identityClipId) == wordingInputs;
         if (setAsideDraft is { } draft)
         {
-            if (draft.Inputs != draftStore!.Inputs(next)) return;
+            var matches = draft.Inputs == DraftInputs(next);
+            if (preparingRewriteAgain) CancelRewriteAgainPreparation();
+            if (!matches) return;
             setAsideDraft = null;
             ResetScopeInputs(next);
             wordingInputsCurrent = true;
@@ -597,25 +608,49 @@ internal sealed partial class RewriteSession : IDisposable
         keyedProject = null;
     }
 
-    internal async Task<bool> PrepareRewriteAgainAsync()
+    private bool preparingRewriteAgain;
+    internal int RewriteAgainEditedChangeCount => setAsideDraft is { Edited: true } saved ? saved.Changes.Count
+        : setAsideDraft is null && editedProposal ? takePlanReview?.Diff.Hunks.Count ?? 0 : 0;
+
+    internal async Task<bool> PrepareRewriteAgainAsync(bool discardEdited = false)
     {
         if (!IsOpen || ScopeChangedHeadline is null || IsProposing || Connector is null) return false;
+        if (!discardEdited && RewriteAgainEditedChangeCount > 0) return false;
         var instruction = setAsideDraft?.Instruction ?? answeredInstruction ?? Instruction;
         PersistSavedProposal();
-        setAsideDraft = null;
+        if (setAsideDraft is null && ProposalRevision != 0 && takePlanReview is { Diff.Hunks.Count: > 0 } review)
+            setAsideDraft = new(proposalInputs ?? DraftInputs(Project), instruction, SavedChanges(review), fitKept.Order().ToArray(),
+                priceOverrides.Order().ToArray(), null, 0, 0, [], reviewedWords, SavedOwnWords())
+                { DraftId = draftId, Edited = editedProposal ? true : null };
         draftId = null;
         restoredDraft = false;
+        editedProposal = false;
         proposalInputs = null;
         ProposalRevision = 0;
         scopeHunks = null;
         changeStates.Clear(); priceOverrides.Clear(); fitKept.Clear(); ownWords.Clear(); wordings.Clear();
         audioTags = [];
-        ResetScopeInputs(Editor.Project);
+        try { ResetScopeInputs(Editor.Project); }
+        catch (ScopeRewritePlanException) { return false; }
+        preparingRewriteAgain = true;
         wordingInputsCurrent = true;
         NewWords = string.Join(" ", Source.Where(word => word.Kind == WordKind.Word).Select(word => word.Text));
         RefreshReview();
         await SetInstructionAsync(instruction);
-        return Prepared is not null;
+        if (Prepared is not null) return true;
+        CancelRewriteAgainPreparation();
+        return false;
+    }
+
+    internal void CancelRewriteAgainPreparation()
+    {
+        if (!preparingRewriteAgain || !IsOpen) return;
+        preparingRewriteAgain = false;
+        InvalidateProposal();
+        Prepared = null;
+        Estimate = null;
+        wordingInputsCurrent = false;
+        Changed?.Invoke(this, EventArgs.Empty);
     }
     /// <summary>The line the review shows while <see cref="TakeWindowsMoved"/> (Mac <c>followTakeWindows</c>' question): why Use waits,
     /// what stays and the way back. An undo that moves the windows back clears it.</summary>

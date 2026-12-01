@@ -83,6 +83,39 @@ public sealed class RewritePanelTests
     }
 
     [Fact]
+    public async Task CancellingRewriteAgainApprovalLeavesTheSetAsideReviewRecoverable()
+    {
+        using var draft = new DraftFixture();
+        using (var session = draft.Open()) Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        Assert.True(draft.Editor.Apply(new EditOperation.Correct("w10", "changed")));
+        using var reopened = draft.Open();
+        Assert.True(await reopened.PrepareRewriteAgainAsync());
+        var action = Assert.IsType<VoiceLabPreparedAction>(reopened.Prepared);
+        reopened.MarkEstimateShown(action);
+        Assert.False(await reopened.ConfirmCostAsync(action, _ => Task.FromResult(false)));
+        draft.Editor.Undo();
+        Assert.Contains("clearer words", reopened.NewWords);
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RewriteAgainAsksBeforeReplacingAnEditedSetAsideReview(bool reopen)
+    {
+        using var draft = new DraftFixture();
+        using var session = draft.Open();
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        Assert.True(session.EditChange(2, "my wording"));
+        Assert.True(draft.Editor.Apply(new EditOperation.Correct("w10", "changed")));
+        if (reopen) session.Dispose();
+        using var review = reopen ? draft.Open() : session;
+        Assert.False(await review.PrepareRewriteAgainAsync());
+        draft.Editor.Undo();
+        Assert.Contains("my wording", review.NewWords);
+    }
+
+    [Fact]
     public async Task ReopeningOnEditedWordsSetsTheDraftAsideUntilUndo()
     {
         using var draft = new DraftFixture();
