@@ -86,28 +86,24 @@ public sealed partial class AgentChatSession
         var refused = (fields["refusals"] as JsonArray ?? []).Select(refusal => refusal?["timelineIndex"]?.GetValue<int>()).ToHashSet();
         var labels = fields["labels"] as JsonArray ?? [];
         var edited = basis;
-        for (var index = 0; index < proposal.Timelines.Count; index++)
+        var intents = proposal.Timelines;
+        for (var index = 0; index < intents.Count; index++)
         {
             if (refused.Contains(index)) continue;
-            var timeline = proposal.Timelines[index];
-            var single = new HarnessProposal(timeline, edited);
-            var transcript = timeline.RecordingKey is { } key ? HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) : null;
+            var single = new HarnessProposal(HarnessTimeline.Read(proposal.TimelineAt(index)), edited);
+            var transcript = proposal.RecordingKeyAt(index) is { } key ? HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) : null;
             var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic);
-            var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? timeline.Reason;
+            var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
             if (revision is null && AgentTurns.Change(edited, review.Project, $"{turn.Id}-c{turn.Changes.Count + 1}", label, "Agent edit") is { } change)
                 turn = turn with { Changes = [.. turn.Changes, change] };
-            var oldClips = edited.Edits.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
-            var target = timeline.ClipId.Length == 0 ? review.Project.Edits.Clips.FirstOrDefault(clip => !oldClips.Contains(clip.Id))?.Id : timeline.ClipId;
-            if (target is not null)
+            var target = single.ClipIdAt(0);
+            foreach (var action in fields["pricedActions"] as JsonArray ?? [])
             {
-                foreach (var action in fields["pricedActions"] as JsonArray ?? [])
-                {
-                    if (action?["timelineIndex"]?.GetValue<int>() != index || AgentChatPrompt.String(action["kind"]) is not { } kind) continue;
-                    var offerFields = new JsonObject { ["kind"] = kind == "generateIllustration" ? "illustration" : kind,
-                        ["target"] = target, ["brief"] = action["prompt"]?.DeepClone(), ["quote"] = action["price"]?.DeepClone() };
-                    try { turn = turn with { Offers = [.. turn.Offers, AgentOfferCatalog.Make($"{turn.Id}-o{turn.Offers.Count + 1}", offerFields, review.Project)] }; }
-                    catch (HarnessException) { }
-                }
+                if (action?["timelineIndex"]?.GetValue<int>() != index || AgentChatPrompt.String(action["kind"]) is not { } kind) continue;
+                var offerFields = new JsonObject { ["kind"] = kind == "generateIllustration" ? "illustration" : kind,
+                    ["target"] = target, ["brief"] = action["prompt"]?.DeepClone(), ["quote"] = action["price"]?.DeepClone() };
+                try { turn = turn with { Offers = [.. turn.Offers, AgentOfferCatalog.Make($"{turn.Id}-o{turn.Offers.Count + 1}", offerFields, review.Project)] }; }
+                catch (HarnessException) { }
             }
             edited = review.Project;
         }
