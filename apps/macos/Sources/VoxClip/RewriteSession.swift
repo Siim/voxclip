@@ -1206,7 +1206,11 @@ struct RewriteChange: Equatable, Sendable {
         }
         editor.proposal = proposal
         guard editor.keepAllChanges() else { return false }
-        editor.closeRewrite(returnFocus: false)
+        if applyingTextFixesOnly {
+            editor.closingUnasked { editor.closeRewrite(returnFocus: false) }
+        } else {
+            editor.closeRewrite(returnFocus: false)
+        }
         if let first { editor.select(first) }
         focusTranscript(in: editor.window)
         return true
