@@ -28,9 +28,16 @@ public sealed record SavedRewriteProposal(string Inputs, string Instruction, IRe
     public Guid? DraftId { get; init; }
     /// <summary>Whether the creator edited the proposal's wording.</summary>
     public bool? Edited { get; init; }
+    /// <summary>Typed wording anchored to surviving changes after a partial finish.</summary>
+    public IReadOnlyList<SavedRewritePhraseWording>? OwnWordsByPhrase { get; init; }
     /// <summary>When the creator last changed the saved review or its paid work.</summary>
     public DateTimeOffset SavedAt { get; init; }
 }
+
+/// <summary>Typed wording for one surviving phrase in a rebased draft.</summary>
+/// <param name="Ordinals">The one-based ordinals of the phrase's changes in the draft.</param>
+/// <param name="Text">The creator's typed wording.</param>
+public sealed record SavedRewritePhraseWording(IReadOnlyList<int> Ordinals, string Text);
 
 /// <summary>The local, per-scope Rewrite checkpoint. Mismatched inputs are left intact so Undo can make them current again.</summary>
 public sealed class SavedRewriteProposalStore(string paidRoot, string projectId, RewriteScope scope, string? enclosingClipId, bool draft = false)

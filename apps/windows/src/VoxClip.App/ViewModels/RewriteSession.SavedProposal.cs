@@ -101,11 +101,22 @@ internal sealed partial class RewriteSession
             RefreshReview();
             return false;
         }
+        if (saved.OwnWordsByPhrase is { Count: > 0 } typedByPhrase)
+        {
+            foreach (var (phrase, index) in PricedVoiceHunks.Select((phrase, index) => (phrase, index)))
+            {
+                var typed = typedByPhrase.FirstOrDefault(item => item is { Ordinals: not null, Text: not null } &&
+                    item.Ordinals.SequenceEqual(phrase.Ordinals));
+                if (typed is null) continue;
+                ownWords[index] = typed.Text;
+                wordings[index] = PhraseWording.OwnWords;
+            }
+        }
         Instruction = answeredInstruction = saved.Instruction;
         WordingFitCompleted = true;
         proposalInputs = saved.Inputs;
         draftId = saved.DraftId;
-        editedProposal = saved.Edited == true || saved.OwnWords?.Count > 0;
+        editedProposal = saved.Edited == true || ownWords.Count > 0;
         if (saved.PatchTakes > 0) { restoredProposal = saved; ownsSavedProposal = true; }
         else restoredDraft = true;
         ProposalRevision++;
@@ -160,6 +171,14 @@ internal sealed partial class RewriteSession
         return typed.Count == 0 ? null : typed;
     }
 
+    private SavedRewritePhraseWording[] DraftOwnWords()
+    {
+        if (SavedOwnWords() is not { } typed) return [];
+        var phrases = PricedVoiceHunks;
+        return typed.Where(pair => pair.Key < phrases.Count)
+            .Select(pair => new SavedRewritePhraseWording(phrases[pair.Key].Ordinals, pair.Value)).ToArray();
+    }
+
     private SavedRewriteChange[] SavedChanges(RewriteReview review) => review.Diff.Hunks.Select((hunk, index) =>
     {
         var meta = scopeHunks?.ElementAtOrDefault(index);
@@ -168,7 +187,7 @@ internal sealed partial class RewriteSession
         return new SavedRewriteChange(hunk, meta?.InsertionAfterItemId, meta?.CheckThis ?? false, meta?.Lines ?? [], meta?.Reasons ?? [], state);
     }).ToArray();
 
-    private void FinishApplyingDraft(IReadOnlySet<int>? finishedVoiceOrdinals = null)
+    private void FinishApplyingDraft(SavedRewritePhraseWording[] typedWording, IReadOnlySet<int>? finishedVoiceOrdinals = null)
     {
         suppressProposalWrite = true;
         if (draftStore is not { } store || ProposalRevision == 0 || takePlanReview is not { } review) return;
@@ -214,10 +233,13 @@ internal sealed partial class RewriteSession
                 cursor = end;
             }
             wording.AddRange(after.Skip(cursor).Select(token => token.Text));
-            var kept = remaining.Select((item, index) => (item.Ordinal, New: index + 1)).Where(item => fitKept.Contains(item.Ordinal)).Select(item => item.New).ToArray();
-            var priced = remaining.Select((item, index) => (item.Ordinal, New: index + 1)).Where(item => priceOverrides.Contains(item.Ordinal)).Select(item => item.New).ToArray();
+            var ordinals = remaining.Select((item, index) => (item.Ordinal, New: index + 1)).ToDictionary(item => item.Ordinal, item => item.New);
+            var kept = fitKept.Where(ordinals.ContainsKey).Select(ordinal => ordinals[ordinal]).Order().ToArray();
+            var priced = priceOverrides.Where(ordinals.ContainsKey).Select(ordinal => ordinals[ordinal]).Order().ToArray();
+            var typed = typedWording.Where(phrase => phrase.Ordinals.All(ordinals.ContainsKey))
+                .Select(phrase => phrase with { Ordinals = phrase.Ordinals.Select(ordinal => ordinals[ordinal]).ToArray() }).ToArray();
             store.Save(new(store.Inputs(next), answeredInstruction ?? Instruction, changes, kept, priced, null, 0, 0, [], string.Join(" ", wording))
-                { DraftId = Guid.NewGuid(), Edited = editedProposal ? true : null }, DateTimeOffset.UtcNow);
+                { DraftId = Guid.NewGuid(), Edited = editedProposal ? true : null, OwnWordsByPhrase = typed.Length > 0 ? typed : null }, DateTimeOffset.UtcNow);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException or ScopeRewritePlanException)
         { UiError.WriteFailure(error, "Rewrite draft rebase"); }

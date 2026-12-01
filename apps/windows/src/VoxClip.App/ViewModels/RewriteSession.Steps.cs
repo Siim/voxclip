@@ -290,8 +290,9 @@ internal sealed partial class RewriteSession
     internal bool ApplyTextFixesOnly()
     {
         if (!IsOpen || !wordingInputsCurrent || TextFixCount == 0 || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
+        var typedWording = DraftOwnWords();
         var applied = Editor.ApplyBatch(LocalOperations());
-        if (applied) { FinishApplyingDraft(); Dispose(); }
+        if (applied) { FinishApplyingDraft(typedWording); Dispose(); }
         return applied;
     }
 

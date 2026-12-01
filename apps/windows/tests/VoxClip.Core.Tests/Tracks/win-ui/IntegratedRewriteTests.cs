@@ -166,7 +166,8 @@ public sealed class IntegratedRewriteTests
     [Fact]
     public async Task WhenNoTakeCanGoIntoTheVideoUseKeepsEveryPhraseAndAppliesTheTextFixes()
     {
-        await using var test = new Harness(unusable: _ => true);
+        await using var test = new Harness(unusable: _ => true, scriptedProposal: true);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(test.Session), test.Session.Problem);
         await test.PrepareAsync();
         await test.Session.GenerateWindowsAsync((_, _, current, _) => Task.FromResult(current()), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
         List<string> announced = [];
@@ -181,6 +182,42 @@ public sealed class IntegratedRewriteTests
         // Mac logFailure(stage: "use"): each refusal is in the log by type and case, with no provider text.
         Assert.Equal(["rewrite failure stage=use type=VoiceLabProjectException case=QaRejected", "rewrite failure stage=use type=VoiceLabProjectException case=QaRejected"],
             log.Lines);
+        using var reopened = test.OpenSavedProposal();
+        Assert.Equal(["clearer", "better"], reopened.IncludedHunks.Where(hunk => hunk.Kind == VoiceLabDiffHunkKind.Voice).Select(hunk => string.Join(" ", hunk.NewTokens)));
+    }
+
+    [Fact]
+    public async Task UseKeepsOnlyTheAutomaticallySkippedPhraseInTheDraft()
+    {
+        await using var test = new Harness(unusable: _ => true, scriptedProposal: true);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(test.Session), test.Session.Problem);
+        await test.PrepareAsync();
+        await test.Session.GenerateWindowsAsync((_, _, current, _) => Task.FromResult(current()), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+        Assert.True(test.Session.KeepOriginal(0));
+        Assert.True(await test.Session.ApplyTakeAsync());
+
+        using var reopened = test.OpenSavedProposal();
+        var phrase = Assert.Single(reopened.IncludedHunks, hunk => hunk.Kind == VoiceLabDiffHunkKind.Voice);
+        Assert.Equal("better", string.Join(" ", phrase.NewTokens));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PartialFinishKeepsMyWordsForTheRemainingPhrases(bool useTake)
+    {
+        await using var test = new Harness(blocked: index => useTake && index == 1, scriptedProposal: true);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(test.Session), test.Session.Problem);
+        await test.PrepareAsync();
+        if (useTake)
+            await test.Session.GenerateWindowsAsync((_, _, current, _) => Task.FromResult(current()), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+        await test.Session.ChooseWordingAsync(PhraseWording.OwnWords, 1);
+        test.Session.EditOwnWords("my choice", 1);
+        Assert.True(useTake ? await test.Session.ApplyTakeAsync() : test.Session.ApplyTextFixesOnly());
+
+        using var reopened = test.OpenSavedProposal();
+        var phrase = useTake ? 0 : 1;
+        Assert.Equal((PhraseWording.OwnWords, "my choice"), (reopened.Wording(phrase), reopened.OwnWords(phrase)));
     }
 
     /// <summary>Mac <c>blockedUseLine</c> (ADR-R40): a phrase the guard blocked doesn't hold up Use. One click on Use keeps its original

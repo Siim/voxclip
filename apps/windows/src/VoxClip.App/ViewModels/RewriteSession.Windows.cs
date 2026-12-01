@@ -450,12 +450,14 @@ internal sealed partial class RewriteSession
         {
             // A phrase kept as recorded, or one the guard blocked that still waits, adds no segment: it keeps its original audio (Mac
             // `blockedUseLine`); its text fixes still apply.
-            var finished = generatedVoiceHunks.Where((_, index) => windows[index].LeftOut || !windows[index].WaitsOnBlock)
+            var finished = generatedVoiceHunks.Where((_, index) => windows[index].ExplicitlyLeftOut ||
+                    !windows[index].LeftOut && !windows[index].WaitsOnBlock)
                 .SelectMany(hunk => hunk.Ordinals).ToHashSet();
             if (windows.All(window => window.LeftOut || window.WaitsOnBlock))
             {
+                var typedWording = DraftOwnWords();
                 if (operations.Count == 0 || !Editor.ApplyBatch(operations)) return false;
-                FinishApplyingDraft(finished);
+                FinishApplyingDraft(typedWording, finished);
                 return true;
             }
             for (var index = 0; index < windows.Length; index++)
@@ -477,10 +479,11 @@ internal sealed partial class RewriteSession
             if (prepared.Any(item => !item.Accepted.IsCurrent()) || voices.Length > 1) return false;
             var assets = prepared.SelectMany(item => item.Accepted.Assets).ToArray();
             if (assets.GroupBy(asset => asset.Id).Any(group => group.Distinct().Count() != 1)) return false;
+            var wording = DraftOwnWords();
             if (Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(), assets.DistinctBy(asset => asset.Id).ToArray(),
                 voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates()))
             {
-                FinishApplyingDraft(finished);
+                FinishApplyingDraft(wording, finished);
                 return true;
             }
             Log?.Write(VoxClip.Core.Services.Logging.LogLevel.Warn, "rewrite", "rewrite failure stage=use type=EditorViewModel case=applyVoiceLabRefused");
@@ -500,7 +503,7 @@ internal sealed partial class RewriteSession
     /// <c>keepUnusable</c>/<c>noteUnusable</c>), announced once.</summary>
     private bool SettleUnusable(int index, HashSet<int> settled)
     {
-        if (!settled.Add(index) || generationWindows.ElementAtOrDefault(index) is not { } window || !window.LeaveOut()) return false;
+        if (!settled.Add(index) || generationWindows.ElementAtOrDefault(index) is not { } window || !window.LeaveOut(automatic: true)) return false;
         var note = UnusableNote(index + 1);
         AutoFix.Notes.Add(note);
         AutoFix.Announcement = note;
