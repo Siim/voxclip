@@ -513,7 +513,11 @@ import VoxClipCore
         case .illustration:
             editor.selectedWordIDs = Set(offer.words ?? [clip.startWordId, clip.endWordId])
             editor.openGeneratedIllustrationReview()
-        case .makeItPostable: editor.makeItPostable(clip.id)
+        case .makeItPostable:
+            guard turns.lazy.flatMap(\.offers).first(where: { $0.id == offer.id }) == offer,
+                  let quote = Decimal(string: offer.quoteUSD), quote >= 0,
+                  let left = capLeft, quote <= left + (allowedTopUps[offer.id] ?? 0) else { return }
+            editor.launchMakeIt(clip.id, beginsGroup: true, approvedCap: quote)
         }
     }
 

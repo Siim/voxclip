@@ -447,9 +447,9 @@ extension EditorModel {
 
     /// Starts a run. `beginsGroup` false continues the undo group the caller opened (the tone row's "Change tone", which
     /// took the clip's decisions back first), so the whole change is one step.
-    func launchMakeIt(_ clipID: String, beginsGroup: Bool) {
+    func launchMakeIt(_ clipID: String, beginsGroup: Bool, approvedCap: Decimal? = nil) {
         guard canMakeItPostable(clipID) else { if !beginsGroup { endUndoGroup() }; return }
-        let cap = makeItCap(clipID: clipID)
+        let cap = approvedCap ?? makeItCap(clipID: clipID)
         let run = MakeItRun(clipID: clipID, cap: cap)
         makeIt.insert(run)
         if beginsGroup { beginUndoGroup("Make it postable") }

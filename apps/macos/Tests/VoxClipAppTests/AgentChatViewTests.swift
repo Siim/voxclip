@@ -252,6 +252,29 @@ import VoxClipTestSupport
         #expect(editor.project.music.isEmpty)
     }
 
+    @Test func postableRunUsesTheCeilingShownInChat() async throws {
+        let clipID = "clip-2f1c"
+        let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string("makeItPostable"), "target": .string(clipID)])])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let remaining = Decimal(1) / 100
+        let budget = MakeItBudget(cap: 2, fixed: true)
+        budget.charge(2 - remaining)
+        editor.claudeMode.budget = budget
+        var services = MakeItServices.live
+        services.plan = { _, _, _, _ in throw CancellationError() }
+        let independent = try #require(editor.makeItCap(clipID: clipID))
+        #expect(independent > remaining)
+        await editor.agentChat.send("Offer to make this postable")
+        let offer = try #require(editor.agentChat.turns.last?.offers.first)
+        #expect(Decimal(string: offer.quoteUSD) == remaining)
+        editor.agentChat.openOffer(offer)
+        editor.makeIt.services = services
+        let run = try #require(editor.makeIt.active)
+        #expect(run.cap == remaining)
+        await run.task?.value
+    }
+
     @Test func keyApprovalIsInlineAndScopedToThisThread() async throws {
         let connector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
         let editor = try open(connector)
