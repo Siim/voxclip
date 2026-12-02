@@ -13,6 +13,9 @@ private actor StoryDropConnector: LLMConnector {
     static let story = [75...84, 0...9, 50...59, 25...34]
     static let stretch = [100...129]
     private(set) var requests: [LLMRequest] = []
+    private var failSelection: Bool
+
+    init(failSelection: Bool = false) { self.failSelection = failSelection }
 
     func status() -> ConnectorStatus { .ready }
     func knownCLIAuthMethod() async -> String? { "claude.ai" }
@@ -21,6 +24,10 @@ private actor StoryDropConnector: LLMConnector {
 
     func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
         requests.append(request)
+        if request.schemaName == "clip_autopilot_moments", failSelection {
+            failSelection = false
+            throw LLMError.cliFailed("Synthetic selection failure")
+        }
         return RawCompletion(text: try Self.output(moments: request.schemaName == "clip_autopilot_moments",
                                                    stretch: request.cachedBlock?.contains("[100]w100") == true),
                              model: model, stop: .complete)
@@ -92,6 +99,15 @@ private final class ClaudeCalls: Sendable {
 @MainActor struct ClaudeModeTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false], [false, true])
     func storyFirstDropPlansTheFourPartsInPlayOrder(_ automatic: Bool, rateLimited: Bool) async throws {
+        try await checkStoryFirst(automatic: automatic, rateLimited: rateLimited)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil))
+    func sidebarRetryResumesManualTopPostable() async throws {
+        try await checkStoryFirst(automatic: false, rateLimited: false, retrySelection: true)
+    }
+
+    private func checkStoryFirst(automatic: Bool, rateLimited: Bool, retrySelection: Bool = false) async throws {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())
         app.loadCatalogue()
@@ -107,7 +123,7 @@ private final class ClaudeCalls: Sendable {
         project.transcript = transcript
         project.edits = ProjectEdits()
         project.ai.results = []
-        let stub = StoryDropConnector()
+        let stub = StoryDropConnector(failSelection: retrySelection)
         let runner = StoryDropCLIRunner()
         let connector: any LLMConnector = rateLimited
             ? CLIConnector(id: .claudeCode, runner: runner, catalog: try LLMCatalog(shared: shared), log: app.log,
@@ -134,11 +150,18 @@ private final class ClaudeCalls: Sendable {
             editor.makeTopPostable(2)
         }
         await editor.findTask?.value
+        if retrySelection {
+            #expect(editor.clipError?.contains("Synthetic selection failure") == true)
+            #expect(await stub.requests.map(\.schemaName) == ["clip_autopilot_moments"])
+            editor.retryFindClips()
+            await editor.findTask?.value
+        }
         await editor.claudeMode.afterFind?.value
         await editor.makeIt.waitForQueue()
         let names = rateLimited ? await runner.schemas : await stub.requests.map(\.schemaName)
         #expect(names.first == "clip_autopilot_moments")
-        #expect(Array(names.dropFirst()) == Array(repeating: "clip_autopilot_plan", count: rateLimited ? 3 : 2))
+        let selections = Array(repeating: "clip_autopilot_moments", count: retrySelection ? 2 : 1)
+        #expect(names == selections + Array(repeating: "clip_autopilot_plan", count: rateLimited ? 3 : 2))
         #expect(checked?.plans.count == 2)
         #expect(checked?.plan(atInputIndex: 0)?.parts.map { $0.startWord...$0.endWord } == StoryDropConnector.story)
         if rateLimited {

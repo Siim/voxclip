@@ -527,8 +527,7 @@ struct EditorRenderSnapshot {
     }
     var preset = ClipPresetID.best
     var instruction = ""
-    /// The last Find Clips run's preset and instructions (Hook's or the popover's), which the Explorer's Retry sends again.
-    @ObservationIgnored private(set) var lastFindRequest: (preset: ClipPresetID, instruction: String)?
+    @ObservationIgnored private(set) var lastFindRequest: (preset: ClipPresetID, instruction: String, storyCount: Int?, postAfterFind: Bool)?
     var clipError: String?
     /// "Answered by {fallback} because {model} was busy." after a Find Clips run that
     /// used the fallback model (ai.md §4.3), shown under the Suggested header.
@@ -2161,9 +2160,10 @@ extension EditorModel {
         showFindClips = false
         findClips(preset: .hooks, instruction: "")
     }
-    /// Retry after a failed run: the same search again, a failed Hook with Hooks, not the popover's style.
     func retryFindClips(storyCount: Int? = nil) {
-        findClips(preset: lastFindRequest?.preset, instruction: lastFindRequest?.instruction, storyCount: storyCount)
+        findClips(preset: lastFindRequest?.preset, instruction: lastFindRequest?.instruction,
+                  storyCount: storyCount ?? lastFindRequest?.storyCount,
+                  postAfterFind: storyCount == nil && lastFindRequest?.postAfterFind == true)
     }
 
     struct ClaudeDraft {
@@ -2208,7 +2208,7 @@ extension EditorModel {
         let instructions = requestedInstruction ?? instruction
         let comparisonClock = selectedPreset == .bestTakes ? recordingClock : nil
         let comparison = comparisonClock.flatMap(RecordingProposalContext.init(clock:))
-        lastFindRequest = (selectedPreset, instructions)
+        lastFindRequest = (selectedPreset, instructions, storyCount, postAfterFind)
         let snapshot = project
         do {
             guard self.project == snapshot, self.app.string("llm.connector") == provider.id,
