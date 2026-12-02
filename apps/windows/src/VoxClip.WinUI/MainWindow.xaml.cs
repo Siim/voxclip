@@ -969,6 +969,12 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
         args.AcceptedOperation = DataPackageOperation.Copy;
         args.DragUIOverride.Caption = editor is null ? "Import video in this window" : "Open in this window after saving";
+        if (ContentFrame.Content is HomePage && home.ViewModel.ShowsStartScreen)
+        {
+            DropOverlay.Visibility = Visibility.Collapsed;
+            home.SetStartDragOver(true);
+            return;
+        }
         DropOverlay.Visibility = Visibility.Visible;
         if (dropName is not null) return;
         dropName = "";
@@ -980,12 +986,17 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             : Path.GetExtension(dropName).Equals(".voxclip", StringComparison.OrdinalIgnoreCase) ? dropName
             : $"{dropName} · VoxClip makes a new project next to the video";
     }
-    private void FileDragLeave(object sender, DragEventArgs args) { DropOverlay.Visibility = Visibility.Collapsed; dropName = null; }
-    private async void FileDropped(object sender, DragEventArgs args)
+    private void ClearFileDrag()
     {
-        if (Palette.Visibility == Visibility.Visible) return;
+        home.SetStartDragOver(false);
         DropOverlay.Visibility = Visibility.Collapsed;
         dropName = null;
+    }
+    private void FileDragLeave(object sender, DragEventArgs args) => ClearFileDrag();
+    private async void FileDropped(object sender, DragEventArgs args)
+    {
+        ClearFileDrag();
+        if (Palette.Visibility == Visibility.Visible) return;
         try
         {
             var deferral = args.GetDeferral();

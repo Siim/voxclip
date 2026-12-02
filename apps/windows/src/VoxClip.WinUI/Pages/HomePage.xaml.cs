@@ -32,7 +32,7 @@ public sealed partial class HomePage : Page
         cardTimer.Tick += async (_, _) => await CheckDjiCardAsync();
         Loaded += async (_, _) => { cardTimer.Start(); await CheckDjiCardAsync(); };
         // Metadata, thumbnail and connector reads stop while Home is hidden; the next Refresh resumes the cancelled ones.
-        Unloaded += (_, _) => { cardTimer.Stop(); if (aiCheck is not null) aiStale = true; loads.Cancel(); loads = new(); };
+        Unloaded += (_, _) => { SetStartDragOver(false); cardTimer.Stop(); if (aiCheck is not null) aiStale = true; loads.Cancel(); loads = new(); };
     }
     internal void Attach(MainWindow owner)
     {
@@ -244,6 +244,12 @@ public sealed partial class HomePage : Page
         SourceStage.Height = stageHeight;
         CropGuide.Width = stageHeight * 9 / 16;
         PortraitArt.Width = Math.Min(128, CropGuide.Width);
+    }
+    internal void SetStartDragOver(bool targeted)
+    {
+        if (ViewModel.IsFileDragOver == targeted) return;
+        ViewModel.IsFileDragOver = targeted;
+        if (ViewModel.IsSourceDropTarget) SourceCard.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
     }
     private void SearchChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {

@@ -22,7 +22,8 @@
                 <Grid ColumnSpacing="12" RowSpacing="8" Visibility="{x:Bind ViewModel.ShowsStartScreen, Mode=OneWay}">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                    <Border x:Name="SourceCard" Padding="12" BorderThickness="1" CornerRadius="8" Background="{ThemeResource VcBgSurfaceBrush}" BorderBrush="{ThemeResource VcLineEdgeBrush}">
+                    <Grid x:Name="SourceCard">
+                        <Border Padding="12" BorderThickness="1" CornerRadius="8" Background="{ThemeResource VcBgSurfaceBrush}" BorderBrush="{ThemeResource VcLineEdgeBrush}">
                         <StackPanel Spacing="8">
                             <TextBlock Text="01 / Source video" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
                             <TextBlock Text="Example · Desk interview" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
@@ -30,16 +31,19 @@
                                 <Image Source="ms-appx:///Assets/HomeSource.png" Stretch="Uniform" AutomationProperties.Name="Full-width illustration of a desk interview"/>
                                 <Rectangle x:Name="CropGuide" Stroke="White" StrokeThickness="1" StrokeDashArray="4,3" HorizontalAlignment="Center" IsHitTestVisible="False"/>
                                 <Border Background="#DD000000" CornerRadius="4" Padding="8,4" Margin="8" HorizontalAlignment="Left" VerticalAlignment="Top">
-                                    <TextBlock Text="Drop your video here" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="White"/>
+                                    <TextBlock Text="{x:Bind ViewModel.SourceDropTitle, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="White"/>
                                 </Border>
                                 <Border Background="#DD000000" CornerRadius="4" Padding="8,4" Margin="8" HorizontalAlignment="Right" VerticalAlignment="Bottom">
                                     <TextBlock Text="08:42" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="White"/>
                                 </Border>
                             </Grid>
                             <TextBlock Text="One full take" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
-                            <TextBlock Text="Drop a video or folder · MP4, MOV, M4V, MKV, WEBM" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+                            <TextBlock Text="{x:Bind ViewModel.SourceDropDetail, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
                         </StackPanel>
-                    </Border>
+                        </Border>
+                        <Rectangle Stroke="{ThemeResource VcAccentTextBrush}" StrokeThickness="2" StrokeDashArray="4,2" RadiusX="8" RadiusY="8"
+                            IsHitTestVisible="False" Visibility="{x:Bind ViewModel.IsSourceDropTarget, Mode=OneWay}"/>
+                    </Grid>
                     <FontIcon x:Name="FlowArrow" Grid.Column="1" Glyph="&#xE72A;" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
                     <Border x:Name="ClipCard" Grid.Column="2" Padding="12" BorderThickness="1" CornerRadius="8" Background="{ThemeResource VcBgSurfaceBrush}" BorderBrush="{ThemeResource VcLineEdgeBrush}">
                         <StackPanel Spacing="8">

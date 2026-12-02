@@ -39,6 +39,22 @@ public sealed class HomeViewModelTests
         Assert.True(home.ShowsStartScreen);
     }
 
+    [Fact]
+    public void StartDropPromptChangesOnlyWhenTheSourceIsTargeted()
+    {
+        var home = new HomeViewModel();
+        Assert.False(home.IsSourceDropTarget);
+        Assert.Equal("Drop your video here", home.SourceDropTitle);
+        Assert.Equal("Drop a video or folder · MP4, MOV, M4V, MKV, WEBM", home.SourceDropDetail);
+        home.IsFileDragOver = true;
+        Assert.True(home.IsSourceDropTarget);
+        Assert.Equal("Drop your source video", home.SourceDropTitle);
+        Assert.Equal("Import the take · MP4, MOV, M4V, MKV, WEBM", home.SourceDropDetail);
+        home.HasOpenProject = true;
+        Assert.False(home.IsSourceDropTarget);
+        Assert.Equal("Drop your video here", home.SourceDropTitle);
+    }
+
     private static readonly DateTimeOffset Now = new(2026, 10, 26, 18, 0, 0, TimeSpan.Zero);
 
     internal static Project Fixture(string name)

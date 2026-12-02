@@ -23,6 +23,11 @@ public sealed class HomeViewModel : ObservableObject
     public string StartImportLabel => "Import Video…";
     public bool ShowsStartScreen => !HasOpenProject && !HasStagedCardImport;
     public bool ShowsDropBar => !ShowsStartScreen;
+    private bool isFileDragOver;
+    public bool IsFileDragOver { get => isFileDragOver; set { if (SetProperty(ref isFileDragOver, value)) NotifyDropPrompt(); } }
+    public bool IsSourceDropTarget => ShowsStartScreen && IsFileDragOver;
+    public string SourceDropTitle => IsSourceDropTarget ? "Drop your source video" : "Drop your video here";
+    public string SourceDropDetail => (IsSourceDropTarget ? "Import the take" : "Drop a video or folder") + " · MP4, MOV, M4V, MKV, WEBM";
 
     private bool hasOpenProject;
     public bool HasOpenProject { get => hasOpenProject; set { if (SetProperty(ref hasOpenProject, value)) NotifyStartScreen(); } }
@@ -33,6 +38,14 @@ public sealed class HomeViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(ShowsStartScreen));
         OnPropertyChanged(nameof(ShowsDropBar));
+        NotifyDropPrompt();
+    }
+
+    private void NotifyDropPrompt()
+    {
+        OnPropertyChanged(nameof(IsSourceDropTarget));
+        OnPropertyChanged(nameof(SourceDropTitle));
+        OnPropertyChanged(nameof(SourceDropDetail));
     }
 
     /// <summary>Every recent project, newest first; the sidebar's Recent rows read this list.</summary>
