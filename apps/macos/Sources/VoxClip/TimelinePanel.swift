@@ -21,6 +21,7 @@ import VoxClipCore
                 if exportsSelected { TimelineExportsList(model: model) }
                 else {
                     if model.timelineItemSelection.isEmpty, !compactEdits { TimelineEditBar(model: model) }
+                    AgentProposalBar(chat: model.agentChat)
                     TimelineCanvas(model: model, shell: shell, zoom: zoom)
                     if !model.timelineItemSelection.isEmpty {
                         TimelineItemBar(model: model, zoom: zoom)

@@ -242,6 +242,7 @@ struct TimelineContent: Equatable {
         observations = [
             ShellObservation { [weak self] in self?.renderContent() },
             ShellObservation { [weak self] in self?.followPlayhead() },
+            ShellObservation { [weak self] in self?.followProposalFocus() },
             ShellObservation { [weak self] in
                 guard let self else { return }
                 let next = model.timelineZoomStep
@@ -561,6 +562,19 @@ struct TimelineContent: Equatable {
         let upper = bottom - rulerRow.maxY - available
         verticalOffset = min(lower, max(upper, verticalOffset)).clamped(to: 0...verticalMaximum)
         layoutLanes()
+    }
+
+    private func followProposalFocus() {
+        guard let focus = model.agentChat.proposalFocus else { return }
+        renderContent()
+        if let item = content.items.first(where: { $0.item.id == focus.item }) {
+            selectAndRevealItem(item)
+        } else {
+            let row = trackRows[focus.lane.index]
+            let time = content.axis == .source ? (content.story?.time(forSource: focus.source) ?? focus.source)
+                : model.renderTimeline?.mapTime(focus.source)
+            revealItem(time: time, top: row.y, bottom: row.maxY)
+        }
     }
     var zoomMinimum: Double {
         fittedViewport(for: content).ptPerSecond

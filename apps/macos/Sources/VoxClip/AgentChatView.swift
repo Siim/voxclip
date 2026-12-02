@@ -164,13 +164,7 @@ import VoxClipCore
             }
             if chat.pendingCount > 1 { ChatAction(title: "Keep All", reason: idleReason) { chat.keepAll() } }
             if let plan = chat.undoConfirmation, plan.turnId == turn.id {
-                Text(plan.conflictingPaths.isEmpty ? "Later changes depend on this turn. Undo Both takes them back too." :
-                    "You changed this after \(agent) did. Undo Both takes back \(agent)'s change and yours.")
-                    .font(.caption)
-                HStack {
-                    Button("Undo Both", role: .destructive) { chat.applyUndo(plan) }
-                    Button("Cancel") { chat.cancelUndo() }
-                }.controlSize(.small)
+                AgentUndoConfirmation(chat: chat, plan: plan, agent: agent)
             }
         }
     }
@@ -225,6 +219,22 @@ import VoxClipCore
         case .redo: "You redid \(event.target)"
         case .bought: "Bought: \(event.target) · \(event.undoName)"
         }
+    }
+}
+
+@MainActor struct AgentUndoConfirmation: View {
+    let chat: AgentChatViewModel
+    let plan: AgentTurns.UndoPlan
+    let agent: String
+
+    var body: some View {
+        Text(plan.conflictingPaths.isEmpty ? "Later changes depend on this turn. Undo Both takes them back too." :
+            "You changed this after \(agent) did. Undo Both takes back \(agent)'s change and yours.")
+            .font(.caption)
+        HStack {
+            Button("Undo Both", role: .destructive) { chat.applyUndo(plan) }
+            Button("Cancel") { chat.cancelUndo() }
+        }.controlSize(.small)
     }
 }
 

@@ -16,6 +16,8 @@ import VoxClipCore
     private(set) var status: AgentChatSession.Status = .idle
     private(set) var next: [String] = []
     private(set) var undoConfirmation: AgentTurns.UndoPlan?
+    var proposalCursor: ProposalCursor?
+    var proposalFocus: ProposalFocus?
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
     var draft = ""

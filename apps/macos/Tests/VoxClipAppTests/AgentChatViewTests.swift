@@ -71,6 +71,41 @@ import VoxClipTestSupport
         #expect(editor.project.edits.clips == before)
     }
 
+    @Test func proposalBarStepsThroughChangesAndKeepsTheTurn() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make two clips")
+        let turn = try #require(chat.turns.last)
+        let first = try #require(chat.clip(for: turn.changes[0]))
+        let second = try #require(chat.clip(for: turn.changes[1]))
+        #expect(chat.proposalBar?.countLabel == "Change 1 of 2")
+
+        chat.stepProposal(1)
+        #expect(chat.proposalBar?.countLabel == "Change 2 of 2")
+        #expect(editor.activeClip?.id == second.id)
+        #expect(editor.timelineItemSelection == [.part(try #require(second.parts?.first?.id))])
+        #expect(chat.proposalFocus?.item == editor.timelineItemSelection.first)
+
+        chat.stepProposal(-1)
+        #expect(editor.activeClip?.id == first.id)
+        #expect(chat.proposalBar?.countLabel == "Change 1 of 2")
+        chat.keepProposal()
+        #expect(chat.turns.last?.state == .kept)
+        #expect(chat.proposalBar == nil)
+    }
+
+    @Test func proposalBarUndoDropsThePendingTurn() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        let clips = editor.project.edits.clips
+        await editor.agentChat.send("Make a clip")
+        editor.agentChat.undoProposal()
+        #expect(editor.project.edits.clips == clips)
+        #expect(editor.agentChat.turns.last?.state == .undone)
+        #expect(editor.agentChat.proposalBar == nil)
+    }
+
     @Test func undoingOneChangeLeavesTheOtherApplied() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14), proposal("Follow-up", word: 9)])]))
         defer { editor.close() }
