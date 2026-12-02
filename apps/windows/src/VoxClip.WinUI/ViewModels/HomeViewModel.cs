@@ -28,6 +28,7 @@ public sealed class HomeViewModel : ObservableObject
             OnPropertyChanged(nameof(CanChooseStartFile));
             OnPropertyChanged(nameof(ShowsStartImportProgress));
             NotifyDropPrompt();
+            foreach (var row in RecentProjects) row.CanOpen = CanChooseStartFile;
         }
     }
     public bool CanChooseStartFile => !IsImporting;
@@ -128,7 +129,11 @@ public sealed class HomeViewModel : ObservableObject
             observedProjects.Remove(row);
         }
         foreach (var row in RecentProjects)
-            if (observedProjects.Add(row)) row.PropertyChanged += RecentProjectChanged;
+        {
+            if (!observedProjects.Add(row)) continue;
+            row.CanOpen = CanChooseStartFile;
+            row.PropertyChanged += RecentProjectChanged;
+        }
         Filter();
     }
 
@@ -192,6 +197,8 @@ public sealed class HomeViewModel : ObservableObject
 public sealed class RecentProject(string path, string name) : ObservableObject
 {
     public string Path { get; } = path;
+    private bool canOpen = true;
+    public bool CanOpen { get => canOpen; internal set => SetProperty(ref canOpen, value); }
     /// <summary>The file name without its extension, shown until the project's own title loads.</summary>
     public string Name { get; } = name;
     /// <summary>The GridView and NavigationView items read their accessible name from here.</summary>

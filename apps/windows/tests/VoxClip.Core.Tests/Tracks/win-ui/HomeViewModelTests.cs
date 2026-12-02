@@ -31,6 +31,29 @@ public sealed class HomeViewModelTests
     }
 
     [Fact]
+    public void StartScreenDisablesRecentOpenActionsWhileImporting()
+    {
+        var home = new HomeViewModel();
+        var recent = new RecentProject("Take.voxclip", "Take");
+        home.RecentProjects.Add(recent);
+        Assert.True(recent.CanOpen);
+        var changed = new List<string?>();
+        recent.PropertyChanged += (_, args) => changed.Add(args.PropertyName);
+
+        home.IsImporting = true;
+
+        Assert.Contains(nameof(RecentProject.CanOpen), changed);
+        Assert.False(recent.CanOpen);
+        var addedWhileImporting = new RecentProject("Another.voxclip", "Another");
+        home.RecentProjects.Add(addedWhileImporting);
+        Assert.False(addedWhileImporting.CanOpen);
+
+        home.IsImporting = false;
+        Assert.True(recent.CanOpen);
+        Assert.True(addedWhileImporting.CanOpen);
+    }
+
+    [Fact]
     public void StartScreenRejectsSourceDropsWhileImporting()
     {
         var home = new HomeViewModel { IsFileDragOver = true };

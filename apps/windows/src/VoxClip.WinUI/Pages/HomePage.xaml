@@ -4,7 +4,7 @@
     xmlns:pages="using:VoxClip.App.Pages"
     xmlns:models="using:VoxClip.App.ViewModels"
     xmlns:controls="using:VoxClip.App.Controls">
-    <GridView x:Name="RecentGrid" ItemsSource="{x:Bind ViewModel.Shown}" SelectionMode="None" IsItemClickEnabled="True" ItemClick="RecentClicked"
+    <GridView x:Name="RecentGrid" ItemsSource="{x:Bind ViewModel.Shown}" SelectionMode="None" IsItemClickEnabled="{x:Bind ViewModel.CanChooseStartFile, Mode=OneWay}" ItemClick="RecentClicked"
         Padding="32,32,16,32" SizeChanged="GridSizeChanged" AutomationProperties.Name="Recent projects" TabNavigation="Once">
         <GridView.Header>
             <StackPanel Margin="0,0,16,16" Spacing="{StaticResource VcSpacing5}">
@@ -216,12 +216,13 @@
                         </StackPanel>
                         <StackPanel Orientation="Horizontal" Spacing="{StaticResource VcSpacing2}" Visibility="{x:Bind ShowsWarning, Mode=OneWay}">
                             <TextBlock Text="{x:Bind Warning, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource VcStatusWarningBrush}" VerticalAlignment="Center"/>
-                            <HyperlinkButton Content="Locate…" Height="32" Padding="6,0" Tag="{x:Bind Path}" Click="OpenMissingClicked" AutomationProperties.Name="Locate video"/>
+                            <HyperlinkButton Content="Locate…" Height="32" Padding="6,0" Tag="{x:Bind Path}" Click="OpenMissingClicked"
+                                IsEnabled="{x:Bind CanOpen, Mode=OneWay}" AutomationProperties.Name="Locate video"/>
                         </StackPanel>
                     </StackPanel>
                     <Grid.ContextFlyout>
                         <MenuFlyout>
-                            <MenuFlyoutItem Text="Open" Tag="{x:Bind Path}" Click="OpenRecent"/>
+                            <MenuFlyoutItem Text="Open" Tag="{x:Bind Path}" Click="OpenRecent" IsEnabled="{x:Bind CanOpen, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Show in Explorer" Tag="{x:Bind Path}" Click="ShowRecentInExplorer"/>
                             <MenuFlyoutItem Text="Remove from list" Tag="{x:Bind Path}" Click="RemoveRecent"/>
                         </MenuFlyout>
