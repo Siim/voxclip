@@ -30,11 +30,13 @@ public sealed class HomeViewModelTests
         Assert.False(home.ShowsStartImportProgress);
     }
 
-    [Fact]
-    public void StartScreenShowsAiSetupAndSignInWithoutRecents()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StartScreenShowsAiSetupAndSignInRegardlessOfRecents(bool hasRecents)
     {
         var home = new HomeViewModel();
-        Assert.Empty(home.RecentProjects);
+        if (hasRecents) home.RecentProjects.Add(new RecentProject("Take.voxclip", "Take"));
         home.UpdateConnector(null, null, null);
         Assert.True(home.ShowsAiCallout);
         Assert.Equal("Set up AI…", home.CurrentAiCallout?.Action);
