@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 @testable import VoxClipCore
 
@@ -87,6 +88,32 @@ import Testing
         #expect(turn.steps.map(\.ok) == (editAfterCheck ? [true, true] : [true]))
         let expected = editAfterCheck ? "Final title" : first.title ?? "Missing"
         #expect(turn.check?.lines == ["\(expected): X"])
+    }
+
+    @Test(arguments: [false, true]) func finalCheckPreservesExplicitClipAndShape(editAfterCheck: Bool) async throws {
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let checkedClip = try #require(project.edits.clips.first { $0.id == "clip-9a0b" })
+        let targets = editAfterCheck ? ["9:16"] : ["9:16", "X"]
+        let check: JSONValue = .object(["tool": .string("check"), "args": .object([
+            "clipId": .string(checkedClip.id), "targets": .array(targets.map(JSONValue.string))
+        ])])
+        let edit: JSONValue = .object(["tool": .string("propose_timeline"), "args": .object([
+            "clipId": .string(checkedClip.id), "title": .string("Final title"), "reason": .string("Name the cut.")
+        ])])
+        let connector = ScriptedConnector(replies: [reply("Ready.", calls: editAfterCheck ? [check, edit] : [check])])
+        let checkCount = Mutex(0)
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+            model: "fixture", context: .init(clipID: "clip-2f1c"), check: { project, clipID, targets in
+                checkCount.withLock { $0 += 1 }
+                let title = project.edits.clips.first { $0.id == clipID }?.title ?? "Missing"
+                return .object(["ok": .bool(true), "lines": .array([.string("\(title): \(targets.joined(separator: ","))")])])
+            })
+        await session.send(.init(text: "Check the cut for X"))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.steps.map(\.ok) == (editAfterCheck ? [true, true] : [true]))
+        let title = editAfterCheck ? "Final title" : checkedClip.title ?? "Missing"
+        #expect(turn.check?.lines == ["\(title): 9:16,X"])
+        #expect(checkCount.withLock { $0 } == (editAfterCheck ? 2 : 1))
     }
 
     @Test(arguments: [false, true]) func checksBeforeDone(explicit: Bool) async throws {
