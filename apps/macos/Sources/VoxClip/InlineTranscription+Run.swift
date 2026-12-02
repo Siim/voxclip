@@ -302,6 +302,13 @@ extension EditorModel {
         var next = project
         next.replaceTranscript(transcript)
         replace(next, name: "Transcribe video")
+        if project.transcript == transcript {
+            spokenRetakeReview = nil
+            if awaitsImportedRetakes {
+                awaitsImportedRetakes = false
+                if previous == nil { applyImportedSpokenRetakes() }
+            }
+        }
         // The whole video's frames are looked at now, while Find Clips runs (ADR-R48); nothing waits for them.
         startFramePass()
     }

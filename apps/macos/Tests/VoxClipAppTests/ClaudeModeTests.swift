@@ -109,6 +109,44 @@ private final class ClaudeCalls: Sendable {
 /// the keychain.
 @Suite("Claude does it all", .serialized, .offlineFixtures)
 @MainActor struct ClaudeModeTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false])
+    func spokenRetakesAreOneUndoableEditOnImportOnly(_ imported: Bool) throws {
+        _ = NSApplication.shared
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        #expect(app.set(ClipsMode.key, .string(ClipsMode.pick.rawValue)))
+        let shared = try SharedResources.locate()
+        var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        var transcript = try #require(project.transcript)
+        transcript.words = spokenRetakeWords()
+        project.transcript = nil; project.edits = ProjectEdits(); project.ai = ProjectAI()
+        let document = VoxClipDocument(project: project, demo: true)
+        if imported { document.importClock = ClaudeModeClock() }
+        let editor = EditorModel(document: document, app: app, preview: DemoPreviewEngine())
+        defer { editor.close() }
+        editor.mediaResolved = true; editor.refresh()
+        editor.armClaudeMode()
+        editor.replaceTranscript(transcript)
+        #expect(Set(editor.project.edits.cutWordIds) == (imported ? Set(["w0", "w1", "w2", "w3", "w4"]) : []))
+        #expect(editor.undoSteps == (imported ? 2 : 1))
+        #expect(editor.spokenRetakeReview?.commandCount == (imported ? 1 : nil))
+        if imported {
+            editor.apply(.toggle(id: "w7"), name: "Cut word")
+            editor.undoSpokenRetakes()
+            #expect(editor.project.edits.cutWordIds == ["w7"])
+            #expect(editor.spokenRetakeReview == nil)
+            editor.replaceTranscript(transcript)
+            #expect(editor.project.edits.cutWordIds.isEmpty)
+            #expect(editor.spokenRetakeReview == nil)
+        }
+    }
+
+    private func spokenRetakeWords() -> [TimedWord] {
+        "Copper lanterns sputtered. Cut this. Copper lanterns glowed.".split(separator: " ").enumerated().map { index, text in
+            let start = Double(index) * 0.3
+            return TimedWord(id: "w\(index)", text: String(text), start: start, end: start + 0.28)
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false], [false, true])
     func storyFirstDropPlansTheFourPartsInPlayOrder(_ automatic: Bool, rateLimited: Bool) async throws {
         try await checkStoryFirst(automatic: automatic, rateLimited: rateLimited)
