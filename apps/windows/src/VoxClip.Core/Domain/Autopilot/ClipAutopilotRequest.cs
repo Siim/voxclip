@@ -51,9 +51,8 @@ public sealed record ClipAutopilotRequest(TranscriptModel Transcript, ProjectEdi
     public string? Note { get; init; }
     /// <summary>The tone of each clip's words; null sends no tone line.</summary>
     public ClipAutopilotTone? Tone { get; init; }
-    /// <summary>A <c>clips</c> request's spans as Find Clips described them, one per span in the same order (Claude mode): each clip's
-    /// plan is told its rank, its title and idea, and the other clips of the series, as a series' second stage is (prompt version 7).
-    /// Empty plans each span on its own.</summary>
+    /// <summary>Checked moments in rank order. For <c>series</c>, nonempty moments resume at planning.
+    /// For <c>clips</c>, they add one brief per span; without them each span is planned on its own.</summary>
     public IReadOnlyList<ClipAutopilotMoment> Moments { get; init; } = [];
     /// <summary>Companion recordings offered to the planner.</summary>
     public IReadOnlyList<MediaReference> FootageSources { get; init; } = [];

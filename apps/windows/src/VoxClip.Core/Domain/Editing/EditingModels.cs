@@ -278,7 +278,7 @@ public abstract record EditOperation
     /// <summary>Add an inclusive range.</summary>
     public sealed record AddClip(ClipRange Clip) : EditOperation;
     /// <summary>Add new result ranges in one Find clips undo step; editing §6.3 and AI §11.8.</summary>
-    public sealed record AddAiClips(string ResultId, IReadOnlyList<AiClip> Clips) : EditOperation;
+    public sealed record AddAiClips(string ResultId, IReadOnlyList<AiClip> Clips, IReadOnlyList<StoryClipKind?>? Kinds = null) : EditOperation;
     /// <summary>Move inclusive clip edges without changing cuts; editing §6.3.</summary>
     public sealed record UpdateClip(string Id, int StartIndex, int EndIndex) : EditOperation;
     /// <summary>Replace the ordered parts and recompute the hull as one edit.</summary>

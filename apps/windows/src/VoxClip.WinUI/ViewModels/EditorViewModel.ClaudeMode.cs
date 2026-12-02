@@ -14,7 +14,7 @@ public sealed partial class EditorViewModel
     public List<string> ClaudeExported { get; } = [];
     public List<string> ClaudeExportProblems { get; } = [];
 
-    private ClipsAutopilotSettings ClipsAutopilot => ClaudeMode.Services?.Settings() ?? new();
+    internal ClipsAutopilotSettings ClipsAutopilot => ClaudeMode.Services?.Settings() ?? new();
     public bool ClaudeModeOn => ClipsAutopilot.Mode == ClipsMode.Claude;
 
     // MARK: The remembered choice
@@ -98,9 +98,11 @@ public sealed partial class EditorViewModel
         try { await find; }
         catch (Exception exception) when (exception is not OutOfMemoryException) { }
         if (revision != ClaudeMode.FindRevision) return;
+        var storyFind = find as Task<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>>;
+        var story = storyFind is null ? null : storyFind.IsCompletedSuccessfully ? storyFind.Result : [];
         ClaudeMode.Clock?.End(ClaudeModeStage.Find);
         var retry = false;
-        if (ClaudeModeOn && !isLeaving && ClaudeMode.Services is { } services && SuggestedClips.Count == 0 &&
+        if (ClaudeModeOn && !isLeaving && ClaudeMode.Services is { } services && (story?.Count ?? SuggestedClips.Count) == 0 &&
             services.FindErrorKind?.Invoke() is LlmErrorKind.Network or LlmErrorKind.Timeout or LlmErrorKind.CliNetworkUnreachable &&
             ClaudeMode.FindRetries < FindRetrySeconds.Length)
         {
@@ -110,19 +112,19 @@ public sealed partial class EditorViewModel
             retry = true;
         }
         ClaudeMode.FindPending = false;
-        await ClaudeModeContinueAsync(retry);
+        await ClaudeModeContinueAsync(retry, story);
     }
 
     /// <summary>Goes as far as it can: starts the run when there are suggestions, starts Find Clips when it needs no approval, else
     /// says what blocks it.</summary>
     public Task ClaudeModeContinueAsync() => ClaudeModeContinueAsync(retry: false);
 
-    private async Task ClaudeModeContinueAsync(bool retry)
+    private async Task ClaudeModeContinueAsync(bool retry, IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? story = null)
     {
         if (ClaudeMode.Services is not { } services || !ClaudeMode.Armed || !ClaudeModeOn || IsReadOnly || isLeaving || !HasTranscript) return;
         ClaudeMode.Clock?.End(ClaudeModeStage.Transcribe);
         if (ClaudeMode.FindPending || services.Finding()) { ClaudeMode.Phase = ClaudeModePhase.Waiting; MakeItNotify(); return; }
-        if (SuggestedClips.Count > 0) { StartClaudeMode(); return; }
+        if (!retry && (story?.Count ?? SuggestedClips.Count) > 0) { StartClaudeMode(story); return; }
         if (!retry && (project.Ai.Results.Count > 0 || services.FindProblem() is not null || ClaudeMode.Searched))
         {
             var reason = services.FindProblem() ?? "Claude found no clip worth posting in this video.";
@@ -161,17 +163,17 @@ public sealed partial class EditorViewModel
     }
 
     /// <summary>Make top N postable with the per-video cap as its budget: the cap is the approval for paid voice.</summary>
-    private void StartClaudeMode()
+    private void StartClaudeMode(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? story)
     {
         if (!ClaudeMode.Armed || MakeIt.Active is not null) return;
         var settings = ClipsAutopilot;
         var budget = new MakeItBudget(settings.CapUsd);
         // The card follows the pool from the first ask: a plan that is ready at once may reach the cap before the run returns.
         budget.Changed += (_, _) => MakeItNotify();
-        ClaudeMode.Found = SuggestedClips.Count;
+        ClaudeMode.Found = story?.Count ?? SuggestedClips.Count;
         ClaudeMode.Budget = budget;
         ClaudeMode.Clock ??= new();
-        if (!MakeTopPostable(settings.Count, budget, ClaudeMode.Clock))
+        if (!(story is null ? MakeTopPostable(settings.Count, budget, ClaudeMode.Clock) : MakeStoryPostable(story, budget, ClaudeMode.Clock)))
         {
             Block(new ClaudeModeBlocker.FindAgain("Claude couldn't start on these clips."));
             return;

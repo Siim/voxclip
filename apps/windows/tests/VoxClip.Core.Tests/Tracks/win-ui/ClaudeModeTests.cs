@@ -409,5 +409,16 @@ public sealed class ClaudeModeTests
         var card = File.ReadAllText(Path.Combine(app, "Controls", "ClipStyleCardPanel.cs"));
         foreach (var row in new[] { "\"Clips\"", "\"Spend\"", "\"Tone\"", "\"Mode\"", "\"Transcript\"" }) Assert.Contains(row, card);
     }
+
+    [Fact]
+    public void ClaudeDropAndMakeTopPostableShareStorySelection()
+    {
+        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");
+        var page = File.ReadAllText(Path.Combine(app, "Pages", "EditorPage.MakeIt.cs"));
+        var find = File.ReadAllText(Path.Combine(app, "Controls", "FindClipsJob.cs"));
+        Assert.Contains("FindClips.MakeStoryPostable", page);
+        Assert.Contains("StartStory(model.ClipsAutopilot.Count)", find);
+        Assert.Contains("PickMomentsAsync", find);
+    }
 }
 #endif

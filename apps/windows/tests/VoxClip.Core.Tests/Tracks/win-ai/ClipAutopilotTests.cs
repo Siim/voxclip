@@ -660,6 +660,41 @@ public sealed class ClipAutopilotTests
 
     // MARK: Service
 
+    [Fact]
+    public async Task SeriesPlannerReceivesOnlyWordsFromThreeDistantParts()
+    {
+        (int Start, int End)[] parts = [(850, 880), (10, 40), (400, 430)];
+        var transcript = Transcript() with
+        {
+            Words = Enumerable.Range(0, 900).Select(index => AiTestSupport.Word(index, start: index * 0.6, end: index * 0.6 + 0.5)).ToArray(),
+            DurationSeconds = 540
+        };
+        var input = new ClipAutopilotRequest(transcript, Edits(), new ClipAutopilotMode.Series(null));
+        var moment = ClipAutopilotMoment.Found(new(10, 880), "Story", "Idea", 9) with
+        {
+            OrderedParts = parts.Select(part => new ClipProposal.Part(part.Start, part.End)).ToArray()
+        };
+        var bounds = JsonSerializer.SerializeToNode(parts.Select(part => new { startWord = part.Start, endWord = part.End }));
+        var momentsReply = new JsonObject { ["clips"] = new JsonArray(new JsonObject { ["parts"] = bounds!.DeepClone(),
+            ["kind"] = "story", ["not_in_take"] = "", ["title"] = "Story", ["idea"] = "Idea", ["captionStyle"] = "karaoke",
+            ["captionReason"] = "", ["score"] = 9, ["verdict"] = "post", ["scoreReason"] = "" }) };
+        var planReply = Sendable(Reply("valid-clip")).AsObject();
+        planReply["parts"] = bounds;
+        var stub = Stub(momentsReply.ToJsonString(), planReply.ToJsonString());
+        var ct = TestContext.Current.CancellationToken;
+        await Service().PlanAsync(input, stub, "fixture", ct: ct);
+        var resumed = new ScriptedConnector(ConnectorId.Ollama, (request, model, _) => Task.FromResult(new RawCompletion(
+            (request.SchemaName == "clip_autopilot_moments" ? momentsReply : planReply).ToJsonString(), null, model, new StopKind.Complete(), null, null)));
+        await Service().PlanAsync(input with { Moments = [moment] }, resumed, "fixture", ct: ct);
+        Assert.Equal(["clip_autopilot_moments", "clip_autopilot_plan"], stub.Requests.Select(request => request.SchemaName));
+        Assert.Equal(["clip_autopilot_plan"], resumed.Requests.Select(request => request.SchemaName));
+        foreach (var request in new[] { stub.Requests.Last(), resumed.Requests.Last() })
+        {
+            var sent = System.Text.RegularExpressions.Regex.Matches(request.CachedBlock!, @"\[\d+\](w\d+)").Select(match => match.Groups[1].Value);
+            Assert.Equal(parts.OrderBy(part => part.Start).SelectMany(part => Enumerable.Range(part.Start, part.End - part.Start + 1)).Select(index => "w" + index), sent);
+        }
+    }
+
     internal static ScriptedConnector Stub(params string[] replies)
     {
         var queue = new Queue<string>(replies);

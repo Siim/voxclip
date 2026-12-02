@@ -98,6 +98,7 @@ public sealed record MakeItServices(
     Action<string>? Copy = null)
 {
     internal PlanAssetServices? Assets { get; init; }
+    internal Func<int, bool>? FindStory { get; init; }
     /// <summary>The shared root for the planner's prompt, fonts and prices.</summary>
     public string? SharedRoot { get; init; }
     /// <summary>The looks (shared/looks/clip-looks.json): the look row's names and Change chips, the frames' light lines and the Fix

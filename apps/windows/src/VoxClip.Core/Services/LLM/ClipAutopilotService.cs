@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Captions;
@@ -78,7 +80,25 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             var moment = input.Moments.Count == clips.Spans.Count ? Briefs(input.Moments)[0] : null;
             return Prepare(input.ForClip(clips.Spans[0]), resources, connector, moment, frames);
         }
+        if (input.IsSeries && input.Moments.Count > 0)
+        {
+            var first = Briefs(input.Moments)[0];
+            return Prepare(input.ForClip(new(first.Moment.StartWord, first.Moment.EndWord)), resources, connector, first, frames);
+        }
         return Prepare(input, resources, connector, null, input.IsSeries ? null : frames);
+    }
+
+    /// <summary>Picks and checks the moments without planning them, and returns the digest of the submitted transcript block.</summary>
+    public async Task<(ClipAutopilotResult Result, string InputSha256)> PickMomentsAsync(ClipAutopilotRequest input, ILlmConnector connector, string model,
+        CancellationToken ct = default)
+    {
+        if (!input.IsSeries || !VoiceLabLlmChecks.IsValidModel(model)) throw ClipAutopilotRequestBuilder.Invalid();
+        var resources = new Resources(sharedRoot);
+        var prepared = Prepare(input, resources, connector.Id);
+        var reply = await SendAsync(prepared, connector, model, ct).ConfigureAwait(false);
+        var (moments, repairs) = ClipAutopilotValidator.Moments(reply.Object, prepared.Context);
+        var digest = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(prepared.Request.CachedBlock ?? "")));
+        return (Result(new ClipAutopilotSeries([], moments, repairs), [reply], reply.Model, resources), digest);
     }
 
     /// <summary>Plans <paramref name="input"/>. <paramref name="lanes"/> are extra connectors of the same kind, one per parallel clip
@@ -120,16 +140,24 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             }
             default:
             {
-                var prepared = Prepare(input, resources, connector.Id);
-                progress?.Invoke(new ClipAutopilotProgress.PickingMoments());
-                var reply = await SendAsync(prepared, all[0], model, ct).ConfigureAwait(false);
-                var (moments, repairs) = ClipAutopilotValidator.Moments(reply.Object, prepared.Context);
-                progress?.Invoke(new ClipAutopilotProgress.Picked(moments));
-                if (moments.Count == 0) return Result(new ClipAutopilotSeries([], [], repairs), [reply], reply.Model, resources);
+                var moments = input.Moments;
+                IReadOnlyList<ClipAutopilotPlan.Repair> repairs = [];
+                LlmResult? selection = null;
+                if (moments.Count == 0)
+                {
+                    var prepared = Prepare(input, resources, connector.Id);
+                    progress?.Invoke(new ClipAutopilotProgress.PickingMoments());
+                    selection = await SendAsync(prepared, all[0], model, ct).ConfigureAwait(false);
+                    (moments, repairs) = ClipAutopilotValidator.Moments(selection.Object, prepared.Context);
+                    progress?.Invoke(new ClipAutopilotProgress.Picked(moments));
+                    if (moments.Count == 0) return Result(new ClipAutopilotSeries([], [], repairs), [selection], selection.Model, resources);
+                }
+                if (moments.Count > resources.Prompt.Limits.MaxClips) throw ClipAutopilotRequestBuilder.Invalid();
                 var items = Briefs(moments).Select(brief => Prepare(input.ForClip(new(brief.Moment.StartWord, brief.Moment.EndWord)), resources, connector.Id, brief)).ToArray();
                 var outcome = await PlanAllAsync(items, all, model, resources, frames, progress, ct).ConfigureAwait(false);
                 var series = ClipAutopilotValidator.Series(outcome.Plans, moments, outcome.Failures, repairs, resources.Prompt.Library, outcome.DimFaces);
-                return Result(series, [reply, .. outcome.Replies], outcome.Replies.FirstOrDefault()?.Model ?? reply.Model, resources);
+                return Result(series, selection is null ? outcome.Replies : [selection, .. outcome.Replies],
+                    outcome.Replies.FirstOrDefault()?.Model ?? selection?.Model ?? model, resources);
             }
         }
     }
