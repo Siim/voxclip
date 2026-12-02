@@ -416,8 +416,10 @@ public func finalizeClips(_ candidates: [ClipCandidate], words: [TimedWord], pre
     var ranked: [(arrival: Int, clip: ClipSuggestion)] = []
     for (arrival, candidate) in candidates.enumerated() {
         let proposed = candidate.parts ?? [.init(startWord: candidate.startWord, endWord: candidate.endWord)]
-        guard candidate.score.isFinite, proposed.count <= (preset.id == .custom || preset.id == .bestTakes ? 8 : 1) else { continue }
-        let minimum = (preset.id == .bestTakes && recordings != nil) ? 0 : max(limits[ai: "minLengthFloorSeconds"].aiDouble ?? 2, preset.minSeconds * (limits[ai: "minLengthFactor"].aiDouble ?? 0.6))
+        guard candidate.score.isFinite, proposed.count <= 8 else { continue }
+        let minimumFloor = limits[ai: "minLengthFloorSeconds"].aiDouble ?? 2
+        let minimum = (preset.id == .bestTakes && recordings != nil) ? 0 : max(minimumFloor, preset.minSeconds * (limits[ai: "minLengthFactor"].aiDouble ?? 0.6))
+        let minimumPart = proposed.count > 1 && preset.id != .custom && preset.id != .bestTakes ? minimumFloor : minimum
         let maximum = preset.maxSeconds * (limits[ai: "maxLengthFactor"].aiDouble ?? 1.4)
         var parts: [ClosedRange<Int>] = []
         var reasons: [String?] = []
@@ -436,7 +438,7 @@ public func finalizeClips(_ candidates: [ClipCandidate], words: [TimedWord], pre
             }
             let range = start...end
             let length = words[end].end - words[start].start
-            guard length >= minimum, length <= maximum, !parts.contains(where: { $0.overlaps(range) }) else { continue }
+            guard length >= minimumPart, length <= maximum, !parts.contains(where: { $0.overlaps(range) }) else { continue }
             let cutCount = range.filter { options.cutWordIds.contains(words[$0].id) }.count
             guard Double(cutCount) / Double(range.count) <= (limits[ai: "mostlyCutFraction"].aiDouble ?? 0.5) else { continue }
             let beats = recordings?.beatIDs(in: range) ?? []
@@ -446,7 +448,7 @@ public func finalizeClips(_ candidates: [ClipCandidate], words: [TimedWord], pre
             reasons.append(recordings == nil ? nil : checkedTakeReason(part.takeReason, range: range, words: words, cut: options.cutWordIds, corrections: corrections))
             duration += length
         }
-        guard let start = parts.map(\.lowerBound).min(), let end = parts.map(\.upperBound).max(), duration <= maximum else { continue }
+        guard let start = parts.map(\.lowerBound).min(), let end = parts.map(\.upperBound).max(), duration >= minimum, duration <= maximum else { continue }
         let reason = checkedClipReason(candidate.reason, parts: parts, words: words, cut: options.cutWordIds, corrections: corrections)
         let rounded = EditingPrimitives.jsRound(candidate.score)
         let hasReasons = reasons.contains { $0 != nil }

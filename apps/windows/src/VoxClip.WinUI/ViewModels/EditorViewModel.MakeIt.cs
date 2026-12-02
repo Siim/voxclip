@@ -212,27 +212,74 @@ public sealed partial class EditorViewModel
     /// <paramref name="budget"/> (the runs share it instead of each having its own cap) and its <paramref name="clock"/>, which times
     /// each clip's plan and apply (ai.md §16.12).</summary>
     public bool MakeTopPostable(int count = 3, MakeItBudget? budget = null, ClaudeModeClock? clock = null)
+        => MakeTopPostable(count, budget, clock, onlyClipIds: null);
+
+    internal bool MakeFoundClipsPostable(int count, IReadOnlyList<string> clipIds) => MakeTopPostable(count, null, null, clipIds);
+
+    private bool MakeTopPostable(int count, MakeItBudget? budget, ClaudeModeClock? clock, IReadOnlyList<string>? onlyClipIds)
     {
-        if (!CanMakeTopPostable || MakeIt.Services is not { } services || project.Transcript is not { } transcript) return false;
-        var ranked = RankedSuggestions.Where(clip => CanMakeItPostable(clip.Id)).Take(count).Select(clip => (Row: clip, Span: ClipSpan(clip.Id)))
+        if (count <= 0 || !CanMakeTopPostable || MakeIt.Services is null || project.Transcript is not { } transcript) return false;
+        if (onlyClipIds is null && budget is null && clock is null && MakeIt.Services.FindStory is { } findStory) return findStory(count);
+        var ranked = RankedSuggestions.Where(clip => (onlyClipIds?.Contains(clip.Id) ?? true) && CanMakeItPostable(clip.Id))
+            .Take(count).Select(clip => (Row: clip, Span: ClipSpan(clip.Id)))
             .Select(item => (item.Row.Id, Span: new WordSpan(item.Span!.Value.First, item.Span.Value.Last), item.Row)).ToArray();
-        if (ranked.Length == 0) return false;
+        var moments = ranked.Select(item => (item.Id, ClipAutopilotMoment.Found(item.Span, item.Row.Title, item.Row.Reason, MakeIt.Score(item.Id)?.Score ?? item.Row.Score ?? 0) with
+        {
+            OrderedParts = MakeItParts(item.Row.Clip, transcript.Words),
+            Shape = item.Row.Clip.Kind == StoryClipKind.Showreel ? "showreel" : null
+        })).ToArray();
+        return LaunchPostableSeries(moments, budget, clock, storyFirst: false);
+    }
+
+    internal ClipAutopilotRequest MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript transcript) =>
+        new(transcript, project.Edits, new ClipAutopilotMode.Series(null))
+        {
+            CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(),
+            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks()
+        };
+
+    internal IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> InstallStoryMoments(IReadOnlyList<ClipAutopilotMoment> moments,
+        string provider, string model, string digest)
+    {
+        if (moments.Count == 0 || project.Transcript is not { } transcript) return [];
+        var words = transcript.Words;
+        var clips = moments.Select(moment => new AiClip(moment.Title, moment.Idea, moment.Score,
+            words[moment.StartWord].Id, words[moment.EndWord].Id, moment.Parts.Count > 1 ? moment.Parts.Select(part =>
+                new ClipWordRange(words[part.StartWord].Id, words[part.EndWord].Id)).ToArray() : null, moment.MissingFromTake)).ToArray();
+        var kinds = moments.Select<ClipAutopilotMoment, StoryClipKind?>(moment => moment.Kind switch
+        {
+            "showreel" => StoryClipKind.Showreel, "story" => StoryClipKind.Story, _ => null
+        }).ToArray();
+        AddAiResult(new(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, provider, model, ClipPreset.Best, null, transcript.Language, digest, clips), kinds);
+        var eligible = SuggestedClips;
+        var picked = new List<(string Id, ClipAutopilotMoment Moment)>();
+        foreach (var moment in moments)
+        {
+            var parts = moment.Parts.Select(part => (words[part.StartWord].Id, words[part.EndWord].Id));
+            var match = eligible.FirstOrDefault(row => row.Clip.PlayParts.Select(part => (part.StartWordId, part.EndWordId)).SequenceEqual(parts));
+            if (match is not null) picked.Add((match.Id, moment));
+        }
+        return picked;
+    }
+
+    internal bool MakeStoryPostable(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> story, MakeItBudget? budget = null, ClaudeModeClock? clock = null) =>
+        LaunchPostableSeries(story.Where(item => CanMakeItPostable(item.Id)).ToArray(), budget, clock, storyFirst: true);
+
+    private bool LaunchPostableSeries(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> ranked, MakeItBudget? budget, ClaudeModeClock? clock, bool storyFirst)
+    {
+        if (ranked.Count == 0 || MakeIt.Services is not { } services || project.Transcript is not { } transcript) return false;
+        var spans = ranked.Select(item => new WordSpan(item.Moment.StartWord, item.Moment.EndWord)).ToArray();
         MakeIt.SetSeries(ranked.Select(item => item.Id).ToArray(), budget);
         var runs = ranked.Select(item => new MakeItRun(item.Id, budget?.Cap ?? MakeItCap(item.Id), budget)).ToArray();
         foreach (var run in runs.Reverse()) { MakeIt.Insert(run); run.Line("Waiting for Claude…"); }
         MakeItShown?.Invoke(this, EventArgs.Empty);
         MakeItNotify();
-        var moments = ranked.Select(item => ClipAutopilotMoment.Found(item.Span, item.Row.Title, item.Row.Reason, MakeIt.Score(item.Id)?.Score ?? item.Row.Score ?? 0) with
+        var request = MakeStoryRequest(transcript) with
         {
-            OrderedParts = MakeItParts(item.Row.Clip, transcript.Words),
-            Shape = item.Row.Clip.Kind == StoryClipKind.Showreel ? "showreel" : null
-        }).ToArray();
-        var request = new ClipAutopilotRequest(transcript, project.Edits, new ClipAutopilotMode.Clips(ranked.Select(item => item.Span).ToArray()))
-        {
-            CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(), Moments = moments,
-            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks()
+            Mode = storyFirst ? new ClipAutopilotMode.Series(null) : new ClipAutopilotMode.Clips(spans),
+            Moments = ranked.Select(item => item.Moment).ToArray()
         };
-        var task = PerformSeriesAsync(runs, ranked.Select(item => item.Span).ToArray(), request, services, clock);
+        var task = PerformSeriesAsync(runs, spans, request, services, clock);
         foreach (var run in runs) run.Task = task;
         MakeIt.SeriesTask = task;
         return true;
@@ -314,7 +361,9 @@ public sealed partial class EditorViewModel
             for (var index = 0; index < runs.Length; index++)
             {
                 var run = runs[index];
-                var plan = series!.PlanAtInputIndex(index) ?? series.Plans.FirstOrDefault(plan => spans[index].Contains(plan.StartWord) && spans[index].Contains(plan.EndWord));
+                var offered = request.Moments[index].Parts;
+                var plan = series!.PlanAtInputIndex(index) ?? series.Plans.FirstOrDefault(candidate => candidate.Parts.All(part =>
+                    offered.Any(range => range.StartWord <= part.StartWord && part.EndWord <= range.EndWord)));
                 if (applied.Contains(index))
                 {
                     if (plan is not null && deferredLooks.TryGetValue(index, out var look)) ApplySeriesLook(plan, run, look, lookHistory);
@@ -438,6 +487,8 @@ public sealed partial class EditorViewModel
             case ClipAutopilotProgress.Picked picked: runs[0].Line($"Picked {picked.Moments.Count} {(picked.Moments.Count == 1 ? "moment" : "moments")}…"); break;
             case ClipAutopilotProgress.Planning planning when planning.Clip < runs.Count:
                 runs[planning.Clip].Line(planning.Of > 1 ? $"Reading clip {planning.Clip + 1} of {planning.Of}…" : "Reading the clip…"); break;
+            case ClipAutopilotProgress.WaitingForRateLimit waiting when waiting.Clip < runs.Count:
+                runs[waiting.Clip].Line($"Waiting for Claude (rate limited) · retrying in {waiting.RetryInSeconds} s"); break;
             case ClipAutopilotProgress.Planned planned when planned.Clip < runs.Count:
                 runs[planned.Clip].Line(planned.Of > 1 ? $"Planned clip {planned.Clip + 1} of {planned.Of}." : "Planned."); break;
             case ClipAutopilotProgress.Failed failed when failed.Clip < runs.Count:
@@ -1269,7 +1320,7 @@ public sealed partial class EditorViewModel
     /// <summary>The review's headline: "Ready to post · 0:46 · score 8/10".</summary>
     public string MakeItHeadline(MakeItRun run) => run.Phase switch
     {
-        MakeItPhase.Planning => $"Claude is making {Clips.FirstOrDefault(clip => clip.Id == run.ClipId)?.Title ?? "this clip"} postable…",
+        MakeItPhase.Planning => run.RateLimitLine ?? $"Claude is making {Clips.FirstOrDefault(clip => clip.Id == run.ClipId)?.Title ?? "this clip"} postable…",
         MakeItPhase.Applying => "Applying Claude's decisions…",
         MakeItPhase.Stopped => "Stopped · what was done is kept",
         MakeItPhase.Failed => "Nothing was changed",

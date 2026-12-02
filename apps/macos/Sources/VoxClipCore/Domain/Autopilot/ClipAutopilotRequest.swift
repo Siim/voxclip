@@ -57,9 +57,8 @@ public struct ClipAutopilotRequest: Sendable, Equatable {
     public var note: String?
     /// The tone of each clip's words; nil sends no tone line. A series' moments stage never gets one.
     public var tone: ClipAutopilotTone?
-    /// A `clips` request's spans as Find Clips described them, one per span in the same order (Claude mode): each clip's
-    /// plan is told its rank, its title and idea, and the other clips of the series, as a series' second stage is. Empty
-    /// plans each span on its own.
+    /// Checked moments in rank order. For `series`, nonempty moments resume at planning without asking for them again.
+    /// For `clips`, they add one brief per span; without them each span is planned on its own.
     public var moments: [ClipAutopilotMoment]
     public var footageSources: [MediaReference]
     public var footageDescriptions: [String: String] = [:]
@@ -199,6 +198,8 @@ public enum ClipAutopilotFonts {
 
 /// Renders the request text from the prompt file (ai.md §16.4). Pure: it reads no file and sends nothing.
 public enum ClipAutopilotRequestBuilder {
+    public enum StorySelectionError: Error { case transcriptTooLong }
+
     /// The rendered `cachedBlock` and `instruction`, and the scope they cover.
     public struct Rendered: Sendable, Equatable {
         public let cachedBlock: String
@@ -234,7 +235,11 @@ public enum ClipAutopilotRequestBuilder {
         } ?? [scope]
         guard !ranges.isEmpty, parts == nil || parts?.count == ranges.count else { throw VoiceLabError.invalidInput }
         let listed = scope.filter { position in ranges.contains { $0.contains(position) } && !cut.contains(words[position].id) }
-        guard listed.contains(where: { words[$0].kind == .word }), listed.count <= prompt.limits.maxTranscriptWords else { throw VoiceLabError.invalidInput }
+        guard listed.contains(where: { words[$0].kind == .word }) else { throw VoiceLabError.invalidInput }
+        guard listed.count <= prompt.limits.maxTranscriptWords else {
+            if request.isSeries { throw StorySelectionError.transcriptTooLong }
+            throw VoiceLabError.invalidInput
+        }
         if let note = request.note, note.utf8.count > prompt.limits.maxNoteBytes { throw VoiceLabError.invalidInput }
         let language = request.language ?? request.transcript.language ?? "en"
         guard language.range(of: #"\A[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*\z"#, options: .regularExpression) != nil else { throw VoiceLabError.invalidInput }

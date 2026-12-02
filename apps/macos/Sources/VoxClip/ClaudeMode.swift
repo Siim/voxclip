@@ -174,7 +174,8 @@ extension EditorModel {
     }
 
     /// Claude goes on only after the find task has ended and released the project's AI lease.
-    func claudeModeFindEnded(_ outcome: ClaudeModeFindOutcome = .finished) {
+    func claudeModeFindEnded(_ outcome: ClaudeModeFindOutcome = .finished, story: [MakeItSeriesMoment]? = nil,
+                            fallbackClipIDs: Set<String>? = nil) {
         guard claudeMode.armed, claudeModeOn else { return }
         claudeMode.clock?.end(.find)
         let find = findTask
@@ -187,7 +188,11 @@ extension EditorModel {
             claudeMode.afterFind = nil
             guard claudeMode.armed, claudeModeOn, capabilities.edit else { return }
             switch outcome {
-            case .finished where !suggestedClips.isEmpty:
+            case .finished where story?.isEmpty == false:
+                startClaudeMode(story: story)
+            case .finished where fallbackClipIDs?.isEmpty == false:
+                startClaudeMode(only: fallbackClipIDs)
+            case .finished where fallbackClipIDs == nil && !suggestedClips.isEmpty:
                 claudeModeContinue()
             case .finished:
                 let reason = clipError == Self.noClipsMatched ? nil : clipError
@@ -207,7 +212,7 @@ extension EditorModel {
         }
     }
 
-    private static let findRetryDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(30)]
+    private static let findRetryDelays: [Duration] = ClipAutopilotService.connectorRetrySeconds.map { .seconds($0) }
 
     private func claudeModeRetryFind(_ error: any Error, connectorSignature: [String]) async -> Bool {
         switch (error as? LLMError, error as? VoxClipError) {
@@ -346,21 +351,22 @@ extension EditorModel {
             claudeMode.phase = .waiting
             clipError = nil
             claudeMode.clock?.begin(.find)
-            retryFindClips()
+            retryFindClips(storyCount: clipsAutopilot.count)
         }
     }
 
     /// Make top N postable with the per-video cap as its budget: the cap is the approval for paid voice and music.
-    private func startClaudeMode() {
+    private func startClaudeMode(story: [MakeItSeriesMoment]? = nil, only clipIDs: Set<String>? = nil) {
         guard claudeMode.armed, makeIt.active == nil, capabilities.ai, capabilities.edit else { return }
         let settings = clipsAutopilot
         let budget = MakeItBudget(cap: Decimal(settings.capUSD))
         claudeMode.armed = false
-        claudeMode.found = suggestedClips.count
+        claudeMode.found = clipIDs?.count ?? suggestedClips.count
         claudeMode.budget = budget
         let clock = claudeMode.clock ?? ClaudeModeClock()
         claudeMode.clock = clock
-        makeTopPostable(settings.count, budget: budget, clock: clock)
+        if let story { makeStoryPostable(story, budget: budget, clock: clock) }
+        else { makeTopPostable(settings.count, budget: budget, clock: clock, only: clipIDs) }
         claudeMode.clipIDs = makeIt.series
         guard !claudeMode.clipIDs.isEmpty else { claudeMode.phase = .blocked(.findAgain("Claude couldn't start on these clips.")); return }
         claudeMode.phase = .running
@@ -451,7 +457,7 @@ extension EditorModel {
         }
         if let name = claudeMode.checking { steps.append(ClaudeStep(id: "checking", state: .now, text: "Checking \(name)…")) }
         if finding {
-            steps.append(ClaudeStep(id: "found", state: .now, text: "Finding clips…"))
+            steps.append(ClaudeStep(id: "found", state: .now, text: findProgressLine))
         } else if claudeMode.found > 0 {
             steps.append(ClaudeStep(id: "found", state: .done, text: "Found the best moments", detail: "\(claudeMode.found) · top \(claudeMode.clipIDs.count) kept"))
         }
@@ -462,6 +468,8 @@ extension EditorModel {
             case .ready: steps.append(ClaudeStep(id: run.clipID, state: .done, text: "Clip \(number)\(title) ready", detail: durationLabel(run.seconds)))
             case .stopped: steps.append(ClaudeStep(id: run.clipID, state: .note, text: "Clip \(number) stopped · what was done is kept"))
             case .failed(let message): steps.append(ClaudeStep(id: run.clipID, state: .note, text: "Clip \(number): \(message)"))
+            case .planning where run.rateLimitLine != nil:
+                steps.append(ClaudeStep(id: run.clipID, state: .now, text: run.rateLimitLine ?? "", detail: "Clip \(number)\(title)"))
             case .planning where claudeClipState(run.clipID) == .waiting:
                 steps.append(ClaudeStep(id: run.clipID, state: .todo, text: "Clip \(number) waits"))
             case .planning, .applying:
@@ -589,7 +597,7 @@ extension EditorModel {
                 // Each clip is ready on its own (design.md §6.7): "2 of 3 ready" counts them as they come.
                 text = "✦ Claude does it all · \(claudeModeReady.count) of \(claudeMode.clipIDs.count) ready · \(Self.makeItDollars(budget.spent)) / $\(settings.capUSD)"
             } else if claudeMode.armed, finding {
-                text = "✦ Claude does it all · Finding clips…"
+                text = "✦ Claude does it all · \(findProgressLine)"
             }
             return StatusItem(kind: .clipStyle, parts: [StatusText(string: text)], dim: false,
                               spoken: text.replacingOccurrences(of: "✦ ", with: "").replacingOccurrences(of: " · ", with: ", ").replacingOccurrences(of: "≤", with: "up to "),

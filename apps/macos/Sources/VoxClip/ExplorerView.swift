@@ -655,7 +655,7 @@ private struct ExplorerVoiceGlyph: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Finding clips…").font(.system(size: 13))
+                Text(editor.findProgressLine).font(.system(size: 13))
                 Spacer(minLength: 4)
                 Button { editor.findTask?.cancel() } label: { Text("Cancel").modifier(SidebarActionTarget()) }.buttonStyle(.borderless).font(.system(size: 13))
             }

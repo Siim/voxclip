@@ -4,7 +4,9 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 using Windows.System;
 
@@ -35,6 +37,8 @@ internal sealed class FindClipsJob
     /// another run.</summary>
     private bool starting;
     private FrameworkElement? anchor;
+    private (int Count, FrameworkElement Target)? retryStoryPostable;
+    private int? retryClaudeStory;
 
     internal FindClipsJob(EditorViewModel model, CancellationToken ct)
     {
@@ -87,10 +91,15 @@ internal sealed class FindClipsJob
         : !model.HasSeveralRecordings ? "Add another recording of the same idea to compare versions."
         : !model.CanFindClips || starting || Running is not null ? "Wait for the current work to finish." : null;
 
-    internal async Task ShowAsync(FrameworkElement target, bool hooks = false, bool bestVersions = false)
+    internal async Task ShowAsync(FrameworkElement target, bool hooks = false, bool bestVersions = false, bool claudeStory = false)
     {
         if (Running is not null || model.Busy || model.IsLeaving || !model.HasTranscript) return;
         anchor = target;
+        if (claudeStory)
+        {
+            await StartStory(model.ClipsAutopilot.Count);
+            return;
+        }
         if (bestVersions)
         {
             if (BestVersionsDisabledReason is not null) return;
@@ -138,17 +147,57 @@ internal sealed class FindClipsJob
     }
 
     /// <summary>Run the last search again from the callout's Retry.</summary>
-    internal Task RetryAsync() => Start();
+    internal Task RetryAsync() => retryStoryPostable is { } retry ? RunStoryPostableAsync(retry.Count, retry.Target)
+        : retryClaudeStory is { } count ? StartStory(count) : Start();
     /// <summary>A find began: Claude mode goes on once this task has ended (design §6.7), never inside it.</summary>
     internal event EventHandler<Task>? Started;
     private Task Start()
     {
         if (starting || Running is not null || model.Busy || model.IsLeaving || model.State is null) return Task.CompletedTask;
+        if (model.ClaudeModeOn && model.ClaudeMode.Armed && preset.SelectedIndex <= (int)ClipPreset.Best)
+            return StartStory(model.ClipsAutopilot.Count);
         FailureKind = null;
         NeedsApproval = false;
         var task = FindAsync();
         Started?.Invoke(this, task);
         return task;
+    }
+
+    private Task<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)> StartStory(
+        int count, FrameworkElement? postableAnchor = null)
+    {
+        (IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds) selection = ([], null);
+        if (starting || Running is not null || model.Busy || model.IsLeaving || model.State is null)
+            return Task.FromResult(selection);
+        retryStoryPostable = postableAnchor is null ? null : (count, postableAnchor);
+        retryClaudeStory = postableAnchor is null ? count : null;
+        if (postableAnchor is not null) anchor = postableAnchor;
+        problem.Visibility = Visibility.Collapsed;
+        FailureKind = null;
+        NeedsApproval = false;
+        async Task<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)> PickAsync()
+        {
+            await FindAsync(count, (story, fallbackClipIds) => selection = (story, fallbackClipIds), postableAnchor is not null);
+            return selection;
+        }
+        var task = PickAsync();
+        if (postableAnchor is null) Started?.Invoke(this, task);
+        return task;
+    }
+
+    internal bool MakeStoryPostable(int count, FrameworkElement target)
+    {
+        if (starting || Running is not null || model.Busy || model.IsLeaving || model.State is null) return false;
+        _ = RunStoryPostableAsync(count, target);
+        return true;
+    }
+
+    private async Task RunStoryPostableAsync(int count, FrameworkElement target)
+    {
+        var (story, fallbackClipIds) = await StartStory(count, target);
+        if (retired || model.IsLeaving || ct.IsCancellationRequested) return;
+        if (fallbackClipIds is { Count: > 0 }) model.MakeFoundClipsPostable(count, fallbackClipIds);
+        else if (story is not null) model.MakeStoryPostable(story);
     }
 
     /// <summary>What the last find said when it failed; null otherwise.</summary>
@@ -175,7 +224,7 @@ internal sealed class FindClipsJob
         var (firstUse, paid) = SendNeeds(chosen, connector);
         if (paid) return new VoxClip.App.ViewModels.ClaudeModeBlocker.ApproveSend($"{chosen.ShortName} bills each send to your key, so Claude waits for your OK to find clips.");
         if (firstUse) return new VoxClip.App.ViewModels.ClaudeModeBlocker.ApproveSend("Claude waits for your OK to read the transcript and find clips.");
-        _ = Start();
+        _ = StartStory(model.ClipsAutopilot.Count);
         return null;
     }
 
@@ -207,14 +256,20 @@ internal sealed class FindClipsJob
     internal void DebugShowFinding(string? running) { Running = running; Changed?.Invoke(this, EventArgs.Empty); }
 #endif
 
-    private async Task FindAsync()
+    private async Task FindAsync(int? storyCount = null,
+        Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?, IReadOnlyList<string>?>? story = null, bool postable = false)
     {
-        if (preset.SelectedIndex == (int)ClipPreset.BestTakes && !model.HasSeveralRecordings)
+        if (storyCount is null)
+        {
+            retryStoryPostable = null;
+            retryClaudeStory = null;
+        }
+        if (storyCount is null && preset.SelectedIndex == (int)ClipPreset.BestTakes && !model.HasSeveralRecordings)
         {
             Problem("Add another recording of the same idea to compare versions.");
             return;
         }
-        if (preset.SelectedIndex == 4 && string.IsNullOrWhiteSpace(instructions.Text))
+        if (storyCount is null && preset.SelectedIndex == 4 && string.IsNullOrWhiteSpace(instructions.Text))
         {
             Problem("Describe the clips you want.");
             instructions.Focus(FocusState.Programmatic);
@@ -239,7 +294,7 @@ internal sealed class FindClipsJob
                 Show(ClipCallouts.NoConnector);
                 return;
             }
-            await FindWithAsync(chosen);
+            await FindWithAsync(chosen, storyCount, story, postable);
         }
         finally { starting = false; }
     }
@@ -251,7 +306,8 @@ internal sealed class FindClipsJob
         return selected.Length == 0 ? null : ClipCallouts.Chosen(selected, await ProviderCatalog.ReadAsync(ct), item => item.WireId);
     }
 
-    private async Task FindWithAsync(ProviderEntry chosen)
+    private async Task FindWithAsync(ProviderEntry chosen, int? storyCount,
+        Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?, IReadOnlyList<string>?>? story, bool postable)
     {
         Func<CancellationToken, Task<bool>> authorize;
         if (model.State is not { } state || model.IsReadOnly) return;
@@ -260,8 +316,8 @@ internal sealed class FindClipsJob
         var presentation = presentationRevision;
         var chosenModel = App.Services.Get("llm.model." + chosen.WireId, chosen.DefaultModel);
         var address = App.Services.Get("llm.baseUrl." + chosen.WireId, "");
-        var selectedPreset = (ClipPreset)Math.Max(0, preset.SelectedIndex);
-        var instruction = instructions.Text;
+        var selectedPreset = storyCount is null ? (ClipPreset)Math.Max(0, preset.SelectedIndex) : ClipPreset.Best;
+        var instruction = storyCount is null ? instructions.Text : "";
         LlmConnector? requestConnector = null;
         CliSignIn? requestSignIn = null;
         bool Current() => !retired && !model.IsLeaving && !model.IsReadOnly && ReferenceEquals(captured, model.Project) &&
@@ -282,7 +338,7 @@ internal sealed class FindClipsJob
                 Show(ClipCallouts.NotReady(chosen.Id, chosen.Label, status, CliHint(chosen, "installHint"), CliHint(chosen, "signInHint")));
                 return;
             }
-            authorize = token => ApproveSendAsync(chosen, selectedConnector, captured, Current, token);
+            authorize = token => ApproveSendAsync(chosen, selectedConnector, captured, Current, token, postable, storyCount is not null);
         }
         catch (OperationCanceledException) { return; }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -300,6 +356,38 @@ internal sealed class FindClipsJob
         Announcement?.Invoke(this, "Finding clips");
         try
         {
+            if (storyCount is { } count)
+            {
+                if (!await authorize(search.Token).WaitAsync(search.Token))
+                {
+                    NeedsApproval = !search.IsCancellationRequested;
+                    return;
+                }
+                search.Token.ThrowIfCancellationRequested();
+                if (App.Services.SharedRoot is not { } root) throw new InvalidOperationException("VoxClip is missing some of its files. Reinstall VoxClip.");
+                var catalog = LlmCatalog.Load(root);
+                var service = new ClipAutopilotService(new LlmRunner(App.Services.Keys, catalog, new Redactor()), catalog, root);
+                try
+                {
+                    var selection = await service.PickMomentsAsync(model.MakeStoryRequest(state.Transcript), requestConnector!, chosenModel, search.Token);
+                    search.Token.ThrowIfCancellationRequested();
+                    if (!Current()) return;
+                    var picked = model.InstallStoryMoments(selection.Result.Series.Moments.Take(count).ToArray(), chosen.WireId,
+                        selection.Result.Model, selection.InputSha256);
+                    NoneFound = picked.Count == 0 ? ClipAnnouncements.NoResults : null;
+                    Announcement?.Invoke(this, ClipAnnouncements.Found(picked.Count, NoneFound));
+                    if (picked.Count > 0) Found?.Invoke(this, picked[0].Id);
+                    story?.Invoke(picked, null);
+                    return;
+                }
+                catch (ClipAutopilotRequestBuilder.StorySelectionTooLongException)
+                {
+                    authorize = _ => Task.FromResult(Current());
+                    Running = "Long take: finding clips in parts";
+                    Changed?.Invoke(this, EventArgs.Empty);
+                    Announcement?.Invoke(this, Running);
+                }
+            }
             var request = new ClipFinderRequest(state.Transcript.Words, state.Corrections, state.CutWordIds, selectedPreset,
                 instruction, state.Transcript.Language, chosen.Id, chosenModel,
                 Recordings: selectedPreset == ClipPreset.BestTakes && state.ProjectClock is { } clock ? RecordingProposalContext.Create(clock) : null);
@@ -317,6 +405,7 @@ internal sealed class FindClipsJob
             NoneFound = noneFound;
             Announcement?.Invoke(this, ClipAnnouncements.Found(result.Clips.Count, NoneFound));
             if (added.Count > 0) Found?.Invoke(this, added[0]);
+            story?.Invoke(null, added);
         }
         catch (OperationCanceledException) { }
         catch (Exception exception) when (exception is not OutOfMemoryException) { if (Current()) Fail(exception); }
@@ -328,7 +417,8 @@ internal sealed class FindClipsJob
         }
     }
 
-    private async Task<bool> ApproveSendAsync(ProviderEntry chosen, LlmConnector selected, object snapshot, Func<bool> current, CancellationToken token)
+    private async Task<bool> ApproveSendAsync(ProviderEntry chosen, LlmConnector selected, object snapshot, Func<bool> current, CancellationToken token,
+        bool postable, bool story)
     {
         if (!current()) return false;
         var signIn = RewriteSession.SignIn(selected.CliDetection);
@@ -341,10 +431,18 @@ internal sealed class FindClipsJob
             chosen.Cli ? chosen.Id == ConnectorId.ClaudeCode ? "Anthropic" : "OpenAI" : chosen.ShortName);
         var paid = billing.Kind == VoxClip.Core.Domain.VoiceLab.VoiceLabCostPresentationKind.Confirm;
         if (!firstUse && !paid) return current();
+        if (story && body.XamlRoot is null)
+        {
+            connector.Text = chosen.ShortName;
+            host?.ReleaseBody();
+            host = new(model, body, Cancel);
+            await host.ShowAsync();
+            if (!current()) return false;
+        }
         var disclosure = ConnectorConsent.Text(ConnectorConsentAction.FindClips, chosen.Id, chosen.Label,
             model.Words.Count(word => word.Kind == VoxClip.Core.Domain.Shared.WordKind.Word), selected.CliDetection);
         if (privacy && disclosure is null) return false;
-        using var pending = new InlineApproval(new(Guid.NewGuid(), snapshot, "Find clips with this connector?",
+        using var pending = new InlineApproval(new(Guid.NewGuid(), snapshot, postable ? "Make it postable with this connector?" : "Find clips with this connector?",
             remote is not null ? $"Sends transcript text with word numbers to {remote.Authority}. No audio or video." : disclosure ?? "Runs on this PC. Nothing leaves it.",
             billing.Text, firstUse ? "Allow and Find" : "Send", paid), current, token, Environment.TickCount);
         approval = pending;
