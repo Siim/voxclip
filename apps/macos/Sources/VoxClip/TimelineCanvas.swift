@@ -194,7 +194,7 @@ struct TimelineContent: Equatable {
     let itemOverlay = TimelineItemOverlay()
     var itemFragments: [TimelineItemFragment] = []
     private(set) var itemPlan: EditPlan?
-    private var itemLayoutRevision: Int?
+    private var itemLayoutRevision: (project: Int, effects: Int)?
     private(set) var viewport = TimelineViewport(axis: .edited, ptPerSecond: 20, origin: -TimelineViewport.margin, width: 944)
     private(set) var content = TimelineContent()
     /// The viewport fits the scope's Edited length and follows it; a pan that moves the
@@ -338,6 +338,7 @@ struct TimelineContent: Equatable {
     func renderContent(keepingZoom: Bool = false) {
         _ = model.transcriptRevision
         let revision = model.projectRevision
+        let effectsRevision = model.timelineEffectsRevision
         interaction.reconcile()
         let axis = model.timelineAxis
         var next = TimelineContent()
@@ -365,12 +366,13 @@ struct TimelineContent: Equatable {
         next.removed = axis == .source ? model.timelineRemovedRanges(next.pieces) : []
         next.words = next.waveform == nil ? model.timelineKeptWords : []
         next.cues = model.timelineCaptionCues(on: axis, removed: next.removed)
-        let sameItems = itemLayoutRevision == revision && axis == content.axis && next.scope == content.scope
+        let sameItems = itemLayoutRevision?.project == revision && itemLayoutRevision?.effects == effectsRevision
+            && axis == content.axis && next.scope == content.scope
         if sameItems {
             next.itemLayout = content.itemLayout
             next.items = content.items
         } else if let plan = model.itemEditPlan {
-            itemLayoutRevision = revision
+            itemLayoutRevision = (project: revision, effects: effectsRevision)
             itemPlan = plan
             let layout = TimelineItems.layout(project: model.project, plan: plan, scope: model.itemEditScope, axis: axis)
             next.itemLayout = layout

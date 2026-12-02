@@ -895,6 +895,32 @@ private actor TimelineTestSettings: SettingsStore {
         #expect(after.start > before.start && model.project.clipEffects == fixture.clipEffects)
     }
 
+    @Test func undoingPendingTitleClearsItsCachedLiveLayout() throws {
+        let original = try ContextDemoProject.upgradeToV4(project())
+        var proposed = original
+        let title = ClipEffect(id: "pending-title", clipId: original.edits.activeClipId, kind: .title,
+                               start: 12, end: 13, text: "Faster edits", position: .top)
+        proposed.clipEffects.append(title)
+        let change = try #require(try AgentTurns.change(from: original, to: proposed, id: "title", label: "Title", undoName: "Title"))
+        proposed = try AgentTurns.record(.init(id: "turn", createdAt: Date(timeIntervalSince1970: 1_700_000_000), request: .init(text: "Add a title"),
+                                               connector: "Claude", model: "test", state: .pending, changes: [change]),
+                                         in: proposed, threadId: "thread")
+        let model = editor(try app(), project: proposed)
+        let (canvas, window) = windowed(model)
+        defer { canvas.tearDown(); window.close(); model.close() }
+        let id = TimelineItemID.effect(title.id)
+        canvas.renderContent()
+        try #require(canvas.content.itemLayout?.items.contains { $0.id == id } == true)
+        try #require(canvas.itemFragments.contains { $0.display.item.id == id })
+
+        model.agentChat.undo("turn", change: change.id)
+        if let plan = model.agentChat.undoConfirmation { model.agentChat.applyUndo(plan) }
+        try #require(!model.project.clipEffects.contains { $0.id == title.id })
+        canvas.renderContent()
+        #expect(canvas.content.itemLayout?.items.contains { $0.id == id } != true)
+        #expect(!canvas.itemFragments.contains { $0.display.item.id == id })
+    }
+
     @Test func aTitleDragWritesOneNamedUndoOnRelease() throws {
         let app = try app()
         var fixture = try project()
