@@ -484,7 +484,8 @@ extension EditorModel {
                         try app.exportLedger.record(ExportRecord(projectID: shaped.id, targetID: ExportLedger.targetID(target), exportedAt: Date(),
                             planFingerprint: fingerprint, styleId: shaped.captionSettings(forClip: ExportLedger.clipID(target)).styleId, aspect: shaped.export.aspect, outputPath: result.outputURL.path,
                             targetName: targetName, durationSeconds: result.durationSeconds, width: result.width, height: result.height,
-                            byteSize: (try? result.outputURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)))
+                            byteSize: (try? result.outputURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init),
+                            planFingerprintVersion: ExportFingerprint.version(for: shaped)))
                         attempt = nil
                         activeExportKey = nil
                         if checkExports, let clipID, FileManager.default.fileExists(atPath: result.outputURL.path) {

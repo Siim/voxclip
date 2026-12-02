@@ -40,6 +40,31 @@ import VoxClipTestSupport
         .object(["say": .string("Here is the cut."), "calls": .array(calls), "done": .bool(done)])
     }
 
+    @Test(arguments: [false, true])
+    func legacyMultiRecordingExportStaysCurrent(withAgentThread: Bool) throws {
+        let editor = try open(withThreeTakes: true)
+        defer { editor.close() }
+        var fixture = editor.project
+        if withAgentThread { fixture.agentThread = .init(id: "thread") }
+        try #require(ProjectClock.build(fixture).regions.count > 1)
+        editor.replace(fixture, name: "Fixture export project")
+        let target = ExportTarget.fullEdit
+        let legacy = "00769807358ed0b3edb672c365aabeca8d976b6b1b7ddd0133e8b0e4b5d71b39"
+        try editor.app.exportLedger.record(.init(projectID: fixture.id, targetID: ExportLedger.targetID(target),
+            exportedAt: Date(), planFingerprint: legacy, styleId: fixture.captions.styleId,
+            aspect: fixture.export.aspect, outputPath: ""))
+
+        #expect(editor.exportRowStatus(target: target) == .exported)
+        if !withAgentThread {
+            let current = try ExportFingerprint.value(editor.project, target: target)
+            #expect(current == legacy)
+        }
+
+        fixture.export.quality = .high
+        editor.replace(fixture, name: "Fixture quality change")
+        #expect(editor.exportRowStatus(target: target) == .changed)
+    }
+
     @Test func openingChatWithoutAnAgentLeavesTheProjectUnchanged() throws {
         let editor = try open(withThreeTakes: true)
         defer { editor.close() }
