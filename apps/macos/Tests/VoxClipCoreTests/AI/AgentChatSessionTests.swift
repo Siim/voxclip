@@ -46,6 +46,25 @@ import Testing
         #expect(try AgentTurns.undo(session.project, plan: undo).edits.clips == originalClips)
     }
 
+    @Test func timelineRewriteQuotesTheReplacementAndWordIDs() async throws {
+        let call: JSONValue = .object(["tool": .string("propose_timeline"), "args": .object([
+            "clipId": .string("clip-2f1c"), "reason": .string("Tighten the opening."),
+            "rewrites": .array([.object(["startWord": .number(9), "endWord": .number(10),
+                                       "text": .string("Start here"), "reason": .string("Tighten the opening.")])])
+        ])])
+        let session = try session(ScriptedConnector(replies: [reply("Ready.", calls: [call])]))
+        let before = session.project
+        await session.send(.init(text: "Rewrite the opening"))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.steps.first?.ok == true)
+        let offer = try #require(turn.offers.first)
+        #expect(offer.kind == .revoice)
+        #expect(offer.brief == "Start here")
+        #expect(offer.words == ProjectClock.build(before).words[9...10].map(\.id))
+        #expect((session.project.voiceLab.assets ?? []) == (before.voiceLab.assets ?? []))
+        #expect(session.project.voiceLab.segments == before.voiceLab.segments)
+    }
+
     @Test(arguments: [false, true]) func checksBeforeDone(explicit: Bool) async throws {
         let vectors = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/check-cases.json"))
         let empty = try #require(vectors[ai: "cases"].aiArray.first { $0[ai: "id"].aiString == "empty" })

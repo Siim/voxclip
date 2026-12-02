@@ -86,14 +86,23 @@ extension AgentChatSession {
             let oldClips = Set(edited.edits.clips.map(\.id))
             let target = timeline.clipId.isEmpty ? review.project.edits.clips.first(where: { !oldClips.contains($0.id) })?.id : timeline.clipId
             if let target {
+                var rewrites = review.pending.filter { $0.decision == .rewrite }.makeIterator()
                 for action in result.fields["pricedActions"]?.aiArray ?? [] where action[ai: "timelineIndex"].aiInt == index {
                     guard let actionKind = action[ai: "kind"].aiString else { continue }
                     let kind = actionKind == "generateIllustration" ? "illustration" : actionKind
-                    let fields: [String: JSONValue] = ["kind": .string(kind), "target": .string(target),
+                    var fields: [String: JSONValue] = ["kind": .string(kind), "target": .string(target),
                         "brief": action[ai: "prompt"], "quote": action[ai: "price"]]
-                    if let offer = try? AgentOfferCatalog.make(id: "\(turn.id)-o\(turn.offers.count + 1)", fields: fields, project: review.project) {
-                        turn.offers.append(offer)
+                    if actionKind == "rewrite" {
+                        let words = ProjectClock.build(review.project).words
+                        guard case .rewrite(.selection(let range), let text)? = rewrites.next()?.action,
+                              words.indices.contains(range.lowerBound), words.indices.contains(range.upperBound) else {
+                            throw HarnessError.invalid("The rewrite words are no longer available.")
+                        }
+                        fields["kind"] = .string("revoice")
+                        fields["brief"] = .string(text)
+                        fields["words"] = .array(words[range].map { .string($0.id) })
                     }
+                    turn.offers.append(try AgentOfferCatalog.make(id: "\(turn.id)-o\(turn.offers.count + 1)", fields: fields, project: review.project))
                 }
             }
             edited = review.project
