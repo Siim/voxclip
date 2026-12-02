@@ -88,29 +88,49 @@ public sealed class AgentChatSessionTests
         Assert.Equal(change.Patch.Select(patch => patch.Path), reported["paths"]!.AsArray().Select(path => path!.GetValue<string>()));
     }
 
-    [Fact]
-    public async Task RevisesANewClipWithoutReplacingItsIdentity()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [InlineData(true, true)]
+    public async Task RevisesANewClipByIdOrReplacement(bool replace, bool hasPaidLipsync = false)
     {
         string? clipId = null;
+        JsonObject CreateClip(string title, int start, int end) => new()
+        {
+            ["newClip"] = new JsonObject { ["kind"] = "stretch", ["title"] = title }, ["reason"] = "Make a clip.",
+            ["parts"] = new JsonArray(new JsonObject { ["startWord"] = start, ["endWord"] = end })
+        };
         var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
         {
-            (_, model, _) => Task.FromResult(Completion(Reply("A new clip", true, TimelineCall(JsonNode.Parse("""
-                {"newClip":{"kind":"stretch","title":"Original"},"reason":"Make a clip.","parts":[{"startWord":14,"endWord":16}]}
-                """)!.AsObject())), model)),
-            (_, model, _) => Task.FromResult(Completion(Reply("Revised", true, TimelineCall(new()
-                { ["clipId"] = clipId, ["title"] = "Revised", ["reason"] = "Improve the title." }, "t1")), model))
+            (_, model, _) => Task.FromResult(Completion(Reply("A new clip", true,
+                TimelineCall(hasPaidLipsync ? CreateClip("Original", 0, 8) : CreateClip("Original", 14, 16))), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Revised", true, TimelineCall(replace
+                ? (hasPaidLipsync ? CreateClip("Revised", 0, 1) : CreateClip("Revised", 15, 17))
+                : new() { ["clipId"] = clipId, ["title"] = "Revised", ["reason"] = "Improve the title." }, "t1")), model))
         });
-        var session = Session(connector);
+        var voiced = hasPaidLipsync ? ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/voice-lab/lipsync-render-v3.voxclip")) : null;
+        var session = voiced is null ? Session(connector)
+            : new AgentChatSession(voiced with { VoiceLab = voiced.VoiceLab with { Segments = [] } }, FixtureLoader.SharedRoot, connector, "fixture");
         var existing = session.Project.Edits.Clips.Select(clip => clip.Id).ToHashSet();
         await session.SendAsync(new("Make a clip", []), Cancellation);
+        var creation = Assert.Single(Assert.Single(Assert.IsType<AgentThread>(session.Project.AgentThread).Turns).Steps);
+        Assert.True(creation.Ok, creation.Digest);
         clipId = Assert.Single(session.Project.Edits.Clips, clip => !existing.Contains(clip.Id)).Id;
+        if (voiced is not null) session.UpdateProject(session.Project with { VoiceLab = voiced.VoiceLab });
         await session.SendAsync(new("Revise the clip", []), Cancellation);
 
-        Assert.Equal("Revised", Assert.Single(session.Project.Edits.Clips, clip => !existing.Contains(clip.Id)).Title);
-        Assert.Contains(session.Project.Edits.Clips, clip => clip.Id == clipId);
+        var revised = Assert.Single(session.Project.Edits.Clips, clip => !existing.Contains(clip.Id));
+        Assert.Equal(hasPaidLipsync ? "Original" : "Revised", revised.Title);
+        Assert.Equal(!replace || hasPaidLipsync, revised.Id == clipId);
         var pending = Assert.Single(session.Project.AgentThread!.Turns, turn => turn.IsPending);
         Assert.Equal("t1", pending.Id);
-        Assert.True(Assert.Single(session.Project.AgentThread.Turns[^1].Steps).Ok);
+        var step = Assert.Single(session.Project.AgentThread.Turns[^1].Steps);
+        Assert.Equal(!hasPaidLipsync, step.Ok);
+        if (voiced is not null)
+        {
+            Assert.Contains("paid voice work", step.Digest);
+            Assert.Equal(voiced.VoiceLab.Segments.Select(segment => segment.Id), session.Project.VoiceLab.Segments.Select(segment => segment.Id));
+        }
     }
 
     [Theory]

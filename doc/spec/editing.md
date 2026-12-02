@@ -1160,6 +1160,8 @@ The thread holds at most 200 turns and about 2 MiB of compact JSON. Keep checkpo
 
 On Windows, the final turn keeps a fresh explicit check that covers the platforms named in the request. When the check must run again, it keeps the explicitly checked clip and shapes and adds any required platform checks.
 
+On Windows, a revision replaces clips created by the pending turn unless it explicitly targets their IDs. If a revision would remove a clip with paid revoice or lip-sync work, it is refused and the clip is kept.
+
 On Mac, export checks for conflicts with later edits before keeping any pending turn, even for Full Take and projects with no clips.
 For Original output, Centre captions updates the saved shape position if the output frame uses one; otherwise it updates the default position.
 
