@@ -2551,6 +2551,8 @@ On Mac, **Centre captions** resets the position used at the output size. This in
 
 For Mac projects with an agent thread, export checks and rendering look for companion footage in the same places, including beside the project file. A same-named replacement must match the original recording's content, or export asks you to locate it.
 
+Export only asks for missing spoken recordings that the selected output actually uses. A recording cut entirely from Full Take does not block that export.
+
 Setup uses the Captions job's flat spacing, 16 pt inset, 24 pt property rows, 12 pt labels, 11 pt metadata and hairlines. Settings scroll; the footer stays visible.
 
 - **What:** This clip (number, title, duration), All N kept clips in transcript order, or Full video. The requested target is captured when the job opens. Export still uses `.fullEdit` or one `.clip(id)` per target.

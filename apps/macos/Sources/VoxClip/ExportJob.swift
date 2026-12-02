@@ -650,6 +650,14 @@ extension EditorModel {
             let clip = project.edits.clips.first { $0.id == clipID }
             let parts = clip.map { $0.parts ?? [.init(id: $0.id, startWordId: $0.startWordId, endWordId: $0.endWordId)] } ?? []
             let footageBySource = Dictionary(grouping: project.media.footage.filter { $0.clipID == clipID }, by: \.footage.sourceKey)
+            let renderedRecordings = (try? RenderCallerInputs.timeline(project: project, clipID: clipID)).map { timeline in
+                let starts: [Int64]
+                switch timeline {
+                case .legacy(let plan): starts = plan.kept.map(\.startSample)
+                case .voiceLab(let plan): starts = plan.pieces.map(\.sourceStartSample)
+                }
+                return Set(starts.compactMap { Int(exactly: $0).flatMap { clock.resolve($0)?.key } })
+            }
             var missingKeys: Set<String> = []
             for source in sources {
                 let region = clock.regions.first { $0.key == source.contentKey }
@@ -663,7 +671,8 @@ extension EditorModel {
                        footage.contains(where: { $0.start < end && $0.end > start }) { return index + 1 }
                     return nil
                 }
-                guard (recordingMissing && (clipID == nil || !affectedParts.isEmpty)) || footageMissing else { continue }
+                let recordingUsed = renderedRecordings?.contains(source.contentKey) ?? (clipID == nil || !affectedParts.isEmpty)
+                guard (recordingMissing && recordingUsed) || footageMissing else { continue }
                 missingKeys.insert(source.contentKey)
                 let name = region?.label ?? URL(fileURLWithPath: source.absolutePath).deletingPathExtension().lastPathComponent
                 let numbers = affectedParts.isEmpty ? Array(1...max(parts.count, 1)) : affectedParts

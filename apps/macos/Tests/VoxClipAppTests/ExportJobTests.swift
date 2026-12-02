@@ -121,6 +121,34 @@ import Testing
         }
     }
 
+    @Test(arguments: [false, true])
+    func fullTakeOnlyLocatesMissingRecordingsItUses(cut: Bool) async throws {
+        let shared = try SharedResources.locate()
+        var fixture = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")))
+        let companion = fixture.media.additionalSources[0]
+        var spoken = try #require(fixture.media.spokenSources?.first)
+        var word = try #require(spoken.transcript.words.first)
+        word.start = 0
+        word.end = companion.durationSeconds
+        spoken.transcript.words = [word]
+        fixture.media.spokenSources = [spoken]
+        fixture.edits.clips = []
+        fixture.edits.cutWordIds = cut ? ["r2.\(word.id)"] : []
+        fixture.edits.cutPauseIds = []
+        fixture = try AgentTurns.record(.init(id: "turn", createdAt: Date(), request: .init(text: "Edit"),
+                                              connector: "fixture", model: "fixture", state: .pending), in: fixture, threadId: "thread")
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        let editor = EditorModel(document: VoxClipDocument(project: fixture), app: app, preview: DemoPreviewEngine(), exporter: RegressionExporter())
+        defer { editor.close() }
+        let primaryKey = fixture.media.source.contentKey
+        await editor.refreshRecordingMedia { url, reference in reference.contentKey == primaryKey ? .found(url) : .missing }
+        #expect(editor.recordingIsConfirmedMissing(companion.contentKey))
+        let plan = try RenderCallerInputs.editPlan(project: fixture)
+        let region = try #require(ProjectClock.build(fixture).regions.last)
+        #expect(plan.kept.contains { Int($0.startSample) >= region.offsetSamples } == !cut)
+        #expect(editor.exportBlockers([.fullEdit]).contains { $0.media == companion } == !cut)
+    }
+
     private func project() throws -> Project {
         let shared = try SharedResources.locate()
         let base = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
