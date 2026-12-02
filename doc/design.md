@@ -2541,7 +2541,11 @@ When ranking finds retakes, name the recordings that look like versions of the s
 
 ## 8. Export and share
 
-macOS: Export is a job in the right panel, below the existing reframed viewer (v3 f14). The header reads **Export · Clip 1** (or the captured full-edit/batch target) and keeps the panel switcher. The title-row **Export Video…** / **Export Clip…**, File > Export… (⌘E) and Explorer Export/Retry open that job with their requested target. There is no Export window or sheet. Windows retains its `ContentDialog` until its inline-actions lane migrates it. Existing export capability reasons still apply: keep at least one word, resolve missing/unreadable video, and leave demo projects before exporting.
+macOS: Export is a job in the right panel, below the existing reframed viewer (v3 f14). The header reads **Export · Clip 1** (or the captured full-edit/batch target) and keeps the panel switcher. The title-row **Export Video…** / **Export Clip…**, File > Export… (⌘E) and Explorer Export/Retry open that job with their requested target. There is no Export window or sheet. Windows also uses an [inline Export job](windows-v2-workflows.md). Existing export capability reasons still apply: keep at least one word, resolve missing/unreadable video, and leave demo projects before exporting.
+
+With pending agent turns, the Export button and the toolbar/menu action read **Keep All and Export · 16:9 + 9:16** (using the actual output aspects). The job says “Keeps the 2 pending turns, then exports what you hear.” For one: “Keeps the pending turn, then exports what you hear.” The action keeps all pending turns in one undo step, then starts the usual export. Cancelling or failing the render does not undo Keep All.
+
+Before keeping, the job checks the selected clips and output aspects. Notes do not block. A blocker disables the render and shows its reason and fix inline, such as **Centre captions**. For missing media: “0010 is missing. Locate it to export parts 1 and 4. Your edits are all here.” **Locate 0010…** opens the existing locate flow.
 
 Setup uses the Captions job's flat spacing, 16 pt inset, 24 pt property rows, 12 pt labels, 11 pt metadata and hairlines. Settings scroll; the footer stays visible.
 
