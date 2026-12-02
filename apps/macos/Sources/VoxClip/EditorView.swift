@@ -7,14 +7,18 @@ import VoxClipCore
 @MainActor struct WorkspaceView: View {
     @Bindable var shell: WorkspaceShell
 
+    static func acceptDrop(_ urls: [URL], open: (URL) -> Void) -> Bool {
+        guard let url = urls.first else { return false }
+        open(url)
+        return true
+    }
+
     var body: some View {
         sheets(on: content)
             .dropDestination(for: URL.self) { urls, _ in
-                guard let url = urls.first else { return false }
-                openFile(url, app: shell.app)
-                return true
+                Self.acceptDrop(urls) { openFile($0, app: shell.app) }
             } isTargeted: { shell.dropTargeted = $0 }
-            .overlay { if shell.dropTargeted { DropOverlay(savedFirst: shell.isHome ? nil : shell.projectTitle) } }
+            .overlay { if shell.dropTargeted && !shell.showsStartScreen { DropOverlay(savedFirst: shell.isHome ? nil : shell.projectTitle) } }
             .onChange(of: shell.app.pauseBreathRevision) { _, _ in applyPauseBreath() }
             .modifier(WorkspaceServiceUpdates(shell: shell))
             .frame(minWidth: 640, minHeight: 480)

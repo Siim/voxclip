@@ -1,8 +1,7 @@
 import SwiftUI
 import VoxClipCore
 
-/// Home in the main window (design §7): the drop bar, one callout when it gives a next
-/// step, and every recent project as a card. On first run a hero replaces the bar.
+/// Home in the main window (design §7).
 @MainActor struct HomeView: View {
     let shell: WorkspaceShell
     @State private var sortByName = false
@@ -10,13 +9,18 @@ import VoxClipCore
     private var app: AppModel { shell.app }
     private static let types = "MOV, MP4, M4V"
     private static let dashedStroke = StrokeStyle(lineWidth: 1.5, dash: [6, 4])
+    static let noRecentProjects = "No recent projects yet"
+    static let recentProjectsDetail = "Projects you make or open will appear here."
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 notices
-                if app.recent.isEmpty && shell.isHome && shell.cardImport.folder == nil {
-                    hero
+                if shell.showsStartScreen {
+                    HomeStartView(dropTargeted: shell.dropTargeted, connectorReady: readiness == .ready, choose: choose)
+                    startRecents.padding(.top, VCTokens.spacing5)
+                    HomeStartTools().padding(.top, VCTokens.spacing5)
+                    if !app.recent.isEmpty { callouts }
                 } else {
                     dropBar
                     if shell.cardImport.folder != nil { CardImportView(shell: shell).padding(.top, VCTokens.spacing5) }
@@ -48,21 +52,17 @@ import VoxClipCore
         if let notice = app.notice { InlineNotice(text: notice) }
     }
 
-    private var importButtons: some View {
-        HStack(spacing: VCTokens.spacing4) {
-            Button("Import Video…") { chooseFile(app: app, moviesOnly: true) }
-                .buttonStyle(.borderedProminent).help("Import Video (⌘O)")
-            Button("Open Project…") { chooseFile(app: app, projectsOnly: true) }
-                .buttonStyle(.bordered)
+    private func choose(_ action: HomeFileAction) {
+        action.perform { projectsOnly, moviesOnly in
+            chooseFile(app: app, projectsOnly: projectsOnly, moviesOnly: moviesOnly)
         }
-        .controlSize(.large).buttonBorderShape(.capsule)
     }
 
     private var dropBar: some View {
         HStack(spacing: VCTokens.spacing4) {
             Image(systemName: "square.and.arrow.down").font(.system(size: 17)).foregroundStyle(DesignValues.color("text.secondary"))
             Text("Drop a talking-head video or a folder, or")
-            importButtons
+            HomeFileButtons(choose: choose)
             Spacer(minLength: VCTokens.spacing4)
             Label("\(Self.types) · stays on this Mac", systemImage: "lock")
                 .font(.system(size: 11)).foregroundStyle(DesignValues.color("text.secondary")).lineLimit(1)
@@ -76,20 +76,33 @@ import VoxClipCore
         .accessibilityLabel("Import a video or folder. You can also drop one anywhere in this window.")
     }
 
-    private var hero: some View {
-        VStack(spacing: VCTokens.spacing3) {
-            Image(systemName: "square.and.arrow.down").font(.system(size: 28)).foregroundStyle(DesignValues.color("text.secondary"))
-            Text("Drop a talking-head video or folder").font(.title)
-            Text("VoxClip transcribes it so you can cut by words, make clips and add captions.")
-                .foregroundStyle(DesignValues.color("text.secondary")).multilineTextAlignment(.center)
-            importButtons.padding(.top, VCTokens.spacing3)
-            Label("\(Self.types) · Media and edits stay on this Mac.", systemImage: "lock")
-                .font(.system(size: 11)).foregroundStyle(DesignValues.color("text.secondary")).padding(.top, VCTokens.spacing2)
+    private var startRecents: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            recentHeader
+            if shown.isEmpty && shell.homeQuery.isEmpty {
+                HStack(spacing: 10) {
+                    Image(systemName: "folder")
+                        .foregroundStyle(DesignValues.color("text.secondary"))
+                        .frame(width: 40, height: 39)
+                        .background(DesignValues.color("bg.surface"), in: .rect(cornerRadius: 6))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(Self.noRecentProjects).font(.system(size: 12, weight: .semibold))
+                        Text(Self.recentProjectsDetail).font(.system(size: 11))
+                            .foregroundStyle(DesignValues.color("text.secondary"))
+                    }
+                    Spacer(minLength: 0)
+                    Button(HomeFileAction.openProject.title) { choose(.openProject) }.buttonStyle(.bordered)
+                }
+                .padding(8)
+                .frame(minHeight: 61)
+                .background(DesignValues.color("bg.window"), in: .rect(cornerRadius: VCTokens.radiusSheet))
+                .overlay(RoundedRectangle(cornerRadius: VCTokens.radiusSheet).strokeBorder(DesignValues.color("line.edge")))
+            } else {
+                recentGrid
+            }
         }
-        .padding(.horizontal, VCTokens.spacing7)
-        .frame(maxWidth: .infinity).frame(height: 212)
-        .background(DesignValues.color("bg.sunken"), in: .rect(cornerRadius: VCTokens.radiusSheet))
-        .overlay(RoundedRectangle(cornerRadius: VCTokens.radiusSheet).strokeBorder(DesignValues.color("line.strong"), style: Self.dashedStroke))
+        .accessibilityElement(children: .contain)
     }
 
     static func showsHarnessSignIn(readiness: ConnectorStatus?, result: String?) -> Bool { readiness == .cliSignedOut || result != nil }
@@ -133,27 +146,38 @@ import VoxClipCore
 
     private var recentHeader: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text("Recent projects").font(.system(size: 15, weight: .semibold))
+            Text("Recent projects").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Spacer()
-            Menu {
-                Picker("Sort projects", selection: $sortByName) {
-                    Text("Last Opened").tag(false)
-                    Text("Name").tag(true)
-                }.pickerStyle(.inline).labelsHidden()
-            } label: { Text(sortByName ? "Name" : "Last Opened") }
-                .menuStyle(.borderlessButton).fixedSize().font(.system(size: 12))
-                .tint(DesignValues.color("text.secondary"))
-                .accessibilityLabel("Sort recent projects")
+            if shell.showsStartScreen {
+                let count = shown.count
+                Text(count == 0 ? "On this Mac" : "\(count) \(count == 1 ? "project" : "projects") on this Mac")
+                    .font(.system(size: 11)).foregroundStyle(DesignValues.color("text.secondary"))
+            }
+            if !shell.showsStartScreen || !app.recent.isEmpty {
+                Menu {
+                    Picker("Sort projects", selection: $sortByName) {
+                        Text("Last Opened").tag(false)
+                        Text("Name").tag(true)
+                    }.pickerStyle(.inline).labelsHidden()
+                } label: { Text(sortByName ? "Name" : "Last Opened") }
+                    .menuStyle(.borderlessButton).fixedSize().font(.system(size: 12))
+                    .tint(DesignValues.color("text.secondary"))
+                    .accessibilityLabel("Sort recent projects")
+            }
         }
     }
 
     private var shown: [URL] {
         let recents = app.recentProjects
         let urls = app.recent.filter { recents.items[$0] != nil || FileManager.default.fileExists(atPath: $0.path) }
-        let named = urls.map { ($0, recents.items[$0]?.title ?? $0.deletingPathExtension().lastPathComponent) }
-        let query = shell.homeQuery
-        let matches = query.isEmpty ? named : named.filter { $0.1.localizedCaseInsensitiveContains(query) }
-        return (sortByName ? matches.sorted { $0.1.localizedStandardCompare($1.1) == .orderedAscending } : matches).map(\.0)
+        let named = urls.map { (url: $0, title: recents.items[$0]?.title ?? $0.deletingPathExtension().lastPathComponent) }
+        return Self.matchingProjects(named, query: shell.homeQuery, sortByName: sortByName, limited: shell.showsStartScreen)
+    }
+
+    static func matchingProjects(_ projects: [(url: URL, title: String)], query: String, sortByName: Bool, limited: Bool) -> [URL] {
+        let matches = query.isEmpty ? projects : projects.filter { $0.title.localizedCaseInsensitiveContains(query) }
+        let ordered = sortByName ? matches.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending } : matches
+        return limited ? ordered.prefix(4).map(\.url) : ordered.map(\.url)
     }
 
     @ViewBuilder private var recentGrid: some View {
@@ -161,10 +185,11 @@ import VoxClipCore
         if urls.isEmpty && !shell.homeQuery.isEmpty {
             Text("No projects match “\(shell.homeQuery)”.").foregroundStyle(DesignValues.color("text.secondary")).padding(.top, VCTokens.spacing3)
         } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 200, maximum: 280), spacing: VCTokens.spacing5)], alignment: .leading, spacing: 18) {
+            let compact = shell.showsStartScreen
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 190 : 200, maximum: 280), spacing: compact ? 8 : VCTokens.spacing5)], alignment: .leading, spacing: compact ? 8 : 18) {
                 ForEach(urls, id: \.self) { url in
                     RecentCard(url: url, item: recents.items[url], sources: recents.sources(url), status: recents.status(url),
-                               isOpen: shell.document?.fileURL?.standardizedFileURL == url.standardizedFileURL, shell: shell)
+                               isOpen: shell.document?.fileURL?.standardizedFileURL == url.standardizedFileURL, compact: compact, shell: shell)
                 }
             }
         }
@@ -200,6 +225,7 @@ import VoxClipCore
     let sources: StandInSources
     let status: MediaStatus
     let isOpen: Bool
+    let compact: Bool
     let shell: WorkspaceShell
     private var title: String { item?.title ?? url.deletingPathExtension().lastPathComponent }
     private var transcription: EditorModel? {
@@ -211,17 +237,29 @@ import VoxClipCore
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button { Task { await shell.openProject(at: url) } } label: {
-                VStack(alignment: .leading, spacing: 0) {
-                    MediaThumbnail(status: shownStatus, sources: sources, unread: item == nil, duration: item?.duration)
-                        .aspectRatio(16 / 9, contentMode: .fit)
-                    Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
-                        .foregroundStyle(DesignValues.color("text.primary")).padding(.top, VCTokens.spacing3)
+                let layout = compact ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: VCTokens.spacing3))
+                layout {
+                    MediaThumbnail(status: shownStatus, sources: sources, unread: item == nil, duration: compact ? nil : item?.duration)
+                        .aspectRatio(16 / 9, contentMode: .fit).frame(width: compact ? 76 : nil)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                            .foregroundStyle(DesignValues.color("text.primary"))
+                        if compact, let item {
+                            Text("\(RecentProjects.relativeDay(item.modified)) · \(durationLabel(item.duration)) source")
+                                .font(.system(size: 11)).foregroundStyle(DesignValues.color("text.secondary"))
+                                .lineLimit(1)
+                        }
+                    }
                 }
+                .frame(maxWidth: compact ? .infinity : nil, minHeight: compact ? 44 : nil, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             meta.font(.system(size: 11)).padding(.top, VCTokens.spacing1)
         }
+        .padding(compact ? 8 : 0)
+        .background(compact ? DesignValues.color("bg.window") : .clear, in: .rect(cornerRadius: VCTokens.radiusSheet))
+        .overlay(RoundedRectangle(cornerRadius: VCTokens.radiusSheet).strokeBorder(compact ? DesignValues.color("line.edge") : .clear))
         .contextMenu {
             Button("Open") { Task { await shell.openProject(at: url) } }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -251,7 +289,7 @@ import VoxClipCore
             }
         case .loading: Text("Loading…").foregroundStyle(DesignValues.color("text.secondary"))
         default:
-            if let item {
+            if !compact, let item {
                 let clips = item.keptClips == 0 ? "No clips yet" : item.keptClips == 1 ? "1 clip" : "\(item.keptClips) clips"
                 Text("\(clips) · \(isOpen ? "Open now" : RecentProjects.relativeDay(item.modified))")
                     .foregroundStyle(DesignValues.color("text.secondary")).monospacedDigit()
