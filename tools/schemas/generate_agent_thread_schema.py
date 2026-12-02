@@ -59,9 +59,11 @@ def populate(schema):
         'changes': arr(ref('agentChange')), 'offers': arr(ref('agentOffer')), 'events': arr(ref('agentEvent')),
     }, {'revisionOf': nullable(text), 'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
         'links': arr(obj({'panel': text, 'label': text}, {'target': text}), minItems=1, maxItems=24)})
-    defs['agentContext'] = obj({'kind': choice('clip', 'part', 'recording', 'words', 'line', 'panel')}, {
+    defs['agentContext'] = obj({'kind': choice('clip', 'part', 'recording', 'words', 'line', 'panel', 'laneItem', 'timeRange')}, {
         'clipId': nullable(text), 'part': nullable(positive), 'sourceKey': nullable(text), 'startWordId': nullable(text),
         'endWordId': nullable(text), 'line': nullable(positive), 'panel': nullable(text),
+        'itemId': nullable(text), 'itemKind': nullable(text),
+        'startSeconds': nullable({'type': 'number'}), 'endSeconds': nullable({'type': 'number'}),
     })
     defs['agentChange'] = obj({'id': identifier, 'label': text, 'undoName': text, 'state': choice('applied', 'undone'), 'patch': patch})
     defs['agentPatch'] = obj({'path': path, 'before': {}, 'after': {}}, {

@@ -5670,7 +5670,9 @@
             "recording",
             "words",
             "line",
-            "panel"
+            "panel",
+            "laneItem",
+            "timeRange"
           ]
         },
         "clipId": {
@@ -5741,6 +5743,46 @@
           "anyOf": [
             {
               "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "itemId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "itemKind": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "startSeconds": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "endSeconds": {
+          "anyOf": [
+            {
+              "type": "number"
             },
             {
               "type": "null"
