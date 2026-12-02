@@ -153,6 +153,38 @@ import Testing
         #expect(editor.exportBlockers([.fullEdit]).contains { $0.media == companion } == !cut)
     }
 
+    @Test(arguments: [false, true])
+    func claudeExportAllDisclosesKeepAndDoesNotCopyWhenBlocked(blocked: Bool) async throws {
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter, pending: 1)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        editor.app.styles = try CaptionStyleLibrary(shared: SharedResources.locate()).styles
+        var fixture = editor.project
+        fixture.export.folder = folder.path
+        if blocked { fixture.captions = .init(styleId: "vox-highlight", positionByAspect: ["9:16": .init(x: 0.5, y: 0.98)]) }
+        editor.replace(fixture, name: "Fixture export settings")
+        let run = MakeItRun(clipID: "five-1", cap: 2)
+        run.phase = .ready
+        run.postText = "Post for clip one"
+        editor.makeIt.insert(run)
+        editor.claudeMode.clipIDs = [run.clipID]
+        editor.claudeMode.phase = .done
+        editor.makeIt.style = MakeItStyle(shapes: [.portrait])
+        var copied: [String] = []
+        editor.pasteboardOverride = { copied.append($0) }
+        #expect(editor.claudeExportAllTitle == "Keep All and Export · 9:16")
+        #expect(editor.canClaudeExportAll == !blocked)
+        #expect(editor.claudeExportAllUnavailable == (blocked ? "Captions reach into the 9:16 bottom band." : nil))
+        editor.claudeExportAll()
+        await editor.exportTask?.value
+        #expect(copied == (blocked ? [] : [run.postText]))
+        #expect(editor.project.agentThread?.turns.first?.isPending == blocked)
+        #expect(await exporter.jobs.count == (blocked ? 0 : 1))
+    }
+
     private func project() throws -> Project {
         let shared = try SharedResources.locate()
         let base = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))

@@ -2555,6 +2555,8 @@ Export only asks for missing spoken recordings that the selected output actually
 
 A conflicting pending change blocks Mac export with “A pending change conflicts with a later edit. Undo the later edit, then export again.” It does not show a resolution button while the chat UI is unavailable.
 
+Claude mode's **Export all** also reads **Keep All and Export** with pending turns. It shows export blockers inline and only copies the first post text after the export starts.
+
 Setup uses the Captions job's flat spacing, 16 pt inset, 24 pt property rows, 12 pt labels, 11 pt metadata and hairlines. Settings scroll; the footer stays visible.
 
 - **What:** This clip (number, title, duration), All N kept clips in transcript order, or Full video. The requested target is captured when the job opens. Export still uses `.fullEdit` or one `.clip(id)` per target.

@@ -514,18 +514,25 @@ extension EditorModel {
 
     /// "Export all 3 · 16:9 + 9:16".
     var claudeExportAllTitle: String {
+        if let title = pendingExportTitle(claudeModeShapes) { return title }
         let count = claudeModeReady.count
         return "Export all \(count) · " + claudeModeShapes.map(\.rawValue).joined(separator: " + ")
     }
 
     var claudeExportAllUnavailable: String? {
         if claudeModeReady.contains(where: \.seriesColourPending) { return Self.seriesColourPendingReason }
+        if let blocker = claudeExportAllBlocker { return blocker.reason }
         let targets = claudeModeReady.map { ExportTarget.clip($0.clipID) }
         return exportRecordingReason(targets) ?? (canExportTargets(targets) ? nil : exportUnavailable)
     }
 
     var canClaudeExportAll: Bool {
-        !claudeModeReady.contains(where: \.seriesColourPending) && canExportTargets(claudeModeReady.map { .clip($0.clipID) }) && mediaExportable && !exporting
+        !claudeModeReady.contains(where: \.seriesColourPending) && canExportTargets(claudeModeReady.map { .clip($0.clipID) }) &&
+            mediaExportable && !exporting && claudeExportAllBlocker == nil
+    }
+
+    var claudeExportAllBlocker: ExportBlocker? {
+        exportBlockers(claudeModeReady.map { .clip($0.clipID) }, aspects: claudeModeShapes).first
     }
 
     /// Card D's next step.
@@ -555,8 +562,10 @@ extension EditorModel {
         let folder = ExportSelection.folder(project.export.folder ?? app.string("export.folder", fallback: "~/Movies/VoxClip"))
         var texts: [String: String] = [:]
         for run in runs { texts[run.clipID] = makeItPostCopy(run) }
-        copyMakeItPostText(first)
+        let keepsPending = pendingExportLine != nil
+        if !keepsPending { copyMakeItPostText(first) }
         beginExport(targets: runs.map { .clip($0.clipID) }, folder: folder, aspects: claudeModeShapes, postTexts: texts, keepGoing: true)
+        if keepsPending && exporting { copyMakeItPostText(first) }
     }
 
     /// Review: the Make it postable panel, on the first ready clip (its series list reaches the others).
