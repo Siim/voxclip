@@ -125,7 +125,7 @@ public sealed partial class AgentChatSession
     private static JsonObject QuoteResult(AgentOffer offer) => new() { ["offerId"] = offer.Id, ["quote"] = offer.QuoteUSD };
 
     private static AgentCheck? ReadCheck(JsonNode? value) => value is JsonObject fields && fields["ok"] is JsonValue ok && ok.TryGetValue<bool>(out var flag)
-        ? new(flag, (fields["lines"] as JsonArray ?? []).Select(AgentChatPrompt.String).OfType<string>().ToArray()) : null;
+        ? new(flag, (fields["lines"] as JsonArray ?? []).Select(line => AgentChatPrompt.String(line is JsonObject entry ? entry["text"] : line)).OfType<string>().ToArray()) : null;
 
     private async Task<JsonObject> DigestAsync(CancellationToken ct)
     {

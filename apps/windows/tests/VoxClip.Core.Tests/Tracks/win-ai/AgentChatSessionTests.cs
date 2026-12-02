@@ -12,6 +12,28 @@ public sealed class AgentChatSessionTests
 {
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChecksBeforeDone(bool explicitly)
+    {
+        var vectors = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/check-cases.json"))!["cases"]!.AsArray();
+        var empty = vectors.Single(node => node!["id"]!.GetValue<string>() == "empty")!;
+        var project = ProjectSerialization.Deserialize(empty["project"]!.ToJsonString());
+        var check = new JsonObject
+        {
+            ["tool"] = "check", ["args"] = new JsonObject { ["clipId"] = project.Edits.Clips[0].Id, ["targets"] = new JsonArray() }
+        };
+        var connector = new ScriptedConnector([Reply("Ready.", true, explicitly ? [check] : [])]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new("Check this clip", []), Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var result = Assert.IsType<AgentCheck>(turn.Check);
+        Assert.False(result.Ok);
+        Assert.Equal("The clip has nothing to play.", Assert.Single(result.Lines));
+        if (explicitly) Assert.Contains(turn.Steps, step => step.Tool == "check" && step.Ok);
+    }
+
     [Fact]
     public async Task DeliversRefusalsAndStopsAtTheStepBudget()
     {

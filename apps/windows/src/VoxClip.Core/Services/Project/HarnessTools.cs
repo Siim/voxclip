@@ -10,6 +10,7 @@ using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
+using VoxClip.Core.Services.Settings;
 using VoxClip.Core.Services.VoiceLab;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
 
@@ -174,8 +175,9 @@ public static class HarnessTools
                 HarnessTimeline.RequireObject(arguments, ["clipId", "targets"]);
                 var clipId = HarnessChatTools.Text(arguments, "clipId", 200) ?? throw new HarnessException("Unexpected or invalid text argument.");
                 var targets = HarnessChatTools.Strings(arguments, "targets", 8, 32);
-                if (check is null) throw new HarnessException("Timeline checks aren’t available in this host.");
-                return new(new() { ["checks"] = JsonSerializer.SerializeToNode(check(project, clipId, targets), Wire.JsonElement) });
+                var result = check is null ? CheckTimeline(project, clipId, targets, sharedRoot, projectPath)
+                    : JsonSerializer.SerializeToNode(check(project, clipId, targets), Wire.JsonElement);
+                return new(new() { ["checks"] = result });
             case HarnessTool.FindMusic:
                 HarnessTimeline.RequireObject(arguments, ["mood", "lengthSeconds"]);
                 var mood = HarnessChatTools.Text(arguments, "mood", 200) ?? throw new HarnessException("Unexpected or invalid text argument.");
@@ -243,6 +245,40 @@ public static class HarnessTools
     }
 
     internal sealed record Recording(string Key, string Label, double DurationSeconds, int? FirstWord, int? LastWord, bool Transcribed, double GainDb);
+
+    internal static JsonObject CheckTimeline(ClipProject project, string clipId, IReadOnlyList<string> names, string? sharedRoot, string? projectPath)
+    {
+        CaptionStyleLibrary? library = null;
+        if (sharedRoot is not null)
+        {
+            try { library = CaptionStyleLibrary.Load(sharedRoot); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or VoxClipException) { }
+        }
+        HashSet<string> missing = new(StringComparer.Ordinal);
+        if (projectPath is not null)
+        {
+            var primaryDirectory = Path.GetDirectoryName(project.Media.Source.AbsolutePath);
+            var projectDirectory = Path.GetDirectoryName(Path.GetFullPath(projectPath))!;
+            var references = (project.Media.AdditionalSources ?? []).Prepend(project.Media.Source);
+            foreach (var (reference, index) in references.Select((reference, index) => (reference, index)))
+            {
+                if (File.Exists(reference.AbsolutePath) ||
+                    (reference.RelativePath is { } relative && File.Exists(Path.Combine(projectDirectory, relative))) ||
+                    (index > 0 && primaryDirectory is not null && File.Exists(Path.Combine(primaryDirectory, Path.GetFileName(reference.AbsolutePath))))) continue;
+                missing.Add(reference.ContentKey);
+            }
+        }
+        var captions = project.CaptionsFor(clipId);
+        var lines = TimelineCheck.Run(project, clipId, new(names, frame => library?.Resolve(captions, frame), missing));
+        var result = new JsonArray();
+        foreach (var line in lines)
+        {
+            var fields = new JsonObject { ["rule"] = line.Rule, ["severity"] = line.Severity, ["text"] = line.Text };
+            if (line.Fix is not null) fields["fix"] = line.Fix;
+            result.Add((JsonNode)fields);
+        }
+        return new() { ["ok"] = !lines.Any(line => line.Severity == "blocker"), ["lines"] = result };
+    }
 
     private static IReadOnlyList<Recording> Recordings(ClipProject project, ProjectClock clock)
     {

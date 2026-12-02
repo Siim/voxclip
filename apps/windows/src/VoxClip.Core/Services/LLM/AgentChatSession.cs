@@ -243,9 +243,15 @@ public sealed partial class AgentChatSession
                     continue;
                 }
                 Next = reply.Next;
-                if (run.Turn.Check is null && check is not null && OpenClipId is { } clip)
+                if (run.Turn.Check is null && (OpenClipId ?? Project.Edits.ActiveClipId ?? Project.Edits.Clips.FirstOrDefault()?.Id) is { } clip)
                 {
-                    try { run.Turn = run.Turn with { Check = ReadCheck(JsonNode.Parse(check(Project, clip, []).GetRawText())) }; }
+                    var names = TimelineCheck.NamedPlatforms(run.Turn.Request.Text);
+                    try
+                    {
+                        var result = check is null ? HarnessTools.CheckTimeline(Project, clip, names, sharedRoot, projectPath)
+                            : JsonNode.Parse(check(Project, clip, names).GetRawText());
+                        run.Turn = run.Turn with { Check = ReadCheck(result) };
+                    }
                     catch (Exception) when (!ct.IsCancellationRequested) { }
                 }
                 if (mismatch is not null) AppendCheck(run, $"Claude said it added {mismatch}, but nothing changed there.");
