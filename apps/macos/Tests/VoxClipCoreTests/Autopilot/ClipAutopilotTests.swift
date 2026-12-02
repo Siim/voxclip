@@ -77,7 +77,7 @@ import Testing
 
     @Test func promptFileFillsItsLimitsAndKeepsBothStagesInStep() throws {
         let prompt = try ClipAutopilotPrompt(shared: Self.shared())
-        #expect(prompt.promptVersion == 14)
+        #expect(prompt.promptVersion == 15)
         for system in [prompt.system, prompt.momentsSystem] {
             #expect(!system.contains("{") && !system.contains("}"))
             #expect(system.contains("Length: 20 to 45 seconds after cuts. Up to 60 s only when the idea cannot land in less"))
@@ -323,7 +323,7 @@ import Testing
                                                                  mode: .clip(0...29)), connector: stub, model: "fixture")
         let plan = try #require(result.plan)
         #expect(plan.rewrites.count == 1 && plan.cuts.count == 2)
-        #expect(result.promptVersion == 14 && result.promptSHA256.count == 64)
+        #expect(result.promptVersion == 15 && result.promptSHA256.count == 64)
         let sent = await stub.requests
         #expect(sent.count == 2)
         #expect(sent.allSatisfy { $0.effort == .xhigh && $0.feature == .clipAutopilot })
@@ -344,6 +344,30 @@ import Testing
         #expect(result.series.moments.map(\.startWord) == [0])
         #expect(result.series.plans.map(\.startWord) == [0])
         #expect(await stub.requests.map(\.schemaName) == ["clip_autopilot_moments", "clip_autopilot_plan"])
+    }
+
+    @Test func seriesPlannerReceivesOnlyWordsFromThreeDistantParts() async throws {
+        let parts = [850...880, 10...40, 400...430]
+        let bounds = parts.map { ["startWord": $0.lowerBound, "endWord": $0.upperBound] }
+        let words = (0..<900).map { index in
+            TimedWord(id: "w\(index)", text: "w\(index)", kind: .word, start: Double(index) * 0.6, end: Double(index) * 0.6 + 0.5)
+        }
+        var transcript = try Self.transcript()
+        transcript.words = words
+        transcript.durationSeconds = 540
+        let moment: [String: Any] = ["parts": bounds, "kind": "story", "title": "Story", "idea": "Idea", "score": 9, "verdict": "post",
+                                     "not_in_take": "", "captionStyle": "karaoke", "captionReason": "", "scoreReason": ""]
+        let reply = String(decoding: try JSONSerialization.data(withJSONObject: ["clips": [moment]]), as: UTF8.self)
+        var plan = try #require(try Self.sendable(try Self.reply("valid-clip")).aiObject)
+        plan["parts"] = .array(parts.map { .object(["startWord": .number(Double($0.lowerBound)), "endWord": .number(Double($0.upperBound))]) })
+        let stub = AutopilotStub(replies: [reply, try JSONValue.object(plan).aiCompact()])
+        let service = ClipAutopilotService(runner: try Self.runner(), shared: try Self.shared())
+        _ = try await service.plan(ClipAutopilotRequest(transcript: transcript, mode: .series(nil)), connector: stub, model: "fixture")
+        let requests = await stub.requests
+        let block = try #require(requests.last?.cachedBlock)
+        let sent = block.matches(of: /\[\d+\](w\d+)/).map { String($0.output.1) }
+        #expect(requests.map(\.schemaName) == ["clip_autopilot_moments", "clip_autopilot_plan"])
+        #expect(sent == parts.sorted(by: { $0.lowerBound < $1.lowerBound }).flatMap { $0.map { "w\($0)" } })
     }
 
     @Test func seriesCarriesValidatedTakeReasonsAcrossRecordings() async throws {
@@ -409,9 +433,11 @@ import Testing
         }
         let url = root.appendingPathComponent(ClipAutopilotPrompt.path)
         let current = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "\r\n", with: "\n")
+        let storyFirstRules = "\n- When the take has one through-line spread over minutes, the first clip is a story of its strongest beats, in the order that lands best. Bookend when the opening tension pays off later.\n- Prefer one strong story to five single stretches that each hold a fragment of it."
         let version12 = current.components(separatedBy: "\n").filter { line in
             !line.hasPrefix("    \"takes\":") && !line.hasPrefix("  \"takeReason\":")
-        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 14", with: "\"promptVersion\": 12")
+        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 15", with: "\"promptVersion\": 12")
+            .replacingOccurrences(of: storyFirstRules.replacingOccurrences(of: "\n", with: "\\n"), with: "")
         try version12.write(to: url, atomically: true, encoding: .utf8)
         let legacy = SharedResources(root: root)
         #expect(try ClipAutopilotPrompt(shared: legacy).sha256 == "e4389159e11d5b47d5d3dd553dea12bc85637f8a493248d904641c89ec3b8ab3")
@@ -422,7 +448,8 @@ import Testing
         for mode in [ClipAutopilotRequest.Mode.series(nil), .clip(0...(transcript.words.count - 1))] {
             let input = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: mode)
             let before = try await old.request(input, connector: .claudeCode)
-            let after = try await new.request(input, connector: .claudeCode)
+            var after = try await new.request(input, connector: .claudeCode)
+            after.system = after.system.replacingOccurrences(of: storyFirstRules, with: "")
             #expect(before == after)
             #expect(try before.schema.aiEncoded() == after.schema.aiEncoded())
         }

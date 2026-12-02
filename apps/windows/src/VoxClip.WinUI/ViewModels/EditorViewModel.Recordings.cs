@@ -282,6 +282,8 @@ public sealed partial class EditorViewModel
         var context = (projectPath, primaryPath);
         var spoken = input.SpokenSources?.Select(source => source.SourceKey).ToHashSet(StringComparer.Ordinal) ?? [];
         var current = input == project.Media;
+        var footage = current && PendingExportLine is not null ? input.Footage?.Select(entry => entry.Footage.SourceKey).ToHashSet(StringComparer.Ordinal) : null;
+        var verifiedFootage = new HashSet<MediaReference>();
         if (current) recordingMediaRequest++;
         var request = recordingMediaRequest;
         var previous = recordingIdentityCache;
@@ -294,15 +296,22 @@ public sealed partial class EditorViewModel
                 spoken.Count > 0 ? CheckCachedAsync : ExistingRecordingAsync).ConfigureAwait(false);
             resolved[primary] = resolved[input.Source] = primaryFile;
             foreach (var reference in input.AdditionalSources.Distinct())
+            {
                 resolved[reference] = await store.ResolveRecordingAsync(reference, projectPath, primaryFile.Path ?? primaryPath, ct,
                     spoken.Contains(reference.ContentKey) ? CheckCachedAsync : ExistingRecordingAsync).ConfigureAwait(false);
+                if (footage?.Contains(reference.FootageKey) == true && await store.ResolveMediaAsync(reference, projectPath, ct).ConfigureAwait(false) is not null)
+                    verifiedFootage.Add(reference);
+            }
             return resolved;
         }, ct);
         ct.ThrowIfCancellationRequested();
         if (current && !IsLeaving && request == recordingMediaRequest && input == project.Media)
         {
             recordingIdentityCache = observed;
-            PublishRecordingMedia(updated, context);
+            var footageChanged = footage is not null && (pendingExportFootage is not { } previousFootage ||
+                previousFootage.Media != input || !previousFootage.Resolved.SetEquals(verifiedFootage));
+            pendingExportFootage = footage is null ? null : (input, verifiedFootage);
+            PublishRecordingMedia(updated, context, footageChanged);
         }
         return updated;
 
@@ -334,11 +343,11 @@ public sealed partial class EditorViewModel
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { return null; }
     }
 
-    private void PublishRecordingMedia(IReadOnlyDictionary<MediaReference, RecordingMediaResolution> updated, (string, string) context)
+    private void PublishRecordingMedia(IReadOnlyDictionary<MediaReference, RecordingMediaResolution> updated, (string, string) context, bool footageChanged = false)
     {
         recordingMediaContext = context;
         var previous = recordingMedia;
-        if (previous is not null && previous.Count == updated.Count && updated.All(pair => previous.TryGetValue(pair.Key, out var old) && old == pair.Value)) return;
+        if (!footageChanged && previous is not null && previous.Count == updated.Count && updated.All(pair => previous.TryGetValue(pair.Key, out var old) && old == pair.Value)) return;
         recordingMedia = updated;
         RecordingMediaRevision++;
         OnPropertyChanged(nameof(TimelinePlayRangeReason));

@@ -98,6 +98,7 @@ public sealed record MakeItServices(
     Action<string>? Copy = null)
 {
     internal PlanAssetServices? Assets { get; init; }
+    internal Func<int, bool>? FindStory { get; init; }
     /// <summary>The shared root for the planner's prompt, fonts and prices.</summary>
     public string? SharedRoot { get; init; }
     /// <summary>The looks (shared/looks/clip-looks.json): the look row's names and Change chips, the frames' light lines and the Fix
@@ -314,6 +315,7 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
     public string Failure { get; internal set; } = "";
     /// <summary>Progress lines, newest last: "Reading the clip…", "Cutting 6 fillers…", "Voicing 2 fixes…".</summary>
     public List<string> Lines { get; } = [];
+    internal string? RateLimitLine => Lines.LastOrDefault() is { } line && line.StartsWith("Waiting for Claude (rate limited)", StringComparison.Ordinal) ? line : null;
     public ClipAutopilotPlan? Plan { get; internal set; }
     internal bool SeriesColourPending { get; set; }
     /// <summary>What the clip's plan request carried of the picture; null when it went as text only without frames.</summary>

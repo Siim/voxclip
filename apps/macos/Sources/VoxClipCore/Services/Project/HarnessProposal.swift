@@ -174,6 +174,10 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         try self.init(id: UUID(), timelines: timelines, project: project)
     }
 
+    func pin(to project: Project) throws -> Self {
+        try Self(id: id, timelines: timelines, project: project)
+    }
+
     private init(id: UUID, timelines: [HarnessTimeline], project: Project) throws {
         guard (1...6).contains(timelines.count) else { throw HarnessError.invalid("Propose one to six timelines.") }
         version = 2
@@ -222,7 +226,8 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         let timeline = timelines[index]
         if let existing = timeline.proposal.target.clipId { return existing }
         let digest = SourceContentKey.sha256(try ProjectJSON.encoder().encode(timeline))
-        return "harness-\(id.uuidString.lowercased())-\(digest.prefix(12))"
+        let suffix = index == 0 ? "" : "-\(index)"
+        return "harness-\(id.uuidString.lowercased())-\(digest.prefix(12))\(suffix)"
     }
 
     public func validateRevision(of project: Project) throws {
@@ -255,10 +260,10 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
     }
 
     public func review(_ project: Project, shared: SharedResources, at index: Int = 0, recordingTranscript: Transcript? = nil,
-                       preview: Bool = false) throws
+                       preview: Bool = false, preparedMusic: [ProjectMusic] = []) throws
         -> (project: Project, operations: [ClipAutopilotOperation], pending: [ClipAutopilotOperation]) {
         try validateRevision(of: project)
-        guard let key = timelines[index].recordingKey else { return try mapping(project, shared: shared, at: index) }
+        guard let key = timelines[index].recordingKey else { return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic) }
         let source = try HarnessRecording.source(key, in: project)
         if let expected = timelines[index].recordingRevision,
            try recordingTranscript.map(HarnessTimeline.transcriptRevision) != expected {
@@ -266,16 +271,16 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         }
         if let recordingTranscript {
             let candidate = try HarnessRecording.add(key, transcript: recordingTranscript, to: project)
-            return try mapping(candidate, shared: shared, at: index)
+            return try mapping(candidate, shared: shared, at: index, preparedMusic: preparedMusic)
         }
         guard preview else { throw HarnessRecording.refusal(source) }
         if timelines[index].proposal.parts?.contains(where: { $0.endWord >= ProjectClock.build(project).words.count }) == true {
             throw HarnessRecording.refusal(source)
         }
-        return try mapping(project, shared: shared, at: index)
+        return try mapping(project, shared: shared, at: index, preparedMusic: preparedMusic)
     }
 
-    package func mapping(_ project: Project, shared: SharedResources, at index: Int) throws
+    package func mapping(_ project: Project, shared: SharedResources, at index: Int, preparedMusic: [ProjectMusic] = []) throws
         -> (project: Project, operations: [ClipAutopilotOperation], pending: [ClipAutopilotOperation]) {
         let proposal = timelines[index].proposal
         let clipID = try clipID(at: index)
@@ -290,7 +295,8 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
             ? try (project.clipStyle ?? ClipStyleCatalog.load(shared: shared).initial(saved: nil)) : nil
         // A look is any look of shared/looks/clip-looks.json at its amount (looks spec §8.5), checked against the file here.
         let looks = proposal.look == nil ? nil : try ClipLookLibrary.load(shared: shared)
-        let result = try ClipAutopilotMapping.apply(operations, to: project, clipCaptions: clipStyle.map { (clipID, $0) }, looks: looks)
+        let result = try ClipAutopilotMapping.apply(operations, to: project, clipCaptions: clipStyle.map { (clipID, $0) },
+                                                    savedTracks: preparedMusic, looks: looks)
         guard result.project.edits.clips.contains(where: { $0.id == clipID }) else {
             throw HarnessError.invalid("The proposed clip duplicates an existing clip or doesn't have valid parts.")
         }
@@ -308,13 +314,20 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
 
     public func estimatedMusicPrice(in project: Project, shared: SharedResources, at index: Int = 0) throws -> String? {
         guard timelines[index].generateMusic != nil, project.transcript != nil else { return nil }
-        let clipID = try clipID(at: index)
+        return try Self.musicPrice(in: project, shared: shared, clipID: clipID(at: index))
+    }
+
+    static func musicPrice(in project: Project, shared: SharedResources, clipID: String) throws -> String? {
+        let seconds = MusicPricing.lengthSeconds(forClip: try renderedSeconds(in: project, clipID: clipID))
+        let price = try MusicPricing.estimate(seconds: seconds, catalog: VoiceLabPriceCatalog.load(shared: shared))
+        return MusicPricing.label(price)
+    }
+
+    static func renderedSeconds(in project: Project, clipID: String) throws -> Double {
         let edit = try RenderCallerInputs.timeline(project: project, clipID: clipID)
         let speed = ClipControlsProject.controls(for: clipID, in: project)?.speed ?? 1
         let timing = ClipSpeedTiming(speed: speed, timeline: edit, effects: ClipEffects.rendered(in: project, clipID: clipID))
-        let seconds = MusicPricing.lengthSeconds(forClip: timing.rendered(edit.duration))
-        let price = try MusicPricing.estimate(seconds: seconds, catalog: VoiceLabPriceCatalog.load(shared: shared))
-        return MusicPricing.label(price)
+        return timing.rendered(edit.duration)
     }
 
     private static func revision(of project: Project, timelines: [HarnessTimeline], version: Int) throws -> String {

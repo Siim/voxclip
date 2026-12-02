@@ -16,15 +16,14 @@ internal sealed class ClipPrompts(LlmCatalog catalog)
     internal ClipPresetRules Rules(ClipPreset preset)
     {
         var settings = Preset(preset);
-        return new(settings["minSeconds"]!.GetValue<double>(), settings["maxSeconds"]!.GetValue<double>(), settings["maxClips"]!.GetValue<int>(), settings["noOverlap"]!.GetValue<bool>(), MaxParts(preset), preset == ClipPreset.BestTakes);
+        return new(settings["minSeconds"]!.GetValue<double>(), settings["maxSeconds"]!.GetValue<double>(), settings["maxClips"]!.GetValue<int>(), settings["noOverlap"]!.GetValue<bool>(), MaxParts, preset == ClipPreset.BestTakes, preset is not (ClipPreset.Custom or ClipPreset.BestTakes));
     }
-    private int MaxParts(ClipPreset preset) => preset is ClipPreset.Custom or ClipPreset.BestTakes ? Clips["output"]!["customMaxParts"]!.GetValue<int>() : 1;
+    private int MaxParts => Clips["output"]!["schema"]!["properties"]!["clips"]!["items"]!["properties"]!["parts"]!["maxItems"]!.GetValue<int>();
 
     private JsonObject Schema(ClipPreset preset)
     {
         var schema = Clips["output"]!["schema"]!.DeepClone().AsObject();
         var parts = schema["properties"]!["clips"]!["items"]!["properties"]!["parts"]!;
-        parts["maxItems"] = MaxParts(preset);
         if (preset == ClipPreset.BestTakes) parts["items"]!["properties"]!["take_reason"] = Clips["output"]!["takeReason"]!.DeepClone();
         return schema;
     }

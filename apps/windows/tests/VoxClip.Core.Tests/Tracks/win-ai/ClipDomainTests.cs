@@ -194,6 +194,18 @@ public sealed class ClipDomainTests
         Assert.Equal("w61", words[61].Text);
     }
 
+    [Fact]
+    public void BestMomentsKeepsShortDistantBeatsInReplyOrder()
+    {
+        var candidates = new RawClip[]
+        {
+            new("story", "", 8, Parts: [new(80, 84), new(0, 4), new(40, 44)]),
+            new("too short", "", 7, Parts: [new(80, 84), new(0, 4)])
+        };
+        var clip = Assert.Single(Finalize(candidates, ClipPreset.Best).Clips);
+        Assert.Equal(new[] { 80, 0, 40 }, clip.PlayParts.Select(part => part.Start));
+    }
+
     private static FinalizeClipsResult Finalize(IReadOnlyList<RawClip> candidates, ClipPreset preset, IReadOnlySet<string>? cuts = null, int windows = 1) =>
         ClipValidation.FinalizeClips(new(candidates, Words(100), new ClipPrompts(Catalog()).Rules(preset), [], cuts ?? new HashSet<string>(), windows, false));
 }

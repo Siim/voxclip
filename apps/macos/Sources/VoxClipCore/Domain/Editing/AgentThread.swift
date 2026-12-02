@@ -26,6 +26,7 @@ public struct AgentTurn: Codable, Sendable, Equatable {
     public var revisionOf: String?
     public var changes: [AgentChange]
     public var offers: [Offer]
+    public private(set) var links: [Link]?
     public var check: Check?
     public var events: [Event]
     public var wasKept: Bool?
@@ -74,6 +75,16 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         public init(tool: String, ok: Bool, digest: String, ms: Int) { self.tool = tool; self.ok = ok; self.digest = digest; self.ms = ms }
     }
 
+    public struct Link: Codable, Sendable, Equatable {
+        public let panel: String
+        public let label: String
+        public let target: String?
+    }
+
+    mutating func addLink(_ link: Link) {
+        links = (links ?? []) + [link]
+    }
+
     public struct Offer: Codable, Sendable, Equatable {
         public enum Kind: String, Codable, Sendable { case generateMusic, revoice, illustration, lipSync, makeItPostable }
         public enum State: String, Codable, Sendable { case offered, bought, declined, failed }
@@ -83,8 +94,13 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         public var quoteUSD: String
         public var state: State
         public var assetId: String?
-        public init(id: String, kind: Kind, label: String, quoteUSD: String, state: State = .offered, assetId: String? = nil) {
+        public var target: String?
+        public var brief: String?
+        public var words: [String]?
+        public init(id: String, kind: Kind, label: String, quoteUSD: String, state: State = .offered, assetId: String? = nil,
+                    target: String? = nil, brief: String? = nil, words: [String]? = nil) {
             self.id = id; self.kind = kind; self.label = label; self.quoteUSD = quoteUSD; self.state = state; self.assetId = assetId
+            self.target = target; self.brief = brief; self.words = words
         }
     }
 

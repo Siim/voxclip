@@ -6,6 +6,7 @@ using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Frames;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
@@ -43,6 +44,7 @@ public sealed partial class EditorPage
         ViewModel.MakeIt.Services = new MakeItServices(MakeItPlanAsync, MakeItVoiceAsync, MakeItVoiceAvailable, MakeItExportAsync, ShareHelpers.Copy)
         {
             SharedRoot = root, Prices = prices, Tones = tones, Assets = PlanAssets(root), Looks = App.Services.Looks, PictureTab = true,
+            FindStory = count => FindClips.MakeStoryPostable(count, FindClipsCommand.IsInOverflow ? Commands : FindClipsCommand),
             SavedTones = MyRewriteTones.Decode(App.Services.Settings.Values.TryGetValue(RewriteToneCatalog.SettingsKey, out var saved) ? saved : null),
             FramePass = faces is null ? null : project => MakeItFramePass(faces, project)
         };
@@ -89,7 +91,7 @@ public sealed partial class EditorPage
             blocker =>
             {
                 if (blocker is ClaudeModeBlocker.SetUp or ClaudeModeBlocker.AiSettings) App.OpenSettings(SettingsSections.ProvidersAndKeys);
-                else ShowFindClips(null);
+                else _ = RunAsync(() => FindClips.ShowAsync(FindClipsCommand.IsInOverflow ? Commands : FindClipsCommand, claudeStory: true), "Find clips");
             })
         {
             FindErrorKind = () => FindClips.FailureKind,
@@ -271,9 +273,8 @@ public sealed partial class EditorPage
         var model = App.Services.Get("llm.model." + chosen.WireId, chosen.DefaultModel);
         var catalog = LlmCatalog.Load(root);
         var service = new ClipAutopilotService(new LlmRunner(App.Services.Keys, catalog, new Redactor()), catalog, root);
-        // Claude Code runs one process per connector: two more lanes plan a series' clips three at once.
         IReadOnlyList<ILlmConnector> lanes = [];
-        if (chosen.Id == ConnectorId.ClaudeCode && request.Mode is ClipAutopilotMode.Clips)
+        if ((chosen.Id is ConnectorId.ClaudeCode or ConnectorId.Codex) && request.Mode is (ClipAutopilotMode.Clips or ClipAutopilotMode.Series))
         {
             var more = new[] { App.Services.Connector(chosen.Id), App.Services.Connector(chosen.Id) };
             if (more.All(lane => !ReferenceEquals(lane, connector)) && !ReferenceEquals(more[0], more[1])) lanes = more;
@@ -386,17 +387,16 @@ public sealed partial class EditorPage
         try
         {
             Directory.CreateDirectory(folder);
-            foreach (var shape in shapes)
+            foreach (var route in ExportDialogRouting.ForAspects(ViewModel, shapes, clipId, 0, (int)ViewModel.Project.Export.Quality,
+                ViewModel.Project.Export.Srt, folder, pattern))
             {
-                var route = new ExportDialogRouting(ViewModel, clipId, 0, EditorLayout.Frames.ToList().IndexOf(shape), (int)ViewModel.Project.Export.Quality,
-                    ViewModel.Project.Export.Srt, folder, pattern);
                 var target = route.Targets.Single();
                 current = target;
                 ViewModel.SetExportActivity(target, ClipExportState.Exporting, 0);
                 var job = await route.JobAsync(target, (project, state, token) => SnapshotAsync(token, state, project), ct);
                 using var sourceReads = await route.OpenSourcesAsync(job.Snapshot, App.Services.Projects, ct);
                 var result = await App.Services.Exporter.ExportAsync(job, new Progress<ExportProgress>(value => ViewModel.SetExportActivity(target, ClipExportState.Exporting, value.Fraction)), ct);
-                await App.Services.ExportLedger.RecordAsync(route.Project, target, result.Output, CancellationToken.None,
+                await route.RecordAsync(App.Services.ExportLedger, target, result.Output, CancellationToken.None,
                     job.Snapshot.VoiceLab?.Prepared.Disclosure.Position ?? VoiceLabSettingsState.LabelPosition(App.Services.Settings.GetString("voiceLab.labelPosition")));
                 ViewModel.SetExportRecords(App.Services.ExportLedger.Records);
                 ViewModel.SetExportActivity(target, ClipExportState.None);

@@ -284,7 +284,8 @@ extension EditorModel {
     @discardableResult func findClipsIfFree(retrying: Bool = false) -> Bool {
         guard canFindClipsIfFree else { return false }
         let previous = findTask
-        if retrying { retryFindClips() } else { findClips() }
+        let storyCount = claudeModeWaitsForTranscript ? clipsAutopilot.count : nil
+        if retrying { retryFindClips(storyCount: storyCount) } else { findClips(storyCount: storyCount) }
         return findTask != previous
     }
     func replaceTranscript(_ transcript: Transcript, preserveFind: Bool = false) {

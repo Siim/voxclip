@@ -51,9 +51,8 @@ public sealed record ClipAutopilotRequest(TranscriptModel Transcript, ProjectEdi
     public string? Note { get; init; }
     /// <summary>The tone of each clip's words; null sends no tone line.</summary>
     public ClipAutopilotTone? Tone { get; init; }
-    /// <summary>A <c>clips</c> request's spans as Find Clips described them, one per span in the same order (Claude mode): each clip's
-    /// plan is told its rank, its title and idea, and the other clips of the series, as a series' second stage is (prompt version 7).
-    /// Empty plans each span on its own.</summary>
+    /// <summary>Checked moments in rank order. For <c>series</c>, nonempty moments resume at planning.
+    /// For <c>clips</c>, they add one brief per span; without them each span is planned on its own.</summary>
     public IReadOnlyList<ClipAutopilotMoment> Moments { get; init; } = [];
     /// <summary>Companion recordings offered to the planner.</summary>
     public IReadOnlyList<MediaReference> FootageSources { get; init; } = [];
@@ -140,6 +139,9 @@ public static class ClipAutopilotFonts
 /// <summary>Renders the request text from the prompt file (ai.md §16.4). Pure. Twin of the Mac <c>ClipAutopilotRequestBuilder</c>.</summary>
 public static partial class ClipAutopilotRequestBuilder
 {
+    /// <summary>The story selection exceeds the listed transcript limit before any connector send.</summary>
+    public sealed class StorySelectionTooLongException() : Exception("The take is too long for story-first moment selection.") { }
+
     /// <summary>The rendered cached block and instruction, and the scope they cover.</summary>
     public sealed record Rendered(string CachedBlock, string Instruction, WordSpan Scope, int ListedWords);
 
@@ -175,7 +177,12 @@ public static partial class ClipAutopilotRequestBuilder
         var ranges = parts?.Select(part => new WordSpan(part.StartWord, part.EndWord)).ToArray() ?? [scope];
         if (ranges.Length == 0 || ranges.Any(range => range.Start > range.End || !scope.Contains(range.Start) || !scope.Contains(range.End))) throw Invalid();
         var listed = scope.Indices.Where(index => ranges.Any(range => range.Contains(index)) && !cut.Contains(words[index].Id)).ToArray();
-        if (!listed.Any(index => words[index].Kind == WordKind.Word) || listed.Length > prompt.Limits.MaxTranscriptWords) throw Invalid();
+        if (!listed.Any(index => words[index].Kind == WordKind.Word)) throw Invalid();
+        if (listed.Length > prompt.Limits.MaxTranscriptWords)
+        {
+            if (request.IsSeries) throw new StorySelectionTooLongException();
+            throw Invalid();
+        }
         if (request.Note is { } note && Encoding.UTF8.GetByteCount(note) > prompt.Limits.MaxNoteBytes) throw Invalid();
         var language = request.Language ?? request.Transcript.Language ?? "en";
         if (!LanguageTag().IsMatch(language)) throw Invalid();

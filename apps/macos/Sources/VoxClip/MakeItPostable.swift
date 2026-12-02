@@ -4,6 +4,8 @@ import Observation
 import VoxClipCore
 import VoxClipMedia
 
+typealias MakeItSeriesMoment = (id: String, moment: ClipAutopilotMoment)
+
 // ✦ Make it postable (doc/design.md §6.7): one click on a clip lets Claude decide everything at extra high effort (the
 // planner, ai.md §16), applies every decision as one undo step within an upfront spend cap, and shows one review with ▶,
 // Undo or Change per decision, the post text with Copy, and Export. Questions never block: the plan already follows
@@ -263,6 +265,8 @@ struct MakeItRow: Identifiable, Equatable {
     enum Phase: Equatable {
         case planning, applying, ready, stopped, failed(String)
     }
+
+    var rateLimitLine: String? { lines.last.flatMap { $0.hasPrefix("Waiting for Claude (rate limited)") ? $0 : nil } }
     let clipID: String
     /// The click's approved ceiling, USD; nil when nothing can cost anything.
     let cap: Decimal?
@@ -465,11 +469,12 @@ extension EditorModel {
     /// Each clip is applied as soon as its plan is ready, while the others are still planned: its own cap, its own undo
     /// step, kept first. Claude mode passes the video's `budget` (the runs share it instead of each having its own cap) and
     /// its `clock`, which times each clip's plan and apply.
-    func makeTopPostable(_ count: Int = 3, budget: MakeItBudget? = nil, clock: ClaudeModeClock? = nil) {
-        makeTopPostable(count, budget: budget, clock: clock, only: nil)
+    func makeTopPostable(_ count: Int = 3) {
+        guard count > 0, makeIt.active == nil, !finding else { return }
+        findClips(storyCount: count, postAfterFind: true)
     }
 
-    func makeTopPostable(_ count: Int, budget: MakeItBudget?, clock: ClaudeModeClock? = nil, only clipIDs: Set<String>?) {
+    func makeTopPostable(_ count: Int, budget: MakeItBudget?, clock: ClaudeModeClock? = nil, only clipIDs: Set<String>? = nil) {
         let chosen = makeTopEligibleClips.filter { clipIDs?.contains($0.id) ?? true }
         let ranked = chosen.prefix(count).compactMap { clip -> (id: String, span: ClosedRange<Int>, moment: ClipAutopilotMoment)? in
             guard let lower = index(clip.startWordId), let upper = index(clip.endWordId), lower <= upper else { return nil }
@@ -483,14 +488,30 @@ extension EditorModel {
             moment.missingFromTake = found?.notInTake
             return (clip.id, lower...upper, moment)
         }
+        launchPostableSeries(ranked, budget: budget, clock: clock, storyFirst: false)
+    }
+
+    func makeStoryRequest(_ transcript: Transcript) -> ClipAutopilotRequest {
+        ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil),
+                             captionPreference: makeItStyle.captionPreference, note: makeItNoteText(), tone: makeItPlannerTone(),
+                             footageSources: project.media.additionalSources)
+    }
+
+    func makeStoryPostable(_ story: [MakeItSeriesMoment], budget: MakeItBudget? = nil, clock: ClaudeModeClock? = nil) {
+        launchPostableSeries(story.filter { canMakeItPostable($0.id) }.map { ($0.id, $0.moment.startWord...$0.moment.endWord, $0.moment) }, budget: budget,
+                             clock: clock, storyFirst: true)
+    }
+
+    private func launchPostableSeries(_ ranked: [(id: String, span: ClosedRange<Int>, moment: ClipAutopilotMoment)],
+                                      budget: MakeItBudget?, clock: ClaudeModeClock?, storyFirst: Bool) {
         guard !ranked.isEmpty, makeIt.active == nil, capabilities.ai, capabilities.edit, let transcript = project.transcript else { return }
         makeIt.setSeries(ranked.map(\.id), budget: budget)
         let runs = ranked.map { MakeItRun(clipID: $0.id, cap: budget?.cap ?? makeItCap(clipID: $0.id), budget: budget) }
         for run in runs.reversed() { makeIt.insert(run); run.line("Waiting for Claude…") }
         onShowMakeIt?()
-        var request = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .clips(ranked.map(\.span)),
-                                           captionPreference: makeItStyle.captionPreference, note: makeItNoteText(), tone: makeItPlannerTone(),
-                                           moments: ranked.map(\.moment), footageSources: project.media.additionalSources)
+        var request = makeStoryRequest(transcript)
+        if !storyFirst { request.mode = .clips(ranked.map(\.span)) }
+        request.moments = ranked.map(\.moment)
         request.creativeShapes = true
         if makeItStyle.music { request.musicTracks = Dictionary(project.music.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first }) }
         let task = Task { [weak self] () -> Void in await self?.performSeries(runs, spans: ranked.map(\.span), request: request, clock: clock) }
@@ -570,7 +591,10 @@ extension EditorModel {
             return
         }
         for (index, run) in runs.enumerated() {
-            let plan = series.plan(atInputIndex: index) ?? series.plans.first { spans[index].contains($0.startWord) && spans[index].contains($0.endWord) }
+            let offered = request.moments[index].parts
+            let plan = series.plan(atInputIndex: index) ?? series.plans.first { plan in
+                plan.parts.allSatisfy { part in offered.contains { $0.startWord <= part.startWord && part.endWord <= $0.endWord } }
+            }
             if applied.contains(index) {
                 if let look = deferredLooks[index], let plan { applySeriesLook(plan, run: run, look: look, history: lookHistory) }
                 continue
@@ -689,6 +713,9 @@ extension EditorModel {
                 case .planning(let clip, let total):
                     guard runs.indices.contains(clip) else { return }
                     runs[clip].line(total > 1 ? "Reading clip \(clip + 1) of \(total)…" : "Reading the clip…")
+                case .waitingForRateLimit(let clip, let seconds):
+                    guard runs.indices.contains(clip) else { return }
+                    runs[clip].line("Waiting for Claude (rate limited) · retrying in \(seconds) s")
                 case .planned(let clip, let total):
                     guard runs.indices.contains(clip) else { return }
                     runs[clip].line(total > 1 ? "Planned clip \(clip + 1) of \(total)." : "Planned.")
@@ -1913,8 +1940,8 @@ extension EditorModel {
         }
         let catalog = LLMCatalog(document: try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.root.appendingPathComponent("catalog/llm-providers.json"))))
         let service = ClipAutopilotService(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
-        // Claude Code runs one process per connector: two more lanes plan a series' clips three at once.
-        let lanes: [any LLMConnector] = cardPlanConnector == nil && provider.id == ConnectorID.claudeCode.rawValue
+        // The signed-in CLIs run one process per connector: two more lanes plan a series' clips three at once.
+        let lanes: [any LLMConnector] = cardPlanConnector == nil && [ConnectorID.claudeCode, .codex].contains(connector.id)
             ? [app.connector(provider.id), app.connector(provider.id)] : []
         var described = request
         described.footageDescriptions = try await makeItFootageDescriptions(request.footageSources)

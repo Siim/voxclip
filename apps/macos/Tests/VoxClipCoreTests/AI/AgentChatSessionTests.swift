@@ -1,0 +1,256 @@
+import Foundation
+import Synchronization
+import Testing
+@testable import VoxClipCore
+
+@Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
+    private func reply(_ say: String, done: Bool = true, calls: [JSONValue] = []) -> JSONValue {
+        .object(["say": .string(say), "calls": .array(calls), "done": .bool(done)])
+    }
+
+    private func session(_ connector: ScriptedConnector, budget: Int = 8) throws -> AgentChatSession {
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        return try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+                                    model: "fixture", stepBudget: budget)
+    }
+
+    @Test func revisesFivePartOpeningOnTheSamePendingClip() async throws {
+        func parts(_ starts: [Int]) -> JSONValue {
+            .array(starts.map { .object(["startWord": .number(Double($0)), "endWord": .number(Double($0))]) })
+        }
+        func proposal(_ args: [String: JSONValue]) -> JSONValue {
+            .object(["tool": .string("propose_timeline"), "args": .object(args)])
+        }
+        let connector = ScriptedConnector(replies: [reply("Here is the cut.", calls: [proposal([
+            "newClip": .object(["kind": .string("story"), "title": .string("Five parts")]),
+            "parts": parts([14, 9, 11, 13, 16]), "reason": .string("Start on the result.")
+        ])])])
+        let session = try session(connector)
+        let originalClips = session.project.edits.clips
+        await session.send(.init(text: "Make one X clip from the best parts"))
+        let original = try #require(session.project.agentThread?.turns.last)
+        let clip = try #require(session.project.edits.clips.first { !originalClips.contains($0) })
+        let correctedParts = parts([15, 9, 11, 13, 16])
+        await connector.append(reply("Changed the opening.", calls: [proposal([
+            "clipId": .string(clip.id), "revises": .string(original.id), "parts": correctedParts,
+            "reason": .string("Use the other opening.")
+        ])]))
+        await session.send(.init(text: "Use the other opening instead"))
+        let thread = try #require(session.project.agentThread)
+        try #require(thread.turns.last?.steps.first?.ok == true)
+        #expect(thread.turns.filter(\.isPending).map(\.id) == [original.id])
+        let revised = try #require(session.project.edits.clips.first { $0.id == clip.id })
+        #expect(revised.parts?.count == 5)
+        #expect(revised.parts?.dropFirst().map(\.startWordId) == clip.parts?.dropFirst().map(\.startWordId))
+        #expect(revised.parts?.first?.startWordId != clip.parts?.first?.startWordId)
+        let undo = try AgentTurns.planUndo(session.project, turnId: original.id)
+        #expect(try AgentTurns.undo(session.project, plan: undo).edits.clips == originalClips)
+    }
+
+    @Test func timelineRewriteQuotesTheReplacementAndWordIDs() async throws {
+        let call: JSONValue = .object(["tool": .string("propose_timeline"), "args": .object([
+            "clipId": .string("clip-2f1c"), "reason": .string("Tighten the opening."),
+            "rewrites": .array([.object(["startWord": .number(9), "endWord": .number(10),
+                                       "text": .string("Start here"), "reason": .string("Tighten the opening.")])])
+        ])])
+        let session = try session(ScriptedConnector(replies: [reply("Ready.", calls: [call])]))
+        let before = session.project
+        await session.send(.init(text: "Rewrite the opening"))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.steps.first?.ok == true)
+        let offer = try #require(turn.offers.first)
+        #expect(offer.kind == .revoice)
+        #expect(offer.brief == "Start here")
+        #expect(offer.words == ProjectClock.build(before).words[9...10].map(\.id))
+        #expect((session.project.voiceLab.assets ?? []) == (before.voiceLab.assets ?? []))
+        #expect(session.project.voiceLab.segments == before.voiceLab.segments)
+    }
+
+    @Test(arguments: [false, true]) func finalCheckReflectsTheFinalClipAndRequestedTargets(editAfterCheck: Bool) async throws {
+        let clipID = "clip-2f1c"
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let first = try #require(project.edits.clips.first { $0.id == clipID })
+        let check: JSONValue = .object(["tool": .string("check"), "args": .object([
+            "clipId": .string(clipID), "targets": .array(editAfterCheck ? [.string("X")] : [])
+        ])])
+        let edit: JSONValue = .object(["tool": .string("propose_timeline"), "args": .object([
+            "clipId": .string(clipID), "title": .string("Final title"), "reason": .string("Name the cut.")
+        ])])
+        let connector = ScriptedConnector(replies: [reply("Ready.", calls: editAfterCheck ? [check, edit] : [check])])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+            model: "fixture", check: { project, clipID, targets in
+                let title = project.edits.clips.first { $0.id == clipID }?.title ?? "Missing"
+                return .object(["ok": .bool(true), "lines": .array([.string("\(title): \(targets.joined(separator: ","))")])])
+            })
+        await session.send(.init(text: "Check the cut for X"))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.steps.count == (editAfterCheck ? 2 : 1))
+        #expect(turn.steps.map(\.ok) == (editAfterCheck ? [true, true] : [true]))
+        let expected = editAfterCheck ? "Final title" : first.title ?? "Missing"
+        #expect(turn.check?.lines == ["\(expected): X"])
+    }
+
+    @Test(arguments: [false, true]) func finalCheckPreservesExplicitClipAndShape(editAfterCheck: Bool) async throws {
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let checkedClip = try #require(project.edits.clips.first { $0.id == "clip-9a0b" })
+        let targets = editAfterCheck ? ["9:16"] : ["9:16", "X"]
+        let check: JSONValue = .object(["tool": .string("check"), "args": .object([
+            "clipId": .string(checkedClip.id), "targets": .array(targets.map(JSONValue.string))
+        ])])
+        let edit: JSONValue = .object(["tool": .string("propose_timeline"), "args": .object([
+            "clipId": .string(checkedClip.id), "title": .string("Final title"), "reason": .string("Name the cut.")
+        ])])
+        let connector = ScriptedConnector(replies: [reply("Ready.", calls: editAfterCheck ? [check, edit] : [check])])
+        let checkCount = Mutex(0)
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+            model: "fixture", context: .init(clipID: "clip-2f1c"), check: { project, clipID, targets in
+                checkCount.withLock { $0 += 1 }
+                let title = project.edits.clips.first { $0.id == clipID }?.title ?? "Missing"
+                return .object(["ok": .bool(true), "lines": .array([.string("\(title): \(targets.joined(separator: ","))")])])
+            })
+        await session.send(.init(text: "Check the cut for X"))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.steps.map(\.ok) == (editAfterCheck ? [true, true] : [true]))
+        let title = editAfterCheck ? "Final title" : checkedClip.title ?? "Missing"
+        #expect(turn.check?.lines == ["\(title): 9:16,X"])
+        #expect(checkCount.withLock { $0 } == (editAfterCheck ? 2 : 1))
+    }
+
+    @Test func finalCheckSkipsAClipRemovedAfterItsCheck() async throws {
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let open = try #require(project.edits.clips.first { $0.id == "clip-2f1c" })
+        var removed = project
+        removed.edits.clips.removeAll { $0.id == "clip-9a0b" }
+        let check: JSONValue = .object(["tool": .string("check"), "args": .object([
+            "clipId": .string("clip-9a0b"), "targets": .array([.string("9:16")])
+        ])])
+        final class Box: @unchecked Sendable { weak var session: AgentChatSession? }
+        let box = Box()
+        let checked = Mutex<[String]>([])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: [reply("Ready.", calls: [check])]),
+            model: "fixture", context: .init(clipID: open.id), check: { [removed] project, clipID, targets in
+                checked.withLock { $0.append(clipID) }
+                // The checked clip goes away before the turn ends, as when a later step replaces it.
+                // The tool runs off the main actor while the session awaits it, so the main queue is free for this hop.
+                if clipID == "clip-9a0b" {
+                    let remove = { MainActor.assumeIsolated { box.session?.updateProject(removed) } }
+                    if Thread.isMainThread { remove() } else { DispatchQueue.main.sync(execute: remove) }
+                }
+                let title = project.edits.clips.first { $0.id == clipID }?.title ?? "Missing"
+                return .object(["ok": .bool(true), "lines": .array([.string("\(title): \(targets.joined(separator: ","))")])])
+            })
+        box.session = session
+        await session.send(.init(text: "Check it"))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(checked.withLock { $0 } == ["clip-9a0b", open.id])
+        #expect(turn.check?.lines == ["\(open.title ?? "Missing"): 9:16"])
+    }
+
+    @Test(arguments: [false, true]) func checksBeforeDone(explicit: Bool) async throws {
+        let vectors = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/check-cases.json"))
+        let empty = try #require(vectors[ai: "cases"].aiArray.first { $0[ai: "id"].aiString == "empty" })
+        let project = try ProjectJSON.decode(JSONEncoder().encode(empty[ai: "project"]))
+        let clip = try #require(project.edits.clips.first)
+        let check: JSONValue = .object(["tool": .string("check"), "args": .object([
+            "clipId": .string(clip.id), "targets": .array([])
+        ])])
+        let connector = ScriptedConnector(replies: [reply("Ready.", calls: explicit ? [check] : [])])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+                                           model: "fixture")
+        await session.send(.init(text: "Check this clip"))
+        let actual = session.project.agentThread?.turns.last?.check
+        #expect(actual == AgentTurn.Check(ok: false, lines: ["The clip has nothing to play."]))
+        if explicit {
+            #expect(session.project.agentThread?.turns.last?.steps.contains { $0.tool == "check" && $0.ok } == true)
+        }
+    }
+
+    @Test func deliversRefusalsAndStopsAtTheStepBudget() async throws {
+        let call: JSONValue = .object(["tool": .string("export"), "args": .object([:])])
+        let step = reply("Working", done: false, calls: [call])
+        let connector = ScriptedConnector(replies: [step, step, reply("No export was made.")])
+        let session = try session(connector, budget: 2)
+
+        await session.send(.init(text: "Export this"))
+
+        let requests = await connector.requests
+        #expect(requests.count == 2)
+        #expect(requests.last?.instruction.contains("Unknown tool: export") == true)
+        #expect(session.status == .budget(2))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(turn.state == .stopped)
+        #expect(turn.steps.map(\.ok) == [false, false])
+        #expect(turn.changes.isEmpty)
+
+        await session.resume()
+        #expect(session.status == .finished)
+        #expect(session.project.agentThread?.turns.map(\.id) == [turn.id])
+    }
+
+    @Test func steersTheNextRequestAndQueuesTheNextTurn() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let first = reply("Working", done: false)
+        let done = reply("Ready")
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: first, model: model, stop: .complete)
+            },
+            { _, model in .init(object: done, model: model, stop: .complete) },
+            { _, model in .init(object: done, model: model, stop: .complete) }
+        ])
+        let session = try session(connector)
+        let sending = Task { await session.send(.init(text: "Start")) }
+        for await _ in entered { break }
+        await session.send(.init(text: "Queued separately"))
+        await session.steer(.init(text: "Change direction"))
+        release.yield(())
+        await sending.value
+
+        let requests = await connector.requests
+        #expect(requests.count == 3)
+        #expect(requests[1].instruction.contains("The user added while you worked:\n"))
+        #expect(requests[1].instruction.contains("Change direction"))
+        #expect(!requests[1].instruction.contains("Queued separately"))
+        #expect(session.project.agentThread?.turns.map(\.request.text) == ["Start", "Queued separately"])
+    }
+
+    @Test func discardsTheInFlightReplyOnStop() async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let forbidden: JSONValue = .object(["tool": .string("export"), "args": .object([:])])
+        let late = reply("Never display this", calls: [forbidden])
+        let connector = ScriptedConnector(script: [{ _, model in
+            started.yield(())
+            for await _ in released { break }
+            return .init(object: late, model: model, stop: .complete)
+        }])
+        let session = try session(connector)
+        let sending = Task { await session.send(.init(text: "Start")) }
+        for await _ in entered { break }
+        session.stop()
+        release.yield(())
+        await sending.value
+
+        #expect(session.status == .stopped)
+        #expect(session.project.agentThread?.turns.last?.steps.isEmpty == true)
+        #expect(session.project.agentThread?.turns.last?.summary.isEmpty == true)
+    }
+
+    @Test func correctsAnInvalidReplyThenChecksAnUnsupportedClaimOnce() async throws {
+        let claim = reply("Added music.")
+        let connector = ScriptedConnector(replies: [.null, claim, claim])
+        let session = try session(connector, budget: 1)
+
+        await session.send(.init(text: "Find a soundtrack"))
+
+        let requests = await connector.requests
+        #expect(requests.count == 3)
+        #expect(requests[1].instruction.contains("did not match agent_step"))
+        #expect(requests[2].instruction.contains("no music change was made"))
+        #expect(session.project.agentThread?.turns.last?.check?.lines == ["Claude said it added music, but nothing changed there."])
+    }
+}

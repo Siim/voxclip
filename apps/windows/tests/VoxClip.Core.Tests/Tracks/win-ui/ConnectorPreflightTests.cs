@@ -176,8 +176,9 @@ public sealed class ConnectorPreflightTests
         // Opening, Find and Claude mode's headless start (which probes, then starts only when no send asks first).
         Assert.Equal(3, find.Split("ProviderCatalog.ProbeAsync").Length - 1);
         Assert.Contains("var (firstUse, paid) = SendNeeds(chosen, connector);", find);
-        // Retry runs the same find through Start, which tells Claude mode the find's task.
-        Assert.Contains("internal Task RetryAsync() => Start()", find);
+        var retry = find[find.IndexOf("internal Task RetryAsync()", StringComparison.Ordinal)..
+            find.IndexOf("internal event EventHandler<Task>? Started", StringComparison.Ordinal)];
+        Assert.Contains(": Start();", retry);
         Assert.Contains("var task = FindAsync();", find);
         Assert.Contains("ConnectorConsentAction.FindClips", find);
         // Find Clips replies name whole sentence lines (clip-finder prompt version 2), so the old "Snap clip edges to sentence boundaries"

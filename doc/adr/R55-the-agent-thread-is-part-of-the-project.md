@@ -14,4 +14,9 @@ A sidecar would let an older build open the project, but the thread could be los
 
 ## Consequences
 
+A revision edits the live clip in place and replaces the pending checkpoint using the original undo baseline.
+Proposing a rewrite saves a revoice quote with the replacement text and source word IDs; it does not generate audio.
+The timeline check compares clip style and platform limits with the speed-adjusted export duration.
+Stopping during connector preflight drops that request without creating a turn.
+
 The thread travels and autosaves with the project. Pending changes remain applied on reopen; interrupted running turns are marked stopped. The history is limited to 200 cards and roughly 2 MiB, with pending checkpoints and the newest 30 kept checkpoints taking priority. Manual undo and the card's undo have separate responsibilities. See [editing §14](../spec/editing.md#14-agent-turns).

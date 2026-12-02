@@ -122,6 +122,18 @@ func aiFinderTopicsAcrossWindows() async throws {
     #expect(await finder.lastRun?.windowCount == requests.count)
 }
 
+@Test("Best moments accepts a story whose shorter beats meet the clip length together")
+func aiFinderBestMomentsKeepsSpreadOutBeats() async throws {
+    let (finder, _) = try aiIntegrationSetup()
+    let request = try aiIntegrationRequest(count: 150)
+    let lines = [9, 1, 5]
+    let parts: [JSONValue] = lines.map { .object(["start_line": .number(Double($0)), "end_line": .number(Double($0))]) }
+    let reply: JSONValue = .object(["clips": .array([.object(["title": .string("story"), "reason": .string("reason"),
+        "score": .number(8), "parts": .array(parts), "not_in_take": .string("")])])])
+    let result = try await finder.find(request, connector: AIIntegrationConnector(replies: [reply]), model: "chosen")
+    #expect(result.clips.first?.parts?.map(\.startWordId) == ["w120", "w0", "w60"])
+}
+
 @Test("Without a fallback the last window supplies the answering model")
 func aiFinderLastWindowModel() async throws {
     let (finder, _) = try aiIntegrationSetup()

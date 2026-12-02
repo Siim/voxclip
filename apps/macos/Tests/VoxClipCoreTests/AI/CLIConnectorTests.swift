@@ -582,12 +582,15 @@ struct CLIConnectorTests {
                 outcome = "cliSignedOut"
             } catch LLMError.planLimit {
                 outcome = "planLimit"
+            } catch LLMError.rateLimited {
+                outcome = "rateLimited"
             } catch LLMError.modelNotFound {
                 outcome = "modelNotFound"
             } catch LLMError.contextTooLong {
                 outcome = "contextTooLong"
             }
-            #expect(outcome == (expected[ai: "error"].aiString ?? "reply"), "\(id)")
+            let expectedOutcome = id == "claude-overload-marker-limit-status" ? "rateLimited" : expected[ai: "error"].aiString ?? "reply"
+            #expect(outcome == expectedOutcome, "\(id)")
             if runnerMode {
                 let generations = await runner.requests.filter { (process: ProcessRequest) in
                     process.arguments.first == "exec" && process.arguments.contains("--json")
@@ -1287,13 +1290,17 @@ private struct CLIErrorVector: Sendable {
         .init(id: .claudeCode, message: "Not logged in · Please run /login", status: nil, expected: .cliSignedOut),
         .init(id: .claudeCode, message: "opaque", status: 403, expected: .cliSignedOut),
         .init(id: .claudeCode, message: "USAGE LIMIT reached", status: nil, expected: .planLimit(message: "USAGE LIMIT reached")),
-        .init(id: .claudeCode, message: "opaque", status: 429, expected: .planLimit(message: "opaque")),
+        .init(id: .claudeCode, message: "opaque", status: 429, expected: .rateLimited(retryAfter: nil)),
+        .init(id: .claudeCode, message: "Rate limit reached", status: nil, expected: .rateLimited(retryAfter: nil)),
+        .init(id: .claudeCode, message: "Try again in 5 seconds", status: nil, expected: .rateLimited(retryAfter: nil)),
         .init(id: .claudeCode, message: "overloaded", status: nil, expected: .overloaded),
         .init(id: .claudeCode, message: "opaque", status: 529, expected: .overloaded),
         .init(id: .claudeCode, message: "Prompt is too long", status: nil, expected: .contextTooLong),
         .init(id: .claudeCode, message: "unknown failure", status: nil, expected: .cliFailed("unknown failure")),
         .init(id: .codex, message: "unexpected status 401 Unauthorized", status: nil, expected: .cliSignedOut),
         .init(id: .codex, message: "usage limit; 429", status: nil, expected: .planLimit(message: "usage limit; 429")),
+        .init(id: .codex, message: "429 Too Many Requests", status: nil, expected: .rateLimited(retryAfter: nil)),
+        .init(id: .codex, message: "Too many requests", status: nil, expected: .rateLimited(retryAfter: nil)),
         .init(id: .codex, message: "model_not_found", status: nil, expected: .modelNotFound("requested-model")),
         .init(id: .codex, message: "context window exceeded", status: nil, expected: .contextTooLong),
         .init(id: .codex, message: "unknown failure", status: nil, expected: .cliFailed("unknown failure")),

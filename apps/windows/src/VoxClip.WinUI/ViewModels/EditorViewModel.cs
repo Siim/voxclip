@@ -62,7 +62,8 @@ public sealed partial class EditorViewModel : ObservableObject
         var record = exportRecords.FirstOrDefault(record => record.ProjectId == project.Id && record.TargetId == key);
         if (record is null) return new(ClipExportState.None);
         ExportTarget target = clipId is null ? new ExportTarget.FullEdit() : new ExportTarget.Clip(clipId);
-        return new(record.PlanFingerprint == ExportFingerprint.For(project, target, voiceLabLabelPosition) ? ClipExportState.Exported : ClipExportState.ChangedSinceExport);
+        var renderProject = record.UsesBatchAspect ? ExportDialogRouting.ForBatchAspect(project, record.Aspect) : project;
+        return new(record.PlanFingerprint == ExportFingerprint.For(renderProject, target, voiceLabLabelPosition) ? ClipExportState.Exported : ClipExportState.ChangedSinceExport);
     }
     private void RefreshExportRows()
     {
@@ -735,6 +736,7 @@ public sealed partial class EditorViewModel : ObservableObject
         var sameSource = next.Project.Media.Source.ContentKey == project.Media.Source.ContentKey &&
             next.Project.Media.Source.SizeBytes == project.Media.Source.SizeBytes;
         project = project with { Edits = next.Project.Edits, Captions = next.Project.Captions, ClipStyle = next.Project.ClipStyle, VoiceLab = next.Project.VoiceLab,
+            AgentThread = next.ActionName == KeepAllForExportUndoName ? next.Project.AgentThread : project.AgentThread,
             Media = sameSource ? next.Project.Media with { Source = project.Media.Source } : project.Media,
             ContextDemo = sameSource ? next.Project.ContextDemo : null, MotionCues = sameSource ? next.Project.MotionCues : [],
             Music = next.Project.Music, ClipEffects = next.Project.ClipEffects, ClipControls = restored.ClipControls,
@@ -860,12 +862,12 @@ public sealed partial class EditorViewModel : ObservableObject
 
     /// <summary>Cache the run, then add its clips as suggestions (not kept) in one undo step; delta §6.2.</summary>
     /// <summary>Add a Find clips result as suggestions in one undo step and return the new suggestions' ids.</summary>
-    public IReadOnlyList<string> AddAiResult(AiResult result)
+    public IReadOnlyList<string> AddAiResult(AiResult result, IReadOnlyList<StoryClipKind?>? kinds = null)
     {
         if (isLeaving || state is null) return [];
         var previous = project.Ai;
         project = project with { Ai = new(project.Ai.Results.Append(result).ToArray()) };
-        var add = new EditOperation.AddAiClips(result.Id, result.Clips);
+        var add = new EditOperation.AddAiClips(result.Id, result.Clips, kinds);
         var before = state.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
         string[] added;
         try { added = reduce(state, add).Clips.Select(clip => clip.Id).Where(id => !before.Contains(id)).ToArray(); }

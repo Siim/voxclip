@@ -508,7 +508,7 @@ public static class ExportCheck
             {
                 var overlap = CaptionSafeZones.Overlap(box.Rect, band);
                 // A millionth of the frame's height is rounding, not a box in the band.
-                if (overlap <= 1e-6) continue;
+                if (!CaptionSafeZones.Reaches(band, box.Rect)) continue;
                 var kind = box.Kind == ExportCheckBoxKind.Title ? ExportCheckItemKind.TitleBand : ExportCheckItemKind.CaptionBand;
                 // The cards of a style sit at one place: a run of the same overlap is one finding, with its count.
                 if (items.Count > 0 && items[^1] is var last && last.Kind == kind && last.Band == band.Edge && Math.Abs((last.Value ?? 0) - overlap) < 1e-9)

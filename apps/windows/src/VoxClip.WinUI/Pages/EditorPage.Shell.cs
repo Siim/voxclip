@@ -116,7 +116,7 @@ public sealed partial class EditorPage
     {
         if (job == ShellJob.Rewrite && (ViewModel.IsStoryClip || ViewModel.RecordingVoiceReason(wholeScope: wholeScope) is not null)) return false;
         if (!ShellReady || ViewModel.Busy) return false;
-        if (job == ShellJob.Export && ViewModel.ExportBlocked(demo, MediaPath is null || media is null, ViewModel.State?.ActiveClipId) is not null) return false;
+        if (job == ShellJob.Export && !CanOpenExport(ViewModel.State?.ActiveClipId)) return false;
         if (job != ShellJob.Export && !ShellEditable) return false;
         if (job is ShellJob.FindClips or ShellJob.Hook && !ViewModel.CanFindClips) return false;
         var request = ShellRequest(job, ShellAsk.Text);
@@ -125,7 +125,7 @@ public sealed partial class EditorPage
         {
             ShellJob.Rewrite => ShellEditable && ViewModel.HasTranscript,
             ShellJob.FindClips => ViewModel.CanFindClips,
-            ShellJob.Export => ViewModel.ExportBlocked(demo, MediaPath is null || media is null, request.ClipId) is null,
+            ShellJob.Export => CanOpenExport(request.ClipId),
             _ => false
         };
     }
@@ -154,11 +154,19 @@ public sealed partial class EditorPage
         }
     }
 
-    private Task OpenExportTargetAsync(string? clipId) => RunAsync(async () =>
+    private bool CanOpenExport(string? clipId) => ViewModel.PendingExportLine is not null
+        ? !demo && !ViewModel.Busy && !ViewModel.IsLeaving && ViewModel.Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested != true
+        : ViewModel.ExportBlocked(demo, MediaPath is null || media is null, clipId) is null;
+
+    private string ExportEntryLabel(string? clipId) => ViewModel.PendingExportTitle(ExportDialogRouting.PendingAspects) ??
+        (clipId is null ? "Export video…" : "Export clip…");
+
+    private Task OpenExportTargetAsync(string? clipId, bool startPending = false) => RunAsync(async () =>
     {
         if (!ShellReady) return;
-        if (ViewModel.ExportBlocked(demo, MediaPath is null || media is null, clipId) is { } reason)
+        if (!CanOpenExport(clipId))
         {
+            var reason = ViewModel.ExportBlocked(demo, MediaPath is null || media is null, clipId) ?? "Finish the current task first.";
             if (ViewModel.Notice.Length == 0) ViewModel.Notice = reason;
             Transcript.Announce(reason);
             return;
@@ -168,11 +176,11 @@ public sealed partial class EditorPage
             var target = ViewModel.Clips.FirstOrDefault(clip => clip.Id == clipId);
             var first = target is null ? 0 : ViewModel.Index(target.Clip.StartWordId);
             var last = target is null ? ViewModel.Words.Count - 1 : ViewModel.Index(target.Clip.EndWordId);
-            var request = ShellRequest(ShellJob.Export) with { ClipId = clipId,
+            var request = ShellRequest(ShellJob.Export) with { ClipId = clipId, StartPendingExport = startPending,
                 WordIds = ViewModel.Words.Skip(Math.Max(0, first)).Take(Math.Max(0, last - first + 1)).Select(word => word.Id).ToArray() };
             if (bindings.Available(request)) await bindings.OpenAsync(request);
         }
-        else await ExportAsync(clipId);
+        else await ExportAsync(clipId, startPending);
     }, "Export");
 
     /// <summary>A row's "Captions": the right column shows, and focus goes to the open scope's Captions panel.</summary>
@@ -217,7 +225,8 @@ public sealed partial class EditorPage
             Command("job.find", "Find clips…", "Ctrl+Shift+K", () => ShellJobAvailable(ShellJob.FindClips), () => _ = RunAsync(() => OpenShellJobAsync(ShellJob.FindClips), "Find clips"), "Transcribe the video and finish the current task first."),
             Command("recording.versions", "Show Other Versions of This Line", ShortcutPolicy.RecordingVersionsGesture,
                 () => Transcript.OtherRecordingVersionsAvailable(TimelineHasFocus), () => Transcript.ShowOtherRecordingVersions(TimelineHasFocus), "Choose a line with other versions in the clip."),
-            Command("job.export", ViewModel.State?.ActiveClipId is null ? "Export video…" : "Export clip…", "Ctrl+E", () => ShellJobAvailable(ShellJob.Export), () => _ = RunAsync(() => OpenShellJobAsync(ShellJob.Export), "Export"), ViewModel.ExportBlocked(demo, MediaPath is null || media is null, ViewModel.State?.ActiveClipId)),
+            Command("job.export", ExportEntryLabel(ViewModel.State?.ActiveClipId), "Ctrl+E", () => ShellJobAvailable(ShellJob.Export),
+                () => _ = OpenExportTargetAsync(ViewModel.State?.ActiveClipId, startPending: true), ViewModel.ExportBlocked(demo, MediaPath is null || media is null, ViewModel.State?.ActiveClipId)),
             Command("view.cuts", ShowCuts.IsChecked == true ? "Hide cuts" : "Show cuts", "Ctrl+Alt+C", () => ViewModel.HasTranscript, ToggleShellCuts),
             Command("view.timeline", timelineVisible ? "Hide timeline" : "Show timeline", "Ctrl+J", () => true, ToggleShellTimeline),
             Command("view.viewer", Viewer.IsChecked == true ? "Hide viewer" : "Show viewer", "Ctrl+Shift+I", () => true, () => SetViewerVisible(Viewer.IsChecked != true)),

@@ -326,15 +326,20 @@ public sealed partial class EditorPage
         }
     }
 
-    internal void LocateRecording(string key) => _ = RunAsync(async () =>
+    internal void LocateRecording(string key) => LocateRecording(key, fromExport: false);
+
+    private void LocateExportMedia(string key) => LocateRecording(key, fromExport: true);
+
+    private void LocateRecording(string key, bool fromExport) => _ = RunAsync(async () =>
     {
-        if (!ViewModel.RecordingOffersLocate(key)) return;
+        if (!fromExport && !ViewModel.RecordingOffersLocate(key)) return;
         if (ViewModel.RecordingReference(key) is not { } source) return;
         if (key == ViewModel.Project.Media.Source.ContentKey) { await LocateAsync(); return; }
         if (await PickRecordingFileAsync() is not { } path) return;
         var primary = MediaPath ?? ViewModel.Project.Media.Source.AbsolutePath;
         await ViewModel.LocateRecordingAsync(App.Services.Projects, source, path, owner.ProjectPath ?? primary, primary, lifetime.Token);
     }, "Locate recording");
+
 
     internal void TranscribeCompanion(MediaReference source)
     {

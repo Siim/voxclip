@@ -159,7 +159,7 @@ public sealed partial class SharedFixtureTests
             case "voice-rewrite-request": await VoiceRewriteRequestCase(input, expected!); return;
             case "patch-rewrite-request": await PatchRewriteRequestCase(input, expected!); return;
             case "connector-request": await ConnectorCase(ReadRequest(input["request"]!), Text(input, "connector"), input["options"]!.AsObject(), expected!); return;
-            case "cli-reply": await ProcessAndCliTests.ClaudeReplyCase(input, expected!); return;
+            case "cli-reply": await ProcessAndCliTests.ClaudeReplyCase(id, input, expected!); return;
             default: Assert.Fail($"Unknown shared LLM fixture kind '{Text(item, "kind")}' in {file}/{id}."); return;
         }
         EqualJson(expected, actual);

@@ -14,7 +14,7 @@ public sealed partial class EditorViewModel
     public List<string> ClaudeExported { get; } = [];
     public List<string> ClaudeExportProblems { get; } = [];
 
-    private ClipsAutopilotSettings ClipsAutopilot => ClaudeMode.Services?.Settings() ?? new();
+    internal ClipsAutopilotSettings ClipsAutopilot => ClaudeMode.Services?.Settings() ?? new();
     public bool ClaudeModeOn => ClipsAutopilot.Mode == ClipsMode.Claude;
 
     // MARK: The remembered choice
@@ -90,39 +90,40 @@ public sealed partial class EditorViewModel
         ClaudeMode.AfterFind = AfterFindAsync(find, ++ClaudeMode.FindRevision);
     }
 
-    private static readonly int[] FindRetrySeconds = [2, 8, 30];
-
     private async Task AfterFindAsync(Task find, int revision)
     {
         await Task.Yield();
         try { await find; }
         catch (Exception exception) when (exception is not OutOfMemoryException) { }
         if (revision != ClaudeMode.FindRevision) return;
+        var storyFind = find as Task<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)>;
+        var (story, fallbackClipIds) = storyFind is null ? (null, null) : storyFind.IsCompletedSuccessfully ? storyFind.Result : ([], null);
         ClaudeMode.Clock?.End(ClaudeModeStage.Find);
         var retry = false;
-        if (ClaudeModeOn && !isLeaving && ClaudeMode.Services is { } services && SuggestedClips.Count == 0 &&
+        if (ClaudeModeOn && !isLeaving && ClaudeMode.Services is { } services && (fallbackClipIds?.Count ?? story?.Count ?? SuggestedClips.Count) == 0 &&
             services.FindErrorKind?.Invoke() is LlmErrorKind.Network or LlmErrorKind.Timeout or LlmErrorKind.CliNetworkUnreachable &&
-            ClaudeMode.FindRetries < FindRetrySeconds.Length)
+            ClaudeMode.FindRetries < ClipAutopilotService.ConnectorRetrySeconds.Count)
         {
-            var delay = TimeSpan.FromSeconds(FindRetrySeconds[ClaudeMode.FindRetries++]);
+            var delay = TimeSpan.FromSeconds(ClipAutopilotService.ConnectorRetrySeconds[ClaudeMode.FindRetries++]);
             await services.WaitForRetry(delay);
             if (revision != ClaudeMode.FindRevision) return;
             retry = true;
         }
         ClaudeMode.FindPending = false;
-        await ClaudeModeContinueAsync(retry);
+        await ClaudeModeContinueAsync(retry, story, fallbackClipIds);
     }
 
     /// <summary>Goes as far as it can: starts the run when there are suggestions, starts Find Clips when it needs no approval, else
     /// says what blocks it.</summary>
     public Task ClaudeModeContinueAsync() => ClaudeModeContinueAsync(retry: false);
 
-    private async Task ClaudeModeContinueAsync(bool retry)
+    private async Task ClaudeModeContinueAsync(bool retry, IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? story = null,
+        IReadOnlyList<string>? fallbackClipIds = null)
     {
         if (ClaudeMode.Services is not { } services || !ClaudeMode.Armed || !ClaudeModeOn || IsReadOnly || isLeaving || !HasTranscript) return;
         ClaudeMode.Clock?.End(ClaudeModeStage.Transcribe);
         if (ClaudeMode.FindPending || services.Finding()) { ClaudeMode.Phase = ClaudeModePhase.Waiting; MakeItNotify(); return; }
-        if (SuggestedClips.Count > 0) { StartClaudeMode(); return; }
+        if (!retry && (fallbackClipIds?.Count ?? story?.Count ?? SuggestedClips.Count) > 0) { StartClaudeMode(story, fallbackClipIds); return; }
         if (!retry && (project.Ai.Results.Count > 0 || services.FindProblem() is not null || ClaudeMode.Searched))
         {
             var reason = services.FindProblem() ?? "Claude found no clip worth posting in this video.";
@@ -161,17 +162,20 @@ public sealed partial class EditorViewModel
     }
 
     /// <summary>Make top N postable with the per-video cap as its budget: the cap is the approval for paid voice.</summary>
-    private void StartClaudeMode()
+    private void StartClaudeMode(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? story, IReadOnlyList<string>? fallbackClipIds)
     {
         if (!ClaudeMode.Armed || MakeIt.Active is not null) return;
         var settings = ClipsAutopilot;
         var budget = new MakeItBudget(settings.CapUsd);
         // The card follows the pool from the first ask: a plan that is ready at once may reach the cap before the run returns.
         budget.Changed += (_, _) => MakeItNotify();
-        ClaudeMode.Found = SuggestedClips.Count;
+        ClaudeMode.Found = fallbackClipIds?.Count ?? story?.Count ?? SuggestedClips.Count;
         ClaudeMode.Budget = budget;
         ClaudeMode.Clock ??= new();
-        if (!MakeTopPostable(settings.Count, budget, ClaudeMode.Clock))
+        var started = story is null
+            ? MakeTopPostable(settings.Count, budget, ClaudeMode.Clock, fallbackClipIds)
+            : MakeStoryPostable(story, budget, ClaudeMode.Clock);
+        if (!started)
         {
             Block(new ClaudeModeBlocker.FindAgain("Claude couldn't start on these clips."));
             return;
@@ -274,6 +278,7 @@ public sealed partial class EditorViewModel
                     MakeItPhase.Ready => new(run.ClipId, ClaudeModeStepState.Done, $"Clip {number}{title} ready", Duration(run.Seconds)),
                     MakeItPhase.Stopped => new(run.ClipId, ClaudeModeStepState.Note, $"Clip {number} stopped · what was done is kept"),
                     MakeItPhase.Failed => new(run.ClipId, ClaudeModeStepState.Note, $"Clip {number}: {run.Failure}"),
+                    MakeItPhase.Planning when run.RateLimitLine is { } waiting => new(run.ClipId, ClaudeModeStepState.Now, waiting, $"Clip {number}{title}"),
                     _ when ClaudeClipStateFor(run.ClipId) == ClaudeClipState.Waiting => new(run.ClipId, ClaudeModeStepState.Todo, $"Clip {number} waits"),
                     _ => new(run.ClipId, ClaudeModeStepState.Now, $"Clip {number}: " + ClaudeLine(run.Lines.LastOrDefault() ?? "Reading the clip…"),
                         run.Spent > 0 ? MakeItController.Dollars(run.Spent) : "")
