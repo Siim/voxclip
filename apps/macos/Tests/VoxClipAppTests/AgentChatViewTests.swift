@@ -275,6 +275,24 @@ import VoxClipTestSupport
         await run.task?.value
     }
 
+    @Test(arguments: ["revoice", "lipSync"])
+    func voiceOfferOpensASeededSelectionRewrite(kind: String) async throws {
+        let wordIDs = ["w12", "w13"]
+        let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string(kind),
+            "target": .string("clip-2f1c"), "words": .array(wordIDs.map(JSONValue.string)),
+            "brief": .string("Sharper results")])])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        await editor.agentChat.send("Offer a different take")
+        let offer = try #require(editor.agentChat.turns.last?.offers.first)
+        editor.agentChat.openOffer(offer)
+        let rewrite = try #require(editor.openRewrite)
+        #expect(rewrite.source.map(\.id) == wordIDs)
+        #expect(rewrite.changes.flatMap(\.hunk.newTokens) == ["Sharper", "results"])
+        #expect(editor.app.shell.panelJob(for: editor) == .rewrite)
+        #expect(await connector.requests.count == 1)
+    }
+
     @Test func keyApprovalIsInlineAndScopedToThisThread() async throws {
         let connector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
         let editor = try open(connector)

@@ -509,7 +509,7 @@ import VoxClipCore
             shell.showMusic(for: editor)
             musicOffer = offer
             editor.musicPanel.priceGeneration(model: editor)
-        case .revoice, .lipSync: editor.openWholeClipVoice(whole: offer.kind == .revoice, clipID: clip.id)
+        case .revoice, .lipSync: openVoiceOffer(offer, clip: clip, in: shell)
         case .illustration:
             editor.selectedWordIDs = Set(offer.words ?? [clip.startWordId, clip.endWordId])
             editor.openGeneratedIllustrationReview()
@@ -519,6 +519,35 @@ import VoxClipCore
                   let left = capLeft, quote <= left + (allowedTopUps[offer.id] ?? 0) else { return }
             editor.launchMakeIt(clip.id, beginsGroup: true, approvedCap: quote)
         }
+    }
+
+    private func openVoiceOffer(_ offer: AgentTurn.Offer, clip: ClipRange, in shell: WorkspaceShell) {
+        let wordIDs = Set(offer.words ?? [])
+        let positions = wordIDs.compactMap(editor.index)
+        guard positions.count == wordIDs.count, let first = positions.min(), let last = positions.max(),
+              clip.playPartIndices(in: editor.words)?.contains(where: { $0.contains(first) && $0.contains(last) }) == true,
+              Set(editor.words[first...last].filter { $0.kind == .word }.map(\.id)) == wordIDs else {
+            editor.announce("Choose a continuous selection of words in the clip to open Rewrite.")
+            return
+        }
+        let scope = RewriteScope.selection(first...last)
+        if let reason = editor.storyRewriteReason(for: scope) { editor.announce(reason); return }
+        if let open = editor.openRewrite, open.asksBeforeClosing || open.hasUnusedPaidWork {
+            editor.announce("Finish the current Rewrite before opening this offer.")
+            return
+        }
+        guard !editor.transcription.isRunning else { return }
+        let envelope = editor.waveform.map { AudioEnvelope(sampleRate: Double(editor.project.media.source.audio?.sampleRate ?? 48_000), levels: $0.fine) }
+        let session = RewriteSession(editor: editor, scope: scope, envelope: envelope, connector: nil, forClipID: clip.id)
+        let reply = offer.brief ?? session.source.filter { $0.kind == .word }.map(\.text).joined(separator: " ")
+        guard (try? session.receivePassage(reply)) != nil, editor.closeRewrite(returnFocus: false) else { return }
+        editor.selectedWordIDs = wordIDs
+        editor.openRewrite = session
+        session.showReplyInTranscript()
+        session.showProposal()
+        if !shell.viewerShown { shell.toggleViewer() }
+        shell.choosePanelJob(.rewrite, for: editor)
+        editor.transcriptRevision += 1
     }
 
     func musicQuoteReason(_ candidate: MusicCandidate) -> String? {
