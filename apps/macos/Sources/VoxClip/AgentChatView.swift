@@ -283,5 +283,7 @@ func contextLabel(_ context: AgentTurn.Context) -> String {
     case .clip: "Clip"
     case .recording: "Recording"
     case .panel: context.panel?.capitalized ?? "Panel"
+    case .laneItem: context.itemKind?.capitalized ?? "Timeline item"
+    case .timeRange: "Time range"
     }
 }

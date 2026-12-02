@@ -67,6 +67,28 @@ import VoxClipTestSupport
         #expect(editor.agentChat.focusRevision == 3)
     }
 
+    @Test func focusChatAttachesPartsLaneItemsAndSilentRanges() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make a clip")
+        let clip = try #require(editor.project.edits.clips.first { $0.title == "Result" })
+        let part = try #require(clip.parts?.first)
+        #expect(editor.setScope(clip.id))
+        editor.selectTimelineItems([.part(part.id)])
+        editor.app.shell.focusChat(for: editor)
+        #expect(chat.attachments.contains { $0.kind == .part && $0.clipId == clip.id && $0.part == 1 })
+
+        editor.selectTimelineItems([.music("test-music")])
+        editor.app.shell.focusChat(for: editor)
+        #expect(chat.attachments.last == .init(kind: .laneItem, clipId: clip.id, itemId: "test-music", itemKind: "music"))
+
+        editor.selectTimelineItems([])
+        editor.askClaude.timeRange = 0.1...0.2
+        editor.app.shell.focusChat(for: editor)
+        #expect(chat.attachments.last?.kind == .timeRange && chat.focusRevision == 3)
+    }
+
     @Test func findHighlightsPendingAgentWordsWithoutLosingTheirUnderline() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
         defer { editor.close() }

@@ -193,10 +193,55 @@ import VoxClipCore
     }
 
     func focusComposer(includeSelection: Bool) {
-        if includeSelection, let first = editor.selectedIDs.first, let last = editor.selectedIDs.last {
-            attach(.init(kind: .words, clipId: editor.renderedActiveClipID, startWordId: first, endWordId: last))
+        if includeSelection {
+            for context in selectionContexts() { attach(context) }
         }
         focusRevision += 1
+    }
+
+    private func selectionContexts() -> [AgentTurn.Context] {
+        let clipId = editor.renderedActiveClipID
+        let clock = ProjectClock.build(editor.project)
+        if !editor.timelineItemSelection.isEmpty {
+            return editor.timelineItemSelection.sorted { $0.value < $1.value }.compactMap { item -> AgentTurn.Context? in
+                let kind: String
+                switch item {
+                case .clip(let id): return .init(kind: .clip, clipId: id)
+                case .part(let id):
+                    guard let clip = editor.activeClip, let parts = clip.parts,
+                          let index = parts.firstIndex(where: { $0.id == id }) else { return nil }
+                    return partContext(in: clip.id, part: parts[index], index: index, clock: clock)
+                case .effect: kind = "effect"
+                case .footage: kind = "footage"
+                case .motion: kind = "motion"
+                case .music: kind = "music"
+                case .contextDemo: kind = "context demo"
+                case .voice: kind = "voice"
+                }
+                return .init(kind: .laneItem, clipId: clipId, itemId: item.value, itemKind: kind)
+            }
+        }
+        if let range = editor.askClaude.timeRange ?? editor.timelineAskClaudeTimeRange {
+            return [timeContext(range, clipId: clipId, clock: clock)]
+        }
+        let words = editor.selectedIDs
+        guard let first = words.first, let last = words.last else { return [] }
+        return [.init(kind: .words, clipId: clipId, sourceKey: clock.region(of: first)?.key,
+                      startWordId: first, endWordId: last)]
+    }
+
+    func timeContext(_ range: ClosedRange<Double>, clipId: String?, clock: ProjectClock) -> AgentTurn.Context {
+        let rate = Double(clock.sampleRate)
+        let region = clock.regions.first {
+            range.lowerBound * rate >= Double($0.offsetSamples) && range.upperBound * rate <= Double($0.endSample)
+        }
+        return .init(kind: .timeRange, clipId: clipId, sourceKey: region?.key,
+                     startSeconds: range.lowerBound, endSeconds: range.upperBound)
+    }
+
+    private func partContext(in clipId: String, part: ClipPart, index: Int, clock: ProjectClock) -> AgentTurn.Context {
+        .init(kind: .part, clipId: clipId, part: index + 1, sourceKey: clock.region(of: part.startWordId)?.key,
+              startWordId: part.startWordId, endWordId: part.endWordId)
     }
 
     func toggleModeMenu() { modeMenuRevision += 1 }
@@ -213,8 +258,7 @@ import VoxClipCore
         let clips = editor.project.edits.clips.flatMap { clip -> [Mention] in
             let context = AgentTurn.Context(kind: .clip, clipId: clip.id)
             let parts = (clip.parts ?? []).enumerated().map { index, part -> Mention in
-                let context = AgentTurn.Context(kind: .part, clipId: clip.id, part: index + 1,
-                    sourceKey: clock.region(of: part.startWordId)?.key, startWordId: part.startWordId, endWordId: part.endWordId)
+                let context = partContext(in: clip.id, part: part, index: index, clock: clock)
                 return Mention(label: "\(editor.scopeName(clip.id)) · \(attachmentLabel(context))", context: context)
             }
             return [Mention(label: attachmentLabel(context), context: context)] + parts
@@ -229,6 +273,13 @@ import VoxClipCore
         if context.kind == .clip, let id = context.clipId { return editor.scopeName(id) }
         if context.kind == .recording, let key = context.sourceKey { return editor.recordingLabel(key) }
         let fallback = contextLabel(context)
+        if context.kind == .timeRange, let start = context.startSeconds, let end = context.endSeconds {
+            let clock = ProjectClock.build(editor.project)
+            let region = clock.regions.first { $0.key == context.sourceKey }
+            let offset = region.map { Double($0.offsetSamples) / Double(clock.sampleRate) } ?? 0
+            let bounds = "\(EditorModel.clock(start - offset))–\(EditorModel.clock(end - offset))"
+            return region.map { "\($0.label) \(bounds)" } ?? bounds
+        }
         guard let startID = context.startWordId, let endID = context.endWordId else { return fallback }
         let clock = ProjectClock.build(editor.project)
         guard let start = clock.words.first(where: { $0.id == startID }), let end = clock.words.first(where: { $0.id == endID }),
