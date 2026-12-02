@@ -275,7 +275,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             foreach (var seconds in ConnectorRetrySeconds)
             {
                 try { return await SendAsync(prepared, connector, model, ct).ConfigureAwait(false); }
-                catch (LlmException error) when (error.Error.Kind == LlmErrorKind.RateLimited)
+                catch (LlmException error) when (error.Error.Kind is LlmErrorKind.RateLimited or LlmErrorKind.Overloaded)
                 {
                     ct.ThrowIfCancellationRequested();
                     progress(new ClipAutopilotProgress.WaitingForRateLimit(clip, seconds));

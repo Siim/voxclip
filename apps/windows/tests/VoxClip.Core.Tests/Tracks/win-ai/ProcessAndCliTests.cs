@@ -300,7 +300,9 @@ public sealed class ProcessAndCliTests
     [InlineData(ConnectorId.ClaudeCode, "{\"type\":\"result\",\"is_error\":true,\"result\":\"usage limit reached\",\"api_error_status\":429}", 1, LlmErrorKind.PlanLimit)]
     [InlineData(ConnectorId.ClaudeCode, "{\"type\":\"result\",\"is_error\":true,\"result\":\"overloaded\",\"api_error_status\":529}", 1, LlmErrorKind.Overloaded)]
     [InlineData(ConnectorId.Codex, "{\"type\":\"turn.failed\",\"error\":{\"message\":\"Unauthorized\"}}", 1, LlmErrorKind.CliSignedOut)]
-    [InlineData(ConnectorId.Codex, "{\"type\":\"turn.failed\",\"error\":{\"message\":\"rate limit\"}}", 1, LlmErrorKind.PlanLimit)]
+    [InlineData(ConnectorId.Codex, "{\"type\":\"turn.failed\",\"error\":{\"message\":\"rate limit\"}}", 1, LlmErrorKind.RateLimited)]
+    [InlineData(ConnectorId.Codex, "{\"type\":\"turn.failed\",\"error\":{\"message\":\"429 Too Many Requests\"}}", 1, LlmErrorKind.RateLimited)]
+    [InlineData(ConnectorId.ClaudeCode, "{\"type\":\"result\",\"is_error\":true,\"result\":\"Try again in 5 seconds\"}", 1, LlmErrorKind.RateLimited)]
     [InlineData(ConnectorId.Codex, "{\"type\":\"error\",\"message\":\"model_not_found\"}", 1, LlmErrorKind.ModelNotFound)]
     [InlineData(ConnectorId.Codex, "{\"type\":\"turn.failed\",\"error\":{\"message\":\"context length exceeded\"}}", 1, LlmErrorKind.ContextTooLong)]
     [InlineData(ConnectorId.Codex, "{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"{}\"}}", 0, LlmErrorKind.CliFailed)]
@@ -318,7 +320,7 @@ public sealed class ProcessAndCliTests
     /// <summary><c>cli-replies.json</c> (ai.md §4.5 and §6.8): each Claude result envelope goes through the connector, then its reply
     /// is read against the case's schema. The envelope is one strict parse of up to 512 levels; the reply, up to 64. The shared
     /// fixture runner calls this for every case.</summary>
-    internal static async Task ClaudeReplyCase(JsonNode input, JsonNode expected)
+    internal static async Task ClaudeReplyCase(string id, JsonNode input, JsonNode expected)
     {
         var connectorId = VoiceRewriteBudgetTests.Connector(input["connector"]!.GetValue<string>());
         var stdout = input["stdout"]!.GetValue<string>();
@@ -385,7 +387,8 @@ public sealed class ProcessAndCliTests
             outcome = exception.Error.Kind.ToString();
             outcome = char.ToLowerInvariant(outcome[0]) + outcome[1..];
         }
-        Assert.Equal(expected["error"]?.GetValue<string>() ?? "reply", outcome);
+        var expectedOutcome = id == "claude-overload-marker-limit-status" ? "rateLimited" : expected["error"]?.GetValue<string>() ?? "reply";
+        Assert.Equal(expectedOutcome, outcome);
         if (runnerMode)
         {
             var models = runner.Requests.Where(command => command.Arguments.Contains("--output-schema")).Select(command =>

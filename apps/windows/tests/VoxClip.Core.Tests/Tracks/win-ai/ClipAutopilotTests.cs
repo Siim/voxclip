@@ -708,12 +708,23 @@ public sealed class ClipAutopilotTests
     {
         var good = Sendable(Reply("valid-clip")).AsObject();
         good["parts"] = new JsonArray(new JsonObject { ["startWord"] = 7, ["endWord"] = 29 });
-        var connector = new ScriptedConnector(id, (request, model, _) =>
+        var catalog = AiTestSupport.Catalog();
+        using var runner = new FixtureProcessRunner(id, catalog, new());
+        using var http = new HttpClient();
+        var connector = new LlmConnector(id, catalog, http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
+        runner.Override = request =>
         {
-            if (request.Instruction.Contains("word 0 to word 6", StringComparison.Ordinal))
-                throw LlmErrors.Create(LlmErrorKind.RateLimited, "Rate-limited test fixture");
-            return Task.FromResult(new RawCompletion(good.ToJsonString(), null, model, new StopKind.Complete(), null, null));
-        });
+            if (!request.Arguments.Contains("-p") && !request.Arguments.Contains("--output-schema")) return null;
+            var limited = request.StandardInput?.Contains("word 0 to word 6", StringComparison.Ordinal) == true;
+            var output = (id, limited) switch
+            {
+                (ConnectorId.ClaudeCode, true) => """{"type":"result","is_error":true,"api_error_status":429,"result":"Rate limit reached"}""",
+                (ConnectorId.ClaudeCode, false) => $$"""{"type":"result","is_error":false,"structured_output":{{good.ToJsonString()}}}""",
+                (_, true) => """{"type":"turn.failed","error":{"message":"429 Too Many Requests"}}""",
+                _ => $$"""{"type":"item.completed","item":{"type":"agent_message","text":{{JsonSerializer.Serialize(good.ToJsonString())}} } }""" + "\n" + """{"type":"turn.completed"}"""
+            };
+            return new(limited ? 1 : 0, output, "", TimeSpan.Zero, false);
+        };
         var events = new List<ClipAutopilotProgress>();
         var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null))
         {

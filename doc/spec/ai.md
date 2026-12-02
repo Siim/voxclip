@@ -1999,6 +1999,7 @@ Claude mode (design.md §6.7) no longer waits for its slowest clip. Windows does
 `ClipAutopilotProgress.Ready`, the per-clip apply in `EditorViewModel.MakeTopPostable`, `ProjectLlmRuns.SharingAsync`, Core
 `ClaudeModeClock` with the same log line, and `voxclip-cli autopilot` (no frames, no `frames`/`opening` stages). A Windows CLI
 connector now runs one process per connector instance, not one per process, so the lanes plan at once.
+The Mac and Windows CLI adapters distinguish transient throttling from exhausted plan quotas before the planning lanes decide whether to retry.
 
 - **Story-first moments.** On Mac and Windows, Claude mode and Make top N postable ask for moments with `clip-autopilot.json`'s `moments` and `shapes` sections. The reply can pick a story, a showreel, or a single stretch. When a through-line runs across the take, lead with its strongest beats and bookend when the opening tension pays off later. Each checked moment passes its rank, title and ordered parts to the planner. The planner sees only the words in those parts, not the gaps between them. The usual connector approval and context checks still apply.
 - **Retry on Mac.** If the sidebar's moment selection fails during Make top N postable, Retry uses the same approval path, keeps the requested count and resumes planning after selection succeeds.

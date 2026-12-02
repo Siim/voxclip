@@ -496,10 +496,14 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
     private LlmException Classify(string message, string model, LlmFeature feature, long? status = null)
     {
         bool Matches(string list) => (settings[list] as JsonArray ?? []).Any(marker => message.Contains(marker!.GetValue<string>(), StringComparison.OrdinalIgnoreCase));
+        bool Contains(params string[] markers) => markers.Any(marker => message.Contains(marker, StringComparison.OrdinalIgnoreCase));
         if (Matches("authErrorMarkers") || id == ConnectorId.ClaudeCode && status is 401 or 403)
             return Failure(LlmErrorKind.CliSignedOut, model, feature, message);
-        if (Matches("limitMarkers") || id == ConnectorId.ClaudeCode && status == 429)
+        if (Contains("usage limit", "quota", "hit your limit"))
             return Failure(LlmErrorKind.PlanLimit, model, feature, message);
+        if (id == ConnectorId.ClaudeCode && status == 429 || Contains("rate limit", "429", "too many requests", "try again in"))
+            return Failure(LlmErrorKind.RateLimited, model, feature, message);
+        if (Matches("limitMarkers")) return Failure(LlmErrorKind.PlanLimit, model, feature, message);
         if (id == ConnectorId.ClaudeCode)
         {
             var claudeKind = Matches("overloadMarkers") || status == 529 ? LlmErrorKind.Overloaded :
