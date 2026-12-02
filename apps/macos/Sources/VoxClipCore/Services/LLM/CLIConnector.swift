@@ -720,7 +720,14 @@ public actor CLIConnector: LLMConnector {
         }
         let redacted = await safeMessage(message)
         if matches("authErrorMarkers") || (id == .claudeCode && [401, 403].contains(status ?? 0)) { return .cliSignedOut }
-        if matches("limitMarkers") || (id == .claudeCode && status == 429) { return .planLimit(message: redacted) }
+        if ["usage limit", "quota", "hit your limit"].contains(where: { message.localizedCaseInsensitiveContains($0) }) {
+            return .planLimit(message: redacted)
+        }
+        if (id == .claudeCode && status == 429) ||
+            ["rate limit", "429", "too many requests", "try again in"].contains(where: { message.localizedCaseInsensitiveContains($0) }) {
+            return .rateLimited(retryAfter: nil)
+        }
+        if matches("limitMarkers") { return .planLimit(message: redacted) }
         if id == .claudeCode {
             if matches("overloadMarkers") || status == 529 { return .overloaded }
             if message.localizedCaseInsensitiveContains("prompt is too long") { return .contextTooLong }

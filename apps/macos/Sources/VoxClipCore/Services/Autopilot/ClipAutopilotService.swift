@@ -288,7 +288,7 @@ public actor ClipAutopilotService {
         if lane.connector.id == .claudeCode || lane.connector.id == .codex {
             for seconds in connectorRetrySeconds {
                 do { return try await send(prepared, lane: lane, model: model, catalog: catalog) }
-                catch LLMError.rateLimited {
+                catch LLMError.rateLimited, LLMError.overloaded {
                     progress?(.waitingForRateLimit(clip: clip, retryInSeconds: seconds))
                     try await Task.sleep(for: .seconds(seconds))
                     progress?(.planning(clip: clip, of: total))

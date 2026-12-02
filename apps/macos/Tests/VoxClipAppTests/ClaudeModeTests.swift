@@ -13,9 +13,6 @@ private actor StoryDropConnector: LLMConnector {
     static let story = [75...84, 0...9, 50...59, 25...34]
     static let stretch = [100...129]
     private(set) var requests: [LLMRequest] = []
-    private var rateLimitFirstPlan: Bool
-
-    init(rateLimitFirstPlan: Bool) { self.rateLimitFirstPlan = rateLimitFirstPlan }
 
     func status() -> ConnectorStatus { .ready }
     func knownCLIAuthMethod() async -> String? { "claude.ai" }
@@ -24,15 +21,16 @@ private actor StoryDropConnector: LLMConnector {
 
     func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
         requests.append(request)
-        if request.schemaName == "clip_autopilot_plan", request.cachedBlock?.contains("[100]w100") != true, rateLimitFirstPlan {
-            rateLimitFirstPlan = false
-            throw LLMError.rateLimited(retryAfter: nil)
-        }
+        return RawCompletion(text: try Self.output(moments: request.schemaName == "clip_autopilot_moments",
+                                                   stretch: request.cachedBlock?.contains("[100]w100") == true),
+                             model: model, stop: .complete)
+    }
+
+    static func output(moments: Bool, stretch isStretch: Bool) throws -> String {
         let story = Self.reply(Self.story, title: "Story", kind: "story", score: 9)
         let stretch = Self.reply(Self.stretch, title: "Stretch", kind: "stretch", score: 8)
-        let reply: [String: Any] = request.schemaName == "clip_autopilot_moments" ? ["clips": [story, stretch]]
-            : Self.plan(request.cachedBlock?.contains("[100]w100") == true ? stretch : story)
-        return RawCompletion(text: String(decoding: try JSONSerialization.data(withJSONObject: reply), as: UTF8.self), model: model, stop: .complete)
+        let reply = moments ? ["clips": [story, stretch]] : Self.plan(isStretch ? stretch : story)
+        return String(decoding: try JSONSerialization.data(withJSONObject: reply), as: UTF8.self)
     }
 
     private static func reply(_ parts: [ClosedRange<Int>], title: String, kind: String, score: Int) -> [String: Any] {
@@ -50,6 +48,34 @@ private actor StoryDropConnector: LLMConnector {
         plan["postText"] = "Synthetic post"; plan["tone"] = "none"
         plan["frames"] = ["blur": [String](), "cover": ["id": "", "reason": ""]]
         return plan
+    }
+}
+
+private actor StoryDropCLIRunner: ProcessRunner {
+    private(set) var schemas: [String] = []
+    private var throttleStory = true
+
+    func run(_ request: ProcessRequest) throws -> ProcessResult {
+        func result(_ text: String) -> ProcessResult {
+            ProcessResult(exitCode: 0, stdout: Data(text.utf8), stderr: Data())
+        }
+        if request.arguments == ["--version"] { return result("2.1.309 (Claude Code)") }
+        if request.arguments == ["--help"] {
+            return result("--print --output-format --json-schema --tools --system-prompt --model --no-session-persistence --safe-mode --strict-mcp-config --disable-slash-commands --effort --fallback-model")
+        }
+        if request.arguments == ["auth", "status", "--json"] {
+            return result(#"{"loggedIn":true,"authMethod":"claude_ai"}"#)
+        }
+        let schemaIndex = try #require(request.arguments.firstIndex(of: "--json-schema"))
+        let moments = request.arguments[schemaIndex + 1].contains("\"clips\"")
+        let stretch = String(decoding: request.stdin ?? Data(), as: UTF8.self).contains("[100]w100")
+        schemas.append(moments ? "clip_autopilot_moments" : "clip_autopilot_plan")
+        if !moments, !stretch, throttleStory {
+            throttleStory = false
+            return result(#"{"type":"result","is_error":true,"api_error_status":429,"result":"Rate limit reached"}"#)
+        }
+        let output = try StoryDropConnector.output(moments: moments, stretch: stretch)
+        return result("{\"type\":\"result\",\"is_error\":false,\"structured_output\":\(output)}")
     }
 }
 
@@ -81,7 +107,12 @@ private final class ClaudeCalls: Sendable {
         project.transcript = transcript
         project.edits = ProjectEdits()
         project.ai.results = []
-        let connector = StoryDropConnector(rateLimitFirstPlan: rateLimited)
+        let stub = StoryDropConnector()
+        let runner = StoryDropCLIRunner()
+        let connector: any LLMConnector = rateLimited
+            ? CLIConnector(id: .claudeCode, runner: runner, catalog: try LLMCatalog(shared: shared), log: app.log,
+                           executable: URL(fileURLWithPath: "/bin/sh"), environment: [:], loginShellPATH: "/test")
+            : stub
         app.connectorOverride = { _ in connector }
         app.connectorConsentOverride = { _, _, _ in true }
         let provider = try #require(app.providers.first { $0.id == "claude-code" })
@@ -105,7 +136,7 @@ private final class ClaudeCalls: Sendable {
         await editor.findTask?.value
         await editor.claudeMode.afterFind?.value
         await editor.makeIt.waitForQueue()
-        let names = await connector.requests.map(\.schemaName)
+        let names = rateLimited ? await runner.schemas : await stub.requests.map(\.schemaName)
         #expect(names.first == "clip_autopilot_moments")
         #expect(Array(names.dropFirst()) == Array(repeating: "clip_autopilot_plan", count: rateLimited ? 3 : 2))
         #expect(checked?.plans.count == 2)

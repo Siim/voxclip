@@ -842,7 +842,8 @@ What the flags do:
 3. `is_error == false` with a nonzero exit: classify only the selected stderr line, falling back to `cliFailed`; the successful model `result` text and `api_error_status` are never error-classification evidence. With a zero exit, first the stop. `stop_reason` `max_tokens` is `truncated`, and `refusal` is `refused` with no category; any other value, or none, is a complete reply. Then use `structured_output` (an object) as `RawCompletion.object`. If it is absent, extract JSON from the `result` string (§4.5). Either way the reply holds at most 64 levels.
 4. `is_error == true`: `message = result`. Classify case-insensitively: the first matching category in list order wins. Each category matches its markers OR its numeric status, not all statuses before all markers:
    - `authErrorMarkers`, or `api_error_status` 401 or 403, means `cliSignedOut`.
-   - `limitMarkers`, or `api_error_status` 429, means `planLimit(message)`.
+   - Explicit usage-limit or quota messages mean `planLimit(message)`, even with status 429.
+   - Rate-limit, 429, too-many-requests or try-again-in messages, or `api_error_status` 429, mean `rateLimited`. Other `limitMarkers` mean `planLimit(message)`.
    - `overloadMarkers`, or `api_error_status` 529, means `overloaded`.
    - "prompt is too long" means `contextTooLong`.
    - `networkErrorMarkers` means `cliNetworkUnreachable(detail)`.
@@ -950,7 +951,8 @@ Then emit a closing `"`. The argument is `developer_instructions=` followed by t
 2. Success means exit 0, a `turn.completed` event was seen and no `turn.failed` event was seen (even one without a usable message). The text is `last.json` if it is non-empty, otherwise the `text` of the last `item.completed` whose `item.type` is `agent_message`. That text is a reply (§4.5).
 3. Failure: `message` is `turn.failed.error.message`, else the last non-progress `error` event message, else the first stderr line selected by §6.8, including its empty-stderr fallback. Classify case-insensitively; the first matching category in this list wins. Marker text comes from the connector's catalog lists (with code defaults for `networkErrorMarkers`):
    - `authErrorMarkers` means `cliSignedOut`.
-   - `limitMarkers` means `planLimit(message)`.
+   - Explicit usage-limit or quota messages mean `planLimit(message)`, even when the message contains 429.
+   - Rate-limit, 429, too-many-requests or try-again-in messages mean `rateLimited`. Other `limitMarkers` mean `planLimit(message)`.
    - `overloadMarkers` means `overloaded`.
    - `modelErrorMarkers` means `modelNotFound`.
    - "context" together with "length" or "window" means `contextTooLong`.
@@ -1999,7 +2001,7 @@ Claude mode (design.md §6.7) no longer waits for its slowest clip. Windows does
 connector now runs one process per connector instance, not one per process, so the lanes plan at once.
 
 - **Story-first moments.** On Mac and Windows, Claude mode and Make top N postable ask for moments with `clip-autopilot.json`'s `moments` and `shapes` sections. The reply can pick a story, a showreel, or a single stretch. When a through-line runs across the take, lead with its strongest beats and bookend when the opening tension pays off later. Each checked moment passes its rank, title and ordered parts to the planner. The planner sees only the words in those parts, not the gaps between them. The usual connector approval and context checks still apply.
-- **At most three in flight.** Claude Code and Codex get up to three planning lanes. On `rateLimited`, wait 2, 8 and 30 seconds between attempts. Show "Waiting for Claude (rate limited) · retrying in 8 s" with the actual delay. If the last attempt fails, show the clip's normal failure row and keep the other plans.
+- **At most three in flight.** Claude Code and Codex get up to three planning lanes. On `rateLimited` or `overloaded`, wait 2, 8 and 30 seconds between attempts. Do not retry plan quota exhaustion. Show "Waiting for Claude (rate limited) · retrying in 8 s" with the actual delay. If the last attempt fails, show the clip's normal failure row and keep the other plans.
 - **Each clip as soon as it is ready.** `ClipAutopilotProgress.ready` carries a clip's checked plan the moment its reply is checked. The editor applies everything except the series look at once, one clip at a time in the order they come, each as its own "Make it postable" undo step, while the other plans are still in flight. A planner that sends no `ready` (a stub) has its clips applied in rank order when it returns.
 - **The lease.** The planner holds the project's AI lease until every plan is in. The clip being applied shares it (`ProjectLlmRuns.sharing`) with its own Rewrite steps, so the free fit round and Keep fixing still run; nothing else may take a lease in that window, and the editor's AI actions stay off while the project is busy.
 - **Money.** The video's one pool (`MakeItBudget`) covers the sum: clips apply one at a time, so each paid step sees only what the clips before it left, and a step past the cap waits for Continue as before.
