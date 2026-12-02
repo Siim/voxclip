@@ -2228,16 +2228,18 @@ extension EditorModel {
             self.findTask = Task { [self] in
                 var outcome = ClaudeModeFindOutcome.cancelled
                 var picked: [MakeItSeriesMoment]?
+                var fallbackClipIDs: Set<String>?
                 defer {
                     finding = false
                     findProgressLine = "Finding clips…"
                     runs.release(lease)
                     if postAfterFind, !Task.isCancelled, let picked {
                         makeStoryPostable(picked)
-                    } else if postAfterFind, !Task.isCancelled, let storyCount, case .finished = outcome, clipError == nil {
-                        makeTopPostable(storyCount, budget: nil)
+                    } else if postAfterFind, !Task.isCancelled, let storyCount, case .finished = outcome,
+                              let fallbackClipIDs, !fallbackClipIDs.isEmpty {
+                        makeTopPostable(storyCount, budget: nil, only: fallbackClipIDs)
                     } else {
-                        claudeModeFindEnded(outcome, story: picked)
+                        claudeModeFindEnded(outcome, story: picked, fallbackClipIDs: fallbackClipIDs)
                     }
                 }
                 do {
@@ -2294,6 +2296,7 @@ extension EditorModel {
                                                          model: answeredModel, selectedModel: selectedModel, digest: digest, usedFallback: usedFallback)
                             return
                         } catch ClipAutopilotRequestBuilder.StorySelectionError.transcriptTooLong {
+                            fallbackClipIDs = []
                             findProgressLine = "Long take: finding clips in parts"
                             announce(findProgressLine)
                         }
@@ -2351,6 +2354,7 @@ extension EditorModel {
                     guard let changed = history?.state, changed != state else { clipError = "These clips are already in the list."; return }
                     next.edits = changed.projectEdits
                     replace(next, name: "Find clips")
+                    if fallbackClipIDs != nil { fallbackClipIDs = Set(added.map(\.id)) }
                     // The first new suggestion in transcript order is focused, not selected
                     // (design §6.2): the scope, playhead, Export and status summary stay.
                     focusedSuggestion = added.min { (index($0.startWordId) ?? .max) < (index($1.startWordId) ?? .max) }?.id

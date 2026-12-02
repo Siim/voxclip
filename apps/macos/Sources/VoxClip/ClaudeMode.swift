@@ -174,7 +174,8 @@ extension EditorModel {
     }
 
     /// Claude goes on only after the find task has ended and released the project's AI lease.
-    func claudeModeFindEnded(_ outcome: ClaudeModeFindOutcome = .finished, story: [MakeItSeriesMoment]? = nil) {
+    func claudeModeFindEnded(_ outcome: ClaudeModeFindOutcome = .finished, story: [MakeItSeriesMoment]? = nil,
+                            fallbackClipIDs: Set<String>? = nil) {
         guard claudeMode.armed, claudeModeOn else { return }
         claudeMode.clock?.end(.find)
         let find = findTask
@@ -189,7 +190,9 @@ extension EditorModel {
             switch outcome {
             case .finished where story?.isEmpty == false:
                 startClaudeMode(story: story)
-            case .finished where !suggestedClips.isEmpty:
+            case .finished where fallbackClipIDs?.isEmpty == false:
+                startClaudeMode(only: fallbackClipIDs)
+            case .finished where fallbackClipIDs == nil && !suggestedClips.isEmpty:
                 claudeModeContinue()
             case .finished:
                 let reason = clipError == Self.noClipsMatched ? nil : clipError
@@ -353,17 +356,17 @@ extension EditorModel {
     }
 
     /// Make top N postable with the per-video cap as its budget: the cap is the approval for paid voice and music.
-    private func startClaudeMode(story: [MakeItSeriesMoment]? = nil) {
+    private func startClaudeMode(story: [MakeItSeriesMoment]? = nil, only clipIDs: Set<String>? = nil) {
         guard claudeMode.armed, makeIt.active == nil, capabilities.ai, capabilities.edit else { return }
         let settings = clipsAutopilot
         let budget = MakeItBudget(cap: Decimal(settings.capUSD))
         claudeMode.armed = false
-        claudeMode.found = suggestedClips.count
+        claudeMode.found = clipIDs?.count ?? suggestedClips.count
         claudeMode.budget = budget
         let clock = claudeMode.clock ?? ClaudeModeClock()
         claudeMode.clock = clock
         if let story { makeStoryPostable(story, budget: budget, clock: clock) }
-        else { makeTopPostable(settings.count, budget: budget, clock: clock, only: nil) }
+        else { makeTopPostable(settings.count, budget: budget, clock: clock, only: clipIDs) }
         claudeMode.clipIDs = makeIt.series
         guard !claudeMode.clipIDs.isEmpty else { claudeMode.phase = .blocked(.findAgain("Claude couldn't start on these clips.")); return }
         claudeMode.phase = .running

@@ -129,7 +129,13 @@ private final class ClaudeCalls: Sendable {
         try await checkStoryFirst(automatic: automatic, rateLimited: false, longTake: true, findPreset: .custom)
     }
 
-    private func checkStoryFirst(automatic: Bool, rateLimited: Bool, retrySelection: Bool = false, longTake: Bool = false, findPreset: ClipPresetID = .best) async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false])
+    func longTakesPlanOnlyNewSuggestions(_ automatic: Bool) async throws {
+        try await checkStoryFirst(automatic: automatic, rateLimited: false, longTake: true, olderSuggestion: true)
+    }
+
+    private func checkStoryFirst(automatic: Bool, rateLimited: Bool, retrySelection: Bool = false, longTake: Bool = false,
+                                 findPreset: ClipPresetID = .best, olderSuggestion: Bool = false) async throws {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())
         app.loadCatalogue()
@@ -147,6 +153,13 @@ private final class ClaudeCalls: Sendable {
         project.transcript = transcript
         project.edits = ProjectEdits()
         project.ai.results = []
+        if olderSuggestion {
+            let clip = ProjectAIClip(title: "Older", reason: "Synthetic", score: 10, startWordId: "w200", endWordId: "w279")
+            project.ai.results = [ProjectAIResult(id: "old-result", createdAt: Date(timeIntervalSince1970: 0), provider: "claude-code",
+                                                  model: "fixture", preset: .best, inputSha256: String(repeating: "0", count: 64), clips: [clip])]
+            project.edits.clips = [ClipRange(id: "old-clip", startWordId: clip.startWordId, endWordId: clip.endWordId,
+                                             title: clip.title, origin: .ai, aiResultId: "old-result", aiClipIndex: 0, selected: false)]
+        }
         let windows = longTake ? [0...79, 80...159].map { ClipRequestBuilder.lineRange(of: $0, words: transcript.words) } : []
         let stub = StoryDropConnector(failSelection: retrySelection, windowClips: windows)
         let runner = StoryDropCLIRunner()
@@ -176,7 +189,12 @@ private final class ClaudeCalls: Sendable {
         }, voice: { _, _ in MakeItRewriteOutcome(result: .voiced(segments: []), spent: 0) }, voiceAvailable: { _ in false })
         if automatic {
             editor.armClaudeMode()
-            editor.claudeModeTranscribed(started: editor.findClipsIfFree())
+            if olderSuggestion {
+                editor.findClips(storyCount: editor.clipsAutopilot.count)
+                editor.claudeModeTranscribed(started: editor.findTask != nil)
+            } else {
+                editor.claudeModeTranscribed(started: editor.findClipsIfFree())
+            }
         } else {
             editor.makeTopPostable(2)
         }
@@ -194,7 +212,8 @@ private final class ClaudeCalls: Sendable {
             #expect(names.count > 1 && names.allSatisfy { $0 == "clips" })
             #expect(editor.announcements.contains("Long take: finding clips in parts"))
             guard case .clips(let spans)? = planModes.first else { Issue.record("Expected windowed suggestions to enter the clips planner"); return }
-            #expect(planModes.count == 1 && spans.count == 2)
+            #expect(planModes.count == 1 && spans == [0...79, 80...159])
+            if olderSuggestion { #expect(editor.suggestedClips.first?.id == "old-clip") }
             return
         }
         #expect(names.first == "clip_autopilot_moments")
