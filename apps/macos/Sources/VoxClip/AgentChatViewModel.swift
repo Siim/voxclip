@@ -139,7 +139,6 @@ import VoxClipCore
 
     var spendCap: Decimal? {
         if let cap = editor.claudeMode.budget?.cap { return cap }
-        guard mode == .claude || editor.app.settings.values[ClipsMode.capKey] != nil else { return nil }
         return Decimal(editor.clipsAutopilot.capUSD)
     }
     var capLeft: Decimal? {

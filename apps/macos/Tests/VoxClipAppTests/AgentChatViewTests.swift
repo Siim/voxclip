@@ -225,11 +225,14 @@ import VoxClipTestSupport
         #expect(chat.turns.last?.isPending == true)
     }
 
-    @Test func paidOfferDoesNotReachTheApprovalPathUntilClicked() async throws {
+    @Test func freshProposeThreadQuotesPaidOffersAgainstTheDefaultCap() async throws {
         let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string("generateMusic"), "target": .string("clip-2f1c"), "brief": .string("Quiet piano")])])])
         let editor = try open(connector)
         defer { editor.close() }
-        editor.app.set(ClipsMode.capKey, .number(2))
+        #expect(editor.agentChat.mode == .propose)
+        #expect(editor.app.settings.values[ClipsMode.capKey] == nil)
+        #expect(editor.agentChat.spendCap == 2)
+        #expect(editor.agentChat.capLeft == 2)
         let candidate = MusicCandidate(id: "quote", source: .generated, title: "Quiet piano", license: .generated,
             fileExtension: "wav", prompt: "Quiet piano", durationSeconds: 30,
             estimate: .init(provider: "elevenlabs", operation: "musicCompose", units: 30, unit: "second", usd: 0.01, basis: "fixture"))
