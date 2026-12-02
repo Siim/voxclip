@@ -5629,6 +5629,30 @@
               "type": "null"
             }
           ]
+        },
+        "links": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "panel",
+              "label"
+            ],
+            "properties": {
+              "panel": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "target": {
+                "type": "string"
+              }
+            }
+          },
+          "minItems": 1,
+          "maxItems": 24
         }
       }
     },

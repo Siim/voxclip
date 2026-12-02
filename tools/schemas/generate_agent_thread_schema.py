@@ -57,7 +57,8 @@ def populate(schema):
         'steps': arr(obj({'tool': text, 'ok': boolean, 'digest': text, 'ms': integer}), maxItems=24),
         'state': choice('running', 'pending', 'kept', 'undone', 'partial', 'stopped', 'failed'),
         'changes': arr(ref('agentChange')), 'offers': arr(ref('agentOffer')), 'events': arr(ref('agentEvent')),
-    }, {'revisionOf': nullable(text), 'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean)})
+    }, {'revisionOf': nullable(text), 'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
+        'links': arr(obj({'panel': text, 'label': text}, {'target': text}), minItems=1, maxItems=24)})
     defs['agentContext'] = obj({'kind': choice('clip', 'part', 'recording', 'words', 'line', 'panel')}, {
         'clipId': nullable(text), 'part': nullable(positive), 'sourceKey': nullable(text), 'startWordId': nullable(text),
         'endWordId': nullable(text), 'line': nullable(positive), 'panel': nullable(text),

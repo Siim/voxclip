@@ -144,7 +144,7 @@ Both hosts dispatch through Core's `HarnessTools`. The live host supplies the op
 - The plan check flags captions and titles in feed bands, cuts inside words, parts that cross recordings, missing media, clips over X's 2:20 limit when named, pending undo conflicts, and empty clips. It notes clips that exceed the style's Length and music that sits too close to the voice. It does not render media. The exported-file check still runs separately after export.
 - `find_music` takes a mood and length in seconds. It searches only the free Openverse library and the host-approved Music folder. Track ids can be used as `music.trackId`; the live host supplies the existing free audio importer, which receives only tracks returned by that session's search. Proposal review uses the prepared tracks without adding them to the saved project's music. The reply contains no file paths or download URLs.
 - `offer` returns an id and a local quote only. No provider, approval, or spend API is available to the tool. Music and illustration use the same quote as a timeline proposal; the live host supplies the applicable Make it postable cap.
-- `point_to` returns a panel link and optionally a target; it doesn't open anything itself.
+- `point_to` returns a panel link without opening anything. The turn saves each link's `panel`, `label`, and optional `target` in `links`, separate from the step log. Turns without links omit the field.
 
 The [live tool input schemas](../shared/schemas/agent-tools.schema.json) are generated with `python3 tools/schemas/generate_agent_tools_schema.py`. None of the four live-only tools is exposed over stdio.
 

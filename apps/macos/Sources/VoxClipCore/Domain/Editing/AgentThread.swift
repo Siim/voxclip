@@ -26,6 +26,7 @@ public struct AgentTurn: Codable, Sendable, Equatable {
     public var revisionOf: String?
     public var changes: [AgentChange]
     public var offers: [Offer]
+    public private(set) var links: [Link]?
     public var check: Check?
     public var events: [Event]
     public var wasKept: Bool?
@@ -72,6 +73,16 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         public var digest: String
         public var ms: Int
         public init(tool: String, ok: Bool, digest: String, ms: Int) { self.tool = tool; self.ok = ok; self.digest = digest; self.ms = ms }
+    }
+
+    public struct Link: Codable, Sendable, Equatable {
+        public let panel: String
+        public let label: String
+        public let target: String?
+    }
+
+    mutating func addLink(_ link: Link) {
+        links = (links ?? []) + [link]
     }
 
     public struct Offer: Codable, Sendable, Equatable {

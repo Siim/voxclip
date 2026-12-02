@@ -22,12 +22,15 @@ enum AgentThreadWire {
         }
         let thread = try fields(raw, "id mode turns")
         for item in try ProjectValidation.array(thread["turns"], at: "agentThread/turns") {
-            let turn = try fields(item, "id kind createdAt request connector model summary steps state changes offers events", "revisionOf check wasKept")
+            let turn = try fields(item, "id kind createdAt request connector model summary steps state changes offers events", "revisionOf check wasKept links")
             let request = try fields(turn["request"], "text context")
             for context in try ProjectValidation.array(request["context"]) {
                 _ = try fields(context, "kind", "clipId part sourceKey startWordId endWordId line panel")
             }
             for step in try ProjectValidation.array(turn["steps"]) { _ = try fields(step, "tool ok digest ms") }
+            if let links = turn["links"] {
+                for link in try ProjectValidation.array(links) { _ = try fields(link, "panel label", "target") }
+            }
             for item in try ProjectValidation.array(turn["changes"]) {
                 let change = try fields(item, "id label undoName state patch")
                 try patch(change["patch"])
@@ -49,6 +52,7 @@ enum AgentThreadWire {
         try require(!thread.id.isEmpty && thread.turns.count <= maxTurns && ids(thread.turns.map(\.id)), "Invalid thread id or turns")
         for turn in thread.turns {
             try require(turn.summary.unicodeScalars.count <= 600 && turn.steps.count <= 24 && turn.steps.allSatisfy { $0.ms >= 0 }, "Invalid summary or steps")
+            if let links = turn.links { try require((1...24).contains(links.count), "Invalid links") }
             try require(ids(turn.changes.map(\.id)) && ids(turn.offers.map(\.id)), "Invalid change or offer id")
             try require(turn.request.context.allSatisfy { ($0.part ?? 1) > 0 && ($0.line ?? 1) > 0 }, "Invalid context")
             try require(turn.offers.allSatisfy { $0.quoteUSD.range(of: #"\A[0-9]+\.[0-9]{2}\z"#, options: .regularExpression) != nil }, "Invalid offer quote")

@@ -40,6 +40,9 @@ extension AgentChatSession {
                 let offerID = "\(turn.id)-o\(turn.offers.count + 1)"
                 turn.offers.append(try AgentOfferCatalog.make(id: offerID, fields: result.fields, project: candidate))
             }
+            if tool == .pointTo, let panel = result.fields["panel"]?.aiString, let label = result.fields["label"]?.aiString {
+                turn.addLink(.init(panel: panel, label: label, target: result.fields["target"]?.aiString))
+            }
             if tool == .check {
                 turn.check = Self.readCheck(result.fields["checks"] ?? .null)
                 if let clipID = call.args[ai: "clipId"].aiString {
@@ -76,7 +79,8 @@ extension AgentChatSession {
         }
         let seconds = start.duration(to: .now).components
         let duration = Int(seconds.seconds * 1000 + seconds.attoseconds / 1_000_000_000_000_000)
-        turn.steps.append(.init(tool: call.tool, ok: ok, digest: String(AgentChatPrompt.text(output).prefix(240)), ms: duration))
+        let linkLabel = ok && call.tool == HarnessTool.pointTo.rawValue ? output[ai: "label"].aiString : nil
+        turn.steps.append(.init(tool: call.tool, ok: ok, digest: linkLabel ?? String(AgentChatPrompt.text(output).prefix(240)), ms: duration))
         run.results.append(.object(["tool": .string(call.tool), "args": call.args, "result": output, "ok": .bool(ok)]))
         try save(turn, in: candidate)
         run.turn = turn
