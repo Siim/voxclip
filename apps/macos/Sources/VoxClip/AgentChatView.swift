@@ -38,7 +38,7 @@ import VoxClipCore
 
     private var suggestions: some View {
         ForEach(chat.chips, id: \.id) { chip in
-            ChatAction(title: chip.label, reason: chip.reason ?? chat.disabledReason) {
+            ChatAction(title: chip.label, reason: chat.disabledReason ?? chip.reason) {
                 Task { await chat.send(chip.prompt) }
             }
         }

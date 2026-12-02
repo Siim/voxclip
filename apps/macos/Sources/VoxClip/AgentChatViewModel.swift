@@ -40,7 +40,6 @@ import VoxClipCore
     var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
     var isRunning: Bool { if case .running = status { true } else { sending > 0 && !status.isApprovalRequired } }
     var pendingCount: Int { turns.filter(\.isPending).count }
-    var isAwaitingApproval: Bool { status.isApprovalRequired }
     var steps: Steps {
         get { Steps(rawValue: editor.app.string("ui.chat.steps")) ?? .hideSuccessful }
         set { editor.app.set("ui.chat.steps", .string(newValue.rawValue)) }
@@ -57,7 +56,6 @@ import VoxClipCore
         return turns.isEmpty ? "Tell VoxClip what to make…" : "Tell VoxClip what to change…"
     }
     var draftReason: String? {
-        if status.isApprovalRequired { return "Approve this key for the thread to send." }
         return disabledReason ?? (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Enter a message to send." : nil)
     }
     var optionReason: String? {
@@ -93,6 +91,7 @@ import VoxClipCore
     }
 
     var disabledReason: String? {
+        if status.isApprovalRequired { return "Approve this key for the thread to send." }
         guard editor.capabilities.writable else {
             return "This project opened read-only, so the chat can't change it. Save a copy to edit."
         }
@@ -175,7 +174,7 @@ import VoxClipCore
 
     func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = []) async {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !closed, !text.isEmpty, !status.isApprovalRequired, disabledReason == nil, let session = currentSession() else { return }
+        guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
         syncProject()
         if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
         notice = nil

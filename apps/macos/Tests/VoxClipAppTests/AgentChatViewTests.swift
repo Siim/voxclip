@@ -467,6 +467,23 @@ import VoxClipTestSupport
         #expect(editor.project.music.isEmpty)
     }
 
+    @Test func keyApprovalGatesSuggestionSendsWithTheComposerReason() async throws {
+        let connector = ScriptedConnector(id: .anthropic, replies: [])
+        let editor = try open(connector)
+        defer { editor.close() }
+        editor.app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        let chat = editor.agentChat
+        let chip = try #require(chat.chips.first { $0.reason == nil })
+        await chat.send(chip.prompt)
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected key approval"); return }
+        #expect(chat.disabledReason == "Approve this key for the thread to send.")
+        #expect(chat.disabledReason == chat.draftReason)
+        await chat.send(chip.prompt)
+        #expect(await connector.requests.isEmpty)
+        await chat.respond(approval, allow: false)
+        #expect(chat.disabledReason == nil)
+    }
+
     @Test func keyApprovalIsInlineAndScopedToThisThread() async throws {
         let connector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
         let editor = try open(connector)

@@ -244,7 +244,7 @@ extension WorkspaceShell {
                     let chat = model.agentChat
                     AgentChatView(chat: chat, shell: shell)
                         .modifier(EditorPaneFocus(model: model, pane: .panel, focusNative: {
-                            guard chat.disabledReason == nil, !chat.isAwaitingApproval else { return false }
+                            guard chat.disabledReason == nil else { return false }
                             chat.focusComposer(includeSelection: false)
                             return true
                         }))

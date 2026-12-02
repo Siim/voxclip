@@ -60,7 +60,7 @@ import VoxClipCore
             .padding(6)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
             .focused($focused)
-            .disabled(chat.disabledReason != nil || chat.isAwaitingApproval)
+            .disabled(chat.disabledReason != nil)
             .accessibilityIdentifier("voxclip.chat.composer")
             .onKeyPress(keys: [.return], phases: [.down]) { press in
                 if press.modifiers.contains(.shift) { return .ignored }
