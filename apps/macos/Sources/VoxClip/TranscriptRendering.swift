@@ -1009,19 +1009,13 @@ struct TranscriptAppearance: Equatable {
         // A word a proposed change removes: the Show-cuts strike.
         if span.change?.role == .old { return [.foregroundColor: DesignValues.nsColor("word.gone"), .vcStrike: true] }
         let inside = state.scope.map { scope in wordIndex[span.id].map(scope.contains) ?? true } ?? true
-        if let mark = span.agentMark {
-            return mark.cut || (inside && state.cutWords.contains(span.id))
-                ? [.foregroundColor: DesignValues.nsColor("word.gone"), .vcStrike: true]
-                : [.foregroundColor: DesignValues.nsColor(inside ? "text.primary" : "word.outside"), .vcStrike: false,
-                   .vcUnderline: 1, .vcUnderlineColor: DesignValues.nsColor("ai.tint")]
-        }
         // While changes wait for review, AI words keep only the gutter glyph (the marker budget).
-        if aiWordIDs.contains(span.id), !state.changesPending {
+        if span.agentMark == nil, aiWordIDs.contains(span.id), !state.changesPending {
             // AI words read in t1 like proposed words (notes.md §5), and in word.outside beyond the clip.
             return [.foregroundColor: DesignValues.nsColor(inside ? "text.primary" : "word.outside"), .vcStrike: false, .vcUnderline: 3, .vcUnderlineColor: NSColor(DesignValues.accentText)]
         }
         if span.pause { return [.foregroundColor: DesignValues.nsColor(state.cutPauses.contains(span.id) ? "word.gone" : "text.tertiary")] }
-        let cut = inside && state.cutWords.contains(span.id)
+        let cut = span.agentMark?.cut == true || (inside && state.cutWords.contains(span.id))
         var result: [NSAttributedString.Key: Any] = [.foregroundColor: DesignValues.nsColor(cut ? "word.gone" : inside ? "word.text" : "word.outside"), .vcStrike: cut]
         let word = wordIndex[span.id].map { transcript[$0] }
         if !cut, state.lowConfidence, let confidence = word?.conf, confidence < 0.6 {
@@ -1029,8 +1023,11 @@ struct TranscriptAppearance: Equatable {
             result[.vcUnderlineColor] = DesignValues.nsColor("word.lowConfidence")
         }
         if !state.query.isEmpty, let word, (corrections[span.id] ?? word.text).localizedCaseInsensitiveContains(state.query) { result[.backgroundColor] = DesignValues.nsColor("pause.background") }
-        // An excluded change keeps its place: a dotted underline, so it can be focused and kept.
-        if span.change?.role == .slot {
+        if !cut, span.agentMark != nil {
+            result[.vcUnderline] = 1
+            result[.vcUnderlineColor] = DesignValues.nsColor("ai.tint")
+        } else if span.agentMark == nil, span.change?.role == .slot {
+            // An excluded change keeps its place: a dotted underline, so it can be focused and kept.
             result[.vcUnderline] = TranscriptChangeMark.slotUnderline
             result[.vcUnderlineColor] = DesignValues.nsColor("text.tertiary")
         }

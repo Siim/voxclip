@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import VoxClipCore
@@ -64,6 +65,29 @@ import VoxClipTestSupport
         editor.openAskClaude(.init(scope: .time(first.start...max(first.end, first.start + 0.1)), clipID: nil))
         #expect(editor.agentChat.attachments.contains { $0.kind == .words && $0.startWordId == first.id })
         #expect(editor.agentChat.focusRevision == 3)
+    }
+
+    @Test func findHighlightsPendingAgentWordsWithoutLosingTheirUnderline() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        #expect(editor.setScope(nil))
+        await editor.agentChat.send("Reorder these words")
+        let clip = try #require(editor.project.edits.clips.first { $0.title == "Result" })
+        let part = try #require(clip.parts?.first)
+        let word = editor.words[try #require(editor.index(part.startWordId))]
+        #expect(editor.setScope(clip.id))
+        let coordinator = TranscriptTextView.Coordinator(model: editor)
+        let scroll = TranscriptTextView.makeScrollView(model: editor, coordinator: coordinator)
+        try #require(scroll.documentView is TranscriptNSTextView)
+        TranscriptTextView.render(editor, coordinator: coordinator)
+        let renderer = coordinator.renderer
+        let pendingTint = DesignValues.nsColor("ai.tint")
+        try #require(renderer.attributes[word.id]?[.vcUnderlineColor] as? NSColor == pendingTint)
+
+        editor.query = word.text
+        TranscriptTextView.render(editor, coordinator: coordinator)
+        #expect(renderer.attributes[word.id]?[.backgroundColor] as? NSColor == DesignValues.nsColor("pause.background"))
+        #expect(renderer.attributes[word.id]?[.vcUnderlineColor] as? NSColor == pendingTint)
     }
 
     @Test func aChipMakesARealTurnThatCanBeKeptAndUndone() async throws {
