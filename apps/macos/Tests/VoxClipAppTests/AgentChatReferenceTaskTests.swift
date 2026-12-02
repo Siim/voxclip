@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import Testing
 @testable import VoxClip
@@ -146,3 +147,4 @@ import VoxClipTestSupport
         .array(ranges.map { .object(["startWord": .number(Double($0.lowerBound)), "endWord": .number(Double($0.upperBound))]) })
     }
 }
+#endif

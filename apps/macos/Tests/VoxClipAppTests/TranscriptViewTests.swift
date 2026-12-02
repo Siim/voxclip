@@ -22,7 +22,7 @@ import VoxClipCore
                                                connector: "Claude", model: "test", state: .pending, changes: [try #require(edit)]),
                                          in: proposed, threadId: "thread")
         let model = EditorModel(document: VoxClipDocument(project: proposed, demo: true),
-                                app: AppModel(settingsStore: RegressionSettingsStore()), preview: DemoPreviewEngine())
+                                app: AppModel(settingsStore: InMemoryTestSettings()), preview: DemoPreviewEngine())
         defer { model.close() }
         model.mediaResolved = true
         model.refresh()

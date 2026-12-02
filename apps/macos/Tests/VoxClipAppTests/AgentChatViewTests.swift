@@ -7,10 +7,19 @@ import Testing
 import VoxClipTestSupport
 @testable import VoxClip
 
-@MainActor struct AgentChatViewTests {
+private struct ChatTestKeys: ProviderKeyStore {
+    func hasKey(for provider: String) async -> Bool { false }
+    func save(_ value: String, for provider: String) async throws { throw SecretError.disabled }
+}
+
+@MainActor final class AgentChatViewTests {
+    private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    deinit { try? FileManager.default.removeItem(at: dataRoot) }
+
     private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false) throws -> EditorModel {
-        let app = AppModel(settingsStore: RegressionSettingsStore())
-        if let connector { app.connectorOverride = { _ in connector } }
+        let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
+        app.providerKeyStoreOverride = ChatTestKeys()
+        app.connectorOverride = { _ in connector ?? ScriptedConnector(replies: []) }
         let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
         let project: Project
         if withThreeTakes {
@@ -280,6 +289,7 @@ import VoxClipTestSupport
         #expect(chat.turns.last?.events.contains(event) == false)
     }
 
+    #if DEBUG
     @Test func chatAnnouncesEachActiveStepOnceEvenWithRepeatedProgressText() async throws {
         let progress = reply([], done: false)
         let editor = try open(ScriptedConnector(replies: [progress, progress, reply([proposal("Result", word: 14)])]))
@@ -308,6 +318,7 @@ import VoxClipTestSupport
         if let plan = chat.undoConfirmation { chat.applyUndo(plan) }
         #expect(editor.lastAnnouncement?.hasPrefix("You undid ") == true)
     }
+    #endif
 
     @Test func proposalBarStepsThroughChangesAndKeepsTheTurn() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]))
@@ -381,17 +392,17 @@ import VoxClipTestSupport
         defer { editor.close() }
         #expect(editor.setScope(nil))
         await editor.start()
+        let before = try #require(editor.preview.installedTimeline)
         await editor.agentChat.send("Reorder the two passages")
         let clip = try #require(editor.project.edits.clips.first { $0.title == "Reordered" })
         let part = try #require(clip.parts?.first)
         let wordIndex = try #require(editor.index(part.startWordId)) + 1
         let target = editor.words[wordIndex]
         #expect(editor.setScope(clip.id))
-        await editor.waitForPendingPreviewForAudit()
         let proposed = try #require(editor.renderTimeline)
+        try #require(await TestDeadline.until { editor.preview.installedTimeline == proposed })
         editor.setAgentPreviewMode(.before)
-        await editor.waitForPendingPreviewForAudit()
-        let before = try #require(editor.preview.installedTimeline)
+        try #require(await TestDeadline.until { editor.preview.installedTimeline == before })
         let source = target.start + 0.02
         let beforeTime = before.mapTime(source)
         let proposedTime = proposed.mapTime(source)
@@ -418,29 +429,26 @@ import VoxClipTestSupport
         #expect(chat.pendingCount == 2)
         let clip = try #require(chat.turns.last?.changes.first.flatMap(chat.clip(for:)))
         editor.activate(clip)
-        await editor.waitForPendingPreviewForAudit()
         let proposed = try #require(editor.renderTimeline)
-        #expect(editor.preview.installedTimeline == proposed)
+        try #require(await TestDeadline.until { editor.preview.installedTimeline == proposed })
         #expect(baseline != proposed)
         let project = editor.project
 
         editor.setAgentPreviewMode(.before)
-        await editor.waitForPendingPreviewForAudit()
+        try #require(await TestDeadline.until { editor.preview.installedTimeline == baseline })
         #expect(editor.agentPreviewMode == .before)
-        #expect(editor.preview.installedTimeline == baseline)
         #expect(editor.project == project)
         editor.setAgentPreviewMode(.proposed)
-        await editor.waitForPendingPreviewForAudit()
-        #expect(editor.preview.installedTimeline == proposed)
+        try #require(await TestDeadline.until { editor.preview.installedTimeline == proposed })
         #expect(editor.project == project)
 
         editor.setAgentPreviewMode(.before)
-        await editor.waitForPendingPreviewForAudit()
+        try #require(await TestDeadline.until { editor.preview.installedTimeline == baseline })
         if keep { chat.keepProposal() } else { chat.undoProposal() }
-        await editor.waitForPendingPreviewForAudit()
+        let resolved = try #require(editor.renderTimeline)
+        try #require(await TestDeadline.until { editor.preview.installedTimeline == resolved })
         #expect(editor.agentPreviewMode == .proposed)
         #expect(chat.pendingCount == (keep ? 0 : 1))
-        #expect(editor.preview.installedTimeline == editor.renderTimeline)
     }
 
     @Test func changePlaybackStartsBeforeTheAffectedTime() async throws {
@@ -453,8 +461,8 @@ import VoxClipTestSupport
         let change = try #require(try AgentTurns.change(from: editor.project, to: proposed, id: effect.id,
                                                         label: "Late title", undoName: "Add title"))
         editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
-        await editor.waitForPendingPreviewForAudit()
         let timeline = try #require(editor.renderTimeline)
+        try #require(await TestDeadline.until { editor.preview.installedTimeline == timeline })
         let expected = timeline.mapTime(effect.start) - 1.25
         try #require(expected > 0.5)
 
@@ -546,7 +554,9 @@ import VoxClipTestSupport
         }, folder: { nil }, price: { _, _ in .init(candidates: [candidate]) })
         await editor.agentChat.send("Offer music")
         let offer = try #require(editor.agentChat.turns.last?.offers.first)
+        #if DEBUG
         #expect(editor.announcements.filter { $0.hasPrefix("Claude offered ") && $0.contains(offer.quoteUSD) && $0.contains("left") }.count == 1)
+        #endif
         #expect(editor.musicPanel.generationChoice(model: editor) == nil)
         #expect(editor.project.music.isEmpty)
         editor.agentChat.openOffer(offer)
