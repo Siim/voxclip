@@ -14,6 +14,38 @@ public sealed class AgentChatSessionTests
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task PersistsMacLaneAndExactTimeAttachmentsWithoutRequiringNewFields()
+    {
+        AgentContext[] contexts = [new(AgentContextKind.Recording, SourceKey: "source"),
+            new(AgentContextKind.LaneItem, ClipId: "clip", ItemId: "music-1", ItemKind: "music"),
+            new(AgentContextKind.TimeRange, SourceKey: "source", StartSeconds: 3.125, EndSeconds: 8.875)];
+        var session = Session(new ScriptedConnector([Reply("Ready")]));
+        await session.SendAsync(new("Check these attachments", contexts), Cancellation);
+
+        var serialized = ProjectSerialization.Serialize(session.Project);
+        var reopened = ProjectSerialization.Deserialize(serialized);
+        Assert.Equal(contexts, Assert.Single(reopened.AgentThread!.Turns).Request.Context);
+        var saved = JsonNode.Parse(serialized)!["agentThread"]!["turns"]![0]!["request"]!["context"]!.AsArray();
+        Assert.True(JsonNode.DeepEquals(saved, JsonNode.Parse("""
+            [{"kind":"recording","sourceKey":"source"},{"kind":"laneItem","clipId":"clip","itemId":"music-1","itemKind":"music"},
+             {"kind":"timeRange","sourceKey":"source","startSeconds":3.125,"endSeconds":8.875}]
+            """)));
+
+        var schema = JsonNode.Parse(FixtureLoader.ReadText("schemas/project.schema.json"))!["$defs"]!["agentContext"]!;
+        Assert.Equal("kind", Assert.Single(schema["required"]!.AsArray())!.GetValue<string>());
+        var properties = schema["properties"]!.AsObject();
+        foreach (var context in saved)
+        {
+            Assert.Contains(properties["kind"]!["enum"]!.AsArray(), kind => JsonNode.DeepEquals(kind, context!["kind"]));
+            foreach (var (key, _) in context!.AsObject()) Assert.True(properties.ContainsKey(key), key);
+        }
+        Assert.Equal("string", properties["itemId"]!["anyOf"]![0]!["type"]!.GetValue<string>());
+        Assert.Equal("string", properties["itemKind"]!["anyOf"]![0]!["type"]!.GetValue<string>());
+        Assert.Equal("number", properties["startSeconds"]!["anyOf"]![0]!["type"]!.GetValue<string>());
+        Assert.Equal("number", properties["endSeconds"]!["anyOf"]![0]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task PersistsPointToLinksBeyondTheTruncatedStepDigest()
     {
         var target = new string('p', 200);
