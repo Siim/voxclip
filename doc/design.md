@@ -2427,7 +2427,7 @@ Home is the sidebar's first row, in the main window. It is never a separate wind
 
 ### Start screen: From Take to Clip
 
-On macOS and Windows, when no project is open and no card import is staged, Home says “Drop a video. Get a postable clip.” and “Claude chooses the format. You keep control of the cut.” Open Project… and the primary Import Video… (⌘O on Mac, Ctrl+O on Windows) sit beside the heading. While an import runs, both stay visible but disabled below “Importing video…” and Cancel. On Windows this row covers reading the source and saving the new project.
+On macOS and Windows, when no project is open and no card import is staged, Home says “Drop a video. Get a postable clip.” and “Claude chooses the format. You keep control of the cut.” Open Project… and the primary Import Video… (⌘O on Mac, Ctrl+O on Windows) sit beside the heading. On Windows, the secondary Import folder… action sits with them. While an import runs, the actions stay visible but disabled below “Importing video…” and Cancel. On Windows this row covers reading the source and saving the new project.
 
 A fictional desk interview appears as a full 16:9 take beside a postable 9:16 clip from the same take. The source shows a crop guide, “Drop your video here,” and “Drop a video or folder” followed by the supported formats: “MOV, MP4, M4V” on Mac, “MP4, MOV, M4V, MKV, WEBM” on Windows. The clip shows a face-following crop, bold captions and the selected Story format alongside Showreel and Single stretch. At narrower widths the cards stack in the same order.
 
