@@ -51,8 +51,8 @@ import Foundation
 
     struct CheckInput: Equatable {
         private let project: Project
-        private let clipID: String
-        private let targets: [String]
+        let clipID: String
+        let targets: [String]
 
         init(project: Project, clipID: String, targets: [String], turnID: String) {
             var snapshot = project
@@ -224,8 +224,14 @@ import Foundation
                     continue
                 }
                 next = reply.next
-                if let clip = openClipID ?? project.edits.activeClipId ?? project.edits.clips.first?.id {
-                    let names = TimelineCheck.namedPlatforms(in: run.turn.request.text)
+                // The explicitly checked clip, unless a later step removed it: then check a clip that still exists.
+                let liveIDs = Set(project.edits.clips.map(\.id))
+                let checkedClip = (run.checkedInput?.clipID).flatMap { liveIDs.contains($0) ? $0 : nil }
+                let openClip = [openClipID, project.edits.activeClipId].compactMap { $0 }.first { liveIDs.contains($0) }
+                if let clip = checkedClip ?? openClip ?? project.edits.clips.first?.id {
+                    let explicitTargets = run.checkedInput?.targets ?? []
+                    let names = explicitTargets + TimelineCheck.namedPlatforms(in: run.turn.request.text)
+                        .filter { !explicitTargets.contains($0) }
                     let input = CheckInput(project: project, clipID: clip, targets: names, turnID: run.turn.id)
                     if run.turn.check == nil || run.checkedInput != input {
                         let result = (try? check?(project, clip, names))

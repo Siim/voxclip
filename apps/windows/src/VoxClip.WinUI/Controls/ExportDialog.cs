@@ -337,14 +337,13 @@ internal sealed class ExportDialog : InlineEditorJob
                     var clip = exportTarget is ExportTarget.Clip clipTarget ? model.Clips.Single(clip => clip.Id == clipTarget.Id) : null;
                     model.SetExportActivity(exportTarget, ClipExportState.Exporting, 0);
                     var state = route.State(exportTarget);
-                    var exportedProject = route.Project;
                     var job = await route.JobAsync(exportTarget, snapshot, token);
                     using var sourceReads = await route.OpenSourcesAsync(job.Snapshot, App.Services.Projects, token);
                     activeSnapshot.RequireCurrent(); token.ThrowIfCancellationRequested();
                     var line = ShareDisclosurePresentation.Line(job.Snapshot.VoiceLab?.Prepared.Disclosure);
                     var result = await App.Services.Exporter.ExportAsync(job,
                         new Progress<ExportProgress>(value => { if (closed || !running || !ReferenceEquals(currentTarget, exportTarget)) return; progress.IsIndeterminate = value.Fraction is null; progress.Value = (value.Fraction ?? 0) * 100; model.SetExportActivity(exportTarget, ClipExportState.Exporting, value.Fraction); Ui.Show(notice, ExportProgressText.Format(currentJob, jobs.Count, value.Fraction, clock.Elapsed.TotalSeconds)); }), token);
-                    await App.Services.ExportLedger.RecordAsync(exportedProject, exportTarget, result.Output, CancellationToken.None,
+                    await route.RecordAsync(App.Services.ExportLedger, exportTarget, result.Output, CancellationToken.None,
                         job.Snapshot.VoiceLab?.Prepared.Disclosure.Position ?? VoiceLabSettingsState.LabelPosition(App.Services.Settings.GetString("voiceLab.labelPosition")));
                     model.SetExportRecords(App.Services.ExportLedger.Records);
                     model.SetExportActivity(exportTarget, ClipExportState.None);

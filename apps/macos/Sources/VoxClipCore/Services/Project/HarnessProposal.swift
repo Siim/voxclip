@@ -174,8 +174,8 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         try self.init(id: UUID(), timelines: timelines, project: project)
     }
 
-    func pinTimeline(at index: Int, to project: Project) throws -> Self {
-        try Self(id: id, timelines: [timelines[index]], project: project)
+    func pin(to project: Project) throws -> Self {
+        try Self(id: id, timelines: timelines, project: project)
     }
 
     private init(id: UUID, timelines: [HarnessTimeline], project: Project) throws {
@@ -226,7 +226,8 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         let timeline = timelines[index]
         if let existing = timeline.proposal.target.clipId { return existing }
         let digest = SourceContentKey.sha256(try ProjectJSON.encoder().encode(timeline))
-        return "harness-\(id.uuidString.lowercased())-\(digest.prefix(12))"
+        let suffix = index == 0 ? "" : "-\(index)"
+        return "harness-\(id.uuidString.lowercased())-\(digest.prefix(12))\(suffix)"
     }
 
     public func validateRevision(of project: Project) throws {

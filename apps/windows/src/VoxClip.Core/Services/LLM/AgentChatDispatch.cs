@@ -29,7 +29,8 @@ public sealed partial class AgentChatSession
             if (tool == HarnessTool.ProposeTimeline && stale) throw new HarnessException("stale: the words changed");
             if (tool == HarnessTool.ProposeTimeline && Mode == AgentMode.AskFirst) throw new HarnessException("Waiting for Go.");
             var arguments = JsonSerializer.SerializeToElement(call.Args, Wire.JsonObject);
-            var revision = tool == HarnessTool.ProposeTimeline ? HarnessChatTools.Timeline(arguments).Revises : null;
+            var timeline = tool == HarnessTool.ProposeTimeline ? HarnessChatTools.Timeline(arguments) : default;
+            var revision = timeline.Revises;
             var basis = snapshot;
             if (revision is not null)
             {
@@ -37,14 +38,27 @@ public sealed partial class AgentChatSession
                     throw new HarnessException($"Turn {revision[1..]} is already kept. Propose a new change instead.");
                 basis = AgentTurns.Undo(snapshot, AgentTurns.PlanUndo(snapshot, revision));
                 var existing = basis.Edits.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
-                var created = snapshot.Edits.Clips.Where(clip => !existing.Contains(clip.Id)).ToArray();
-                if (created.Length > 0) basis = basis with { Edits = basis.Edits with { Clips = [.. basis.Edits.Clips, .. created] } };
+                var targets = HarnessTimeline.ReadSeries(timeline.Arguments).Select(intent => intent.Proposal.Target.ClipId).ToHashSet(StringComparer.Ordinal);
+                var removed = snapshot.Edits.Clips.Where(clip => !existing.Contains(clip.Id)).ToArray();
+                var discarded = removed.Where(clip => !targets.Contains(clip.Id)).ToArray();
+                if (discarded.Length > 0)
+                {
+                    var windows = StoryClips.LipsyncWindows(snapshot).ToArray();
+                    var words = windows.Length == 0 ? [] : ProjectClock.Build(snapshot).Words;
+                    if (discarded.Any(clip => snapshot.VoiceLab.WholeClipRevoices?.Any(record => record.ClipId == clip.Id) == true ||
+                        windows.Length > 0 && StoryClips.Times(clip, words).Any(span => windows.Any(window => StoryClips.Overlaps(span, window)))))
+                        throw new HarnessException("Revising this turn would remove a clip with paid voice work. Propose a new clip instead.");
+                }
+                var restored = removed.Where(clip => targets.Contains(clip.Id)).ToArray();
+                if (restored.Length > 0) basis = basis with { Edits = basis.Edits with { Clips = [.. basis.Edits.Clips, .. restored] } };
             }
             var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct);
             if (stopping || ct.IsCancellationRequested) return;
             if (tool == HarnessTool.ProposeTimeline && snapshot != Project) throw new HarnessException("stale: the words changed");
             candidate = Project;
             output = result.Fields;
+            var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);
+            if (revision is not null && refusal is not null) throw new HarnessException(refusal);
             var firstOffer = turn.Offers.Count;
             if (result.Proposal is { } wire)
                 (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, basis, candidate, turn, revision, run);
@@ -74,7 +88,6 @@ public sealed partial class AgentChatSession
                 if (turn.Offers.Count > firstOffer)
                     output["offers"] = new JsonArray(turn.Offers.Skip(firstOffer).Select(QuoteResult).ToArray());
             }
-            var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);
             if (refusal is not null || run.RefusedTool == call.Tool)
             {
                 run.Refusal = refusal;
@@ -150,6 +163,13 @@ public sealed partial class AgentChatSession
         if (edited == basis) return (live, turn);
         var revised = AgentTurns.Revise(live, edited, revision, turn.Id, $"{revision}-{turn.Id}",
             AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit");
+        if (run.Checked is { } prior && live.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
+            !revised.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
+            targets.FirstOrDefault(target => revised.Edits.Clips.Any(clip => clip.Id == target)) is { } replacement)
+        {
+            run.Checked = (prior.Project, replacement, prior.Targets);
+            turn = turn with { Check = null };
+        }
         var changes = revised.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? [];
         fields["changes"] = ChangeList(changes);
         if (Mode == AgentMode.Claude) return (AgentTurns.Keep(revised, revision), turn);

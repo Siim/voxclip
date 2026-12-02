@@ -88,29 +88,76 @@ public sealed class AgentChatSessionTests
         Assert.Equal(change.Patch.Select(patch => patch.Path), reported["paths"]!.AsArray().Select(path => path!.GetValue<string>()));
     }
 
-    [Fact]
-    public async Task RevisesANewClipWithoutReplacingItsIdentity()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [InlineData(true, true)]
+    public async Task RevisesANewClipByIdOrReplacement(bool replace, bool hasPaidLipsync = false)
     {
         string? clipId = null;
+        JsonObject CreateClip(string title, int start, int end) => new()
+        {
+            ["newClip"] = new JsonObject { ["kind"] = "stretch", ["title"] = title }, ["reason"] = "Make a clip.",
+            ["parts"] = new JsonArray(new JsonObject { ["startWord"] = start, ["endWord"] = end })
+        };
         var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
         {
-            (_, model, _) => Task.FromResult(Completion(Reply("A new clip", true, TimelineCall(JsonNode.Parse("""
-                {"newClip":{"kind":"stretch","title":"Original"},"reason":"Make a clip.","parts":[{"startWord":14,"endWord":16}]}
-                """)!.AsObject())), model)),
-            (_, model, _) => Task.FromResult(Completion(Reply("Revised", true, TimelineCall(new()
-                { ["clipId"] = clipId, ["title"] = "Revised", ["reason"] = "Improve the title." }, "t1")), model))
+            (_, model, _) => Task.FromResult(Completion(Reply("A new clip", true,
+                TimelineCall(hasPaidLipsync ? CreateClip("Original", 0, 8) : CreateClip("Original", 14, 16))), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Revised", true, TimelineCall(replace
+                ? (hasPaidLipsync ? CreateClip("Revised", 0, 1) : CreateClip("Revised", 15, 17))
+                : new() { ["clipId"] = clipId, ["title"] = "Revised", ["reason"] = "Improve the title." }, "t1")), model))
         });
-        var session = Session(connector);
+        var voiced = hasPaidLipsync ? ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/voice-lab/lipsync-render-v3.voxclip")) : null;
+        var session = voiced is null ? Session(connector)
+            : new AgentChatSession(voiced with { VoiceLab = voiced.VoiceLab with { Segments = [] } }, FixtureLoader.SharedRoot, connector, "fixture");
         var existing = session.Project.Edits.Clips.Select(clip => clip.Id).ToHashSet();
         await session.SendAsync(new("Make a clip", []), Cancellation);
+        var creation = Assert.Single(Assert.Single(Assert.IsType<AgentThread>(session.Project.AgentThread).Turns).Steps);
+        Assert.True(creation.Ok, creation.Digest);
         clipId = Assert.Single(session.Project.Edits.Clips, clip => !existing.Contains(clip.Id)).Id;
+        if (voiced is not null) session.UpdateProject(session.Project with { VoiceLab = voiced.VoiceLab });
         await session.SendAsync(new("Revise the clip", []), Cancellation);
 
-        Assert.Equal("Revised", Assert.Single(session.Project.Edits.Clips, clip => !existing.Contains(clip.Id)).Title);
-        Assert.Contains(session.Project.Edits.Clips, clip => clip.Id == clipId);
+        var revised = Assert.Single(session.Project.Edits.Clips, clip => !existing.Contains(clip.Id));
+        Assert.Equal(hasPaidLipsync ? "Original" : "Revised", revised.Title);
+        Assert.Equal(!replace || hasPaidLipsync, revised.Id == clipId);
         var pending = Assert.Single(session.Project.AgentThread!.Turns, turn => turn.IsPending);
         Assert.Equal("t1", pending.Id);
-        Assert.True(Assert.Single(session.Project.AgentThread.Turns[^1].Steps).Ok);
+        var step = Assert.Single(session.Project.AgentThread.Turns[^1].Steps);
+        Assert.Equal(!hasPaidLipsync, step.Ok);
+        if (voiced is not null)
+        {
+            Assert.Contains("paid voice work", step.Digest);
+            Assert.Equal(voiced.VoiceLab.Segments.Select(segment => segment.Id), session.Project.VoiceLab.Segments.Select(segment => segment.Id));
+        }
+    }
+
+    [Fact]
+    public async Task RefusedReplacementLeavesThePendingRevisionUnchanged()
+    {
+        var creation = TimelineCall(JsonNode.Parse("""
+            {"newClip":{"kind":"stretch","title":"Original"},"reason":"Make a clip.","parts":[{"startWord":14,"endWord":16}]}
+            """)!.AsObject());
+        var revision = TimelineCall(JsonNode.Parse("""
+            {"clipId":"clip-2f1c","title":"Replacement","reason":"Replace the clip with this one.",
+             "edits":[{"op":"trim","item":"clip:missing","edge":"start","toWord":16}]}
+            """)!.AsObject(), "t1");
+        revision["args"]!["timelines"]!.AsArray().Add(JsonNode.Parse("""
+            {"newClip":{"kind":"stretch","title":"Another clip"},"reason":"Make another clip.","parts":[{"startWord":15,"endWord":17}]}
+            """));
+        var session = Session(new ScriptedConnector([Reply("Created", true, creation), Reply("Revised", true, revision)]));
+        await session.SendAsync(new("Make a clip", []), Cancellation);
+        var before = session.Project;
+        Assert.Contains(before.Edits.Clips, clip => clip.Title == "Original");
+
+        await session.SendAsync(new("Revise the clip", []), Cancellation);
+
+        Assert.Equal(before.Edits.Clips, session.Project.Edits.Clips);
+        Assert.Equal(before.AgentThread!.Turns[0], session.Project.AgentThread!.Turns[0]);
+        var step = Assert.Single(session.Project.AgentThread.Turns[^1].Steps);
+        Assert.False(step.Ok);
+        Assert.Contains("Select an item on this timeline", step.Digest);
     }
 
     [Theory]
@@ -135,11 +182,51 @@ public sealed class AgentChatSessionTests
         if (explicitly) Assert.Contains(turn.Steps, step => step.Tool == "check" && step.Ok);
     }
 
+    [Fact]
+    public async Task RechecksTheReplacementClipWithTheExplicitTargets()
+    {
+        string? originalId = null;
+        JsonObject CreateClip(string title, int start, int end) => new()
+        {
+            ["newClip"] = new JsonObject { ["kind"] = "stretch", ["title"] = title }, ["reason"] = $"Make {title}.",
+            ["parts"] = new JsonArray(new JsonObject { ["startWord"] = start, ["endWord"] = end })
+        };
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(Reply("Created", true, TimelineCall(CreateClip("Original", 14, 16))), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Revised", true,
+                new JsonObject { ["tool"] = "check", ["args"] = new JsonObject { ["clipId"] = originalId, ["targets"] = new JsonArray("9:16") } },
+                TimelineCall(CreateClip("Replacement", 15, 17), "t1")), model))
+        });
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var calls = new List<string>();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", check: (snapshot, id, targets) =>
+        {
+            var title = snapshot.Edits.Clips.SingleOrDefault(clip => clip.Id == id)?.Title ?? "Missing clip";
+            var line = $"{title}:{string.Join(',', targets)}";
+            calls.Add(line);
+            return System.Text.Json.JsonSerializer.SerializeToElement(new { ok = true, lines = new[] { line } });
+        });
+        await session.SendAsync(new("Make a clip", []), Cancellation);
+        originalId = session.Project.Edits.Clips.Single(clip => clip.Title == "Original").Id;
+        session.LiveContext = new(ClipId: originalId);
+        calls.Clear();
+
+        await session.SendAsync(new("Revise the clip for X", []), Cancellation);
+
+        Assert.DoesNotContain(session.Project.Edits.Clips, clip => clip.Id == originalId);
+        Assert.Equal(new[] { "Original:9:16", "Replacement:9:16,X" }, calls);
+        Assert.Equal("Replacement:9:16,X", Assert.Single(session.Project.AgentThread!.Turns[^1].Check!.Lines));
+    }
+
     [Theory]
     [InlineData(true, "X", 2, "1.25:X")]
-    [InlineData(false, "YouTube", 2, "1:X")]
+    [InlineData(false, "YouTube", 2, "1:YouTube,X")]
     [InlineData(false, "X", 1, "1:X")]
-    public async Task ReusesOnlyACheckThatMatchesTheFinalClipAndTargets(bool edit, string target, int checks, string finalLine)
+    [InlineData(false, "9:16", 1, "1:9:16", "Check this clip in 9:16")]
+    [InlineData(true, "9:16", 2, "1.25:9:16,X")]
+    public async Task ReusesOnlyACheckThatMatchesTheFinalClipAndTargets(bool edit, string target, int checks, string finalLine,
+        string request = "Get the clip ready for X")
     {
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
         var clipId = project.Edits.Clips[0].Id;
@@ -155,7 +242,7 @@ public sealed class AgentChatSessionTests
                 calls.Add(line);
                 return System.Text.Json.JsonSerializer.SerializeToElement(new { ok = true, lines = new[] { line } });
             });
-        await session.SendAsync(new("Get the clip ready for X", []), Cancellation);
+        await session.SendAsync(new(request, []), Cancellation);
 
         Assert.Equal(finalLine, Assert.Single(Assert.Single(session.Project.AgentThread!.Turns).Check!.Lines));
         Assert.Equal(checks, calls.Count);

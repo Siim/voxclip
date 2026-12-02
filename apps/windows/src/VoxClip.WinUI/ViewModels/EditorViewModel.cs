@@ -62,7 +62,8 @@ public sealed partial class EditorViewModel : ObservableObject
         var record = exportRecords.FirstOrDefault(record => record.ProjectId == project.Id && record.TargetId == key);
         if (record is null) return new(ClipExportState.None);
         ExportTarget target = clipId is null ? new ExportTarget.FullEdit() : new ExportTarget.Clip(clipId);
-        return new(record.PlanFingerprint == ExportFingerprint.For(project, target, voiceLabLabelPosition) ? ClipExportState.Exported : ClipExportState.ChangedSinceExport);
+        var renderProject = record.UsesBatchAspect ? ExportDialogRouting.ForBatchAspect(project, record.Aspect) : project;
+        return new(record.PlanFingerprint == ExportFingerprint.For(renderProject, target, voiceLabLabelPosition) ? ClipExportState.Exported : ClipExportState.ChangedSinceExport);
     }
     private void RefreshExportRows()
     {

@@ -2,6 +2,7 @@
 using System.Text.Json;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
@@ -26,6 +27,69 @@ public sealed class ExportWorkflowTests
             false, Path.GetTempPath(), "{project}-{clip}-{aspect}").ToArray();
         Assert.Equal([ExportAspect.Landscape, ExportAspect.Portrait], routes.Select(route => route.Project.Export.Aspect));
         Assert.Equal(2, routes.Select(route => route.Paths(Assert.Single(route.Targets)).Mp4).Distinct().Count());
+    }
+
+    [Fact]
+    public async Task KeepAllAndExportRendersEachRequestedShape()
+    {
+        var shared = Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR")!;
+        var fixture = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(shared, "fixtures", "projects", "clip-from-long-take.voxclip")));
+        var clipId = fixture.Edits.ActiveClipId!;
+        var controls = new ProjectClipControls(clipId, 1.25, ClipShape.Square, ClipLook.Original, 0, 0, 0, false, false, 0);
+        var model = PendingExportModel(1, ClipControlsProject.Setting(controls, fixture));
+        var target = new ExportTarget.Clip(clipId);
+        var shapes = ExportDialogRouting.PendingAspects;
+        var sizes = new List<PixelSize>();
+        Assert.True(await model.TryStartVideoExportAsync([target], shapes, async () =>
+        {
+            foreach (var route in ExportDialogRouting.ForAspects(model, shapes, clipId, 0, 0, false, Path.GetTempPath(), "{clip}-{aspect}"))
+            {
+                var job = await route.JobAsync(target, (project, state, _) =>
+                {
+                    var media = ExportRenderInput.Media(project);
+                    var clip = ClipRenderInput.Resolve(project, project.Edits.ActiveClipId, Path.GetTempPath(), shared);
+                    return Task.FromResult(new ComposeSnapshot(media, ExportRenderInput.Plan(media, state), null,
+                        ExportRenderInput.Output(media, project.Export, clip?.Controls)) { Clip = clip });
+                }, TestContext.Current.CancellationToken);
+                Assert.Equal(controls.Speed, job.Snapshot.Clip!.Controls!.Speed);
+                sizes.Add(ClipControlsRendering.Output(job.Snapshot.Media.OrientedSize, job.Snapshot.Output.FrameRate,
+                    job.Aspect, job.Quality, job.Snapshot.Clip.Controls).Size);
+            }
+        }));
+        Assert.Equal([new PixelSize(1920, 1080), new PixelSize(1080, 1920)], sizes);
+        Assert.Equal(controls, ClipControlsProject.Controls(clipId, model.Project));
+    }
+
+    [Fact]
+    public async Task BatchExportStaysFreshForEachRenderedShapeDespiteSavedOverride()
+    {
+        var shared = Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR")!;
+        var fixture = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(shared, "fixtures", "projects", "clip-from-long-take.voxclip")));
+        var clipId = fixture.Edits.ActiveClipId!;
+        var controls = new ProjectClipControls(clipId, 1, ClipShape.Square, ClipLook.Original, 0, 0, 0, false, false, 0);
+        var model = PendingExportModel(1, ClipControlsProject.Setting(controls, fixture));
+        var folder = Path.Combine(Path.GetTempPath(), "voxclip-ledger-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(folder, "exports.json");
+        var ct = TestContext.Current.CancellationToken;
+        try
+        {
+            var ledger = new ExportLedger(path);
+            var routes = ExportDialogRouting.ForAspects(model, ExportDialogRouting.PendingAspects, clipId, 0, 0, false, folder, "{clip}-{aspect}").ToArray();
+            model.SetExport(routes[0].Project.Export);
+            foreach (var route in routes)
+            {
+                var target = Assert.Single(route.Targets);
+                await route.RecordAsync(ledger, target, route.Paths(target).Mp4, ct);
+                var reloaded = new ExportLedger(path);
+                await reloaded.LoadAsync(ct);
+                model.SetExportRecords(reloaded.Records);
+                Assert.Equal(route.Project.Export.Aspect, Assert.Single(reloaded.Records).Aspect);
+                Assert.Equal(ClipExportState.Exported, model.ExportStatus(clipId).State);
+            }
+            model.SetExport(model.Project.Export with { Quality = ExportQuality.High });
+            Assert.Equal(ClipExportState.ChangedSinceExport, model.ExportStatus(clipId).State);
+        }
+        finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
     }
 
     [Theory]
@@ -198,9 +262,9 @@ public sealed class ExportWorkflowTests
         Assert.All(model.Project.AgentThread!.Turns, turn => Assert.True(turn.IsPending));
     }
 
-    private static EditorViewModel PendingExportModel(int count)
+    private static EditorViewModel PendingExportModel(int count, Project? fixture = null)
     {
-        var project = RoundThreeTests.Fixture();
+        var project = fixture ?? RoundThreeTests.Fixture();
         var turns = Enumerable.Range(1, count).Select(number => new AgentTurn($"turn-{number}", AgentTurnKind.Agent,
             DateTimeOffset.UnixEpoch, new("Edit", []), "fixture", "fixture", "", [], AgentTurnState.Pending, [], [], [])).ToArray();
         return new EditorViewModel(count == 0 ? project : project with { AgentThread = new("thread", AgentMode.Propose, turns) });

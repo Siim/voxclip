@@ -1,5 +1,7 @@
+using VoxClip.App.Services;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.Project;
 
 namespace VoxClip.App.ViewModels;
@@ -10,15 +12,35 @@ internal sealed class ExportDialogRouting
 
     internal static IEnumerable<ExportDialogRouting> ForAspects(EditorViewModel model, IReadOnlyList<ExportAspect> aspects,
         string? selectedClip, int scopeIndex, int qualityIndex, bool srt, string folder, string pattern) =>
-        aspects.Select(shape => new ExportDialogRouting(model, selectedClip, scopeIndex, EditorLayout.Frames.ToList().IndexOf(shape),
-            qualityIndex, srt, folder, pattern));
+        aspects.Select(shape =>
+        {
+            var route = new ExportDialogRouting(model, selectedClip, scopeIndex, EditorLayout.Frames.ToList().IndexOf(shape),
+                qualityIndex, srt, folder, pattern);
+            if (aspects.Count > 1)
+            {
+                route.Project = ForBatchAspect(route.Project, shape);
+                route.usesBatchAspect = true;
+            }
+            return route;
+        });
+
+    internal static Project ForBatchAspect(Project project, ExportAspect aspect) => project with
+    {
+        Export = project.Export with { Aspect = aspect },
+        ClipControls = project.ClipControls.Select(controls => controls with { Shape = null })
+            .Where(controls => !controls.IsDefault).ToArray()
+    };
+
+    internal Task RecordAsync(ExportLedger ledger, ExportTarget target, string output, CancellationToken ct, VoiceLabLabelPosition? labelPosition = null) =>
+        ledger.RecordAsync(Project, target, output, ct, labelPosition, usesBatchAspect);
 
     internal static IReadOnlyList<ExportScopeKind> Scopes(string? selectedClip) => selectedClip is null
         ? [ExportScopeKind.AllClips, ExportScopeKind.FullVideo] : [ExportScopeKind.ThisClip, ExportScopeKind.AllClips, ExportScopeKind.FullVideo];
     internal static IReadOnlyList<ExportTarget> SelectedTargets(EditorViewModel model, string? selectedClip, int scopeIndex)
         => ExportSelection.Targets(Scopes(selectedClip)[scopeIndex], selectedClip, model.KeptClips.Select(clip => clip.Id).ToArray());
-    internal Project Project { get; }
+    internal Project Project { get; private set; }
     internal IReadOnlyList<ExportTarget> Targets { get; }
+    private bool usesBatchAspect;
     private readonly EditState? state;
     private readonly IReadOnlyDictionary<string, string> titles;
     private readonly string pattern;
