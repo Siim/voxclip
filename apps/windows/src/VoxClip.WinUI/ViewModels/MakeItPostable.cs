@@ -315,6 +315,7 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
     public string Failure { get; internal set; } = "";
     /// <summary>Progress lines, newest last: "Reading the clip…", "Cutting 6 fillers…", "Voicing 2 fixes…".</summary>
     public List<string> Lines { get; } = [];
+    internal string? RateLimitLine => Lines.LastOrDefault() is { } line && line.StartsWith("Waiting for Claude (rate limited)", StringComparison.Ordinal) ? line : null;
     public ClipAutopilotPlan? Plan { get; internal set; }
     internal bool SeriesColourPending { get; set; }
     /// <summary>What the clip's plan request carried of the picture; null when it went as text only without frames.</summary>

@@ -272,9 +272,8 @@ public sealed partial class EditorPage
         var model = App.Services.Get("llm.model." + chosen.WireId, chosen.DefaultModel);
         var catalog = LlmCatalog.Load(root);
         var service = new ClipAutopilotService(new LlmRunner(App.Services.Keys, catalog, new Redactor()), catalog, root);
-        // Claude Code runs one process per connector: two more lanes plan a series' clips three at once.
         IReadOnlyList<ILlmConnector> lanes = [];
-        if (chosen.Id == ConnectorId.ClaudeCode && request.Mode is ClipAutopilotMode.Clips)
+        if ((chosen.Id is ConnectorId.ClaudeCode or ConnectorId.Codex) && request.Mode is (ClipAutopilotMode.Clips or ClipAutopilotMode.Series))
         {
             var more = new[] { App.Services.Connector(chosen.Id), App.Services.Connector(chosen.Id) };
             if (more.All(lane => !ReferenceEquals(lane, connector)) && !ReferenceEquals(more[0], more[1])) lanes = more;

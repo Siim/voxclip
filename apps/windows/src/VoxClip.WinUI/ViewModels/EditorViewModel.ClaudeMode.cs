@@ -90,8 +90,6 @@ public sealed partial class EditorViewModel
         ClaudeMode.AfterFind = AfterFindAsync(find, ++ClaudeMode.FindRevision);
     }
 
-    private static readonly int[] FindRetrySeconds = [2, 8, 30];
-
     private async Task AfterFindAsync(Task find, int revision)
     {
         await Task.Yield();
@@ -104,9 +102,9 @@ public sealed partial class EditorViewModel
         var retry = false;
         if (ClaudeModeOn && !isLeaving && ClaudeMode.Services is { } services && (story?.Count ?? SuggestedClips.Count) == 0 &&
             services.FindErrorKind?.Invoke() is LlmErrorKind.Network or LlmErrorKind.Timeout or LlmErrorKind.CliNetworkUnreachable &&
-            ClaudeMode.FindRetries < FindRetrySeconds.Length)
+            ClaudeMode.FindRetries < ClipAutopilotService.ConnectorRetrySeconds.Count)
         {
-            var delay = TimeSpan.FromSeconds(FindRetrySeconds[ClaudeMode.FindRetries++]);
+            var delay = TimeSpan.FromSeconds(ClipAutopilotService.ConnectorRetrySeconds[ClaudeMode.FindRetries++]);
             await services.WaitForRetry(delay);
             if (revision != ClaudeMode.FindRevision) return;
             retry = true;
@@ -276,6 +274,7 @@ public sealed partial class EditorViewModel
                     MakeItPhase.Ready => new(run.ClipId, ClaudeModeStepState.Done, $"Clip {number}{title} ready", Duration(run.Seconds)),
                     MakeItPhase.Stopped => new(run.ClipId, ClaudeModeStepState.Note, $"Clip {number} stopped · what was done is kept"),
                     MakeItPhase.Failed => new(run.ClipId, ClaudeModeStepState.Note, $"Clip {number}: {run.Failure}"),
+                    MakeItPhase.Planning when run.RateLimitLine is { } waiting => new(run.ClipId, ClaudeModeStepState.Now, waiting, $"Clip {number}{title}"),
                     _ when ClaudeClipStateFor(run.ClipId) == ClaudeClipState.Waiting => new(run.ClipId, ClaudeModeStepState.Todo, $"Clip {number} waits"),
                     _ => new(run.ClipId, ClaudeModeStepState.Now, $"Clip {number}: " + ClaudeLine(run.Lines.LastOrDefault() ?? "Reading the clip…"),
                         run.Spent > 0 ? MakeItController.Dollars(run.Spent) : "")

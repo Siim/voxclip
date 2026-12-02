@@ -26,6 +26,8 @@ public abstract record ClipAutopilotProgress
     public sealed record Picked(IReadOnlyList<ClipAutopilotMoment> Moments) : ClipAutopilotProgress;
     /// <summary>A clip's plan was sent.</summary>
     public sealed record Planning(int Clip, int Of) : ClipAutopilotProgress;
+    /// <summary>A signed-in CLI plan is waiting before another attempt.</summary>
+    public sealed record WaitingForRateLimit(int Clip, int RetryInSeconds) : ClipAutopilotProgress;
     /// <summary>A clip's plan came back checked.</summary>
     public sealed record Planned(int Clip, int Of) : ClipAutopilotProgress;
     /// <summary>That clip's checked plan, sent the moment it is ready and before <see cref="Planned"/>, while the other clips are still
@@ -47,6 +49,9 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
     public const Effort MomentsEffort = Effort.High;
     /// <summary>Clip plans in flight at once.</summary>
     public const int MaxParallelPlans = 3;
+    /// <summary>Seconds to wait between CLI rate-limit attempts.</summary>
+    public static IReadOnlyList<int> ConnectorRetrySeconds { get; } = Array.AsReadOnly(new[] { 2, 8, 30 });
+    internal Func<TimeSpan, CancellationToken, Task> WaitForSeriesRetry { get; init; } = Task.Delay;
 
     /// <summary>A send and what it was prepared from, so the clip's frames can be added when they arrive.</summary>
     private sealed record Prepared(LlmRequest Request, ClipAutopilotContext Context, ClipAutopilotRequest Input, ConnectorId Connector, ClipAutopilotMomentBrief? Moment);
@@ -205,6 +210,10 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         var next = -1;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var cancelled = false;
+        void Report(ClipAutopilotProgress value)
+        {
+            lock (gate) if (!cancelled) progress?.Invoke(value);
+        }
         async Task Lane(ILlmConnector connector)
         {
             while (true)
@@ -219,7 +228,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 try
                 {
                     var shown = await ShowingAsync(items[item], frames, item, resources, linked.Token).ConfigureAwait(false);
-                    var reply = await SendAsync(shown, connector, model, linked.Token).ConfigureAwait(false);
+                    var reply = await SendSeriesPlanAsync(shown, connector, model, item, items.Count, Report, linked.Token).ConfigureAwait(false);
                     var plan = ClipAutopilotValidator.Plan(reply.Object, shown.Context);
                     var dimFace = ClipAutopilotValidator.DimFace(shown.Context);
                     if (plan is not null && dimFace) plan = plan with { HasDimFace = true };
@@ -256,6 +265,27 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         if (cancelled) throw LlmErrors.Create(LlmErrorKind.Cancelled, "");
         if (plans.All(plan => plan is null) && firstError is not null) throw firstError;
         return (plans, replies.OfType<LlmResult>().ToArray(), failures, dimFaces);
+    }
+
+    private async Task<LlmResult> SendSeriesPlanAsync(Prepared prepared, ILlmConnector connector, string model, int clip, int total,
+        Action<ClipAutopilotProgress> progress, CancellationToken ct)
+    {
+        if (connector.Id is ConnectorId.ClaudeCode or ConnectorId.Codex)
+        {
+            foreach (var seconds in ConnectorRetrySeconds)
+            {
+                try { return await SendAsync(prepared, connector, model, ct).ConfigureAwait(false); }
+                catch (LlmException error) when (error.Error.Kind == LlmErrorKind.RateLimited)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    progress(new ClipAutopilotProgress.WaitingForRateLimit(clip, seconds));
+                    await WaitForSeriesRetry(TimeSpan.FromSeconds(seconds), ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                    progress(new ClipAutopilotProgress.Planning(clip, total));
+                }
+            }
+        }
+        return await SendAsync(prepared, connector, model, ct).ConfigureAwait(false);
     }
 
     private static ClipAutopilotResult Result(ClipAutopilotSeries series, IReadOnlyList<LlmResult> replies, string model, Resources resources)

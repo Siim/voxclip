@@ -354,7 +354,9 @@ public sealed partial class EditorViewModel
             for (var index = 0; index < runs.Length; index++)
             {
                 var run = runs[index];
-                var plan = series!.PlanAtInputIndex(index) ?? series.Plans.FirstOrDefault(plan => spans[index].Contains(plan.StartWord) && spans[index].Contains(plan.EndWord));
+                var offered = request.Moments[index].Parts;
+                var plan = series!.PlanAtInputIndex(index) ?? series.Plans.FirstOrDefault(candidate => candidate.Parts.All(part =>
+                    offered.Any(range => range.StartWord <= part.StartWord && part.EndWord <= range.EndWord)));
                 if (applied.Contains(index))
                 {
                     if (plan is not null && deferredLooks.TryGetValue(index, out var look)) ApplySeriesLook(plan, run, look, lookHistory);
@@ -478,6 +480,8 @@ public sealed partial class EditorViewModel
             case ClipAutopilotProgress.Picked picked: runs[0].Line($"Picked {picked.Moments.Count} {(picked.Moments.Count == 1 ? "moment" : "moments")}…"); break;
             case ClipAutopilotProgress.Planning planning when planning.Clip < runs.Count:
                 runs[planning.Clip].Line(planning.Of > 1 ? $"Reading clip {planning.Clip + 1} of {planning.Of}…" : "Reading the clip…"); break;
+            case ClipAutopilotProgress.WaitingForRateLimit waiting when waiting.Clip < runs.Count:
+                runs[waiting.Clip].Line($"Waiting for Claude (rate limited) · retrying in {waiting.RetryInSeconds} s"); break;
             case ClipAutopilotProgress.Planned planned when planned.Clip < runs.Count:
                 runs[planned.Clip].Line(planned.Of > 1 ? $"Planned clip {planned.Clip + 1} of {planned.Of}." : "Planned."); break;
             case ClipAutopilotProgress.Failed failed when failed.Clip < runs.Count:
@@ -1309,7 +1313,7 @@ public sealed partial class EditorViewModel
     /// <summary>The review's headline: "Ready to post · 0:46 · score 8/10".</summary>
     public string MakeItHeadline(MakeItRun run) => run.Phase switch
     {
-        MakeItPhase.Planning => $"Claude is making {Clips.FirstOrDefault(clip => clip.Id == run.ClipId)?.Title ?? "this clip"} postable…",
+        MakeItPhase.Planning => run.RateLimitLine ?? $"Claude is making {Clips.FirstOrDefault(clip => clip.Id == run.ClipId)?.Title ?? "this clip"} postable…",
         MakeItPhase.Applying => "Applying Claude's decisions…",
         MakeItPhase.Stopped => "Stopped · what was done is kept",
         MakeItPhase.Failed => "Nothing was changed",

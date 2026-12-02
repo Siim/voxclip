@@ -701,6 +701,38 @@ public sealed class ClipAutopilotTests
         return new(ConnectorId.Ollama, (request, model, ct) => Task.FromResult(new RawCompletion(queue.Count == 0 ? "" : queue.Dequeue(), null, model, new StopKind.Complete(), null, null)));
     }
 
+    [Theory]
+    [InlineData(ConnectorId.ClaudeCode)]
+    [InlineData(ConnectorId.Codex)]
+    public async Task SeriesRetriesRateLimitedCliPlansAndReportsExhaustedClips(ConnectorId id)
+    {
+        var good = Sendable(Reply("valid-clip")).AsObject();
+        good["parts"] = new JsonArray(new JsonObject { ["startWord"] = 7, ["endWord"] = 29 });
+        var connector = new ScriptedConnector(id, (request, model, _) =>
+        {
+            if (request.Instruction.Contains("word 0 to word 6", StringComparison.Ordinal))
+                throw LlmErrors.Create(LlmErrorKind.RateLimited, "Rate-limited test fixture");
+            return Task.FromResult(new RawCompletion(good.ToJsonString(), null, model, new StopKind.Complete(), null, null));
+        });
+        var events = new List<ClipAutopilotProgress>();
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null))
+        {
+            Moments = [ClipAutopilotMoment.Found(new(0, 6), "First", "First idea", 9),
+                ClipAutopilotMoment.Found(new(7, 29), "Second", "Second idea", 8)]
+        };
+        var delays = new List<TimeSpan>();
+        var service = new ClipAutopilotService(new LlmRunner(new MemoryKeys(null), AiTestSupport.Catalog(), new Redactor()), AiTestSupport.Catalog(), Root)
+        {
+            WaitForSeriesRetry = (delay, ct) => { ct.ThrowIfCancellationRequested(); delays.Add(delay); return Task.CompletedTask; }
+        };
+        var result = await service.PlanAsync(input, connector, "fixture", progress: events.Add, ct: TestContext.Current.CancellationToken);
+        Assert.Equal(4, events.OfType<ClipAutopilotProgress.Planning>().Count(progress => progress.Clip == 0));
+        Assert.Equal([2d, 8d, 30d], delays.Select(delay => delay.TotalSeconds));
+        Assert.Equal([(0, 2), (0, 8), (0, 30)], events.OfType<ClipAutopilotProgress.WaitingForRateLimit>().Select(waiting => (waiting.Clip, waiting.RetryInSeconds)));
+        Assert.Equal(0, Assert.Single(events.OfType<ClipAutopilotProgress.Failed>()).Clip);
+        Assert.Equal(7, Assert.Single(result.Series.Plans).StartWord);
+    }
+
     [Fact]
     public async Task ServicePlansThroughTheRunnerAndChecksTheReply()
     {
