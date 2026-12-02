@@ -349,16 +349,14 @@ extension EditorModel {
 
     /// Why ✦ Ask Claude can't ask about the range or words, or nil.
     var timelineAskClaudeReason: String? {
-        guard capabilities.edit else { return Self.timelineNotReadyReason }
-        guard canAskClaude else { return "Choose an AI connector in Settings \u{203A} AI." }
         if timelineRange != nil { return askClaude.timeRange == nil ? "Mark at least 0.1 s to ask Claude." : nil }
         return askClaudeWordSelection == nil && timelineAskClaudeTimeRange == nil ? Self.timelineRangeHint : nil
     }
 
-    func askClaudeOnTimelineRange() {
+    func askClaudeOnTimelineRange(inChat: Bool = true) {
         guard timelineAskClaudeReason == nil else { return }
-        if let range = timelineAskClaudeTimeRange { openAskClaude(AskClaudeSelection(scope: .time(range), clipID: activeClip?.id)) }
-        else { openAskClaudeOnSelection() }
+        if let range = timelineAskClaudeTimeRange { openAskClaude(AskClaudeSelection(scope: .time(range), clipID: activeClip?.id), inChat: inChat) }
+        else { openAskClaudeOnSelection(inChat: inChat) }
     }
 
     /// Why Add title can't run over the range, or nil.

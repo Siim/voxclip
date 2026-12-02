@@ -95,7 +95,7 @@ private actor AskFixtureConnector: LLMConnector {
         defer { editor.close() }
         select(editor, 2...5)
         #expect(editor.canAskClaude && editor.askClaudeWordSelection == AskClaudeSelection(scope: .words(2...5), clipID: nil))
-        editor.openAskClaudeOnSelection()
+        editor.openAskClaudeOnSelection(inChat: false)
         #expect(editor.askClaude.selection != nil && editor.askClaude.label.hasPrefix("\u{201C}"))
         #expect(PanelJob.available(in: editor).contains(.askClaude) && shell.panelJob(for: editor) == .askClaude)
         #expect(editor.askClaudeCostLine == "Free on your Claude plan")
@@ -120,7 +120,7 @@ private actor AskFixtureConnector: LLMConnector {
         let (shell, editor, fake, undo) = try await open(reply: try Self.reply(ops))
         defer { editor.close() }
         select(editor, 2...5)
-        editor.openAskClaudeOnSelection()
+        editor.openAskClaudeOnSelection(inChat: false)
         editor.askClaude.text = "bleep the swear, add a title and a pop"
         let before = editor.project
         undo.beginUndoGrouping()
@@ -178,7 +178,7 @@ private actor AskFixtureConnector: LLMConnector {
         let plainRequest = try await editor.renderRequest(target: .fullEdit)
         let plainFingerprint = try ExportFingerprint.value(editor.project, target: .fullEdit)
         select(editor, 2...5)
-        editor.openAskClaudeOnSelection()
+        editor.openAskClaudeOnSelection(inChat: false)
         editor.askClaude.text = "translate these captions to Spanish"
         undo.beginUndoGrouping(); editor.sendAskClaude(); await editor.askClaude.task?.value; undo.endUndoGrouping()
         let run = try #require(editor.askClaude.run, "\(editor.askClaude.error ?? "no error")")
@@ -222,7 +222,7 @@ private actor AskFixtureConnector: LLMConnector {
         defer { editor.close() }
         let clip = try #require(editor.project.edits.clips.first)
         shell.choose(.clip(clip.id), byClick: false)
-        editor.openAskClaude(clip: clip.id)
+        editor.openAskClaude(clip: clip.id, inChat: false)
         editor.askClaude.text = "play this clip a bit faster"
         undo.beginUndoGrouping(); editor.sendAskClaude(); await editor.askClaude.task?.value; undo.endUndoGrouping()
         let run = try #require(editor.askClaude.run, "\(editor.askClaude.error ?? "no error")")
@@ -255,7 +255,7 @@ private actor AskFixtureConnector: LLMConnector {
         shell.choose(.clip(clip.id), byClick: false)
         let first = try #require(editor.index(clip.startWordId))
         select(editor, (first + 2)...(first + 4))
-        editor.openAskClaudeOnSelection()
+        editor.openAskClaudeOnSelection(inChat: false)
         #expect(editor.askClaude.selection?.clipID == clip.id)
         editor.askClaude.text = "slow this bit down"
         undo.beginUndoGrouping(); editor.sendAskClaude(); await editor.askClaude.task?.value; undo.endUndoGrouping()
@@ -278,7 +278,7 @@ private actor AskFixtureConnector: LLMConnector {
         let (_, editor, _, undo) = try await open(reply: try Self.reply(ops))
         defer { editor.close() }
         select(editor, 2...8)
-        editor.openAskClaudeOnSelection()
+        editor.openAskClaudeOnSelection(inChat: false)
         editor.askClaude.text = "title and blur"
         undo.beginUndoGrouping(); editor.sendAskClaude(); await editor.askClaude.task?.value; undo.endUndoGrouping()
         let run = try #require(editor.askClaude.run)
@@ -306,7 +306,7 @@ private actor AskFixtureConnector: LLMConnector {
         let (shell, editor, _, undo) = try await open(reply: try Self.reply(ops))
         defer { editor.close() }
         select(editor, 2...8)
-        editor.openAskClaudeOnSelection()
+        editor.openAskClaudeOnSelection(inChat: false)
         editor.askClaude.text = "Add a title"
         undo.beginUndoGrouping(); editor.sendAskClaude(); await editor.askClaude.task?.value; undo.endUndoGrouping()
         let effect = try #require(editor.project.clipEffects.first)
@@ -327,12 +327,12 @@ private actor AskFixtureConnector: LLMConnector {
         defer { editor.close() }
         let words = editor.words
         editor.askClaude.timeRange = words[1].start...words[6].end
-        editor.openAskClaudeOnTimeRange()
+        editor.openAskClaudeOnTimeRange(inChat: false)
         guard case .time(let range)? = editor.askClaude.selection?.scope else { Issue.record("No time range"); return }
         #expect(range.lowerBound == words[1].start && editor.askClaude.label.contains("\u{2013}"))
         let clip = try #require(editor.project.edits.clips.first)
         shell.choose(.clip(clip.id), byClick: false)
-        editor.openAskClaude(clip: clip.id)
+        editor.openAskClaude(clip: clip.id, inChat: false)
         #expect(editor.askClaude.selection == AskClaudeSelection(scope: .clip(clip.id), clipID: clip.id))
         #expect(editor.askClaude.label == "Clip \(editor.clipNumber(clip.id) ?? 0)")
     }
@@ -345,7 +345,7 @@ private actor AskFixtureConnector: LLMConnector {
         editor.selectedWordIDs = []; editor.selectedPauseIDs = [pause.id]
         #expect(editor.timelineRange == nil && editor.askClaudeWordSelection == nil)
         #expect(editor.timelineAskClaudeTimeRange == pause.start...pause.end && editor.timelineAskClaudeReason == nil)
-        editor.askClaudeOnTimelineRange()
+        editor.askClaudeOnTimelineRange(inChat: false)
         guard case .time(let range)? = editor.askClaude.selection?.scope else { Issue.record("No time range"); return }
         #expect(range == pause.start...pause.end)
         // Words are asked about as words, not as time.
@@ -359,7 +359,7 @@ private actor AskFixtureConnector: LLMConnector {
         editor.app.set("llm.connector", .string(""))
         select(editor, 2...5)
         #expect(!editor.canAskClaude)
-        editor.openAskClaudeOnSelection()
+        editor.openAskClaudeOnSelection(inChat: false)
         #expect(editor.askClaude.selection == nil)
     }
 

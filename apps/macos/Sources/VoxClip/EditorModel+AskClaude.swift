@@ -87,7 +87,22 @@ extension EditorModel {
     }
 
     /// Opens the inline field on `selection` in the right panel (no pop-up). Nothing is sent until ↵.
-    func openAskClaude(_ selection: AskClaudeSelection) {
+    func openAskClaude(_ selection: AskClaudeSelection, inChat: Bool = true) {
+        if inChat {
+            guard let scope = try? AskClaudeScope.resolve(selection, in: project) else { return }
+            let clock = ProjectClock.build(project)
+            if scope.isClip, let id = scope.clipID {
+                agentChat.attach(.init(kind: .clip, clipId: id))
+            } else if let span = scope.words, let words = project.transcript?.words {
+                let first = words[span.lowerBound].id
+                agentChat.attach(.init(kind: .words, clipId: scope.clipID, sourceKey: clock.region(of: first)?.key,
+                                       startWordId: first, endWordId: words[span.upperBound].id))
+            } else if let recording = clock.region(at: Int(scope.start * Double(clock.sampleRate))) {
+                agentChat.attach(.init(kind: .recording, sourceKey: recording.key))
+            }
+            app.shell.showChatComposer(for: self)
+            return
+        }
         guard canAskClaude, let scope = try? AskClaudeScope.resolve(selection, in: project) else { return }
         askClaude.selection = selection
         askClaude.label = askClaudeLabel(scope)
@@ -116,11 +131,15 @@ extension EditorModel {
         return rewriteStripItems.filter { $0.isDefault || quick.contains($0.id) }
     }
 
-    func openAskClaudeOnSelection() { if let selection = askClaudeWordSelection { openAskClaude(selection) } }
-    func openAskClaude(clip id: String) { openAskClaude(AskClaudeSelection(scope: .clip(id), clipID: id)) }
-    func openAskClaudeOnTimeRange() {
+    func openAskClaudeOnSelection(inChat: Bool = true) {
+        if let selection = askClaudeWordSelection { openAskClaude(selection, inChat: inChat) }
+    }
+    func openAskClaude(clip id: String, inChat: Bool = true) {
+        openAskClaude(AskClaudeSelection(scope: .clip(id), clipID: id), inChat: inChat)
+    }
+    func openAskClaudeOnTimeRange(inChat: Bool = true) {
         guard let range = askClaude.timeRange else { return }
-        openAskClaude(AskClaudeSelection(scope: .time(range), clipID: activeClip?.id))
+        openAskClaude(AskClaudeSelection(scope: .time(range), clipID: activeClip?.id), inChat: inChat)
     }
 
     /// "“the invoice for March…”", "Clip 2" or "0:12–0:15".

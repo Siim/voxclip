@@ -144,6 +144,13 @@ extension WorkspaceShell {
         return model.panelTask?.job ?? .chat
     }
     /// The timeline can be the only visible pane. Reveal the inspector on the same window.
+    func showChatComposer(for model: EditorModel, includeSelection: Bool = false) {
+        choosePanelJob(.chat, for: model)
+        fitColumns()
+        if !viewerShown { toggleViewer() }
+        model.agentChat.focusComposer(includeSelection: includeSelection)
+    }
+
     func showMusic(for model: EditorModel) {
         if !viewerShown { toggleViewer() }
         choosePanelJob(.music, for: model)

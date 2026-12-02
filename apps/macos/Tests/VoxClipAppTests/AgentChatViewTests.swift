@@ -51,6 +51,21 @@ import VoxClipTestSupport
         #expect(!editor.document.isDocumentEdited)
     }
 
+    @Test func askClaudeOpensChatWithTheSelectionRatherThanTheLegacyPanel() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let clip = try #require(editor.project.edits.clips.first)
+        editor.openAskClaude(clip: clip.id)
+        #expect(editor.app.shell.panelJob(for: editor) == .chat && !editor.askClaude.inView)
+        #expect(editor.agentChat.attachments == [.init(kind: .clip, clipId: clip.id)])
+        #expect(editor.agentChat.focusRevision == 1)
+        let first = try #require(editor.project.transcript?.words.first)
+        editor.openAskClaude(.init(scope: .words(0...0), clipID: nil))
+        editor.openAskClaude(.init(scope: .time(first.start...max(first.end, first.start + 0.1)), clipID: nil))
+        #expect(editor.agentChat.attachments.contains { $0.kind == .words && $0.startWordId == first.id })
+        #expect(editor.agentChat.focusRevision == 3)
+    }
+
     @Test func aChipMakesARealTurnThatCanBeKeptAndUndone() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14), proposal("Follow-up", word: 9)])]))
         defer { editor.close() }

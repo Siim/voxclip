@@ -64,7 +64,7 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
             if editWord != nil {
                 addRecordingPartButton
                 Menu {
-                    if model.canAskClaude, model.askClaudeWordSelection != nil {
+                    if model.askClaudeWordSelection != nil {
                         Button("Ask Claude") { askClaude() }
                     }
                     Button("Make Clip") { makeClip() }
@@ -92,9 +92,9 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
         !model.selectedWordIDs.isDisjoint(with: model.cutWordIDs) || !model.selectedPauseIDs.isDisjoint(with: model.cutPauseIDs)
     }
     @ViewBuilder private var rangeActions: some View {
-        if model.canAskClaude, model.askClaudeWordSelection != nil {
+        if model.askClaudeWordSelection != nil {
             Button { askClaude() } label: { label("\u{2726} Ask Claude", "") }
-                .help("Ask Claude to censor, add an overlay or change timing on these words")
+                .help("Open Chat with these words attached")
                 .accessibilityLabel("Ask Claude")
                 .accessibilityIdentifier("voxclip.selectionBar.askClaude")
             Divider().frame(height: 18)

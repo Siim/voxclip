@@ -98,7 +98,7 @@ extension DebugRewriteSmoke {
 
         // 1. Select the words, then the selection bar's ✦ Ask Claude.
         editor.selectedWordIDs = Set(editor.words[words].map(\.id))
-        editor.openAskClaudeOnSelection()
+        editor.openAskClaudeOnSelection(inChat: false)
         await record("select words \(words.lowerBound)\u{2013}\(words.upperBound), click [\u{2726} Ask Claude]", [
             Check(invariant: "A1", passed: editor.askClaude.isOpen && editor.askClaude.inView,
                   detail: "the inline field opens in the right panel: \(editor.askClaude.label)"),
