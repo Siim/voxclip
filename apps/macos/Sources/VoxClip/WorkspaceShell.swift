@@ -204,6 +204,7 @@ enum SidebarItem: Hashable {
 
     /// No project is open.
     var isHome: Bool { document == nil }
+    var showsStartScreen: Bool { isHome && cardImport.folder == nil }
     /// The detail area shows Home: no project is open, or the Home row or a Recent row
     /// is selected.
     var showsHome: Bool { document == nil || selection.showsHome }

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using VoxClip.App.Services;
@@ -17,6 +18,95 @@ public sealed record AiCallout(string Title, string Message, string Action);
 /// <summary>UI-thread recent-project mirror and the Home grid's search and sort; design §7 (ADR-R29).</summary>
 public sealed class HomeViewModel : ObservableObject
 {
+    private bool isImporting;
+    public bool IsImporting
+    {
+        get => isImporting;
+        set
+        {
+            if (!SetProperty(ref isImporting, value)) return;
+            NotifyFileActions();
+            OnPropertyChanged(nameof(ShowsStartImportProgress));
+            NotifyDropPrompt();
+        }
+    }
+    public bool CanChooseStartFile => !IsImporting && !HasStagedCardImport;
+    public bool ShowsStartImportProgress => ShowsStartScreen && IsImporting;
+    public string StartImportMessage => IsImporting && IsFileDragOver
+        ? "Importing video… Wait or cancel before dropping another video or folder."
+        : "Importing video…";
+
+    private static readonly AiCallout notConfigured = new("Find clips with AI isn't set up yet.", "You can still make clips by hand.", "Set up AI…");
+    private AiCallout? connectorCallout;
+    private bool connectorReady;
+    public bool ShowsAiCallout => CurrentAiCallout is not null;
+    public AiCallout? CurrentAiCallout => connectorCallout ?? (ShowsStartScreen && !connectorReady ? notConfigured : null);
+    public string ClaudeStatus => connectorReady ? "Connected" : "Connect to enable";
+
+    public void UpdateConnector(string? label, string? group, ConnectorStatus? status)
+    {
+        connectorCallout = Callout(label, group, status);
+        connectorReady = !string.IsNullOrEmpty(label) && status is ConnectorStatus.Ready;
+        OnPropertyChanged(nameof(ClaudeStatus));
+        NotifyAiCallout();
+    }
+
+    private void NotifyAiCallout()
+    {
+        OnPropertyChanged(nameof(CurrentAiCallout));
+        OnPropertyChanged(nameof(ShowsAiCallout));
+    }
+
+    public string StartHeadline => "Drop a video. Get a postable clip.";
+    public string StartPromise => "Claude chooses the format. You keep control of the cut.";
+    public string StartOpenLabel => "Open Project…";
+    public string StartImportLabel => "Import Video…";
+    public bool ShowsStartScreen => !HasOpenProject && !HasStagedCardImport;
+    public bool ShowsDropBar => !ShowsStartScreen;
+    private bool isFileDragOver;
+    public bool IsFileDragOver { get => isFileDragOver; set { if (SetProperty(ref isFileDragOver, value)) NotifyDropPrompt(); } }
+    public bool IsSourceDropTarget => ShowsStartScreen && IsFileDragOver && !IsImporting;
+    public string SourceDropTitle => IsSourceDropTarget ? "Drop your source video" : "Drop your video here";
+    public string SourceDropDetail => (IsSourceDropTarget ? "Import the take" : "Drop a video or folder") + " · MP4, MOV, M4V, MKV, WEBM";
+
+    private bool hasOpenProject;
+    public bool HasOpenProject { get => hasOpenProject; set { if (SetProperty(ref hasOpenProject, value)) NotifyStartScreen(); } }
+    private bool hasStagedCardImport;
+    public bool HasStagedCardImport
+    {
+        get => hasStagedCardImport;
+        set
+        {
+            if (!SetProperty(ref hasStagedCardImport, value)) return;
+            NotifyFileActions();
+            NotifyStartScreen();
+        }
+    }
+
+    private void NotifyFileActions()
+    {
+        OnPropertyChanged(nameof(CanChooseStartFile));
+        foreach (var row in RecentProjects) row.CanOpen = CanChooseStartFile;
+    }
+
+    private void NotifyStartScreen()
+    {
+        OnPropertyChanged(nameof(ShowsStartScreen));
+        OnPropertyChanged(nameof(ShowsStartImportProgress));
+        OnPropertyChanged(nameof(ShowsDropBar));
+        NotifyDropPrompt();
+        NotifyAiCallout();
+        Filter();
+    }
+
+    private void NotifyDropPrompt()
+    {
+        OnPropertyChanged(nameof(IsSourceDropTarget));
+        OnPropertyChanged(nameof(SourceDropTitle));
+        OnPropertyChanged(nameof(SourceDropDetail));
+        OnPropertyChanged(nameof(StartImportMessage));
+    }
+
     /// <summary>Every recent project, newest first; the sidebar's Recent rows read this list.</summary>
     public ObservableCollection<RecentProject> RecentProjects { get; } = [];
     /// <summary>The grid: <see cref="RecentProjects"/> filtered by <see cref="Query"/> and ordered by <see cref="Sort"/>.</summary>
@@ -26,14 +116,45 @@ public sealed class HomeViewModel : ObservableObject
     private RecentSort sort;
     public RecentSort Sort { get => sort; set { if (SetProperty(ref sort, value)) { OnPropertyChanged(nameof(SortLabel)); Filter(); } } }
     public string SortLabel => Sort == RecentSort.Name ? "Name" : "Last opened";
-    /// <summary>No project yet: Home shows the first-run hero instead of the drop bar and grid.</summary>
+    /// <summary>There are no recent projects in the local list.</summary>
     public bool IsFirstRun => RecentProjects.Count == 0;
     public bool HasProjects => RecentProjects.Count > 0;
+    public bool ShowsRecentSection => ShowsStartScreen || HasProjects;
+    public bool ShowsStartEmptyRecents => ShowsStartScreen && IsFirstRun;
+    public string RecentProjectCountLabel => RecentProjects.Count switch
+    {
+        0 => "On this PC",
+        1 => "1 project on this PC",
+        var count => $"{count} projects on this PC",
+    };
     /// <summary>"No projects match “{query}”." while a search hides every card.</summary>
     public string NoMatch => HasProjects && Shown.Count == 0 && Query.Trim().Length > 0 ? $"No projects match “{Query.Trim()}”." : "";
     public bool HasNoMatch => NoMatch.Length > 0;
 
-    public HomeViewModel() => RecentProjects.CollectionChanged += (_, _) => Filter();
+    private readonly HashSet<RecentProject> observedProjects = [];
+
+    public HomeViewModel() => RecentProjects.CollectionChanged += (_, _) => UpdateRecentProjects();
+
+    private void UpdateRecentProjects()
+    {
+        foreach (var row in observedProjects.Except(RecentProjects).ToArray())
+        {
+            row.PropertyChanged -= RecentProjectChanged;
+            observedProjects.Remove(row);
+        }
+        foreach (var row in RecentProjects)
+        {
+            if (!observedProjects.Add(row)) continue;
+            row.CanOpen = CanChooseStartFile;
+            row.PropertyChanged += RecentProjectChanged;
+        }
+        Filter();
+    }
+
+    private void RecentProjectChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(RecentProject.Title)) Filter();
+    }
 
     /// <summary>Rebuild <see cref="Shown"/> with minimal moves, so focus and the GridView's containers survive typing.</summary>
     public void Filter()
@@ -41,6 +162,7 @@ public sealed class HomeViewModel : ObservableObject
         var needle = Query.Trim();
         IEnumerable<RecentProject> matching = RecentProjects.Where(project => needle.Length == 0 || project.Title.Contains(needle, StringComparison.CurrentCultureIgnoreCase));
         if (Sort == RecentSort.Name) matching = matching.OrderBy(project => project.Title, StringComparer.CurrentCultureIgnoreCase);
+        if (ShowsStartScreen) matching = matching.Take(4);
         var wanted = matching.ToList();
         for (var index = Shown.Count - 1; index >= 0; index--)
             if (!wanted.Contains(Shown[index])) Shown.RemoveAt(index);
@@ -52,6 +174,9 @@ public sealed class HomeViewModel : ObservableObject
         }
         OnPropertyChanged(nameof(IsFirstRun));
         OnPropertyChanged(nameof(HasProjects));
+        OnPropertyChanged(nameof(ShowsRecentSection));
+        OnPropertyChanged(nameof(ShowsStartEmptyRecents));
+        OnPropertyChanged(nameof(RecentProjectCountLabel));
         OnPropertyChanged(nameof(NoMatch));
         OnPropertyChanged(nameof(HasNoMatch));
     }
@@ -61,24 +186,23 @@ public sealed class HomeViewModel : ObservableObject
     public static string ConnectorSettings(string connector, Func<string, string?> raw) =>
         string.Join('\n', new[] { "llm.connector", "llm.baseUrl." + connector, "llm.cliPath." + connector, "llm.cloudConsent." + connector }.Select(key => key + "=" + raw(key)));
 
-    /// <summary>Whether Home looks at the connector again as it is shown: when a check is owed (its settings changed, or the
-    /// last check was cancelled) or a minute after the last one, and never while one is running.</summary>
-    public static bool ConnectorCheckDue(bool owed, bool running, DateTime checkedAt, DateTime now) =>
-        !running && (owed || now - checkedAt > TimeSpan.FromMinutes(1));
+    /// <summary>Whether Home rereads the cached status on activation, when a check is owed, or after a minute.</summary>
+    public static bool ConnectorCheckDue(bool owed, bool running, DateTime checkedAt, DateTime now, bool activated = false) =>
+        !running && (activated || owed || now - checkedAt > TimeSpan.FromMinutes(1));
 
     /// <summary>The AI callout for the chosen connector (delta §7); null when Find clips with AI can run. The label is the
     /// connector's name in copy (<see cref="ClipCallouts.ConnectorName"/>).</summary>
     public static AiCallout? Callout(string? connectorLabel, string? group, ConnectorStatus? status)
     {
         const string byHand = "You can still make clips by hand.";
-        if (string.IsNullOrEmpty(connectorLabel)) return new("Find clips with AI isn't set up yet.", byHand, "Set up AI…");
+        if (string.IsNullOrEmpty(connectorLabel)) return notConfigured;
         return status switch
         {
             ConnectorStatus.Ready or null => null,
             ConnectorStatus.CliSignedOut => new($"{connectorLabel} isn't signed in, so Find clips with AI can't run.", byHand, "Sign-in help"),
             ConnectorStatus.NeedsKey => new($"Add your {connectorLabel} key to use Find clips with AI.", byHand, "Set up AI…"),
             ConnectorStatus.NotRunning when group == "local" => new($"{connectorLabel} isn't running, so Find clips with AI can't run.", "", "Check again"),
-            _ => new("Find clips with AI isn't set up yet.", byHand, "Set up AI…")
+            _ => notConfigured
         };
     }
 }
@@ -87,6 +211,8 @@ public sealed class HomeViewModel : ObservableObject
 public sealed class RecentProject(string path, string name) : ObservableObject
 {
     public string Path { get; } = path;
+    private bool canOpen = true;
+    public bool CanOpen { get => canOpen; internal set => SetProperty(ref canOpen, value); }
     /// <summary>The file name without its extension, shown until the project's own title loads.</summary>
     public string Name { get; } = name;
     /// <summary>The GridView and NavigationView items read their accessible name from here.</summary>
@@ -176,8 +302,7 @@ public sealed class RecentProject(string path, string name) : ObservableObject
         missing = missingVideo;
         audioOnly = project.Media.Source.Video is null;
         card = captionCard;
-        title = string.IsNullOrWhiteSpace(project.Title) ? Name : project.Title.Trim();
-        OnPropertyChanged(nameof(Title));
+        SetProperty(ref title, string.IsNullOrWhiteSpace(project.Title) ? Name : project.Title.Trim(), nameof(Title));
         OnPropertyChanged(nameof(IsLoaded));
         OnPropertyChanged(nameof(Unreadable));
         Changed();
