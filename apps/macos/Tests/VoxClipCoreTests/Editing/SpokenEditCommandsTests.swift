@@ -2,6 +2,28 @@ import Testing
 @testable import VoxClipCore
 
 @Suite struct SpokenEditCommandsTests {
+    private struct Vector: Decodable {
+        struct Word: Decodable { let id: String; let text: String }
+        let name: String
+        let words: [Word]
+        let alreadyCut: Set<String>?
+        let commandCount: Int
+        let cutWordIds: Set<String>
+    }
+
+    @Test func sharedVectors() throws {
+        let vectors = try FixtureLoader.decode([Vector].self, at: "fixtures/editing/spoken-commands/vectors.json")
+        #expect(!vectors.isEmpty)
+        for vector in vectors {
+            let words = vector.words.enumerated().map { index, word in
+                TimedWord(id: word.id, text: word.text, start: Double(index), end: Double(index + 1))
+            }
+            let proposal = SpokenEditCommands.propose(words: words, alreadyCut: vector.alreadyCut ?? [])
+            #expect(proposal.commandCount == vector.commandCount, "\(vector.name)")
+            #expect(proposal.cutWordIds == vector.cutWordIds, "\(vector.name)")
+        }
+    }
+
     @Test func restartCutsOnlyTheImmediateAttempt() {
         let words = timedWords("Welcome back. Bright lanterns sputtered. CUT, THIS! Bright lanterns glowed.")
         let proposal = SpokenEditCommands.propose(words: words)

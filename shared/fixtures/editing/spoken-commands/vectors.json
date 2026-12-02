@@ -1,0 +1,90 @@
+[
+  {
+    "name": "cut this and repeat an attempt after a complete sentence",
+    "words": [
+      { "id": "w0", "text": "Welcome." },
+      { "id": "w1", "text": "Copper" }, { "id": "w2", "text": "lanterns" }, { "id": "w3", "text": "faded.”" },
+      { "id": "w4", "text": "CUT," }, { "id": "w5", "text": "this!" },
+      { "id": "w6", "text": "Copper" }, { "id": "w7", "text": "lanterns" }, { "id": "w8", "text": "gleamed." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["w1", "w2", "w3", "w4", "w5"]
+  },
+  {
+    "name": "cut that with no match in the very next sentence",
+    "words": [
+      { "id": "a", "text": "Copper" }, { "id": "b", "text": "lanterns." },
+      { "id": "c", "text": "Cut" }, { "id": "d", "text": "that." },
+      { "id": "e", "text": "Anyway." }, { "id": "f", "text": "Copper" }, { "id": "g", "text": "lanterns." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["c", "d"]
+  },
+  {
+    "name": "cut this again is one longest match at transcript start",
+    "words": [
+      { "id": "a", "text": "“Cut" }, { "id": "b", "text": "this," }, { "id": "c", "text": "again.”" },
+      { "id": "d", "text": "Ready." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["a", "b", "c"]
+  },
+  {
+    "name": "scratch that counts one repeated content word only once",
+    "words": [
+      { "id": "a", "text": "Marble" }, { "id": "b", "text": "marble." }, { "id": "c", "text": "Scratch" },
+      { "id": "d", "text": "that." }, { "id": "e", "text": "Marble" }, { "id": "f", "text": "marble." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["c", "d"]
+  },
+  {
+    "name": "let me redo that includes all four words",
+    "words": [
+      { "id": "a", "text": "Let" }, { "id": "b", "text": "me" }, { "id": "c", "text": "redo" },
+      { "id": "d", "text": "that." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["a", "b", "c", "d"]
+  },
+  {
+    "name": "start again and scratch that in a row do not cross a command",
+    "words": [
+      { "id": "a", "text": "Paper" }, { "id": "b", "text": "kites" }, { "id": "c", "text": "Start" },
+      { "id": "d", "text": "again." }, { "id": "e", "text": "Scratch" }, { "id": "f", "text": "that." },
+      { "id": "g", "text": "Paper" }, { "id": "h", "text": "kites" }, { "id": "i", "text": "flew." }
+    ],
+    "commandCount": 2,
+    "cutWordIds": ["c", "d", "e", "f"]
+  },
+  {
+    "name": "Estonian phrase and single word ignoring case and punctuation",
+    "words": [
+      { "id": "a", "text": "LÕIKA" }, { "id": "b", "text": "see" }, { "id": "c", "text": "välja!" },
+      { "id": "d", "text": "Uuesti…" }
+    ],
+    "commandCount": 2,
+    "cutWordIds": ["a", "b", "c", "d"]
+  },
+  {
+    "name": "ordinary cut is not a command and substrings do not match",
+    "words": [
+      { "id": "a", "text": "We" }, { "id": "b", "text": "cut" }, { "id": "c", "text": "costs." },
+      { "id": "d", "text": "Don't" }, { "id": "e", "text": "shortcut" }, { "id": "f", "text": "this." }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "already cut content cannot complete a restart or command",
+    "words": [
+      { "id": "a", "text": "Paper" }, { "id": "b", "text": "kites." },
+      { "id": "c", "text": "Cut" }, { "id": "d", "text": "this." },
+      { "id": "e", "text": "Paper" }, { "id": "f", "text": "kites." },
+      { "id": "g", "text": "Start" }, { "id": "h", "text": "again." }
+    ],
+    "alreadyCut": ["e", "h"],
+    "commandCount": 1,
+    "cutWordIds": ["c", "d"]
+  }
+]
