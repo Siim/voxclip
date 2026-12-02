@@ -176,7 +176,7 @@ public sealed class ClipAutopilotTests
     public void PromptFileFillsItsLimitsAndEveryFixturePinsIt()
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
-        Assert.Equal(14, prompt.PromptVersion);
+        Assert.Equal(15, prompt.PromptVersion);
         foreach (var system in new[] { prompt.System, prompt.MomentsSystem })
         {
             Assert.DoesNotContain("{", system, StringComparison.Ordinal);
@@ -672,7 +672,7 @@ public sealed class ClipAutopilotTests
         var stub = Stub("not json", Sendable(Reply("overlaps")).ToJsonString());
         var result = await Service().PlanAsync(new(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture", ct: TestContext.Current.CancellationToken);
         Assert.Equal((1, 2), (result.Plan!.Rewrites.Count, result.Plan.Cuts.Count));
-        Assert.Equal((14, 64), (result.PromptVersion, result.PromptSha256.Length));
+        Assert.Equal((15, 64), (result.PromptVersion, result.PromptSha256.Length));
         Assert.Equal(2, stub.Requests.Count);
         Assert.All(stub.Requests, request => Assert.Equal((Effort.XHigh, LlmFeature.ClipAutopilot), (request.Effort!.Value, request.Feature)));
         Assert.Contains("Your previous reply was not valid JSON", stub.Requests[1].Instruction, StringComparison.Ordinal);
@@ -732,7 +732,7 @@ public sealed class ClipAutopilotTests
     }
 
     [Fact]
-    public void OneRecordingKeepsVersion12RequestBytes()
+    public void OneRecordingKeepsVersion12RequestBytesApartFromStoryFirstRules()
     {
         var temporary = Directory.CreateTempSubdirectory("voxclip-autopilot-v12-");
         try
@@ -745,9 +745,11 @@ public sealed class ClipAutopilotTests
                     File.Copy(source, destination);
                 }
             var path = Path.Combine(temporary.FullName, ClipAutopilotPrompt.Path);
+            const string storyFirstRules = "\n- When the take has one through-line spread over minutes, the first clip is a story of its strongest beats, in the order that lands best. Bookend when the opening tension pays off later.\n- Prefer one strong story to five single stretches that each hold a fragment of it.";
             var version12 = string.Join('\n', File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Where(line =>
                 !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)))
-                .Replace("\"promptVersion\": 14", "\"promptVersion\": 12", StringComparison.Ordinal);
+                .Replace("\"promptVersion\": 15", "\"promptVersion\": 12", StringComparison.Ordinal)
+                .Replace(storyFirstRules.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal);
             File.WriteAllText(path, version12);
             Assert.Equal("e4389159e11d5b47d5d3dd553dea12bc85637f8a493248d904641c89ec3b8ab3", ClipAutopilotPrompt.Load(temporary.FullName).Sha256);
             var catalog = AiTestSupport.Catalog();
@@ -760,8 +762,9 @@ public sealed class ClipAutopilotTests
             foreach (var mode in modes)
             {
                 var input = new ClipAutopilotRequest(transcript, project.Edits, mode);
+                var after = current.Request(input, ConnectorId.ClaudeCode);
                 Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(old.Request(input, ConnectorId.ClaudeCode)),
-                    JsonSerializer.SerializeToUtf8Bytes(current.Request(input, ConnectorId.ClaudeCode)));
+                    JsonSerializer.SerializeToUtf8Bytes(after with { System = after.System.Replace(storyFirstRules, "", StringComparison.Ordinal) }));
             }
         }
         finally { temporary.Delete(recursive: true); }
