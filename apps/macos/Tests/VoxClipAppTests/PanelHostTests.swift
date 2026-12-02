@@ -488,6 +488,13 @@ import Testing
         editor.rewrite = RewriteSession(editor: editor, scope: .selection(lower...(lower + 2)), envelope: nil, connector: nil)
         await settle(host) { shown() == ["Rewrite", "Clip 1"] }
         #expect(shown() == ["Rewrite", "Clip 1"])
+        let rewrite = markers(PanelHeader(model: editor, shell: shell, job: .rewrite), size: CGSize(width: 300, height: 30))
+        let rewriteHeader = try #require(rewrite["panel.header"])
+        #expect(abs(rewriteHeader.width - 300) <= 0.5)
+        for item in ["title", "job.chat", "job.captions", "job.music", "job.picture", "job.rewrite", "more"] {
+            let frame = try #require(rewrite["panel.\(item)"])
+            #expect(frame.width > 0 && frame.minX >= 0 && frame.maxX <= 300)
+        }
         shell.selection = .clip("five-2")
         await settle(host) { shown() == ["Chat", "Clip 2"] }
         #expect(shown() == ["Chat", "Clip 2"])

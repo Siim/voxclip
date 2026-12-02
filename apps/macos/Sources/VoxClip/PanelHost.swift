@@ -405,12 +405,13 @@ extension WorkspaceShell {
     }
 
     private func heading(_ context: String) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 0) {
             if job != .music && job != .picture {
                 Text(job.title).font(VCType.body.font(.semibold)).foregroundStyle(DesignValues.color("text.primary"))
                     .fixedSize().accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("voxclip.panel.title")
                     .columnLayoutEvidence("panel.title", text: job.title)
+                Spacer(minLength: 0).frame(maxWidth: 7).layoutPriority(-1)
             }
             Text(context).font(VCType.callout.font()).foregroundStyle(DesignValues.color("text.tertiary"))
                 .lineLimit(1).truncationMode(.tail)
@@ -422,6 +423,7 @@ extension WorkspaceShell {
                 // The open clip plays at another speed (design.md §6.9).
                 Text(speed).font(VCType.small.font(.semibold)).monospacedDigit().foregroundStyle(DesignValues.color("text.secondary"))
                     .fixedSize()
+                    .padding(.leading, 7)
                     .accessibilityLabel("Speed \(speed)")
                     .accessibilityIdentifier("voxclip.panel.speed")
             }
