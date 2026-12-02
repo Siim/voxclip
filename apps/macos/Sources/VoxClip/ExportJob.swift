@@ -631,6 +631,14 @@ extension EditorModel {
 
     func exportBlockers(_ targets: [ExportTarget], aspects: [AspectRatio]? = nil) -> [ExportBlocker] {
         guard pendingExportLine != nil else { return [] }
+        if project.agentThread?.turns.contains(where: { turn in
+            turn.isPending && turn.changes.contains { change in
+                change.state == .applied &&
+                    (try? AgentTurns.planUndo(project, turnId: turn.id, changeId: change.id).conflictingPaths.isEmpty) == false
+            }
+        }) == true {
+            return [.init(reason: "A pending change conflicts with a later edit.", fix: "Resolve the pending change", rule: "pending_conflict")]
+        }
         let shapes = exportShapes(aspects)
         let clock = ProjectClock.build(project)
         let words = Dictionary(clock.words.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

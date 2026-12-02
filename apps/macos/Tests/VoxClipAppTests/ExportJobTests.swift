@@ -27,6 +27,30 @@ import Testing
         #expect(await exporter.jobs.count == 1)
     }
 
+    @Test func fullTakeCannotKeepAConflictingTurnWithoutClips() async throws {
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var fixture = editor.project
+        fixture.edits.clips.removeAll()
+        fixture.captions.styleId = "off"
+        var proposed = fixture
+        proposed.captions.styleId = "vox-highlight"
+        let change = try #require(try AgentTurns.change(from: fixture, to: proposed, id: "style", label: "Style", undoName: "Style"))
+        proposed = try AgentTurns.record(.init(id: "turn", createdAt: Date(), request: .init(text: "Edit"),
+                                              connector: "fixture", model: "fixture", state: .pending, changes: [change]), in: proposed, threadId: "thread")
+        proposed.captions.styleId = "fixture-later-style"
+        editor.replace(proposed, name: "Fixture conflict")
+        #expect(editor.exportBlockers([.fullEdit]).map(\.rule) == ["pending_conflict"])
+        editor.beginExport(targets: [.fullEdit], folder: folder)
+        await editor.exportTask?.value
+        #expect(editor.project.agentThread?.turns.first?.isPending == true)
+        #expect(await exporter.jobs.isEmpty)
+    }
+
     @Test func pendingExportShowsAndAppliesCaptionFixBeforeKeeping() async throws {
         let exporter = RegressionExporter()
         let shell = try await shell(exporter: exporter, pending: 1)
