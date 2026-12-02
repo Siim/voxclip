@@ -289,6 +289,8 @@ private final class FullScreenStandIn: NSWindow {
     @Test func escapeOutsideTheOverlayHidesIt() async throws {
         let (shell, controller, window, holder) = try await openMainWindowShell(width: 800)
         defer { controller.tearDown(); shell.editor?.close(); _ = holder }
+        shell.choosePanelJob(.captions, for: try #require(shell.editor))
+        shell.fitColumns()
         let work = try #require(controller.editorWork)
         shell.toggleViewer()
         controller.apply(EditorShellState(shell: shell))
@@ -432,6 +434,7 @@ private final class FullScreenStandIn: NSWindow {
     @Test func fullScreenAtASplitViewWidthAndBack() async throws {
         let (shell, controller, window) = try await openShell()
         defer { controller.tearDown(); shell.editor?.close() }
+        shell.choosePanelJob(.captions, for: try #require(shell.editor))
         let work = try #require(controller.editorWork)
         window.reportsFullScreen = true
         NotificationCenter.default.post(name: NSWindow.didEnterFullScreenNotification, object: window)

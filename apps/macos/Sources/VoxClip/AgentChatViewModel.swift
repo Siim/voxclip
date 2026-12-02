@@ -392,6 +392,38 @@ import VoxClipCore
         }
     }
 
+    static let proposalExportAspects: [AspectRatio] = [.landscape, .portrait]
+
+    var exportTurn: AgentTurn? {
+        guard let turn = turns.last, pendingCount > 0 else { return nil }
+        let intent = turn.request.text.split { !$0.isLetter }.contains { $0.lowercased() == "export" }
+        return intent ? turn : nil
+    }
+
+    private var proposalExportTarget: ExportTarget? {
+        let candidates = Set(turns.filter(\.isPending).flatMap(\.changes).compactMap { clip(for: $0)?.id })
+        if candidates.count == 1, let id = candidates.first { return .clip(id) }
+        if editor.project.edits.clips.count == 1, let clip = editor.project.edits.clips.first { return .clip(clip.id) }
+        return nil
+    }
+
+    var proposalExportReason: String? {
+        if isRunning { return "Wait for the turn to finish before exporting." }
+        if editor.exporting { return "An export is already running." }
+        guard let target = proposalExportTarget else { return "The export needs one clip." }
+        if let blocker = editor.exportBlockers([target], aspects: Self.proposalExportAspects).first { return blocker.reason }
+        guard exportTurn?.check?.ok == true else { return "The clip must pass the self-check before export." }
+        guard editor.canExportTargets([target]), editor.mediaExportable else { return editor.exportUnavailable ?? "This clip can't be exported yet." }
+        return nil
+    }
+
+    func exportProposal() {
+        guard proposalExportReason == nil, let target = proposalExportTarget else { return }
+        let count = pendingCount
+        editor.beginExport(targets: [target], folder: editor.exportPanelFolder, aspects: Self.proposalExportAspects)
+        if count > 0, pendingCount == 0 { editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").") }
+    }
+
     func play(_ change: AgentChange?, in shell: WorkspaceShell) {
         let clip = change.flatMap(clip(for:)) ?? editor.activeClip
         if let clip { shell.choose(.clip(clip.id), byClick: false) }

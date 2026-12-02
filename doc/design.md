@@ -514,6 +514,8 @@ Chat logs hand edits that touch a proposal or the open clip under the reducer's 
 
 VoiceOver announces when the agent starts or finishes, when a proposal is ready to keep or undo, and when an offer arrives with its price and remaining cap. Keep and Undo announce only after the project changes.
 
+The reference task ends with “Keep All and Export · 16:9 + 9:16”. The inline button keeps the pending turns and starts both exports through the existing export job. The export self-check still runs on each finished file.
+
 From the top:
 
 1. **The viewer** (§5.1): the stage, the viewer bar and the Frame row.

@@ -165,6 +165,10 @@ import VoxClipCore
                 }
             }
             if chat.pendingCount > 1 { ChatAction(title: "Keep All", reason: idleReason) { chat.keepAll() } }
+            if chat.exportTurn?.id == turn.id, let title = chat.editor.pendingExportTitle(AgentChatViewModel.proposalExportAspects) {
+                ChatAction(title: title, reason: chat.proposalExportReason) { chat.exportProposal() }
+                if let line = chat.editor.pendingExportLine { Text(line).font(.caption).foregroundStyle(.secondary) }
+            }
             if let plan = chat.undoConfirmation, plan.turnId == turn.id {
                 AgentUndoConfirmation(chat: chat, plan: plan, agent: agent)
             }

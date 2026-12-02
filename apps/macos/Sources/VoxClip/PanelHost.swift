@@ -142,7 +142,7 @@ extension WorkspaceShell {
         if model.askClaude.inView, jobs.contains(.askClaude) { return .askClaude }
         let flow = model.app.voiceLabSession.flow
         let awaitingSend = model.openRewrite.map { $0.task.state == .running && !$0.sendApproved } == true
-        if let choice = panelChoice, !choice.besideRewrite || choice.rewrite?.isOpen == true,
+        if let choice = panelChoice, !choice.besideRewrite || choice.rewrite?.isOpen == true || choice.job == .export && model.exportJob.isOpen,
            task == nil || choice.task === task && (choice.turn == (task?.turn ?? 0) || awaitingSend),
            choice.voiceTurn == flow.turn, jobs.contains(choice.job) { return choice.job }
         if model.hasVoiceJob, flow.originTask === task, flow.originTurn == (task?.turn ?? 0) { return .voice }

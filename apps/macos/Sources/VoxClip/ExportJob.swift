@@ -7,6 +7,9 @@ import VoxClipMedia
 /// Per-editor job state survives view removal, tab changes and panel switches.
 @MainActor @Observable final class ExportJobState {
     var checks: [String: [ClipExportReview]] = [:]
+    #if DEBUG
+    @ObservationIgnored var checkInputForTests: ((ExportJob, ExportCheckExpectation.Edit) -> ExportCheckInput)?
+    #endif
     var isOpen = false
     var scope = ExportScope.fullVideo
     var requestedIDs: [String] = []
@@ -537,12 +540,7 @@ extension EditorModel {
             edits.activeClipId = clipID
             let state = try project.transcript.map { try EditState(transcript: $0, edits: edits) }
             let edit = try ExportCheckExpectation.edit(render: job.render, state: state)
-            let hearing = if let shared = app.shared {
-                await ExportChecker.localHearing(transcript: project.transcript, locations: app.locations, shared: shared)
-            } else { nil as ExportChecker.Hearing? }
-            let scratch = app.locations.root.appendingPathComponent("Scratch/export-check", isDirectory: true)
-            report = try await ExportChecker(hearing: hearing, scratch: scratch)
-                .check(export: url, render: job.render, edit: edit, loudness: job.loudness).report
+            report = try await fileExportCheck(url, job: job, project: project, edit: edit)
         } catch is CancellationError { return }
         catch { await app.logFailure(error, context: .export) }
         guard !Task.isCancelled else { return }
@@ -550,6 +548,18 @@ extension EditorModel {
             captionPosition: Self.exportCaptionPosition(project, aspect: job.aspect))
         exportJob.checks[clipID, default: []].removeAll { $0.aspect == job.aspect }
         exportJob.checks[clipID, default: []].append(row)
+    }
+
+    private func fileExportCheck(_ url: URL, job: ExportJob, project: Project, edit: ExportCheckExpectation.Edit) async throws -> ExportCheckReport {
+        #if DEBUG
+        if let input = exportJob.checkInputForTests { return ExportCheck.run(input(job, edit)) }
+        #endif
+        let hearing = if let shared = app.shared {
+            await ExportChecker.localHearing(transcript: project.transcript, locations: app.locations, shared: shared)
+        } else { nil as ExportChecker.Hearing? }
+        let scratch = app.locations.root.appendingPathComponent("Scratch/export-check", isDirectory: true)
+        return try await ExportChecker(hearing: hearing, scratch: scratch)
+            .check(export: url, render: job.render, edit: edit, loudness: job.loudness).report
     }
 
     private static func exportCaptionPosition(_ project: Project, aspect: AspectRatio) -> CaptionPosition? {
