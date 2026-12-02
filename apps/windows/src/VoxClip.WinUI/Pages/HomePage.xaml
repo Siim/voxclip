@@ -148,20 +148,40 @@
                     Message="{x:Bind ViewModel.CurrentAiCallout.Message, Mode=OneWay}">
                     <InfoBar.ActionButton><Button Content="{x:Bind ViewModel.CurrentAiCallout.Action, Mode=OneWay}" Click="AiActionClicked"/></InfoBar.ActionButton>
                 </InfoBar>
-                <Grid Height="32" ColumnSpacing="{StaticResource VcSpacingRowGap}" Margin="0,8,0,0" Visibility="{x:Bind ViewModel.HasProjects, Mode=OneWay}">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBlock Text="Recent projects" Style="{ThemeResource SubtitleTextBlockStyle}" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level1"/>
-                    <AutoSuggestBox x:Name="Search" Grid.Column="1" Width="260" PlaceholderText="Search projects" QueryIcon="Find" TextChanged="SearchChanged"
-                        AutomationProperties.Name="Search projects"/>
-                    <DropDownButton Grid.Column="2" Content="{x:Bind ViewModel.SortLabel, Mode=OneWay}" AutomationProperties.Name="Sort projects">
-                        <DropDownButton.Flyout>
-                            <MenuFlyout Placement="BottomEdgeAlignedRight">
-                                <RadioMenuFlyoutItem Text="Last opened" GroupName="Sort" IsChecked="True" Click="SortLastOpened"/>
-                                <RadioMenuFlyoutItem Text="Name" GroupName="Sort" Click="SortName"/>
-                            </MenuFlyout>
-                        </DropDownButton.Flyout>
-                    </DropDownButton>
+                <Grid ColumnSpacing="{StaticResource VcSpacingRowGap}" Margin="0,8,0,0" Visibility="{x:Bind ViewModel.ShowsRecentSection, Mode=OneWay}">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="Recent projects" Style="{ThemeResource SubtitleTextBlockStyle}" AutomationProperties.HeadingLevel="Level1"/>
+                        <TextBlock Text="{x:Bind ViewModel.RecentProjectCountLabel, Mode=OneWay}" Visibility="{x:Bind ViewModel.ShowsStartScreen, Mode=OneWay}"
+                            Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                    </StackPanel>
+                    <Grid x:Name="RecentControls" Grid.Column="1" ColumnSpacing="8" VerticalAlignment="Center" Visibility="{x:Bind ViewModel.HasProjects, Mode=OneWay}">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <AutoSuggestBox x:Name="Search" Width="260" PlaceholderText="Search projects" QueryIcon="Find" TextChanged="SearchChanged"
+                            AutomationProperties.Name="Search projects"/>
+                        <DropDownButton Grid.Column="1" Content="{x:Bind ViewModel.SortLabel, Mode=OneWay}" AutomationProperties.Name="Sort projects">
+                            <DropDownButton.Flyout>
+                                <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                    <RadioMenuFlyoutItem Text="Last opened" GroupName="Sort" IsChecked="True" Click="SortLastOpened"/>
+                                    <RadioMenuFlyoutItem Text="Name" GroupName="Sort" Click="SortName"/>
+                                </MenuFlyout>
+                            </DropDownButton.Flyout>
+                        </DropDownButton>
+                    </Grid>
                 </Grid>
+                <Border Padding="12" CornerRadius="8" Background="{ThemeResource VcBgSurfaceBrush}" BorderBrush="{ThemeResource VcLineEdgeBrush}" BorderThickness="1"
+                    Visibility="{x:Bind ViewModel.ShowsStartEmptyRecents, Mode=OneWay}">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="No recent projects yet" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"/>
+                            <TextBlock Text="Projects you make or open will appear here." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        </StackPanel>
+                        <Button Grid.Column="1" Content="{x:Bind ViewModel.StartOpenLabel}" Click="OpenClicked" VerticalAlignment="Center"
+                            IsEnabled="{x:Bind ViewModel.CanChooseStartFile, Mode=OneWay}"/>
+                    </Grid>
+                </Border>
                 <TextBlock Text="{x:Bind ViewModel.NoMatch, Mode=OneWay}" Visibility="{x:Bind ViewModel.HasNoMatch, Mode=OneWay}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
             </StackPanel>
         </GridView.Header>

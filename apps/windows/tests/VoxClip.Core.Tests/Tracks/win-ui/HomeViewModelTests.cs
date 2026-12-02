@@ -305,6 +305,55 @@ public sealed class HomeViewModelTests
     }
 
     [Fact]
+    public void StartScreenCapsRecentsAfterSearchingAndSorting()
+    {
+        var home = new HomeViewModel();
+        foreach (var title in new[] { "Zulu", "Delta", "Echo", "Bravo", "Aardvark" })
+            home.RecentProjects.Add(new RecentProject($"{title}.voxclip", title));
+
+        Assert.Equal(["Zulu", "Delta", "Echo", "Bravo"], home.Shown.Select(project => project.Title));
+        home.Query = " VARK ";
+        Assert.Equal("Aardvark", Assert.Single(home.Shown).Title);
+        home.Query = "";
+        home.Sort = RecentSort.Name;
+        Assert.Equal(["Aardvark", "Bravo", "Delta", "Echo"], home.Shown.Select(project => project.Title));
+        home.HasOpenProject = true;
+        Assert.Equal(5, home.Shown.Count);
+        home.HasOpenProject = false;
+        Assert.Equal(4, home.Shown.Count);
+    }
+
+    [Fact]
+    public void StartScreenCountIncludesRecentsHiddenBySearchOrCap()
+    {
+        var home = new HomeViewModel();
+        Assert.Equal("On this PC", home.RecentProjectCountLabel);
+        home.RecentProjects.Add(new RecentProject("First.voxclip", "First"));
+        Assert.Equal("1 project on this PC", home.RecentProjectCountLabel);
+        for (var index = 2; index <= 5; index++)
+            home.RecentProjects.Add(new RecentProject($"Take {index}.voxclip", $"Take {index}"));
+
+        Assert.Equal("5 projects on this PC", home.RecentProjectCountLabel);
+        home.Query = "absent";
+        Assert.True(home.HasNoMatch);
+        Assert.Equal("5 projects on this PC", home.RecentProjectCountLabel);
+    }
+
+    [Fact]
+    public void StartScreenEmptyRecentsIsDistinctFromNoSearchMatches()
+    {
+        var home = new HomeViewModel();
+        Assert.True(home.ShowsStartEmptyRecents);
+        home.HasStagedCardImport = true;
+        Assert.False(home.ShowsStartEmptyRecents);
+        home.HasStagedCardImport = false;
+        home.RecentProjects.Add(new RecentProject("First.voxclip", "First"));
+        home.Query = "absent";
+        Assert.True(home.HasNoMatch);
+        Assert.False(home.ShowsStartEmptyRecents);
+    }
+
+    [Fact]
     public void SearchFiltersByTitleSortsByNameAndExplainsNoMatch()
     {
         var home = new HomeViewModel();

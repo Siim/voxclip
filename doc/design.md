@@ -2441,6 +2441,8 @@ On Windows, “Importing video…” and Cancel appear above the start heading w
 
 Windows shows the same six editor tools below the Claude row, including Timeline agent chat marked “Coming · not available yet.” Media and edits stay on this PC.
 
+Windows counts the full recent-project list as “N projects on this PC” (“On this PC” when empty). The start screen shows up to four tiles after search and sort; other Home states and the Explorer keep the full list.
+
 ### Other Home layouts
 
 ```text

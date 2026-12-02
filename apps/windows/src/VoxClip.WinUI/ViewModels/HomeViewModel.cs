@@ -76,6 +76,7 @@ public sealed class HomeViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowsDropBar));
         NotifyDropPrompt();
         NotifyAiCallout();
+        Filter();
     }
 
     private void NotifyDropPrompt()
@@ -94,9 +95,17 @@ public sealed class HomeViewModel : ObservableObject
     private RecentSort sort;
     public RecentSort Sort { get => sort; set { if (SetProperty(ref sort, value)) { OnPropertyChanged(nameof(SortLabel)); Filter(); } } }
     public string SortLabel => Sort == RecentSort.Name ? "Name" : "Last opened";
-    /// <summary>No project yet: Home shows the first-run hero instead of the drop bar and grid.</summary>
+    /// <summary>There are no recent projects in the local list.</summary>
     public bool IsFirstRun => RecentProjects.Count == 0;
     public bool HasProjects => RecentProjects.Count > 0;
+    public bool ShowsRecentSection => ShowsStartScreen || HasProjects;
+    public bool ShowsStartEmptyRecents => ShowsStartScreen && IsFirstRun;
+    public string RecentProjectCountLabel => RecentProjects.Count switch
+    {
+        0 => "On this PC",
+        1 => "1 project on this PC",
+        var count => $"{count} projects on this PC",
+    };
     /// <summary>"No projects match “{query}”." while a search hides every card.</summary>
     public string NoMatch => HasProjects && Shown.Count == 0 && Query.Trim().Length > 0 ? $"No projects match “{Query.Trim()}”." : "";
     public bool HasNoMatch => NoMatch.Length > 0;
@@ -109,6 +118,7 @@ public sealed class HomeViewModel : ObservableObject
         var needle = Query.Trim();
         IEnumerable<RecentProject> matching = RecentProjects.Where(project => needle.Length == 0 || project.Title.Contains(needle, StringComparison.CurrentCultureIgnoreCase));
         if (Sort == RecentSort.Name) matching = matching.OrderBy(project => project.Title, StringComparer.CurrentCultureIgnoreCase);
+        if (ShowsStartScreen) matching = matching.Take(4);
         var wanted = matching.ToList();
         for (var index = Shown.Count - 1; index >= 0; index--)
             if (!wanted.Contains(Shown[index])) Shown.RemoveAt(index);
@@ -120,6 +130,9 @@ public sealed class HomeViewModel : ObservableObject
         }
         OnPropertyChanged(nameof(IsFirstRun));
         OnPropertyChanged(nameof(HasProjects));
+        OnPropertyChanged(nameof(ShowsRecentSection));
+        OnPropertyChanged(nameof(ShowsStartEmptyRecents));
+        OnPropertyChanged(nameof(RecentProjectCountLabel));
         OnPropertyChanged(nameof(NoMatch));
         OnPropertyChanged(nameof(HasNoMatch));
     }

@@ -236,6 +236,10 @@ public sealed partial class HomePage : Page
         Grid.SetRow(ClipCard, narrowStart ? 2 : 0);
         Grid.SetColumn(ClipCard, narrowStart ? 0 : 2);
         Grid.SetColumnSpan(ClipCard, narrowStart ? 3 : 1);
+        Grid.SetRow(RecentControls, narrowStart ? 1 : 0);
+        Grid.SetColumn(RecentControls, narrowStart ? 0 : 1);
+        RecentControls.Margin = narrowStart ? new Thickness(0, 8, 0, 0) : new Thickness(0);
+        Search.Width = narrowStart ? double.NaN : 260;
         // Adaptive cards (delta §7): 200–280 wide with a 16 gap, 16:9 thumbnails; four 226 × 127 cards at 1280.
         if (RecentGrid.ItemsPanelRoot is not ItemsWrapGrid panel) return;
         var columns = Math.Max(1, (int)Math.Floor(available / 216));
