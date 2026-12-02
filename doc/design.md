@@ -510,6 +510,8 @@ At window widths below 1100 the capsule is icon-only: the scissors with the coun
 
 On Mac, ✦ Ask Claude from the selection bar, timeline range or clip row opens Chat and focuses the composer with that selection attached. Find Clips is unchanged.
 
+Chat logs hand edits that touch a proposal or the open clip under the reducer's undo name: “You trimmed part 3's end by 1.2 s · Trim part”.
+
 From the top:
 
 1. **The viewer** (§5.1): the stage, the viewer bar and the Frame row.

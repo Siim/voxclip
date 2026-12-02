@@ -86,6 +86,19 @@ import VoxClipTestSupport
         #expect(editor.project.edits.clips == before)
     }
 
+    @Test func aPendingTurnNamesThePartTrimmedByHand() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        await editor.agentChat.send("Make a clip")
+        let clip = try #require(editor.project.edits.clips.first { $0.title == "Result" })
+        let part = try #require(clip.parts?.first)
+        let end = try #require(editor.words.firstIndex { $0.id == part.endWordId }) + 1
+        #expect(editor.applyRecordingEdit(.trimPart(clipId: clip.id, partId: part.id, startWordId: part.startWordId, endWordId: editor.words[end].id)))
+        let event = try #require(editor.agentChat.turns.last?.events.last)
+        #expect(event.kind == .hand && event.undoName == "Trim part")
+        #expect(event.target.hasPrefix("part 1"))
+    }
+
     @Test func proposalBarStepsThroughChangesAndKeepsTheTurn() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]))
         defer { editor.close() }

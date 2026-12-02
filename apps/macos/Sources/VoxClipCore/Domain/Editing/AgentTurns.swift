@@ -67,10 +67,17 @@ public enum AgentTurns {
         return project
     }
 
-    public static func logHandEdit(from before: Project, to after: Project, undoName: String, target: String, at: Date) throws -> Project {
+    public static func logHandEdit(from before: Project, to after: Project, undoName: String, target: String, at: Date,
+                                   openClipID: String? = nil) throws -> Project {
         guard var thread = before.agentThread, let last = thread.turns.indices.last else { return after }
         let watched = thread.turns.flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
-        let patch = try diff(before, after).filter { item in watched.contains { AgentPatchPath.overlaps($0, item) } }
+        let openClipPath = openClipID.flatMap { id in
+            thread.turns.contains(where: \.isPending) ? "/edits/clips[id=\(AgentPatchPath.escape(id))]" : nil
+        }
+        let patch = try diff(before, after).filter { item in
+            watched.contains { AgentPatchPath.overlaps($0, item) }
+                || openClipPath.map { item.path == $0 || item.path.hasPrefix($0 + "/") } == true
+        }
         guard !patch.isEmpty else { return after }
         thread.turns[last].events.append(.init(kind: .hand, undoName: undoName, target: target, at: at, patch: patch))
         return try finish(after, thread)

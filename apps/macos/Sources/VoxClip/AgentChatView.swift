@@ -215,6 +215,7 @@ import VoxClipCore
 
     private func eventCopy(_ event: AgentTurn.Event) -> String {
         switch event.kind {
+        case .hand where event.undoName == "Trim part": "You trimmed \(event.target) · \(event.undoName)"
         case .hand: "You edited \(event.target) · \(event.undoName)"
         case .keep: "You kept \(event.target)"
         case .undo: "You undid \(event.target)"

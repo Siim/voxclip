@@ -1221,7 +1221,7 @@ struct EditorRenderSnapshot {
         return EditPlan(sampleRate: 48_000, totalSamples: total, cuts: [], kept: total > 0 ? [MediaInterval(startSample: 0, endSample: total)] : [])
     }
     func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false,
-                 joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false) {
+                 joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, handEditTarget: String? = nil) {
         // A Versions-browser version is read-only.
         guard capabilities.writable, capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return }
         // The title follows the document's name, not the edit history (design §2), so
@@ -1237,7 +1237,7 @@ struct EditorRenderSnapshot {
         if !restoringSnapshot, !fromAgentChat, project.agentThread != nil,
            newProject.agentThread == project.agentThread, newProject != project {
             newProject = (try? AgentTurns.logHandEdit(from: project, to: newProject, undoName: name,
-                target: renderedActiveClipID ?? "full", at: Date())) ?? newProject
+                target: handEditTarget ?? scopeName(renderedActiveClipID), at: Date(), openClipID: renderedActiveClipID)) ?? newProject
         }
         guard newProject != project else { return }
         preview.pause(); isPlaying = false
