@@ -19,7 +19,7 @@ import VoxClipTestSupport
         let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
         editor.mediaResolved = true
         editor.refresh()
-        if connector != nil { app.set("llm.connector", .string("claude-code")) }
+        if let connector { app.set("llm.connector", .string(connector.id.rawValue)) }
         return editor
     }
 
@@ -116,15 +116,55 @@ import VoxClipTestSupport
         let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string("generateMusic"), "target": .string("clip-2f1c"), "brief": .string("Quiet piano")])])])
         let editor = try open(connector)
         defer { editor.close() }
-        var approvals: [String] = []
-        editor.app.agentChatOfferOverride = { offer in approvals.append(offer.id) }
+        let candidate = MusicCandidate(id: "quote", source: .generated, title: "Quiet piano", license: .generated,
+            fileExtension: "wav", prompt: "Quiet piano", durationSeconds: 30,
+            estimate: .init(provider: "elevenlabs", operation: "musicCompose", units: 30, unit: "second", usd: 0.01, basis: "fixture"))
+        editor.musicPanel.services = .init(suggest: { _, _ in .init(candidates: []) }, fetch: { _ in
+            Issue.record("An offer must not fetch or generate audio on its own."); return Data()
+        }, folder: { nil }, price: { _, _ in .init(candidates: [candidate]) })
         await editor.agentChat.send("Offer music")
         let offer = try #require(editor.agentChat.turns.last?.offers.first)
-        #expect(approvals.isEmpty)
+        #expect(editor.musicPanel.generationChoice(model: editor) == nil)
         #expect(editor.project.music.isEmpty)
         editor.agentChat.openOffer(offer)
-        #expect(approvals == [offer.id])
+        await editor.musicPanel.settled()
+        #expect(editor.app.shell.panelJob(for: editor) == .music)
+        #expect(editor.musicPanel.prompt == "Quiet piano")
+        #expect(editor.musicPanel.generationChoice(model: editor) == candidate)
         #expect(editor.project.music.isEmpty)
+    }
+
+    @Test func keyApprovalIsInlineAndScopedToThisThread() async throws {
+        let connector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        editor.app.set("llm.model.anthropic", .string("claude-sonnet-5-5"))
+        let chat = editor.agentChat
+        await chat.send("First attempt")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected inline API-key approval"); return }
+        #expect(approval.estimatedUSD == (Decimal(2) / 100)...(Decimal(6) / 100))
+        #expect(await connector.requests.isEmpty)
+        await chat.respond(approval, allow: false)
+        #expect(await connector.requests.isEmpty)
+        await chat.send("First approved request")
+        guard case .approvalRequired(let nextApproval) = chat.status else { Issue.record("Declining must not approve the key"); return }
+        await chat.respond(nextApproval, allow: true)
+        await chat.send("Second approved request")
+        #expect(await connector.requests.count == 2)
+        #expect(chat.turns.map(\.request.text) == ["First approved request", "Second approved request"])
+    }
+
+    @Test func transcribingDisablesTheComposerAtTheDisplayedProgress() async throws {
+        let connector = ScriptedConnector(replies: [reply([])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        editor.progress = "Transcribing"
+        editor.progressStage = .transcribing
+        editor.progressFraction = 0.62
+        let recording = editor.recordingLabel(editor.project.media.source.contentKey)
+        #expect(editor.agentChat.disabledReason == "The chat starts when \(recording) is transcribed · 62%.")
+        await editor.agentChat.send("Wait for the words")
+        #expect(await connector.requests.isEmpty)
     }
 
     @Test func composerQueuesReturnAndSteersCommandReturn() async throws {

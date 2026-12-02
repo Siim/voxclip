@@ -27,7 +27,8 @@ import VoxClipCore
                 .disabled(chat.draftReason != nil)
                 .accessibilityLabel(chat.isRunning ? "Queue message" : "Send message")
             }
-            if let reason = chat.disabledReason { Text(reason).font(.caption).foregroundStyle(.secondary) }
+            if let reason = chat.disabledReason { unavailable(reason) }
+            if case .approvalRequired(let approval) = chat.status { keyApproval(approval) }
             if case .running(let step) = chat.status, !step.isEmpty {
                 Text("Working · \(step)").font(.caption).foregroundStyle(.secondary)
             } else if case .failed(let reason) = chat.status {
@@ -53,7 +54,7 @@ import VoxClipCore
             .padding(6)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
             .focused($focused)
-            .disabled(chat.disabledReason != nil)
+            .disabled(chat.disabledReason != nil || chat.isAwaitingApproval)
             .accessibilityIdentifier("voxclip.chat.composer")
             .onKeyPress(keys: [.return], phases: [.down]) { press in
                 if press.modifiers.contains(.shift) { return .ignored }
@@ -65,6 +66,42 @@ import VoxClipCore
                 chat.stop()
                 return .handled
             }
+    }
+
+    private func unavailable(_ reason: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(reason).font(.caption).foregroundStyle(.secondary)
+            if !chat.editor.capabilities.writable {
+                Button("Save a Copy…") { chat.editor.document.saveAs(nil) }
+            } else if chat.provider == nil {
+                HStack {
+                    Button("Set Up Claude Code…") { chat.setUp(.claudeCode) }
+                    Button("Set Up Codex…") { chat.setUp(.codex) }
+                }
+            } else if chat.reasonIsUnsupportedConnector {
+                Button("Switch to Claude Code") { chat.switchToClaudeCode() }
+            }
+        }.controlSize(.small)
+    }
+
+    private func keyApproval(_ approval: AgentChatApproval) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("Use your API key for this thread?").font(.callout.weight(.semibold))
+            if let estimate = approval.estimatedUSD {
+                let model = chat.provider.map { chat.editor.app.harnessModelName($0) } ?? approval.model
+                Text("\(approval.billing) · about \(EditorModel.makeItDollars(estimate.lowerBound))–\(EditorModel.makeItDollars(estimate.upperBound).dropFirst()) a turn on \(model).")
+                    .font(.caption)
+            } else {
+                Text("\(approval.billing). The cost per turn depends on the model and how much it reads and writes.")
+                    .font(.caption)
+            }
+            HStack {
+                Button("Allow for This Thread") { Task { await chat.respond(approval, allow: true) } }
+                Button("Not Now") { Task { await chat.respond(approval, allow: false) } }
+            }.controlSize(.small)
+        }
+        .padding(8)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
     }
 
     private var optionRow: some View {

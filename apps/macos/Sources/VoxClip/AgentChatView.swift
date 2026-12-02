@@ -31,6 +31,7 @@ import VoxClipCore
             AgentChatComposer(chat: chat)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: chat.turns.flatMap(\.offers).map(\.id)) { await chat.refreshOfferPrerequisites() }
     }
 
     private var suggestions: some View {
@@ -134,8 +135,14 @@ import VoxClipCore
             }
             ForEach(turn.offers, id: \.id) { offer in
                 let presentation = AgentOffers.presentation(offer, capLeft: chat.capLeft)
-                ChatAction(title: presentation.title, reason: offer.state == .offered ? idleReason : offer.state.rawValue.capitalized) {
-                    chat.openOffer(offer)
+                ChatAction(title: presentation.title, reason: chat.offerReason(offer)) { chat.openOffer(offer, in: shell) }
+                if let topUp = chat.topUp(for: offer), offer.state == .offered {
+                    ChatAction(title: "Continue · \(EditorModel.makeItDollars(topUp))", reason: chat.offerReason(offer, ignoringCap: true)) {
+                        chat.approveTopUp(for: offer, amount: topUp, in: shell)
+                    }
+                }
+                if offer.kind == .generateMusic, chat.hasMusicKey == false, offer.state == .offered {
+                    Button("Add ElevenLabs Key…") { openVoxClipSettings(pane: "ai") }.controlSize(.small)
                 }
             }
             if !turn.offers.isEmpty { Text("\(agent) offered this. It runs only if you click it.").font(.caption).foregroundStyle(.secondary) }
@@ -150,7 +157,7 @@ import VoxClipCore
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .top) {
                 ChatAction(title: "Keep", reason: idleReason ?? (turn.isPending ? nil : "This turn isn't pending.")) { chat.keep(turn.id) }
-                ChatAction(title: "Undo", reason: idleReason ?? chat.undoReason(turn.id)) { chat.undo(turn.id) }
+                ChatAction(title: chat.undoTitle(turn.id), reason: idleReason ?? chat.undoReason(turn.id)) { chat.undo(turn.id) }
                 ChatAction(title: "▶ Play", reason: chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil) {
                     chat.play(turn.changes.first { $0.state == .applied }, in: shell)
                 }
@@ -179,7 +186,7 @@ import VoxClipCore
                 if change.state == .undone {
                     ChatAction(title: "Redo", reason: idleReason) { chat.redo(turn.id, change: change.id) }
                 } else {
-                    ChatAction(title: "✕", reason: idleReason ?? chat.undoReason(turn.id, change: change.id)) { chat.undo(turn.id, change: change.id) }
+                    ChatAction(title: chat.undoTitle(turn.id, change: change.id), reason: idleReason ?? chat.undoReason(turn.id, change: change.id)) { chat.undo(turn.id, change: change.id) }
                         .accessibilityLabel("Undo \(change.label)")
                 }
             }

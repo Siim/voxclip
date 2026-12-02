@@ -410,7 +410,7 @@ extension WorkspaceShell {
             // one click away in More when a task such as Rewrite takes its slot.
             let pinned = jobs.filter { $0 == .chat || $0 == .captions || $0 == .music || $0 == .picture || $0 == job }
             ViewThatFits(in: .horizontal) {
-                jobButtons(jobs).fixedSize()
+                jobButtons(jobs, labelCaptions: job == .chat).fixedSize()
                 HStack(spacing: 2) {
                     jobButtons(pinned)
                     Menu {
@@ -428,10 +428,10 @@ extension WorkspaceShell {
         }
     }
 
-    private func jobButtons(_ jobs: [PanelJob]) -> some View {
+    private func jobButtons(_ jobs: [PanelJob], labelCaptions: Bool = false) -> some View {
         HStack(spacing: 1) {
             ForEach(jobs, id: \.self) { item in
-                PanelJobButton(job: item, selected: item == job) { shell.choosePanelJob(item, for: model) }
+                PanelJobButton(job: item, selected: item == job, showsCaptionsTitle: labelCaptions) { shell.choosePanelJob(item, for: model) }
             }
         }
     }
@@ -442,12 +442,15 @@ extension WorkspaceShell {
 @MainActor private struct PanelJobButton: View {
     let job: PanelJob
     let selected: Bool
+    var showsCaptionsTitle = false
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             HStack(spacing: 3) {
                 Image(systemName: job.symbol).font(.system(size: 13))
-                if job == .chat || job == .music || job == .picture { Text(job.title).font(VCType.callout.font(.medium)) }
+                if job == .chat || job == .music || job == .picture || (job == .captions && showsCaptionsTitle) {
+                    Text(job.title).font(VCType.callout.font(.medium))
+                }
             }
                 .foregroundStyle(DesignValues.color(selected ? "text.primary" : (job == .music || job == .picture) ? "text.secondary" : "text.tertiary"))
                 .fixedSize()

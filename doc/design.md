@@ -512,11 +512,13 @@ From the top:
 
 1. **The viewer** (§5.1): the stage, the viewer bar and the Frame row.
 2. **A hairline.**
-3. **Panel tabs.** Chat is the default, with Captions and Music beside it. Opening a task such as Rewrite (§6.3.4) selects its tab; closing the task returns to Chat.
+3. **Panel tabs.** Chat is the default, with Captions and Music beside it. Chat starts at 380 pt unless the user dragged the column divider. Opening a task such as Rewrite (§6.3.4) selects its tab; closing the task returns to Chat.
 
 Chat shows the project's messages, replies and changes in order. New changes are applied as pending proposals; Keep accepts them and Undo takes them back. Individual changes can be undone and redone on the card. Suggested prompts send like typed messages. A priced offer opens the relevant approval flow only when clicked.
 
 ⌘L opens and focuses the composer, attaching the selected words if there are any. Return sends or queues a follow-up; ⇧Return adds a line; ⌘Return steers the current turn. Stop or Escape with an empty field stops at the next safe point. View › Chat › Steps controls the display of successful tool steps; failures stay visible.
+
+When Chat can't send, the composer shows the reason and any available fix inline. A key-billed connector asks once per thread before sending. Clicking a music offer gets the Music panel's quote without making audio; the panel still requires a separate priced approval. A price increase leaves the existing track in place.
 
 The column background is the page (`bg.surface` on Windows). On macOS it is the window background behind the split, with no card and no inset. Pane padding is 16.
 

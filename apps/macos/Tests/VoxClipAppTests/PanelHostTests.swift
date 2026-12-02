@@ -133,9 +133,11 @@ import Testing
     /// notes.md §1 at 1280 × 800 with fresh defaults: viewer 876,38 404 × 227; header 876,265
     /// 404 × 30; body 876,295 404 × 265. Measured in the shell's own tree.
     @Test func theViewerAndPanelRowsAreTheNotesRegionsAt1280() async throws {
-        let (shell, _) = try await openShell()
+        let (shell, editor) = try await openShell()
         defer { shell.editor?.close() }
         shell.windowWidth = 1280
+        #expect(shell.layout.rightWidth == 380)
+        shell.choosePanelJob(.captions, for: editor)
         let controller = EditorShellController(shell: shell)
         defer { controller.tearDown() }
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 1280, height: 800), styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)

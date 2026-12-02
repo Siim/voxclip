@@ -19,6 +19,7 @@ enum SidebarItem: Hashable {
 /// showing, hiding and window resizes never store one. None of it is an undo step or a
 /// document change.
 @MainActor @Observable final class WorkspaceLayout {
+    @ObservationIgnored var prefersChatWidth: () -> Bool = { false }
     @ObservationIgnored private let app: AppModel
     var explorerVisible = true
     var rightVisible = true
@@ -77,7 +78,8 @@ enum SidebarItem: Hashable {
     /// Explorer while it shows; a wider window gives a dragged width back.
     var rightWidth: Double {
         let explorer = explorerVisible ? explorerWidth : 0
-        return Self.fitted(app.number(Self.rightWidthKey, fallback: Self.rightColumnWidth(windowWidth: windowWidth, explorer: explorer)), windowWidth: windowWidth, explorer: explorer)
+        let startingWidth = prefersChatWidth() ? 380 : Self.rightColumnWidth(windowWidth: windowWidth, explorer: explorer)
+        return Self.fitted(app.number(Self.rightWidthKey, fallback: startingWidth), windowWidth: windowWidth, explorer: explorer)
     }
     /// The timeline panel's height below its top edge: where the user last dragged that
     /// edge, else enough for the eight lanes within 40% of the work area.
@@ -196,6 +198,10 @@ enum SidebarItem: Hashable {
     init(app: AppModel) {
         self.app = app
         layout = WorkspaceLayout(app: app)
+        layout.prefersChatWidth = { [weak self] in
+            guard let self, let editor else { return false }
+            return panelJob(for: editor) == .chat
+        }
         tabs.hasWork = { [weak self] tab in
             guard let self else { return false }
             return dirtyTabs.contains(tab) || (editor?.openRewrite.map { $0.isOpen && $0.project.edits.activeClipId == tab.clipID } ?? false)
