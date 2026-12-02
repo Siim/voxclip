@@ -226,6 +226,10 @@ extension EditorModel {
         return recordingResolution(key)?.url == nil
     }
 
+    func recordingIsConfirmedMissing(_ key: String) -> Bool {
+        (key == project.media.source.contentKey && !checksPrimaryRecording && mediaMissing) || recordingResolution(key) == .missing
+    }
+
     func recordingMissingReason(_ region: ProjectClock.Region) -> String? {
         guard recordingIsMissing(region.key) else { return nil }
         if (!checksPrimaryRecording && region.prefix.isEmpty) || recordingResolution(region.key) == .missing {
@@ -371,6 +375,15 @@ extension EditorModel {
         let source = isPrimary ? (requiresExactPrimaryLocate ? project.media.source : nil)
             : project.media.additionalSources.first(where: { $0.contentKey == region.key })
         guard capabilities.writable, let reference = source else { return false }
+        return await relinkRecordingSource(reference, label: region.label, isPrimary: isPrimary, to: url)
+    }
+
+    func locateExportFootage(_ reference: MediaReference, label: String) {
+        guard capabilities.writable, let url = Self.recordingFilePanel() else { return }
+        Task { await relinkRecordingSource(reference, label: label, isPrimary: false, to: url) }
+    }
+
+    private func relinkRecordingSource(_ reference: MediaReference, label: String, isPrimary: Bool, to url: URL) async -> Bool {
         let projectURL = document.fileURL
         let (resolution, relative, cache) = await Task.detached(priority: .userInitiated) {
             var cache = RecordingIdentityCache()
@@ -381,7 +394,7 @@ extension EditorModel {
         guard !Task.isCancelled, capabilities.writable,
               isPrimary ? requiresExactPrimaryLocate && project.media.source == reference : index != nil else { return false }
         guard case .found = resolution else {
-            recordingImportError = "Choose the original file for \(region.label). Your edits are safe."
+            recordingImportError = "Choose the original file for \(label). Your edits are safe."
             return false
         }
         var next = project
@@ -399,7 +412,7 @@ extension EditorModel {
         replace(next, name: "Locate media")
         recordingImportError = nil
         if var resolutions = oldResolutions {
-            resolutions[region.key] = resolution
+            resolutions[reference.contentKey] = resolution
             publishRecordingMedia(resolutions, inputs: recordingMediaInputs)
         } else {
             await refreshRecordingMedia()

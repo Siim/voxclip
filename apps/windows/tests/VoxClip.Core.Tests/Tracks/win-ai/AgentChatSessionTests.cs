@@ -1,0 +1,407 @@
+using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
+using VoxClip.Tests.Support;
+using Xunit;
+
+namespace VoxClip.Core.Tests.Tracks.WinAi;
+
+[Trait("Track", "win-ai")]
+public sealed class AgentChatSessionTests
+{
+    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
+    [Fact]
+    public async Task PersistsPointToLinksBeyondTheTruncatedStepDigest()
+    {
+        var target = new string('p', 200);
+        var call = new JsonObject { ["tool"] = "point_to", ["args"] = new JsonObject { ["panel"] = "rewrite", ["target"] = target } };
+        var session = Session(new ScriptedConnector([Reply("Open Rewrite", true, call)]));
+        await session.SendAsync(new("Where is Rewrite?", []), Cancellation);
+
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.DoesNotContain(target, Assert.Single(turn.Steps).Digest);
+        var reopened = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        var wire = JsonNode.Parse(ProjectSerialization.Serialize(reopened))!;
+        var saved = Assert.Single(wire["agentThread"]!["turns"]!.AsArray())!;
+        var links = Assert.IsType<JsonArray>(saved["links"]);
+        var link = Assert.Single(links)!;
+        Assert.Equal("rewrite", link["panel"]!.GetValue<string>());
+        Assert.Equal("Open Rewrite", link["label"]!.GetValue<string>());
+        Assert.Equal(target, link["target"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OmitsAbsentAndEmptyTurnLinksWhenRoundTripping(bool includeEmptyLinks)
+    {
+        var session = Session(new ScriptedConnector([Reply("Ready")]));
+        await session.SendAsync(new("Tell me about the clip", []), Cancellation);
+
+        var wire = JsonNode.Parse(ProjectSerialization.Serialize(session.Project))!;
+        var turn = Assert.Single(wire["agentThread"]!["turns"]!.AsArray())!.AsObject();
+        Assert.False(turn.ContainsKey("links"));
+        if (includeEmptyLinks) turn["links"] = new JsonArray();
+        var reopened = ProjectSerialization.Deserialize(wire.ToJsonString());
+        var saved = JsonNode.Parse(ProjectSerialization.Serialize(reopened))!;
+        Assert.False(Assert.Single(saved["agentThread"]!["turns"]!.AsArray())!.AsObject().ContainsKey("links"));
+    }
+
+    [Fact]
+    public async Task QuotesATimelineRewriteOnItsActualClipAndWords()
+    {
+        var story = JsonNode.Parse(FixtureLoader.ReadText("fixtures/clips-mode/harness-proposal-cases.json"))!["story"]!.DeepClone().AsObject();
+        var connector = new ScriptedConnector([Reply("Ready", true, TimelineCall(story))]);
+        var session = Session(connector);
+        await session.SendAsync(new("Suggest a new opening", []), Cancellation);
+
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var offer = Assert.Single(turn.Offers);
+        Assert.Equal(AgentOfferKind.Revoice, offer.Kind);
+        Assert.Equal(AgentOfferState.Offered, offer.State);
+        Assert.Equal("Start here", offer.Brief);
+        Assert.Equal(Assert.Single(session.Project.Edits.Clips, clip => clip.Title == "Result first").Id, offer.Target);
+        Assert.Equal(ProjectClock.Build(session.Project).Words[14].Id, Assert.Single(offer.Words!));
+    }
+
+    [Fact]
+    public async Task ReportsTheAppliedTargetsAndChangesUnderTheSameProposalId()
+    {
+        var call = TimelineCall(JsonNode.Parse("""
+            {"newClip":{"kind":"stretch","title":"A new clip"},"reason":"Make a clip.","parts":[{"startWord":14,"endWord":16}]}
+            """)!.AsObject());
+        var connector = new ScriptedConnector([Reply("Working", false, call), Reply("Ready")]);
+        var session = Session(connector);
+        await session.SendAsync(new("Make a clip", []), Cancellation);
+
+        var result = ToolResult(connector.Requests[1]);
+        var proposalId = result["proposal"]!["id"]!.GetValue<string>();
+        var clipId = Assert.Single(session.Project.Edits.Clips, clip => clip.Title == "A new clip").Id;
+        Assert.StartsWith($"harness-{proposalId}-", clipId);
+        Assert.Equal(clipId, Assert.Single(result["clipIds"]!.AsArray())!.GetValue<string>());
+        var change = Assert.Single(Assert.Single(session.Project.AgentThread!.Turns).Changes);
+        var reported = Assert.Single(result["changes"]!.AsArray())!;
+        Assert.Equal(change.Id, reported["id"]!.GetValue<string>());
+        Assert.Equal(change.Patch.Select(patch => patch.Path), reported["paths"]!.AsArray().Select(path => path!.GetValue<string>()));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [InlineData(true, true)]
+    public async Task RevisesANewClipByIdOrReplacement(bool replace, bool hasPaidLipsync = false)
+    {
+        string? clipId = null;
+        JsonObject CreateClip(string title, int start, int end) => new()
+        {
+            ["newClip"] = new JsonObject { ["kind"] = "stretch", ["title"] = title }, ["reason"] = "Make a clip.",
+            ["parts"] = new JsonArray(new JsonObject { ["startWord"] = start, ["endWord"] = end })
+        };
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(Reply("A new clip", true,
+                TimelineCall(hasPaidLipsync ? CreateClip("Original", 0, 8) : CreateClip("Original", 14, 16))), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Revised", true, TimelineCall(replace
+                ? (hasPaidLipsync ? CreateClip("Revised", 0, 1) : CreateClip("Revised", 15, 17))
+                : new() { ["clipId"] = clipId, ["title"] = "Revised", ["reason"] = "Improve the title." }, "t1")), model))
+        });
+        var voiced = hasPaidLipsync ? ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/voice-lab/lipsync-render-v3.voxclip")) : null;
+        var session = voiced is null ? Session(connector)
+            : new AgentChatSession(voiced with { VoiceLab = voiced.VoiceLab with { Segments = [] } }, FixtureLoader.SharedRoot, connector, "fixture");
+        var existing = session.Project.Edits.Clips.Select(clip => clip.Id).ToHashSet();
+        await session.SendAsync(new("Make a clip", []), Cancellation);
+        var creation = Assert.Single(Assert.Single(Assert.IsType<AgentThread>(session.Project.AgentThread).Turns).Steps);
+        Assert.True(creation.Ok, creation.Digest);
+        clipId = Assert.Single(session.Project.Edits.Clips, clip => !existing.Contains(clip.Id)).Id;
+        if (voiced is not null) session.UpdateProject(session.Project with { VoiceLab = voiced.VoiceLab });
+        await session.SendAsync(new("Revise the clip", []), Cancellation);
+
+        var revised = Assert.Single(session.Project.Edits.Clips, clip => !existing.Contains(clip.Id));
+        Assert.Equal(hasPaidLipsync ? "Original" : "Revised", revised.Title);
+        Assert.Equal(!replace || hasPaidLipsync, revised.Id == clipId);
+        var pending = Assert.Single(session.Project.AgentThread!.Turns, turn => turn.IsPending);
+        Assert.Equal("t1", pending.Id);
+        var step = Assert.Single(session.Project.AgentThread.Turns[^1].Steps);
+        Assert.Equal(!hasPaidLipsync, step.Ok);
+        if (voiced is not null)
+        {
+            Assert.Contains("paid voice work", step.Digest);
+            Assert.Equal(voiced.VoiceLab.Segments.Select(segment => segment.Id), session.Project.VoiceLab.Segments.Select(segment => segment.Id));
+        }
+    }
+
+    [Fact]
+    public async Task RefusedReplacementLeavesThePendingRevisionUnchanged()
+    {
+        var creation = TimelineCall(JsonNode.Parse("""
+            {"newClip":{"kind":"stretch","title":"Original"},"reason":"Make a clip.","parts":[{"startWord":14,"endWord":16}]}
+            """)!.AsObject());
+        var revision = TimelineCall(JsonNode.Parse("""
+            {"clipId":"clip-2f1c","title":"Replacement","reason":"Replace the clip with this one.",
+             "edits":[{"op":"trim","item":"clip:missing","edge":"start","toWord":16}]}
+            """)!.AsObject(), "t1");
+        revision["args"]!["timelines"]!.AsArray().Add(JsonNode.Parse("""
+            {"newClip":{"kind":"stretch","title":"Another clip"},"reason":"Make another clip.","parts":[{"startWord":15,"endWord":17}]}
+            """));
+        var session = Session(new ScriptedConnector([Reply("Created", true, creation), Reply("Revised", true, revision)]));
+        await session.SendAsync(new("Make a clip", []), Cancellation);
+        var before = session.Project;
+        Assert.Contains(before.Edits.Clips, clip => clip.Title == "Original");
+
+        await session.SendAsync(new("Revise the clip", []), Cancellation);
+
+        Assert.Equal(before.Edits.Clips, session.Project.Edits.Clips);
+        Assert.Equal(before.AgentThread!.Turns[0], session.Project.AgentThread!.Turns[0]);
+        var step = Assert.Single(session.Project.AgentThread.Turns[^1].Steps);
+        Assert.False(step.Ok);
+        Assert.Contains("Select an item on this timeline", step.Digest);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChecksBeforeDone(bool explicitly)
+    {
+        var vectors = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/check-cases.json"))!["cases"]!.AsArray();
+        var empty = vectors.Single(node => node!["id"]!.GetValue<string>() == "empty")!;
+        var project = ProjectSerialization.Deserialize(empty["project"]!.ToJsonString());
+        var check = new JsonObject
+        {
+            ["tool"] = "check", ["args"] = new JsonObject { ["clipId"] = project.Edits.Clips[0].Id, ["targets"] = new JsonArray() }
+        };
+        var connector = new ScriptedConnector([Reply("Ready.", true, explicitly ? [check] : [])]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        await session.SendAsync(new("Check this clip", []), Cancellation);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var result = Assert.IsType<AgentCheck>(turn.Check);
+        Assert.False(result.Ok);
+        Assert.Equal("The clip has nothing to play.", Assert.Single(result.Lines));
+        if (explicitly) Assert.Contains(turn.Steps, step => step.Tool == "check" && step.Ok);
+    }
+
+    [Fact]
+    public async Task RechecksTheReplacementClipWithTheExplicitTargets()
+    {
+        string? originalId = null;
+        JsonObject CreateClip(string title, int start, int end) => new()
+        {
+            ["newClip"] = new JsonObject { ["kind"] = "stretch", ["title"] = title }, ["reason"] = $"Make {title}.",
+            ["parts"] = new JsonArray(new JsonObject { ["startWord"] = start, ["endWord"] = end })
+        };
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(Reply("Created", true, TimelineCall(CreateClip("Original", 14, 16))), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Revised", true,
+                new JsonObject { ["tool"] = "check", ["args"] = new JsonObject { ["clipId"] = originalId, ["targets"] = new JsonArray("9:16") } },
+                TimelineCall(CreateClip("Replacement", 15, 17), "t1")), model))
+        });
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var calls = new List<string>();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", check: (snapshot, id, targets) =>
+        {
+            var title = snapshot.Edits.Clips.SingleOrDefault(clip => clip.Id == id)?.Title ?? "Missing clip";
+            var line = $"{title}:{string.Join(',', targets)}";
+            calls.Add(line);
+            return System.Text.Json.JsonSerializer.SerializeToElement(new { ok = true, lines = new[] { line } });
+        });
+        await session.SendAsync(new("Make a clip", []), Cancellation);
+        originalId = session.Project.Edits.Clips.Single(clip => clip.Title == "Original").Id;
+        session.LiveContext = new(ClipId: originalId);
+        calls.Clear();
+
+        await session.SendAsync(new("Revise the clip for X", []), Cancellation);
+
+        Assert.DoesNotContain(session.Project.Edits.Clips, clip => clip.Id == originalId);
+        Assert.Equal(new[] { "Original:9:16", "Replacement:9:16,X" }, calls);
+        Assert.Equal("Replacement:9:16,X", Assert.Single(session.Project.AgentThread!.Turns[^1].Check!.Lines));
+    }
+
+    [Theory]
+    [InlineData(true, "X", 2, "1.25:X")]
+    [InlineData(false, "YouTube", 2, "1:YouTube,X")]
+    [InlineData(false, "X", 1, "1:X")]
+    [InlineData(false, "9:16", 1, "1:9:16", "Check this clip in 9:16")]
+    [InlineData(true, "9:16", 2, "1.25:9:16,X")]
+    public async Task ReusesOnlyACheckThatMatchesTheFinalClipAndTargets(bool edit, string target, int checks, string finalLine,
+        string request = "Get the clip ready for X")
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var clipId = project.Edits.Clips[0].Id;
+        var calls = new List<string>();
+        var check = new JsonObject { ["tool"] = "check", ["args"] = new JsonObject { ["clipId"] = clipId, ["targets"] = new JsonArray(target) } };
+        var speed = TimelineCall(new() { ["clipId"] = clipId, ["reason"] = "Keep it brief.", ["speed"] = new JsonObject { ["rate"] = 1.25 } });
+        var connector = new ScriptedConnector([Reply("Ready.", true, edit ? [check, speed] : [check])]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", context: new(ClipId: clipId),
+            check: (snapshot, id, targets) =>
+            {
+                var rate = ClipControlsProject.Controls(id, snapshot)?.Speed ?? 1;
+                var line = FormattableString.Invariant($"{rate}:{string.Join(',', targets)}");
+                calls.Add(line);
+                return System.Text.Json.JsonSerializer.SerializeToElement(new { ok = true, lines = new[] { line } });
+            });
+        await session.SendAsync(new(request, []), Cancellation);
+
+        Assert.Equal(finalLine, Assert.Single(Assert.Single(session.Project.AgentThread!.Turns).Check!.Lines));
+        Assert.Equal(checks, calls.Count);
+    }
+
+    [Fact]
+    public async Task DeliversRefusalsAndStopsAtTheStepBudget()
+    {
+        var connector = new ScriptedConnector(new JsonNode?[]
+        {
+            Reply("Working", done: false, ExportCall()),
+            Reply("Working", done: false, ExportCall()),
+            Reply("No export was made.")
+        });
+        var session = Session(connector, budget: 2);
+
+        await session.SendAsync(new("Export this", []), Cancellation);
+
+        Assert.Equal(2, connector.Requests.Count);
+        Assert.Contains("Unknown tool: export", connector.Requests[^1].Instruction);
+        Assert.Equal(new AgentChatSession.SessionStatus.Budget(2), session.Status);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Equal(AgentTurnState.Stopped, turn.State);
+        Assert.Equal(new[] { false, false }, turn.Steps.Select(step => step.Ok));
+        Assert.Empty(turn.Changes);
+
+        await session.ResumeAsync(ct: Cancellation);
+        Assert.IsType<AgentChatSession.SessionStatus.Finished>(session.Status);
+        Assert.Equal(turn.Id, Assert.Single(session.Project.AgentThread!.Turns).Id);
+    }
+
+    [Fact]
+    public async Task SteersTheNextRequestAndQueuesTheNextTurn()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Working", done: false), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Ready"), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Ready"), model))
+        });
+        var session = Session(connector);
+        var sending = session.SendAsync(new("Start", []), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try
+        {
+            await session.SendAsync(new("Queued separately", []), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+            await session.SteerAsync(new("Change direction", []), Cancellation).WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.Contains("The user added while you worked:\n", connector.Requests[1].Instruction);
+        Assert.Contains("Change direction", connector.Requests[1].Instruction);
+        Assert.DoesNotContain("Queued separately", connector.Requests[1].Instruction);
+        Assert.Equal(new[] { "Start", "Queued separately" }, session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StopDuringPreflightDropsOnlyTheInFlightRequest(bool ready)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector([Reply("Queued done"), Reply("Next done")])
+        {
+            StatusProbe = async (count, ct) =>
+            {
+                if (count != 1) return new ConnectorStatus.Ready();
+                entered.SetResult();
+                await release.Task.WaitAsync(ct);
+                return ready ? new ConnectorStatus.Ready() : new ConnectorStatus.Unavailable("Offline");
+            }
+        };
+        var session = Session(connector);
+        var sending = session.SendAsync(new("First request", []), Cancellation);
+        await entered.Task.WaitAsync(Cancellation);
+        await session.SendAsync(new("Queued request", []), Cancellation);
+        session.Stop();
+        release.SetResult();
+        await sending;
+
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Empty(connector.Requests);
+        await session.SendAsync(new("Next request", []), Cancellation);
+        Assert.Equal(["Queued request", "Next request"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+    }
+
+    [Fact]
+    public async Task DiscardsTheInFlightReplyOnStop()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Never display this", true, ExportCall()), model);
+            }
+        });
+        var session = Session(connector);
+        var sending = session.SendAsync(new("Start", []), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        session.Stop();
+        release.SetResult();
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.Empty(turn.Steps);
+        Assert.Empty(turn.Summary);
+    }
+
+    [Fact]
+    public async Task CorrectsAnInvalidReplyThenChecksAnUnsupportedClaimOnce()
+    {
+        var connector = new ScriptedConnector(new JsonNode?[] { null, Reply("Added music."), Reply("Added music.") });
+        var session = Session(connector, budget: 1);
+
+        await session.SendAsync(new("Find a soundtrack", []), Cancellation);
+
+        Assert.Equal(3, connector.Requests.Count);
+        Assert.Contains("did not match agent_step", connector.Requests[1].Instruction);
+        Assert.Contains("no music change was made", connector.Requests[2].Instruction);
+        Assert.Equal(new[] { "Claude said it added music, but nothing changed there." },
+            Assert.Single(session.Project.AgentThread!.Turns).Check?.Lines);
+    }
+
+    private static AgentChatSession Session(ScriptedConnector connector, int budget = 8) => new(
+        ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip")),
+        FixtureLoader.SharedRoot, connector, "fixture", stepBudget: budget);
+
+    private static JsonObject Reply(string say, bool done = true, params JsonNode[] calls) =>
+        new() { ["say"] = say, ["calls"] = new JsonArray(calls), ["done"] = done };
+
+    private static JsonObject ExportCall() => new() { ["tool"] = "export", ["args"] = new JsonObject() };
+
+    private static JsonNode ToolResult(LlmRequest request)
+    {
+        var block = request.Instruction.Split("\n\n").Single(section => section.StartsWith("TOOL CALLS AND RESULTS THIS TURN", StringComparison.Ordinal));
+        return Assert.Single(JsonNode.Parse(block[(block.IndexOf('\n') + 1)..])!.AsArray())!["result"]!;
+    }
+
+    private static JsonObject TimelineCall(JsonObject timeline, string? revises = null)
+    {
+        var args = new JsonObject { ["timelines"] = new JsonArray(timeline) };
+        if (revises is not null) args["revises"] = revises;
+        return new() { ["tool"] = "propose_timeline", ["args"] = args };
+    }
+
+    private static RawCompletion Completion(JsonNode reply, string model) => new(null, reply, model, new StopKind.Complete(), null, null);
+}

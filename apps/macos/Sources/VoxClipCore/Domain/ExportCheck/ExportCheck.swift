@@ -458,7 +458,7 @@ public enum ExportCheck {
             for band in bands {
                 let overlap = CaptionSafeZones.overlap(box.rect, band: band)
                 // A millionth of the frame's height is rounding, not a box in the band.
-                guard overlap > 1e-6 else { continue }
+                guard CaptionSafeZones.reaches(band, rect: box.rect) else { continue }
                 let kind: ExportCheckItem.Kind = box.kind == .title ? .titleBand : .captionBand
                 // The cards of a style sit at one place: a run of the same overlap is one finding, with its count.
                 if let last = items.last, last.kind == kind, last.band == band.edge, abs((last.value ?? 0) - overlap) < 1e-9 {

@@ -27,7 +27,7 @@ public sealed class HarnessTimelineEditException(string message) : HarnessExcept
 public sealed class HarnessTimeline
 {
     private static readonly string[] LegacyKeys = ["clipId", "reason", "cuts", "captionStyle", "title", "musicTrackId", "generateMusic", "effects"];
-    private static readonly string[] Keys = [.. LegacyKeys, "newClip", "parts", "pauseCuts", "corrections", "font", "case",
+    internal static readonly IReadOnlyList<string> Keys = [.. LegacyKeys, "newClip", "parts", "pauseCuts", "corrections", "font", "case",
         "wordsPerCaption", "look", "speed", "hook", "postText", "coverTitle", "music", "rewrites", "edits"];
 
     private HarnessTimeline(JsonElement wire, ClipProposal proposal) { Wire = wire.Clone(); Proposal = proposal; }
@@ -317,6 +317,8 @@ public sealed class HarnessProposal
     public HarnessProposal? Remaining(int index, Domain.Shared.Project project) => timelines.Count == 1 ? null :
         new(Id, Without(index), project);
 
+    internal HarnessProposal PinTimeline(int index, Domain.Shared.Project project) => new(Id, [timelines[index]], project);
+
     /// <summary>Remove a timeline without authorizing any changes to the base revision.</summary>
     public HarnessProposal? Discarding(int index) => timelines.Count == 1 ? null : new(version, Id, ProjectId, BaseRevision, Without(index));
 
@@ -341,7 +343,8 @@ public sealed class HarnessProposal
 
     /// <summary>Validate the revision and map a single timeline through the shared operation apply path.</summary>
     public (Domain.Shared.Project Project, IReadOnlyList<ClipAutopilotOperation> Operations, IReadOnlyList<ClipAutopilotOperation> Pending)
-        Review(Domain.Shared.Project snapshot, string sharedRoot, int index = 0, Transcript? recordingTranscript = null, bool preview = false)
+        Review(Domain.Shared.Project snapshot, string sharedRoot, int index = 0, Transcript? recordingTranscript = null, bool preview = false,
+            IReadOnlyList<ProjectMusic>? preparedMusic = null)
     {
         ValidateRevision(snapshot);
         var original = snapshot;
@@ -371,7 +374,8 @@ public sealed class HarnessProposal
         var clipStyle = operations.Any(operation => operation.Decision == ClipAutopilotDecision.Captions)
             ? snapshot.ClipStyle ?? ClipStyleCatalog.Load(sharedRoot).Initial(null) : null;
         var looks = proposal.Look is null ? null : ClipLookLibrary.Load(sharedRoot);
-        var result = ClipAutopilotMapping.Apply(operations, snapshot, clipStyle is null ? null : (clipId, clipStyle), looks);
+        var result = ClipAutopilotMapping.Apply(operations, snapshot, clipStyle is null ? null : (clipId, clipStyle),
+            savedTracks: preparedMusic, looks: looks);
         if (!result.Project.Edits.Clips.Any(clip => clip.Id == clipId))
             throw new HarnessException("The proposed clip duplicates an existing clip or doesn't have valid parts.");
         if (result.Pending.Any(operation => operation.Action is not (ClipAutopilotAction.Asset or ClipAutopilotAction.Music or ClipAutopilotAction.Rewrite)))
@@ -390,8 +394,17 @@ public sealed class HarnessProposal
     /// <summary>Look up an estimate for the candidate clip without contacting a provider.</summary>
     public string? EstimatedMusicPrice(Domain.Shared.Project candidate, string sharedRoot, int index = 0)
     {
-        if (timelines[index].GenerateMusic is null || EditingEngine.FromProject(candidate) is not { } state) return null;
-        var clipId = ClipIdAt(index);
+        if (timelines[index].GenerateMusic is null) return null;
+        return MusicPrice(candidate, sharedRoot, ClipIdAt(index));
+    }
+
+    internal static string? MusicPrice(Domain.Shared.Project candidate, string sharedRoot, string clipId) =>
+        RenderedSeconds(candidate, clipId) is { } seconds
+            ? MusicPricing.Label(MusicPricing.Estimate(MusicPricing.LengthSeconds(seconds), VoiceLabPrices.Load(sharedRoot))) : null;
+
+    internal static double? RenderedSeconds(Domain.Shared.Project candidate, string clipId)
+    {
+        if (EditingEngine.FromProject(candidate) is not { } state) return null;
         var source = candidate.Media.Source;
         state = state with { ActiveClipId = clipId };
         var rate = source.Audio?.SampleRate ?? 48_000;
@@ -401,7 +414,7 @@ public sealed class HarnessProposal
         if (candidate.SchemaVersion >= 3 && VoiceLabOutputPlanner.Build(candidate, VoiceLabOutputScope.Clip(clipId)) is
             { RequiresSyntheticRendering: true } reviewed) rendered = new RenderTimeline.VoiceLab(reviewed);
         var timing = ClipSpeedTiming.ForEffects(speed, rendered.MapTime, ClipEffects.Rendered(candidate, clipId));
-        return MusicPricing.Label(MusicPricing.Estimate(MusicPricing.LengthSeconds(timing.Rendered(rendered.Duration)), VoiceLabPrices.Load(sharedRoot)));
+        return timing.Rendered(rendered.Duration);
     }
 
     private static string Revision(Domain.Shared.Project snapshot, IReadOnlyList<HarnessTimeline> timelines, int version)

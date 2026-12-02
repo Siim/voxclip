@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 
@@ -24,7 +25,8 @@ internal static class VoiceLabDisclosure
     internal static string AccessibleName(string name, bool contains) => name + (contains ? ", contains AI-modified speech" : "");
 }
 
-internal sealed record ExportRecord(string ProjectId, string TargetId, DateTimeOffset ExportedAt, string PlanFingerprint, string StyleId, ExportAspect Aspect, string OutputPath);
+internal sealed record ExportRecord(string ProjectId, string TargetId, DateTimeOffset ExportedAt, string PlanFingerprint, string StyleId, ExportAspect Aspect, string OutputPath,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool UsesBatchAspect = false);
 internal readonly record struct ExportRowState(ClipExportState State, double? Progress = null)
 {
     internal string Label => State switch

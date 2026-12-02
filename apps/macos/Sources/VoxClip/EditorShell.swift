@@ -299,7 +299,9 @@ extension NSView {
     private func updateLabel() {
         let color = DesignValues.nsColor(isEnabled ? "text.primary" : "text.disabled")
         contentTintColor = color
-        attributedTitle = NSAttributedString(string: "Export", attributes: [.font: VCType.body.nsFont(.medium), .foregroundColor: color])
+        let label = exportTitle.hasPrefix("Keep All and Export") ? exportTitle : "Export"
+        attributedTitle = NSAttributedString(string: label, attributes: [.font: VCType.body.nsFont(.medium), .foregroundColor: color])
+        invalidateIntrinsicContentSize()
         needsDisplay = true
     }
     override var intrinsicContentSize: NSSize {
@@ -930,7 +932,7 @@ struct EditorShellState: Equatable {
         timelineToggle.action = #selector(toggleTimeline)
         rightToggle.target = self
         rightToggle.action = #selector(toggleRight)
-        export.handler = { [weak self] in self?.model.presentExport() }
+        export.handler = { [weak self] in self?.model.activateExportEntry() }
         placeTabRow(explorerToggle: nil)
         observations = []
         observations.append(ShellObservation { [weak self] in self?.renderExport() })
@@ -1014,12 +1016,12 @@ struct EditorShellState: Equatable {
         // Its title and reasons come from the project, which only projectRevision makes observable.
         _ = model.projectRevision
         let title = model.exportTitle
-        let reason = model.exportUnavailable
+        let reason = model.exportBlockers(model.exportEntryTargets).first?.reason ?? model.exportUnavailable
         export.exportTitle = title
-        export.isEnabled = reason == nil && model.canExport
+        export.isEnabled = model.pendingExportLine != nil ? model.capabilities.writable && !model.document.demo : reason == nil && model.canExport
         export.setAccessibilityLabel(model.exportAccessibleName(title, targets: model.activeClip.map { [.clip($0.id)] } ?? [.fullEdit]))
         export.setAccessibilityHelp(reason)
-        export.toolTip = reason ?? "\(title) (⌘E)"
+        export.toolTip = reason ?? model.pendingExportLine ?? "\(title) (⌘E)"
     }
 
     // MARK: ⋯ and Find Clips

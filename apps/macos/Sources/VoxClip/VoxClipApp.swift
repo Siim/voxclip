@@ -281,7 +281,7 @@ import VoxClipCore
             menu.addItem(empty)
         }
     }
-    @objc private func exportProject(_ sender: Any?) { editor?.presentExport() }
+    @objc private func exportProject(_ sender: Any?) { editor?.activateExportEntry() }
     @objc private func revealMedia(_ sender: Any?) { if let url = editor?.sourceURL { NSWorkspace.shared.activateFileViewerSelecting([url]) } }
     @objc private func settings(_ sender: Any?) { openSettings() }
     func openSettings() {
@@ -637,6 +637,11 @@ import VoxClipCore
             }
         }
         if item.action == #selector(exportProject(_:)) {
+            item.title = editor?.pendingExportTitle() ?? "Export…"
+            if let editor, let line = editor.pendingExportLine {
+                item.toolTip = editor.exportBlockers(editor.exportEntryTargets).first?.reason ?? editor.exportUnavailable ?? line
+                return editor.capabilities.writable && !editor.document.demo
+            }
             item.toolTip = editor?.exportUnavailable
             return editor.map { $0.canExport && $0.exportUnavailable == nil } ?? false
         }

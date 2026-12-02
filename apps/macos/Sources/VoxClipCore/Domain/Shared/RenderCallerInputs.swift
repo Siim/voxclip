@@ -69,6 +69,13 @@ public enum RenderCallerInputs {
             duration: source.durationSeconds, sampleRate: rate)
     }
 
+    package static func footage(project: Project, clipID: String?, resolveURL: (URL) -> URL = { $0 }) -> [ClipFootageRenderInput] {
+        guard let clipID, let span = ClipControlsProject.sourceSpan(of: clipID, in: project) else { return [] }
+        return project.media.footage.compactMap {
+            $0.renderInput(clipID: clipID, span: span, sources: project.media.additionalSources, resolveURL: resolveURL)
+        }
+    }
+
     public static func prepare(_ request: RenderRequest, project: Project, clipID: String?, dataRoot: URL,
                                shared: SharedResources? = nil, resolveFootageURL: (URL) -> URL = { $0 },
                                projectURL: URL? = nil,
@@ -111,12 +118,7 @@ public enum RenderCallerInputs {
         result.motionCues = clipID.map { selected in project.motionCues.filter { $0.clipID == selected } } ?? []
         result.music = MusicRenderInput.resolve(project: project, clipId: clipID, dataRoot: dataRoot)
         result.effects = ClipEffectsRenderInput.resolve(project: project, clipID: clipID, dataRoot: dataRoot, shared: shared)
-        result.footage = []
-        if let clipID, let span = ClipControlsProject.sourceSpan(of: clipID, in: project) {
-            result.footage = project.media.footage.compactMap {
-                $0.renderInput(clipID: clipID, span: span, sources: project.media.additionalSources, resolveURL: resolveFootageURL)
-            }
-        }
+        result.footage = footage(project: project, clipID: clipID, resolveURL: resolveFootageURL)
         result.clipControls = ClipControlsProject.controls(for: clipID, in: project).flatMap { $0.isDefault ? nil : $0 }
         result.partReframes = []
         if let clipID, let words = clock.transcript?.words,
