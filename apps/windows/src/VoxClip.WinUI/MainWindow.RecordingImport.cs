@@ -52,6 +52,7 @@ public sealed partial class MainWindow
     {
         if (importingRecordingFolder || App.Restart.IsPreparing) return;
         importingRecordingFolder = true;
+        home.ViewModel.HasStagedCardImport = true;
         try
         {
             var status = Ui.Text("Reading recordings…");
@@ -114,7 +115,11 @@ public sealed partial class MainWindow
 
             void UpdateSelection() => dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = rows.Any(row => row.Choice.IsChecked == true);
         }
-        finally { importingRecordingFolder = false; }
+        finally
+        {
+            importingRecordingFolder = false;
+            home.ViewModel.HasStagedCardImport = false;
+        }
     }
 
     private static async Task LoadImportPostersAsync(IEnumerable<(FolderRecording Recording, CheckBox Choice, Image Poster)> rows, CancellationToken ct)

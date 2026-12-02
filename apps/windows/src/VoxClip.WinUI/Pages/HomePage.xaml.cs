@@ -218,9 +218,12 @@ public sealed partial class HomePage : Page
     }
     private void GridSizeChanged(object sender, SizeChangedEventArgs args)
     {
+        var available = args.NewSize.Width - RecentGrid.Padding.Left - RecentGrid.Padding.Right;
+        var narrowStart = available < 660;
+        Grid.SetRow(StartActions, narrowStart ? 1 : 0);
+        Grid.SetColumn(StartActions, narrowStart ? 0 : 1);
         // Adaptive cards (delta §7): 200–280 wide with a 16 gap, 16:9 thumbnails; four 226 × 127 cards at 1280.
         if (RecentGrid.ItemsPanelRoot is not ItemsWrapGrid panel) return;
-        var available = args.NewSize.Width - RecentGrid.Padding.Left - RecentGrid.Padding.Right;
         var columns = Math.Max(1, (int)Math.Floor(available / 216));
         var card = Math.Floor(available / columns) - 16;
         panel.ItemWidth = card + 16;

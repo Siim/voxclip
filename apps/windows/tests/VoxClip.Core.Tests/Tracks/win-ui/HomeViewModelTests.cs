@@ -15,6 +15,30 @@ namespace VoxClip.Ui.Tests;
 /// <summary>Home tiles, their media states, search, the AI callout and poster frames: design §7 and §5.4 (ADR-R29).</summary>
 public sealed class HomeViewModelTests
 {
+    [Fact]
+    public void StartScreenUsesTheTakeToClipCopy()
+    {
+        var home = new HomeViewModel();
+        Assert.Equal("Drop a video. Get a postable clip.", home.StartHeadline);
+        Assert.Equal("Claude chooses the format. You keep control of the cut.", home.StartPromise);
+        Assert.Equal("Open Project…", home.StartOpenLabel);
+        Assert.Equal("Import Video…", home.StartImportLabel);
+    }
+
+    [Fact]
+    public void StartScreenRequiresNoOpenProjectOrStagedCard()
+    {
+        var home = new HomeViewModel();
+        Assert.True(home.ShowsStartScreen);
+        home.HasOpenProject = true;
+        Assert.False(home.ShowsStartScreen);
+        home.HasStagedCardImport = true;
+        home.HasOpenProject = false;
+        Assert.False(home.ShowsStartScreen);
+        home.HasStagedCardImport = false;
+        Assert.True(home.ShowsStartScreen);
+    }
+
     private static readonly DateTimeOffset Now = new(2026, 10, 26, 18, 0, 0, TimeSpan.Zero);
 
     internal static Project Fixture(string name)

@@ -510,6 +510,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Shell.Finding = editor?.FindClips.Running;
         Shell.Callout = editor?.FindClips.Callout;
         Shell.NoneFound = editor?.FindClips.NoneFound;
+        home.ViewModel.HasOpenProject = editor is not null;
         Shell.Update(editor?.ViewModel, ShowingHome, home.ViewModel.RecentProjects, ProjectPath);
         if (Shell.Callout is null || ShowingHome) CalloutTip.IsOpen = false;
         SyncSelection();

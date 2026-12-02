@@ -17,6 +17,24 @@ public sealed record AiCallout(string Title, string Message, string Action);
 /// <summary>UI-thread recent-project mirror and the Home grid's search and sort; design §7 (ADR-R29).</summary>
 public sealed class HomeViewModel : ObservableObject
 {
+    public string StartHeadline => "Drop a video. Get a postable clip.";
+    public string StartPromise => "Claude chooses the format. You keep control of the cut.";
+    public string StartOpenLabel => "Open Project…";
+    public string StartImportLabel => "Import Video…";
+    public bool ShowsStartScreen => !HasOpenProject && !HasStagedCardImport;
+    public bool ShowsDropBar => !ShowsStartScreen;
+
+    private bool hasOpenProject;
+    public bool HasOpenProject { get => hasOpenProject; set { if (SetProperty(ref hasOpenProject, value)) NotifyStartScreen(); } }
+    private bool hasStagedCardImport;
+    public bool HasStagedCardImport { get => hasStagedCardImport; set { if (SetProperty(ref hasStagedCardImport, value)) NotifyStartScreen(); } }
+
+    private void NotifyStartScreen()
+    {
+        OnPropertyChanged(nameof(ShowsStartScreen));
+        OnPropertyChanged(nameof(ShowsDropBar));
+    }
+
     /// <summary>Every recent project, newest first; the sidebar's Recent rows read this list.</summary>
     public ObservableCollection<RecentProject> RecentProjects { get; } = [];
     /// <summary>The grid: <see cref="RecentProjects"/> filtered by <see cref="Query"/> and ordered by <see cref="Sort"/>.</summary>
