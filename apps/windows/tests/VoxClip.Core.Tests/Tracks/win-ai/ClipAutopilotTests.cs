@@ -176,7 +176,7 @@ public sealed class ClipAutopilotTests
     public void PromptFileFillsItsLimitsAndEveryFixturePinsIt()
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
-        Assert.Equal(14, prompt.PromptVersion);
+        Assert.Equal(15, prompt.PromptVersion);
         foreach (var system in new[] { prompt.System, prompt.MomentsSystem })
         {
             Assert.DoesNotContain("{", system, StringComparison.Ordinal);
@@ -660,10 +660,105 @@ public sealed class ClipAutopilotTests
 
     // MARK: Service
 
+    [Fact]
+    public async Task SeriesPlannerReceivesOnlyWordsFromThreeDistantParts()
+    {
+        (int Start, int End)[] parts = [(850, 880), (10, 40), (400, 430)];
+        var transcript = Transcript() with
+        {
+            Words = Enumerable.Range(0, 900).Select(index => AiTestSupport.Word(index, start: index * 0.6, end: index * 0.6 + 0.5)).ToArray(),
+            DurationSeconds = 540
+        };
+        var input = new ClipAutopilotRequest(transcript, Edits(), new ClipAutopilotMode.Series(null));
+        var moment = ClipAutopilotMoment.Found(new(10, 880), "Story", "Idea", 9) with
+        {
+            OrderedParts = parts.Select(part => new ClipProposal.Part(part.Start, part.End)).ToArray()
+        };
+        var bounds = JsonSerializer.SerializeToNode(parts.Select(part => new { startWord = part.Start, endWord = part.End }));
+        var momentsReply = new JsonObject { ["clips"] = new JsonArray(new JsonObject { ["parts"] = bounds!.DeepClone(),
+            ["kind"] = "story", ["not_in_take"] = "", ["title"] = "Story", ["idea"] = "Idea", ["captionStyle"] = "karaoke",
+            ["captionReason"] = "", ["score"] = 9, ["verdict"] = "post", ["scoreReason"] = "" }) };
+        var planReply = Sendable(Reply("valid-clip")).AsObject();
+        planReply["parts"] = bounds;
+        var stub = Stub(momentsReply.ToJsonString(), planReply.ToJsonString());
+        var ct = TestContext.Current.CancellationToken;
+        await Service().PlanAsync(input, stub, "fixture", ct: ct);
+        var resumed = new ScriptedConnector(ConnectorId.Ollama, (request, model, _) => Task.FromResult(new RawCompletion(
+            (request.SchemaName == "clip_autopilot_moments" ? momentsReply : planReply).ToJsonString(), null, model, new StopKind.Complete(), null, null)));
+        await Service().PlanAsync(input with { Moments = [moment] }, resumed, "fixture", ct: ct);
+        Assert.Equal(["clip_autopilot_moments", "clip_autopilot_plan"], stub.Requests.Select(request => request.SchemaName));
+        Assert.Equal(["clip_autopilot_plan"], resumed.Requests.Select(request => request.SchemaName));
+        foreach (var request in new[] { stub.Requests.Last(), resumed.Requests.Last() })
+        {
+            var sent = System.Text.RegularExpressions.Regex.Matches(request.CachedBlock!, @"\[\d+\](w\d+)").Select(match => match.Groups[1].Value);
+            Assert.Equal(parts.OrderBy(part => part.Start).SelectMany(part => Enumerable.Range(part.Start, part.End - part.Start + 1)).Select(index => "w" + index), sent);
+        }
+    }
+
     internal static ScriptedConnector Stub(params string[] replies)
     {
         var queue = new Queue<string>(replies);
         return new(ConnectorId.Ollama, (request, model, ct) => Task.FromResult(new RawCompletion(queue.Count == 0 ? "" : queue.Dequeue(), null, model, new StopKind.Complete(), null, null)));
+    }
+
+    [Fact]
+    public async Task StorySelectionLimitCountsListedWordsBeforeSending()
+    {
+        var words = Enumerable.Range(0, 8_001).Select(index => new TimedWord($"w{index}", "synthetic", WordKind.Word,
+            index * 0.3, index * 0.3 + 0.28, null, null, null, null, TimingSource.Native)).ToArray();
+        var transcript = Transcript() with { Words = words, DurationSeconds = words.Length * 0.3 };
+        var input = new ClipAutopilotRequest(transcript, Edits(), new ClipAutopilotMode.Series(null));
+        var connector = Stub("""{"clips":[]}""");
+        var service = Service();
+        var ct = TestContext.Current.CancellationToken;
+        await Assert.ThrowsAsync<ClipAutopilotRequestBuilder.StorySelectionTooLongException>(() => service.PickMomentsAsync(input, connector, "fixture", ct));
+        Assert.Empty(connector.Requests);
+        var cut = input with { Edits = Edits() with { CutWordIds = [words[^1].Id] } };
+        await service.PickMomentsAsync(cut, connector, "fixture", ct);
+        Assert.Equal("clip_autopilot_moments", Assert.Single(connector.Requests).SchemaName);
+    }
+
+    [Theory]
+    [InlineData(ConnectorId.ClaudeCode)]
+    [InlineData(ConnectorId.Codex)]
+    public async Task SeriesRetriesRateLimitedCliPlansAndReportsExhaustedClips(ConnectorId id)
+    {
+        var good = Sendable(Reply("valid-clip")).AsObject();
+        good["parts"] = new JsonArray(new JsonObject { ["startWord"] = 7, ["endWord"] = 29 });
+        var catalog = AiTestSupport.Catalog();
+        using var runner = new FixtureProcessRunner(id, catalog, new());
+        using var http = new HttpClient();
+        var connector = new LlmConnector(id, catalog, http, new MemoryKeys(null), new Redactor(), processes: runner, binaryOverride: runner.BinaryPath);
+        runner.Override = request =>
+        {
+            if (!request.Arguments.Contains("-p") && !request.Arguments.Contains("--output-schema")) return null;
+            var limited = request.StandardInput?.Contains("word 0 to word 6", StringComparison.Ordinal) == true;
+            var output = (id, limited) switch
+            {
+                (ConnectorId.ClaudeCode, true) => """{"type":"result","is_error":true,"api_error_status":429,"result":"Rate limit reached"}""",
+                (ConnectorId.ClaudeCode, false) => $$"""{"type":"result","is_error":false,"structured_output":{{good.ToJsonString()}}}""",
+                (_, true) => """{"type":"turn.failed","error":{"message":"429 Too Many Requests"}}""",
+                _ => $$"""{"type":"item.completed","item":{"type":"agent_message","text":{{JsonSerializer.Serialize(good.ToJsonString())}} } }""" + "\n" + """{"type":"turn.completed"}"""
+            };
+            return new(limited ? 1 : 0, output, "", TimeSpan.Zero, false);
+        };
+        var events = new List<ClipAutopilotProgress>();
+        var input = new ClipAutopilotRequest(Transcript(), Edits(), new ClipAutopilotMode.Series(null))
+        {
+            Moments = [ClipAutopilotMoment.Found(new(0, 6), "First", "First idea", 9),
+                ClipAutopilotMoment.Found(new(7, 29), "Second", "Second idea", 8)]
+        };
+        var delays = new List<TimeSpan>();
+        var service = new ClipAutopilotService(new LlmRunner(new MemoryKeys(null), AiTestSupport.Catalog(), new Redactor()), AiTestSupport.Catalog(), Root)
+        {
+            WaitForSeriesRetry = (delay, ct) => { ct.ThrowIfCancellationRequested(); delays.Add(delay); return Task.CompletedTask; }
+        };
+        var result = await service.PlanAsync(input, connector, "fixture", progress: events.Add, ct: TestContext.Current.CancellationToken);
+        Assert.Equal(4, events.OfType<ClipAutopilotProgress.Planning>().Count(progress => progress.Clip == 0));
+        Assert.Equal([2d, 8d, 30d], delays.Select(delay => delay.TotalSeconds));
+        Assert.Equal([(0, 2), (0, 8), (0, 30)], events.OfType<ClipAutopilotProgress.WaitingForRateLimit>().Select(waiting => (waiting.Clip, waiting.RetryInSeconds)));
+        Assert.Equal(0, Assert.Single(events.OfType<ClipAutopilotProgress.Failed>()).Clip);
+        Assert.Equal(7, Assert.Single(result.Series.Plans).StartWord);
     }
 
     [Fact]
@@ -672,7 +767,7 @@ public sealed class ClipAutopilotTests
         var stub = Stub("not json", Sendable(Reply("overlaps")).ToJsonString());
         var result = await Service().PlanAsync(new(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture", ct: TestContext.Current.CancellationToken);
         Assert.Equal((1, 2), (result.Plan!.Rewrites.Count, result.Plan.Cuts.Count));
-        Assert.Equal((14, 64), (result.PromptVersion, result.PromptSha256.Length));
+        Assert.Equal((15, 64), (result.PromptVersion, result.PromptSha256.Length));
         Assert.Equal(2, stub.Requests.Count);
         Assert.All(stub.Requests, request => Assert.Equal((Effort.XHigh, LlmFeature.ClipAutopilot), (request.Effort!.Value, request.Feature)));
         Assert.Contains("Your previous reply was not valid JSON", stub.Requests[1].Instruction, StringComparison.Ordinal);
@@ -732,7 +827,7 @@ public sealed class ClipAutopilotTests
     }
 
     [Fact]
-    public void OneRecordingKeepsVersion12RequestBytes()
+    public void OneRecordingKeepsVersion12RequestBytesApartFromStoryFirstRules()
     {
         var temporary = Directory.CreateTempSubdirectory("voxclip-autopilot-v12-");
         try
@@ -745,9 +840,11 @@ public sealed class ClipAutopilotTests
                     File.Copy(source, destination);
                 }
             var path = Path.Combine(temporary.FullName, ClipAutopilotPrompt.Path);
+            const string storyFirstRules = "\n- When the take has one through-line spread over minutes, the first clip is a story of its strongest beats, in the order that lands best. Bookend when the opening tension pays off later.\n- Prefer one strong story to five single stretches that each hold a fragment of it.";
             var version12 = string.Join('\n', File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Where(line =>
                 !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)))
-                .Replace("\"promptVersion\": 14", "\"promptVersion\": 12", StringComparison.Ordinal);
+                .Replace("\"promptVersion\": 15", "\"promptVersion\": 12", StringComparison.Ordinal)
+                .Replace(storyFirstRules.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal);
             File.WriteAllText(path, version12);
             Assert.Equal("e4389159e11d5b47d5d3dd553dea12bc85637f8a493248d904641c89ec3b8ab3", ClipAutopilotPrompt.Load(temporary.FullName).Sha256);
             var catalog = AiTestSupport.Catalog();
@@ -760,8 +857,9 @@ public sealed class ClipAutopilotTests
             foreach (var mode in modes)
             {
                 var input = new ClipAutopilotRequest(transcript, project.Edits, mode);
+                var after = current.Request(input, ConnectorId.ClaudeCode);
                 Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(old.Request(input, ConnectorId.ClaudeCode)),
-                    JsonSerializer.SerializeToUtf8Bytes(current.Request(input, ConnectorId.ClaudeCode)));
+                    JsonSerializer.SerializeToUtf8Bytes(after with { System = after.System.Replace(storyFirstRules, "", StringComparison.Ordinal) }));
             }
         }
         finally { temporary.Delete(recursive: true); }

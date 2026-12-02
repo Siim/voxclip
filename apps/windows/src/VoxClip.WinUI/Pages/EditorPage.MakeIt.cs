@@ -44,6 +44,7 @@ public sealed partial class EditorPage
         ViewModel.MakeIt.Services = new MakeItServices(MakeItPlanAsync, MakeItVoiceAsync, MakeItVoiceAvailable, MakeItExportAsync, ShareHelpers.Copy)
         {
             SharedRoot = root, Prices = prices, Tones = tones, Assets = PlanAssets(root), Looks = App.Services.Looks, PictureTab = true,
+            FindStory = count => FindClips.MakeStoryPostable(count, FindClipsCommand.IsInOverflow ? Commands : FindClipsCommand),
             SavedTones = MyRewriteTones.Decode(App.Services.Settings.Values.TryGetValue(RewriteToneCatalog.SettingsKey, out var saved) ? saved : null),
             FramePass = faces is null ? null : project => MakeItFramePass(faces, project)
         };
@@ -90,7 +91,7 @@ public sealed partial class EditorPage
             blocker =>
             {
                 if (blocker is ClaudeModeBlocker.SetUp or ClaudeModeBlocker.AiSettings) App.OpenSettings(SettingsSections.ProvidersAndKeys);
-                else ShowFindClips(null);
+                else _ = RunAsync(() => FindClips.ShowAsync(FindClipsCommand.IsInOverflow ? Commands : FindClipsCommand, claudeStory: true), "Find clips");
             })
         {
             FindErrorKind = () => FindClips.FailureKind,
@@ -272,9 +273,8 @@ public sealed partial class EditorPage
         var model = App.Services.Get("llm.model." + chosen.WireId, chosen.DefaultModel);
         var catalog = LlmCatalog.Load(root);
         var service = new ClipAutopilotService(new LlmRunner(App.Services.Keys, catalog, new Redactor()), catalog, root);
-        // Claude Code runs one process per connector: two more lanes plan a series' clips three at once.
         IReadOnlyList<ILlmConnector> lanes = [];
-        if (chosen.Id == ConnectorId.ClaudeCode && request.Mode is ClipAutopilotMode.Clips)
+        if ((chosen.Id is ConnectorId.ClaudeCode or ConnectorId.Codex) && request.Mode is (ClipAutopilotMode.Clips or ClipAutopilotMode.Series))
         {
             var more = new[] { App.Services.Connector(chosen.Id), App.Services.Connector(chosen.Id) };
             if (more.All(lane => !ReferenceEquals(lane, connector)) && !ReferenceEquals(more[0], more[1])) lanes = more;

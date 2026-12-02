@@ -56,7 +56,11 @@ import VoxClipMedia
         let gate = Gate()
         var calls = 0
         editor.makeIt.services = MakeItServices(plan: { request, _, _, _ in
-                let spans: [ClosedRange<Int>] = switch request.mode { case .clip(let span): [span]; case .clips(let chosen): chosen; case .series: [] }
+                let spans: [ClosedRange<Int>] = switch request.mode {
+                case .clip(let span): [span]
+                case .clips(let chosen): chosen
+                case .series: request.moments.map { $0.startWord...$0.endWord }
+                }
                 return ClipAutopilotSeries(plans: spans.map { plan($0, title: titles[$0.lowerBound] ?? "Clip") })
             },
             voice: { request, _ in

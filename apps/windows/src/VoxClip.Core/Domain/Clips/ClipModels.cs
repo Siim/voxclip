@@ -52,7 +52,7 @@ public readonly record struct ClipIndexRange(int Start, int End)
 }
 
 /// <summary>Preset constraints read from shared/prompts/clip-finder.json, never duplicated in adapters; AI §11.7.</summary>
-public sealed record ClipPresetRules(double MinSeconds, double MaxSeconds, int MaxClips, bool NoOverlap, int MaxParts = 1, bool CompareTakes = false);
+public sealed record ClipPresetRules(double MinSeconds, double MaxSeconds, int MaxClips, bool NoOverlap, int MaxParts = 1, bool CompareTakes = false, bool AllowShortParts = false);
 
 /// <summary>One numbered transcript entry with absolute index; AI §11.2.</summary>
 public sealed record ClipWord(int Index, string Text, double Start, double End);
@@ -95,6 +95,7 @@ public static class ClipValidation
             var proposed = raw.Parts ?? [new(raw.StartWord, raw.EndWord)];
             if (!double.IsFinite(raw.Score) || proposed.Count > request.Preset.MaxParts) continue;
             var minimum = request.Preset.CompareTakes && request.Recordings is not null ? 0 : Math.Max(limits.MinLengthFloorSeconds, request.Preset.MinSeconds * limits.MinLengthFactor);
+            var minimumPart = proposed.Count > 1 && request.Preset.AllowShortParts ? limits.MinLengthFloorSeconds : minimum;
             var maximum = request.Preset.MaxSeconds * limits.MaxLengthFactor;
             var parts = new List<ClipIndexRange>();
             var reasons = new List<string?>();
@@ -115,7 +116,7 @@ public static class ClipValidation
                 }
                 var part = new ClipIndexRange(start, end);
                 var length = request.Words[end].End - request.Words[start].Start;
-                if (length < minimum || length > maximum || parts.Any(previous => previous.Intersection(part) > 0)) continue;
+                if (length < minimumPart || length > maximum || parts.Any(previous => previous.Intersection(part) > 0)) continue;
                 var cuts = 0;
                 for (var index = start; index <= end; index++) if (request.CutSet.Contains(request.Words[index].Id)) cuts++;
                 if ((double)cuts / part.Length > limits.MostlyCutFraction) continue;
@@ -126,7 +127,7 @@ public static class ClipValidation
                 reasons.Add(request.Recordings is null ? null : CheckTakeReason(item.TakeReason, part, request.Words, request.CutSet, request.Corrections));
                 duration += length;
             }
-            if (parts.Count == 0 || duration > maximum) continue;
+            if (parts.Count == 0 || duration < minimum || duration > maximum) continue;
             var reason = CheckReason(raw.Reason, parts, request.Words, request.CutSet, request.Corrections);
             var hasReasons = reasons.Any(reason => reason is not null);
             var rounded = Math.Floor(raw.Score) + (raw.Score - Math.Floor(raw.Score) >= 0.5 ? 1 : 0);

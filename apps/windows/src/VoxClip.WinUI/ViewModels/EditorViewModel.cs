@@ -862,12 +862,12 @@ public sealed partial class EditorViewModel : ObservableObject
 
     /// <summary>Cache the run, then add its clips as suggestions (not kept) in one undo step; delta §6.2.</summary>
     /// <summary>Add a Find clips result as suggestions in one undo step and return the new suggestions' ids.</summary>
-    public IReadOnlyList<string> AddAiResult(AiResult result)
+    public IReadOnlyList<string> AddAiResult(AiResult result, IReadOnlyList<StoryClipKind?>? kinds = null)
     {
         if (isLeaving || state is null) return [];
         var previous = project.Ai;
         project = project with { Ai = new(project.Ai.Results.Append(result).ToArray()) };
-        var add = new EditOperation.AddAiClips(result.Id, result.Clips);
+        var add = new EditOperation.AddAiClips(result.Id, result.Clips, kinds);
         var before = state.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
         string[] added;
         try { added = reduce(state, add).Clips.Select(clip => clip.Id).Where(id => !before.Contains(id)).ToArray(); }

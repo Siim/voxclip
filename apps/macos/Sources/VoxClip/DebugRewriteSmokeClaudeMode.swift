@@ -5,22 +5,102 @@ import VoxClipMedia
 
 // S-claude-does-it-all (doc/release.md, design.md §6.6, §6.7): in Claude mode a newly transcribed video runs Find Clips,
 // then Make top 3 postable within the $2 cap, with no click; then one click on Export all renders every clip in its
-// shapes, each with its post text beside it. A scripted Claude Code connector answers Find Clips, the planner and music
-// are the Make it smoke's stubs, and the export is the real one into the smoke's own folder.
+// shapes, each with its post text beside it. A scripted Claude Code connector answers selection and per-moment plans,
+// music uses the Make it smoke's stubs, and the export is the real one into the smoke's own folder.
 
-/// Claude Code on a plan, answering Find Clips with `reply`.
 actor ClaudeModeSmokeConnector: LLMConnector {
+    private struct Moment {
+        let span: ClosedRange<Int>
+        let title: String
+        let score: Int
+        let planScore: Int
+        let style: String
+
+        var parts: [[String: Int]] { [["startWord": span.lowerBound, "endWord": span.upperBound]] }
+
+        var selection: [String: Any] {
+            ["title": title, "parts": parts, "kind": "stretch",
+             "not_in_take": "", "idea": "Smoke", "captionStyle": "karaoke", "captionReason": "",
+             "scoreReason": "", "verdict": "post", "score": score]
+        }
+
+        var plan: [String: Any] {
+            let cut = span.lowerBound + 1
+            let cuts: [[String: Any]] = span.count > 4 ? [["startWord": cut, "endWord": cut, "kind": "other", "reason": "Not needed"]] : []
+            return ["parts": parts, "kind": "stretch", "not_in_take": "", "title": "Clip at \(span.lowerBound)",
+                    "hook": "Edit video like a doc", "corrections": [], "cuts": cuts, "pauseCuts": [], "rewrites": [],
+                    "tone": "none", "toneSummary": "", "lengthReason": "", "captionStyle": style, "captionReason": "Matches the clip",
+                    "captionFont": "Roboto", "captionWeight": 900, "captionCase": "upper", "wordsPerCaption": 3,
+                    "look": "warm", "lookAmount": 100, "lookFix": false, "lookAlternatives": [], "lookReason": "Friendly",
+                    "speed": 1.1, "speedReason": "A slow start", "zooms": [],
+                    "music": [["title": "Calm piano", "mood": "calm piano", "prompt": "Instrumental calm piano",
+                               "reason": "Warm under the voice", "underVoiceDb": 18]], "musicPick": 0, "musicTrackId": "",
+                    "postText": "How cloud tools edit video, in one minute.", "score": planScore, "verdict": "post",
+                    "scoreReason": "One idea, clear payoff", "questions": [], "frames": ["blur": [], "cover": ["id": "", "reason": ""]]]
+        }
+    }
+
     nonisolated let id: ConnectorID = .claudeCode
-    let reply: String
+    private let moments: [Moment]
     private(set) var requests: [LLMRequest] = []
-    init(reply: String) { self.reply = reply }
+    private(set) var plannedMoments: Set<Int> = []
+
+    init(words: [TimedWord]) throws {
+        moments = try Self.makeMoments(words: words)
+    }
+
+    static func momentsReply(words: [TimedWord]) throws -> String {
+        try encode(selection(for: makeMoments(words: words)))
+    }
+
+    private static func selection(for moments: [Moment]) -> [String: Any] {
+        ["clips": moments.map(\.selection)]
+    }
+
+    private static func encode(_ reply: [String: Any]) throws -> String {
+        String(decoding: try JSONSerialization.data(withJSONObject: reply), as: UTF8.self)
+    }
+
+    private static func makeMoments(words: [TimedWord]) throws -> [Moment] {
+        var moments: [Moment] = []
+        var first = 0
+        let scores = [6, 9, 7, 5]
+        let styles = ["marker", "minimal", "punch-in"]
+        while moments.count < scores.count, first < words.count {
+            var last = first
+            while last + 1 < words.count, words[last].end - words[first].start < 6 { last += 1 }
+            while last + 1 < words.count, !words[last].text.hasSuffix("."), words[last + 1].end - words[first].start <= 14 { last += 1 }
+            guard words[last].end - words[first].start >= 6 else { break }
+            moments.append(Moment(span: first...last, title: "Moment \(moments.count + 1)", score: scores[moments.count],
+                                  planScore: words[first].text.count % 3 + 7, style: styles[moments.count % styles.count]))
+            first = last + 1
+        }
+        guard moments.count >= 3 else { throw DebugRewriteSmoke.Failure.setup("the script is too short for three clips") }
+        return moments
+    }
+
     func status() -> ConnectorStatus { .ready }
     func knownCLIAuthMethod() async -> String? { "claude.ai" }
     func models(refresh: Bool) -> [LLMModel] { [LLMModel(id: "smoke-claude", name: "Smoke Claude", contextTokens: 128_000, source: .curated)] }
     func contextTokens(model: String) -> Int? { 128_000 }
-    func send(_ request: LLMRequest, model: String) -> RawCompletion {
+    func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
         requests.append(request)
-        return RawCompletion(text: reply, model: model, stop: .complete)
+        let reply: [String: Any]
+        switch (request.feature, request.schemaName) {
+        case (.clipAutopilot, "clip_autopilot_moments"):
+            reply = Self.selection(for: moments)
+        case (.clipAutopilot, "clip_autopilot_plan"):
+            guard let moment = moments.first(where: {
+                request.instruction.contains("Plan the clip from word \($0.span.lowerBound) to word \($0.span.upperBound) as one")
+            }) else {
+                throw LLMError.invalidOutput(reason: "no scripted moment for the smoke plan request")
+            }
+            plannedMoments.insert(moment.span.lowerBound)
+            reply = moment.plan
+        default:
+            throw LLMError.invalidOutput(reason: "unexpected smoke request: \(request.schemaName)")
+        }
+        return RawCompletion(text: try Self.encode(reply), model: model, stop: .complete)
     }
 }
 
@@ -38,29 +118,6 @@ extension DebugRewriteSmoke {
     ] }
 }
 
-extension DebugRewriteSmoke {
-    /// Find Clips' reply for `words`, as the lines that hold each span: up to four clips the Quotes preset keeps (5–15 s), each from a word on to a sentence's
-    /// end 6–14 s later, one after another, scored 6, 9, 7, 5.
-    static func claudeModeFindReply(words: [TimedWord]) throws -> String {
-        var clips: [[String: Any]] = []
-        var first = 0
-        let scores: [Int] = [6, 9, 7, 5]
-        while clips.count < 4, first < words.count {
-            var last = first
-            while last + 1 < words.count, words[last].end - words[first].start < 6 { last += 1 }
-            while last + 1 < words.count, !words[last].text.hasSuffix("."), words[last + 1].end - words[first].start <= 14 { last += 1 }
-            guard words[last].end - words[first].start >= 5 else { break }
-            let lines = ClipRequestBuilder.lineRange(of: first...last, words: words)
-            let clip: [String: Any] = ["title": "Moment \(clips.count + 1)", "parts": [["start_line": lines.lowerBound, "end_line": lines.upperBound]], "not_in_take": "", "reason": "Smoke",
-                                       "score": scores[clips.count]]
-            clips.append(clip)
-            first = last + 1
-        }
-        guard clips.count >= 3 else { throw Failure.setup("the script is too short for three clips") }
-        return (try? JSONSerialization.data(withJSONObject: ["clips": clips])).map { String(decoding: $0, as: UTF8.self) } ?? ""
-    }
-}
-
 /// A Claude mode scenario's editor and scripted Claude Code, with the settings to put back.
 @MainActor struct ClaudeModeSmokeStage {
     let editor: EditorModel
@@ -74,22 +131,12 @@ extension DebugRewriteSmoke.Harness {
     /// A newly dropped, transcribed video with no clips, Claude mode on (top 3, $2) and Claude Code chosen. `detected`
     /// runs Claude Code's status check first, as the harness picker does; otherwise nothing has checked it yet.
     func claudeModeStage(_ scenario: String, detected: Bool, copied: @escaping (String) -> Void) async throws -> ClaudeModeSmokeStage {
-        // Claude picks each clip's caption look, as in the hand-edited benchmark: three clips, three styles.
-        let looks = ["marker", "minimal", "punch-in"]
-        var picked: [Int: String] = [:]
-        let editor = try makeItPrepare { range, words in
-            let style = picked[range.lowerBound] ?? looks[picked.count % looks.count]
-            picked[range.lowerBound] = style
-            return DebugRewriteSmoke.makeItPlan(span: range, cut: range.count > 4 ? range.lowerBound + 1 : nil, rewrite: nil, zoom: nil,
-                                                music: true, score: words[range.lowerBound].text.count % 3 + 7, title: "Clip at \(range.lowerBound)",
-                                                captionStyle: style)
-        }
+        let editor = try makeItPrepare()
         let app = self.app
         let keys = [ClipsMode.key, ClipsMode.countKey, ClipsMode.capKey, "llm.connector", "export.folder"]
         let before = keys.map { app.settings.values[$0] }
         let words = editor.project.transcript?.words ?? []
-        let reply = try DebugRewriteSmoke.claudeModeFindReply(words: words)
-        let fake = ClaudeModeSmokeConnector(reply: reply)
+        let fake = try ClaudeModeSmokeConnector(words: words)
         let consents = ConsentLog()
         let methods = app.knownCLIAuthMethods, statuses = app.detectedConnectorStatus
         app.connectorOverride = { _ in fake }
@@ -148,12 +195,16 @@ extension DebugRewriteSmoke.Harness {
         let runs = editor.claudeModeRuns
         let budget = editor.claudeMode.budget
         let requests = await fake.requests
+        let selections = requests.filter { $0.schemaName == "clip_autopilot_moments" }
+        let planned = await fake.plannedMoments.count
         makeItAppend([
-            DebugRewriteSmoke.Check(invariant: "C1", passed: requests.count == 1 && requests.first?.feature == .clipFinder && consents.actions.allSatisfy { $0 == .findClips },
-                detail: "\(requests.count) Find Clips request(s), consent asked \(consents.actions.count)×"),
+            DebugRewriteSmoke.Check(invariant: "C1", passed: selections.count == 1 && requests.first == selections.first
+                    && selections.first?.feature == .clipAutopilot && consents.actions.allSatisfy { $0 == .findClips },
+                detail: "\(selections.count) moments request(s) out of \(requests.count), consent asked \(consents.actions.count)×"),
             DebugRewriteSmoke.Check(invariant: "C2", passed: editor.claudeMode.phase == .done && runs.count == 3 && runs.allSatisfy { $0.phase == .ready }
-                    && planRequests.count == 1 && editor.makeIt.series == editor.claudeMode.clipIDs,
-                detail: runs.map { "\($0.clipID) \(editor.makeItHeadline($0))" }.joined(separator: "; ") + " · \(planRequests.count) plan request(s)"
+                    && planRequests == [.series(nil)] && requests.count == 4 && planned == 3 && editor.makeIt.series == editor.claudeMode.clipIDs,
+                detail: runs.map { "\($0.clipID) \(editor.makeItHeadline($0))" }.joined(separator: "; ")
+                    + " · \(planRequests.count) series request(s) · \(planned) distinct moments planned"
                     + " · \(editor.claudeMode.phase) · \(editor.suggestedClips.count) suggestions" + (editor.clipError.map { " · " + $0 } ?? "")),
             DebugRewriteSmoke.Check(invariant: "C3", passed: budget.map { $0.cap == 2 && $0.spent <= $0.approved && $0.approved == 2 } ?? false,
                 detail: editor.claudeModeSpent),
@@ -210,14 +261,19 @@ extension DebugRewriteSmoke.Harness {
         }
         let runs = editor.claudeModeRuns
         let requests = await fake.requests
+        let selections = requests.filter { $0.schemaName == "clip_autopilot_moments" }
+        let planned = await fake.plannedMoments.count
         completed = editor.claudeMode.phase == .done; ended = true
         makeItAppend([
             DebugRewriteSmoke.Check(invariant: "P1", passed: unknown && waited.hasPrefix("waiting · ") && !waited.contains("no check shown"),
                 detail: "sign-in unknown at open: \(unknown) · \(waited)"),
             DebugRewriteSmoke.Check(invariant: "P2", passed: setUpShown.isEmpty, detail: setUpShown.isEmpty ? "never asked to set up" : setUpShown.joined(separator: "; ")),
-            DebugRewriteSmoke.Check(invariant: "P3", passed: requests.count == 1 && stage.consents.actions.allSatisfy { $0 == .findClips }
+            DebugRewriteSmoke.Check(invariant: "P3", passed: selections.count == 1 && requests.first == selections.first
+                    && selections.first?.feature == .clipAutopilot && requests.count == 4 && planned == 3 && planRequests == [.series(nil)]
+                    && stage.consents.actions.allSatisfy { $0 == .findClips }
                     && editor.claudeMode.phase == .done && runs.count == 3 && runs.allSatisfy { $0.phase == .ready },
-                detail: "\(requests.count) Find Clips request(s) · \(editor.claudeMode.phase) · " + runs.map { "\($0.clipID) \(editor.makeItHeadline($0))" }.joined(separator: "; ")
+                detail: "\(selections.count) moments request(s) · \(planned) distinct moments planned · \(editor.claudeMode.phase) · "
+                    + runs.map { "\($0.clipID) \(editor.makeItHeadline($0))" }.joined(separator: "; ")
                     + (editor.clipError.map { " · " + $0 } ?? "")),
         ])
     }

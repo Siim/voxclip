@@ -1233,7 +1233,7 @@ public sealed class RewritePanelTests
         var source = Path.Combine(Path.GetDirectoryName(Shared)!, "apps", "windows", "src", "VoxClip.WinUI", "Controls", "FindClipsJob.cs");
         var find = File.ReadAllText(source);
         Assert.Contains("using var run = model.LlmRuns.TryAcquire()", find);
-        Assert.True(find.IndexOf("model.LlmRuns.TryAcquire()", StringComparison.Ordinal) < find.IndexOf("await ChosenAsync()", find.IndexOf("private async Task FindAsync()", StringComparison.Ordinal), StringComparison.Ordinal));
+        Assert.True(find.IndexOf("model.LlmRuns.TryAcquire()", StringComparison.Ordinal) < find.IndexOf("await ChosenAsync()", find.IndexOf("private async Task FindAsync(", StringComparison.Ordinal), StringComparison.Ordinal));
     }
 
     private static void AssertFindEntries(EditorViewModel editor, bool enabled, bool busy)

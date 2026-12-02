@@ -75,7 +75,7 @@ import VoxClipMedia
         }
 
         // ✦ Make top 3 postable.
-        editor.makeTopPostable(3)
+        editor.makeTopPostable(3, budget: nil)
         await editor.makeIt.waitForQueue()
         if let last = editor.makeIt.series.last { editor.makeIt.shownClipID = last }
         if let shown = editor.makeIt.shown {

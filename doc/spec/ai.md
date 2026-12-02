@@ -842,7 +842,8 @@ What the flags do:
 3. `is_error == false` with a nonzero exit: classify only the selected stderr line, falling back to `cliFailed`; the successful model `result` text and `api_error_status` are never error-classification evidence. With a zero exit, first the stop. `stop_reason` `max_tokens` is `truncated`, and `refusal` is `refused` with no category; any other value, or none, is a complete reply. Then use `structured_output` (an object) as `RawCompletion.object`. If it is absent, extract JSON from the `result` string (§4.5). Either way the reply holds at most 64 levels.
 4. `is_error == true`: `message = result`. Classify case-insensitively: the first matching category in list order wins. Each category matches its markers OR its numeric status, not all statuses before all markers:
    - `authErrorMarkers`, or `api_error_status` 401 or 403, means `cliSignedOut`.
-   - `limitMarkers`, or `api_error_status` 429, means `planLimit(message)`.
+   - Explicit usage-limit or quota messages mean `planLimit(message)`, even with status 429.
+   - Rate-limit, 429, too-many-requests or try-again-in messages, or `api_error_status` 429, mean `rateLimited`. Other `limitMarkers` mean `planLimit(message)`.
    - `overloadMarkers`, or `api_error_status` 529, means `overloaded`.
    - "prompt is too long" means `contextTooLong`.
    - `networkErrorMarkers` means `cliNetworkUnreachable(detail)`.
@@ -950,7 +951,8 @@ Then emit a closing `"`. The argument is `developer_instructions=` followed by t
 2. Success means exit 0, a `turn.completed` event was seen and no `turn.failed` event was seen (even one without a usable message). The text is `last.json` if it is non-empty, otherwise the `text` of the last `item.completed` whose `item.type` is `agent_message`. That text is a reply (§4.5).
 3. Failure: `message` is `turn.failed.error.message`, else the last non-progress `error` event message, else the first stderr line selected by §6.8, including its empty-stderr fallback. Classify case-insensitively; the first matching category in this list wins. Marker text comes from the connector's catalog lists (with code defaults for `networkErrorMarkers`):
    - `authErrorMarkers` means `cliSignedOut`.
-   - `limitMarkers` means `planLimit(message)`.
+   - Explicit usage-limit or quota messages mean `planLimit(message)`, even when the message contains 429.
+   - Rate-limit, 429, too-many-requests or try-again-in messages mean `rateLimited`. Other `limitMarkers` mean `planLimit(message)`.
    - `overloadMarkers` means `overloaded`.
    - `modelErrorMarkers` means `modelNotFound`.
    - "context" together with "length" or "window" means `contextTooLong`.
@@ -1343,7 +1345,7 @@ Each window's request sends `maxOutputTokens = outputReserve`, so Ollama's `num_
 
 ### 11.6 Parsing
 
-Each window's `LLMResult.object.clips` items are appended in arrival order. Version 3 replies with `{title, reason, score, parts: [{start_line, end_line}], not_in_take}`. Each inclusive range resolves to its whole lines' first and last words; invalid line numbers invalidate that part. Custom offers up to eight parts for requests to combine or order moments. All other presets offer one part. A plain request calls for one stretch. `not_in_take` names a requested beat or wording that isn't in the recording; it is empty otherwise.
+Each window's `LLMResult.object.clips` items are appended in arrival order. The reply is `{title, reason, score, parts: [{start_line, end_line}], not_in_take}`. Each inclusive range resolves to its whole lines' first and last words; invalid line numbers invalidate that part. Prompt version 5 offers up to eight ordered parts in any preset. Use one part when the idea lands in one stretch; use parts when the beats that make the idea are spread out. `not_in_take` names a requested beat or wording that isn't in the recording; it is empty otherwise.
 
 ### 11.7 `finalizeClips` (normative; VoxConvo plus marked VoxClip extensions)
 
@@ -1360,7 +1362,7 @@ Inputs: `candidates`, `words` (all words), `preset`, `lines` (from the full tran
    - `start' =` the element of `S` closest to `start` within `snapRadiusWords` (3). On a tie, take the smaller.
    - `end' =` the element of `E` closest to `end` within 3. On a tie, take the larger.
    - When none is within range, the value is unchanged. If `start' > end'`, keep the original pair.
-4. **Length.** Each part must meet the preset's accepted length below. Use the sum of accepted parts, not their source envelope; reject a clip over the maximum.
+4. **Length.** For a multipart suggestion outside Custom and Best versions, each beat must meet the short-part floor. A single stretch, or a part from Custom or Best versions, uses the preset's accepted length below. The sum of the accepted parts, not their source envelope, must be within the clip's accepted length.
 5. **Mostly cut and overlap.** Drop a part when more than half its items are cut or it overlaps an earlier accepted part. Keep the remaining parts in reply order. Drop an empty candidate and read a single remaining part as a stretch. Remove quoted text from `reason` unless the words occur consecutively in one part's kept, corrected speech, ignoring punctuation and case. Keep `not_in_take` verbatim.
 6. **Rank.** Sort by `score` descending, then arrival order ascending. Sort with this explicit key. Don't rely on library sort stability: C# `List.Sort` is unstable.
 7. **Select.** Go through the ranked list and stop when `preset.maxClips` clips are chosen. Skip a clip when:
@@ -1804,7 +1806,7 @@ Version 2 of the plan (planner v2, 2026-11-05) answers the first live evaluation
 
 | File | Holds |
 | --- | --- |
-| `shared/prompts/clip-autopilot.json` | File format `schemaVersion` 3, `promptVersion` 14. Shared moments and plan schemas, recording takes, shape and seam rules, the `partsInstruction` and `revise` templates, tone and frames, looks, limits, output caps and minimum timeout. Its `looks` list is generated from `shared/looks/clip-looks.json` by `tools/looks/generate_prompt_looks.py` (`--check` in the drift check). |
+| `shared/prompts/clip-autopilot.json` | File format `schemaVersion` 3, `promptVersion` 15. Shared moments and plan schemas, recording takes, shape and seam rules, the `partsInstruction` and `revise` templates, tone and frames, looks, limits, output caps and minimum timeout. Its `looks` list is generated from `shared/looks/clip-looks.json` by `tools/looks/generate_prompt_looks.py` (`--check` in the drift check). |
 | `shared/fixtures/autopilot/plan-look-cases.json` | `voxclip-autopilot-look-cases/1`: 23 cases of the reply's look against the looks file (§16.5 Look) and 6 `seriesCases` of a series' one look (§16.5 Series), generated by `tools/fixtures/autopilot/generate_plan_looks.py`. `sources` pins `clip-looks.json`'s SHA-256; `ClipAutopilotLookTests` replays it on both platforms |
 | `shared/catalog/music-prices.json` | Eleven Music list price in the Voice Lab price format (`voxclip-voice-lab-prices/1`), read by `VoiceLabPriceCatalog`. It is a separate file because both Core suites pin `voice-lab.json`'s hash and entry count. **TODO (lead):** verify the 0.15 USD per minute row before the music package ships; the pricing page also says music is billed per generation |
 | `shared/fixtures/autopilot/plan-validation-cases.json` | `voxclip-autopilot-validation/1`: a synthetic 30-item transcript, two rendered-transcript vectors and eleven hand-derived validation cases (version 1 fields); its `series` case replays as the moments stage. `sources` pins the prompt's SHA-256 |
@@ -1849,8 +1851,8 @@ Version 2 of the plan (planner v2, 2026-11-05) answers the first live evaluation
 `ClipAutopilotRequest` holds the transcript, the project's edits, a mode, the creator's caption preference, the language (the transcript's when nil), an optional note of at most `maxNoteBytes` and an optional `tone` (v6). The modes:
 
 - `clip(span)`: one send, the clip plan at `effort` `xhigh`.
-- `clips([span])` (v2): spans chosen already, such as the top suggestions ("✦ Make top 3 postable"). Each span is planned as its own clip request, in parallel where the service has lanes, and the result ranks them like a series. At most `maxClips`; an empty list is `invalidInput`. With `moments` (prompt version 7, one per span in the same order: Find Clips' title, reason and score as `ClipAutopilotMoment.found`, with no caption style), each plan is briefed as a series' second stage is (§16.12); a `moments` list of another length is `invalidInput`.
-- `series(range?)`, the whole transcript when nil: two stages (below).
+- `clips([span])` plans spans that have already been chosen. Each span gets its own request and the result ranks the plans like a series. At most `maxClips`; an empty list is `invalidInput`. With `moments`, give one brief per span in the same order. A list of another length is `invalidInput`.
+- `series(range?)` picks and plans moments over the given range, or the whole transcript when nil. The Mac editor sends the moments request first, shows the checked suggestions, and passes those moments back to the series so the planner does not ask for them again.
 
 The caption preference's set fields are **fixed** (v2): every plan uses them as they are. A nil field leaves the choice to Claude, per clip. The track/v2-captions-style `ClipStyle` maps onto it: a fixed caption style is `styleId`, Auto leaves it nil.
 
@@ -1997,14 +1999,18 @@ Claude mode (design.md §6.7) no longer waits for its slowest clip. Windows does
 `ClipAutopilotProgress.Ready`, the per-clip apply in `EditorViewModel.MakeTopPostable`, `ProjectLlmRuns.SharingAsync`, Core
 `ClaudeModeClock` with the same log line, and `voxclip-cli autopilot` (no frames, no `frames`/`opening` stages). A Windows CLI
 connector now runs one process per connector instance, not one per process, so the lanes plan at once.
+The Mac and Windows CLI adapters distinguish transient throttling from exhausted plan quotas before the planning lanes decide whether to retry.
 
-- **One request for the top clips.** When Find Clips ends, Make top N postable sends one `clips` request for the top N suggestions by score, with their `moments`: each plan's instruction is `momentInstruction` (rank, count, Find Clips' title and reason) and `momentOthers` (the other clips by title and start), so the series stays varied without the moments stage. As before, the send is authorized once for the series before anything goes (an API key's send asks inline first), each plan is checked against the model's context before it is sent, and every plan runs at extra high effort.
-- **At most three in flight.** The Claude Code connector gets two more lanes, so the best three plan at once; a fourth and later clip starts as a lane frees.
+- **Story-first moments.** On Mac and Windows, Claude mode and Make top N postable ask for moments with `clip-autopilot.json`'s `moments` and `shapes` sections. The reply can pick a story, a showreel, or a single stretch. When a through-line runs across the take, lead with its strongest beats and bookend when the opening tension pays off later. Each checked moment passes its rank, title and ordered parts to the planner. The planner sees only the words in those parts, not the gaps between them. The usual connector approval and context checks still apply.
+- **Sidebar Retry.** On Mac and Windows, if moment selection fails during Make top N postable, Retry uses the same approval path, keeps the requested count and resumes planning after selection succeeds.
+- **Long takes.** On Mac and Windows, above 8,000 listed transcript items, the drop and Make top N postable use the windowed Find Clips selection and clips planner instead. The same approval covers the selection and no story-first request is sent. Show “Long take: finding clips in parts” during selection.
+  The fallback uses Best moments regardless of the Find Clips preset or instructions. Planning ranks only the new, validated suggestions from that run.
+- **At most three in flight.** Claude Code and Codex get up to three planning lanes. On `rateLimited` or `overloaded`, wait 2, 8 and 30 seconds between attempts. Do not retry plan quota exhaustion. Show "Waiting for Claude (rate limited) · retrying in 8 s" with the actual delay. If the last attempt fails, show the clip's normal failure row and keep the other plans.
 - **Each clip as soon as it is ready.** `ClipAutopilotProgress.ready` carries a clip's checked plan the moment its reply is checked. The editor applies everything except the series look at once, one clip at a time in the order they come, each as its own "Make it postable" undo step, while the other plans are still in flight. A planner that sends no `ready` (a stub) has its clips applied in rank order when it returns.
 - **The lease.** The planner holds the project's AI lease until every plan is in. The clip being applied shares it (`ProjectLlmRuns.sharing`) with its own Rewrite steps, so the free fit round and Keep fixing still run; nothing else may take a lease in that window, and the editor's AI actions stay off while the project is busy.
 - **Money.** The video's one pool (`MakeItBudget`) covers the sum: clips apply one at a time, so each paid step sees only what the clips before it left, and a step past the cap waits for Continue as before.
 - **Failure and Stop.** A plan that fails fails only its clip; the others go on. Stop cancels every plan in flight, and the clip being applied stops at its next safe point; what is done is kept.
-- **Draft before confirmation (Mac).** The Apple draft can start a private Find Clips request while Whisper or an explicitly approved Scribe run confirms the transcript. This overlap is for free sends with consent already in place. Draft clip bounds are mapped onto confirmed word timestamps and validated again. Titles used before planning come from the confirmed words, not the draft reply; Claude plans with confirmed text. If no draft range survives verification, Find Clips runs on the confirmed transcript. Nothing is published on failed confirmation.
+- **Draft before confirmation (Mac).** The Apple draft can start the moments request while Whisper or an explicitly approved Scribe run confirms the transcript. This overlap is for free sends with consent already in place. Every part is mapped onto confirmed word timestamps and validated again. Titles used before planning come from confirmed words. If no moment survives, ask again on the confirmed transcript. Failed confirmation publishes nothing.
 - **Timings.** `ClaudeModeClock` starts at video import, before probe. It records overlapping wall times for `ingest`, `probe`, `audio`, `transcribe` (the entire transcription step), `draft`, `confirm` and `find`, then `plan` and `apply` per clip by rank. `first` is the first successful apply, not the end of the series. The app logs one numeric line when the run ends; `voxclip-cli autopilot --timings` uses the same clock and adds `export` per clip. The offline Mac `ClaudeModeDropTests` fixture checks drop-to-first under 120 seconds and releases later plans only after the first clip is ready.
 - **The connector start-up** was measured on this Mac (2026-11-07, no model call): `claude --version` 0.012 s, `claude auth status --json` 0.109 s, `codex --version` 0.010 s and `codex login status` 0.019 s (medians of five). The rest of the connection test's 4.6 s median is the model round trip inside `claude -p`. A warm process is not used: the Claude CLI's stream-json input is one conversation, so later requests would see earlier ones, and its system prompt, schema, model and effort are fixed per process while Find Clips and the plans differ.
 
@@ -2012,12 +2018,12 @@ The stub benchmark (`CLIAutopilotTests`, virtual time, 4.6 s per call plus time 
 
 ### 16.13 Find Clips failures in Claude mode
 
-After the Find Clips task releases the project's AI lease, Claude mode continues if it has suggestions. An unavailable
+After the moments task releases the project's AI lease, Claude mode continues if it has suggestions. An unavailable
 model, sign-in failure, exhausted quota, missing approval or other non-transient failure stops the automatic run on the
 inline blocker. A successful search with no matches also stops. The model error names the rejected model and opens the
 AI settings to pick another model or refresh the list.
 
-Only a network failure or timeout permits another automatic Find Clips attempt. Wait 2, 8 and 30 seconds before the
+Only a network failure or timeout permits another automatic moments attempt. Wait 2, 8 and 30 seconds before the
 three retries, for at most four attempts; if the last one fails, show its reason and **Find Clips Again**. A retry must
 still pass the ordinary free-send checks: it must never repeat a paid or unapproved send. A retry that finds clips
 continues the run normally. The retry policy belongs to the editor's Claude-mode find-ended/continue pair, not to the
