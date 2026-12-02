@@ -1,0 +1,293 @@
+using System.Globalization;
+using VoxClip.Core.Domain.Autopilot;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
+using Status = VoxClip.Core.Services.LLM.AgentChatSession.SessionStatus;
+
+namespace VoxClip.App.ViewModels;
+
+internal sealed record AgentChatAgent(ConnectorId Id, string Name, string Billing, string? InstallHint = null, string? SignInHint = null);
+internal sealed record AgentChatAnnouncement(string Text, string Activity);
+internal enum AgentChatKey { None, Send, Steer, Stop }
+
+internal sealed partial class AgentChatViewModel
+{
+    private readonly List<AgentContext> attachments = [];
+    private readonly HashSet<AgentContext> selectionAttachments = [];
+    private readonly HashSet<(string Turn, string Offer)> announcedOffers = [];
+    private Status? announcedStatus;
+    private (string Turn, int Step)? announcedProgress;
+    private string? lastObservedTurn;
+    private AgentMode? chosenMode;
+    private bool dispatching;
+    private bool stopRequested;
+    private Project? clockProject;
+    private ProjectClock? projectClock;
+
+    internal AgentChatAgent? Provider { get; set; }
+    internal Func<AgentMode> DefaultMode { get; set; } = () => AgentMode.Propose;
+    internal Func<bool> CanTopUp { get; set; } = () => true;
+    internal event EventHandler<AgentChatAnnouncement>? Announced;
+    internal string Draft { get; set; } = "";
+    internal IReadOnlyList<AgentContext> Attachments => attachments;
+    internal string Placeholder => IsRunning ? "Queue a follow-up…" : Turns.Count == 0 ? "Tell VoxClip what to make…" : "Tell VoxClip what to change…";
+    internal string? DraftReason => SendReason ?? (string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
+    internal string? OptionReason => Approval is not null ? "Answer the key approval first." :
+        dispatching ? "Stop the running turn to change this setting." : editReason();
+    internal string? ProgressLine => session?.Status is Status.Running { Progress.Length: > 0 } running ? $"Working · {running.Progress}" : null;
+    internal bool CanStop => IsRunning && !stopRequested;
+    internal AgentMode Mode => project().AgentThread?.Mode ?? chosenMode ?? DefaultMode();
+    internal string? CapLine => cap() is { } funds ? $"Cap {Dollars(funds.Cap)} · {Dollars(funds.Left)} left" : null;
+
+    internal void DetachSession()
+    {
+        if (session is not null) session.OnChange = null;
+        session = null;
+        lastRequest = null;
+        localNotice = null;
+    }
+
+    internal void ClearUnavailableSessionIfReady(ConnectorStatus availability)
+    {
+        if (availability is ConnectorStatus.Ready && session?.Status is Status.Unavailable) DetachSession();
+    }
+
+    internal static string ModeTitle(AgentMode mode) => mode == AgentMode.Claude ? "Claude does it all" : "Propose";
+
+    internal bool SetMode(AgentMode mode)
+    {
+        if (OptionReason is not null || Mode == mode || mode == AgentMode.AskFirst) return false;
+        var current = project();
+        if (current.AgentThread is { } thread && !replaceProject(current with { AgentThread = thread with { Mode = mode } }, "Change chat mode")) return false;
+        chosenMode = mode;
+        session?.UpdateProject(project());
+        Refresh();
+        Announced?.Invoke(this, new($"Mode: {ModeTitle(mode)}.", "chat.mode"));
+        return true;
+    }
+
+    internal void Attach(AgentContext context)
+    {
+        selectionAttachments.Remove(context);
+        if (attachments.Contains(context)) return;
+        attachments.Add(context);
+        Refresh();
+        Announced?.Invoke(this, new($"Attached: {AttachmentLabel(context)}.", "chat.context"));
+    }
+
+    internal void AttachSelection(IEnumerable<AgentContext> contexts, bool adding)
+    {
+        if (!adding)
+        {
+            attachments.RemoveAll(selectionAttachments.Contains);
+            selectionAttachments.Clear();
+        }
+        var added = contexts.Where(context => !attachments.Contains(context)).Distinct().ToArray();
+        foreach (var context in added)
+        {
+            selectionAttachments.Add(context);
+            attachments.Add(context);
+        }
+        Refresh();
+        if (added.Length > 0) Announced?.Invoke(this, new($"Attached: {string.Join(", ", added.Select(AttachmentLabel))}.", "chat.context"));
+    }
+
+    internal void Remove(AgentContext context)
+    {
+        selectionAttachments.Remove(context);
+        if (!attachments.Remove(context)) return;
+        Refresh();
+        Announced?.Invoke(this, new($"Removed {AttachmentLabel(context)}.", "chat.context"));
+    }
+
+    internal AgentRequest? TakeDraft()
+    {
+        if (DraftReason is not null) return null;
+        var request = new AgentRequest(Draft.Trim(), attachments.ToArray());
+        Draft = "";
+        attachments.Clear();
+        selectionAttachments.Clear();
+        Refresh();
+        return request;
+    }
+
+    internal void Stop()
+    {
+        if (!CanStop || session is not { } current) return;
+        stopRequested = true;
+        current.Stop();
+        Refresh();
+    }
+
+    internal static AgentChatKey ComposerKey(string key, bool shift, bool control, bool alt, bool empty, bool running) => key switch
+    {
+        "Enter" when !shift && !alt => control && running ? AgentChatKey.Steer : AgentChatKey.Send,
+        "Escape" when !shift && !control && !alt && empty && running => AgentChatKey.Stop,
+        _ => AgentChatKey.None,
+    };
+
+    internal AgentContext? ContextFor(AskClaudeSelection selection)
+    {
+        var clock = ClockForProject();
+        return selection.Kind switch
+        {
+            AskClaudeSelection.Scope.Clip clip when project().Edits.Clips.Any(item => item.Id == clip.Id) => new(AgentContextKind.Clip, clip.Id),
+            AskClaudeSelection.Scope.Words words when words.First >= 0 && words.Last >= words.First && words.Last < clock.Words.Count =>
+                new(AgentContextKind.Words, selection.ClipId, SourceKey: clock.RegionOf(clock.Words[words.First].Id)?.Key,
+                    StartWordId: clock.Words[words.First].Id, EndWordId: clock.Words[words.Last].Id),
+            AskClaudeSelection.Scope.Time time when double.IsFinite(time.Start) && double.IsFinite(time.End) && time.Start >= 0 && time.End - time.Start >= 0.1 =>
+                new(AgentContextKind.TimeRange, selection.ClipId,
+                    SourceKey: clock.Regions.FirstOrDefault(region => time.Start * clock.SampleRate >= region.OffsetSamples && time.End * clock.SampleRate <= region.EndSample)?.Key,
+                    StartSeconds: time.Start, EndSeconds: time.End),
+            _ => null,
+        };
+    }
+
+    internal AgentContext? ContextFor(TimelineItemId item, string? clipId)
+    {
+        if (item.Type == TimelineItemType.Clip) return new(AgentContextKind.Clip, item.Value);
+        if (item.Type == TimelineItemType.Part)
+            return project().Edits.Clips.SelectMany(clip => Parts(clip.Id, clip.Parts)).FirstOrDefault(part => part.Id == item.Value).Context;
+        return new(AgentContextKind.LaneItem, clipId, ItemId: item.Value,
+            ItemKind: item.Type == TimelineItemType.ContextDemo ? "context demo" : item.Type.ToString().ToLowerInvariant());
+    }
+
+    private IEnumerable<(string Id, AgentContext Context)> Parts(string clipId, IReadOnlyList<ClipPart>? parts)
+    {
+        var clock = ClockForProject();
+        return (parts ?? []).Select((part, index) => (part.Id, new AgentContext(AgentContextKind.Part, clipId, index + 1,
+            clock.RegionOf(part.StartWordId)?.Key, part.StartWordId, part.EndWordId)));
+    }
+
+    internal IEnumerable<(string Label, AgentContext Context)> Mentions()
+    {
+        var current = project();
+        foreach (var region in ClockForProject().Regions) yield return (region.Label, new(AgentContextKind.Recording, SourceKey: region.Key));
+        foreach (var clip in current.Edits.Clips)
+        {
+            var name = ClipLabel(clip.Id);
+            yield return (name, new(AgentContextKind.Clip, clip.Id));
+            foreach (var part in Parts(clip.Id, clip.Parts)) yield return ($"{name} · {AttachmentLabel(part.Context)}", part.Context);
+        }
+        foreach (var panel in new[] { "Captions", "Music", "Picture", "Rewrite", "Export" })
+            yield return (panel, new(AgentContextKind.Panel, Panel: panel.ToLowerInvariant()));
+    }
+
+    internal string AttachmentLabel(AgentContext context)
+    {
+        var clock = ClockForProject();
+        var region = clock.Regions.FirstOrDefault(region => region.Key == context.SourceKey);
+        var baseLabel = context.Kind switch
+        {
+            AgentContextKind.Clip => ClipLabel(context.ClipId),
+            AgentContextKind.Recording => region?.Label ?? "Recording",
+            AgentContextKind.Part => $"Part {context.Part}",
+            AgentContextKind.Line => $"Line {context.Line}",
+            AgentContextKind.Panel => CultureInfo.InvariantCulture.TextInfo.ToTitleCase(context.Panel ?? "Panel"),
+            AgentContextKind.LaneItem => context.ItemKind is { } kind ? CultureInfo.InvariantCulture.TextInfo.ToTitleCase(kind) : "Timeline item",
+            AgentContextKind.TimeRange => "Time range",
+            _ => "Words",
+        };
+        var offset = region is null ? 0 : (double)region.OffsetSamples / clock.SampleRate;
+        string Span(double start, double end) => $"{Clock(start - offset)}–{Clock(end - offset)}";
+        if (context.Kind == AgentContextKind.TimeRange && context.StartSeconds is { } start && context.EndSeconds is { } end)
+            return region is null ? Span(start, end) : $"{region.Label} {Span(start, end)}";
+        if (region is not null && context.StartWordId is { } first && context.EndWordId is { } last &&
+            clock.Words.FirstOrDefault(word => word.Id == first) is { } head && clock.Words.FirstOrDefault(word => word.Id == last) is { } tail &&
+            clock.RegionOf(last)?.Key == region.Key)
+            return $"{baseLabel} · {region.Label} {Span(head.Start, tail.End)}";
+        return baseLabel;
+    }
+
+    private string ClipLabel(string? id)
+    {
+        var index = 0;
+        foreach (var clip in project().Edits.Clips)
+        {
+            index++;
+            if (clip.Id == id) return string.IsNullOrWhiteSpace(clip.Title) ? $"Clip {index}" : clip.Title;
+        }
+        return "Clip";
+    }
+
+    private ProjectClock ClockForProject()
+    {
+        var current = project();
+        if (projectClock is not null && ReferenceEquals(clockProject?.Media, current.Media) && ReferenceEquals(clockProject?.Transcript, current.Transcript)) return projectClock;
+        clockProject = current;
+        return projectClock = ProjectClock.Build(current);
+    }
+
+    private static string Clock(double seconds)
+    {
+        var total = (int)Math.Max(0, seconds);
+        return $"{total / 60}:{total % 60:00}";
+    }
+
+    internal static string? ConnectorReason(ConnectorStatus availability, AgentChatAgent? agent)
+    {
+        var name = agent?.Name is { } label ? label.EndsWith(" key", StringComparison.Ordinal) ? label[..^4] : label : "The connector";
+        return availability switch
+        {
+            ConnectorStatus.Ready => null,
+            ConnectorStatus.CliMissing => $"{name} isn't installed. {agent?.InstallHint ?? "Set it up in Settings › AI."}",
+            ConnectorStatus.CliSignedOut => $"{name} isn't signed in. {agent?.SignInHint ?? "Sign in from Settings › AI."}",
+            ConnectorStatus.CliTooOld old => $"{name} {old.Version} can't use VoxClip's chat tools. Update {name}, or switch to Claude Code.",
+            ConnectorStatus.NeedsKey => $"Add your {name} API key in Settings › AI, or switch agents.",
+            ConnectorStatus.NoModels => $"Choose a model for {name} in Settings › AI.",
+            ConnectorStatus.NotRunning => $"{name} isn't running. Start it, or switch agents.",
+            ConnectorStatus.Unavailable unavailable => unavailable.Reason,
+            _ => null,
+        };
+    }
+
+    private async Task DispatchAsync(Func<Task> run)
+    {
+        if (dispatching) return;
+        dispatching = true;
+        stopRequested = false;
+        try
+        {
+            var work = run();
+            if (!work.IsCompleted) Refresh();
+            await work;
+        }
+        finally { dispatching = false; stopRequested = false; Refresh(); }
+    }
+
+    private void AnnounceSessionChange(AgentChatSession current)
+    {
+        if (Turns.LastOrDefault() is not { } row) return;
+        if (!ReferenceEquals(current.Status, announcedStatus))
+        {
+            announcedStatus = current.Status;
+            var text = current.Status switch
+            {
+                Status.Running running when announcedProgress != (row.Turn.Id, running.Step) => $"{row.Agent} is working, step {running.Step}.",
+                Status.Finished when row.Turn.IsPending && row.Turn.Changes.FirstOrDefault() is { } change => $"{row.Agent} proposed {change.Label}, pending. Keep, Undo.",
+                Status.Finished => $"{row.Agent} finished.",
+                Status.Stopped => $"{row.Agent} stopped.",
+                _ => null,
+            };
+            announcedProgress = current.Status is Status.Running progress ? (row.Turn.Id, progress.Step) : null;
+            if (text is not null) Announced?.Invoke(this, new(text, "chat.progress"));
+        }
+        foreach (var offer in row.Offers.Where(offer => offer.Offer.State == AgentOfferState.Offered && announcedOffers.Add((row.Turn.Id, offer.Offer.Id))))
+        {
+            var quote = decimal.TryParse(offer.Offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var cost) ? $", {SpokenDollars(cost)}" : "";
+            var left = cap() is { } funds ? $", {SpokenDollars(funds.Left)} left" : "";
+            Announced?.Invoke(this, new($"{row.Agent} offered {offer.Offer.Label}{quote}{left}.", "chat.offer"));
+        }
+    }
+
+    private static string SpokenDollars(decimal amount)
+    {
+        var rounded = decimal.Round(Math.Max(0, amount), 2);
+        var dollars = decimal.Truncate(rounded);
+        var cents = (rounded - dollars) * 100;
+        var whole = $"{dollars:0} {(dollars == 1 ? "dollar" : "dollars")}";
+        var fraction = $"{cents:0} {(cents == 1 ? "cent" : "cents")}";
+        return dollars == 0 ? fraction : cents == 0 ? whole : $"{whole} {cents:0}";
+    }
+}

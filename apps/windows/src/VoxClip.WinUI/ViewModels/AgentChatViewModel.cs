@@ -28,7 +28,7 @@ internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collaps
     internal string Agent => Turn.Connector is "codex" or "openai" ? "Codex" : "Claude";
 }
 
-internal sealed class AgentChatViewModel : ObservableObject
+internal sealed partial class AgentChatViewModel : ObservableObject
 {
     private readonly Func<Project> project;
     private readonly Func<Project, string, bool> replaceProject;
@@ -79,12 +79,12 @@ internal sealed class AgentChatViewModel : ObservableObject
     internal AgentChatSession.Question? Question => (session?.Status as Status.Waiting)?.Question;
     internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
-    internal bool IsRunning => session?.Status is Status.Running;
+    internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null && Question is null;
     internal string? EditReason => editReason() ?? (IsRunning ? "Stop the running turn to change this proposal." : null);
     internal string? SendReason => sendReason() ?? (session?.Status switch
     {
-        Status.Running => "Claude is working.",
         Status.ApprovalRequired => "Approve this key for the thread to send.",
+        Status.Unavailable unavailable => ConnectorReason(unavailable.Availability, Provider),
         _ => null,
     });
     internal event EventHandler? Changed;
@@ -95,6 +95,10 @@ internal sealed class AgentChatViewModel : ObservableObject
         session = next;
         session.UpdateProject(project());
         session.OnChange = SessionChanged;
+        announcedStatus = null;
+        lastObservedTurn = next.Project.AgentThread?.Turns.LastOrDefault()?.Id;
+        foreach (var turn in project().AgentThread?.Turns ?? [])
+            foreach (var offer in turn.Offers) announcedOffers.Add((turn.Id, offer.Id));
         Refresh();
     }
 
@@ -110,12 +114,20 @@ internal sealed class AgentChatViewModel : ObservableObject
     {
         if (session is not { } current) return;
         var next = current.Project;
+        if (next.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } turn && turn.Id != lastObservedTurn)
+        {
+            lastObservedTurn = turn.Id;
+            lastRequest = turn.Request;
+            stopRequested = false;
+        }
+        if (current.Status is Status.Stopped) stopRequested = false;
         if (!ReferenceEquals(next, project()))
         {
             replaceProject(next, "Chat proposal");
             current.UpdateProject(project());
         }
         Refresh();
+        AnnounceSessionChange(current);
     }
 
     internal void Refresh()
@@ -127,13 +139,11 @@ internal sealed class AgentChatViewModel : ObservableObject
         Chips = AgentSuggestions.Chips(new(current, duration(), Transcribing: transcribing(), Next: session?.Next));
         Notice = localNotice ?? (session?.Status switch
         {
-            Status.Running progress => new(progress.Progress.Length > 0 ? progress.Progress : "Claude is working.", "Stop"),
             Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue"),
             Status.Stopped => new("Stopped. What Claude proposed is pending."),
             Status.Failed failure => new(failure.Message.Replace("claude-code", "Claude Code", StringComparison.Ordinal)
                 .Replace("codex", "Codex", StringComparison.Ordinal), "Try Again"),
             Status.ModelUnavailable failure => new($"{failure.Model} isn't available. Pick another in the agent menu. Your project and paid output are intact.", "AI Settings…"),
-            Status.Unavailable unavailable => new(ConnectorReason(unavailable.Availability), "AI Settings…"),
             null when turns.LastOrDefault()?.State == AgentTurnState.Stopped => new("Stopped when VoxClip quit. What it proposed is still pending."),
             _ => null,
         });
@@ -161,7 +171,7 @@ internal sealed class AgentChatViewModel : ObservableObject
             (openOffer is null ? "This purchase isn't available here." : offerReason(offer));
         if (reason is null && budget is { } available && quote > available.Left)
             return new(offer, label, $"{Dollars(available.Left)} is left of this video's {Dollars(available.Cap)} cap. The free track stays.",
-                approveTopUp is not null && available.Cap > 0 ? Math.Ceiling((quote - available.Left) * 100) / 100 : null);
+                approveTopUp is not null && available.Cap > 0 && CanTopUp() ? Math.Ceiling((quote - available.Left) * 100) / 100 : null);
         return new(offer, label, reason);
     }
 
@@ -195,20 +205,29 @@ internal sealed class AgentChatViewModel : ObservableObject
         Refresh();
     }
 
-    internal Task SendAsync(string text, CancellationToken ct = default)
+    internal Task SendAsync(string text, CancellationToken ct = default) => SendAsync(new AgentRequest(text, []), ct: ct);
+
+    internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default)
     {
-        if (session is null || SendReason is not null || string.IsNullOrWhiteSpace(text)) return Task.CompletedTask;
+        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text)) return Task.CompletedTask;
+        request = request with { Text = request.Text.Trim() };
         localNotice = null;
-        lastRequest = new(text, []);
-        return session.SendAsync(lastRequest, ct);
+        if (dispatching)
+        {
+            if (!IsRunning) return Task.CompletedTask;
+            Announced?.Invoke(this, new(steer ? "Message sent to the running turn." : "Message queued.", "chat.message"));
+            return steer ? current.SteerAsync(request, ct) : current.SendAsync(request, ct);
+        }
+        lastRequest = request;
+        return DispatchAsync(() => current.SendAsync(request, ct));
     }
 
     internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && lastRequest is { } request
-        ? active.SendAsync(request, ct) : Task.CompletedTask;
+        ? DispatchAsync(() => active.SendAsync(request, ct)) : Task.CompletedTask;
     internal Task ContinueAsync(CancellationToken ct) => SendReason is null && session is { } active
-        ? active.ResumeAsync(ct: ct) : Task.CompletedTask;
+        ? DispatchAsync(() => active.ResumeAsync(ct: ct)) : Task.CompletedTask;
     internal Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct) =>
-        session?.RespondAsync(approval, allow, ct) ?? Task.CompletedTask;
+        session is { } active ? DispatchAsync(() => active.RespondAsync(approval, allow, ct)) : Task.CompletedTask;
 
     internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId));
     internal void KeepAll() => Edit("Keep all turns", AgentTurns.KeepAll);
@@ -262,13 +281,4 @@ internal sealed class AgentChatViewModel : ObservableObject
 
     private static string Dollars(decimal amount) => "$" + amount.ToString("0.00", CultureInfo.InvariantCulture);
 
-    private static string ConnectorReason(ConnectorStatus availability) => availability switch
-    {
-        ConnectorStatus.CliMissing => "The connector isn't installed. Set it up, or switch agents.",
-        ConnectorStatus.CliSignedOut => "The connector is signed out. Sign in, or switch agents.",
-        ConnectorStatus.CliTooOld old => $"The connector ({old.Version}) can't use VoxClip's chat tools. Update it, or switch agents.",
-        ConnectorStatus.NeedsKey => "Add a key in Settings › Providers & Keys, or switch agents.",
-        ConnectorStatus.Unavailable unavailable => unavailable.Reason,
-        _ => "The connector isn't ready. Choose another in Settings › Providers & Keys.",
-    };
 }

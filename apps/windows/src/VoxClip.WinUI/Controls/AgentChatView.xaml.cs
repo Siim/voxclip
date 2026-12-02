@@ -16,7 +16,7 @@ public sealed partial class AgentChatView : UserControl
     private readonly AgentChatViewModel model;
     private readonly CancellationToken lifetime;
     private readonly Action<AgentLink> follow;
-    private readonly Func<string, Task> send;
+    private readonly Func<AgentRequest, bool, Task> send;
     private readonly Func<string, Task> act;
     private readonly Func<AgentChatApproval, bool, Task> respond;
     private readonly HashSet<string> expanded = [];
@@ -24,7 +24,8 @@ public sealed partial class AgentChatView : UserControl
     internal ObservableCollection<object> ThreadItems { get; } = [];
 
     internal AgentChatView(AgentChatViewModel model, CancellationToken lifetime, Action<AgentLink> follow,
-        Func<string, Task> send, Func<string, Task> act, Func<AgentChatApproval, bool, Task> respond)
+        Func<AgentRequest, bool, Task> send, Func<string, Task> act, Func<AgentChatApproval, bool, Task> respond,
+        Func<IReadOnlyList<(string Label, Func<Task> Action)>> fixes, Action<AgentMode> chooseMode, Func<ConnectorId, Task> chooseAgent)
     {
         this.model = model;
         this.lifetime = lifetime;
@@ -33,21 +34,22 @@ public sealed partial class AgentChatView : UserControl
         this.act = act;
         this.respond = respond;
         InitializeComponent();
+        InitializeComposer(fixes, chooseMode, chooseAgent);
         Loaded += (_, _) => { model.Changed += ModelChanged; ModelChanged(this, EventArgs.Empty); };
         Unloaded += (_, _) => model.Changed -= ModelChanged;
     }
 
     private void ModelChanged(object? sender, EventArgs args)
     {
+        RefreshComposer();
         var stickToBottom = ThreadScroll.ScrollableHeight - ThreadScroll.VerticalOffset < 24;
         ShowStepsItem.IsChecked = model.Steps == AgentChatSteps.Show;
         FoldStepsItem.IsChecked = model.Steps == AgentChatSteps.HideSuccessful;
         HideStepsItem.IsChecked = model.Steps == AgentChatSteps.Hide;
         List<object> next = [.. model.Turns];
         if (next.Count == 0 && model.Notice is null)
-            next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : model.SendReason ?? "No messages yet."));
+            next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
         if (model.Question is { } question) next.Add(question);
-        if (model.Approval is { } approval) next.Add(approval);
         if (model.Notice is { } notice) next.Add(notice);
         if (model.Chips.Count > 0 && model.Question is null && model.Approval is null) next.Add(model.Chips);
         while (ThreadItems.Count > next.Count) ThreadItems.RemoveAt(ThreadItems.Count - 1);
@@ -85,14 +87,8 @@ public sealed partial class AgentChatView : UserControl
                 for (var index = 0; index < question.Answers.Count; index++)
                 {
                     var answer = question.Answers[index];
-                    panel.Children.Add(ActionRow($"{(char)('A' + index)} · {answer}", model.SendReason, () => _ = send(answer)));
+                    panel.Children.Add(ActionRow($"{(char)('A' + index)} · {answer}", model.SendReason, () => _ = send(new(answer, []), false)));
                 }
-                break;
-            case AgentChatApproval approval:
-                panel.Children.Add(Line($"Send to {approval.Model}? · {approval.Billing}", strong: true));
-                if (approval.EstimatedUSD is { } estimate) panel.Children.Add(Line($"Estimated ${estimate.Minimum:0.00}–${estimate.Maximum:0.00}", small: true));
-                panel.Children.Add(ActionRow("Allow", null, () => _ = respond(approval, true)));
-                panel.Children.Add(ActionRow("Not now", null, () => _ = respond(approval, false)));
                 break;
             case AgentChatNotice notice:
                 panel.Children.Add(Line(notice.Text));
@@ -100,7 +96,7 @@ public sealed partial class AgentChatView : UserControl
                 break;
             case IReadOnlyList<AgentSuggestions.Chip> chips:
                 foreach (var chip in chips)
-                    panel.Children.Add(ActionRow(chip.Label, chip.Enabled ? model.SendReason : chip.Reason ?? "This step isn't available yet.", () => _ = send(chip.Prompt)));
+                    panel.Children.Add(ActionRow(chip.Label, chip.Enabled ? model.SendReason : chip.Reason ?? "This step isn't available yet.", () => _ = send(new(chip.Prompt, []), false)));
                 break;
         }
     }
@@ -124,7 +120,7 @@ public sealed partial class AgentChatView : UserControl
         {
             var user = Ui.Stack(3);
             user.Children.Add(Line(turn.Request.Text));
-            foreach (var item in turn.Request.Context) user.Children.Add(Line(ContextLabel(item), small: true));
+            foreach (var item in turn.Request.Context) user.Children.Add(Line(model.AttachmentLabel(item), small: true));
             body.Children.Add(new Border { Child = user, Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush"),
                 CornerRadius = new(8), Padding = new(10, 6, 10, 6), Margin = new(24, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Right });
         }
@@ -237,6 +233,7 @@ public sealed partial class AgentChatView : UserControl
         button.Content = Line(label);
         button.IsEnabled = reason is null;
         if (accessibleName is not null) AutomationProperties.SetName(button, accessibleName);
+        if (reason is not null) AutomationProperties.SetHelpText(button, reason);
         return button;
     }
 
@@ -247,13 +244,6 @@ public sealed partial class AgentChatView : UserControl
         if ((reason ?? explanation) is { } line) row.Children.Add(Line(line, small: true));
         return row;
     }
-
-    private static string ContextLabel(AgentContext context) => context.Kind switch
-    {
-        AgentContextKind.Part => $"Part {context.Part}", AgentContextKind.Line => $"Line {context.Line}",
-        AgentContextKind.Panel => context.Panel ?? "Panel",
-        _ => context.SourceKey ?? context.ClipId ?? context.Kind.ToString(),
-    };
 
     private static TextBlock Line(string text, bool strong = false, bool small = false)
     {

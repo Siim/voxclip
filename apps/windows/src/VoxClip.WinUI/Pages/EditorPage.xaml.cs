@@ -528,8 +528,9 @@ public sealed partial class EditorPage : Page
     }
     private void EditorSettingsChanged(object? sender, EventArgs args)
     {
-        agentChat?.Refresh();
         if (disposed || ViewModel.IsLeaving) return;
+        agentChat?.Refresh();
+        _ = RefreshChatAgentsAsync();
         if (ViewModel.SetVoiceLabLabelPosition(VoiceLabSettingsState.LabelPosition(App.Services.Settings.GetString("voiceLab.labelPosition"))))
             _ = RunAsync(UpdatePreviewAsync, "Preview label position");
         rewriteOpenRevision++;
@@ -1118,7 +1119,9 @@ public sealed partial class EditorPage : Page
     private IReadOnlyList<string> Matches() => string.IsNullOrWhiteSpace(SearchText.Text) ? [] : ViewModel.Words.Where(word => ViewModel.DisplayText(word).Contains(SearchText.Text, StringComparison.OrdinalIgnoreCase)).Select(word => word.Id).ToArray();
     private void SearchChanged(object sender, TextChangedEventArgs args) { if (ready) CutMatches.Content = $"Cut all {Matches().Count}"; }
     private void CutMatchesClicked(object sender, RoutedEventArgs args) => ViewModel.Apply(new EditOperation.SetWordCuts(Matches(), true));
-    private async void SaveAsClicked(object sender, RoutedEventArgs args) => await RunAsync(async () =>
+    private async void SaveAsClicked(object sender, RoutedEventArgs args) => await SaveAsAsync();
+
+    private Task SaveAsAsync() => RunAsync(async () =>
     {
         if (demo) { ViewModel.Notice = "Demo fixtures are read-only. Open a real project to save changes."; return; }
         var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = ViewModel.Title };
@@ -1195,6 +1198,8 @@ public sealed partial class EditorPage : Page
 
     private void InstallAccelerators()
     {
+        shortcuts[ShortcutPolicy.ChatFocusGesture] = FocusChatFromShortcut;
+        shortcuts[ShortcutPolicy.ChatModeGesture] = () => RevealChat(mode: true);
         void Add(VirtualKey key, VirtualKeyModifiers modifiers, Action action)
         {
             var accelerator = new KeyboardAccelerator { Key = key, Modifiers = modifiers, ScopeOwner = EditorRoot };

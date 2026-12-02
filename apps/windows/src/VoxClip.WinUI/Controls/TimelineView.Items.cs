@@ -33,6 +33,7 @@ public sealed partial class TimelineView
     private readonly Dictionary<TimelineItemId, ItemNodes> itemNodes = [];
     private readonly Dictionary<(TimelineItemId Id, int Index), (TimelineRangeControl Time, TimelineRangeControl Level)> keyframeNodes = [];
     private readonly List<TimelineItemId> selectedItems = [];
+    internal IReadOnlyList<TimelineItemId> ChatSelection => selectedItems;
     private TimelineItemId? hoveredItem;
     private readonly InputSystemCursor resizeCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);
     private TimelineItemLayout? itemLayout;

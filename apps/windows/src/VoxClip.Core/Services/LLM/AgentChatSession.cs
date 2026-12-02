@@ -14,7 +14,7 @@ public sealed partial class AgentChatSession
     public abstract record SessionStatus
     {
         public sealed record Idle : SessionStatus;
-        public sealed record Running(string Progress) : SessionStatus;
+        public sealed record Running(string Progress, int Step = 1) : SessionStatus;
         public sealed record Finished : SessionStatus;
         public sealed record Stopped : SessionStatus;
         public sealed record Budget(int Steps) : SessionStatus;
@@ -207,7 +207,7 @@ public sealed partial class AgentChatSession
                 if (index > 0 && await PreflightAsync(ct) is { } blocker) { Finish(run, blocker, resumable: true); return; }
                 foreach (var addition in steering) run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
                 steering.Clear();
-                SetStatus(new SessionStatus.Running(run.Turn.Summary));
+                SetStatus(new SessionStatus.Running(run.Turn.Summary, index + 1));
                 var snapshot = Project;
                 var request = await MakeRequestAsync(run, ct);
                 if (stopping || ct.IsCancellationRequested) break;
@@ -229,7 +229,7 @@ public sealed partial class AgentChatSession
                 index++;
                 run.Feedback = null;
                 run.Turn = run.Turn with { Summary = reply.Say };
-                if (!reply.Done) SetStatus(new SessionStatus.Running(reply.Say));
+                if (!reply.Done) SetStatus(new SessionStatus.Running(reply.Say, index));
                 var stale = snapshot != Project;
                 foreach (var call in reply.Calls)
                 {

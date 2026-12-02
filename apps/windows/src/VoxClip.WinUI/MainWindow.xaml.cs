@@ -65,7 +65,9 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         InitializeComponent();
         Activated += (_, args) =>
         {
-            if (args.WindowActivationState != WindowActivationState.Deactivated) editor?.RefreshRecordingMedia();
+            if (args.WindowActivationState == WindowActivationState.Deactivated) return;
+            editor?.RefreshRecordingMedia();
+            editor?.RefreshChatAvailability();
         };
         if (Content is not FrameworkElement || Root is null || ContentFrame is null || AppTitleBar is null)
             throw new InvalidOperationException("MainWindow XAML root did not load. Check the app PRI and compiled XAML.");
@@ -213,8 +215,9 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         };
         accelerator.Invoked += (_, args) =>
         {
-            if (textFocus.OwnsComposition) return;
-            if (editor is { } page && !ShowingHome && FocusInPane() && !InputState.IsTextFocus(FocusManager.GetFocusedElement(Root.XamlRoot))
+            if (textFocus.OwnsComposition || FocusInDialog()) return;
+            var fromAnywhere = ShortcutPolicy.ChatFromAnywhere(gesture);
+            if (editor is { } page && !ShowingHome && (fromAnywhere || FocusInPane() && !InputState.IsTextFocus(FocusManager.GetFocusedElement(Root.XamlRoot)))
                 && page.InvokeFromPane(gesture)) args.Handled = true;
         };
         return accelerator;

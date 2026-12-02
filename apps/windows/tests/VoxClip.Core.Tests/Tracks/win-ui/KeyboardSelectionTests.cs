@@ -9,6 +9,27 @@ namespace VoxClip.Ui.Tests;
 public sealed class KeyboardSelectionTests
 {
     [Fact]
+    public void ChatShortcutsAreGlobalAndComposerKeysDoNotStealNewlinesOrNonemptyEscape()
+    {
+        Assert.Equal("Ctrl+L", ShortcutPolicy.ChatFocusGesture);
+        Assert.Equal("Ctrl+Shift+M", ShortcutPolicy.ChatModeGesture);
+        Assert.All(new[] { ShortcutPolicy.ChatFocusGesture, ShortcutPolicy.ChatModeGesture }, gesture =>
+        {
+            Assert.True(ShortcutPolicy.PaneForwards(gesture));
+            Assert.True(ShortcutPolicy.ChatFromAnywhere(gesture));
+        });
+        Assert.False(ShortcutPolicy.ChatFromAnywhere("L"));
+        Assert.False(ShortcutPolicy.ChatFromAnywhere("Ctrl+Shift+Y"));
+        Assert.Equal(AgentChatKey.Send, AgentChatViewModel.ComposerKey("Enter", false, false, false, false, false));
+        Assert.Equal(AgentChatKey.Send, AgentChatViewModel.ComposerKey("Enter", false, false, false, false, true));
+        Assert.Equal(AgentChatKey.Steer, AgentChatViewModel.ComposerKey("Enter", false, true, false, false, true));
+        Assert.Equal(AgentChatKey.None, AgentChatViewModel.ComposerKey("Enter", true, false, false, false, true));
+        Assert.Equal(AgentChatKey.None, AgentChatViewModel.ComposerKey("Enter", false, false, true, false, true));
+        Assert.Equal(AgentChatKey.Stop, AgentChatViewModel.ComposerKey("Escape", false, false, false, true, true));
+        Assert.Equal(AgentChatKey.None, AgentChatViewModel.ComposerKey("Escape", false, false, false, false, true));
+    }
+
+    [Fact]
     public void ControlShiftYUsesTheCaretOrTheTimelinePlayheadWithoutStealingTextKeys()
     {
         var model = ClipSemanticsTests.RecordingReference();

@@ -10,6 +10,28 @@ namespace VoxClip.Ui.Tests;
 public sealed class AccessibilityMonitorTests
 {
     [Fact]
+    public void ChatAnnouncesTheCurrentModeAndContextChangesOnlyWhenTheyHappen()
+    {
+        var project = ClipSemanticsTests.RecordingStory().Project;
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var announcements = new List<AgentChatAnnouncement>();
+        chat.Announced += (_, announcement) => announcements.Add(announcement);
+        var context = new AgentContext(AgentContextKind.LaneItem, ItemId: "music-1", ItemKind: "music");
+
+        Assert.True(chat.SetMode(AgentMode.Claude));
+        chat.AttachSelection([context], adding: true);
+        chat.AttachSelection([context], adding: true);
+        chat.Refresh();
+        chat.Remove(context);
+        var mention = new AgentContext(AgentContextKind.Panel, Panel: "music");
+        chat.Attach(mention);
+        chat.Attach(mention);
+
+        Assert.Equal(new AgentChatAnnouncement[] { new("Mode: Claude does it all.", "chat.mode"), new("Attached: Music.", "chat.context"),
+            new("Removed Music.", "chat.context"), new("Attached: Music.", "chat.context") }, announcements);
+    }
+
+    [Fact]
     public void NarratorHearsTheVersionCountAndTheResultsOfLineEdits()
     {
         var model = ClipSemanticsTests.RecordingReference();
