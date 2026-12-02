@@ -42,7 +42,8 @@ import VoxClipCore
         }
         // The start screen's source card is the drop target, so bring it into view while a file is dragged over.
         .onChange(of: shell.dropTargeted) { _, targeted in
-            guard targeted, shell.showsStartScreen else { return }
+            // While importing, the progress row and Cancel at the top stay in view instead.
+            guard targeted, shell.showsStartScreen, !importing else { return }
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo(Self.startID, anchor: .top) }
         }
         }
