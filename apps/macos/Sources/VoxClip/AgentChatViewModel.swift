@@ -252,7 +252,12 @@ import VoxClipCore
 
     func stop() { session?.stop() }
 
-    func respond(_ approval: AgentChatApproval, allow: Bool) async { await session?.respond(to: approval, allow: allow) }
+    func respond(_ approval: AgentChatApproval, allow: Bool) async {
+        guard let session else { return }
+        if allow { sending += 1 }
+        defer { if allow { sending -= 1 } }
+        await session.respond(to: approval, allow: allow)
+    }
 
     func setMode(_ mode: AgentThread.Mode) {
         guard optionReason == nil, self.mode != mode else { return }

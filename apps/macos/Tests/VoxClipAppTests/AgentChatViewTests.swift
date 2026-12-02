@@ -460,6 +460,41 @@ import VoxClipTestSupport
         #expect(chat.turns.map(\.request.text) == ["First request", "Second request"])
     }
 
+    @Test func approvedSendLocksAgentSelectionDuringPreflight() async throws {
+        let (preflights, entered) = AsyncStream<Void>.makeStream()
+        let (releases, release) = AsyncStream<Void>.makeStream()
+        defer { entered.finish(); release.finish() }
+        release.yield()
+        let result = reply([])
+        let connector = ScriptedConnector(id: .anthropic, script: [
+            { _, model in RawCompletion(object: result, model: model, stop: .complete) }
+        ], availability: {
+            entered.yield()
+            var wait = releases.makeAsyncIterator()
+            _ = await wait.next()
+            return .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let replacement = try #require(chat.providers.first { $0.id == ConnectorID.codex.rawValue })
+        var preflight = preflights.makeAsyncIterator()
+        await chat.send("First request")
+        _ = await preflight.next()
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected inline API-key approval"); return }
+
+        let resumed = Task { await chat.respond(approval, allow: true) }
+        _ = await preflight.next()
+        #expect(chat.isRunning)
+        chat.selectProvider(replacement)
+        #expect(chat.provider?.id == ConnectorID.anthropic.rawValue)
+
+        release.yield()
+        await resumed.value
+        #expect(!chat.isRunning)
+        #expect(chat.turns.last?.request.text == "First request")
+    }
+
     @Test func transcribingDisablesTheComposerAtTheDisplayedProgress() async throws {
         let connector = ScriptedConnector(replies: [reply([])])
         let editor = try open(connector)
