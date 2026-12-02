@@ -19,6 +19,50 @@
                         <Button Content="{x:Bind ViewModel.StartImportLabel}" Style="{StaticResource AccentButtonStyle}" Click="ImportClicked" AutomationProperties.AcceleratorKey="Ctrl+O" ToolTipService.ToolTip="Import Video (Ctrl+O)"/>
                     </StackPanel>
                 </Grid>
+                <Grid ColumnSpacing="12" RowSpacing="8" Visibility="{x:Bind ViewModel.ShowsStartScreen, Mode=OneWay}">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Border x:Name="SourceCard" Padding="12" BorderThickness="1" CornerRadius="8" Background="{ThemeResource VcBgSurfaceBrush}" BorderBrush="{ThemeResource VcLineEdgeBrush}">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="01 / Source video" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+                            <TextBlock Text="Example · Desk interview" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <Grid x:Name="SourceStage" Height="160" MaxWidth="640" SizeChanged="SourceStageSizeChanged">
+                                <Image Source="ms-appx:///Assets/HomeSource.png" Stretch="Uniform" AutomationProperties.Name="Full-width illustration of a desk interview"/>
+                                <Rectangle x:Name="CropGuide" Stroke="White" StrokeThickness="1" StrokeDashArray="4,3" HorizontalAlignment="Center" IsHitTestVisible="False"/>
+                                <Border Background="#DD000000" CornerRadius="4" Padding="8,4" Margin="8" HorizontalAlignment="Left" VerticalAlignment="Top">
+                                    <TextBlock Text="Drop your video here" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="White"/>
+                                </Border>
+                                <Border Background="#DD000000" CornerRadius="4" Padding="8,4" Margin="8" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                                    <TextBlock Text="08:42" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="White"/>
+                                </Border>
+                            </Grid>
+                            <TextBlock Text="One full take" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+                            <TextBlock Text="Drop a video or folder · MP4, MOV, M4V, MKV, WEBM" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+                    <FontIcon x:Name="FlowArrow" Grid.Column="1" Glyph="&#xE72A;" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                    <Border x:Name="ClipCard" Grid.Column="2" Padding="12" BorderThickness="1" CornerRadius="8" Background="{ThemeResource VcBgSurfaceBrush}" BorderBrush="{ThemeResource VcLineEdgeBrush}">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="02 / Postable clip" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+                            <TextBlock Text="Example · 0:38" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <Grid Height="{x:Bind SourceStage.Height, Mode=OneWay}" ColumnSpacing="12" Background="{ThemeResource VcBgSunkenBrush}">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                <Image x:Name="PortraitArt" Width="90" Source="ms-appx:///Assets/HomePortrait.png" Stretch="Uniform" AutomationProperties.Name="Captioned vertical crop of the same illustrated take"/>
+                                <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,8,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Claude chose a story" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="Different moments from the same take, cut into one clip." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+                                    <Border Background="{ThemeResource VcClipBadgeBackgroundBrush}" CornerRadius="4" Padding="6,2" HorizontalAlignment="Left">
+                                        <TextBlock Text="✓ Story" Style="{ThemeResource BodyStrongTextBlockStyle}" AutomationProperties.Name="Story, selected example format"/>
+                                    </Border>
+                                    <TextBlock Text="Showreel" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    <TextBlock Text="Single stretch" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock Text="Ready to review" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+                            <TextBlock Text="Face-following 9:16 crop · Bold captions" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
                 <Grid x:Name="DropBar" Height="64" Visibility="{x:Bind ViewModel.ShowsDropBar, Mode=OneWay}">
                     <Rectangle Fill="{ThemeResource VcBgSunkenBrush}" Stroke="{ThemeResource VcLineStrongBrush}" StrokeThickness="1.5" StrokeDashArray="4,2.7" RadiusX="10" RadiusY="10"/>
                     <Grid Padding="16,0,12,0" ColumnSpacing="{StaticResource VcSpacingGroupGap}">

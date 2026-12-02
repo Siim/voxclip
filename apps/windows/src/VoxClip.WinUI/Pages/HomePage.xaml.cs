@@ -222,12 +222,28 @@ public sealed partial class HomePage : Page
         var narrowStart = available < 660;
         Grid.SetRow(StartActions, narrowStart ? 1 : 0);
         Grid.SetColumn(StartActions, narrowStart ? 0 : 1);
+        Grid.SetColumnSpan(SourceCard, narrowStart ? 3 : 1);
+        Grid.SetRow(FlowArrow, narrowStart ? 1 : 0);
+        Grid.SetColumn(FlowArrow, narrowStart ? 0 : 1);
+        Grid.SetColumnSpan(FlowArrow, narrowStart ? 3 : 1);
+        FlowArrow.Glyph = narrowStart ? "\uE74B" : "\uE72A";
+        Grid.SetRow(ClipCard, narrowStart ? 2 : 0);
+        Grid.SetColumn(ClipCard, narrowStart ? 0 : 2);
+        Grid.SetColumnSpan(ClipCard, narrowStart ? 3 : 1);
         // Adaptive cards (delta §7): 200–280 wide with a 16 gap, 16:9 thumbnails; four 226 × 127 cards at 1280.
         if (RecentGrid.ItemsPanelRoot is not ItemsWrapGrid panel) return;
         var columns = Math.Max(1, (int)Math.Floor(available / 216));
         var card = Math.Floor(available / columns) - 16;
         panel.ItemWidth = card + 16;
         panel.ItemHeight = Math.Round(card * 9 / 16) + 64 + 16;
+    }
+    private void SourceStageSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (args.NewSize.Width <= 0) return;
+        var stageHeight = args.NewSize.Width * 9 / 16;
+        SourceStage.Height = stageHeight;
+        CropGuide.Width = stageHeight * 9 / 16;
+        PortraitArt.Width = Math.Min(128, CropGuide.Width);
     }
     private void SearchChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
