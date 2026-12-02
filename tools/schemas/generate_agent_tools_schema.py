@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate the live agent's inputs without extending the saved-file harness schema."""
 
+import argparse
 import copy
 import json
 from pathlib import Path
@@ -49,4 +50,13 @@ def generate():
 
 
 if __name__ == "__main__":
-    (SCHEMAS / "agent-tools.schema.json").write_text(json.dumps(generate(), indent=2) + "\n")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Fail if the checked-in schema differs.")
+    args = parser.parse_args()
+    path = SCHEMAS / "agent-tools.schema.json"
+    generated = json.dumps(generate(), indent=2) + "\n"
+    if args.check:
+        if not path.exists() or path.read_text() != generated:
+            raise SystemExit("agent-tools.schema.json is stale; run tools/schemas/generate_agent_tools_schema.py")
+    else:
+        path.write_text(generated)
