@@ -562,7 +562,7 @@ struct EditorRenderSnapshot {
     @ObservationIgnored var onPresentExport: (() -> Void)?
     @ObservationIgnored var onFinishExport: (() -> Void)?
     func presentExport(clipIDs: [String]? = nil, folder: URL? = nil) {
-        guard capabilities.writable, mediaExportable else { return }
+        guard capabilities.writable, mediaExportable || (pendingExportLine != nil && !document.demo) else { return }
         // An idle entry follows the active tab; only a render in flight keeps its
         // captured target regardless of where the user has navigated.
         let requestedIDs = clipIDs ?? activeClip.map { [$0.id] } ?? []
@@ -883,7 +883,7 @@ struct EditorRenderSnapshot {
         return "\(durationLabel(source)) source · \(cutWords) cut in \(places) · \(cutPauses) cut"
     }
     /// "Export Video…" for the full take, "Export Clip…" for a clip (design §3.5).
-    var exportTitle: String { activeClip == nil ? "Export Video…" : "Export Clip…" }
+    var exportTitle: String { pendingExportTitle() ?? (activeClip == nil ? "Export Video…" : "Export Clip…") }
     var activeExportTarget: ExportTarget { activeClip.map { .clip($0.id) } ?? .fullEdit }
     /// The video is there to export: not a demo, found and readable (design §5.4.4).
     var mediaExportable: Bool { !exportBlockedAsDemo && mediaUsable }

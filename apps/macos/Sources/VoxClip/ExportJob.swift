@@ -206,19 +206,29 @@ import VoxClipMedia
             .onDisappear { job.timelinePreparation = nil }
     }
     private var footer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let blockers = model.exportBlockers(targets)
+        let reason = blockers.first?.reason ?? model.exportRecordingReason(targets)
+            ?? (model.pendingExportLine != nil && !model.canExportTargets(targets) ? model.exportUnavailable ?? "Choose clips to export." : nil)
+        return VStack(alignment: .leading, spacing: 8) {
             Divider()
             if !model.exporting && model.exports.isEmpty && job.timelineFiles.isEmpty {
                 Text(model.exportEstimate(targets)).font(.system(size: 11)).foregroundStyle(.secondary)
-                if let reason = model.exportRecordingReason(targets) {
+                if blockers.isEmpty, let reason {
                     Text(reason).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                let title = publishOffer.approval == nil ? model.exportPrimaryTitle(targets) : "Export & post"
+                ForEach(Array(blockers.enumerated()), id: \.offset) { _, blocker in
+                    Text(blocker.reason).font(.system(size: 11)).foregroundStyle(.secondary)
+                    if let fix = blocker.fix { Button(fix) { model.fixExportBlocker(blocker) } }
+                }
+                if let line = model.pendingExportLine {
+                    Text(line).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                let title = publishOffer.approval == nil || model.pendingExportLine != nil ? model.exportPrimaryTitle(targets) : "Export & post"
                 Button { model.beginExport(targets: targets, folder: folder, publish: publishOffer.approval) } label: { Text(title).frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent)
                     .accessibilityLabel(model.exportAccessibleName(title, targets: targets))
-                    .accessibilityIdentifier("voxclip.export.primary").disabled(!model.canExportTargets(targets))
-                    .help(model.exportRecordingReason(targets) ?? "").accessibilityHint(model.exportRecordingReason(targets) ?? "")
+                    .accessibilityIdentifier("voxclip.export.primary").disabled(!model.canExportTargets(targets) || !blockers.isEmpty)
+                    .help(reason ?? "").accessibilityHint(reason ?? "")
                 Button("Cancel") { model.finishExportJob() }
             } else if !model.exporting {
                 if model.exportError != nil, job.timelineFiles.isEmpty {
@@ -237,7 +247,7 @@ import VoxClipMedia
     }
     private var targets: [ExportTarget] { model.exportTargets(job.scope, requestedIDs: job.requestedIDs) }
     private var output: OutputSpec { ExportFingerprint.output(model.project) }
-    private var folder: URL { job.folderOverride ?? ExportSelection.folder(model.project.export.folder ?? model.app.string("export.folder", fallback: "~/Movies/VoxClip")) }
+    private var folder: URL { model.exportPanelFolder }
     private func binding<Value>(_ key: WritableKeyPath<ProjectExport, Value>) -> Binding<Value> { Binding(get: { model.project.export[keyPath: key] }, set: { value in var project = model.project; project.export[keyPath: key] = value; model.replace(project, name: "Change export options") }) }
     private func chooseFolder() {
         let panel = NSOpenPanel(); panel.canChooseFiles = false; panel.canChooseDirectories = true; panel.canCreateDirectories = true; panel.directoryURL = folder
@@ -363,6 +373,17 @@ extension EditorModel {
     func beginExport(targets: [ExportTarget], folder: URL, aspects: [AspectRatio]? = nil, postTexts: [String: String] = [:], keepGoing: Bool = false,
                      checkExports: Bool = true, publish: VoxConvoExportState.Approval? = nil) {
         guard !exporting, !exportJob.voxConvo.running, canExportTargets(targets), mediaExportable else { return }
+        let shapes = exportShapes(aspects)
+        if pendingExportLine != nil {
+            guard exportBlockers(targets, aspects: shapes).isEmpty else { return }
+            do {
+                replace(try AgentTurns.keepAll(project), name: "Keep All")
+                guard pendingExportLine == nil else { return }
+            } catch {
+                exportError = "Couldn’t keep the pending turns. Your edits are all here."
+                return
+            }
+        }
         // A new render has a new disclosure snapshot. Keep an edited caption, then
         // lazily load fresh drafts (and the off-default opt-in) from its result.
         exportJob.draft.commit(model: self)
@@ -380,7 +401,6 @@ extension EditorModel {
         let openFolderAfter = app.bool("export.openFolderAfter", fallback: false)
         exportError = nil; exports = []; exportDisclosureLines = [:]; exportFileFailures = []; exporting = true; exportStartedAt = Date(); exportIndex = 1
         exportClipIDs = targets.compactMap { if case .clip(let id) = $0 { id } else { nil } }
-        let shapes = aspects.map { $0.isEmpty ? [snapshot.export.aspect] : $0 } ?? [snapshot.export.aspect]
         let jobs = targets.flatMap { target in shapes.map { (target, $0) } }
         exportTotal = jobs.count
         activeExportKey = jobs.first.map { ExportLedger.key($0.0, aspect: $0.1) }
@@ -567,7 +587,120 @@ extension EditorModel {
         if exportJob.scope == .allClips { return "All Clips" }
         return ids.count == 1 ? scopeName(ids.first) : "\(ids.count) Clips"
     }
-    func exportPrimaryTitle(_ targets: [ExportTarget]) -> String {
+    struct ExportBlocker: Equatable {
+        let reason: String
+        let fix: String?
+        let rule: String
+        var clipID: String? = nil
+        var media: MediaReference? = nil
+        var aspects: [AspectRatio] = []
+    }
+
+    var pendingExportLine: String? {
+        let count = project.agentThread?.turns.count(where: \.isPending) ?? 0
+        guard count > 0 else { return nil }
+        return count == 1 ? "Keeps the pending turn, then exports what you hear." : "Keeps the \(count) pending turns, then exports what you hear."
+    }
+
+    private func exportShapes(_ aspects: [AspectRatio]?) -> [AspectRatio] {
+        if let aspects, !aspects.isEmpty { return aspects }
+        return [project.export.aspect]
+    }
+
+    func pendingExportTitle(_ aspects: [AspectRatio]? = nil) -> String? {
+        guard pendingExportLine != nil else { return nil }
+        let labels = exportShapes(aspects).map { $0 == .source ? "Original" : $0.rawValue }
+        return "Keep All and Export · \(labels.joined(separator: " + "))"
+    }
+
+    var exportPanelFolder: URL {
+        exportJob.folderOverride ?? ExportSelection.folder(project.export.folder ?? app.string("export.folder", fallback: "~/Movies/VoxClip"))
+    }
+
+    var exportEntryTargets: [ExportTarget] {
+        let ids = activeClip.map { [$0.id] } ?? []
+        if exportJob.isOpen, exportJob.requestedIDs == ids { return exportTargets(exportJob.scope, requestedIDs: ids) }
+        return [activeExportTarget]
+    }
+
+    func activateExportEntry() {
+        presentExport()
+        guard pendingExportLine != nil, exportJob.isOpen else { return }
+        beginExport(targets: exportTargets(exportJob.scope, requestedIDs: exportJob.requestedIDs), folder: exportPanelFolder)
+    }
+
+    func exportBlockers(_ targets: [ExportTarget], aspects: [AspectRatio]? = nil) -> [ExportBlocker] {
+        guard pendingExportLine != nil else { return [] }
+        let shapes = exportShapes(aspects)
+        let clock = ProjectClock.build(project)
+        let words = Dictionary(clock.words.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let sources = [project.media.source] + project.media.additionalSources
+        var blockers: [ExportBlocker] = []
+        for target in targets {
+            let clipID = ExportLedger.clipID(target)
+            let clip = project.edits.clips.first { $0.id == clipID }
+            let parts = clip.map { $0.parts ?? [.init(id: $0.id, startWordId: $0.startWordId, endWordId: $0.endWordId)] } ?? []
+            let footageBySource = Dictionary(grouping: project.media.footage.filter { $0.clipID == clipID }, by: \.footage.sourceKey)
+            var missingKeys: Set<String> = []
+            for source in sources {
+                let region = clock.regions.first { $0.key == source.contentKey }
+                let recordingMissing = recordingIsConfirmedMissing(source.contentKey)
+                let footage = footageBySource[source.footageKey] ?? []
+                let footageMissing = !footage.isEmpty && !FileManager.default.fileExists(atPath: recordingURL(source).path)
+                let affectedParts = parts.enumerated().compactMap { index, part -> Int? in
+                    if recordingMissing, [part.startWordId, part.endWordId].contains(where: { clock.region(of: $0)?.key == source.contentKey }) { return index + 1 }
+                    if footageMissing, let start = words[part.startWordId]?.start, let end = words[part.endWordId]?.end,
+                       footage.contains(where: { $0.start < end && $0.end > start }) { return index + 1 }
+                    return nil
+                }
+                guard (recordingMissing && (clipID == nil || !affectedParts.isEmpty)) || footageMissing else { continue }
+                missingKeys.insert(source.contentKey)
+                let name = region?.label ?? URL(fileURLWithPath: source.absolutePath).deletingPathExtension().lastPathComponent
+                let numbers = affectedParts.isEmpty ? Array(1...max(parts.count, 1)) : affectedParts
+                let labels = numbers.map(String.init)
+                let whereUsed = labels.count == 1 ? "part \(labels[0])" : "parts \(labels.dropLast().joined(separator: ", ")) and \(labels[labels.count - 1])"
+                let blocker = ExportBlocker(reason: "\(name) is missing. Locate it to export \(whereUsed). Your edits are all here.",
+                                            fix: "Locate \(name)…", rule: "locate", media: source)
+                if !blockers.contains(blocker) { blockers.append(blocker) }
+            }
+            guard let clipID else { continue }
+            let style = app.styles.first { $0.id == project.captionSettings(forClip: clipID).styleId }
+            let lines = TimelineCheck.run(project: project, clipId: clipID,
+                                          targets: .init(names: shapes.map(\.rawValue), captionStyle: style, missingMediaKeys: missingKeys))
+            for line in lines where line.severity == .blocker {
+                if !missingKeys.isEmpty, line.rule == "missing_recording" || line.rule == "missing_footage" { continue }
+                let affected = shapes.filter { line.text.contains("into the \($0.rawValue) ") }
+                blockers.append(.init(reason: line.text, fix: line.fix, rule: line.rule, clipID: clipID, aspects: affected))
+            }
+        }
+        return blockers
+    }
+
+    func fixExportBlocker(_ blocker: ExportBlocker) {
+        guard pendingExportLine != nil, !exporting else { return }
+        if let media = blocker.media {
+            if let region = recordingRegions.first(where: { $0.key == media.contentKey }) { locateRecording(region) }
+            else { locateExportFootage(media, label: URL(fileURLWithPath: media.absolutePath).deletingPathExtension().lastPathComponent) }
+            return
+        }
+        var revised = project
+        switch blocker.rule {
+        case "caption_band":
+            for aspect in blocker.aspects { CaptionFineTuning.position(&revised.captions, aspect: aspect, point: .init(x: 0.5, y: 0.5)) }
+        case "title_band":
+            for index in revised.clipEffects.indices where revised.clipEffects[index].clipId == blocker.clipID && revised.clipEffects[index].kind == .title {
+                revised.clipEffects[index].position = .center
+            }
+        default:
+            finishExportJob()
+            if let clipID = blocker.clipID { setScope(clipID) }
+            return
+        }
+        if let fix = blocker.fix { replace(revised, name: fix) }
+    }
+
+    func exportPrimaryTitle(_ targets: [ExportTarget], aspects: [AspectRatio]? = nil) -> String {
+        if let title = pendingExportTitle(aspects) { return title }
         if exportError != nil { return "Try again" }
         if targets.count > 1 { return "Export \(targets.count) Clips" }
         if case .clip(let id) = targets.first { return "Export \(scopeName(id))" }
