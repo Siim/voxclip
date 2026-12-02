@@ -109,7 +109,10 @@ extension EditorModel {
         case .success(let result):
             timelineItemRefusal = nil
             if result.project != project {
-                replace(result.project, name: result.undoName)
+                let trimmedPart: (clipID: String, partID: String)?
+                if case let .trim(.part(partID), _, _) = command, let clipID = itemEditScope { trimmedPart = (clipID, partID) }
+                else { trimmedPart = nil }
+                replace(result.project, name: result.undoName, trimmedPart: trimmedPart)
                 announce(announcement ?? result.undoName)
             }
             return true

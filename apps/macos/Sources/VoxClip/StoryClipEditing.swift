@@ -163,22 +163,10 @@ extension EditorModel {
         case .success(let outcome):
             guard let step = outcome.undoStep else { return false }
             let copy = step.after.edits.activeClipId != project.edits.activeClipId
-            let target: String?
-            if case let .trimPart(clipID, partID, start, end) = edit,
-               let parts = project.edits.clips.first(where: { $0.id == clipID })?.parts,
-               let index = parts.firstIndex(where: { $0.id == partID }) {
-                let part = parts[index]
-                let changedStart = part.startWordId != start, changedEnd = part.endWordId != end
-                let edge = changedStart && !changedEnd ? "'s start" : changedEnd && !changedStart ? "'s end" : ""
-                let beforeID = changedStart ? part.startWordId : part.endWordId
-                let afterID = changedStart ? start : end
-                let beforeWord = words.first { $0.id == beforeID }, afterWord = words.first { $0.id == afterID }
-                if !edge.isEmpty, let beforeWord, let afterWord {
-                    let delta = abs(changedStart ? afterWord.start - beforeWord.start : afterWord.end - beforeWord.end)
-                    target = "part \(index + 1)\(edge) by \(String(format: "%.1f", delta)) s"
-                } else { target = "part \(index + 1)" }
-            } else { target = nil }
-            replace(step.after, name: undoName ?? step.name, restoresRecordingScope: copy, handEditTarget: target)
+            let trimmedPart: (clipID: String, partID: String)?
+            if case let .trimPart(clipID, partID, _, _) = edit { trimmedPart = (clipID, partID) }
+            else { trimmedPart = nil }
+            replace(step.after, name: undoName ?? step.name, restoresRecordingScope: copy, trimmedPart: trimmedPart)
             let custom = feedback?(outcome)
             let announcement: String?
             if copy, case .swapTake = edit, let title = activeClip?.title {

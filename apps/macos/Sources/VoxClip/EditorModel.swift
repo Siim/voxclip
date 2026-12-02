@@ -1220,8 +1220,26 @@ struct EditorRenderSnapshot {
         let total = Int64(max(0, duration) * 48_000)
         return EditPlan(sampleRate: 48_000, totalSamples: total, cuts: [], kept: total > 0 ? [MediaInterval(startSample: 0, endSample: total)] : [])
     }
+    private func trimmedPartTarget(_ part: (clipID: String, partID: String), in newProject: Project) -> String? {
+        guard let parts = project.edits.clips.first(where: { $0.id == part.clipID })?.parts,
+              let index = parts.firstIndex(where: { $0.id == part.partID }),
+              let after = newProject.edits.clips.first(where: { $0.id == part.clipID })?.parts?.first(where: { $0.id == part.partID })
+        else { return nil }
+        let before = parts[index]
+        let target = "part \(index + 1)"
+        let changedStart = before.startWordId != after.startWordId
+        let changedEnd = before.endWordId != after.endWordId
+        guard changedStart != changedEnd,
+              let beforeWord = words.first(where: { $0.id == (changedStart ? before.startWordId : before.endWordId) }),
+              let afterWord = words.first(where: { $0.id == (changedStart ? after.startWordId : after.endWordId) })
+        else { return target }
+        let edge = changedStart ? "start" : "end"
+        let duration = abs(changedStart ? afterWord.start - beforeWord.start : afterWord.end - beforeWord.end)
+        return "\(target)'s \(edge) by \(String(format: "%.1f", duration)) s"
+    }
+
     func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false,
-                 joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, handEditTarget: String? = nil) {
+                 joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, trimmedPart: (clipID: String, partID: String)? = nil) {
         // A Versions-browser version is read-only.
         guard capabilities.writable, capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return }
         // The title follows the document's name, not the edit history (design §2), so
@@ -1236,8 +1254,9 @@ struct EditorRenderSnapshot {
         if !restoringSnapshot, !fromAgentChat { newProject = committingCutEdges(from: project, to: newProject) }
         if !restoringSnapshot, !fromAgentChat, project.agentThread != nil,
            newProject.agentThread == project.agentThread, newProject != project {
+            let target = trimmedPart.flatMap { trimmedPartTarget($0, in: newProject) } ?? scopeName(renderedActiveClipID)
             newProject = (try? AgentTurns.logHandEdit(from: project, to: newProject, undoName: name,
-                target: handEditTarget ?? scopeName(renderedActiveClipID), at: Date(), openClipID: renderedActiveClipID)) ?? newProject
+                target: target, at: Date(), openClipID: renderedActiveClipID)) ?? newProject
         }
         guard newProject != project else { return }
         preview.pause(); isPlaying = false

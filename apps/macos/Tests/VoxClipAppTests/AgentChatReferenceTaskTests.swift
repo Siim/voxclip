@@ -81,9 +81,13 @@ import VoxClipTestSupport
         #expect(chat.turns.last?.steps.allSatisfy(\.ok) == true, "\(chat.turns.last?.steps.map(\.digest) ?? [])")
         let third = try #require(editor.activeClip?.parts?[2])
         let shorterEnd = try #require(editor.index(third.endWordId)) - 1
+        let duration = editor.words[shorterEnd + 1].end - editor.words[shorterEnd].end
         actions.append("trim")
-        #expect(editor.applyRecordingEdit(.trimPart(clipId: clip.id, partId: third.id, startWordId: third.startWordId, endWordId: editor.words[shorterEnd].id)))
-        #expect(chat.turns.flatMap(\.events).contains { $0.undoName == "Trim part" && $0.target.hasPrefix("part 3") })
+        #expect(editor.commitTimelineItemEdit(.trim(item: .part(third.id), edge: .end, toSource: editor.words[shorterEnd].end)))
+        #expect(editor.activeClip?.parts?[2].endWordId == editor.words[shorterEnd].id)
+        #expect(chat.turns.flatMap(\.events).contains {
+            $0.undoName == "Trim part" && $0.target == "part 3's end by \(String(format: "%.1f", duration)) s"
+        })
 
         await connector.append(reply([
             proposal(["clipId": .string(clip.id), "musicTrackId": .string("reference-bed"), "label": .string("Library music")]),
