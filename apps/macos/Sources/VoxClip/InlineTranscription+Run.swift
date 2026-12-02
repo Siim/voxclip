@@ -10,6 +10,7 @@ extension InlineTranscription {
         let cost: Double?
         let alignmentRetry: TranscriptionAlignmentRetry?
         var confirmedTranscript: Transcript?
+        var confirmedCutWordIds: Set<String>?
         var suspendedRewrite: (session: RewriteSession, proposal: TranscriptProposal?)?
         let approvedAt = Date()
         let evidence = TranscriptionEvidence()
@@ -78,6 +79,7 @@ extension InlineTranscription {
             try validate(request)
             let foundOnDraft = draftFind != nil && draftFind == model.findTask
             model.replaceTranscript(transcript, preserveFind: foundOnDraft)
+            if model.project.transcript == transcript { request.confirmedCutWordIds = Set(model.project.edits.cutWordIds) }
             // A video of the owner teaches their voice's guard, on this Mac and free (ADR-R41).
             if model.recordingTranscriptRecipient == nil {
                 model.app.voiceLabSession.learnFromTranscribed(model.project, media: model.sourceURL)

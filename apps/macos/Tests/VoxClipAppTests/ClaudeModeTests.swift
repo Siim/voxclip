@@ -147,6 +147,65 @@ private final class ClaudeCalls: Sendable {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [false, true])
+    func spokenRetakesStayOutOfClaudeMomentsAndPlans(_ withDraft: Bool) async throws {
+        _ = NSApplication.shared
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        app.loadCatalogue()
+        #expect(app.set(ClipsMode.key, .string(ClipsMode.claude.rawValue)))
+        #expect(app.set("llm.connector", .string("claude-code")))
+        #expect(app.set("llm.cloudConsent.claude-code", .bool(true)))
+        let stub = StoryDropConnector()
+        app.connectorOverride = { _ in stub }
+        app.connectorConsentOverride = { _, _, _ in true }
+        let provider = try #require(app.providers.first { $0.id == "claude-code" })
+        _ = await app.connectorStatus(provider, using: stub)
+        let shared = try SharedResources.locate()
+        var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        var transcript = try #require(project.transcript)
+        transcript.language = "en"
+        transcript.durationSeconds = 42
+        transcript.words = spokenRetakeWords() + (8..<140).map { index in
+            let start = Double(index) * 0.3
+            return TimedWord(id: "w\(index)", text: "Pebble\(index)", start: start, end: start + 0.28)
+        }
+        var draft = transcript
+        for index in draft.words.indices { draft.words[index].id = "draft-\(index)" }
+        draft.words[7].text = "shimmered."
+        project.transcript = nil; project.edits = ProjectEdits(); project.ai = ProjectAI()
+        let document = VoxClipDocument(project: project, demo: true)
+        document.importClock = ClaudeModeClock()
+        let editor = EditorModel(document: document, app: app, preview: DemoPreviewEngine())
+        defer { editor.close() }
+        editor.mediaResolved = true; editor.refresh()
+        var plannedCuts: [[String]] = []
+        editor.makeIt.services = MakeItServices(plan: { request, _, _, _ in
+            plannedCuts.append(request.edits.cutWordIds)
+            return ClipAutopilotSeries(plans: [])
+        }, voice: { _, _ in MakeItRewriteOutcome(result: .voiced(segments: []), spent: 0) }, voiceAvailable: { _ in false })
+        editor.transcription.phase = .choosing
+        editor.transcription.engine = "local"
+        editor.transcription.language = withDraft ? "en" : "auto"
+        editor.transcription.readinessOverride = { _ in .ready }
+        editor.transcription.runOverride = { $0.engine == .appleSpeech ? draft : transcript }
+        editor.armClaudeMode()
+        editor.transcription.startApprovedRun()
+        await editor.workTask?.value
+        await editor.findTask?.value
+        await editor.claudeMode.afterFind?.value
+        await editor.makeIt.waitForQueue()
+        let requests = await stub.requests
+        let moments = try #require(requests.first { $0.schemaName == "clip_autopilot_moments" }?.cachedBlock)
+        #expect(moments.contains(withDraft ? "shimmered." : "glowed."))
+        #expect(!moments.contains("sputtered.") && !moments.contains("Cut") && !moments.contains("this."))
+        let cutIDs = ["w0", "w1", "w2", "w3", "w4"]
+        #expect(!plannedCuts.isEmpty && plannedCuts.allSatisfy { $0 == cutIDs })
+        #expect(editor.spokenRetakeReview == nil)
+        let read = try await HarnessTools.call(.readTranscript, arguments: .object([:]), project: editor.project, shared: shared)
+        let words = try #require(read.fields["words"]?.aiArray)
+        #expect(words.filter { $0[ai: "cut"] == .bool(true) }.map { $0[ai: "id"] } == cutIDs.map(JSONValue.string))
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false], [false, true])
     func storyFirstDropPlansTheFourPartsInPlayOrder(_ automatic: Bool, rateLimited: Bool) async throws {
         try await checkStoryFirst(automatic: automatic, rateLimited: rateLimited)
