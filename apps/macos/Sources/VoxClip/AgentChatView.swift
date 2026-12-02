@@ -60,7 +60,7 @@ import VoxClipCore
     let turn: AgentTurn
     let number: Int
 
-    private var agent: String { turn.connector == ConnectorID.codex.rawValue || turn.connector == ConnectorID.openai.rawValue ? "Codex" : "Claude" }
+    private var agent: String { turn.displayAgent }
     private var idleReason: String? {
         if chat.isRunning { return "Stop the running turn to change this proposal." }
         return chat.editor.capabilities.edit ? nil : "This project can't be edited."

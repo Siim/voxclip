@@ -1,12 +1,20 @@
 import SwiftUI
 import VoxClipCore
 
+extension AgentTurn {
+    var displayAgent: String {
+        connector == ConnectorID.codex.rawValue || connector == ConnectorID.openai.rawValue ? "Codex" : "Claude"
+    }
+}
+
 struct ProposalCursor: Equatable {
     let turnID: String
     let changeID: String
 }
 
 struct ProposalFocus {
+    let token = UUID()
+    let changeID: String
     let item: TimelineItemID?
     let lane: TimelineItemLane
     let source: Double
@@ -57,15 +65,24 @@ extension AgentChatViewModel {
         guard let turn = newestProposal, turn.changes.indices.contains(proposalIndex + offset) else { return }
         let change = turn.changes[proposalIndex + offset]
         proposalCursor = ProposalCursor(turnID: turn.id, changeID: change.id)
-        let clip = clip(for: change)
-        if let clip, clip.id != editor.activeClip?.id { editor.activate(clip) }
-        let part = clip?.parts?.first { part in change.patch.contains { $0.path.contains("[id=\(part.id)]") } }
-            ?? clip?.parts?.first
-        let item = part.map { TimelineItemID.part($0.id) } ?? clip.map { .clip($0.id) }
-        let wordID = part?.startWordId ?? clip?.startWordId
-        let source = wordID.flatMap(editor.index).map { editor.words[$0].start } ?? editor.sourceTime
-        editor.selectTimelineItems(item.map { [$0] } ?? [])
-        proposalFocus = ProposalFocus(item: item, lane: .video, source: source)
+        let project = editor.project
+        let scope = clip(for: change)?.id
+            ?? project.music.first { change.touches("/music", id: $0.id) }?.clipId
+            ?? project.clipEffects.first { change.touches("/clipEffects", id: $0.id) }?.clipId
+            ?? project.edits.clips.first { change.touchesCaptions(in: $0.id) && !change.touchesCaptions(in: nil) }?.id
+        if let scope, scope != editor.activeClip?.id,
+           let clip = project.edits.clips.first(where: { $0.id == scope }) { editor.activate(clip) }
+        let active = editor.activeClip?.id
+        let item = editor.itemEditPlan.flatMap { plan in
+            TimelineItems.layout(project: project, plan: plan, scope: active, axis: editor.timelineAxis).items.first {
+                change.touchesItem($0.id, scope: active, project: project)
+            }
+        }
+        let lane = item?.lane ?? (change.touchesCaptions(in: active) ? .captions : change.touches("/music") ? .music
+            : change.touches("/clipEffects") || change.touches("/motionCues") ? .effects : .video)
+        let source = item?.sourceAnchor ?? editor.scopeSourceRange?.lowerBound ?? editor.sourceTime
+        editor.selectTimelineItems(item.map { [$0.id] } ?? [])
+        proposalFocus = ProposalFocus(changeID: change.id, item: item?.id, lane: lane, source: source)
         editor.seek(source: source)
     }
 }
@@ -100,7 +117,7 @@ extension AgentChatViewModel {
                     Text(reason).foregroundStyle(.secondary)
                 }
                 if let plan = chat.undoConfirmation, let turn = chat.turns.last(where: \.isPending), plan.turnId == turn.id {
-                    AgentUndoConfirmation(chat: chat, plan: plan, agent: turn.connector)
+                    AgentUndoConfirmation(chat: chat, plan: plan, agent: turn.displayAgent)
                 }
             }
             .padding(.horizontal, 8)

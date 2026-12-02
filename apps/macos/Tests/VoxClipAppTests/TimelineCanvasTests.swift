@@ -18,6 +18,39 @@ private actor TimelineTestSettings: SettingsStore {
 /// waveform. No window is shown; each test has its own data folder.
 @Suite("v2 timeline", .serialized, .offlineFixtures)
 @MainActor struct TimelineCanvasTests {
+    @Test func pendingAgentChangesMarkTheirLanesAndLeaveAnUndoneBox() throws {
+        let original = try ContextDemoProject.upgradeToV4(project())
+        var trimmed = original
+        trimmed.edits.clips[0].startWordId = "t11"
+        var styled = trimmed
+        styled.captions.styleId = original.captions.styleId == "vox-highlight" ? "off" : "vox-highlight"
+        var proposed = styled
+        proposed.music = try projectWithMusic(segmented: false).music
+        let changes = try [(original, trimmed, "edge"), (trimmed, styled, "captions"), (styled, proposed, "music")].map { before, after, id in
+            let change = try AgentTurns.change(from: before, to: after, id: id, label: id, undoName: id)
+            return try #require(change)
+        }
+        proposed = try AgentTurns.record(.init(id: "turn", createdAt: Date(timeIntervalSince1970: 1_700_000_000), request: .init(text: "Edit"),
+                                               connector: "Claude", model: "test", state: .pending, changes: changes),
+                                         in: proposed, threadId: "thread")
+        let model = editor(try app(), project: proposed)
+        let canvas = TimelineCanvasView(model: model)
+        defer { canvas.tearDown(); model.close() }
+        #expect(Set(canvas.content.agentGhosts.map(\.lane)) == [.video, .captions, .music])
+        let music = try #require(canvas.content.agentGhosts.first { $0.lane == .music })
+        #expect(music.accessibilityLabel == "music, pending, from Claude")
+
+        model.agentChat.undo("turn", change: "music")
+        canvas.renderContent()
+        #expect(model.project.music.isEmpty)
+        let undone = try #require(canvas.content.agentGhosts.first { $0.lane == .music })
+        #expect(undone.label == "undone")
+        #expect(undone.ranges == music.ranges)
+        model.agentChat.keepProposal()
+        canvas.renderContent()
+        #expect(canvas.content.agentGhosts.isEmpty)
+    }
+
     @Test func exactAudioFieldsKeepThePointAndUndoOneEdit() throws {
         var fixture = try projectWithMusic()
         let original = GainPoint(t: 1, db: -6), other = GainPoint(t: 3, db: -2)
