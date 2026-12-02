@@ -2459,7 +2459,7 @@ A video or folder can still be dropped anywhere in the window. Drag-over highlig
 - **Windows:** an `AutoSuggestBox` "Search projects" on the trailing side of the "Recent projects" header row.
 - It filters by title. With no results: "No projects match “{query}”."
 
-**Drop bar** (Windows when projects exist; Mac when a project is open or a card import is staged).
+**Drop bar** (when a project is open or a card import is staged).
 
 - **Box:** 64 high, on `bg.sunken`, with a 1.5 px dashed `line.strong` border (6 on, 4 off; 3.49:1 dark, 3.12:1 light). Radius 14 (macOS) or 10 (Windows).
 - **Contents:** an import glyph, then "Drop a talking-head video, or", then **Import Video…** and **Open Project…**.
