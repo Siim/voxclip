@@ -2427,15 +2427,15 @@ Home is the sidebar's first row, in the main window. It is never a separate wind
 
 ### Mac start screen: From Take to Clip
 
-When no project is open and no card import is staged, Home says “Drop a video. Get a postable clip.” and “Claude chooses the format. You keep control of the cut.” Open Project… and the primary Import Video… sit beside the heading. ⌘O still imports a video, and Search projects still filters by title.
+When no project is open and no card import is staged, Home says “Drop a video. Get a postable clip.” and “Claude chooses the format. You keep control of the cut.” Open Project… and the primary Import Video… sit beside the heading. While an import runs, both stay visible but disabled under the import progress row. ⌘O still imports a video, and Search projects still filters by title.
 
 A fictional desk interview appears as a full 16:9 take beside a postable 9:16 clip from the same take. The source shows a crop guide, “Drop your video here,” and “Drop a video or folder · MOV, MP4, M4V.” The clip shows a face-following crop, bold captions and the selected Story format alongside Showreel and Single stretch. At narrower widths the cards stack in the same order.
 
-The next row says “Claude does it all” and “Claude picks the structure and makes the first cut. Review it before you post.” It says “Connect to enable” until the selected connector is ready. Editor tools stay visible and say why they are unavailable. Media and edits stay on this Mac.
+The next row says “Claude does it all” and “In Claude mode, Claude picks the structure and makes the first cut. Review it before you post.” It says “Connect to enable” until the selected connector is ready, and the AI setup or sign-in row below the tools gives the action, with or without recent projects. Editor tools stay visible and say why they are unavailable. Media and edits stay on this Mac.
 
-Recent projects shows up to four matching projects with thumbnails from the existing store, most recently opened first by default. If there are no recent projects, it says “No recent projects yet” and “Projects you make or open will appear here.” An Open Project… button is also available in this row.
+Recent projects says how many projects are on this Mac and shows up to four matching projects with thumbnails from the existing store, most recently opened first by default. If there are no recent projects, it says “No recent projects yet” and “Projects you make or open will appear here.” An Open Project… button is also available in this row.
 
-A video or folder can still be dropped anywhere in the window. On this screen, drag-over highlights the source card and shows “Drop your source video” and “Import the take · MOV, MP4, M4V.” The whole-window overlay still applies in the editor and other Home states.
+A video or folder can still be dropped anywhere in the window. On this screen, drag-over scrolls the source card into view, highlights it and shows “Drop your source video” and “Import the take · MOV, MP4, M4V.” The whole-window overlay still applies in the editor and other Home states.
 
 ### Other Home layouts
 

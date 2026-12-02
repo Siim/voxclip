@@ -59,7 +59,7 @@ enum HomeFileAction: CaseIterable {
     static let promise = "Claude chooses the format. You keep control of the cut."
     static let formats = "Drop a video or folder · MOV, MP4, M4V"
     static let claudeTitle = "Claude does it all"
-    static let claudeDetail = "Claude picks the structure and makes the first cut. Review it before you post."
+    static let claudeDetail = "In Claude mode, Claude picks the structure and makes the first cut. Review it before you post."
     private let stageHeight: CGFloat = 280
     private var secondary: Color { DesignValues.color("text.secondary") }
 

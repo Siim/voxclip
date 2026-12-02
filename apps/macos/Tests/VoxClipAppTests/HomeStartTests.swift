@@ -8,7 +8,7 @@ import Testing
         #expect(HomeStartView.promise == "Claude chooses the format. You keep control of the cut.")
         #expect(HomeStartView.formats == "Drop a video or folder · MOV, MP4, M4V")
         #expect(HomeStartView.claudeTitle == "Claude does it all")
-        #expect(HomeStartView.claudeDetail == "Claude picks the structure and makes the first cut. Review it before you post.")
+        #expect(HomeStartView.claudeDetail == "In Claude mode, Claude picks the structure and makes the first cut. Review it before you post.")
         #expect(HomeView.noRecentProjects == "No recent projects yet")
         #expect(HomeView.recentProjectsDetail == "Projects you make or open will appear here.")
         #expect(HomeFileAction.allCases.map(\.title) == ["Import Video…", "Open Project…"])

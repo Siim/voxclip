@@ -5,22 +5,28 @@ import VoxClipCore
 @MainActor struct HomeView: View {
     let shell: WorkspaceShell
     @State private var sortByName = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var readiness: ConnectorStatus? { app.detectedConnectorStatus[app.string("llm.connector")] }
     private var app: AppModel { shell.app }
     private static let types = "MOV, MP4, M4V"
     private static let dashedStroke = StrokeStyle(lineWidth: 1.5, dash: [6, 4])
     static let noRecentProjects = "No recent projects yet"
     static let recentProjectsDetail = "Projects you make or open will appear here."
+    private static let startID = "home-start"
+    /// Open and Import wait for a running import; the inline progress row above says why.
+    private var importing: Bool { shell.importProgress != nil }
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 notices
                 if shell.showsStartScreen {
                     HomeStartView(dropTargeted: shell.dropTargeted, connectorReady: readiness == .ready, choose: choose)
+                        .disabled(importing).id(Self.startID)
                     startRecents.padding(.top, VCTokens.spacing5)
                     HomeStartTools().padding(.top, VCTokens.spacing5)
-                    if !app.recent.isEmpty { callouts }
+                    callouts
                 } else {
                     dropBar
                     if shell.cardImport.folder != nil { CardImportView(shell: shell).padding(.top, VCTokens.spacing5) }
@@ -33,6 +39,12 @@ import VoxClipCore
             .padding(.top, VCTokens.spacing7)
             .padding(.bottom, VCTokens.spacing8)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        // The start screen's source card is the drop target, so bring it into view while a file is dragged over.
+        .onChange(of: shell.dropTargeted) { _, targeted in
+            guard targeted, shell.showsStartScreen else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo(Self.startID, anchor: .top) }
+        }
         }
         .background(DesignValues.color("bg.surface"))
         .task { shell.cardImport.removableCards() }
@@ -62,7 +74,7 @@ import VoxClipCore
         HStack(spacing: VCTokens.spacing4) {
             Image(systemName: "square.and.arrow.down").font(.system(size: 17)).foregroundStyle(DesignValues.color("text.secondary"))
             Text("Drop a talking-head video or a folder, or")
-            HomeFileButtons(choose: choose)
+            HomeFileButtons(choose: choose).disabled(importing)
             Spacer(minLength: VCTokens.spacing4)
             Label("\(Self.types) · stays on this Mac", systemImage: "lock")
                 .font(.system(size: 11)).foregroundStyle(DesignValues.color("text.secondary")).lineLimit(1)
@@ -92,7 +104,7 @@ import VoxClipCore
                             .foregroundStyle(DesignValues.color("text.secondary"))
                     }
                     Spacer(minLength: 0)
-                    Button(HomeFileAction.openProject.title) { choose(.openProject) }.buttonStyle(.bordered)
+                    Button(HomeFileAction.openProject.title) { choose(.openProject) }.buttonStyle(.bordered).disabled(importing)
                 }
                 .padding(8)
                 .frame(minHeight: 61)
@@ -149,7 +161,7 @@ import VoxClipCore
             Text("Recent projects").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Spacer()
             if shell.showsStartScreen {
-                let count = shown.count
+                let count = existingRecents.count
                 Text(count == 0 ? "On this Mac" : "\(count) \(count == 1 ? "project" : "projects") on this Mac")
                     .font(.system(size: 11)).foregroundStyle(DesignValues.color("text.secondary"))
             }
@@ -167,9 +179,13 @@ import VoxClipCore
         }
     }
 
+    private var existingRecents: [URL] {
+        app.recent.filter { app.recentProjects.items[$0] != nil || FileManager.default.fileExists(atPath: $0.path) }
+    }
+
     private var shown: [URL] {
         let recents = app.recentProjects
-        let urls = app.recent.filter { recents.items[$0] != nil || FileManager.default.fileExists(atPath: $0.path) }
+        let urls = existingRecents
         let named = urls.map { (url: $0, title: recents.items[$0]?.title ?? $0.deletingPathExtension().lastPathComponent) }
         return Self.matchingProjects(named, query: shell.homeQuery, sortByName: sortByName, limited: shell.showsStartScreen)
     }
