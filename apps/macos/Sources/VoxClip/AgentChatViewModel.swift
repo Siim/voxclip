@@ -263,7 +263,7 @@ import VoxClipCore
     }
 
     func selectProvider(_ provider: ProviderChoice) {
-        guard providerReason(provider) == nil, Self.supports(provider) else { return }
+        guard provider.id != self.provider?.id, providerReason(provider) == nil, Self.supports(provider) else { return }
         selectedProviderID = provider.id
         sessionKey = nil
         status = .idle

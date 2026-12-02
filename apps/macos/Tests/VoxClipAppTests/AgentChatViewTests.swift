@@ -443,6 +443,23 @@ import VoxClipTestSupport
         #expect(chat.turns.map(\.request.text) == ["First approved request", "Second approved request"])
     }
 
+    @Test func reselectingTheCurrentAgentKeepsKeyApproval() async throws {
+        let connector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("First request")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected inline API-key approval"); return }
+        await chat.respond(approval, allow: true)
+        let provider = try #require(chat.provider)
+
+        chat.selectProvider(provider)
+        await chat.send("Second request")
+
+        #expect(await connector.requests.count == 2)
+        #expect(chat.turns.map(\.request.text) == ["First request", "Second request"])
+    }
+
     @Test func transcribingDisablesTheComposerAtTheDisplayedProgress() async throws {
         let connector = ScriptedConnector(replies: [reply([])])
         let editor = try open(connector)
