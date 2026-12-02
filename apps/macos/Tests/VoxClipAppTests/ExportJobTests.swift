@@ -124,6 +124,31 @@ import Testing
         #expect(await exporter.jobs.isEmpty)
     }
 
+    @Test func chatExportUsesLiveCheckAfterCaptionFix() async throws {
+        let shell = try await shell(exporter: RegressionExporter())
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        editor.app.styles = try CaptionStyleLibrary(shared: SharedResources.locate()).styles
+        var fixture = editor.project
+        let clip = try #require(fixture.edits.clips.first)
+        fixture.edits.clips = [clip]
+        fixture.captions = .init(styleId: "vox-highlight", positionByAspect: ["9:16": .init(x: 0.5, y: 0.98)])
+        let savedCheck = AgentTurn.Check(ok: false, lines: ["Captions reach into the 9:16 bottom band."])
+        let turn = AgentTurn(id: "export", createdAt: Date(), request: .init(text: "Export both shapes"),
+                             connector: "fixture", model: "fixture", state: .pending, check: savedCheck)
+        editor.replace(try AgentTurns.record(turn, in: fixture, threadId: "thread"), name: "Fixture export proposal")
+        let targets: [ExportTarget] = [.clip(clip.id)]
+        let aspects = AgentChatViewModel.proposalExportAspects
+        let blocker = try #require(editor.exportBlockers(targets, aspects: aspects).first)
+        #expect(editor.agentChat.proposalExportReason == blocker.reason)
+
+        editor.fixExportBlocker(blocker)
+
+        #expect(editor.exportBlockers(targets, aspects: aspects).isEmpty)
+        #expect(editor.agentChat.exportTurn?.check == savedCheck)
+        #expect(editor.agentChat.proposalExportReason == nil)
+    }
+
     @Test func pendingExportOffersToLocateItsMissingRecording() async throws {
         let shell = try await shell(exporter: RegressionExporter(), pending: 1)
         let editor = try #require(shell.editor)

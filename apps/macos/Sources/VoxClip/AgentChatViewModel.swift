@@ -415,13 +415,12 @@ import VoxClipCore
         if editor.exporting { return "An export is already running." }
         guard let target = proposalExportTarget else { return "The export needs one clip." }
         if let blocker = editor.exportBlockers([target], aspects: Self.proposalExportAspects).first { return blocker.reason }
-        guard exportTurn?.check?.ok == true else { return "The clip must pass the self-check before export." }
         guard editor.canExportTargets([target]), editor.mediaExportable else { return editor.exportUnavailable ?? "This clip can't be exported yet." }
         return nil
     }
 
     func exportProposal() {
-        guard proposalExportReason == nil, let target = proposalExportTarget else { return }
+        guard exportTurn != nil, proposalExportReason == nil, let target = proposalExportTarget else { return }
         let count = pendingCount
         editor.beginExport(targets: [target], folder: editor.exportPanelFolder, aspects: Self.proposalExportAspects)
         if count > 0, pendingCount == 0 { editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").") }
