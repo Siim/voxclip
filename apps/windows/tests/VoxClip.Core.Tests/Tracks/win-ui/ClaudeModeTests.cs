@@ -1,8 +1,11 @@
 #if WIN_UI_TESTS
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Settings;
 using Xunit;
@@ -455,6 +458,98 @@ public sealed class ClaudeModeTests
         var find = File.ReadAllText(Path.Combine(app, "Controls", "FindClipsJob.cs"));
         Assert.Contains("var selectedPreset = storyCount is null ? (ClipPreset)Math.Max(0, preset.SelectedIndex) : ClipPreset.Best;", find);
         Assert.Contains("var instruction = storyCount is null ? instructions.Text : \"\";", find);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ClaudeFindActionWithEmptyCustomUsesTheLongTakeFallback(bool approval)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");
+        var page = File.ReadAllText(Path.Combine(app, "Pages", "EditorPage.MakeIt.cs"));
+        var find = File.ReadAllText(Path.Combine(app, "Controls", "FindClipsJob.cs"));
+        var fix = page[page.IndexOf("FindClips.FindIfFreeAsync,", StringComparison.Ordinal)..
+            page.IndexOf("FindErrorKind =", StringComparison.Ordinal)];
+        var storyFirst = fix.Contains("claudeStory: true", StringComparison.Ordinal) &&
+            System.Text.RegularExpressions.Regex.IsMatch(find, @"if \(claudeStory\)\s*\{\s*await StartStory\(model\.ClipsAutopilot\.Count\);");
+        var project = RewriteAutoFixTests.Editor().Project;
+        var words = Enumerable.Range(0, 8_001).Select(index => new TimedWord($"w{index}", "synthetic", WordKind.Word,
+            index * 0.3, index * 0.3 + 0.28, null, null, null, null, TimingSource.Native)).ToArray();
+        var duration = words.Length * 0.3;
+        var transcript = project.Transcript! with { Words = words, DurationSeconds = duration };
+        var editor = new EditorViewModel(project with { Transcript = transcript,
+            Media = project.Media with { Source = project.Media.Source with { DurationSeconds = duration } } });
+        var stub = new Stub();
+        editor.MakeIt.Services = stub.Services();
+        var claude = new Claude { Blocker = approval ? new ClaudeModeBlocker.ApproveSend("Allow find") : new ClaudeModeBlocker.FindAgain("Retry find") };
+        var connector = new WindowedFindConnector();
+        var catalog = LlmCatalog.Load(Root);
+        var runner = new LlmRunner(connector, catalog, new Redactor());
+        var story = new ClipAutopilotService(runner, catalog, Root);
+        var finder = new ClipFinder(runner, _ => connector, Root);
+        const string model = "synthetic-4096";
+        var preset = ClipPreset.Custom;
+        var instructions = "";
+        string? problem = null;
+
+        async Task<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)> Find(bool useStory)
+        {
+            if (!useStory && preset == ClipPreset.Custom && string.IsNullOrWhiteSpace(instructions))
+            {
+                problem = "Describe the clips you want.";
+                return (null, []);
+            }
+            await Assert.ThrowsAsync<ClipAutopilotRequestBuilder.StorySelectionTooLongException>(() =>
+                story.PickMomentsAsync(editor.MakeStoryRequest(transcript), connector, model, ct));
+            Assert.Empty(connector.Requests);
+            var result = await finder.FindClipsAsync(new(words, new Dictionary<string, string>(), new HashSet<string>(),
+                ClipPreset.Best, "", transcript.Language, connector.Id, model), null, ct);
+            Assert.Equal(ClipPreset.Best, result.Preset);
+            Assert.True(connector.Requests.Count > 1, "The fallback must split the take into windows.");
+            return (null, editor.AddAiResult(result));
+        }
+
+        Assert.Contains("find.Click += (_, _) => _ = Start();", find);
+        Assert.Contains("if (storyCount is null && preset.SelectedIndex == 4 && string.IsNullOrWhiteSpace(instructions.Text))", find);
+        Assert.Contains("Problem(\"Describe the clips you want.\");", find);
+        await Find(useStory: false);
+        Assert.Equal("Describe the clips you want.", problem);
+        Assert.Empty(connector.Requests);
+        problem = null;
+
+        Task? pending = null;
+        editor.ClaudeMode.Services = claude.Services(editor) with { Fix = _ => editor.ClaudeModeFindStarted(pending = Find(storyFirst)) };
+        editor.ArmClaudeMode();
+        await editor.ClaudeModeContinueAsync();
+        Assert.Equal(claude.Blocker, editor.ClaudeMode.Blocker);
+        editor.AddAiResult(Result([new AiClip("Older", "", 10, "w0", "w9")]));
+        editor.FixClaudeModeBlocker();
+        await Assert.IsAssignableFrom<Task>(pending);
+        await editor.ClaudeMode.WaitAsync();
+        await editor.MakeIt.WaitForSeriesAsync();
+
+        Assert.Null(problem);
+        var planned = Assert.Single(((ClipAutopilotMode.Clips)Assert.Single(stub.Requests).Mode).Spans);
+        Assert.True(planned.Start > 9, "Only this run's new suggestion should be planned.");
+    }
+
+    private sealed class WindowedFindConnector : ILlmConnector, IKeyProvider
+    {
+        internal List<LlmRequest> Requests { get; } = [];
+        public ConnectorId Id => ConnectorId.Ollama;
+        public Task<string?> GetKeyAsync(string account, CancellationToken ct) => Task.FromResult<string?>(null);
+        public Task<ConnectorStatus> GetStatusAsync(CancellationToken ct) => Task.FromResult<ConnectorStatus>(new ConnectorStatus.Ready());
+        public Task<IReadOnlyList<LlmModel>> GetModelsAsync(bool refresh, CancellationToken ct) => Task.FromResult<IReadOnlyList<LlmModel>>([]);
+        public Task<int?> GetContextTokensAsync(string model, CancellationToken ct) => Task.FromResult<int?>(4096);
+        public Task<RawCompletion> SendAsync(LlmRequest request, string model, CancellationToken ct)
+        {
+            Requests.Add(request);
+            var reply = Requests.Count == 1
+                ? """{"clips":[{"title":"New","reason":"synthetic","score":9,"parts":[{"start_line":2,"end_line":2}],"not_in_take":""}]}"""
+                : """{"clips":[]}""";
+            return Task.FromResult(new RawCompletion(null, JsonNode.Parse(reply)!.AsObject(), model, new StopKind.Complete(), null, null));
+        }
     }
 
     [Theory]

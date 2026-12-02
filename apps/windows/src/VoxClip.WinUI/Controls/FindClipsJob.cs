@@ -38,6 +38,7 @@ internal sealed class FindClipsJob
     private bool starting;
     private FrameworkElement? anchor;
     private (int Count, FrameworkElement Target)? retryStoryPostable;
+    private int? retryClaudeStory;
 
     internal FindClipsJob(EditorViewModel model, CancellationToken ct)
     {
@@ -90,10 +91,15 @@ internal sealed class FindClipsJob
         : !model.HasSeveralRecordings ? "Add another recording of the same idea to compare versions."
         : !model.CanFindClips || starting || Running is not null ? "Wait for the current work to finish." : null;
 
-    internal async Task ShowAsync(FrameworkElement target, bool hooks = false, bool bestVersions = false)
+    internal async Task ShowAsync(FrameworkElement target, bool hooks = false, bool bestVersions = false, bool claudeStory = false)
     {
         if (Running is not null || model.Busy || model.IsLeaving || !model.HasTranscript) return;
         anchor = target;
+        if (claudeStory)
+        {
+            await StartStory(model.ClipsAutopilot.Count);
+            return;
+        }
         if (bestVersions)
         {
             if (BestVersionsDisabledReason is not null) return;
@@ -141,7 +147,8 @@ internal sealed class FindClipsJob
     }
 
     /// <summary>Run the last search again from the callout's Retry.</summary>
-    internal Task RetryAsync() => retryStoryPostable is { } retry ? RunStoryPostableAsync(retry.Count, retry.Target) : Start();
+    internal Task RetryAsync() => retryStoryPostable is { } retry ? RunStoryPostableAsync(retry.Count, retry.Target)
+        : retryClaudeStory is { } count ? StartStory(count) : Start();
     /// <summary>A find began: Claude mode goes on once this task has ended (design §6.7), never inside it.</summary>
     internal event EventHandler<Task>? Started;
     private Task Start()
@@ -163,7 +170,9 @@ internal sealed class FindClipsJob
         if (starting || Running is not null || model.Busy || model.IsLeaving || model.State is null)
             return Task.FromResult(selection);
         retryStoryPostable = postableAnchor is null ? null : (count, postableAnchor);
+        retryClaudeStory = postableAnchor is null ? count : null;
         if (postableAnchor is not null) anchor = postableAnchor;
+        problem.Visibility = Visibility.Collapsed;
         FailureKind = null;
         NeedsApproval = false;
         async Task<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)> PickAsync()
@@ -250,7 +259,11 @@ internal sealed class FindClipsJob
     private async Task FindAsync(int? storyCount = null,
         Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?, IReadOnlyList<string>?>? story = null, bool postable = false)
     {
-        if (storyCount is null) retryStoryPostable = null;
+        if (storyCount is null)
+        {
+            retryStoryPostable = null;
+            retryClaudeStory = null;
+        }
         if (storyCount is null && preset.SelectedIndex == (int)ClipPreset.BestTakes && !model.HasSeveralRecordings)
         {
             Problem("Add another recording of the same idea to compare versions.");
@@ -325,7 +338,7 @@ internal sealed class FindClipsJob
                 Show(ClipCallouts.NotReady(chosen.Id, chosen.Label, status, CliHint(chosen, "installHint"), CliHint(chosen, "signInHint")));
                 return;
             }
-            authorize = token => ApproveSendAsync(chosen, selectedConnector, captured, Current, token, postable);
+            authorize = token => ApproveSendAsync(chosen, selectedConnector, captured, Current, token, postable, storyCount is not null);
         }
         catch (OperationCanceledException) { return; }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -405,7 +418,7 @@ internal sealed class FindClipsJob
     }
 
     private async Task<bool> ApproveSendAsync(ProviderEntry chosen, LlmConnector selected, object snapshot, Func<bool> current, CancellationToken token,
-        bool postable)
+        bool postable, bool story)
     {
         if (!current()) return false;
         var signIn = RewriteSession.SignIn(selected.CliDetection);
@@ -418,8 +431,9 @@ internal sealed class FindClipsJob
             chosen.Cli ? chosen.Id == ConnectorId.ClaudeCode ? "Anthropic" : "OpenAI" : chosen.ShortName);
         var paid = billing.Kind == VoxClip.Core.Domain.VoiceLab.VoiceLabCostPresentationKind.Confirm;
         if (!firstUse && !paid) return current();
-        if (postable && body.XamlRoot is null)
+        if (story && body.XamlRoot is null)
         {
+            connector.Text = chosen.ShortName;
             host?.ReleaseBody();
             host = new(model, body, Cancel);
             await host.ShowAsync();

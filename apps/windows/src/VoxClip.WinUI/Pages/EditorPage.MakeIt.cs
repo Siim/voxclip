@@ -90,7 +90,7 @@ public sealed partial class EditorPage
             blocker =>
             {
                 if (blocker is ClaudeModeBlocker.SetUp or ClaudeModeBlocker.AiSettings) App.OpenSettings(SettingsSections.ProvidersAndKeys);
-                else ShowFindClips(null);
+                else _ = RunAsync(() => FindClips.ShowAsync(FindClipsCommand.IsInOverflow ? Commands : FindClipsCommand, claudeStory: true), "Find clips");
             })
         {
             FindErrorKind = () => FindClips.FailureKind,
