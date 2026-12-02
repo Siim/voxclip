@@ -15,7 +15,6 @@ public sealed partial class HomePage : Page
     private bool checkingCard;
     private CancellationTokenSource loads = new();
     private readonly Dictionary<string, DateTime> loadedAt = new(StringComparer.OrdinalIgnoreCase);
-    private AiCallout? callout;
     private DateTime aiCheckedAt;
     /// <summary>The connector check in flight; a newer check cancels it and only the newest result is shown.</summary>
     private CancellationTokenSource? aiCheck;
@@ -180,19 +179,14 @@ public sealed partial class HomePage : Page
         {
             var next = await CheckAiAsync(selected, detect, check.Token);
             if (aiCheck != check) return;
-            callout = next;
-            AiBar.IsOpen = next is not null;
-            if (next is null) return;
-            AiBar.Title = next.Title;
-            AiBar.Message = next.Message;
-            AiAction.Content = next.Action;
+            ViewModel.UpdateConnector(next.Label, next.Group, next.Status);
         }
         catch (OperationCanceledException) { if (aiCheck == check) aiStale = true; }
         finally { if (aiCheck == check) aiCheck = null; }
     }
     private static string ConnectorSettings(string selected) =>
         HomeViewModel.ConnectorSettings(selected, key => App.Services.Settings.Values.TryGetValue(key, out var value) ? value.GetRawText() : null);
-    private static async Task<AiCallout?> CheckAiAsync(string selected, bool detect, CancellationToken ct)
+    private static async Task<(string? Label, string? Group, ConnectorStatus? Status)> CheckAiAsync(string selected, bool detect, CancellationToken ct)
     {
         try
         {
@@ -203,17 +197,17 @@ public sealed partial class HomePage : Page
                 try { status = detect ? await ProviderCatalog.ProbeAsync(entry, App.Services.Connector(entry.Id), ct) : ProviderCatalog.LastStatus(entry); }
                 catch (Exception exception) when (exception is not OperationCanceledException) { status = new ConnectorStatus.Unavailable(exception.GetType().Name); }
             }
-            return HomeViewModel.Callout(entry?.ShortName, entry?.Group, status);
+            return (entry?.ShortName, entry?.Group, status);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             App.Services.Log.Write(Core.Services.Logging.LogLevel.Warn, "home", $"action=AI callout code={exception.GetType().Name}");
-            return null;
+            return (null, null, null);
         }
     }
     private async void AiActionClicked(object sender, RoutedEventArgs args)
     {
-        if (callout?.Action == "Check again") await RefreshAiAsync(true);
+        if (ViewModel.CurrentAiCallout?.Action == "Check again") await RefreshAiAsync(true);
         else App.OpenSettings("Providers & Keys");
     }
     private void GridSizeChanged(object sender, SizeChangedEventArgs args)

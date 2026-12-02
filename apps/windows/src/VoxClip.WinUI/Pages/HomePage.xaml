@@ -67,6 +67,20 @@
                         </StackPanel>
                     </Border>
                 </Grid>
+                <Border Padding="12" CornerRadius="8" Background="{ThemeResource VcBgSurfaceBrush}" BorderBrush="{ThemeResource VcLineEdgeBrush}" BorderThickness="1"
+                    Visibility="{x:Bind ViewModel.ShowsStartScreen, Mode=OneWay}">
+                    <Grid ColumnSpacing="12">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="Claude does it all" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+                            <TextBlock Text="In Claude mode, Claude picks the structure and makes the first cut. Review it before you post."
+                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <Border Grid.Column="1" Padding="8,4" CornerRadius="4" VerticalAlignment="Center" Background="{ThemeResource VcClipBadgeBackgroundBrush}">
+                            <TextBlock Text="{x:Bind ViewModel.ClaudeStatus, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}"/>
+                        </Border>
+                    </Grid>
+                </Border>
                 <Grid x:Name="DropBar" Height="64" Visibility="{x:Bind ViewModel.ShowsDropBar, Mode=OneWay}">
                     <Rectangle Fill="{ThemeResource VcBgSunkenBrush}" Stroke="{ThemeResource VcLineStrongBrush}" StrokeThickness="1.5" StrokeDashArray="4,2.7" RadiusX="10" RadiusY="10"/>
                     <Grid Padding="16,0,12,0" ColumnSpacing="{StaticResource VcSpacingGroupGap}">
@@ -91,8 +105,10 @@
                 <!-- Startup problems (shared resources or settings) keep their own warning above the AI callout. -->
                 <!-- A closed InfoBar stays in the layout at zero height and still takes the panel's spacing, so it collapses. -->
                 <InfoBar x:Name="StartupBar" IsOpen="False" Severity="Warning" Visibility="{x:Bind StartupBar.IsOpen, Mode=OneWay}"/>
-                <InfoBar x:Name="AiBar" IsOpen="False" IsClosable="False" Severity="Informational" Visibility="{x:Bind AiBar.IsOpen, Mode=OneWay}">
-                    <InfoBar.ActionButton><Button x:Name="AiAction" Click="AiActionClicked"/></InfoBar.ActionButton>
+                <InfoBar IsOpen="{x:Bind ViewModel.ShowsAiCallout, Mode=OneWay}" IsClosable="False" Severity="Informational"
+                    Visibility="{x:Bind ViewModel.ShowsAiCallout, Mode=OneWay}" Title="{x:Bind ViewModel.CurrentAiCallout.Title, Mode=OneWay}"
+                    Message="{x:Bind ViewModel.CurrentAiCallout.Message, Mode=OneWay}">
+                    <InfoBar.ActionButton><Button Content="{x:Bind ViewModel.CurrentAiCallout.Action, Mode=OneWay}" Click="AiActionClicked"/></InfoBar.ActionButton>
                 </InfoBar>
                 <Grid Height="32" ColumnSpacing="{StaticResource VcSpacingRowGap}" Margin="0,8,0,0" Visibility="{x:Bind ViewModel.HasProjects, Mode=OneWay}">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>

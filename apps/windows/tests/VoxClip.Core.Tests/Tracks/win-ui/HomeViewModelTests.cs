@@ -16,6 +16,25 @@ namespace VoxClip.Ui.Tests;
 public sealed class HomeViewModelTests
 {
     [Fact]
+    public void StartScreenShowsAiSetupAndSignInWithoutRecents()
+    {
+        var home = new HomeViewModel();
+        Assert.Empty(home.RecentProjects);
+        home.UpdateConnector(null, null, null);
+        Assert.True(home.ShowsAiCallout);
+        Assert.Equal("Set up AI…", home.CurrentAiCallout?.Action);
+        Assert.Equal("Connect to enable", home.ClaudeStatus);
+        home.UpdateConnector("Claude Code", "cli", null);
+        Assert.Equal("Connect to enable", home.ClaudeStatus);
+        Assert.True(home.ShowsAiCallout);
+        home.UpdateConnector("Claude Code", "cli", new ConnectorStatus.CliSignedOut());
+        Assert.Equal("Sign-in help", home.CurrentAiCallout?.Action);
+        home.UpdateConnector("Claude Code", "cli", new ConnectorStatus.Ready());
+        Assert.False(home.ShowsAiCallout);
+        Assert.Equal("Connected", home.ClaudeStatus);
+    }
+
+    [Fact]
     public void StartScreenUsesTheTakeToClipCopy()
     {
         var home = new HomeViewModel();

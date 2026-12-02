@@ -17,6 +17,27 @@ public sealed record AiCallout(string Title, string Message, string Action);
 /// <summary>UI-thread recent-project mirror and the Home grid's search and sort; design §7 (ADR-R29).</summary>
 public sealed class HomeViewModel : ObservableObject
 {
+    private static readonly AiCallout notConfigured = new("Find clips with AI isn't set up yet.", "You can still make clips by hand.", "Set up AI…");
+    private AiCallout? connectorCallout;
+    private bool connectorReady;
+    public bool ShowsAiCallout => CurrentAiCallout is not null;
+    public AiCallout? CurrentAiCallout => connectorCallout ?? (ShowsStartScreen && !connectorReady ? notConfigured : null);
+    public string ClaudeStatus => connectorReady ? "Connected" : "Connect to enable";
+
+    public void UpdateConnector(string? label, string? group, ConnectorStatus? status)
+    {
+        connectorCallout = Callout(label, group, status);
+        connectorReady = !string.IsNullOrEmpty(label) && status is ConnectorStatus.Ready;
+        OnPropertyChanged(nameof(ClaudeStatus));
+        NotifyAiCallout();
+    }
+
+    private void NotifyAiCallout()
+    {
+        OnPropertyChanged(nameof(CurrentAiCallout));
+        OnPropertyChanged(nameof(ShowsAiCallout));
+    }
+
     public string StartHeadline => "Drop a video. Get a postable clip.";
     public string StartPromise => "Claude chooses the format. You keep control of the cut.";
     public string StartOpenLabel => "Open Project…";
@@ -39,6 +60,7 @@ public sealed class HomeViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowsStartScreen));
         OnPropertyChanged(nameof(ShowsDropBar));
         NotifyDropPrompt();
+        NotifyAiCallout();
     }
 
     private void NotifyDropPrompt()
@@ -102,14 +124,14 @@ public sealed class HomeViewModel : ObservableObject
     public static AiCallout? Callout(string? connectorLabel, string? group, ConnectorStatus? status)
     {
         const string byHand = "You can still make clips by hand.";
-        if (string.IsNullOrEmpty(connectorLabel)) return new("Find clips with AI isn't set up yet.", byHand, "Set up AI…");
+        if (string.IsNullOrEmpty(connectorLabel)) return notConfigured;
         return status switch
         {
             ConnectorStatus.Ready or null => null,
             ConnectorStatus.CliSignedOut => new($"{connectorLabel} isn't signed in, so Find clips with AI can't run.", byHand, "Sign-in help"),
             ConnectorStatus.NeedsKey => new($"Add your {connectorLabel} key to use Find clips with AI.", byHand, "Set up AI…"),
             ConnectorStatus.NotRunning when group == "local" => new($"{connectorLabel} isn't running, so Find clips with AI can't run.", "", "Check again"),
-            _ => new("Find clips with AI isn't set up yet.", byHand, "Set up AI…")
+            _ => notConfigured
         };
     }
 }
