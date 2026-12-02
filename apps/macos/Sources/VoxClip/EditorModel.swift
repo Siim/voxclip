@@ -2205,8 +2205,8 @@ extension EditorModel {
         let cuts = Set(project.edits.cutWordIds)
         let selectedModel = app.string("llm.model.\(provider.id)", fallback: provider.defaultModel ?? "")
         let selectedSignature = rewriteConnectorSignature
-        let selectedPreset = requestedPreset ?? preset
-        let instructions = requestedInstruction ?? instruction
+        let selectedPreset: ClipPresetID = storyCount == nil ? requestedPreset ?? preset : .best
+        let instructions = storyCount == nil ? requestedInstruction ?? instruction : ""
         let comparisonClock = selectedPreset == .bestTakes ? recordingClock : nil
         let comparison = comparisonClock.flatMap(RecordingProposalContext.init(clock:))
         lastFindRequest = (selectedPreset, instructions, storyCount, postAfterFind)

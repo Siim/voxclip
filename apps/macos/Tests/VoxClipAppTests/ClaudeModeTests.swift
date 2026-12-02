@@ -124,7 +124,12 @@ private final class ClaudeCalls: Sendable {
         try await checkStoryFirst(automatic: automatic, rateLimited: false, longTake: true)
     }
 
-    private func checkStoryFirst(automatic: Bool, rateLimited: Bool, retrySelection: Bool = false, longTake: Bool = false) async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false])
+    func longTakesIgnoreEmptyCustomPreset(_ automatic: Bool) async throws {
+        try await checkStoryFirst(automatic: automatic, rateLimited: false, longTake: true, findPreset: .custom)
+    }
+
+    private func checkStoryFirst(automatic: Bool, rateLimited: Bool, retrySelection: Bool = false, longTake: Bool = false, findPreset: ClipPresetID = .best) async throws {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())
         app.loadCatalogue()
@@ -155,6 +160,7 @@ private final class ClaudeCalls: Sendable {
         _ = await app.connectorStatus(provider, using: connector)
         let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
         defer { editor.close() }
+        editor.preset = findPreset
         editor.mediaResolved = true; editor.refresh()
         editor.musicPanel.services = MusicPanelServices(suggest: { _, _ in MusicSuggestionResult(candidates: []) }, fetch: { _ in Data() }, folder: { nil })
         var checked: ClipAutopilotSeries?
