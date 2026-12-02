@@ -512,7 +512,7 @@ From the top:
 
 1. **The viewer** (§5.1): the stage, the viewer bar and the Frame row.
 2. **A hairline.**
-3. **Captions** (§6.1), which fills the rest of the column and scrolls. While a task is open, the Rewrite panel (§6.3.4) replaces Captions, and Captions return when it closes.
+3. **Panel tabs.** Chat is the default, with Captions and Music beside it. Opening a task such as Rewrite (§6.3.4) selects its tab; closing the task returns to Chat.
 
 The column background is the page (`bg.surface` on Windows). On macOS it is the window background behind the split, with no card and no inset. Pane padding is 16.
 

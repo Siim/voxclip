@@ -122,7 +122,7 @@ enum SidebarItem: Hashable {
     var panelChoice: PanelJobChoice?
     /// The job the Export job was opened from, where its Done goes back to (VX); with
     /// `panelChoice`, the right panel's whole host state.
-    var exportReturnJob = PanelJob.captions
+    var exportReturnJob = PanelJob.chat
     /// Below `explorerCollapseWidth` (1,128) the Explorer shows over the editor on request
     /// (impl-plan §3.5): the Explorer toggle, View > Show Sidebar and Find Clips. Escape or
     /// a click on a row hides it again.

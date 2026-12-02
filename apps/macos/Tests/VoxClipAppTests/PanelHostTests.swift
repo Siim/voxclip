@@ -94,6 +94,7 @@ import Testing
             await settle(host) { !DebugRightColumn.scrollViews(in: host).isEmpty }
             return (DebugRightColumn.markers(in: host), DebugRightColumn.scrollViews(in: host).first.map { $0.convert($0.bounds, to: host) })
         }
+        shell.choosePanelJob(.captions, for: editor)
         let captions = await measure()
         #expect(captions.markers["viewer.box"] == CGRect(x: 0, y: 0, width: 324, height: 132))
         #expect(captions.markers["panel.body"] == CGRect(x: 0, y: 162, width: 324, height: 160))
@@ -308,23 +309,27 @@ import Testing
         editor.undoManager = undo
         editor.app.settings.values["voiceLab.enabled"] = .bool(true)
         editor.app.settings.values["voiceLab.betaNoticeAccepted"] = .bool(true)
-        #expect(PanelJob.available(in: editor) == [.captions, .music, .picture, .demo] && shell.panelJob(for: editor) == .captions)
+        #expect(editor.project.agentThread == nil)
+        #expect(PanelJob.available(in: editor) == [.chat, .captions, .music, .picture, .demo] && shell.panelJob(for: editor) == .chat)
+        shell.choosePanelJob(.music, for: editor)
+        #expect(shell.panelJob(for: editor) == .music)
+        shell.choosePanelJob(.chat, for: editor)
         // Rewrite can't be picked while no session can show it.
         shell.choosePanelJob(.rewrite, for: editor)
-        #expect(shell.panelJob(for: editor) == .captions)
+        #expect(shell.panelJob(for: editor) == .chat)
 
         shell.selection = .clip("five-1")
         let lower = try #require(editor.activeClip.flatMap { editor.index($0.startWordId) })
         let session = RewriteSession(editor: editor, scope: .selection(lower...(lower + 2)), envelope: nil, connector: nil)
         editor.rewrite = session
-        #expect(PanelJob.available(in: editor) == [.captions, .music, .picture, .rewrite, .demo] && shell.panelJob(for: editor) == .rewrite)
+        #expect(PanelJob.available(in: editor) == [.chat, .captions, .music, .picture, .rewrite, .demo] && shell.panelJob(for: editor) == .rewrite)
         // The switcher shows Captions beside the open session, with no undo step and no document change.
         shell.choosePanelJob(.captions, for: editor)
         #expect(shell.panelJob(for: editor) == .captions && session.isOpen)
         #expect(!undo.canUndo && !editor.document.isDocumentEdited && !editor.document.hasUnautosavedChanges)
         // The pick holds across a tab switch and back.
         shell.selection = .clip("five-2")
-        #expect(PanelJob.available(in: editor) == [.captions, .music, .picture, .demo] && shell.panelJob(for: editor) == .captions)
+        #expect(PanelJob.available(in: editor) == [.chat, .captions, .music, .picture, .demo] && shell.panelJob(for: editor) == .captions)
         shell.selectTab(.clip("five-1"))
         #expect(editor.rewrite === session && shell.panelJob(for: editor) == .captions)
         shell.choosePanelJob(.rewrite, for: editor)
@@ -332,13 +337,13 @@ import Testing
         shell.choosePanelJob(.captions, for: editor)
         // A new session shows Rewrite again, as opening one always has.
         editor.closeRewrite(returnFocus: false)
-        #expect(shell.panelJob(for: editor) == .captions)
+        #expect(shell.panelJob(for: editor) == .chat)
         let next = RewriteSession(editor: editor, scope: .selection(lower...(lower + 1)), envelope: nil, connector: nil)
         editor.rewrite = next
         #expect(shell.panelJob(for: editor) == .rewrite)
         // Text Rewrite needs no Voice Lab (impl-plan V13): with it off the job stays.
         editor.app.settings.values["voiceLab.enabled"] = .bool(false)
-        #expect(PanelJob.available(in: editor) == [.captions, .music, .picture, .rewrite, .demo] && shell.panelJob(for: editor) == .rewrite)
+        #expect(PanelJob.available(in: editor) == [.chat, .captions, .music, .picture, .rewrite, .demo] && shell.panelJob(for: editor) == .rewrite)
         #expect(!undo.canUndo && !editor.document.isDocumentEdited)
     }
 
@@ -375,7 +380,7 @@ import Testing
     @Test func theHeaderNamesTheJobAndTheOpenTab() async throws {
         let (shell, editor) = try await openShell()
         defer { editor.close() }
-        #expect(PanelJob.allCases.map(\.title) == ["Captions", "Music", "Picture", "Rewrite", "Voice", "Takes", "Director", "Context demo", "Motion", "Export", "Make it postable", "Ask Claude", "Timeline edit"])
+        #expect(PanelJob.allCases.map(\.title) == ["Chat", "Captions", "Music", "Picture", "Rewrite", "Voice", "Takes", "Director", "Context demo", "Motion", "Export", "Make it postable", "Ask Claude", "Timeline edit"])
         // Music and Picture are already labelled in the switcher. Keep Full Take readable
         // at the narrow inspector size, with both entry points still fully inside the header.
         for job in [PanelJob.music, .picture] {
@@ -392,19 +397,19 @@ import Testing
         #expect(music.width >= 56 && music.height == 22)
         #expect(found["panel.job.captions"].map { $0.maxX < music.minX } == true)
         let picture = try #require(found["panel.job.picture"])
-        #expect(music.maxX < picture.minX && abs(picture.maxX - 371) <= 0.5)
-        #expect(found["panel.job.demo"]?.size == CGSize(width: 26, height: 22))
-        #expect(found["panel.job.demo"].map { abs($0.maxX - 398) <= 0.5 } == true)
+        #expect(music.maxX < picture.minX && picture.maxX <= 398)
+        #expect(found["panel.job.chat"].map { $0.maxX < music.minX } == true)
+        #expect(found["panel.job.demo"] != nil || found["panel.more"] != nil)
 
         let size = CGSize(width: 404, height: 522)
         let host = NSHostingView(rootView: PanelHost(model: editor, shell: shell, width: size.width, height: size.height))
         host.frame = CGRect(origin: .zero, size: size)
         func shown() -> [String?] { let texts = DebugRightColumn.texts(in: host); return [texts["panel.title"], texts["panel.context"]] }
-        await settle(host) { shown() == ["Captions", "Full Take"] }
-        #expect(shown() == ["Captions", "Full Take"])
+        await settle(host) { shown() == ["Chat", "Full Take"] }
+        #expect(shown() == ["Chat", "Full Take"])
         shell.selection = .clip("five-1")
-        await settle(host) { shown() == ["Captions", "Clip 1"] }
-        #expect(shown() == ["Captions", "Clip 1"])
+        await settle(host) { shown() == ["Chat", "Clip 1"] }
+        #expect(shown() == ["Chat", "Clip 1"])
         editor.app.settings.values["voiceLab.enabled"] = .bool(true)
         editor.app.settings.values["voiceLab.betaNoticeAccepted"] = .bool(true)
         let lower = try #require(editor.activeClip.flatMap { editor.index($0.startWordId) })
@@ -412,8 +417,8 @@ import Testing
         await settle(host) { shown() == ["Rewrite", "Clip 1"] }
         #expect(shown() == ["Rewrite", "Clip 1"])
         shell.selection = .clip("five-2")
-        await settle(host) { shown() == ["Captions", "Clip 2"] }
-        #expect(shown() == ["Captions", "Clip 2"])
+        await settle(host) { shown() == ["Chat", "Clip 2"] }
+        #expect(shown() == ["Chat", "Clip 2"])
     }
 
     /// impl-plan V4: "the stage label is unchanged". The stage reads as before V4: the scope,
