@@ -355,6 +355,36 @@ private actor TimelineTestSettings: SettingsStore {
         #expect(model.project.clipEffects.first?.fadeInSeconds == 0.8)
     }
 
+    @Test func steppingToUndoneMusicSeeksToItsGhost() async throws {
+        let original = try ContextDemoProject.upgradeToV4(project())
+        var styled = original
+        styled.captions.styleId = original.captions.styleId == "vox-highlight" ? "off" : "vox-highlight"
+        var proposed = try MusicProject.setting(projectWithMusic().music.first, clipId: styled.edits.activeClipId, in: styled)
+        let captions = try #require(try AgentTurns.change(from: original, to: styled, id: "captions", label: "Captions", undoName: "Captions"))
+        let music = try #require(try AgentTurns.change(from: styled, to: proposed, id: "music", label: "Music", undoName: "Music"))
+        proposed = try AgentTurns.record(.init(id: "turn", createdAt: Date(timeIntervalSince1970: 1_700_000_000), request: .init(text: "Edit"),
+                                               connector: "Claude", model: "test", state: .pending, changes: [captions, music]),
+                                         in: proposed, threadId: "thread")
+        let model = editor(try app(), project: proposed)
+        let canvas = TimelineCanvasView(model: model)
+        defer { canvas.tearDown(); model.close() }
+        model.agentChat.undo("turn", change: "music")
+        canvas.renderContent()
+        let ghost = try #require(canvas.content.agentGhosts.first { $0.changeID == "music" })
+        let time = try #require(ghost.ranges.first?.start)
+        let source = model.timelineSourceTime(time, on: canvas.content.axis)
+        #expect(ghost.undone)
+        #expect(source > (try #require(model.scopeSourceRange)).lowerBound + 0.1)
+
+        model.agentChat.stepProposal(1)
+        #expect(model.agentChat.proposalFocus?.item == nil)
+        #expect(model.agentChat.proposalFocus?.time == time)
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(1)
+        while abs(model.sourceTime - source) > 0.0001, clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(abs(model.sourceTime - source) < 0.0001)
+    }
+
     private enum MusicDrag: CaseIterable { case fade, volume, keyframe, dip, gripSlip, modifierSlip, loop }
 
     private func projectWithMusic(segmented: Bool = true) throws -> Project {

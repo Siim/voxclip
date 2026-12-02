@@ -14,10 +14,10 @@ struct ProposalCursor: Equatable {
 
 struct ProposalFocus {
     let token = UUID()
-    let changeID: String
     let item: TimelineItemID?
     let lane: TimelineItemLane
-    let source: Double
+    let row: Int
+    let time: Double
 }
 
 struct ProposalBarState: Equatable {
@@ -74,26 +74,41 @@ extension AgentChatViewModel {
         let index = proposalIndex(in: changes) + offset
         guard changes.indices.contains(index) else { return }
         let (turnID, change) = changes[index]
-        proposalCursor = ProposalCursor(turnID: turnID, changeID: change.id)
+        let cursor = ProposalCursor(turnID: turnID, changeID: change.id)
+        proposalCursor = cursor
         let project = editor.project
+        let staged = change.state == .undone ? try? AgentTurns.redo(project, turnId: turnID, changeId: change.id) : nil
+        let target = staged ?? project
         let scope = clip(for: change)?.id
-            ?? project.music.first { change.touches("/music", id: $0.id) }?.clipId
-            ?? project.clipEffects.first { change.touches("/clipEffects", id: $0.id) }?.clipId
+            ?? target.music.first { change.touches("/music", id: $0.id) }?.clipId
+            ?? target.clipEffects.first { change.touches("/clipEffects", id: $0.id) }?.clipId
             ?? project.edits.clips.first { change.touchesCaptions(in: $0.id) && !change.touchesCaptions(in: nil) }?.id
         if let scope, scope != editor.activeClip?.id,
            let clip = project.edits.clips.first(where: { $0.id == scope }) { editor.activate(clip) }
         let active = editor.activeClip?.id
+        let axis = editor.timelineAxis
         let item = editor.itemEditPlan.flatMap { plan in
-            TimelineItems.layout(project: project, plan: plan, scope: active, axis: editor.timelineAxis).items.first {
+            TimelineItems.layout(project: project, plan: plan, scope: active, axis: axis).items.first {
                 change.touchesItem($0.id, scope: active, project: project)
             }
         }
-        let lane = item?.lane ?? (change.touchesCaptions(in: active) ? .captions : change.touches("/music") ? .music
+        let display = item.map { item in
+            let story = editor.storyTimeline
+            var partRange: Range<Double>?
+            if case .part(let id) = item.id, let position = editor.activeClip?.parts?.firstIndex(where: { $0.id == id }) {
+                partRange = story?.markers(on: axis, pieces: editor.timelinePieces).first { $0.position == position }?.range
+            }
+            return editor.timelineItemDisplay(item, axis: axis, story: story, partRange: partRange)
+        }
+        let ghost = item == nil ? editor.timelineAgentGhost(matching: cursor) : nil
+        let lane = item?.lane ?? ghost?.lane ?? (change.touchesCaptions(in: active) ? .captions : change.touches("/music") ? .music
             : change.touches("/clipEffects") || change.touches("/motionCues") ? .effects : .video)
-        let source = item?.sourceAnchor ?? editor.scopeSourceRange?.lowerBound ?? editor.sourceTime
+        let time = display?.ranges.first?.start ?? display?.marker ?? ghost?.ranges.first?.start
+            ?? editor.timelineTime(source: item?.sourceAnchor ?? editor.scopeSourceRange?.lowerBound ?? editor.sourceTime, on: axis)
+        if item != nil { editor.timelineKeyframeFocus = nil }
         editor.selectTimelineItems(item.map { [$0.id] } ?? [])
-        proposalFocus = ProposalFocus(changeID: change.id, item: item?.id, lane: lane, source: source)
-        editor.seek(source: source)
+        proposalFocus = ProposalFocus(item: item?.id, lane: lane, row: item?.row ?? ghost?.row ?? 0, time: time)
+        editor.seekTimeline(time, on: axis, exact: true)
     }
 }
 

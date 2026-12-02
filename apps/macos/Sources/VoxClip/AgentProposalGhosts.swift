@@ -127,12 +127,28 @@ struct TimelineAgentGhostDrawing: Equatable {
 }
 
 extension EditorModel {
-    func timelineAgentGhosts(in content: TimelineContent) -> [AgentProposalGhost] {
-        let pending = agentChat.turns.filter(\.isPending)
+    func timelineAgentGhost(matching cursor: ProposalCursor) -> AgentProposalGhost? {
+        var content = TimelineContent()
+        content.axis = timelineAxis
+        content.scope = scopeBounds == nil ? nil : activeClip?.id
+        content.inOut = timelineInOut(on: content.axis)
+        content.displayRange = timelineDisplayRange(on: content.axis)
+        content.clips = timelineOverviewClips
+        content.story = storyTimeline
+        content.pieces = timelinePieces
+        content.removed = content.axis == .source ? timelineRemovedRanges(content.pieces) : []
+        content.cues = timelineCaptionCues(on: content.axis, removed: content.removed)
+        if content.axis == .source, let story = content.story, !story.usesRecordingClock { content.useStorySource(story) }
+        return timelineAgentGhosts(in: content, matching: cursor).first
+    }
+
+    func timelineAgentGhosts(in content: TimelineContent, matching cursor: ProposalCursor? = nil) -> [AgentProposalGhost] {
+        let pending = agentChat.turns.filter { $0.isPending && (cursor == nil || $0.id == cursor?.turnID) }
         guard !pending.isEmpty else { return [] }
         let scope = content.scope
         return pending.flatMap { turn in
             turn.changes.flatMap { change -> [AgentProposalGhost] in
+                guard cursor == nil || change.id == cursor?.changeID else { return [] }
                 let undone = change.state == .undone
                 let staged = undone ? (try? AgentTurns.redo(project, turnId: turn.id, changeId: change.id)) : nil
                 let display = staged ?? project

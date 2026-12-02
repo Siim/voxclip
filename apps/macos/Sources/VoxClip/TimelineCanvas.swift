@@ -587,15 +587,13 @@ struct TimelineContent: Equatable {
         guard let focus = model.agentChat.proposalFocus, focus.token != lastProposalFocus else { return }
         lastProposalFocus = focus.token
         renderContent()
-        if let item = content.items.first(where: { $0.item.id == focus.item }) {
-            selectAndRevealItem(item)
-        } else {
-            let row = trackRows[focus.lane.index]
-            let sourceTime = content.axis == .source ? (content.story?.time(forSource: focus.source) ?? focus.source)
-                : model.renderTimeline?.mapTime(focus.source)
-            let time = content.agentGhosts.first { $0.changeID == focus.changeID }?.ranges.first?.start ?? sourceTime
-            revealItem(time: time, top: row.y, bottom: row.maxY)
+        if let item = focus.item, model.timelineItemSelection != [item], content.items.contains(where: { $0.item.id == item }) {
+            model.selectTimelineItems([item])
         }
+        let row = trackRows[focus.lane.index]
+        let height = trackHeight.heights[focus.lane.index]
+        let top = row.y + CGFloat(focus.row) * height
+        revealItem(time: focus.time, top: top, bottom: min(row.maxY, top + height))
     }
     var zoomMinimum: Double {
         fittedViewport(for: content).ptPerSecond
