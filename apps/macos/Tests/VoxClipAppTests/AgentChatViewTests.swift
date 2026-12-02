@@ -99,6 +99,21 @@ import VoxClipTestSupport
         #expect(event.target.hasPrefix("part 1"))
     }
 
+    @Test func chatAnnouncesTurnAndDecisionTransitionsOnce() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make a clip")
+        let turn = try #require(chat.turns.last)
+        #expect(editor.announcements.filter { $0 == "Claude is working." }.count == 1)
+        #expect(editor.announcements.filter { $0.hasPrefix("Claude proposed ") && $0.hasSuffix("pending. Keep, Undo.") }.count == 1)
+        chat.keep(turn.id)
+        #expect(editor.lastAnnouncement == "You kept 1 turn.")
+        chat.undo(turn.id)
+        if let plan = chat.undoConfirmation { chat.applyUndo(plan) }
+        #expect(editor.lastAnnouncement?.hasPrefix("You undid ") == true)
+    }
+
     @Test func proposalBarStepsThroughChangesAndKeepsTheTurn() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]))
         defer { editor.close() }
@@ -214,6 +229,7 @@ import VoxClipTestSupport
         let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string("generateMusic"), "target": .string("clip-2f1c"), "brief": .string("Quiet piano")])])])
         let editor = try open(connector)
         defer { editor.close() }
+        editor.app.set(ClipsMode.capKey, .number(2))
         let candidate = MusicCandidate(id: "quote", source: .generated, title: "Quiet piano", license: .generated,
             fileExtension: "wav", prompt: "Quiet piano", durationSeconds: 30,
             estimate: .init(provider: "elevenlabs", operation: "musicCompose", units: 30, unit: "second", usd: 0.01, basis: "fixture"))
@@ -222,6 +238,7 @@ import VoxClipTestSupport
         }, folder: { nil }, price: { _, _ in .init(candidates: [candidate]) })
         await editor.agentChat.send("Offer music")
         let offer = try #require(editor.agentChat.turns.last?.offers.first)
+        #expect(editor.announcements.filter { $0.hasPrefix("Claude offered ") && $0.contains(offer.quoteUSD) && $0.contains("left") }.count == 1)
         #expect(editor.musicPanel.generationChoice(model: editor) == nil)
         #expect(editor.project.music.isEmpty)
         editor.agentChat.openOffer(offer)

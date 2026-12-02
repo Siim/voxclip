@@ -512,6 +512,8 @@ On Mac, ✦ Ask Claude from the selection bar, timeline range or clip row opens 
 
 Chat logs hand edits that touch a proposal or the open clip under the reducer's undo name: “You trimmed part 3's end by 1.2 s · Trim part”.
 
+VoiceOver announces when the agent starts or finishes, when a proposal is ready to keep or undo, and when an offer arrives with its price and remaining cap. Keep and Undo announce only after the project changes.
+
 From the top:
 
 1. **The viewer** (§5.1): the stage, the viewer bar and the Frame row.

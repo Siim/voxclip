@@ -277,9 +277,18 @@ import VoxClipCore
                 estimatedUSD: estimate, projectURL: editor.document.fileURL)
             session.onChange = { [weak self, weak session] in
                 guard let self, let session, self.session === session else { return }
+                let previousStatus = self.status
+                let knownOffers = Set(self.turns.flatMap(\.offers).map(\.id))
                 self.status = session.status
                 self.next = session.next
                 self.update(session.project, name: "Chat proposal")
+                if let turn = self.turns.last {
+                    self.announceProgress(turn, from: previousStatus)
+                    for offer in turn.offers where offer.state == .offered && !knownOffers.contains(offer.id) {
+                        let presentation = AgentOffers.presentation(offer, capLeft: self.capLeft)
+                        self.editor.announce("\(turn.displayAgent) offered \(presentation.title.replacingOccurrences(of: " · ", with: ", ")).")
+                    }
+                }
             }
             self.session = session
             sessionKey = key
@@ -293,8 +302,32 @@ import VoxClipCore
         editor.replace(project, name: name, joinsEarlierUndo: name == "Chat proposal", fromAgentChat: true)
     }
 
-    func keep(_ id: String) { change("Keep turn", resolvesProposal: true) { try AgentTurns.keep($0, turnId: id) } }
-    func keepAll() { change("Keep all turns", resolvesProposal: true, AgentTurns.keepAll) }
+    private func announceProgress(_ turn: AgentTurn, from previous: AgentChatSession.Status) {
+        guard previous != status else { return }
+        switch status {
+        case .running:
+            if case .running = previous { return }
+            editor.announce("\(turn.displayAgent) is working.")
+        case .finished:
+            if turn.isPending, let change = turn.changes.first {
+                editor.announce("\(turn.displayAgent) proposed \(change.label), pending. Keep, Undo.")
+            } else { editor.announce("\(turn.displayAgent) finished.") }
+        case .stopped: editor.announce("\(turn.displayAgent) stopped.")
+        default: break
+        }
+    }
+
+    func keep(_ id: String) {
+        if change("Keep turn", resolvesProposal: true, { try AgentTurns.keep($0, turnId: id) }) {
+            editor.announce("You kept 1 turn.")
+        }
+    }
+    func keepAll() {
+        let count = pendingCount
+        if change("Keep all turns", resolvesProposal: true, AgentTurns.keepAll) {
+            editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").")
+        }
+    }
     func redo(_ id: String, change changeID: String) {
         change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID) }
     }
@@ -324,18 +357,24 @@ import VoxClipCore
     func cancelUndo() { undoConfirmation = nil }
     func applyUndo(_ plan: AgentTurns.UndoPlan) {
         undoConfirmation = nil
-        change("Undo chat change", resolvesProposal: plan.changeId == nil) { try AgentTurns.undo($0, plan: plan, confirmed: true) }
+        let turn = turns.first { $0.id == plan.turnId }
+        let label = turn?.changes.first { $0.id == plan.changeId }?.label ?? "the turn"
+        if change("Undo chat change", resolvesProposal: plan.changeId == nil, { try AgentTurns.undo($0, plan: plan, confirmed: true) }) {
+            editor.announce("You undid \(label).")
+        }
     }
 
-    private func change(_ name: String, resolvesProposal: Bool = false, _ apply: (Project) throws -> Project) {
-        guard !isRunning, editor.capabilities.edit else { return }
+    @discardableResult private func change(_ name: String, resolvesProposal: Bool = false, _ apply: (Project) throws -> Project) -> Bool {
+        guard !isRunning, editor.capabilities.edit else { return false }
         do {
             let project = try apply(editor.project)
             if resolvesProposal { editor.resetAgentPreviewMode() }
             notice = nil
+            guard project != editor.project else { return false }
             update(project, name: name)
+            return true
         }
-        catch { notice = reason(for: error) }
+        catch { notice = reason(for: error); return false }
     }
 
     private func reason(for error: Error) -> String {
