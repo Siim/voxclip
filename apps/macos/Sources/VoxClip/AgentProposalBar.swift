@@ -106,12 +106,10 @@ extension AgentChatViewModel {
                     Spacer(minLength: 0)
                     Button { chat.stepProposal(-1) } label: { Image(systemName: "arrowtriangle.left.fill") }
                         .accessibilityLabel("Previous change")
-                        .keyboardShortcut("j", modifiers: [.option, .shift])
                         .disabled(bar.previousReason != nil)
                     if !compact { Text(bar.countLabel).monospacedDigit().fixedSize() }
                     Button { chat.stepProposal(1) } label: { Image(systemName: "arrowtriangle.right.fill") }
                         .accessibilityLabel("Next change")
-                        .keyboardShortcut("k", modifiers: [.option, .shift])
                         .disabled(bar.nextReason != nil)
                     Button(bar.turnCount > 1 ? "Keep All" : "Keep") { chat.keepProposal() }
                         .disabled(chat.proposalKeepReason != nil)

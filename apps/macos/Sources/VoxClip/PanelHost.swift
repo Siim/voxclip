@@ -103,9 +103,15 @@ extension EditorModel {
 
 extension WorkspaceShell {
     func focusChat(for editor: EditorModel, includeSelection: Bool = true) {
-        if !viewerShown { toggleViewer() }
         choosePanelJob(.chat, for: editor)
+        fitColumns()
+        if !viewerShown { toggleViewer() }
         editor.agentChat.focusComposer(includeSelection: includeSelection)
+    }
+
+    func toggleChat(for editor: EditorModel) {
+        if viewerShown, panelJob(for: editor) == .chat { toggleViewer() }
+        else { focusChat(for: editor, includeSelection: false) }
     }
 
     func showRewriteFailure() {
@@ -144,13 +150,6 @@ extension WorkspaceShell {
         return model.panelTask?.job ?? .chat
     }
     /// The timeline can be the only visible pane. Reveal the inspector on the same window.
-    func showChatComposer(for model: EditorModel, includeSelection: Bool = false) {
-        choosePanelJob(.chat, for: model)
-        fitColumns()
-        if !viewerShown { toggleViewer() }
-        model.agentChat.focusComposer(includeSelection: includeSelection)
-    }
-
     func showMusic(for model: EditorModel) {
         if !viewerShown { toggleViewer() }
         choosePanelJob(.music, for: model)

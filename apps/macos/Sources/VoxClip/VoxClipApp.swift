@@ -338,6 +338,18 @@ import VoxClipCore
         case 101, 102, 103:
             keyEditor?.agentChat.steps = AgentChatViewModel.Steps.allCases[item.tag - 101]
             return
+        case 104:
+            if let window = keyShell, let editor = window.editor {
+                window.focusChat(for: editor, includeSelection: false)
+                editor.agentChat.toggleModeMenu()
+            }
+            return
+        case 105:
+            if let window = keyShell, let editor = window.editor { window.toggleChat(for: editor) }
+            return
+        case 106, 107:
+            keyEditor?.agentChat.stepProposal(item.tag == 106 ? -1 : 1)
+            return
         case 97:
             if let (editor, line) = recordingLineForMenu() { editor.showRecordingLineVersions(line) }
             return
@@ -521,7 +533,11 @@ import VoxClipCore
             return NSApp.keyWindow != nil
         }
         if item.action == #selector(performEditorCommand(_:)) {
-            if item.tag == 100 { return keyEditor != nil }
+            if item.tag == 100 || item.tag == 104 || item.tag == 105 { return keyEditor != nil }
+            if item.tag == 106 || item.tag == 107 {
+                guard let bar = keyEditor?.agentChat.proposalBar else { return false }
+                return (item.tag == 106 ? bar.previousReason : bar.nextReason) == nil
+            }
             if (101...103).contains(item.tag) {
                 guard let editor = keyEditor else { return false }
                 item.state = editor.agentChat.steps == AgentChatViewModel.Steps.allCases[item.tag - 101] ? .on : .off
@@ -767,6 +783,10 @@ import VoxClipCore
         chatItem.submenu = chat
         view.addItem(chatItem)
         command(chat, "Focus Composer", 100, "l")
+        command(chat, "Mode Menu", 104, "m", [.command, .shift])
+        command(chat, "Toggle Chat", 105, "c", [.command, .control])
+        command(chat, "Previous Change", 106, "j", [.option])
+        command(chat, "Next Change", 107, "k", [.option])
         let stepsItem = NSMenuItem(title: "Steps", action: nil, keyEquivalent: "")
         let steps = NSMenu(title: "Steps")
         stepsItem.submenu = steps

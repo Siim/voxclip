@@ -100,7 +100,7 @@ extension EditorModel {
             } else if let recording = clock.region(at: Int(scope.start * Double(clock.sampleRate))) {
                 agentChat.attach(.init(kind: .recording, sourceKey: recording.key))
             }
-            app.shell.showChatComposer(for: self)
+            app.shell.focusChat(for: self, includeSelection: false)
             return
         }
         guard canAskClaude, let scope = try? AskClaudeScope.resolve(selection, in: project) else { return }

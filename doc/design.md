@@ -2694,6 +2694,8 @@ On Windows avoid **Ctrl+Alt+letter** (AltGr on many layouts types characters). U
 
 ### 11.2 Map
 
+Mac Chat shortcuts (View › Chat): ⌘L Focus Composer, ⇧⌘M Mode Menu, ⌃⌘C Toggle Chat, ⌥J Previous Change, and ⌥K Next Change.
+
 On Mac, **⌥⌘0** chooses All Recordings in the transcript and **⌥⌘1–6** choose recordings in clock order. These keys are separate from **⌘1** and **⌘2**, which switch to Home and Full Take.
 
 **Show Other Versions of This Line** follows the transcript caret, or the playhead when the timeline has focus. In the inline recording versions fold, ↑/↓ choose a row, Space plays it in place, Return uses it, and Esc closes the fold and restores the transcript caret. None of these fold keys fires in a text field. Recording versions don't use ⌥←/⌥→; Rewrite keeps those for change navigation.

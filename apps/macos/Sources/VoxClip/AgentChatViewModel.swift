@@ -23,6 +23,7 @@ import VoxClipCore
     var draft = ""
     private(set) var attachments: [AgentTurn.Context] = []
     private(set) var focusRevision = 0
+    private(set) var modeMenuRevision = 0
     private(set) var selectedProviderID: String?
     private var sending = 0
     private var closed = false
@@ -197,6 +198,8 @@ import VoxClipCore
         }
         focusRevision += 1
     }
+
+    func toggleModeMenu() { modeMenuRevision += 1 }
 
     func attach(_ context: AgentTurn.Context) {
         if !attachments.contains(context) { attachments.append(context) }
