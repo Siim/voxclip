@@ -12,6 +12,31 @@ public sealed class AgentChatSessionTests
 {
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
 
+    [Fact]
+    public async Task RevisesANewClipWithoutReplacingItsIdentity()
+    {
+        string? clipId = null;
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(Reply("A new clip", true, TimelineCall(JsonNode.Parse("""
+                {"newClip":{"kind":"stretch","title":"Original"},"reason":"Make a clip.","parts":[{"startWord":14,"endWord":16}]}
+                """)!.AsObject())), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Revised", true, TimelineCall(new()
+                { ["clipId"] = clipId, ["title"] = "Revised", ["reason"] = "Improve the title." }, "t1")), model))
+        });
+        var session = Session(connector);
+        var existing = session.Project.Edits.Clips.Select(clip => clip.Id).ToHashSet();
+        await session.SendAsync(new("Make a clip", []), Cancellation);
+        clipId = Assert.Single(session.Project.Edits.Clips, clip => !existing.Contains(clip.Id)).Id;
+        await session.SendAsync(new("Revise the clip", []), Cancellation);
+
+        Assert.Equal("Revised", Assert.Single(session.Project.Edits.Clips, clip => !existing.Contains(clip.Id)).Title);
+        Assert.Contains(session.Project.Edits.Clips, clip => clip.Id == clipId);
+        var pending = Assert.Single(session.Project.AgentThread!.Turns, turn => turn.IsPending);
+        Assert.Equal("t1", pending.Id);
+        Assert.True(Assert.Single(session.Project.AgentThread.Turns[^1].Steps).Ok);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -144,6 +169,13 @@ public sealed class AgentChatSessionTests
         new() { ["say"] = say, ["calls"] = new JsonArray(calls), ["done"] = done };
 
     private static JsonObject ExportCall() => new() { ["tool"] = "export", ["args"] = new JsonObject() };
+
+    private static JsonObject TimelineCall(JsonObject timeline, string? revises = null)
+    {
+        var args = new JsonObject { ["timelines"] = new JsonArray(timeline) };
+        if (revises is not null) args["revises"] = revises;
+        return new() { ["tool"] = "propose_timeline", ["args"] = args };
+    }
 
     private static RawCompletion Completion(JsonNode reply, string model) => new(null, reply, model, new StopKind.Complete(), null, null);
 }

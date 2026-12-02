@@ -35,6 +35,9 @@ public sealed partial class AgentChatSession
                 if (snapshot.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.IsPending != true)
                     throw new HarnessException($"Turn {revision[1..]} is already kept. Propose a new change instead.");
                 basis = AgentTurns.Undo(snapshot, AgentTurns.PlanUndo(snapshot, revision));
+                var existing = basis.Edits.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
+                var created = snapshot.Edits.Clips.Where(clip => !existing.Contains(clip.Id)).ToArray();
+                if (created.Length > 0) basis = basis with { Edits = basis.Edits with { Clips = [.. basis.Edits.Clips, .. created] } };
             }
             var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct);
             if (stopping || ct.IsCancellationRequested) return;
