@@ -53,7 +53,12 @@ public sealed partial class AgentChatSession
                 turn = turn with { Offers = [.. turn.Offers, offer] };
                 output = QuoteResult(offer);
             }
-            if (tool == HarnessTool.Check) turn = turn with { Check = ReadCheck(output["checks"]) };
+            if (tool == HarnessTool.Check)
+            {
+                turn = turn with { Check = ReadCheck(output["checks"]) };
+                run.Checked = (basis with { AgentThread = null }, arguments.GetProperty("clipId").GetString()!,
+                    HarnessChatTools.Strings(arguments, "targets", 8, 32));
+            }
             if (tool == HarnessTool.ReadFrames)
                 run.Images = (result.Frames ?? []).Take(4).Select(frame => new LlmImage($"Source frame at {frame.Actual} seconds",
                     "image/jpeg", Convert.FromBase64String(frame.Jpeg), 0, 0)).ToArray();

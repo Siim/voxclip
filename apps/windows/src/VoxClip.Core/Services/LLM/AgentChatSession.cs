@@ -58,6 +58,7 @@ public sealed partial class AgentChatSession
     private sealed class Run(AgentTurn turn)
     {
         internal AgentTurn Turn = turn;
+        internal (ClipProject Project, string ClipId, IReadOnlyList<string> Targets)? Checked;
         internal JsonArray Results { get; } = [];
         internal IReadOnlyList<LlmImage> Images = [];
         internal JsonArray Steering { get; } = [];
@@ -243,9 +244,13 @@ public sealed partial class AgentChatSession
                     continue;
                 }
                 Next = reply.Next;
-                if (run.Turn.Check is null && (OpenClipId ?? Project.Edits.ActiveClipId ?? Project.Edits.Clips.FirstOrDefault()?.Id) is { } clip)
+                var clip = OpenClipId ?? Project.Edits.ActiveClipId ?? Project.Edits.Clips.FirstOrDefault()?.Id;
+                var names = TimelineCheck.NamedPlatforms(run.Turn.Request.Text);
+                if (run.Checked is not { } prior || prior.ClipId != clip || prior.Project != (Project with { AgentThread = null }) ||
+                    !prior.Targets.SequenceEqual(names, StringComparer.OrdinalIgnoreCase))
+                    run.Turn = run.Turn with { Check = null };
+                if (run.Turn.Check is null && clip is not null)
                 {
-                    var names = TimelineCheck.NamedPlatforms(run.Turn.Request.Text);
                     try
                     {
                         var result = check is null ? HarnessTools.CheckTimeline(Project, clip, names, sharedRoot, projectPath)

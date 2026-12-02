@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
@@ -57,6 +58,32 @@ public sealed class AgentChatSessionTests
         Assert.False(result.Ok);
         Assert.Equal("The clip has nothing to play.", Assert.Single(result.Lines));
         if (explicitly) Assert.Contains(turn.Steps, step => step.Tool == "check" && step.Ok);
+    }
+
+    [Theory]
+    [InlineData(true, "X", 2, "1.25:X")]
+    [InlineData(false, "YouTube", 2, "1:X")]
+    [InlineData(false, "X", 1, "1:X")]
+    public async Task ReusesOnlyACheckThatMatchesTheFinalClipAndTargets(bool edit, string target, int checks, string finalLine)
+    {
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var clipId = project.Edits.Clips[0].Id;
+        var calls = new List<string>();
+        var check = new JsonObject { ["tool"] = "check", ["args"] = new JsonObject { ["clipId"] = clipId, ["targets"] = new JsonArray(target) } };
+        var speed = TimelineCall(new() { ["clipId"] = clipId, ["reason"] = "Keep it brief.", ["speed"] = new JsonObject { ["rate"] = 1.25 } });
+        var connector = new ScriptedConnector([Reply("Ready.", true, edit ? [check, speed] : [check])]);
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", context: new(ClipId: clipId),
+            check: (snapshot, id, targets) =>
+            {
+                var rate = ClipControlsProject.Controls(id, snapshot)?.Speed ?? 1;
+                var line = FormattableString.Invariant($"{rate}:{string.Join(',', targets)}");
+                calls.Add(line);
+                return System.Text.Json.JsonSerializer.SerializeToElement(new { ok = true, lines = new[] { line } });
+            });
+        await session.SendAsync(new("Get the clip ready for X", []), Cancellation);
+
+        Assert.Equal(finalLine, Assert.Single(Assert.Single(session.Project.AgentThread!.Turns).Check!.Lines));
+        Assert.Equal(checks, calls.Count);
     }
 
     [Fact]
