@@ -62,6 +62,7 @@ import VoxClipMedia
         await shell.attachForTesting(VoxClipDocument(project: project, demo: true))
         guard let editor = shell.editor else { throw CocoaError(.coderInvalidValue) }
         defer { editor.close() }
+        shell.choosePanelJob(.captions, for: editor)
         editor.mediaResolved = true; editor.refresh()
         editor.waveform = WaveformData(fine: Array(repeating: 0.01, count: 300_000))
         try await scene("live-editor-full")

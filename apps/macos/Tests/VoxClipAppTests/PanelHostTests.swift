@@ -429,6 +429,19 @@ import Testing
         #expect(editor.timelineEditor == nil && shell.panelJob(for: editor) == .music)
     }
 
+    @Test(arguments: [300, 404, 560]) func captionsHeaderFitsTheActualColumn(width: CGFloat) async throws {
+        let (shell, editor) = try await openShell()
+        defer { editor.close() }
+        let size = CGSize(width: width, height: PanelHost.headerHeight)
+        let header = PanelHeader(model: editor, shell: shell, job: .captions)
+        let controller = NSHostingController(rootView: header)
+        let proposed = controller.sizeThatFits(in: size)
+        #expect(proposed.width <= width + 0.5)
+        let found = markers(header, size: size)
+        let frame = try #require(found["panel.header"])
+        #expect(abs(frame.width - width) <= 0.5)
+    }
+
     /// The header shows the job and the open tab's name, and follows a tab switch and a
     /// Rewrite session in the one panel it heads.
     @Test func theHeaderNamesTheJobAndTheOpenTab() async throws {
@@ -444,6 +457,11 @@ import Testing
             let music = try #require(compact["panel.job.music"]), picture = try #require(compact["panel.job.picture"])
             #expect(context.width >= 45 && context.maxX <= music.minX && picture.maxX <= 300)
         }
+        let narrow = markers(PanelHeader(model: editor, shell: shell, job: .captions).frame(width: 300), size: CGSize(width: 300, height: 30))
+        let narrowChat = try #require(narrow["panel.job.chat"])
+        let narrowTitle = try #require(narrow["panel.title"])
+        #expect(narrowTitle.minX >= 0 && narrowTitle.maxX <= narrowChat.minX)
+        #expect(narrow.filter { $0.key.hasPrefix("panel.job.") || $0.key == "panel.more" }.values.allSatisfy { $0.maxX <= 300 })
         let found = markers(PanelHeader(model: editor, shell: shell, job: .captions).frame(width: 404), size: CGSize(width: 404, height: 30))
         #expect(found["panel.header"]?.size == CGSize(width: 404, height: 30))
         #expect(found["panel.job.captions"]?.size == CGSize(width: 26, height: 22))

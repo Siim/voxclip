@@ -15,7 +15,7 @@ import VoxClipCore
                         } else {
                             DisclosureGroup("Turn \(index + 1) · \(title(turn)) · \(state(turn))") {
                                 AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
-                            }.font(.callout)
+                            }.font(.callout).padding(.leading, 12)
                         }
                     }
                     if case .question(let question) = chat.status { questionView(question) }
@@ -26,9 +26,11 @@ import VoxClipCore
                 }
                 .padding(12)
             }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollBounceBehavior(.basedOnSize)
             .accessibilityLabel("Chat thread")
+            .padding(.horizontal, 1)
             Divider()
             AgentChatComposer(chat: chat)
         }
@@ -116,7 +118,7 @@ import VoxClipCore
                 let seconds = turn.steps.reduce(0) { $0 + $1.ms } / 1000
                 DisclosureGroup("\(successful.count) \(successful.count == 1 ? "step" : "steps") · \(seconds) s") {
                     ForEach(Array(successful.enumerated()), id: \.offset) { _, step in stepLine(step) }
-                }.font(.caption).foregroundStyle(.secondary)
+                }.font(.caption).foregroundStyle(.secondary).padding(.leading, 12)
             }
             ForEach(Array(turn.steps.filter { !$0.ok }.enumerated()), id: \.offset) { _, step in stepLine(step) }
         }

@@ -394,6 +394,17 @@ extension WorkspaceShell {
     }
 
     private func row(_ context: String) -> some View {
+        HStack(spacing: 0) {
+            heading(context)
+            Spacer(minLength: 4)
+            switcher(PanelJob.available(in: model))
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Panel")
+        }
+        .modifier(PanelHeaderChrome())
+    }
+
+    private func heading(_ context: String) -> some View {
         HStack(spacing: 7) {
             if job != .music && job != .picture {
                 Text(job.title).font(VCType.body.font(.semibold)).foregroundStyle(DesignValues.color("text.primary"))
@@ -414,17 +425,15 @@ extension WorkspaceShell {
                     .accessibilityLabel("Speed \(speed)")
                     .accessibilityIdentifier("voxclip.panel.speed")
             }
-            Spacer(minLength: 4)
-            switcher(PanelJob.available(in: model))
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("Panel")
         }
-        .modifier(PanelHeaderChrome())
     }
 
     @ViewBuilder private func switcher(_ jobs: [PanelJob]) -> some View {
         if jobs.count <= 4 {
-            jobButtons(jobs)
+            ViewThatFits(in: .horizontal) {
+                jobButtons(jobs).fixedSize()
+                jobButtons(jobs, compactChat: true)
+            }
         } else {
             // Reserve two labelled entries and the currently open panel. Captions stays
             // one click away in More when a task such as Rewrite takes its slot.
@@ -432,7 +441,7 @@ extension WorkspaceShell {
             ViewThatFits(in: .horizontal) {
                 jobButtons(jobs, labelCaptions: job == .chat).fixedSize()
                 HStack(spacing: 2) {
-                    jobButtons(pinned)
+                    jobButtons(pinned, compactChat: true)
                     Menu {
                         ForEach(jobs.filter { !pinned.contains($0) }, id: \.self) { item in
                             Button { shell.choosePanelJob(item, for: model) } label: {
@@ -448,10 +457,10 @@ extension WorkspaceShell {
         }
     }
 
-    private func jobButtons(_ jobs: [PanelJob], labelCaptions: Bool = false) -> some View {
+    private func jobButtons(_ jobs: [PanelJob], labelCaptions: Bool = false, compactChat: Bool = false) -> some View {
         HStack(spacing: 1) {
             ForEach(jobs, id: \.self) { item in
-                PanelJobButton(job: item, selected: item == job, showsCaptionsTitle: labelCaptions) { shell.choosePanelJob(item, for: model) }
+                PanelJobButton(job: item, selected: item == job, showsCaptionsTitle: labelCaptions, compactChat: compactChat) { shell.choosePanelJob(item, for: model) }
             }
         }
     }
@@ -463,12 +472,13 @@ extension WorkspaceShell {
     let job: PanelJob
     let selected: Bool
     var showsCaptionsTitle = false
+    var compactChat = false
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             HStack(spacing: 3) {
                 Image(systemName: job.symbol).font(.system(size: 13))
-                if job == .chat || job == .music || job == .picture || (job == .captions && showsCaptionsTitle) {
+                if (job == .chat && !compactChat) || job == .music || job == .picture || (job == .captions && showsCaptionsTitle) {
                     Text(job.title).font(VCType.callout.font(.medium))
                 }
             }
