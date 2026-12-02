@@ -49,8 +49,23 @@ import Foundation
     private var steering: [AgentTurn.Request] = []
     private var suspended: Run?
 
+    struct CheckInput: Equatable {
+        private let project: Project
+        private let clipID: String
+        private let targets: [String]
+
+        init(project: Project, clipID: String, targets: [String], turnID: String) {
+            var snapshot = project
+            snapshot.agentThread?.turns.removeAll { $0.id == turnID }
+            self.project = snapshot
+            self.clipID = clipID
+            self.targets = targets
+        }
+    }
+
     struct Run {
         var turn: AgentTurn
+        var checkedInput: CheckInput?
         var results: [JSONValue] = []
         var images: [LLMImage] = []
         var steering: [JSONValue] = []
@@ -203,11 +218,16 @@ import Foundation
                     continue
                 }
                 next = reply.next
-                if run.turn.check == nil, let clip = openClipID ?? project.edits.activeClipId ?? project.edits.clips.first?.id {
+                if let clip = openClipID ?? project.edits.activeClipId ?? project.edits.clips.first?.id {
                     let names = TimelineCheck.namedPlatforms(in: run.turn.request.text)
-                    let result = (try? check?(project, clip, names))
-                        ?? HarnessTools.timelineCheck(project: project, clipID: clip, names: names, shared: shared, projectURL: projectURL)
-                    run.turn.check = Self.readCheck(result)
+                    let input = CheckInput(project: project, clipID: clip, targets: names, turnID: run.turn.id)
+                    if run.turn.check == nil || run.checkedInput != input {
+                        let result = (try? check?(project, clip, names))
+                            ?? HarnessTools.timelineCheck(project: project, clipID: clip, names: names, shared: shared, projectURL: projectURL)
+                        run.turn.check = Self.readCheck(result)
+                    }
+                } else {
+                    run.turn.check = nil
                 }
                 if let mismatch { appendCheck("Claude said it added \(mismatch), but nothing changed there.", to: &run.turn) }
                 if let refusal = run.refusal { appendCheck("Couldn't make this change: \(refusal)", to: &run.turn) }

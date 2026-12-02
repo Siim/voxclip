@@ -34,7 +34,13 @@ extension AgentChatSession {
                 let offerID = "\(turn.id)-o\(turn.offers.count + 1)"
                 turn.offers.append(try AgentOfferCatalog.make(id: offerID, fields: result.fields, project: candidate))
             }
-            if tool == .check { turn.check = Self.readCheck(result.fields["checks"] ?? .null) }
+            if tool == .check {
+                turn.check = Self.readCheck(result.fields["checks"] ?? .null)
+                if let clipID = call.args[ai: "clipId"].aiString {
+                    run.checkedInput = .init(project: snapshot, clipID: clipID,
+                        targets: call.args[ai: "targets"].aiArray.compactMap(\.aiString), turnID: turn.id)
+                }
+            }
             if tool == .readFrames {
                 run.images = Array(result.images.prefix(4)).compactMap { frame in
                     guard let jpeg = Data(base64Encoded: frame.jpeg) else { return nil }
