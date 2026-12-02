@@ -17,6 +17,8 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         let targets: [ExportTarget] = [.clip("five-1")]
         #expect(editor.exportPrimaryTitle(targets) == (count == 0 ? "Export Clip 1" : "Keep All and Export · 16:9"))
+        let approval = VoxConvoExportState.Approval(handle: "creator", text: "My draft", addDisclosure: false)
+        #expect(editor.exportPrimaryTitle(targets, publish: approval) == (count == 0 ? "Export & post" : "Keep All, Export & post · 16:9"))
         #expect(editor.pendingExportLine == [nil, "Keeps the pending turn, then exports what you hear.", "Keeps the 2 pending turns, then exports what you hear."][count])
         if count > 0 {
             #expect(editor.exportPrimaryTitle(targets, aspects: [.landscape, .portrait]) == "Keep All and Export · 16:9 + 9:16")
@@ -398,6 +400,13 @@ import Testing
         #expect(await exporter.jobs.count == 1)
         #expect(editor.exports.count == 1 && editor.exportError == nil && !editor.exporting)
     }
+    @Test func exportPrimaryUsesTheSamePostingApprovalForItsLabelAndAction() throws {
+        let exportSource = try source("ExportJob.swift")
+        let titleUsesApproval = exportSource.contains("model.exportPrimaryTitle(targets, publish: approval)")
+        let actionUsesApproval = exportSource.contains("folder: folder, publish: approval)")
+        #expect(titleUsesApproval && actionUsesApproval)
+    }
+
     @Test func disabledVoxConvoCannotPostAndKeepsTheFinishedVideo() async throws {
         let shell = try await shell(exporter: RegressionExporter(writesFiles: true)), editor = try #require(shell.editor)
         defer { editor.close() }

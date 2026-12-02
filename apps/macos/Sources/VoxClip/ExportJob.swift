@@ -223,8 +223,9 @@ import VoxClipMedia
                 if let line = model.pendingExportLine {
                     Text(line).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                let title = publishOffer.approval == nil || model.pendingExportLine != nil ? model.exportPrimaryTitle(targets) : "Export & post"
-                Button { model.beginExport(targets: targets, folder: folder, publish: publishOffer.approval) } label: { Text(title).frame(maxWidth: .infinity) }
+                let approval = publishOffer.approval
+                let title = model.exportPrimaryTitle(targets, publish: approval)
+                Button { model.beginExport(targets: targets, folder: folder, publish: approval) } label: { Text(title).frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent)
                     .accessibilityLabel(model.exportAccessibleName(title, targets: targets))
                     .accessibilityIdentifier("voxclip.export.primary").disabled(!model.canExportTargets(targets) || !blockers.isEmpty)
@@ -607,10 +608,11 @@ extension EditorModel {
         return [project.export.aspect]
     }
 
-    func pendingExportTitle(_ aspects: [AspectRatio]? = nil) -> String? {
+    func pendingExportTitle(_ aspects: [AspectRatio]? = nil, posting: Bool = false) -> String? {
         guard pendingExportLine != nil else { return nil }
         let labels = exportShapes(aspects).map { $0 == .source ? "Original" : $0.rawValue }
-        return "Keep All and Export · \(labels.joined(separator: " + "))"
+        let action = posting ? "Keep All, Export & post" : "Keep All and Export"
+        return "\(action) · \(labels.joined(separator: " + "))"
     }
 
     var exportPanelFolder: URL {
@@ -732,8 +734,9 @@ extension EditorModel {
         replace(revised, name: fix)
     }
 
-    func exportPrimaryTitle(_ targets: [ExportTarget], aspects: [AspectRatio]? = nil) -> String {
-        if let title = pendingExportTitle(aspects) { return title }
+    func exportPrimaryTitle(_ targets: [ExportTarget], aspects: [AspectRatio]? = nil, publish: VoxConvoExportState.Approval? = nil) -> String {
+        if let title = pendingExportTitle(aspects, posting: publish != nil) { return title }
+        if publish != nil { return "Export & post" }
         if exportError != nil { return "Try again" }
         if targets.count > 1 { return "Export \(targets.count) Clips" }
         if case .clip(let id) = targets.first { return "Export \(scopeName(id))" }

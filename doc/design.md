@@ -2557,6 +2557,8 @@ A conflicting pending change blocks Mac export with “A pending change conflict
 
 Claude mode's **Export all** also reads **Keep All and Export** with pending turns. It shows export blockers inline and only copies the first post text after the export starts.
 
+When posting to VoxConvo is enabled, the Mac export button reads **Keep All, Export & post · 16:9** (with the selected aspect) if turns are pending, or **Export & post** otherwise.
+
 Setup uses the Captions job's flat spacing, 16 pt inset, 24 pt property rows, 12 pt labels, 11 pt metadata and hairlines. Settings scroll; the footer stays visible.
 
 - **What:** This clip (number, title, duration), All N kept clips in transcript order, or Full video. The requested target is captured when the job opens. Export still uses `.fullEdit` or one `.clip(id)` per target.
