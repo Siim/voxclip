@@ -66,6 +66,10 @@ public actor ClipAutopilotService {
             return try Self.prepare(input.clip(first), resources: resources, connector: connector,
                                     moment: input.moments.count == spans.count ? Self.briefs(input.moments).first : nil, frames: frames).request
         }
+        if input.isSeries, let first = Self.briefs(input.moments).first {
+            return try Self.prepare(input.clip(first.moment.startWord...first.moment.endWord), resources: resources,
+                                    connector: connector, moment: first, frames: frames).request
+        }
         return try Self.prepare(input, resources: resources, connector: connector, frames: input.isSeries ? nil : frames).request
     }
 
@@ -90,6 +94,17 @@ public actor ClipAutopilotService {
     /// time (a CLI connector runs one process at a time). Without lanes the clip plans of a series go one after another.
     /// A clip plan that fails is left out of the series and listed in its repairs; the run fails only when every clip plan
     /// does, or on cancellation.
+    public func pickMoments(_ input: ClipAutopilotRequest, connector: any LLMConnector, model: String) async throws
+        -> (result: ClipAutopilotResult, inputSHA256: String) {
+        guard input.isSeries, VoiceLabLLMChecks.isValidModel(model) else { throw VoiceLabError.invalidInput }
+        let resources = try Resources(shared: shared)
+        let prepared = try Self.prepare(input, resources: resources, connector: connector.id)
+        let reply = try await Self.send(prepared, lane: Lane(runner: runner, connector: connector), model: model, catalog: resources.catalog)
+        let (moments, repairs) = ClipAutopilotValidator.moments(reply.object, context: prepared.context)
+        let series = ClipAutopilotSeries(plans: [], moments: moments, repairs: repairs)
+        return (Self.result(series, replies: [reply], model: reply.model, resources: resources), AIHash.sha256(prepared.request.cachedBlock ?? ""))
+    }
+
     /// `frames` gives each clip plan its frames when it is about to be sent (never the series' moments stage).
     public func plan(_ input: ClipAutopilotRequest, connector: any LLMConnector, model: String, lanes: [any LLMConnector] = [],
                      frames: ClipAutopilotFrameSource? = nil,
@@ -122,21 +137,30 @@ public actor ClipAutopilotService {
                                                        oneLook: input.moments.isEmpty ? nil : resources.prompt.library, dimFaces: outcome.dimFaces)
             return Self.result(series, replies: outcome.replies, model: outcome.replies.first?.model ?? model, resources: resources)
         case .series:
-            let prepared = try Self.prepare(input, resources: resources, connector: connector.id)
-            progress?(.pickingMoments)
-            let reply = try await Self.send(prepared, lane: all[0], model: model, catalog: resources.catalog)
-            let (moments, repairs) = ClipAutopilotValidator.moments(reply.object, context: prepared.context)
-            progress?(.picked(moments))
-            guard !moments.isEmpty else {
-                return Self.result(ClipAutopilotSeries(plans: [], repairs: repairs), replies: [reply], model: reply.model, resources: resources)
+            var moments = input.moments
+            var repairs: [ClipAutopilotPlan.Repair] = []
+            var selection: [LLMResult] = []
+            if moments.isEmpty {
+                let prepared = try Self.prepare(input, resources: resources, connector: connector.id)
+                progress?(.pickingMoments)
+                let reply = try await Self.send(prepared, lane: all[0], model: model, catalog: resources.catalog)
+                selection = [reply]
+                (moments, repairs) = ClipAutopilotValidator.moments(reply.object, context: prepared.context)
+                progress?(.picked(moments))
             }
+            guard !moments.isEmpty else {
+                return Self.result(ClipAutopilotSeries(plans: [], repairs: repairs), replies: selection,
+                                   model: selection.first?.model ?? model, resources: resources)
+            }
+            guard moments.count <= resources.prompt.limits.maxClips else { throw VoiceLabError.invalidInput }
             let items = try Self.briefs(moments).map {
                 try Self.prepare(input.clip($0.moment.startWord...$0.moment.endWord), resources: resources, connector: connector.id, moment: $0)
             }
             let outcome = try await Self.planAll(items, lanes: all, model: model, resources: resources, frames: frames, progress: progress)
             let series = ClipAutopilotValidator.series(outcome.plans, moments: moments, failures: outcome.failures, repairs: repairs,
                                                        oneLook: resources.prompt.library, dimFaces: outcome.dimFaces)
-            return Self.result(series, replies: [reply] + outcome.replies, model: outcome.replies.first?.model ?? reply.model, resources: resources)
+            return Self.result(series, replies: selection + outcome.replies,
+                               model: outcome.replies.first?.model ?? selection.first?.model ?? model, resources: resources)
         }
     }
 

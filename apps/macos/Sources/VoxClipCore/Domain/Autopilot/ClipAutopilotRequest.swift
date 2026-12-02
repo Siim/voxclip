@@ -57,9 +57,8 @@ public struct ClipAutopilotRequest: Sendable, Equatable {
     public var note: String?
     /// The tone of each clip's words; nil sends no tone line. A series' moments stage never gets one.
     public var tone: ClipAutopilotTone?
-    /// A `clips` request's spans as Find Clips described them, one per span in the same order (Claude mode): each clip's
-    /// plan is told its rank, its title and idea, and the other clips of the series, as a series' second stage is. Empty
-    /// plans each span on its own.
+    /// Checked moments in rank order. For `series`, nonempty moments resume at planning without asking for them again.
+    /// For `clips`, they add one brief per span; without them each span is planned on its own.
     public var moments: [ClipAutopilotMoment]
     public var footageSources: [MediaReference]
     public var footageDescriptions: [String: String] = [:]

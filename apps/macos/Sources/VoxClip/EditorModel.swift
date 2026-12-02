@@ -2162,8 +2162,8 @@ extension EditorModel {
         findClips(preset: .hooks, instruction: "")
     }
     /// Retry after a failed run: the same search again, a failed Hook with Hooks, not the popover's style.
-    func retryFindClips() {
-        findClips(preset: lastFindRequest?.preset, instruction: lastFindRequest?.instruction)
+    func retryFindClips(storyCount: Int? = nil) {
+        findClips(preset: lastFindRequest?.preset, instruction: lastFindRequest?.instruction, storyCount: storyCount)
     }
 
     struct ClaudeDraft {
@@ -2180,20 +2180,21 @@ extension EditorModel {
     func findClipsOnDraft(_ transcript: Transcript, request: InlineTranscription.ApprovedRun) -> Task<Void, Never>? {
         guard claudeModeWaitsForTranscript, let workTask, let provider = findConnector, canSearchClaudeDraft(provider),
               findTask == nil, !sendConfirmation.isPresented else { return nil }
-        findClips(draft: ClaudeDraft(transcript: transcript, request: request, work: workTask))
+        findClips(draft: ClaudeDraft(transcript: transcript, request: request, work: workTask), storyCount: clipsAutopilot.count)
         return findTask
     }
 
     /// Asks the chosen connector for clips with `preset` and `instruction`, the popover's when nil. They arrive as
     /// suggestions in one undo step.
-    func findClips(preset requestedPreset: ClipPresetID? = nil, instruction requestedInstruction: String? = nil, draft: ClaudeDraft? = nil) {
+    func findClips(preset requestedPreset: ClipPresetID? = nil, instruction requestedInstruction: String? = nil, draft: ClaudeDraft? = nil,
+                   storyCount: Int? = nil, postAfterFind: Bool = false) {
         if sendConfirmation.isPresented {
             let pending = findTask, session = openRewrite
             sendConfirmation.cancel(); pending?.cancel(); closeRewrite(returnFocus: false)
             findTask = Task { [weak self] in
                 await pending?.value; await session?.waitForSend()
                 guard !Task.isCancelled else { return }
-                self?.findClips(preset: requestedPreset, instruction: requestedInstruction)
+                self?.findClips(preset: requestedPreset, instruction: requestedInstruction, storyCount: storyCount, postAfterFind: postAfterFind)
             }
             return
         }
@@ -2203,7 +2204,7 @@ extension EditorModel {
         let cuts = Set(project.edits.cutWordIds)
         let selectedModel = app.string("llm.model.\(provider.id)", fallback: provider.defaultModel ?? "")
         let selectedSignature = rewriteConnectorSignature
-        let selectedPreset = requestedPreset ?? preset
+        let selectedPreset = storyCount == nil ? (requestedPreset ?? preset) : .best
         let instructions = requestedInstruction ?? instruction
         let comparisonClock = selectedPreset == .bestTakes ? recordingClock : nil
         let comparison = comparisonClock.flatMap(RecordingProposalContext.init(clock:))
@@ -2225,17 +2226,22 @@ extension EditorModel {
             if draft != nil { claudeMode.clock?.begin(.find) }
             self.findTask = Task { [self] in
                 var outcome = ClaudeModeFindOutcome.cancelled
+                var picked: [MakeItSeriesMoment]?
                 defer {
                     finding = false
                     runs.release(lease)
-                    claudeModeFindEnded(outcome)
+                    if postAfterFind, !Task.isCancelled, let picked {
+                        makeStoryPostable(picked)
+                    } else {
+                        claudeModeFindEnded(outcome, story: picked)
+                    }
                 }
                 do {
                     // The route comes first (design §6.2: the consent, then "while it runs"); only the lease is held. A
                     // declined send leaves the sidebar, the last error and the fallback note as they were and announces
                     // nothing, and no "Finding clips…" row shows behind a sheet.
                     let authorized = if let cardPlanConnector { cardPlanConnector.isCurrent } else { try await app.authorizeConnectorRequest(provider, connector: connector, action: .findClips,
-                        wordCount: transcript.words.filter { $0.kind == .word }.count, rewrite: selectedPreset == .hooks ? DirectorScope(kind: .fullTake, wordCount: transcript.words.filter { $0.kind == .word }.count) : nil, confirmation: sendConfirmation, verb: selectedPreset == .hooks ? "Hook" : nil, isCurrent: { [self] in
+                        wordCount: transcript.words.filter { $0.kind == .word }.count, rewrite: selectedPreset == .hooks ? DirectorScope(kind: .fullTake, wordCount: transcript.words.filter { $0.kind == .word }.count) : nil, confirmation: sendConfirmation, verb: postAfterFind ? "Make it postable" : selectedPreset == .hooks ? "Hook" : nil, isCurrent: { [self] in
                             let current = project == snapshot || (draft?.request.confirmedTranscript != nil && project.transcript == draft?.request.confirmedTranscript)
                             return !isLeaving && current && rewriteConnectorSignature == selectedSignature && (draft == nil || canSearchClaudeDraft(provider))
                         }) }
@@ -2249,6 +2255,40 @@ extension EditorModel {
                     onNeedsSidebar?()
                     announce("Finding clips")
                     let catalog = LLMCatalog(document: try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.root.appendingPathComponent("catalog/llm-providers.json"))))
+                    if let storyCount {
+                        let service = ClipAutopilotService(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
+                        var input = makeStoryRequest(transcript)
+                        let selection = try await service.pickMoments(input, connector: connector, model: selectedModel)
+                        var moments = selection.result.series.moments
+                        var answeredModel = selection.result.model, usedFallback = selection.result.usedFallback
+                        var digest = selection.inputSHA256
+                        if let draft {
+                            claudeMode.clock?.end(.find)
+                            await draft.work.value
+                            try Task.checkCancellation()
+                            guard claudeModeWaitsForTranscript, let confirmed = draft.request.confirmedTranscript, project.transcript == confirmed,
+                                  project.edits.corrections == corrections, Set(project.edits.cutWordIds) == cuts,
+                                  rewriteConnectorSignature == selectedSignature else { return }
+                            input.transcript = confirmed
+                            let remapped = Self.remapStoryMoments(moments, from: transcript, to: confirmed)
+                            let object = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(["clips": remapped]))
+                            moments = try await ClipAutopilotValidator.moments(object, context: service.context(input)).moments
+                            if moments.isEmpty {
+                                guard canSearchClaudeDraft(provider) else { outcome = .needsApproval; return }
+                                claudeMode.clock?.begin(.find)
+                                let retry = try await service.pickMoments(input, connector: connector, model: selectedModel)
+                                moments = retry.result.series.moments; answeredModel = retry.result.model
+                                usedFallback = retry.result.usedFallback; digest = retry.inputSHA256
+                            }
+                        }
+                        try Task.checkCancellation()
+                        guard project.transcript == input.transcript, project.edits.corrections == corrections,
+                              Set(project.edits.cutWordIds) == cuts, rewriteConnectorSignature == selectedSignature else { return }
+                        outcome = .finished
+                        picked = installStoryMoments(Array(moments.prefix(storyCount)), transcript: input.transcript, provider: provider,
+                                                     model: answeredModel, selectedModel: selectedModel, digest: digest, usedFallback: usedFallback)
+                        return
+                    }
                     let finder = ClipFinder(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
                     let presets = try await finder.presets()
                     guard let preset = presets.first(where: { $0.id == selectedPreset }) else { throw ClipFinderGateError.needInstructions(message: "Choose a clip preset.") }
@@ -2325,6 +2365,77 @@ extension EditorModel {
         }
     }
 
+    private func installStoryMoments(_ moments: [ClipAutopilotMoment], transcript: Transcript, provider: ProviderChoice,
+                                     model: String, selectedModel: String, digest: String, usedFallback: Bool) -> [MakeItSeriesMoment] {
+        guard !moments.isEmpty else { clipError = Self.noClipsMatched; return [] }
+        guard capabilities.edit, let state = editState() else { return [] }
+        let words = transcript.words
+        let result = ProjectAIResult(id: UUID().uuidString.lowercased(), createdAt: Date(), provider: provider.id, model: model,
+                                     preset: .best, language: transcript.language, inputSha256: digest, clips: moments.map { moment in
+            ProjectAIClip(title: moment.title, reason: moment.idea, score: moment.score,
+                          startWordId: words[moment.startWord].id, endWordId: words[moment.endWord].id,
+                          parts: moment.parts.count > 1 ? moment.parts.map {
+                              ClipWordRange(startWordId: words[$0.startWord].id, endWordId: words[$0.endWord].id)
+                          } : nil, notInTake: moment.missingFromTake)
+        })
+        let ranges = result.clips.enumerated().map { position, clip in
+            let parts = clip.parts?.enumerated().map { index, part in
+                ClipPart(id: "part-\(index + 1)", startWordId: part.startWordId, endWordId: part.endWordId)
+            }
+            return ClipRange(id: UUID().uuidString.lowercased(), startWordId: clip.startWordId, endWordId: clip.endWordId,
+                             title: clip.title, origin: .ai, aiResultId: result.id, aiClipIndex: position, parts: parts,
+                             kind: parts == nil ? nil : moments[position].kind == .showreel ? .showreel : .story)
+        }
+        var next = project
+        next.ai.results.append(result)
+        if history?.state != state { history = EditHistory(state: state) }
+        let before = Set(state.clips.map(\.id))
+        history?.apply(.addAIClips(resultId: result.id, clips: ranges), aiResults: next.ai.results)
+        let added = (history?.state.clips ?? []).filter { !before.contains($0.id) }
+        for clip in added { history?.apply(.setClipSelected(id: clip.id, selected: false), aiResults: next.ai.results) }
+        if let changed = history?.state, changed != state {
+            next.edits = changed.projectEdits
+            replace(next, name: "Find clips")
+            focusedSuggestion = added.min { (index($0.startWordId) ?? .max) < (index($1.startWordId) ?? .max) }?.id
+        }
+        let eligible = suggestedClips
+        let picked = zip(ranges, moments).compactMap { range, moment -> MakeItSeriesMoment? in
+            guard let clip = eligible.first(where: { $0.playPartIndices(in: words) == range.playPartIndices(in: words) }) else { return nil }
+            return (clip.id, moment)
+        }
+        if picked.isEmpty { clipError = "These clips are already in the list."; return [] }
+        let codexFallback = provider.id == "codex" ? app.codexFallbackMessage(for: selectedModel) : nil
+        fallbackNote = usedFallback && model != selectedModel ? codexFallback ?? "Answered by \(model) because \(selectedModel) was busy." : nil
+        announce([picked.count == 1 ? "Found 1 clip." : "Found \(picked.count) clips.", fallbackNote].compactMap { $0 }.joined(separator: " "))
+        return picked
+    }
+
+    private nonisolated static func remapStoryMoments(_ moments: [ClipAutopilotMoment], from draft: Transcript, to confirmed: Transcript) -> [ClipAutopilotMoment] {
+        if let first = draft.language, let final = confirmed.language, SpeechText.primaryLanguage(first) != SpeechText.primaryLanguage(final) { return [] }
+        return moments.compactMap { moment in
+            let parts = moment.parts.compactMap { part -> ClipProposal.Part? in
+                guard let start = confirmedBoundary(draft.words[part.startWord].start, in: confirmed, at: \.start),
+                      let end = confirmedBoundary(draft.words[part.endWord].end, in: confirmed, at: \.end), start <= end else { return nil }
+                return .init(startWord: start, endWord: end)
+            }
+            guard parts.count == moment.parts.count, let start = parts.map(\.startWord).min(), let end = parts.map(\.endWord).max() else { return nil }
+            var mapped = moment
+            mapped.startWord = start; mapped.endWord = end; mapped.shape = moment.kind; mapped.orderedParts = parts
+            if let title = EditingAlgorithms.clipTitle(parts.flatMap { confirmed.words[$0.startWord...$0.endWord].filter { $0.kind == .word }.map(\.text) }) {
+                mapped.title = title
+            }
+            return mapped
+        }
+    }
+
+    private nonisolated static func confirmedBoundary(_ time: Double, in transcript: Transcript, at edge: KeyPath<TimedWord, Double>) -> Int? {
+        let words = transcript.words
+        guard let nearest = words.indices.lazy.filter({ words[$0].kind == .word }).min(by: {
+            abs(words[$0][keyPath: edge] - time) < abs(words[$1][keyPath: edge] - time)
+        }), abs(words[nearest][keyPath: edge] - time) <= 1 else { return nil }
+        return nearest
+    }
+
     private nonisolated static func confirmDraftRanges(_ result: ProjectAIResult, from draft: Transcript, with confirmed: Transcript,
                                                        preset: ClipPreset) throws -> ProjectAIResult {
         var updated = result
@@ -2335,16 +2446,11 @@ extension EditorModel {
             return updated
         }
         let draftByID = Dictionary(draft.words.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let spoken = confirmed.words.indices.filter { confirmed.words[$0].kind == .word }
-        func boundary(_ time: Double, at edge: KeyPath<TimedWord, Double>) -> Int? {
-            guard let nearest = spoken.min(by: { abs(confirmed.words[$0][keyPath: edge] - time) < abs(confirmed.words[$1][keyPath: edge] - time) }),
-                  abs(confirmed.words[nearest][keyPath: edge] - time) <= 1 else { return nil }
-            return nearest
-        }
         let candidates: [ClipCandidate] = result.clips.compactMap { clip in
             let parts = (clip.parts ?? [.init(startWordId: clip.startWordId, endWordId: clip.endWordId)]).compactMap { part -> ClipCandidatePart? in
                 guard let first = draftByID[part.startWordId], let last = draftByID[part.endWordId],
-                      let start = boundary(first.start, at: \.start), let end = boundary(last.end, at: \.end), start <= end else { return nil }
+                      let start = confirmedBoundary(first.start, in: confirmed, at: \.start),
+                      let end = confirmedBoundary(last.end, in: confirmed, at: \.end), start <= end else { return nil }
                 return .init(startWord: Double(start), endWord: Double(end))
             }
             guard let first = parts.first else { return nil }

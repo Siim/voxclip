@@ -49,10 +49,10 @@ extension DebugRewriteSmoke {
             var last = first
             while last + 1 < words.count, words[last].end - words[first].start < 6 { last += 1 }
             while last + 1 < words.count, !words[last].text.hasSuffix("."), words[last + 1].end - words[first].start <= 14 { last += 1 }
-            guard words[last].end - words[first].start >= 5 else { break }
-            let lines = ClipRequestBuilder.lineRange(of: first...last, words: words)
-            let clip: [String: Any] = ["title": "Moment \(clips.count + 1)", "parts": [["start_line": lines.lowerBound, "end_line": lines.upperBound]], "not_in_take": "", "reason": "Smoke",
-                                       "score": scores[clips.count]]
+            guard words[last].end - words[first].start >= 6 else { break }
+            let clip: [String: Any] = ["title": "Moment \(clips.count + 1)", "parts": [["startWord": first, "endWord": last]],
+                                       "kind": "stretch", "not_in_take": "", "idea": "Smoke", "captionStyle": "karaoke",
+                                       "captionReason": "", "scoreReason": "", "verdict": "post", "score": scores[clips.count]]
             clips.append(clip)
             first = last + 1
         }

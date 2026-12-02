@@ -905,7 +905,7 @@ private struct RefusingAssetHTTP: MusicHTTP {
         }
         await editor.makeIt.refreshVoiceReady(editor)
         let steps = editor.undoSteps
-        editor.makeTopPostable(3)
+        editor.makeTopPostable(3, budget: nil)
         #expect(editor.makeIt.series == ["clip-early", "clip-main"])
         await editor.makeIt.waitForQueue()
         #expect(modes == [.clips([0...1, 2...7])])

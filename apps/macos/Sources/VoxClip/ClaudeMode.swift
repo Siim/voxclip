@@ -174,7 +174,7 @@ extension EditorModel {
     }
 
     /// Claude goes on only after the find task has ended and released the project's AI lease.
-    func claudeModeFindEnded(_ outcome: ClaudeModeFindOutcome = .finished) {
+    func claudeModeFindEnded(_ outcome: ClaudeModeFindOutcome = .finished, story: [MakeItSeriesMoment]? = nil) {
         guard claudeMode.armed, claudeModeOn else { return }
         claudeMode.clock?.end(.find)
         let find = findTask
@@ -187,6 +187,8 @@ extension EditorModel {
             claudeMode.afterFind = nil
             guard claudeMode.armed, claudeModeOn, capabilities.edit else { return }
             switch outcome {
+            case .finished where story?.isEmpty == false:
+                startClaudeMode(story: story)
             case .finished where !suggestedClips.isEmpty:
                 claudeModeContinue()
             case .finished:
@@ -346,12 +348,12 @@ extension EditorModel {
             claudeMode.phase = .waiting
             clipError = nil
             claudeMode.clock?.begin(.find)
-            retryFindClips()
+            retryFindClips(storyCount: clipsAutopilot.count)
         }
     }
 
     /// Make top N postable with the per-video cap as its budget: the cap is the approval for paid voice and music.
-    private func startClaudeMode() {
+    private func startClaudeMode(story: [MakeItSeriesMoment]? = nil) {
         guard claudeMode.armed, makeIt.active == nil, capabilities.ai, capabilities.edit else { return }
         let settings = clipsAutopilot
         let budget = MakeItBudget(cap: Decimal(settings.capUSD))
@@ -360,7 +362,8 @@ extension EditorModel {
         claudeMode.budget = budget
         let clock = claudeMode.clock ?? ClaudeModeClock()
         claudeMode.clock = clock
-        makeTopPostable(settings.count, budget: budget, clock: clock)
+        if let story { makeStoryPostable(story, budget: budget, clock: clock) }
+        else { makeTopPostable(settings.count, budget: budget, clock: clock, only: nil) }
         claudeMode.clipIDs = makeIt.series
         guard !claudeMode.clipIDs.isEmpty else { claudeMode.phase = .blocked(.findAgain("Claude couldn't start on these clips.")); return }
         claudeMode.phase = .running

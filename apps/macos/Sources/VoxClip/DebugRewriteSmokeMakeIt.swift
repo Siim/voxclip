@@ -199,7 +199,7 @@ extension DebugRewriteSmoke.Harness {
         let ranked = editor.suggestedClips.prefix(3).map(\.id)
         let steps = editor.undoSteps
         try await act("click [✦ Make top 3 postable]", clicked: "makeTop") {
-            editor.makeTopPostable(3)
+            editor.makeTopPostable(3, budget: nil)
             await editor.makeIt.waitForQueue()
         }
         let runs = ranked.compactMap { editor.makeIt.run(for: $0) }
