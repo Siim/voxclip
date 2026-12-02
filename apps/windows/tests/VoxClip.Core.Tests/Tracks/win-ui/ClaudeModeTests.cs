@@ -444,8 +444,8 @@ public sealed class ClaudeModeTests
         Assert.Contains("catch (ClipAutopilotRequestBuilder.StorySelectionTooLongException)", selection);
         Assert.Contains("Long take: finding clips in parts", selection);
         Assert.Contains("authorize = _ => Task.FromResult(Current())", selection);
-        Assert.Contains("story?.Invoke(null)", find);
-        Assert.Contains("model.MakeFoundClipsPostable(count)", find);
+        Assert.Contains("story?.Invoke(null, added)", find);
+        Assert.Contains("model.MakeFoundClipsPostable(count, fallbackClipIds)", find);
     }
 
     [Fact]
@@ -455,6 +455,27 @@ public sealed class ClaudeModeTests
         var find = File.ReadAllText(Path.Combine(app, "Controls", "FindClipsJob.cs"));
         Assert.Contains("var selectedPreset = storyCount is null ? (ClipPreset)Math.Max(0, preset.SelectedIndex) : ClipPreset.Best;", find);
         Assert.Contains("var instruction = storyCount is null ? instructions.Text : \"\";", find);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LongTakesPlanOnlyNewSuggestions(bool hasNewSuggestions)
+    {
+        var (editor, _, stub) = Video();
+        editor.AddAiResult(Result([new AiClip("Older", "", 10, "w0", "w9")]));
+        IReadOnlyList<string> fallbackClipIds = hasNewSuggestions
+            ? editor.AddAiResult(Result([new AiClip("New", "", 8, "w20", "w29"), new AiClip("Newer", "", 9, "w40", "w49")]) with { Id = "r2" })
+            : [];
+
+        editor.ClaudeModeFindStarted(Task.FromResult<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)>((null, fallbackClipIds)));
+        await editor.ClaudeMode.WaitAsync();
+        await editor.MakeIt.WaitForSeriesAsync();
+
+        if (hasNewSuggestions)
+            Assert.Equal([new WordSpan(40, 49), new WordSpan(20, 29)], ((ClipAutopilotMode.Clips)Assert.Single(stub.Requests).Mode).Spans);
+        else
+            Assert.Empty(stub.Requests);
     }
 }
 #endif

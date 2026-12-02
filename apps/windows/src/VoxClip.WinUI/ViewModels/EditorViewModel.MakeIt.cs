@@ -211,15 +211,16 @@ public sealed partial class EditorViewModel
     /// <paramref name="budget"/> (the runs share it instead of each having its own cap) and its <paramref name="clock"/>, which times
     /// each clip's plan and apply (ai.md §16.12).</summary>
     public bool MakeTopPostable(int count = 3, MakeItBudget? budget = null, ClaudeModeClock? clock = null)
-        => MakeTopPostable(count, budget, clock, useFoundClips: false);
+        => MakeTopPostable(count, budget, clock, onlyClipIds: null);
 
-    internal bool MakeFoundClipsPostable(int count) => MakeTopPostable(count, null, null, useFoundClips: true);
+    internal bool MakeFoundClipsPostable(int count, IReadOnlyList<string> clipIds) => MakeTopPostable(count, null, null, clipIds);
 
-    private bool MakeTopPostable(int count, MakeItBudget? budget, ClaudeModeClock? clock, bool useFoundClips)
+    private bool MakeTopPostable(int count, MakeItBudget? budget, ClaudeModeClock? clock, IReadOnlyList<string>? onlyClipIds)
     {
         if (count <= 0 || !CanMakeTopPostable || MakeIt.Services is null || project.Transcript is not { } transcript) return false;
-        if (!useFoundClips && budget is null && clock is null && MakeIt.Services.FindStory is { } findStory) return findStory(count);
-        var ranked = RankedSuggestions.Where(clip => CanMakeItPostable(clip.Id)).Take(count).Select(clip => (Row: clip, Span: ClipSpan(clip.Id)))
+        if (onlyClipIds is null && budget is null && clock is null && MakeIt.Services.FindStory is { } findStory) return findStory(count);
+        var ranked = RankedSuggestions.Where(clip => (onlyClipIds?.Contains(clip.Id) ?? true) && CanMakeItPostable(clip.Id))
+            .Take(count).Select(clip => (Row: clip, Span: ClipSpan(clip.Id)))
             .Select(item => (item.Row.Id, Span: new WordSpan(item.Span!.Value.First, item.Span.Value.Last), item.Row)).ToArray();
         var moments = ranked.Select(item => (item.Id, ClipAutopilotMoment.Found(item.Span, item.Row.Title, item.Row.Reason, MakeIt.Score(item.Id)?.Score ?? item.Row.Score ?? 0) with
         {

@@ -96,11 +96,11 @@ public sealed partial class EditorViewModel
         try { await find; }
         catch (Exception exception) when (exception is not OutOfMemoryException) { }
         if (revision != ClaudeMode.FindRevision) return;
-        var storyFind = find as Task<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?>;
-        var story = storyFind is null ? null : storyFind.IsCompletedSuccessfully ? storyFind.Result : [];
+        var storyFind = find as Task<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)>;
+        var (story, fallbackClipIds) = storyFind is null ? (null, null) : storyFind.IsCompletedSuccessfully ? storyFind.Result : ([], null);
         ClaudeMode.Clock?.End(ClaudeModeStage.Find);
         var retry = false;
-        if (ClaudeModeOn && !isLeaving && ClaudeMode.Services is { } services && (story?.Count ?? SuggestedClips.Count) == 0 &&
+        if (ClaudeModeOn && !isLeaving && ClaudeMode.Services is { } services && (fallbackClipIds?.Count ?? story?.Count ?? SuggestedClips.Count) == 0 &&
             services.FindErrorKind?.Invoke() is LlmErrorKind.Network or LlmErrorKind.Timeout or LlmErrorKind.CliNetworkUnreachable &&
             ClaudeMode.FindRetries < ClipAutopilotService.ConnectorRetrySeconds.Count)
         {
@@ -110,19 +110,20 @@ public sealed partial class EditorViewModel
             retry = true;
         }
         ClaudeMode.FindPending = false;
-        await ClaudeModeContinueAsync(retry, story);
+        await ClaudeModeContinueAsync(retry, story, fallbackClipIds);
     }
 
     /// <summary>Goes as far as it can: starts the run when there are suggestions, starts Find Clips when it needs no approval, else
     /// says what blocks it.</summary>
     public Task ClaudeModeContinueAsync() => ClaudeModeContinueAsync(retry: false);
 
-    private async Task ClaudeModeContinueAsync(bool retry, IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? story = null)
+    private async Task ClaudeModeContinueAsync(bool retry, IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? story = null,
+        IReadOnlyList<string>? fallbackClipIds = null)
     {
         if (ClaudeMode.Services is not { } services || !ClaudeMode.Armed || !ClaudeModeOn || IsReadOnly || isLeaving || !HasTranscript) return;
         ClaudeMode.Clock?.End(ClaudeModeStage.Transcribe);
         if (ClaudeMode.FindPending || services.Finding()) { ClaudeMode.Phase = ClaudeModePhase.Waiting; MakeItNotify(); return; }
-        if (!retry && (story?.Count ?? SuggestedClips.Count) > 0) { StartClaudeMode(story); return; }
+        if (!retry && (fallbackClipIds?.Count ?? story?.Count ?? SuggestedClips.Count) > 0) { StartClaudeMode(story, fallbackClipIds); return; }
         if (!retry && (project.Ai.Results.Count > 0 || services.FindProblem() is not null || ClaudeMode.Searched))
         {
             var reason = services.FindProblem() ?? "Claude found no clip worth posting in this video.";
@@ -161,17 +162,20 @@ public sealed partial class EditorViewModel
     }
 
     /// <summary>Make top N postable with the per-video cap as its budget: the cap is the approval for paid voice.</summary>
-    private void StartClaudeMode(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? story)
+    private void StartClaudeMode(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? story, IReadOnlyList<string>? fallbackClipIds)
     {
         if (!ClaudeMode.Armed || MakeIt.Active is not null) return;
         var settings = ClipsAutopilot;
         var budget = new MakeItBudget(settings.CapUsd);
         // The card follows the pool from the first ask: a plan that is ready at once may reach the cap before the run returns.
         budget.Changed += (_, _) => MakeItNotify();
-        ClaudeMode.Found = story?.Count ?? SuggestedClips.Count;
+        ClaudeMode.Found = fallbackClipIds?.Count ?? story?.Count ?? SuggestedClips.Count;
         ClaudeMode.Budget = budget;
         ClaudeMode.Clock ??= new();
-        if (!(story is null ? MakeTopPostable(settings.Count, budget, ClaudeMode.Clock) : MakeStoryPostable(story, budget, ClaudeMode.Clock)))
+        var started = story is null
+            ? MakeTopPostable(settings.Count, budget, ClaudeMode.Clock, fallbackClipIds)
+            : MakeStoryPostable(story, budget, ClaudeMode.Clock);
+        if (!started)
         {
             Block(new ClaudeModeBlocker.FindAgain("Claude couldn't start on these clips."));
             return;
