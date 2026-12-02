@@ -153,7 +153,8 @@ public sealed partial class EditorPage : Page
         ViewModel.TimelineRangePlayRequested += (_, range) => _ = RunAsync(() => PlayTimelineRangeAsync(range), "Preview");
         Timeline.OpenMusicRequested += (_, _) =>
         {
-            ShowCaptions();
+            if (Viewer.IsChecked != true) SetViewerVisible(true);
+            rightContent?.ShowMusic();
             timelineMusicSection?.FocusSearch();
         };
         ViewModel.PropertyChanged += (_, args) =>
@@ -197,10 +198,9 @@ public sealed partial class EditorPage : Page
         if (!demo)
         {
             timelineMusicSection = new(ViewModel, () => WinRT.Interop.WindowNative.GetWindowHandle(owner));
-            captions.AddMusic(timelineMusicSection);
         }
         captions.FitChanged += (_, _) => SizeStage();
-        rightContent = new(captions);
+        rightContent = new(captions, timelineMusicSection);
         CaptionsHost.Children.Add(rightContent);
         InitializeIntegratedEditor();
         InitializeMakeIt();
