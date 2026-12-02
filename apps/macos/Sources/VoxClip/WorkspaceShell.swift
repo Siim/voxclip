@@ -46,6 +46,7 @@ enum SidebarItem: Hashable {
     }
     static let explorerRange = Double(VCTokens.sizeSidebarMin)...Double(VCTokens.sizeSidebarMax)
     static let rightRange = Double(VCTokens.sizeRightColumnMin)...Double(VCTokens.sizeRightColumnMax)
+    static let chatWideBreakpoint = 1200.0
     static let timelineDefault = 346.0
     static let timelineCompactDefault = 300.0
     static let timelineRange = Double(ShellMetrics.timelineMinimum)...640.0
@@ -73,14 +74,17 @@ enum SidebarItem: Hashable {
     }
     /// The Explorer pane's width: where the user last dragged its divider, else 224.
     var explorerWidth: Double { app.number(Self.explorerWidthKey, fallback: Double(VCTokens.sizeSidebarIdeal)).clamped(to: Self.explorerRange) }
+    private var narrowChatWidth: Double? { windowWidth < Self.chatWideBreakpoint && prefersChatWidth() ? 360 : nil }
+    var rightMinimumWidth: Double { narrowChatWidth ?? Self.rightRange.lowerBound }
+
     /// The right column's width: where the user last dragged its divider, else its starting
     /// width for this window. Either is narrowed so the editor keeps its minimum beside the
     /// Explorer while it shows; a wider window gives a dragged width back.
     var rightWidth: Double {
+        if let narrowChatWidth { return narrowChatWidth }
         let explorer = explorerVisible ? explorerWidth : 0
         if prefersChatWidth() {
-            if windowWidth < 1200 { return 360 }
-            let width = app.number(Self.rightWidthKey, fallback: 380).clamped(to: 360...Self.rightRange.upperBound)
+            let width = app.number(Self.rightWidthKey, fallback: 380).clamped(to: Self.rightRange)
             return min(width, max(380, windowWidth - explorer - 600))
         }
         let startingWidth = Self.rightColumnWidth(windowWidth: windowWidth, explorer: explorer)
@@ -176,7 +180,7 @@ enum SidebarItem: Hashable {
     static let rightCollapseWidth = minimumTranscriptPane + WorkspaceLayout.rightRange.lowerBound
     /// Below this window width the Explorer collapses to its overlay: the Explorer's width
     /// beside both minimums, 1,128 with a 224 Explorer.
-    var explorerCollapseWidth: Double { layout.prefersChatWidth() ? 1200 : layout.explorerWidth + Self.rightCollapseWidth }
+    var explorerCollapseWidth: Double { layout.prefersChatWidth() ? WorkspaceLayout.chatWideBreakpoint : layout.explorerWidth + Self.rightCollapseWidth }
     var rightColumnCollapseWidth: Double { layout.prefersChatWidth() ? 0 : Self.rightCollapseWidth }
     var compactChat: Bool { layout.rightVisible && layout.prefersChatWidth() && windowWidth < 1040 }
     /// The widest the Explorer's divider can be dragged in this window: the room left beside

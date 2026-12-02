@@ -1168,7 +1168,7 @@ struct EditorShellState: Equatable {
         let dockedSidebar = layout.explorerVisible ? layout.explorerWidth : 0
         let available = CGFloat(layout.windowWidth - dockedSidebar - layout.rightWidth) - columns.divider.dividerThickness
         editorItem.minimumThickness = layout.prefersChatWidth() ? min(legacyMinimum, max(0, available)) : legacyMinimum
-        rightItem.minimumThickness = CGFloat(layout.prefersChatWidth() ? 360 : WorkspaceLayout.rightRange.lowerBound)
+        rightItem.minimumThickness = CGFloat(layout.rightMinimumWidth)
         top?.overlayWidth = CGFloat(layout.rightWidth)
         schedulePlacement()
     }

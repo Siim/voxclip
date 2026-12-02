@@ -222,6 +222,25 @@ private final class FullScreenStandIn: NSWindow {
         #expect(titleRow.leadingInset == ShellMetrics.windowButtons)
     }
 
+    @Test func wideChatColumnHonorsTheFullDraggedWidthRange() async throws {
+        let (shell, controller, window) = try await openShell(width: 1600)
+        defer { controller.tearDown(); shell.editor?.close(); _ = window }
+        let work = try #require(controller.editorWork)
+        #expect(shell.layout.rightWidth == 380)
+        #expect(work.rightItem.minimumThickness == 300)
+        #expect(work.rightItem.maximumThickness == 560)
+        for width in [300.0, 330, 359, 560] {
+            shell.layout.rememberRightWidth(width)
+            let fitted = shell.layout.rightWidth
+            #expect(fitted == width)
+        }
+        shell.layout.rememberRightWidth(330)
+        shell.windowWidth = 1199
+        #expect(shell.layout.rightWidth == 360)
+        shell.windowWidth = 1600
+        #expect(shell.layout.rightWidth == 330)
+    }
+
     @Test func chatColumnAndTranscriptFitTheNarrowestWindow() async throws {
         let (shell, controller, window) = try await openShell(width: 960)
         defer { controller.tearDown(); shell.editor?.close(); _ = window }
