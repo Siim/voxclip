@@ -138,6 +138,31 @@ import VoxClipTestSupport
         #expect(chat.proposalBar == nil)
     }
 
+    @Test func proposalBarStepsAcrossPendingTurnsButUndoesNewest() async throws {
+        let editor = try open(ScriptedConnector(replies: [
+            reply([proposal("First", word: 14)]), reply([proposal("Second", word: 9)])
+        ]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make the first clip")
+        await chat.send("Make a separate second clip")
+        let pending = chat.turns.filter(\.isPending)
+        #expect(pending.map { $0.changes.count } == [1, 1])
+        let older = try #require(pending.first)
+        let newer = try #require(pending.last)
+        #expect(chat.proposalBar?.countLabel == "Change 2 of 2")
+        #expect(chat.proposalBar?.previousReason == nil)
+        chat.stepProposal(-1)
+        #expect(chat.proposalBar?.countLabel == "Change 1 of 2")
+        #expect(chat.proposalCursor?.turnID == older.id)
+        #expect(chat.proposalBar?.nextReason == nil)
+        chat.stepProposal(1)
+        #expect(chat.proposalCursor?.turnID == newer.id)
+        chat.stepProposal(-1)
+        chat.undoProposal()
+        #expect(chat.turns.filter(\.isPending).map(\.id) == [older.id])
+    }
+
     @Test func proposalBarUndoDropsThePendingTurn() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
         defer { editor.close() }

@@ -33,15 +33,20 @@ struct ProposalBarState: Equatable {
 
 extension AgentChatViewModel {
     private var newestProposal: AgentTurn? { turns.last(where: \.isPending) }
-    private var proposalIndex: Int {
-        guard let turn = newestProposal, proposalCursor?.turnID == turn.id else { return 0 }
-        return turn.changes.firstIndex { $0.id == proposalCursor?.changeID } ?? 0
+    private var proposalChanges: [(turnID: String, change: AgentChange)] {
+        turns.filter(\.isPending).flatMap { turn in turn.changes.map { (turn.id, $0) } }
+    }
+
+    private func proposalIndex(in changes: [(turnID: String, change: AgentChange)]) -> Int {
+        changes.firstIndex { $0.turnID == proposalCursor?.turnID && $0.change.id == proposalCursor?.changeID }
+            ?? changes.firstIndex { $0.turnID == changes.last?.turnID } ?? 0
     }
 
     var proposalBar: ProposalBarState? {
-        guard let turn = newestProposal, !turn.changes.isEmpty else { return nil }
-        let label = turn.summary.isEmpty ? turn.changes[0].label : turn.summary
-        return ProposalBarState(title: label, index: proposalIndex, changeCount: turn.changes.count, turnCount: pendingCount)
+        let changes = proposalChanges
+        guard let turn = newestProposal, let last = changes.last else { return nil }
+        let label = turn.summary.isEmpty ? (turn.changes.first?.label ?? last.change.label) : turn.summary
+        return ProposalBarState(title: label, index: proposalIndex(in: changes), changeCount: changes.count, turnCount: pendingCount)
     }
 
     var proposalKeepReason: String? {
@@ -65,9 +70,11 @@ extension AgentChatViewModel {
     }
 
     func stepProposal(_ offset: Int) {
-        guard let turn = newestProposal, turn.changes.indices.contains(proposalIndex + offset) else { return }
-        let change = turn.changes[proposalIndex + offset]
-        proposalCursor = ProposalCursor(turnID: turn.id, changeID: change.id)
+        let changes = proposalChanges
+        let index = proposalIndex(in: changes) + offset
+        guard changes.indices.contains(index) else { return }
+        let (turnID, change) = changes[index]
+        proposalCursor = ProposalCursor(turnID: turnID, changeID: change.id)
         let project = editor.project
         let scope = clip(for: change)?.id
             ?? project.music.first { change.touches("/music", id: $0.id) }?.clipId
