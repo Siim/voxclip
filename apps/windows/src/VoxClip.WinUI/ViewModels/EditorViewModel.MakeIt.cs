@@ -113,6 +113,8 @@ public sealed partial class EditorViewModel
         CaptionDrag.Cancel();
         if (!joinsEarlierUndo) PushHistory(name);
         var modifiedAt = now();
+        if (next.AgentThread is not null && ReferenceEquals(project.AgentThread, next.AgentThread))
+            next = AgentTurns.LogHandEdit(project, next, name, next.Edits.ActiveClipId ?? "Full Take", modifiedAt);
         state = nextState;
         project = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
         Refresh();

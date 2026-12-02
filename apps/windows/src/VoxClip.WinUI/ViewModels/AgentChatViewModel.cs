@@ -1,0 +1,245 @@
+using System.Globalization;
+using CommunityToolkit.Mvvm.ComponentModel;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
+using Status = VoxClip.Core.Services.LLM.AgentChatSession.SessionStatus;
+
+namespace VoxClip.App.ViewModels;
+
+internal enum AgentChatSteps { Show, HideSuccessful, Hide }
+
+internal sealed record AgentChatNotice(string Text, string? Action = null);
+internal sealed record AgentChatOfferRow(AgentOffer Offer, string Label, string? Reason);
+internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collapsed, IReadOnlyList<AgentStep> VisibleSteps,
+    IReadOnlyList<AgentStep> FoldedSteps, string? FoldedStepsLabel, IReadOnlyList<AgentChatOfferRow> Offers)
+{
+    internal string Title => $"Turn {Number} · {(Turn.Summary.Length == 0 ? "Working…" : Turn.Summary)}";
+    internal string State => Turn.State switch
+    {
+        AgentTurnState.Partial => "partly undone",
+        AgentTurnState.Stopped when Turn.IsPending => "pending",
+        _ => Turn.State.ToString().ToLowerInvariant(),
+    };
+
+    internal string Agent => Turn.Connector is "codex" or "openai" ? "Codex" : "Claude";
+}
+
+internal sealed class AgentChatViewModel : ObservableObject
+{
+    private readonly Func<Project> project;
+    private readonly Func<Project, string, bool> replaceProject;
+    private readonly Func<string?> editReason;
+    private readonly Func<AgentOffer, string?> offerReason;
+    private readonly Func<AgentOffer, CancellationToken, Task>? openOffer;
+    private readonly Func<AgentSuggestions.Transcription?> transcribing;
+    private readonly Func<int> duration;
+    private readonly Func<(decimal Left, decimal Cap)?> cap;
+    private AgentChatSession? session;
+    private Project? presentedProject;
+    private AgentRequest? lastRequest;
+    private AgentChatNotice? localNotice;
+    private AgentChatSteps steps = AgentChatSteps.HideSuccessful;
+    private bool buying;
+
+    internal AgentChatViewModel(Func<Project> project, Func<Project, string, bool> replaceProject,
+        Func<string?>? editReason = null, Func<AgentOffer, string?>? offerReason = null,
+        Func<AgentOffer, CancellationToken, Task>? openOffer = null, Func<int>? duration = null,
+        Func<AgentSuggestions.Transcription?>? transcribing = null, Func<(decimal Left, decimal Cap)?>? cap = null)
+    {
+        this.project = project;
+        this.replaceProject = replaceProject;
+        this.editReason = editReason ?? (() => null);
+        this.offerReason = offerReason ?? (_ => null);
+        this.openOffer = openOffer;
+        this.duration = duration ?? (() => 0);
+        this.transcribing = transcribing ?? (() => null);
+        this.cap = cap ?? (() => null);
+        Refresh();
+    }
+
+    internal AgentChatSteps Steps
+    {
+        get => steps;
+        set { if (SetProperty(ref steps, value)) Refresh(); }
+    }
+
+    internal AgentChatSession? Session => session;
+    internal IReadOnlyList<AgentChatTurnRow> Turns { get; private set; } = [];
+    internal IReadOnlyList<AgentSuggestions.Chip> Chips { get; private set; } = [];
+    internal AgentChatNotice? Notice { get; private set; }
+    internal AgentChatSession.Question? Question => (session?.Status as Status.Waiting)?.Question;
+    internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
+    internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
+    internal bool IsRunning => session?.Status is Status.Running;
+    internal string? EditReason => editReason() ?? (IsRunning ? "Stop the running turn to change this proposal." : null);
+    internal event EventHandler? Changed;
+
+    internal void AttachSession(AgentChatSession next)
+    {
+        if (session is not null) session.OnChange = null;
+        session = next;
+        session.UpdateProject(project());
+        session.OnChange = SessionChanged;
+        Refresh();
+    }
+
+    internal void UpdateProject()
+    {
+        var current = project();
+        if (ReferenceEquals(current, presentedProject)) return;
+        session?.UpdateProject(current);
+        Refresh();
+    }
+
+    private void SessionChanged()
+    {
+        if (session is not { } current) return;
+        var next = current.Project;
+        if (!ReferenceEquals(next, project()))
+        {
+            replaceProject(next, "Chat proposal");
+            current.UpdateProject(project());
+        }
+        Refresh();
+    }
+
+    internal void Refresh()
+    {
+        var current = project();
+        presentedProject = current;
+        var turns = current.AgentThread?.Turns ?? [];
+        Turns = turns.Select((turn, index) => Present(turn, index, turns.Count)).ToArray();
+        Chips = AgentSuggestions.Chips(new(current, duration(), Transcribing: transcribing(), Next: session?.Next));
+        Notice = localNotice ?? (session?.Status switch
+        {
+            Status.Running progress when progress.Progress.Length > 0 => new(progress.Progress),
+            Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue"),
+            Status.Stopped => new("Stopped. What Claude proposed is pending."),
+            Status.Failed failure => new(failure.Message.Replace("claude-code", "Claude Code", StringComparison.Ordinal)
+                .Replace("codex", "Codex", StringComparison.Ordinal), "Try Again"),
+            Status.ModelUnavailable failure => new($"{failure.Model} isn't available. Pick another in the agent menu. Your project and paid output are intact.", "AI Settings…"),
+            Status.Unavailable unavailable => new(ConnectorReason(unavailable.Availability), "AI Settings…"),
+            null when turns.LastOrDefault()?.State == AgentTurnState.Stopped => new("Stopped when VoxClip quit. What it proposed is still pending."),
+            _ => null,
+        });
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private AgentChatTurnRow Present(AgentTurn turn, int index, int count)
+    {
+        var visible = steps == AgentChatSteps.Show ? turn.Steps : turn.Steps.Where(step => !step.Ok).ToArray();
+        var folded = steps == AgentChatSteps.HideSuccessful ? turn.Steps.Where(step => step.Ok).ToArray() : [];
+        var label = folded.Length == 0 ? null : $"{folded.Length} {(folded.Length == 1 ? "step" : "steps")} · {folded.Sum(step => (long)step.Ms) / 1000d:0.#} s";
+        var collapsed = index < count - 1 && !turn.IsPending && turn.Steps.All(step => step.Ok) && turn.Offers.All(offer => offer.State != AgentOfferState.Offered);
+        return new(turn, index + 1, collapsed, visible, folded, label, turn.Offers.Select(PresentOffer).ToArray());
+    }
+
+    private AgentChatOfferRow PresentOffer(AgentOffer offer)
+    {
+        var budget = cap();
+        var label = $"{offer.Label} · ${offer.QuoteUSD}" + (budget is { } funds ? $" · {Dollars(funds.Left)} left" : "");
+        var reason = offer.State != AgentOfferState.Offered ? offer.State.ToString() :
+            EditReason ?? (buying ? "Finish the current offer first." : null) ??
+            (offer.Target is not { } target || !project().Edits.Clips.Any(clip => clip.Id == target) ? "The clip for this offer isn't here anymore." : null) ??
+            (openOffer is null ? "This purchase isn't available here." : offerReason(offer));
+        if (reason is null && budget is { } available && decimal.TryParse(offer.QuoteUSD, NumberStyles.Number, CultureInfo.InvariantCulture, out var quote) && quote > available.Left)
+            reason = $"{Dollars(available.Left)} is left of this video's {Dollars(available.Cap)} cap. The free track stays.";
+        return new(offer, label, reason);
+    }
+
+    internal async Task BuyAsync(AgentOffer offer, CancellationToken ct = default)
+    {
+        var current = project().AgentThread?.Turns.SelectMany(turn => turn.Offers).FirstOrDefault(candidate => candidate.Id == offer.Id);
+        if (current != offer || PresentOffer(offer).Reason is not null || openOffer is null) return;
+        buying = true;
+        localNotice = null;
+        Refresh();
+        try { await openOffer(current, ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception) { localNotice = new("Couldn't open the offer. Your project and paid output are intact."); }
+        finally { buying = false; Refresh(); }
+    }
+
+    internal void SetNotice(string? text, string? action = null)
+    {
+        localNotice = text is null ? null : new(text, action);
+        Refresh();
+    }
+
+    internal Task SendAsync(string text, CancellationToken ct = default)
+    {
+        if (session is null || string.IsNullOrWhiteSpace(text)) return Task.CompletedTask;
+        localNotice = null;
+        lastRequest = new(text, []);
+        return session.SendAsync(lastRequest, ct);
+    }
+
+    internal Task RetryAsync(CancellationToken ct) => session is { } active && lastRequest is { } request
+        ? active.SendAsync(request, ct) : Task.CompletedTask;
+    internal Task ContinueAsync(CancellationToken ct) => session?.ResumeAsync(ct: ct) ?? Task.CompletedTask;
+    internal Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct) =>
+        session?.RespondAsync(approval, allow, ct) ?? Task.CompletedTask;
+
+    internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId));
+    internal void KeepAll() => Edit("Keep all turns", AgentTurns.KeepAll);
+    internal void Undo(string turnId, string? changeId = null, bool confirmed = false) => Edit("Undo turn change",
+        current => AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turnId, changeId), confirmed));
+    internal void Redo(string turnId, string changeId) => Edit("Redo turn change", current => AgentTurns.Redo(current, turnId, changeId));
+
+    internal void UndoAll() => Edit("Undo all turns", current =>
+    {
+        foreach (var turn in (current.AgentThread?.Turns ?? []).Reverse())
+        {
+            if (!turn.IsPending) continue;
+            var live = current.AgentThread!.Turns.First(item => item.Id == turn.Id);
+            if (live.IsPending) current = AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turn.Id));
+        }
+        return current;
+    });
+
+    internal (string Label, string? Reason, bool Confirmed) UndoAction(string turnId, string? changeId = null)
+    {
+        var label = changeId is null ? "Undo" : "✕";
+        if (EditReason is { } idleReason) return (label, idleReason, false);
+        try
+        {
+            var plan = AgentTurns.PlanUndo(project(), turnId, changeId);
+            return plan.RequiresConfirmation ? ("Undo Both", null, true) : (label, null, false);
+        }
+        catch (AgentTurnException error) { return (label, UndoReason(error), false); }
+    }
+
+    private void Edit(string name, Func<Project, Project> edit)
+    {
+        if (EditReason is not null) return;
+        try
+        {
+            var current = project();
+            var next = edit(current);
+            if (!ReferenceEquals(next, current) && replaceProject(next, name)) session?.UpdateProject(project());
+            localNotice = null;
+        }
+        catch (AgentTurnException error) { localNotice = new(UndoReason(error)); }
+        Refresh();
+    }
+
+    private static string UndoReason(AgentTurnException error) => error.Error switch
+    {
+        AgentTurnError.Unavailable => AgentTurns.PrunedReason,
+        AgentTurnError.ConfirmationRequired or AgentTurnError.Conflict => "You changed this after Claude did. Undo Both takes back Claude's change and yours.",
+        _ => "This chat change can't be undone. Your edits are safe.",
+    };
+
+    private static string Dollars(decimal amount) => "$" + amount.ToString("0.00", CultureInfo.InvariantCulture);
+
+    private static string ConnectorReason(ConnectorStatus availability) => availability switch
+    {
+        ConnectorStatus.CliMissing => "The connector isn't installed. Set it up, or switch agents.",
+        ConnectorStatus.CliSignedOut => "The connector is signed out. Sign in, or switch agents.",
+        ConnectorStatus.CliTooOld old => $"The connector ({old.Version}) can't use VoxClip's chat tools. Update it, or switch agents.",
+        ConnectorStatus.NeedsKey => "Add a key in Settings › AI, or switch agents.",
+        ConnectorStatus.Unavailable unavailable => unavailable.Reason,
+        _ => "The connector isn't ready. Choose another in Settings › AI.",
+    };
+}
