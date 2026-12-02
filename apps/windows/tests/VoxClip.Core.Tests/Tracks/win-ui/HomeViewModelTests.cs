@@ -306,6 +306,25 @@ public sealed class HomeViewModelTests
         Assert.Equal(expected, RecentProject.When(now.AddDays(-daysAgo), now));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RecentTitleLoadsRefilterStartScreen(bool sortByName)
+    {
+        var home = new HomeViewModel();
+        foreach (var title in new[] { "Alpha", "Bravo", "Charlie", "Delta" })
+            home.RecentProjects.Add(new RecentProject($"{title}.voxclip", title));
+        var recent = new RecentProject("Zulu.voxclip", "Zulu");
+        home.RecentProjects.Add(recent);
+        if (sortByName) home.Sort = RecentSort.Name;
+        else home.Query = "vark";
+        Assert.DoesNotContain(recent, home.Shown);
+
+        recent.Load(Fixture("interview-take.voxclip") with { Title = "Aardvark" }, false, Now);
+
+        Assert.Equal(sortByName ? ["Aardvark", "Alpha", "Bravo", "Charlie"] : new[] { "Aardvark" }, home.Shown.Select(project => project.Title));
+    }
+
     [Fact]
     public void StartScreenCapsRecentsAfterSearchingAndSorting()
     {

@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Globalization;
 using CommunityToolkit.Mvvm.ComponentModel;
 using VoxClip.App.Services;
@@ -110,7 +111,26 @@ public sealed class HomeViewModel : ObservableObject
     public string NoMatch => HasProjects && Shown.Count == 0 && Query.Trim().Length > 0 ? $"No projects match “{Query.Trim()}”." : "";
     public bool HasNoMatch => NoMatch.Length > 0;
 
-    public HomeViewModel() => RecentProjects.CollectionChanged += (_, _) => Filter();
+    private readonly HashSet<RecentProject> observedProjects = [];
+
+    public HomeViewModel() => RecentProjects.CollectionChanged += (_, _) => UpdateRecentProjects();
+
+    private void UpdateRecentProjects()
+    {
+        foreach (var row in observedProjects.Except(RecentProjects).ToArray())
+        {
+            row.PropertyChanged -= RecentProjectChanged;
+            observedProjects.Remove(row);
+        }
+        foreach (var row in RecentProjects)
+            if (observedProjects.Add(row)) row.PropertyChanged += RecentProjectChanged;
+        Filter();
+    }
+
+    private void RecentProjectChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(RecentProject.Title)) Filter();
+    }
 
     /// <summary>Rebuild <see cref="Shown"/> with minimal moves, so focus and the GridView's containers survive typing.</summary>
     public void Filter()
@@ -256,8 +276,7 @@ public sealed class RecentProject(string path, string name) : ObservableObject
         missing = missingVideo;
         audioOnly = project.Media.Source.Video is null;
         card = captionCard;
-        title = string.IsNullOrWhiteSpace(project.Title) ? Name : project.Title.Trim();
-        OnPropertyChanged(nameof(Title));
+        SetProperty(ref title, string.IsNullOrWhiteSpace(project.Title) ? Name : project.Title.Trim(), nameof(Title));
         OnPropertyChanged(nameof(IsLoaded));
         OnPropertyChanged(nameof(Unreadable));
         Changed();
