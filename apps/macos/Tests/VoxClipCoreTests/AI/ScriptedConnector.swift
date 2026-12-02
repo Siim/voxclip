@@ -7,12 +7,15 @@ actor ScriptedConnector: LLMConnector {
     nonisolated let id: ConnectorID
     nonisolated let authMethod: String?
     private var script: [Reply]
+    private let availability: @Sendable () async -> ConnectorStatus
     private(set) var requests: [LLMRequest] = []
 
-    init(id: ConnectorID = .claudeCode, authMethod: String? = "plan", script: [Reply]) {
+    init(id: ConnectorID = .claudeCode, authMethod: String? = "plan", script: [Reply],
+         availability: @escaping @Sendable () async -> ConnectorStatus = { .ready }) {
         self.id = id
         self.authMethod = authMethod
         self.script = script
+        self.availability = availability
     }
 
     init(id: ConnectorID = .claudeCode, authMethod: String? = "plan", replies: [JSONValue]) {
@@ -25,7 +28,7 @@ actor ScriptedConnector: LLMConnector {
         script.append { _, model in RawCompletion(object: reply, model: model, stop: .complete) }
     }
 
-    func status() -> ConnectorStatus { .ready }
+    func status() async -> ConnectorStatus { await availability() }
     func knownCLIAuthMethod() -> String? { authMethod }
     func models(refresh: Bool) -> [LLMModel] { [] }
     func contextTokens(model: String) -> Int? { nil }

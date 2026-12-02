@@ -2,6 +2,31 @@ import Testing
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatConsentTests {
+    @Test func stopDuringPreflightDropsTheStoppedRequest() async throws {
+        let (entered, signalEntered) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let connector = ScriptedConnector(script: [], availability: {
+            signalEntered.yield(())
+            for await _ in released { break }
+            return .ready
+        })
+        let done: JSONValue = .object(["say": .string("Ready"), "done": .bool(true), "calls": .array([])])
+        await connector.append(done)
+        await connector.append(done)
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector, model: "fixture")
+        let sending = Task { await session.send(.init(text: "Cancelled request")) }
+        for await _ in entered { break }
+        session.stop()
+        release.finish()
+        await sending.value
+        #expect(session.status == .stopped)
+        #expect(await connector.requests.isEmpty)
+        await session.send(.init(text: "New request"))
+        #expect(await connector.requests.count == 1)
+        #expect(session.project.agentThread?.turns.map(\.request.text) == ["New request"])
+    }
+
     @Test(arguments: [ConnectorID.openai, .anthropic, .claudeCode])
     func keySendsAskOnceWithoutStartingTheFirstRequest(_ id: ConnectorID) async throws {
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))

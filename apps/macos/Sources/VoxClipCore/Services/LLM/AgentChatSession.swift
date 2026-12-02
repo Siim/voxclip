@@ -147,12 +147,18 @@ import Foundation
             if case .question = status { break }
             if case .approvalRequired = status { break }
             suspended = nil; stopping = false
-            if let blocker = await preflight() {
+            let blocker = await preflight()
+            if stopping || Task.isCancelled {
+                queue.removeFirst()
+                steering.removeAll()
+                setStatus(.stopped)
+                break
+            }
+            if let blocker {
                 if case .approvalRequired = blocker {} else { queue.removeFirst() }
                 setStatus(blocker)
                 break
             }
-            if stopping || Task.isCancelled { break }
             let request = queue.removeFirst()
             let turns = project.agentThread?.turns ?? []
             let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
