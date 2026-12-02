@@ -546,6 +546,7 @@ struct EditorRenderSnapshot {
         }
     }
     private(set) var findingSince: Date?
+    private(set) var findProgressLine = "Finding clips…"
     var exportProgress: ExportProgress?
     var exports: [ExportResult] = []
     /// Each exported target's share disclosure line (voice-lab.md §11.3), keyed like `ExportLedger.targetID`.
@@ -2204,7 +2205,7 @@ extension EditorModel {
         let cuts = Set(project.edits.cutWordIds)
         let selectedModel = app.string("llm.model.\(provider.id)", fallback: provider.defaultModel ?? "")
         let selectedSignature = rewriteConnectorSignature
-        let selectedPreset = storyCount == nil ? (requestedPreset ?? preset) : .best
+        let selectedPreset = requestedPreset ?? preset
         let instructions = requestedInstruction ?? instruction
         let comparisonClock = selectedPreset == .bestTakes ? recordingClock : nil
         let comparison = comparisonClock.flatMap(RecordingProposalContext.init(clock:))
@@ -2229,9 +2230,12 @@ extension EditorModel {
                 var picked: [MakeItSeriesMoment]?
                 defer {
                     finding = false
+                    findProgressLine = "Finding clips…"
                     runs.release(lease)
                     if postAfterFind, !Task.isCancelled, let picked {
                         makeStoryPostable(picked)
+                    } else if postAfterFind, !Task.isCancelled, let storyCount, case .finished = outcome, clipError == nil {
+                        makeTopPostable(storyCount, budget: nil)
                     } else {
                         claudeModeFindEnded(outcome, story: picked)
                     }
@@ -2256,38 +2260,43 @@ extension EditorModel {
                     announce("Finding clips")
                     let catalog = LLMCatalog(document: try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.root.appendingPathComponent("catalog/llm-providers.json"))))
                     if let storyCount {
-                        let service = ClipAutopilotService(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
-                        var input = makeStoryRequest(transcript)
-                        let selection = try await service.pickMoments(input, connector: connector, model: selectedModel)
-                        var moments = selection.result.series.moments
-                        var answeredModel = selection.result.model, usedFallback = selection.result.usedFallback
-                        var digest = selection.inputSHA256
-                        if let draft {
-                            claudeMode.clock?.end(.find)
-                            await draft.work.value
-                            try Task.checkCancellation()
-                            guard claudeModeWaitsForTranscript, let confirmed = draft.request.confirmedTranscript, project.transcript == confirmed,
-                                  project.edits.corrections == corrections, Set(project.edits.cutWordIds) == cuts,
-                                  rewriteConnectorSignature == selectedSignature else { return }
-                            input.transcript = confirmed
-                            let remapped = Self.remapStoryMoments(moments, from: transcript, to: confirmed)
-                            let object = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(["clips": remapped]))
-                            moments = try await ClipAutopilotValidator.moments(object, context: service.context(input)).moments
-                            if moments.isEmpty {
-                                guard canSearchClaudeDraft(provider) else { outcome = .needsApproval; return }
-                                claudeMode.clock?.begin(.find)
-                                let retry = try await service.pickMoments(input, connector: connector, model: selectedModel)
-                                moments = retry.result.series.moments; answeredModel = retry.result.model
-                                usedFallback = retry.result.usedFallback; digest = retry.inputSHA256
+                        do {
+                            let service = ClipAutopilotService(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
+                            var input = makeStoryRequest(transcript)
+                            let selection = try await service.pickMoments(input, connector: connector, model: selectedModel)
+                            var moments = selection.result.series.moments
+                            var answeredModel = selection.result.model, usedFallback = selection.result.usedFallback
+                            var digest = selection.inputSHA256
+                            if let draft {
+                                claudeMode.clock?.end(.find)
+                                await draft.work.value
+                                try Task.checkCancellation()
+                                guard claudeModeWaitsForTranscript, let confirmed = draft.request.confirmedTranscript, project.transcript == confirmed,
+                                      project.edits.corrections == corrections, Set(project.edits.cutWordIds) == cuts,
+                                      rewriteConnectorSignature == selectedSignature else { return }
+                                input.transcript = confirmed
+                                let remapped = Self.remapStoryMoments(moments, from: transcript, to: confirmed)
+                                let object = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(["clips": remapped]))
+                                moments = try await ClipAutopilotValidator.moments(object, context: service.context(input)).moments
+                                if moments.isEmpty {
+                                    guard canSearchClaudeDraft(provider) else { outcome = .needsApproval; return }
+                                    claudeMode.clock?.begin(.find)
+                                    let retry = try await service.pickMoments(input, connector: connector, model: selectedModel)
+                                    moments = retry.result.series.moments; answeredModel = retry.result.model
+                                    usedFallback = retry.result.usedFallback; digest = retry.inputSHA256
+                                }
                             }
+                            try Task.checkCancellation()
+                            guard project.transcript == input.transcript, project.edits.corrections == corrections,
+                                  Set(project.edits.cutWordIds) == cuts, rewriteConnectorSignature == selectedSignature else { return }
+                            outcome = .finished
+                            picked = installStoryMoments(Array(moments.prefix(storyCount)), transcript: input.transcript, provider: provider,
+                                                         model: answeredModel, selectedModel: selectedModel, digest: digest, usedFallback: usedFallback)
+                            return
+                        } catch ClipAutopilotRequestBuilder.StorySelectionError.transcriptTooLong {
+                            findProgressLine = "Long take: finding clips in parts"
+                            announce(findProgressLine)
                         }
-                        try Task.checkCancellation()
-                        guard project.transcript == input.transcript, project.edits.corrections == corrections,
-                              Set(project.edits.cutWordIds) == cuts, rewriteConnectorSignature == selectedSignature else { return }
-                        outcome = .finished
-                        picked = installStoryMoments(Array(moments.prefix(storyCount)), transcript: input.transcript, provider: provider,
-                                                     model: answeredModel, selectedModel: selectedModel, digest: digest, usedFallback: usedFallback)
-                        return
                     }
                     let finder = ClipFinder(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
                     let presets = try await finder.presets()

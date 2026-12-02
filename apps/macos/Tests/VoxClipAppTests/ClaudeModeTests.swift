@@ -14,8 +14,12 @@ private actor StoryDropConnector: LLMConnector {
     static let stretch = [100...129]
     private(set) var requests: [LLMRequest] = []
     private var failSelection: Bool
+    private let windowClips: [ClosedRange<Int>]
 
-    init(failSelection: Bool = false) { self.failSelection = failSelection }
+    init(failSelection: Bool = false, windowClips: [ClosedRange<Int>] = []) {
+        self.failSelection = failSelection
+        self.windowClips = windowClips
+    }
 
     func status() -> ConnectorStatus { .ready }
     func knownCLIAuthMethod() async -> String? { "claude.ai" }
@@ -24,6 +28,14 @@ private actor StoryDropConnector: LLMConnector {
 
     func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
         requests.append(request)
+        if request.schemaName == "clips", !windowClips.isEmpty {
+            let clips: [[String: Any]] = requests.count == 1 ? windowClips.enumerated().map { index, lines in
+                ["title": "Clip \(index)", "reason": "Synthetic", "score": 9 - index, "not_in_take": "",
+                 "parts": [["start_line": lines.lowerBound, "end_line": lines.upperBound]]]
+            } : []
+            let data = try JSONSerialization.data(withJSONObject: ["clips": clips])
+            return RawCompletion(text: String(decoding: data, as: UTF8.self), model: model, stop: .complete)
+        }
         if request.schemaName == "clip_autopilot_moments", failSelection {
             failSelection = false
             throw LLMError.cliFailed("Synthetic selection failure")
@@ -107,7 +119,12 @@ private final class ClaudeCalls: Sendable {
         try await checkStoryFirst(automatic: false, rateLimited: false, retrySelection: true)
     }
 
-    private func checkStoryFirst(automatic: Bool, rateLimited: Bool, retrySelection: Bool = false) async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false])
+    func longTakesUseWindowedFindBeforePlanning(_ automatic: Bool) async throws {
+        try await checkStoryFirst(automatic: automatic, rateLimited: false, longTake: true)
+    }
+
+    private func checkStoryFirst(automatic: Bool, rateLimited: Bool, retrySelection: Bool = false, longTake: Bool = false) async throws {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())
         app.loadCatalogue()
@@ -116,14 +133,17 @@ private final class ClaudeCalls: Sendable {
         let shared = try SharedResources.locate()
         var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
         var transcript = try #require(project.transcript)
-        transcript.words = (0..<140).map { index in
-            TimedWord(id: "w\(index)", text: "w\(index)", kind: .word, start: Double(index) * 0.3, end: Double(index) * 0.3 + 0.28)
+        let wordCount = longTake ? 8_100 : 140
+        transcript.words = (0..<wordCount).map { index in
+            TimedWord(id: "w\(index)", text: "w\(index)" + (longTake && index % 10 == 9 ? "." : ""),
+                      kind: .word, start: Double(index) * 0.3, end: Double(index) * 0.3 + 0.28)
         }
-        transcript.durationSeconds = 42
+        transcript.durationSeconds = Double(wordCount) * 0.3
         project.transcript = transcript
         project.edits = ProjectEdits()
         project.ai.results = []
-        let stub = StoryDropConnector(failSelection: retrySelection)
+        let windows = longTake ? [0...79, 80...159].map { ClipRequestBuilder.lineRange(of: $0, words: transcript.words) } : []
+        let stub = StoryDropConnector(failSelection: retrySelection, windowClips: windows)
         let runner = StoryDropCLIRunner()
         let connector: any LLMConnector = rateLimited
             ? CLIConnector(id: .claudeCode, runner: runner, catalog: try LLMCatalog(shared: shared), log: app.log,
@@ -138,7 +158,12 @@ private final class ClaudeCalls: Sendable {
         editor.mediaResolved = true; editor.refresh()
         editor.musicPanel.services = MusicPanelServices(suggest: { _, _ in MusicSuggestionResult(candidates: []) }, fetch: { _ in Data() }, folder: { nil })
         var checked: ClipAutopilotSeries?
+        var planModes: [ClipAutopilotRequest.Mode] = []
         editor.makeIt.services = MakeItServices(plan: { request, editor, _, progress in
+            if longTake {
+                planModes.append(request.mode)
+                return ClipAutopilotSeries(plans: [])
+            }
             let result = try await editor.makeItPlanLive(request, progress: progress)
             checked = result
             return result
@@ -159,6 +184,13 @@ private final class ClaudeCalls: Sendable {
         await editor.claudeMode.afterFind?.value
         await editor.makeIt.waitForQueue()
         let names = rateLimited ? await runner.schemas : await stub.requests.map(\.schemaName)
+        if longTake {
+            #expect(names.count > 1 && names.allSatisfy { $0 == "clips" })
+            #expect(editor.announcements.contains("Long take: finding clips in parts"))
+            guard case .clips(let spans)? = planModes.first else { Issue.record("Expected windowed suggestions to enter the clips planner"); return }
+            #expect(planModes.count == 1 && spans.count == 2)
+            return
+        }
         #expect(names.first == "clip_autopilot_moments")
         let selections = Array(repeating: "clip_autopilot_moments", count: retrySelection ? 2 : 1)
         #expect(names == selections + Array(repeating: "clip_autopilot_plan", count: rateLimited ? 3 : 2))
