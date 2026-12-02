@@ -29,6 +29,9 @@ public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset Cre
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] AgentCheck? Check = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? WasKept = null)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AgentLink>? Links { get; init => field = value is { Count: > 0 } ? value : null; }
+
     [JsonIgnore]
     public bool IsPending => State == AgentTurnState.Pending ||
         ((State is AgentTurnState.Partial or AgentTurnState.Stopped) && WasKept != true && Changes.Any(change => change.State == AgentChangeState.Applied));
@@ -44,6 +47,8 @@ public sealed record AgentContext(AgentContextKind Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Line = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Panel = null);
 public sealed record AgentStep(string Tool, bool Ok, string Digest, int Ms);
+public sealed record AgentLink(string Panel, string Label,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Target = null);
 public sealed record AgentChange(string Id, string Label, string UndoName, AgentChangeState State, IReadOnlyList<AgentPatch> Patch);
 public sealed record AgentPatch(string Path, JsonElement Before, JsonElement After,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? BeforeMissing = null,

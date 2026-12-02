@@ -14,6 +14,43 @@ public sealed class AgentChatSessionTests
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task PersistsPointToLinksBeyondTheTruncatedStepDigest()
+    {
+        var target = new string('p', 200);
+        var call = new JsonObject { ["tool"] = "point_to", ["args"] = new JsonObject { ["panel"] = "rewrite", ["target"] = target } };
+        var session = Session(new ScriptedConnector([Reply("Open Rewrite", true, call)]));
+        await session.SendAsync(new("Where is Rewrite?", []), Cancellation);
+
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        Assert.DoesNotContain(target, Assert.Single(turn.Steps).Digest);
+        var reopened = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        var wire = JsonNode.Parse(ProjectSerialization.Serialize(reopened))!;
+        var saved = Assert.Single(wire["agentThread"]!["turns"]!.AsArray())!;
+        var links = Assert.IsType<JsonArray>(saved["links"]);
+        var link = Assert.Single(links)!;
+        Assert.Equal("rewrite", link["panel"]!.GetValue<string>());
+        Assert.Equal("Open Rewrite", link["label"]!.GetValue<string>());
+        Assert.Equal(target, link["target"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OmitsAbsentAndEmptyTurnLinksWhenRoundTripping(bool includeEmptyLinks)
+    {
+        var session = Session(new ScriptedConnector([Reply("Ready")]));
+        await session.SendAsync(new("Tell me about the clip", []), Cancellation);
+
+        var wire = JsonNode.Parse(ProjectSerialization.Serialize(session.Project))!;
+        var turn = Assert.Single(wire["agentThread"]!["turns"]!.AsArray())!.AsObject();
+        Assert.False(turn.ContainsKey("links"));
+        if (includeEmptyLinks) turn["links"] = new JsonArray();
+        var reopened = ProjectSerialization.Deserialize(wire.ToJsonString());
+        var saved = JsonNode.Parse(ProjectSerialization.Serialize(reopened))!;
+        Assert.False(Assert.Single(saved["agentThread"]!["turns"]!.AsArray())!.AsObject().ContainsKey("links"));
+    }
+
+    [Fact]
     public async Task QuotesATimelineRewriteOnItsActualClipAndWords()
     {
         var story = JsonNode.Parse(FixtureLoader.ReadText("fixtures/clips-mode/harness-proposal-cases.json"))!["story"]!.DeepClone().AsObject();

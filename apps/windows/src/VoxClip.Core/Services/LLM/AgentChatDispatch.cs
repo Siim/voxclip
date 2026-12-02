@@ -60,6 +60,11 @@ public sealed partial class AgentChatSession
                 run.Checked = (basis with { AgentThread = null }, arguments.GetProperty("clipId").GetString()!,
                     HarnessChatTools.Strings(arguments, "targets", 8, 32));
             }
+            if (tool == HarnessTool.PointTo)
+            {
+                var link = new AgentLink(output["panel"]!.GetValue<string>(), output["label"]!.GetValue<string>(), AgentChatPrompt.String(output["target"]));
+                turn = turn with { Links = [.. turn.Links ?? [], link] };
+            }
             if (tool == HarnessTool.ReadFrames)
                 run.Images = (result.Frames ?? []).Take(4).Select(frame => new LlmImage($"Source frame at {frame.Actual} seconds",
                     "image/jpeg", Convert.FromBase64String(frame.Jpeg), 0, 0)).ToArray();

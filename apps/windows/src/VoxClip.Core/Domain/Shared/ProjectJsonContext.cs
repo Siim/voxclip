@@ -12,6 +12,7 @@ namespace VoxClip.Core.Domain.Shared;
     Converters = new[] { typeof(UtcTimestampConverter) })]
 [JsonSerializable(typeof(Project))]
 [JsonSerializable(typeof(AgentThread))]
+[JsonSerializable(typeof(AgentLink))]
 [JsonSerializable(typeof(Dictionary<string, JsonElement>))]
 [JsonSerializable(typeof(TimedWord))]
 [JsonSerializable(typeof(CaptionStyle))]
