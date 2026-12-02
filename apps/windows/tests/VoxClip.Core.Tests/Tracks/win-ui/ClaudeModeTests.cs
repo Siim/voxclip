@@ -433,5 +433,19 @@ public sealed class ClaudeModeTests
         Assert.Contains("await StartStory(count, target)", find);
         Assert.Contains("model.MakeStoryPostable(story)", find);
     }
+
+    [Fact]
+    public void LongTakesUseWindowedFindBeforePlanning()
+    {
+        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");
+        var find = File.ReadAllText(Path.Combine(app, "Controls", "FindClipsJob.cs"));
+        var selection = find[find.IndexOf("var selection = await service.PickMomentsAsync", StringComparison.Ordinal)..
+            find.IndexOf("var result = await ConnectorPreflight.FindAsync", StringComparison.Ordinal)];
+        Assert.Contains("catch (ClipAutopilotRequestBuilder.StorySelectionTooLongException)", selection);
+        Assert.Contains("Long take: finding clips in parts", selection);
+        Assert.Contains("authorize = _ => Task.FromResult(Current())", selection);
+        Assert.Contains("story?.Invoke(null)", find);
+        Assert.Contains("model.MakeFoundClipsPostable(count)", find);
+    }
 }
 #endif

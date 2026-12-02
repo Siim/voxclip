@@ -701,6 +701,23 @@ public sealed class ClipAutopilotTests
         return new(ConnectorId.Ollama, (request, model, ct) => Task.FromResult(new RawCompletion(queue.Count == 0 ? "" : queue.Dequeue(), null, model, new StopKind.Complete(), null, null)));
     }
 
+    [Fact]
+    public async Task StorySelectionLimitCountsListedWordsBeforeSending()
+    {
+        var words = Enumerable.Range(0, 8_001).Select(index => new TimedWord($"w{index}", "synthetic", WordKind.Word,
+            index * 0.3, index * 0.3 + 0.28, null, null, null, null, TimingSource.Native)).ToArray();
+        var transcript = Transcript() with { Words = words, DurationSeconds = words.Length * 0.3 };
+        var input = new ClipAutopilotRequest(transcript, Edits(), new ClipAutopilotMode.Series(null));
+        var connector = Stub("""{"clips":[]}""");
+        var service = Service();
+        var ct = TestContext.Current.CancellationToken;
+        await Assert.ThrowsAsync<ClipAutopilotRequestBuilder.StorySelectionTooLongException>(() => service.PickMomentsAsync(input, connector, "fixture", ct));
+        Assert.Empty(connector.Requests);
+        var cut = input with { Edits = Edits() with { CutWordIds = [words[^1].Id] } };
+        await service.PickMomentsAsync(cut, connector, "fixture", ct);
+        Assert.Equal("clip_autopilot_moments", Assert.Single(connector.Requests).SchemaName);
+    }
+
     [Theory]
     [InlineData(ConnectorId.ClaudeCode)]
     [InlineData(ConnectorId.Codex)]

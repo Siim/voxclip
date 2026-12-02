@@ -156,17 +156,17 @@ internal sealed class FindClipsJob
         return task;
     }
 
-    private Task<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>> StartStory(int count, FrameworkElement? postableAnchor = null)
+    private Task<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?> StartStory(int count, FrameworkElement? postableAnchor = null)
     {
         if (starting || Running is not null || model.Busy || model.IsLeaving || model.State is null)
-            return Task.FromResult<IReadOnlyList<(string, ClipAutopilotMoment)>>([]);
+            return Task.FromResult<IReadOnlyList<(string, ClipAutopilotMoment)>?>([]);
         retryStoryPostable = postableAnchor is null ? null : (count, postableAnchor);
         if (postableAnchor is not null) anchor = postableAnchor;
         FailureKind = null;
         NeedsApproval = false;
-        async Task<IReadOnlyList<(string, ClipAutopilotMoment)>> PickAsync()
+        async Task<IReadOnlyList<(string, ClipAutopilotMoment)>?> PickAsync()
         {
-            IReadOnlyList<(string, ClipAutopilotMoment)> story = [];
+            IReadOnlyList<(string, ClipAutopilotMoment)>? story = [];
             await FindAsync(count, found => story = found, postableAnchor is not null);
             return story;
         }
@@ -185,7 +185,9 @@ internal sealed class FindClipsJob
     private async Task RunStoryPostableAsync(int count, FrameworkElement target)
     {
         var story = await StartStory(count, target);
-        if (!retired && !model.IsLeaving && !ct.IsCancellationRequested) model.MakeStoryPostable(story);
+        if (retired || model.IsLeaving || ct.IsCancellationRequested) return;
+        if (story is null) model.MakeFoundClipsPostable(count);
+        else model.MakeStoryPostable(story);
     }
 
     /// <summary>What the last find said when it failed; null otherwise.</summary>
@@ -244,7 +246,7 @@ internal sealed class FindClipsJob
     internal void DebugShowFinding(string? running) { Running = running; Changed?.Invoke(this, EventArgs.Empty); }
 #endif
 
-    private async Task FindAsync(int? storyCount = null, Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>>? story = null, bool postable = false)
+    private async Task FindAsync(int? storyCount = null, Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?>? story = null, bool postable = false)
     {
         if (storyCount is null) retryStoryPostable = null;
         if (storyCount is null && preset.SelectedIndex == (int)ClipPreset.BestTakes && !model.HasSeveralRecordings)
@@ -290,7 +292,7 @@ internal sealed class FindClipsJob
     }
 
     private async Task FindWithAsync(ProviderEntry chosen, int? storyCount,
-        Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>>? story, bool postable)
+        Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?>? story, bool postable)
     {
         Func<CancellationToken, Task<bool>> authorize;
         if (model.State is not { } state || model.IsReadOnly) return;
@@ -350,16 +352,26 @@ internal sealed class FindClipsJob
                 if (App.Services.SharedRoot is not { } root) throw new InvalidOperationException("VoxClip is missing some of its files. Reinstall VoxClip.");
                 var catalog = LlmCatalog.Load(root);
                 var service = new ClipAutopilotService(new LlmRunner(App.Services.Keys, catalog, new Redactor()), catalog, root);
-                var selection = await service.PickMomentsAsync(model.MakeStoryRequest(state.Transcript), requestConnector!, chosenModel, search.Token);
-                search.Token.ThrowIfCancellationRequested();
-                if (!Current()) return;
-                var picked = model.InstallStoryMoments(selection.Result.Series.Moments.Take(count).ToArray(), chosen.WireId,
-                    selection.Result.Model, selection.InputSha256);
-                NoneFound = picked.Count == 0 ? ClipAnnouncements.NoResults : null;
-                Announcement?.Invoke(this, ClipAnnouncements.Found(picked.Count, NoneFound));
-                if (picked.Count > 0) Found?.Invoke(this, picked[0].Id);
-                story?.Invoke(picked);
-                return;
+                try
+                {
+                    var selection = await service.PickMomentsAsync(model.MakeStoryRequest(state.Transcript), requestConnector!, chosenModel, search.Token);
+                    search.Token.ThrowIfCancellationRequested();
+                    if (!Current()) return;
+                    var picked = model.InstallStoryMoments(selection.Result.Series.Moments.Take(count).ToArray(), chosen.WireId,
+                        selection.Result.Model, selection.InputSha256);
+                    NoneFound = picked.Count == 0 ? ClipAnnouncements.NoResults : null;
+                    Announcement?.Invoke(this, ClipAnnouncements.Found(picked.Count, NoneFound));
+                    if (picked.Count > 0) Found?.Invoke(this, picked[0].Id);
+                    story?.Invoke(picked);
+                    return;
+                }
+                catch (ClipAutopilotRequestBuilder.StorySelectionTooLongException)
+                {
+                    authorize = _ => Task.FromResult(Current());
+                    Running = "Long take: finding clips in parts";
+                    Changed?.Invoke(this, EventArgs.Empty);
+                    Announcement?.Invoke(this, Running);
+                }
             }
             var request = new ClipFinderRequest(state.Transcript.Words, state.Corrections, state.CutWordIds, selectedPreset,
                 instruction, state.Transcript.Language, chosen.Id, chosenModel,
@@ -378,6 +390,7 @@ internal sealed class FindClipsJob
             NoneFound = noneFound;
             Announcement?.Invoke(this, ClipAnnouncements.Found(result.Clips.Count, NoneFound));
             if (added.Count > 0) Found?.Invoke(this, added[0]);
+            if (result.Clips.Count > 0) story?.Invoke(null);
         }
         catch (OperationCanceledException) { }
         catch (Exception exception) when (exception is not OutOfMemoryException) { if (Current()) Fail(exception); }

@@ -96,7 +96,7 @@ public sealed partial class EditorViewModel
         try { await find; }
         catch (Exception exception) when (exception is not OutOfMemoryException) { }
         if (revision != ClaudeMode.FindRevision) return;
-        var storyFind = find as Task<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>>;
+        var storyFind = find as Task<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?>;
         var story = storyFind is null ? null : storyFind.IsCompletedSuccessfully ? storyFind.Result : [];
         ClaudeMode.Clock?.End(ClaudeModeStage.Find);
         var retry = false;
