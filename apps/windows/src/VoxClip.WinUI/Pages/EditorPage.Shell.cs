@@ -158,7 +158,7 @@ public sealed partial class EditorPage
         ? !demo && !ViewModel.Busy && !ViewModel.IsLeaving && ViewModel.Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested != true
         : ViewModel.ExportBlocked(demo, MediaPath is null || media is null, clipId) is null;
 
-    private string ExportEntryLabel(string? clipId) => ViewModel.PendingExportTitle([ViewModel.Project.Export.Aspect]) ??
+    private string ExportEntryLabel(string? clipId) => ViewModel.PendingExportTitle(ExportDialogRouting.PendingAspects) ??
         (clipId is null ? "Export video…" : "Export clip…");
 
     private Task OpenExportTargetAsync(string? clipId, bool startPending = false) => RunAsync(async () =>

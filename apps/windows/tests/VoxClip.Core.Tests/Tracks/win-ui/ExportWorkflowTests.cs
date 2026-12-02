@@ -11,6 +11,22 @@ namespace VoxClip.Ui.Tests;
 
 public sealed class ExportWorkflowTests
 {
+    [Fact]
+    public void KeepAndExportDialogUsesTheSameShapesForPreflightAndRendering()
+    {
+        var root = Path.Combine(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR")!, "..", "apps", "windows", "src", "VoxClip.WinUI");
+        var dialog = File.ReadAllText(Path.Combine(root, "Controls", "ExportDialog.cs"));
+        var toolbar = File.ReadAllText(Path.Combine(root, "Pages", "EditorPage.Shell.cs"));
+        Assert.Contains("VideoExportBlockers(targets, shapes,", dialog);
+        Assert.Contains("TryStartVideoExportAsync(targets, shapes,", dialog);
+        Assert.Contains("ExportDialogRouting.ForAspects(model, shapes,", dialog);
+        Assert.Contains("PendingExportTitle(ExportDialogRouting.PendingAspects)", toolbar);
+        var routes = ExportDialogRouting.ForAspects(PendingExportModel(1), ExportDialogRouting.PendingAspects, null, 1, 0,
+            false, Path.GetTempPath(), "{project}-{clip}-{aspect}").ToArray();
+        Assert.Equal([ExportAspect.Landscape, ExportAspect.Portrait], routes.Select(route => route.Project.Export.Aspect));
+        Assert.Equal(2, routes.Select(route => route.Paths(Assert.Single(route.Targets)).Mp4).Distinct().Count());
+    }
+
     [Theory]
     [InlineData(0, null)]
     [InlineData(1, "Keeps the pending turn, then exports what you hear.")]

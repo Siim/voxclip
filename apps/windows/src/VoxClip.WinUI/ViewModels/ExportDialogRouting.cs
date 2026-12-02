@@ -6,6 +6,13 @@ namespace VoxClip.App.ViewModels;
 
 internal sealed class ExportDialogRouting
 {
+    internal static IReadOnlyList<ExportAspect> PendingAspects { get; } = [ExportAspect.Landscape, ExportAspect.Portrait];
+
+    internal static IEnumerable<ExportDialogRouting> ForAspects(EditorViewModel model, IReadOnlyList<ExportAspect> aspects,
+        string? selectedClip, int scopeIndex, int qualityIndex, bool srt, string folder, string pattern) =>
+        aspects.Select(shape => new ExportDialogRouting(model, selectedClip, scopeIndex, EditorLayout.Frames.ToList().IndexOf(shape),
+            qualityIndex, srt, folder, pattern));
+
     internal static IReadOnlyList<ExportScopeKind> Scopes(string? selectedClip) => selectedClip is null
         ? [ExportScopeKind.AllClips, ExportScopeKind.FullVideo] : [ExportScopeKind.ThisClip, ExportScopeKind.AllClips, ExportScopeKind.FullVideo];
     internal static IReadOnlyList<ExportTarget> SelectedTargets(EditorViewModel model, string? selectedClip, int scopeIndex)

@@ -387,10 +387,9 @@ public sealed partial class EditorPage
         try
         {
             Directory.CreateDirectory(folder);
-            foreach (var shape in shapes)
+            foreach (var route in ExportDialogRouting.ForAspects(ViewModel, shapes, clipId, 0, (int)ViewModel.Project.Export.Quality,
+                ViewModel.Project.Export.Srt, folder, pattern))
             {
-                var route = new ExportDialogRouting(ViewModel, clipId, 0, EditorLayout.Frames.ToList().IndexOf(shape), (int)ViewModel.Project.Export.Quality,
-                    ViewModel.Project.Export.Srt, folder, pattern);
                 var target = route.Targets.Single();
                 current = target;
                 ViewModel.SetExportActivity(target, ClipExportState.Exporting, 0);

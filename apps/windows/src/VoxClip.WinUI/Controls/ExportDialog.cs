@@ -61,7 +61,9 @@ internal sealed class ExportDialog : InlineEditorJob
         Title = "Export"; PrimaryButtonText = "Export"; CloseButtonText = "Cancel";
         var body = Ui.Stack(16);
         form.Children.Add(Ui.Text("Your source stays untouched. Captions are burned into the exported video.", "HelperText"));
-        aspect = Ui.Radios("Aspect", ["9:16", "1:1", "16:9", "Original"], EditorLayout.Frames.ToList().IndexOf(model.Project.Export.Aspect));
+        aspect = model.PendingExportLine is null
+            ? Ui.Radios("Aspect", ["9:16", "1:1", "16:9", "Original"], EditorLayout.Frames.ToList().IndexOf(model.Project.Export.Aspect))
+            : Ui.Radios("Aspect", ["9:16", "1:1", "16:9", "Original", "16:9 + 9:16"], EditorLayout.Frames.Count);
         quality = Ui.Radios("Quality", ["Standard", "High"], (int)model.Project.Export.Quality);
         target = new RadioButtons { Header = "What", MaxColumns = 1 };
         if (onlyClip is not null)
@@ -155,7 +157,8 @@ internal sealed class ExportDialog : InlineEditorJob
             (args.PropertyName == nameof(EditorViewModel.Busy) && model.PendingExportLine is not null)) UpdateTargetAvailability();
     }
     private IReadOnlyList<ExportTarget> Targets() => target.SelectedIndex < 0 ? [] : ExportDialogRouting.SelectedTargets(model, onlyClip, target.SelectedIndex);
-    private ExportAspect Shape => aspect.SelectedIndex < 0 ? model.Project.Export.Aspect : EditorLayout.Frames[aspect.SelectedIndex];
+    private IReadOnlyList<ExportAspect> Shapes => aspect.SelectedIndex == EditorLayout.Frames.Count ? ExportDialogRouting.PendingAspects :
+        [aspect.SelectedIndex < 0 ? model.Project.Export.Aspect : EditorLayout.Frames[aspect.SelectedIndex]];
     private void UpdateTargetAvailability()
     {
         var selectedAvailable = false;
@@ -173,11 +176,12 @@ internal sealed class ExportDialog : InlineEditorJob
         }
         preflight.Children.Clear();
         var targets = Targets();
-        var blockers = model.VideoExportBlockers(targets, [Shape], captionStyles, primaryMissing());
+        var shapes = Shapes;
+        var blockers = model.VideoExportBlockers(targets, shapes, captionStyles, primaryMissing());
         string? unavailable = null;
         if (model.PendingExportLine is { } line)
         {
-            PrimaryButtonText = model.PendingExportTitle([Shape])!;
+            PrimaryButtonText = model.PendingExportTitle(shapes)!;
             preflight.Children.Add(Ui.Text(line, "HelperText"));
             if (blockers.Count == 0)
             {
@@ -270,6 +274,7 @@ internal sealed class ExportDialog : InlineEditorJob
     {
         if (target.SelectedIndex < 0) return;
         if (running || demo || model.IsLeaving || model.IsReadOnly) return;
+        var shapes = Shapes;
         await Ui.RunAsync(notice, async () =>
         {
             if (model.IsLeaving) return;
@@ -277,15 +282,16 @@ internal sealed class ExportDialog : InlineEditorJob
             var targets = Targets();
             if (targets.Count == 0) { Ui.Show(notice, "Choose clips to export."); return; }
             if (targets.Select(job => model.ExportBlocked(demo, false, job is ExportTarget.Clip clip ? clip.Id : null)).FirstOrDefault(reason => reason is not null) is { } blocked) { Ui.Show(notice, blocked); return; }
-            if (!await model.TryStartVideoExportAsync(targets, [Shape], RenderAsync, captionStyles, primaryMissing())) UpdateTargetAvailability();
+            if (!await model.TryStartVideoExportAsync(targets, shapes, RenderAsync, captionStyles, primaryMissing())) UpdateTargetAvailability();
         }, "Export");
 
         async Task RenderAsync()
         {
-            var route = new ExportDialogRouting(model, onlyClip, target.SelectedIndex, aspect.SelectedIndex, quality.SelectedIndex,
-                srt.IsChecked == true, folder.Text, App.Services.Get("export.fileNamePattern", "{project}-{clip}-{aspect}"));
-            var jobs = route.Targets;
-            model.SetExport(route.Project.Export);
+            var routes = ExportDialogRouting.ForAspects(model, shapes, onlyClip, target.SelectedIndex, quality.SelectedIndex,
+                srt.IsChecked == true, folder.Text, App.Services.Get("export.fileNamePattern", "{project}-{clip}-{aspect}")).ToArray();
+            var jobs = routes.SelectMany(route => route.Targets.Select(target => (Route: route, Target: target))).ToList();
+            var output = routes[0].Project.Export;
+            model.SetExport(output);
             activeSnapshot = new(model);
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             exporting = cancellation;
@@ -296,9 +302,9 @@ internal sealed class ExportDialog : InlineEditorJob
             ExportTarget? currentTarget = null;
             try
             {
-                Directory.CreateDirectory(route.Project.Export.Folder!);
+                Directory.CreateDirectory(output.Folder!);
                 var jobNumber = 0;
-                foreach (var exportTarget in jobs)
+                foreach (var (route, exportTarget) in jobs)
                 {
                     var currentJob = ++jobNumber;
                     var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -348,7 +354,7 @@ internal sealed class ExportDialog : InlineEditorJob
                     }
                     fileRow.Click += (_, _) => SelectExport(); SelectExport();
                 }
-                share.Visibility = Visibility.Visible; CloseButtonText = "Done"; Ui.Show(notice, $"Saved {jobs.Count} {(jobs.Count == 1 ? "video" : "videos")} to {route.Project.Export.Folder}");
+                share.Visibility = Visibility.Visible; CloseButtonText = "Done"; Ui.Show(notice, $"Saved {jobs.Count} {(jobs.Count == 1 ? "video" : "videos")} to {output.Folder}");
                 if (App.Services.Get("export.openFolderAfter", false) && exported is not null) ShareHelpers.Reveal(exported);
             }
             catch (OperationCanceledException)
