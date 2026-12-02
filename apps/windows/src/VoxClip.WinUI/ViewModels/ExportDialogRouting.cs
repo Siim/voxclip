@@ -10,14 +10,24 @@ internal sealed class ExportDialogRouting
 
     internal static IEnumerable<ExportDialogRouting> ForAspects(EditorViewModel model, IReadOnlyList<ExportAspect> aspects,
         string? selectedClip, int scopeIndex, int qualityIndex, bool srt, string folder, string pattern) =>
-        aspects.Select(shape => new ExportDialogRouting(model, selectedClip, scopeIndex, EditorLayout.Frames.ToList().IndexOf(shape),
-            qualityIndex, srt, folder, pattern));
+        aspects.Select(shape =>
+        {
+            var route = new ExportDialogRouting(model, selectedClip, scopeIndex, EditorLayout.Frames.ToList().IndexOf(shape),
+                qualityIndex, srt, folder, pattern);
+            if (aspects.Count > 1)
+                route.Project = route.Project with
+                {
+                    ClipControls = route.Project.ClipControls.Select(controls => controls with { Shape = null })
+                        .Where(controls => !controls.IsDefault).ToArray()
+                };
+            return route;
+        });
 
     internal static IReadOnlyList<ExportScopeKind> Scopes(string? selectedClip) => selectedClip is null
         ? [ExportScopeKind.AllClips, ExportScopeKind.FullVideo] : [ExportScopeKind.ThisClip, ExportScopeKind.AllClips, ExportScopeKind.FullVideo];
     internal static IReadOnlyList<ExportTarget> SelectedTargets(EditorViewModel model, string? selectedClip, int scopeIndex)
         => ExportSelection.Targets(Scopes(selectedClip)[scopeIndex], selectedClip, model.KeptClips.Select(clip => clip.Id).ToArray());
-    internal Project Project { get; }
+    internal Project Project { get; private set; }
     internal IReadOnlyList<ExportTarget> Targets { get; }
     private readonly EditState? state;
     private readonly IReadOnlyDictionary<string, string> titles;

@@ -723,6 +723,8 @@ On both platforms the editor checks additional spoken recordings with the render
 
 On Windows, Keep All and Export checks companion footage with the renderer's resolver before keeping turns. A file with the same name but the wrong identity does not satisfy this check.
 
+For Keep All and Export in both 16:9 and 9:16, each job renders in its selected shape. The clip's saved shape does not change.
+
 On Mac, the live check also verifies the primary when the project has spoken companions. If the primary changes on disk while the editor is open, only scopes whose kept spans use it are held. If any companions are listed, even if none are in the spoken timeline, Locate on the primary requires the original content key and updates its reference without changing any companion references or transcripts. Projects without companions keep the existing primary check and Locate flow (§10.3).
 
 On both platforms, a recording check that changes the identity result or resolved path for a recording used by the current preview invalidates that binding. Stop playback, rebuild the preview, and hold Play and its shortcuts until the scope can bind. The project stays editable. Export and Make it postable use their own target's kept spans, not the active preview scope. A batch Make it postable start skips unavailable clips before it sends any work; if none can render, it stays disabled. The Outline's Locate reason appears on the held actions, and on Rewrite and revoice in place of the prompt to open the recording separately.
