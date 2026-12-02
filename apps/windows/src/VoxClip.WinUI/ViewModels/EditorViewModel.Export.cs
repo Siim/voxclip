@@ -45,7 +45,8 @@ public sealed partial class EditorViewModel
         var words = clock.Words.ToDictionary(word => word.Id);
         var sources = new[] { project.Media.Source }.Concat(project.Media.AdditionalSources ?? []);
         var result = new List<ExportBlocker>();
-        if (TimelineCheck.PendingConflict(project) is { } conflict) result.Add(new(conflict.Text, conflict.Fix, conflict.Rule));
+        if (TimelineCheck.PendingConflict(project) is { } conflict)
+            result.Add(new($"{conflict.Text} Close Export. Undo the later edit, then export again.", null, conflict.Rule));
         foreach (var target in targets)
         {
             var clipId = (target as ExportTarget.Clip)?.Id;

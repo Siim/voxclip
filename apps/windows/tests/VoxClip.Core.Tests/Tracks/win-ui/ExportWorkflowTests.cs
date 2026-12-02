@@ -89,6 +89,17 @@ public sealed class ExportWorkflowTests
     }
 
     [Fact]
+    public void PendingConflictProvidesInlineInstructionsInsteadOfAnUnwiredFix()
+    {
+        var model = PendingExportConflictModel();
+        model.Select(0); model.Select(3, true);
+        var blocker = Assert.Single(model.VideoExportBlockers([new ExportTarget.Clip(model.MakeClip()!)], [ExportAspect.Landscape]),
+            blocker => blocker.Rule == "pending_conflict");
+        Assert.Null(blocker.Fix);
+        Assert.Contains("Undo the later edit", blocker.Reason);
+    }
+
+    [Fact]
     public void PendingExportShowsLocateCopyForMissingRecording()
     {
         var model = PendingExportModel(1);
