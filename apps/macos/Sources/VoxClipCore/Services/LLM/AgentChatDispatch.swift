@@ -94,13 +94,13 @@ extension AgentChatSession {
         let firstChange = turn.changes.count
         let labels = result.fields["labels"]?.aiArray ?? []
         for (index, timeline) in proposal.timelines.enumerated() where !refused.contains(index) {
-            let single = try proposal.pinTimeline(at: index, to: edited)
+            let pinned = try proposal.pin(to: edited)
             let transcript = timeline.recordingKey.flatMap { HarnessRecording.cachedTranscript($0, cache: DataLocations().cache) }
-            let review = try single.review(edited, shared: shared, recordingTranscript: transcript, preparedMusic: result.preparedMusic)
+            let review = try pinned.review(edited, shared: shared, at: index, recordingTranscript: transcript, preparedMusic: result.preparedMusic)
             if revision == nil, let change = try AgentTurns.change(from: edited, to: review.project,
                 id: "\(turn.id)-c\(turn.changes.count + 1)", label: labels.indices.contains(index) ? labels[index].aiString ?? timeline.reason : timeline.reason,
                 undoName: "Agent edit") { turn.changes.append(change) }
-            let target = try single.clipID(at: 0)
+            let target = try pinned.clipID(at: index)
             clipIDs.append(target)
             var rewrites = review.pending.filter { $0.decision == .rewrite }.makeIterator()
             for action in result.fields["pricedActions"]?.aiArray ?? [] where action[ai: "timelineIndex"].aiInt == index {
