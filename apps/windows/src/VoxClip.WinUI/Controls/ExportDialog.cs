@@ -7,6 +7,7 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Share;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Share;
+using VoxClip.Core.Services.Settings;
 using VoxClip.Core.Domain.VoiceLab;
 
 namespace VoxClip.App.Controls;
@@ -26,6 +27,10 @@ internal sealed class ExportDialog : InlineEditorJob
     private readonly InfoBar notice = Ui.Notice();
     private readonly ProgressBar progress = new() { Visibility = Visibility.Collapsed };
     private readonly StackPanel form = Ui.Stack(16);
+    private readonly StackPanel preflight = Ui.Stack();
+    private readonly Func<bool> primaryMissing;
+    private readonly Action<string>? locate;
+    private CaptionStyleLibrary? captionStyles;
     private readonly TextBlock disclosure = Ui.Text("This video contains AI-modified speech. It will show AI MODIFIED.", "HelperText");
     private readonly TextBox caption = new() { Header = "Share caption", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 90 };
     private readonly StackPanel share = Ui.Stack();
@@ -44,10 +49,13 @@ internal sealed class ExportDialog : InlineEditorJob
     private bool closed;
     private string? exported;
 
-    internal ExportDialog(MainWindow owner, EditorViewModel model, bool demo, Func<Project, EditState?, CancellationToken, Task<ComposeSnapshot>> snapshot, string? clipId = null) : base(model)
+    internal ExportDialog(MainWindow owner, EditorViewModel model, bool demo, Func<Project, EditState?, CancellationToken, Task<ComposeSnapshot>> snapshot,
+        string? clipId = null, bool startPending = false, Func<bool>? primaryMissing = null, Action<string>? locate = null) : base(model)
     {
         JobLabel = "Export";
         this.owner = owner; this.model = model; this.demo = demo; this.snapshot = snapshot;
+        this.primaryMissing = primaryMissing ?? (() => false);
+        this.locate = locate;
         var selected = clipId ?? model.State?.ActiveClipId;
         onlyClip = model.KeptClips.Any(clip => clip.Id == selected) ? selected : null;
         Title = "Export"; PrimaryButtonText = "Export"; CloseButtonText = "Cancel";
@@ -73,15 +81,20 @@ internal sealed class ExportDialog : InlineEditorJob
         styles.SelectionChanged += (_, _) => { if (styles.SelectedItem is ComboBoxItem item && item.Tag is string id) model.SetCaptionStyle(id); };
         Opened += async (_, _) => await Ui.RunAsync(notice, async () =>
         {
-            var entries = await App.Services.ReadStylesAsync(lifetime.Token);
+            if (model.PendingExportLine is not null && App.Services.SharedRoot is { } shared) captionStyles = CaptionStyleLibrary.Load(shared);
+            var entries = captionStyles?.Styles ?? await App.Services.ReadStylesAsync(lifetime.Token);
             if (closed) return;
             styles.Items.Add(new ComboBoxItem { Content = "Off", Tag = "off" });
             foreach (var entry in entries) styles.Items.Add(new ComboBoxItem { Content = entry.Name, Tag = entry.Id });
             styles.SelectedItem = styles.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == model.CaptionStyleId);
+            UpdateTargetAvailability();
+            if (startPending && model.PendingExportLine is not null && IsPrimaryButtonEnabled) await StartAsync();
         }, "Caption styles");
         form.Children.Add(target); form.Children.Add(aspect); form.Children.Add(quality); form.Children.Add(styles); form.Children.Add(srt); form.Children.Add(folder);
         form.Children.Add(Ui.Button("Choose folder…", () => _ = Ui.RunAsync(notice, ChooseFolderAsync, "Export folder")));
         form.Children.Add(disclosure); body.Children.Add(form);
+        form.Children.Add(preflight);
+        aspect.SelectionChanged += (_, _) => UpdateTargetAvailability();
         target.SelectionChanged += (_, _) => { UpdateDisclosure(); UpdateTargetAvailability(); };
         UpdateDisclosure();
         UpdateTargetAvailability();
@@ -133,13 +146,16 @@ internal sealed class ExportDialog : InlineEditorJob
     private void ProjectChanged(object? sender, EventArgs args)
     {
         if (model.IsLeaving || model.IsReadOnly || activeSnapshot is { IsCurrent: false }) exporting?.Cancel();
+        if (model.PendingExportLine is not null || preflight.Children.Count > 0) UpdateTargetAvailability();
     }
     private void ProjectPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
-        ProjectChanged(sender, EventArgs.Empty);
-        if (args.PropertyName == nameof(EditorViewModel.RecordingMediaRevision)) UpdateTargetAvailability();
+        if (model.IsLeaving || model.IsReadOnly || activeSnapshot is { IsCurrent: false }) exporting?.Cancel();
+        if (args.PropertyName == nameof(EditorViewModel.RecordingMediaRevision) ||
+            (args.PropertyName == nameof(EditorViewModel.Busy) && model.PendingExportLine is not null)) UpdateTargetAvailability();
     }
     private IReadOnlyList<ExportTarget> Targets() => target.SelectedIndex < 0 ? [] : ExportDialogRouting.SelectedTargets(model, onlyClip, target.SelectedIndex);
+    private ExportAspect Shape => aspect.SelectedIndex < 0 ? model.Project.Export.Aspect : EditorLayout.Frames[aspect.SelectedIndex];
     private void UpdateTargetAvailability()
     {
         var selectedAvailable = false;
@@ -155,7 +171,36 @@ internal sealed class ExportDialog : InlineEditorJob
             if (index == target.SelectedIndex) selectedAvailable = option.IsEnabled;
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(option, reason ?? "");
         }
-        IsPrimaryButtonEnabled = !demo && !running && !closed && share.Visibility != Visibility.Visible && selectedAvailable;
+        preflight.Children.Clear();
+        var targets = Targets();
+        var blockers = model.VideoExportBlockers(targets, [Shape], captionStyles, primaryMissing());
+        string? unavailable = null;
+        if (model.PendingExportLine is { } line)
+        {
+            PrimaryButtonText = model.PendingExportTitle([Shape])!;
+            preflight.Children.Add(Ui.Text(line, "HelperText"));
+            if (blockers.Count == 0)
+            {
+                unavailable = targets.Count == 0 ? "Choose clips to export." : targets
+                    .Select(job => model.ExportBlocked(demo, primaryMissing(), (job as ExportTarget.Clip)?.Id)).FirstOrDefault(reason => reason is not null);
+                if (unavailable is not null) preflight.Children.Add(Ui.Text(unavailable, "HelperText"));
+            }
+            foreach (var blocker in blockers)
+            {
+                preflight.Children.Add(Ui.Text(blocker.Reason, "HelperText"));
+                if (blocker.Fix is not { } fix) continue;
+                preflight.Children.Add(Ui.Button(fix, () =>
+                {
+                    if (blocker.MediaKey is { } key) { locate?.Invoke(key); return; }
+                    if (model.FixVideoExportBlocker(blocker)) return;
+                    if (blocker.ClipId is { } clipId) model.Apply(new EditOperation.SetActiveClip(clipId));
+                    Hide();
+                }));
+            }
+        }
+        else if (PrimaryButtonText.StartsWith("Keep All and Export", StringComparison.Ordinal)) PrimaryButtonText = "Export";
+        IsPrimaryButtonEnabled = !demo && !running && !closed && share.Visibility != Visibility.Visible && selectedAvailable &&
+            (model.PendingExportLine is null || (unavailable is null && blockers.Count == 0));
     }
     private void UpdateDisclosure()
     {
@@ -218,17 +263,28 @@ internal sealed class ExportDialog : InlineEditorJob
     private async void Export(object? sender, InlineJobAction args)
     {
         args.Cancel = true;
+        await StartAsync();
+    }
+
+    private async Task StartAsync()
+    {
         if (target.SelectedIndex < 0) return;
         if (running || demo || model.IsLeaving || model.IsReadOnly) return;
         await Ui.RunAsync(notice, async () =>
         {
             if (model.IsLeaving) return;
             if (!Path.IsPathFullyQualified(folder.Text)) { Ui.Show(notice, "Choose an absolute destination folder.", InfoBarSeverity.Warning); return; }
+            var targets = Targets();
+            if (targets.Count == 0) { Ui.Show(notice, "Choose clips to export."); return; }
+            if (targets.Select(job => model.ExportBlocked(demo, false, job is ExportTarget.Clip clip ? clip.Id : null)).FirstOrDefault(reason => reason is not null) is { } blocked) { Ui.Show(notice, blocked); return; }
+            if (!await model.TryStartVideoExportAsync(targets, [Shape], RenderAsync, captionStyles, primaryMissing())) UpdateTargetAvailability();
+        }, "Export");
+
+        async Task RenderAsync()
+        {
             var route = new ExportDialogRouting(model, onlyClip, target.SelectedIndex, aspect.SelectedIndex, quality.SelectedIndex,
                 srt.IsChecked == true, folder.Text, App.Services.Get("export.fileNamePattern", "{project}-{clip}-{aspect}"));
             var jobs = route.Targets;
-            if (jobs.Count == 0) { Ui.Show(notice, "Choose clips to export."); return; }
-            if (jobs.Select(job => model.ExportBlocked(demo, false, job is ExportTarget.Clip clip ? clip.Id : null)).FirstOrDefault(reason => reason is not null) is { } blocked) { Ui.Show(notice, blocked); return; }
             model.SetExport(route.Project.Export);
             activeSnapshot = new(model);
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
@@ -313,6 +369,6 @@ internal sealed class ExportDialog : InlineEditorJob
                 if (share.Visibility != Visibility.Visible) form.Visibility = Visibility.Visible;
                 if (closed) lifetime.Dispose();
             }
-        }, "Export");
+        }
     }
 }

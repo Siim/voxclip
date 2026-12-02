@@ -735,6 +735,7 @@ public sealed partial class EditorViewModel : ObservableObject
         var sameSource = next.Project.Media.Source.ContentKey == project.Media.Source.ContentKey &&
             next.Project.Media.Source.SizeBytes == project.Media.Source.SizeBytes;
         project = project with { Edits = next.Project.Edits, Captions = next.Project.Captions, ClipStyle = next.Project.ClipStyle, VoiceLab = next.Project.VoiceLab,
+            AgentThread = next.ActionName == KeepAllForExportUndoName ? next.Project.AgentThread : project.AgentThread,
             Media = sameSource ? next.Project.Media with { Source = project.Media.Source } : project.Media,
             ContextDemo = sameSource ? next.Project.ContextDemo : null, MotionCues = sameSource ? next.Project.MotionCues : [],
             Music = next.Project.Music, ClipEffects = next.Project.ClipEffects, ClipControls = restored.ClipControls,

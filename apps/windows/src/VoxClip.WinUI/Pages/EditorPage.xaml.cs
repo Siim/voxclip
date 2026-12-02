@@ -1144,21 +1144,23 @@ public sealed partial class EditorPage : Page
     }, "Save project");
     private void ShowProjectClicked(object sender, RoutedEventArgs args) { if (owner.ProjectPath is { } path) ShareHelpers.Reveal(path); }
     /// <summary>Export video… for Full take; Export clip… opens Export with only the active clip chosen (design §2 step 7).</summary>
-    private async void ExportClicked(object sender, RoutedEventArgs args) => await OpenExportTargetAsync(ViewModel.State?.ActiveClipId);
+    private async void ExportClicked(object sender, RoutedEventArgs args) => await OpenExportTargetAsync(ViewModel.State?.ActiveClipId, startPending: true);
     /// <summary>A kept clip row's "Export clip…": Export opens with only that clip chosen (design §6.2).</summary>
     internal Task ExportClipAsync(string clipId) => OpenExportTargetAsync(clipId);
     internal Task RetryExportAsync(string? clipId) => OpenExportTargetAsync(clipId);
-    private Task ExportAsync(string? clipId) => RunAsync(async () =>
+    private Task ExportAsync(string? clipId, bool startPending = false) => RunAsync(async () =>
     {
         // Ctrl+E and the row's Export clip… stop where the button is disabled, and say why. A row's clip need not be the
         // active one, so the reason is also shown unless a notice (the missing file's name, say) is already showing.
-        if (ViewModel.ExportBlocked(demo, MediaPath is null || media is null, clipId) is { } reason)
+        if (!CanOpenExport(clipId))
         {
+            var reason = ViewModel.ExportBlocked(demo, MediaPath is null || media is null, clipId) ?? "Finish the current task first.";
             if (ViewModel.Notice.Length == 0) ViewModel.Notice = reason;
             Transcript.Announce(reason);
             return;
         }
-        await new ExportDialog(owner, ViewModel, demo, (project, state, ct) => SnapshotAsync(ct, state, project), clipId) { XamlRoot = XamlRoot }.ShowAsync();
+        await new ExportDialog(owner, ViewModel, demo, (project, state, ct) => SnapshotAsync(ct, state, project), clipId, startPending,
+            () => MediaPath is null && ViewModel.IsReadOnly, LocateExportMedia) { XamlRoot = XamlRoot }.ShowAsync();
     }, "Export");
     internal async Task PromptTranscriptionAsync() => await RunAsync(async () =>
     {
@@ -1300,14 +1302,14 @@ public sealed partial class EditorPage : Page
         PreviewCutCommand.IsEnabled = RecordingPlaybackHold is null && ViewModel.CanPreviewCut;
         UpdateFixCutEdgesCommand();
         var active = ViewModel.Clips.FirstOrDefault(clip => clip.Id == ViewModel.State?.ActiveClipId);
-        var label = active is null ? "Export video…" : "Export clip…";
+        var label = ExportEntryLabel(active?.Id);
         var reason = ViewModel.ExportBlocked(demo, MediaPath is null || media is null, active?.Id);
         if (reason is null && shellInitialized && !ShellJobAvailable(ShellJob.Export)) reason = "Finish the current task first.";
         ExportButton.Content = label;
-        ExportButton.IsEnabled = reason is null;
-        ToolTipService.SetToolTip(ExportHost, reason ?? $"{label} (Ctrl+E)");
+        ExportButton.IsEnabled = ViewModel.PendingExportLine is not null ? CanOpenExport(active?.Id) && ShellReady : reason is null;
+        ToolTipService.SetToolTip(ExportHost, reason ?? ViewModel.PendingExportLine ?? $"{label} (Ctrl+E)");
         AutomationProperties.SetName(ExportButton, VoiceLabDisclosure.AccessibleName(label, ViewModel.ContainsAiSpeech(ViewModel.State?.ActiveClipId)));
-        AutomationProperties.SetHelpText(ExportButton, reason ?? "");
+        AutomationProperties.SetHelpText(ExportButton, reason ?? ViewModel.PendingExportLine ?? "");
     }
     private void ViewerClicked(object sender, RoutedEventArgs args)
         => SetViewerVisible(Viewer.IsChecked == true);

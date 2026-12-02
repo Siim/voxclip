@@ -27,7 +27,8 @@ public sealed class CaptionStyleLibrary
             .OrderBy(style => style.Order).ThenBy(style => style.Id, StringComparer.Ordinal).ToArray(), data);
     }
 
-    internal CaptionStyle? Resolve(ProjectCaptions captions, PixelSize frame) => byId.TryGetValue(captions.StyleId, out var style)
+    /// <summary>Resolve the bundled style and the project's placement for this output frame.</summary>
+    public CaptionStyle? Resolve(ProjectCaptions captions, PixelSize frame) => byId.TryGetValue(captions.StyleId, out var style)
         ? CaptionStyleResolver.Resolve(new(style, captions, frame, [], null, 0), data) : null;
 
     /// <summary>Bundled styles in ascending gallery order.</summary>

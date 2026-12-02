@@ -4,12 +4,89 @@ using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.Settings;
 using Xunit;
 
 namespace VoxClip.Ui.Tests;
 
 public sealed class ExportWorkflowTests
 {
+    [Theory]
+    [InlineData(0, null)]
+    [InlineData(1, "Keeps the pending turn, then exports what you hear.")]
+    [InlineData(2, "Keeps the 2 pending turns, then exports what you hear.")]
+    public async Task KeepsPendingTurnsBeforeStartingExport(int count, string? line)
+    {
+        var model = PendingExportModel(count);
+        Assert.Equal(count == 0 ? null : "Keep All and Export · 16:9 + 9:16", model.PendingExportTitle([ExportAspect.Landscape, ExportAspect.Portrait]));
+        Assert.Equal(line, model.PendingExportLine);
+        var starts = 0;
+        Assert.True(await model.TryStartVideoExportAsync([new ExportTarget.FullEdit()], [ExportAspect.Landscape], () =>
+        {
+            starts++;
+            if (count > 0) Assert.All(model.Project.AgentThread!.Turns, turn => Assert.Equal(AgentTurnState.Kept, turn.State));
+            else Assert.Null(model.Project.AgentThread);
+            return Task.CompletedTask;
+        }));
+        Assert.Equal(1, starts);
+    }
+
+    [Fact]
+    public async Task PendingExportShowsAndAppliesCaptionFixBeforeKeeping()
+    {
+        var model = PendingExportModel(1);
+        model.Select(0); model.Select(3, true);
+        var clip = model.MakeClip()!;
+        var captions = model.Project.Captions with { StyleId = "vox-highlight", PositionByAspect = new Dictionary<string, CaptionPosition> { ["9:16"] = new(0.5, 0.98) } };
+        Assert.True(model.ReplaceProject(model.Project with { Captions = captions }, "Fixture captions"));
+        var styles = CaptionStyleLibrary.Load(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR")!);
+        ExportTarget[] targets = [new ExportTarget.Clip(clip)];
+        var blocker = Assert.Single(model.VideoExportBlockers(targets, [ExportAspect.Portrait], styles));
+        Assert.Equal("Captions reach into the 9:16 bottom band.", blocker.Reason);
+        Assert.Equal("Centre captions", blocker.Fix);
+        Assert.False(await model.TryStartVideoExportAsync(targets, [ExportAspect.Portrait], () => throw new InvalidOperationException("Blocked render started"), styles));
+        Assert.True(Assert.Single(model.Project.AgentThread!.Turns).IsPending);
+        Assert.True(model.FixVideoExportBlocker(blocker));
+        Assert.Empty(model.VideoExportBlockers(targets, [ExportAspect.Portrait], styles));
+    }
+
+    [Fact]
+    public void PendingExportShowsLocateCopyForMissingRecording()
+    {
+        var model = PendingExportModel(1);
+        model.Select(0); model.Select(3, true);
+        var clip = model.MakeClip()!;
+        var source = model.Project.Media.Source;
+        var name = ProjectClock.Label(source);
+        var blocker = Assert.Single(model.VideoExportBlockers([new ExportTarget.Clip(clip)], [ExportAspect.Landscape], primaryMissing: true));
+        Assert.Equal($"{name} is missing. Locate it to export part 1. Your edits are all here.", blocker.Reason);
+        Assert.Equal($"Locate {name}…", blocker.Fix);
+        Assert.Equal(source.ContentKey, blocker.MediaKey);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnsuccessfulExportDoesNotUndoKeepAll(bool cancelled)
+    {
+        var model = PendingExportModel(2);
+        Exception error = cancelled ? new OperationCanceledException() : new InvalidOperationException("Render failed");
+        var caught = await Record.ExceptionAsync(() => model.TryStartVideoExportAsync([new ExportTarget.FullEdit()],
+            [ExportAspect.Landscape], () => Task.FromException(error)));
+        Assert.Same(error, caught);
+        Assert.All(model.Project.AgentThread!.Turns, turn => Assert.Equal(AgentTurnState.Kept, turn.State));
+        model.Undo();
+        Assert.All(model.Project.AgentThread!.Turns, turn => Assert.True(turn.IsPending));
+    }
+
+    private static EditorViewModel PendingExportModel(int count)
+    {
+        var project = RoundThreeTests.Fixture();
+        var turns = Enumerable.Range(1, count).Select(number => new AgentTurn($"turn-{number}", AgentTurnKind.Agent,
+            DateTimeOffset.UnixEpoch, new("Edit", []), "fixture", "fixture", "", [], AgentTurnState.Pending, [], [], [])).ToArray();
+        return new EditorViewModel(count == 0 ? project : project with { AgentThread = new("thread", AgentMode.Propose, turns) });
+    }
+
     [Fact]
     public void ScopeChoicesKeepTargetRoutingAndTranscriptOrder()
     {

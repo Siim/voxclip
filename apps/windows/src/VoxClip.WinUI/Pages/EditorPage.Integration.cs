@@ -61,7 +61,7 @@ public sealed partial class EditorPage
     private bool IntegratedJobAvailable(ShellJobRequest request) => ShellReady && !ViewModel.Busy &&
         ReferenceEquals(request.Snapshot, ViewModel.Project) && (request.Job switch
         {
-            ShellJob.Export => ViewModel.ExportBlocked(demo, MediaPath is null || media is null, request.ClipId) is null,
+            ShellJob.Export => CanOpenExport(request.ClipId),
             ShellJob.Rewrite => ShellEditable && ViewModel.HasTranscript && request.WordIds.Count > 0,
             ShellJob.Hook or ShellJob.FindClips => ShellEditable && ViewModel.CanFindClips,
             _ => false
@@ -76,7 +76,7 @@ public sealed partial class EditorPage
             case ShellJob.Rewrite: await OpenRewriteAsync(false, request.Instruction); break;
             case ShellJob.Hook: await FindClips.ShowAsync(HookCommand, hooks: true); break;
             case ShellJob.FindClips: await FindClips.ShowAsync(FindClipsCommand); break;
-            case ShellJob.Export: await ExportAsync(request.ClipId); break;
+            case ShellJob.Export: await ExportAsync(request.ClipId, request.StartPendingExport); break;
         }
     }
 
