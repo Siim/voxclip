@@ -78,7 +78,12 @@ enum SidebarItem: Hashable {
     /// Explorer while it shows; a wider window gives a dragged width back.
     var rightWidth: Double {
         let explorer = explorerVisible ? explorerWidth : 0
-        let startingWidth = prefersChatWidth() ? 380 : Self.rightColumnWidth(windowWidth: windowWidth, explorer: explorer)
+        if prefersChatWidth() {
+            if windowWidth < 1200 { return 360 }
+            let width = app.number(Self.rightWidthKey, fallback: 380).clamped(to: 360...Self.rightRange.upperBound)
+            return min(width, max(380, windowWidth - explorer - 600))
+        }
+        let startingWidth = Self.rightColumnWidth(windowWidth: windowWidth, explorer: explorer)
         return Self.fitted(app.number(Self.rightWidthKey, fallback: startingWidth), windowWidth: windowWidth, explorer: explorer)
     }
     /// The timeline panel's height below its top edge: where the user last dragged that
@@ -170,7 +175,9 @@ enum SidebarItem: Hashable {
     static let rightCollapseWidth = minimumTranscriptPane + WorkspaceLayout.rightRange.lowerBound
     /// Below this window width the Explorer collapses to its overlay: the Explorer's width
     /// beside both minimums, 1,128 with a 224 Explorer.
-    var explorerCollapseWidth: Double { layout.explorerWidth + Self.rightCollapseWidth }
+    var explorerCollapseWidth: Double { layout.prefersChatWidth() ? 1200 : layout.explorerWidth + Self.rightCollapseWidth }
+    var rightColumnCollapseWidth: Double { layout.prefersChatWidth() ? 0 : Self.rightCollapseWidth }
+    var compactChat: Bool { layout.rightVisible && layout.prefersChatWidth() && windowWidth < 1040 }
     /// The widest the Explorer's divider can be dragged in this window: the room left beside
     /// the editor's and the right column's minimums (296 at 1200), within 220–320. So a drag
     /// never moves `explorerCollapseWidth` past the window's width, and the docked Explorer
@@ -492,7 +499,7 @@ enum SidebarItem: Hashable {
     /// column shows over the editor instead (impl-plan §3.5). From 1,128 up both columns fit
     /// beside the Explorer, because the right column narrows toward 300 first.
     func toggleViewer() {
-        if windowWidth < Self.rightCollapseWidth {
+        if windowWidth < rightColumnCollapseWidth {
             if rightOverlay, let editor { app.voiceLabSession.leaveVoiceControls(owner: editor) }
             rightOverlay.toggle(); return
         }
@@ -519,7 +526,7 @@ enum SidebarItem: Hashable {
     /// does the same. Each comes back as the window widens, unless the user hid it. An
     /// overlay shown on request stays until Escape, a row choice or a hide; when its column
     /// fits again it docks there, because showing it was the user's last request.
-    private func fitColumns() {
+    func fitColumns() {
         if windowWidth < explorerCollapseWidth {
             if layout.explorerVisible { layout.explorerVisible = false; explorerHiddenByWidth = true }
         } else if sidebarOverlay || explorerHiddenByWidth {
@@ -527,7 +534,7 @@ enum SidebarItem: Hashable {
             explorerHiddenByWidth = false
             layout.explorerVisible = true
         }
-        if windowWidth < Self.rightCollapseWidth {
+        if windowWidth < rightColumnCollapseWidth {
             if layout.rightVisible { hideRightColumn(); rightHiddenByWidth = true }
         } else if rightOverlay || rightHiddenByWidth {
             rightOverlay = false

@@ -92,6 +92,7 @@ extension AgentChatViewModel {
 
 @MainActor struct AgentProposalBar: View {
     let chat: AgentChatViewModel
+    var compact = false
 
     var body: some View {
         if let bar = chat.proposalBar {
@@ -99,14 +100,15 @@ extension AgentChatViewModel {
                 HStack(spacing: 8) {
                     Image(systemName: "sparkle").foregroundStyle(DesignValues.color("ai.tint"))
                         .accessibilityHidden(true)
-                    Text(bar.turnCount > 1 ? "Pending · \(bar.turnCount) turns · \(bar.title)" : "Pending · \(bar.title)")
+                    Text(compact ? "\(bar.turnCount) \(bar.turnCount == 1 ? "turn" : "turns") · \(EditorModel.clock(chat.editor.duration))"
+                         : (bar.turnCount > 1 ? "Pending · \(bar.turnCount) turns · \(bar.title)" : "Pending · \(bar.title)"))
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     Button { chat.stepProposal(-1) } label: { Image(systemName: "arrowtriangle.left.fill") }
                         .accessibilityLabel("Previous change")
                         .keyboardShortcut("j", modifiers: [.option, .shift])
                         .disabled(bar.previousReason != nil)
-                    Text(bar.countLabel).monospacedDigit().fixedSize()
+                    if !compact { Text(bar.countLabel).monospacedDigit().fixedSize() }
                     Button { chat.stepProposal(1) } label: { Image(systemName: "arrowtriangle.right.fill") }
                         .accessibilityLabel("Next change")
                         .keyboardShortcut("k", modifiers: [.option, .shift])

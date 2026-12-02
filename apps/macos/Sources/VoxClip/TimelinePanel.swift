@@ -21,7 +21,7 @@ import VoxClipCore
                 if exportsSelected { TimelineExportsList(model: model) }
                 else {
                     if model.timelineItemSelection.isEmpty, !compactEdits { TimelineEditBar(model: model) }
-                    AgentProposalBar(chat: model.agentChat)
+                    AgentProposalBar(chat: model.agentChat, compact: shell.compactChat)
                     TimelineCanvas(model: model, shell: shell, zoom: zoom)
                     if !model.timelineItemSelection.isEmpty {
                         TimelineItemBar(model: model, zoom: zoom)
@@ -348,7 +348,7 @@ import VoxClipCore
         zoom?.attach(view)
         return view
     }
-    func updateNSView(_ view: TimelineCanvasView, context: Context) {}
+    func updateNSView(_ view: TimelineCanvasView, context: Context) { view.compactChat = shell?.compactChat == true }
     static func dismantleNSView(_ view: TimelineCanvasView, coordinator: ()) { view.tearDown() }
 }
 

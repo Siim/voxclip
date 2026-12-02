@@ -27,10 +27,10 @@ enum TimelineMetrics {
     static let overview = Row(y: 0, height: 24)
     static let ruler = Row(y: 24, height: 22)
     static let tracks = rows(.medium)
-    static func rows(_ height: TrackHeight, counts: [TimelineItemLane: Int] = [:]) -> [Row] {
+    static func rows(_ height: TrackHeight, counts: [TimelineItemLane: Int] = [:], slivers: Set<TimelineItemLane> = []) -> [Row] {
         var y: CGFloat = 47
         return TimelineItemLane.allCases.map { lane in
-            let value = height.heights[lane.index] * CGFloat(counts[lane] ?? 1)
+            let value = slivers.contains(lane) ? 10 : height.heights[lane.index] * CGFloat(counts[lane] ?? 1)
             defer { y += value + 1 }
             return Row(y: y, height: value)
         }
@@ -164,8 +164,18 @@ struct TimelineContent: Equatable {
     var rulerRow: TimelineMetrics.Row { .init(y: TimelineMetrics.ruler.y + overviewExtraHeight, height: TimelineMetrics.ruler.height) }
     var trackRows: [TimelineMetrics.Row] {
         let counts = content.itemLayout?.rowCounts ?? [:]
-        return TimelineMetrics.rows(trackHeight, counts: counts.filter { $0.key != .video && $0.key != .voice })
+        var slivers: Set<TimelineItemLane> = []
+        if compactChat {
+            var occupied = Set(content.items.map(\.item.lane) + content.agentGhosts.map(\.lane))
+            if !content.cues.isEmpty { occupied.insert(.captions) }
+            if !content.pieces.pieces.isEmpty { occupied.formUnion([.video, .voice]) }
+            slivers = Set(TimelineItemLane.allCases).subtracting(occupied)
+        }
+        return TimelineMetrics.rows(trackHeight, counts: counts.filter { $0.key != .video && $0.key != .voice }, slivers: slivers)
             .map { .init(y: $0.y + overviewExtraHeight, height: $0.height) }
+    }
+    var compactChat = false {
+        didSet { if compactChat != oldValue { needsLayout = true } }
     }
     let horizontalScroller = TimelineScroller()
     let verticalScroller = TimelineScroller()
@@ -299,6 +309,7 @@ struct TimelineContent: Equatable {
             let row = rows[index]
             lane.frame = NSRect(x: 0, y: row.y - rulerRow.maxY - verticalOffset, width: width, height: row.height)
             headers[index].frame = NSRect(x: 0, y: lane.frame.minY, width: headerWidth - 1, height: row.height)
+            headers[index].toolTip = row.height == 10 ? headers[index].name : nil
         }
         for lane in [overview, ruler, bed] + trackLanes { lane.headerWidth = headerWidth }
         overlay.headerWidth = headerWidth

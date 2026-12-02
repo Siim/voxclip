@@ -20,6 +20,22 @@ private actor LaunchSettings: SettingsStore {
 /// that keeps its saves in memory.
 @Suite("v2 shell layout", .offlineFixtures)
 @MainActor struct WorkspaceLayoutTests {
+    @Test func chatKeepsTheRightColumnAtNarrowWidths() {
+        let shell = WorkspaceShell(app: AppModel(settingsStore: RegressionSettingsStore()))
+        shell.layout.prefersChatWidth = { true }
+        shell.windowWidth = 1280
+        #expect(shell.layout.rightWidth == 380 && shell.layout.explorerVisible)
+        for width in [1199.0, 1039, 960] {
+            shell.windowWidth = width
+            #expect(!shell.layout.explorerVisible && shell.layout.rightVisible)
+            #expect(shell.layout.rightWidth == 360)
+        }
+        shell.toggleSidebar()
+        #expect(shell.sidebarOverlay && shell.layout.rightVisible)
+        shell.windowWidth = 1200
+        #expect(shell.layout.explorerVisible && !shell.sidebarOverlay)
+    }
+
     @Test func theRightColumnFollowsTheV2Formula() {
         #expect(VCTokens.sizeSidebarIdeal == 224 && VCTokens.sizeRightColumnIdeal == 404)
         #expect(WorkspaceLayout.rightColumnWidth(windowWidth: 1280) == 404)

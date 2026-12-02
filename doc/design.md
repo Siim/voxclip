@@ -526,6 +526,8 @@ The column background is the page (`bg.surface` on Windows). On macOS it is the 
 
 ### 3.7 Narrow widths
 
+With Chat selected on Mac, the sidebar hides below 1200 pt and its ◧ button opens an overlay. The viewer and thread stay in the 360 pt right column. At 960–1039 pt, empty lanes become 10 pt slivers, chips scroll in one row, and successful steps fold. Other tabs keep their existing layout.
+
 | Width | macOS | Windows |
 |---|---|---|
 | ≥ 1440 | Sidebar, transcript measure 680, right column 360 | Pane, measure 680, right column 388 |

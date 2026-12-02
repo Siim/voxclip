@@ -20,7 +20,9 @@ import VoxClipCore
                     }
                     if case .question(let question) = chat.status { questionView(question) }
                     if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
-                    suggestions
+                    if shell.compactChat {
+                        ScrollView(.horizontal) { HStack(alignment: .top) { suggestions } }
+                    } else { suggestions }
                 }
                 .padding(12)
             }
@@ -102,9 +104,9 @@ import VoxClipCore
     private var steps: some View {
         let successful = turn.steps.filter(\.ok)
         return VStack(alignment: .leading, spacing: 4) {
-            if chat.steps == .show {
+            if chat.steps == .show && !shell.compactChat {
                 ForEach(Array(successful.enumerated()), id: \.offset) { _, step in stepLine(step) }
-            } else if chat.steps == .hideSuccessful, !successful.isEmpty {
+            } else if (chat.steps == .hideSuccessful || shell.compactChat), !successful.isEmpty {
                 let seconds = turn.steps.reduce(0) { $0 + $1.ms } / 1000
                 DisclosureGroup("\(successful.count) \(successful.count == 1 ? "step" : "steps") · \(seconds) s") {
                     ForEach(Array(successful.enumerated()), id: \.offset) { _, step in stepLine(step) }

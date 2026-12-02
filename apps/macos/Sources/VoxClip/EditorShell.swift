@@ -903,7 +903,7 @@ struct EditorShellState: Equatable {
         // Below 904 a collapsed right column opens over the editor, never by a drag.
         columns.dividerLocked = { [weak self] _ in
             guard let self, let rightItem = self.rightItem else { return false }
-            return rightItem.isCollapsed && self.shell.windowWidth < WorkspaceShell.rightCollapseWidth
+            return rightItem.isCollapsed && self.shell.windowWidth < self.shell.rightColumnCollapseWidth
         }
 
         columns.view.setFrameSize(NSSize(width: width, height: 560))
