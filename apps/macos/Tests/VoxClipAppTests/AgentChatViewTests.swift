@@ -293,6 +293,25 @@ import VoxClipTestSupport
         #expect(await connector.requests.count == 1)
     }
 
+    @Test func rewriteSummaryLinkRevealsWithoutStartingAnotherRewrite() throws {
+        let editor = try open(ScriptedConnector(replies: []))
+        defer { editor.close() }
+        let lower = try #require(editor.index("w12"))
+        let session = RewriteSession(editor: editor, scope: .selection(lower...lower), envelope: nil, connector: nil)
+        editor.openRewrite = session
+        try session.receivePassage("Sharper")
+        session.showReplyInTranscript()
+        session.showProposal()
+        let proposal = try #require(editor.proposal?.id)
+        let shell = editor.app.shell
+        shell.choosePanelJob(.chat, for: editor)
+        editor.agentChat.follow(.init(panel: "rewrite", label: "Open Rewrite", target: "clip-2f1c"), in: shell)
+        #expect(editor.rewriteOpenTask == nil)
+        #expect(editor.openRewrite === session)
+        #expect(editor.proposal?.id == proposal)
+        #expect(shell.panelJob(for: editor) == .rewrite)
+    }
+
     @Test func keyApprovalIsInlineAndScopedToThisThread() async throws {
         let connector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
         let editor = try open(connector)

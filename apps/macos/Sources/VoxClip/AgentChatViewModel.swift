@@ -434,6 +434,13 @@ import VoxClipCore
     }
 
     func follow(_ link: AgentTurn.Link, in shell: WorkspaceShell) {
+        if link.panel == "rewrite" {
+            guard let session = editor.openRewrite, session.isOpen,
+                  editor.setScope(session.project.edits.activeClipId) else { return }
+            if !shell.viewerShown { shell.toggleViewer() }
+            shell.choosePanelJob(session.task.job, for: editor)
+            return
+        }
         let clip = link.target.flatMap { id in
             editor.project.edits.clips.first { $0.id == id || $0.parts?.contains(where: { $0.id == id }) == true }
         }
@@ -459,7 +466,6 @@ import VoxClipCore
         switch link.panel {
         case "captions": shell.choosePanelJob(.captions, for: editor)
         case "music": shell.showMusic(for: editor)
-        case "rewrite": editor.runRewrite(scope: clip.map { .clip($0.id) })
         case "export": editor.presentExport(clipIDs: clip.map { [$0.id] })
         case "settingsAI": openVoxClipSettings(pane: "ai")
         case "outline": shell.layout.explorerVisible = true
