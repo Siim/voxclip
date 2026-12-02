@@ -100,17 +100,18 @@
                         <FontIcon Glyph="&#xE896;" FontSize="20" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center"/>
                         <TextBlock Grid.Column="1" Text="Drop a talking-head video, or" VerticalAlignment="Center"/>
                         <Button Grid.Column="2" Content="Import video…" Style="{StaticResource AccentButtonStyle}" Height="40" VerticalAlignment="Center" Click="ImportClicked"
-                            AutomationProperties.Name="Import video, Ctrl+O" ToolTipService.ToolTip="Import video (Ctrl+O)"/>
-                        <Button Grid.Column="3" Content="Open project…" Height="40" VerticalAlignment="Center" Click="OpenClicked"/>
-                        <Button Grid.Column="4" Content="Import folder…" Height="40" VerticalAlignment="Center" HorizontalAlignment="Left" Click="ImportFolderClicked"/>
+                            IsEnabled="{x:Bind ViewModel.CanChooseStartFile, Mode=OneWay}" AutomationProperties.Name="Import video, Ctrl+O" ToolTipService.ToolTip="Import video (Ctrl+O)"/>
+                        <Button Grid.Column="3" Content="Open project…" Height="40" VerticalAlignment="Center" Click="OpenClicked" IsEnabled="{x:Bind ViewModel.CanChooseStartFile, Mode=OneWay}"/>
+                        <Button Grid.Column="4" Content="Import folder…" Height="40" VerticalAlignment="Center" HorizontalAlignment="Left" Click="ImportFolderClicked" IsEnabled="{x:Bind ViewModel.CanChooseStartFile, Mode=OneWay}"/>
                         <StackPanel Grid.Column="5" Orientation="Horizontal" Spacing="{StaticResource VcSpacingLabelGap}" VerticalAlignment="Center">
                             <FontIcon Glyph="&#xE72E;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <TextBlock Text="MP4, MOV, M4V, MKV, WEBM · stays on this PC" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"/>
                         </StackPanel>
                     </Grid>
                 </Grid>
+                <ContentControl x:Name="RecordingPicker" Visibility="Collapsed" HorizontalContentAlignment="Stretch"/>
                 <InfoBar x:Name="DjiCardBar" Title="DJI card connected" IsOpen="False" IsClosable="False" Visibility="{x:Bind DjiCardBar.IsOpen, Mode=OneWay}">
-                    <InfoBar.ActionButton><Button Content="Pick recordings" Click="ImportCardClicked"/></InfoBar.ActionButton>
+                    <InfoBar.ActionButton><Button Content="Pick recordings" Click="ImportCardClicked" IsEnabled="{x:Bind ViewModel.CanChooseStartFile, Mode=OneWay}"/></InfoBar.ActionButton>
                 </InfoBar>
                 <!-- Startup problems (shared resources or settings) keep their own warning above the AI callout. -->
                 <!-- A closed InfoBar stays in the layout at zero height and still takes the panel's spacing, so it collapses. -->

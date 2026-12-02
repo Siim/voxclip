@@ -115,6 +115,22 @@ public sealed class HomeViewModelTests
     }
 
     [Fact]
+    public void StagedFolderDisablesCompetingFileActionsUntilItCloses()
+    {
+        var home = new HomeViewModel();
+        var recent = new RecentProject("Take.voxclip", "Take");
+        home.RecentProjects.Add(recent);
+
+        home.HasStagedCardImport = true;
+
+        Assert.False(home.CanChooseStartFile);
+        Assert.False(recent.CanOpen);
+        home.HasStagedCardImport = false;
+        Assert.True(home.CanChooseStartFile);
+        Assert.True(recent.CanOpen);
+    }
+
+    [Fact]
     public void StartDropPromptChangesOnlyWhenTheSourceIsTargeted()
     {
         var home = new HomeViewModel();

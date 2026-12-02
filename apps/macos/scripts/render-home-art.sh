@@ -2,7 +2,7 @@
 set -euo pipefail
 
 scripts=$(cd -- "$(dirname -- "$0")" && pwd)
-catalog="$scripts/../Resources/Assets.xcassets"
+catalog="$scripts/../Resources/HomeArt.xcassets"
 art="$scripts/home-studio.svg"
 
 if ! command -v rsvg-convert >/dev/null; then

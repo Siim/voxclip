@@ -848,6 +848,7 @@ fi
         catalog = subprocess.run(["/usr/bin/xcrun", "assetutil", "--info", str(app / "Contents/Resources/Assets.car")], text=True, capture_output=True, check=True)
         names = {entry.get("Name") for entry in json.loads(catalog.stdout)}
         self.assertFalse({"gobackward.3", "goforward.3"} & names, names)
+        self.assertTrue({"HomeSource", "HomePortrait"} <= names, names)
         info = plistlib.loads((PACKAGE / "Sources/VoxClip/Info.plist").read_bytes())
         self.assertEqual(info["NSAccentColorName"], "AccentColor")
         missing = self.root / "Info.plist"

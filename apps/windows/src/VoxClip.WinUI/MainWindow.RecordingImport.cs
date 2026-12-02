@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
 using VoxClip.App.Controls;
 using VoxClip.App.Services;
@@ -15,6 +16,7 @@ namespace VoxClip.App;
 public sealed partial class MainWindow
 {
     private sealed record ImportedRecording(string OriginalContentKey, MediaInfo? Preview);
+    private enum FolderImportChoice { Cancel, Copy, OpenInPlace }
     private readonly Dictionary<string, ImportedRecording> folderImports = new(StringComparer.OrdinalIgnoreCase);
     private bool importingRecordingFolder;
 
@@ -38,6 +40,7 @@ public sealed partial class MainWindow
 
     internal async Task ChooseRecordingFolderAsync()
     {
+        if (importingRecordingFolder || !home.ViewModel.CanChooseStartFile) return;
         try
         {
             var picker = new FolderPicker();
@@ -51,24 +54,43 @@ public sealed partial class MainWindow
     internal async Task ImportRecordingFolderAsync(string folder)
     {
         if (importingRecordingFolder || App.Restart.IsPreparing || home.ViewModel.IsImporting) return;
+        if (ContentFrame.Content is not Pages.HomePage) ShowHome(ShellPath.SidebarHome);
+        if (ContentFrame.Content is not Pages.HomePage) return;
         importingRecordingFolder = true;
-        home.ViewModel.HasStagedCardImport = true;
+        using var scanning = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        var result = new TaskCompletionSource<(FolderImportChoice Choice, FolderRecording[] Recordings)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancelResult = scanning.Token.Register(() => result.TrySetResult((FolderImportChoice.Cancel, [])));
+        var previousFocus = FocusManager.GetFocusedElement(Root.XamlRoot) as Control;
+        void CancelOnLeave(object sender, RoutedEventArgs args) => scanning.Cancel();
+        home.Unloaded += CancelOnLeave;
         try
         {
             var status = Ui.Text("Reading recordings…");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetLiveSetting(status, Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
             var list = Ui.Stack(8);
-            list.Children.Add(status);
-            var dialog = new ContentDialog
-            {
-                XamlRoot = Root.XamlRoot, Title = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder)),
-                Content = new ScrollViewer { Content = list, MaxHeight = 400 },
-                PrimaryButtonText = "Copy and open", SecondaryButtonText = "Open in place", CloseButtonText = "Cancel",
-                IsPrimaryButtonEnabled = false, IsSecondaryButtonEnabled = false, DefaultButton = ContentDialogButton.Primary
-            };
-            using var scanning = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-            dialog.Closed += (_, _) => scanning.Cancel();
-            var showing = dialog.ShowAsync();
+            var title = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
+            var heading = Ui.Text(string.IsNullOrEmpty(title) ? folder : title);
+            heading.TextWrapping = TextWrapping.Wrap;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetHeadingLevel(heading, Microsoft.UI.Xaml.Automation.Peers.AutomationHeadingLevel.Level2);
+            var copy = new Button { Content = "Copy and open", IsEnabled = false };
+            var open = new Button { Content = "Open in place", IsEnabled = false };
+            var cancel = new Button { Content = "Cancel" };
             var rows = new List<(FolderRecording Recording, CheckBox Choice, Image Poster)>();
+            copy.Click += (_, _) => Complete(FolderImportChoice.Copy);
+            open.Click += (_, _) => Complete(FolderImportChoice.OpenInPlace);
+            cancel.Click += (_, _) => Complete(FolderImportChoice.Cancel);
+            var actions = Ui.Stack(8);
+            actions.Orientation = Orientation.Horizontal;
+            actions.Children.Add(copy);
+            actions.Children.Add(open);
+            actions.Children.Add(cancel);
+            var panel = Ui.Stack(8);
+            panel.Children.Add(heading);
+            panel.Children.Add(status);
+            panel.Children.Add(new ScrollViewer { Content = list, MaxHeight = 320 });
+            panel.Children.Add(actions);
+            home.SetRecordingPicker(panel);
+            cancel.Focus(FocusState.Programmatic);
             Task thumbnails = Task.CompletedTask;
             try
             {
@@ -79,13 +101,13 @@ public sealed partial class MainWindow
                 {
                     var poster = new Image { Width = 64, Height = 36 };
                     var time = TimeSpan.FromSeconds(recording.Analysis.DurationSeconds).ToString(@"h\:mm\:ss");
-                    var title = $"{Path.GetFileName(recording.Original.Path)} · {time}";
+                    var rowTitle = $"{Path.GetFileName(recording.Original.Path)} · {time}";
                     var row = Ui.Stack(8);
                     row.Orientation = Orientation.Horizontal;
                     row.Children.Add(poster);
-                    row.Children.Add(Ui.Text(title));
+                    row.Children.Add(Ui.Text(rowTitle));
                     var choice = new CheckBox { Content = row, IsChecked = true };
-                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(choice, title);
+                    Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(choice, rowTitle);
                     rows.Add((recording, choice, poster));
                     list.Children.Add(choice);
                     choice.Checked += (_, _) => UpdateSelection();
@@ -99,26 +121,31 @@ public sealed partial class MainWindow
             {
                 status.Text = "Couldn't read this folder. Check that the card is still connected.";
             }
-            catch
-            {
-                dialog.Hide();
-                await showing;
-                throw;
-            }
-            var choiceResult = await showing;
+            var (choiceResult, selected) = await result.Task;
             scanning.Cancel();
             await thumbnails;
-            if (choiceResult == ContentDialogResult.None) return;
-            var destination = choiceResult == ContentDialogResult.Primary
+            if (choiceResult == FolderImportChoice.Cancel || !home.IsLoaded || lifetime.IsCancellationRequested) return;
+            var destination = choiceResult == FolderImportChoice.Copy
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "VoxClip", "Received") : null;
-            await ImportSelectedRecordingsAsync(rows.Where(row => row.Choice.IsChecked == true).Select(row => row.Recording), destination);
+            await ImportSelectedRecordingsAsync(selected, destination);
 
-            void UpdateSelection() => dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = rows.Any(row => row.Choice.IsChecked == true);
+            void UpdateSelection() => copy.IsEnabled = open.IsEnabled = rows.Any(row => row.Choice.IsChecked == true);
+            void Complete(FolderImportChoice choice)
+            {
+                FolderRecording[] selectedNow = choice == FolderImportChoice.Cancel ? [] : rows.Where(row => row.Choice.IsChecked == true).Select(row => row.Recording).ToArray();
+                if (!result.TrySetResult((choice, selectedNow))) return;
+                copy.IsEnabled = open.IsEnabled = cancel.IsEnabled = false;
+                foreach (var row in rows) row.Choice.IsEnabled = false;
+                scanning.Cancel();
+            }
         }
         finally
         {
+            scanning.Cancel();
+            home.Unloaded -= CancelOnLeave;
             importingRecordingFolder = false;
-            home.ViewModel.HasStagedCardImport = false;
+            home.SetRecordingPicker(null);
+            if (home.IsLoaded) previousFocus?.Focus(FocusState.Programmatic);
         }
     }
 

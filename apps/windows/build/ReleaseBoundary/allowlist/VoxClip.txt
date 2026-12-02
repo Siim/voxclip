@@ -2329,7 +2329,7 @@ member VoxClip.App.MainWindow :: method private RefreshClipStyle()
 member VoxClip.App.MainWindow :: method private RefreshShellStatus()
 member VoxClip.App.MainWindow :: method private RefreshTakeAsync()
 member VoxClip.App.MainWindow :: method private RegionKeyDown(object,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
-member VoxClip.App.MainWindow :: method private RejectBusyFileDrop(Microsoft.UI.Xaml.DragEventArgs)
+member VoxClip.App.MainWindow :: method private RejectBusyFileDrop(Microsoft.UI.Xaml.DragEventArgs,bool)
 member VoxClip.App.MainWindow :: method private RemoveClipClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private RemoveClipInvoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator,Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs)
 member VoxClip.App.MainWindow :: method private RemovePartClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
@@ -2372,6 +2372,10 @@ member VoxClip.App.MainWindow :: method private WindowNoticeClosed(Microsoft.UI.
 member VoxClip.App.MainWindow :: method private get_ShowingHome()
 member VoxClip.App.MainWindow :: method private set_ProjectPath(string)
 member VoxClip.App.MainWindow :: method public .ctor()
+member VoxClip.App.MainWindow+FolderImportChoice :: field public Cancel
+member VoxClip.App.MainWindow+FolderImportChoice :: field public Copy
+member VoxClip.App.MainWindow+FolderImportChoice :: field public OpenInPlace
+member VoxClip.App.MainWindow+FolderImportChoice :: field public value__
 member VoxClip.App.MainWindow+ImportedRecording :: method private .ctor(VoxClip.App.MainWindow+ImportedRecording)
 member VoxClip.App.MainWindow+ImportedRecording :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.MainWindow+ImportedRecording :: method private get_EqualityContract()
@@ -2800,6 +2804,7 @@ member VoxClip.App.Pages.HomePage :: method internal Attach(VoxClip.App.MainWind
 member VoxClip.App.Pages.HomePage :: method internal Detach()
 member VoxClip.App.Pages.HomePage :: method internal Refresh(bool)
 member VoxClip.App.Pages.HomePage :: method internal RefreshCachedConnector(bool)
+member VoxClip.App.Pages.HomePage :: method internal SetRecordingPicker(Microsoft.UI.Xaml.UIElement)
 member VoxClip.App.Pages.HomePage :: method internal SetStartDragOver(bool)
 member VoxClip.App.Pages.HomePage :: method internal SetStartImporting(bool)
 member VoxClip.App.Pages.HomePage :: method private AiActionClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
@@ -5489,6 +5494,7 @@ member VoxClip.App.ViewModels.HomeViewModel :: field private sort
 member VoxClip.App.ViewModels.HomeViewModel :: method private .cctor()
 member VoxClip.App.ViewModels.HomeViewModel :: method private NotifyAiCallout()
 member VoxClip.App.ViewModels.HomeViewModel :: method private NotifyDropPrompt()
+member VoxClip.App.ViewModels.HomeViewModel :: method private NotifyFileActions()
 member VoxClip.App.ViewModels.HomeViewModel :: method private NotifyStartScreen()
 member VoxClip.App.ViewModels.HomeViewModel :: method private RecentProjectChanged(object,System.ComponentModel.PropertyChangedEventArgs)
 member VoxClip.App.ViewModels.HomeViewModel :: method private UpdateRecentProjects()
@@ -11190,6 +11196,7 @@ type VoxClip.App.Controls.VoiceLabDialogs
 type VoxClip.App.Controls.VoiceLabSettingsPane
 type VoxClip.App.Controls.WindowsRuntimeTermsDialog
 type VoxClip.App.MainWindow
+type VoxClip.App.MainWindow+FolderImportChoice
 type VoxClip.App.MainWindow+ImportedRecording
 type VoxClip.App.Pages.EditorPage
 type VoxClip.App.Pages.EditorPage+CueSpeaker

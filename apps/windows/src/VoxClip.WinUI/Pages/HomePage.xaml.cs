@@ -319,6 +319,14 @@ public sealed partial class HomePage : Page
     }
     private async void ImportClicked(object sender, RoutedEventArgs args) { if (window is not null) await window.ChooseAsync(false); }
     private async void ImportFolderClicked(object sender, RoutedEventArgs args) { if (window is not null) await window.ChooseRecordingFolderAsync(); }
+    internal void SetRecordingPicker(UIElement? content)
+    {
+        RecordingPicker.Content = content;
+        RecordingPicker.Visibility = content is null ? Visibility.Collapsed : Visibility.Visible;
+        ViewModel.HasStagedCardImport = content is not null;
+        if (content is not null) RecordingPicker.StartBringIntoView();
+    }
+
     private async void ImportCardClicked(object sender, RoutedEventArgs args)
     {
         if (window is not { } owner || djiCard is not { } card) return;

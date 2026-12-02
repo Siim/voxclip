@@ -25,13 +25,12 @@ public sealed class HomeViewModel : ObservableObject
         set
         {
             if (!SetProperty(ref isImporting, value)) return;
-            OnPropertyChanged(nameof(CanChooseStartFile));
+            NotifyFileActions();
             OnPropertyChanged(nameof(ShowsStartImportProgress));
             NotifyDropPrompt();
-            foreach (var row in RecentProjects) row.CanOpen = CanChooseStartFile;
         }
     }
-    public bool CanChooseStartFile => !IsImporting;
+    public bool CanChooseStartFile => !IsImporting && !HasStagedCardImport;
     public bool ShowsStartImportProgress => ShowsStartScreen && IsImporting;
     public string StartImportMessage => IsImporting && IsFileDragOver
         ? "Importing video… Wait or cancel before dropping another video or folder."
@@ -73,7 +72,22 @@ public sealed class HomeViewModel : ObservableObject
     private bool hasOpenProject;
     public bool HasOpenProject { get => hasOpenProject; set { if (SetProperty(ref hasOpenProject, value)) NotifyStartScreen(); } }
     private bool hasStagedCardImport;
-    public bool HasStagedCardImport { get => hasStagedCardImport; set { if (SetProperty(ref hasStagedCardImport, value)) NotifyStartScreen(); } }
+    public bool HasStagedCardImport
+    {
+        get => hasStagedCardImport;
+        set
+        {
+            if (!SetProperty(ref hasStagedCardImport, value)) return;
+            NotifyFileActions();
+            NotifyStartScreen();
+        }
+    }
+
+    private void NotifyFileActions()
+    {
+        OnPropertyChanged(nameof(CanChooseStartFile));
+        foreach (var row in RecentProjects) row.CanOpen = CanChooseStartFile;
+    }
 
     private void NotifyStartScreen()
     {

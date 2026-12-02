@@ -993,7 +993,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     {
         if (Palette.Visibility == Visibility.Visible) { args.AcceptedOperation = DataPackageOperation.None; return; }
         if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
-        if (RejectBusyFileDrop(args)) return;
+        if (RejectBusyFileDrop(args, showDragFeedback: true)) return;
         args.AcceptedOperation = DataPackageOperation.Copy;
         args.DragUIOverride.Caption = editor is null ? "Import video in this window" : "Open in this window after saving";
         if (ContentFrame.Content is HomePage && home.ViewModel.ShowsStartScreen)
@@ -1020,12 +1020,12 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         dropName = null;
     }
     private void FileDragLeave(object sender, DragEventArgs args) => ClearFileDrag();
-    private bool RejectBusyFileDrop(DragEventArgs args)
+    private bool RejectBusyFileDrop(DragEventArgs args, bool showDragFeedback = false)
     {
-        if (!home.ViewModel.IsImporting) return false;
+        if (!home.ViewModel.IsImporting && !importingRecordingFolder) return false;
         args.AcceptedOperation = DataPackageOperation.None;
         DropOverlay.Visibility = Visibility.Collapsed;
-        home.SetStartDragOver(true);
+        if (showDragFeedback && home.ViewModel.IsImporting) home.SetStartDragOver(true);
         return true;
     }
     private async void FileDropped(object sender, DragEventArgs args)
