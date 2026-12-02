@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import VoxClipCore
 
@@ -10,6 +11,25 @@ import Testing
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         return try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
                                     model: "fixture", stepBudget: budget)
+    }
+
+    @Test(arguments: [false, true]) func checksBeforeDone(explicit: Bool) async throws {
+        let vectors = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/check-cases.json"))
+        let empty = try #require(vectors[ai: "cases"].aiArray.first { $0[ai: "id"].aiString == "empty" })
+        let project = try ProjectJSON.decode(JSONEncoder().encode(empty[ai: "project"]))
+        let clip = try #require(project.edits.clips.first)
+        let check: JSONValue = .object(["tool": .string("check"), "args": .object([
+            "clipId": .string(clip.id), "targets": .array([])
+        ])])
+        let connector = ScriptedConnector(replies: [reply("Ready.", calls: explicit ? [check] : [])])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
+                                           model: "fixture")
+        await session.send(.init(text: "Check this clip"))
+        let actual = session.project.agentThread?.turns.last?.check
+        #expect(actual == AgentTurn.Check(ok: false, lines: ["The clip has nothing to play."]))
+        if explicit {
+            #expect(session.project.agentThread?.turns.last?.steps.contains { $0.tool == "check" && $0.ok } == true)
+        }
     }
 
     @Test func deliversRefusalsAndStopsAtTheStepBudget() async throws {

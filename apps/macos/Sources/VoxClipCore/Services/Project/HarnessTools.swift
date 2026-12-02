@@ -172,8 +172,9 @@ public enum HarnessTools {
         case .check:
             let clipID = try HarnessChatTools.text(fields["clipId"], max: 200)
             let targets = try HarnessChatTools.strings(fields["targets"], maxCount: 8, maxLength: 32)
-            guard let check else { throw HarnessError.invalid("Timeline checks aren’t available in this host.") }
-            return .init(["checks": try check(project, clipID, targets)])
+            let result = try check?(project, clipID, targets)
+                ?? timelineCheck(project: project, clipID: clipID, names: targets, shared: shared, projectURL: projectURL)
+            return .init(["checks": result])
         case .findMusic:
             let mood = try HarnessChatTools.text(fields["mood"], max: 200)
             guard case .number(let seconds) = fields["lengthSeconds"], seconds.isFinite, seconds > 0 else {
@@ -186,6 +187,34 @@ public enum HarnessTools {
         case .pointTo:
             return try HarnessChatTools.pointTo(fields)
         }
+    }
+
+    static func timelineCheck(project: Project, clipID: String, names: [String], shared: SharedResources?, projectURL: URL?) -> JSONValue {
+        let styleID = project.captionSettings(forClip: clipID).styleId
+        let style = shared.flatMap { try? CaptionStyleLibrary(shared: $0).style(id: styleID) }
+        let missing: Set<String>
+        if let projectURL {
+            let primary = URL(fileURLWithPath: project.media.source.absolutePath)
+            let references = [project.media.source] + project.media.additionalSources
+            missing = Set(references.enumerated().compactMap { index, reference in
+                let original = URL(fileURLWithPath: reference.absolutePath)
+                var candidates = [original]
+                if let relative = reference.relativePath {
+                    candidates.append(projectURL.deletingLastPathComponent().appendingPathComponent(relative))
+                }
+                if index > 0 { candidates.append(primary.deletingLastPathComponent().appendingPathComponent(original.lastPathComponent)) }
+                let exists = candidates.contains { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+                return exists ? nil : reference.contentKey
+            })
+        } else {
+            missing = []
+        }
+        let lines = TimelineCheck.run(project: project, clipId: clipID, targets: .init(names: names, captionStyle: style, missingMediaKeys: missing))
+        return .object(["ok": .bool(!lines.contains { $0.severity == .blocker }), "lines": .array(lines.map { line in
+            var value: [String: JSONValue] = ["rule": .string(line.rule), "severity": .string(line.severity.rawValue), "text": .string(line.text)]
+            if let fix = line.fix { value["fix"] = .string(fix) }
+            return .object(value)
+        })])
     }
 
     private static func recording(_ region: ProjectClock.Region?) -> [String: JSONValue] {

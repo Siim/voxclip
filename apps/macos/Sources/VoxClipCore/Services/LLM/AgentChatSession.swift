@@ -203,8 +203,12 @@ import Foundation
                     continue
                 }
                 next = reply.next
-                if run.turn.check == nil, let check, let clip = openClipID,
-                   let result = try? check(project, clip, []) { run.turn.check = Self.readCheck(result) }
+                if run.turn.check == nil, let clip = openClipID ?? project.edits.activeClipId ?? project.edits.clips.first?.id {
+                    let names = TimelineCheck.namedPlatforms(in: run.turn.request.text)
+                    let result = (try? check?(project, clip, names))
+                        ?? HarnessTools.timelineCheck(project: project, clipID: clip, names: names, shared: shared, projectURL: projectURL)
+                    run.turn.check = Self.readCheck(result)
+                }
                 if let mismatch { appendCheck("Claude said it added \(mismatch), but nothing changed there.", to: &run.turn) }
                 if let refusal = run.refusal { appendCheck("Couldn't make this change: \(refusal)", to: &run.turn) }
                 try finish(&run, status: .finished)
@@ -308,7 +312,7 @@ import Foundation
 
     static func readCheck(_ value: JSONValue) -> AgentTurn.Check? {
         guard let ok = value[ai: "ok"].aiBool else { return nil }
-        return .init(ok: ok, lines: value[ai: "lines"].aiArray.compactMap(\.aiString))
+        return .init(ok: ok, lines: value[ai: "lines"].aiArray.compactMap { $0.aiString ?? $0[ai: "text"].aiString })
     }
 
     private func makeRequest(_ run: Run) async -> LLMRequest {

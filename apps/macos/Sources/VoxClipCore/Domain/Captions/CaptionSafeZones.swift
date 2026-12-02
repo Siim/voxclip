@@ -34,6 +34,8 @@ public enum CaptionSafeZones {
 
     /// How far `rect` (top-left origin, in fractions of the frame) reaches into `band`, as a fraction of the frame's
     /// height; 0 when it is clear of it.
+    static func reaches(_ band: Band, rect: CaptionRect) -> Bool { overlap(rect, band: band) > 1e-6 }
+
     public static func overlap(_ rect: CaptionRect, band: Band) -> Double {
         guard rect.width > 0, rect.height > 0 else { return 0 }
         switch band.edge {
