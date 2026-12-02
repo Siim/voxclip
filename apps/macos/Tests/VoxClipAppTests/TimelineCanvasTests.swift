@@ -355,6 +355,40 @@ private actor TimelineTestSettings: SettingsStore {
         #expect(model.project.clipEffects.first?.fadeInSeconds == 0.8)
     }
 
+    @Test func undoneOverlappingMotionKeepsItsGhostRowVisible() throws {
+        let fixture = try ContextDemoProject.upgradeToV4(project())
+        let clipID = try #require(fixture.edits.activeClipId)
+        let first = MotionCue(id: "first", clipID: clipID, sourceStart: 11, sourceEnd: 13)
+        let second = MotionCue(id: "second", clipID: clipID, sourceStart: 12, sourceEnd: 13.8)
+        var original = fixture
+        original.motionCues = [first]
+        var proposed = original
+        proposed.motionCues.append(second)
+        let firstChange = try #require(try AgentTurns.change(from: fixture, to: original, id: "first-motion", label: "First zoom", undoName: "Zoom"))
+        let change = try #require(try AgentTurns.change(from: original, to: proposed, id: "second-motion", label: "Second zoom", undoName: "Zoom"))
+        proposed = try AgentTurns.record(.init(id: "turn", createdAt: Date(timeIntervalSince1970: 1_700_000_000), request: .init(text: "Add two zooms"),
+                                               connector: "Claude", model: "test", state: .pending, changes: [firstChange, change]),
+                                         in: proposed, threadId: "thread")
+        let model = editor(try app(), project: proposed)
+        let canvas = TimelineCanvasView(model: model)
+        defer { canvas.tearDown(); model.close() }
+        #expect(canvas.content.itemLayout?.rowCounts[.effects] == 2)
+
+        model.agentChat.undo("turn", change: change.id)
+        if let plan = model.agentChat.undoConfirmation { model.agentChat.applyUndo(plan) }
+        #expect(model.agentChat.turns.last?.changes.last?.state == .undone, "\(model.agentChat.notice ?? "")")
+        #expect(model.project.motionCues == [first])
+        canvas.renderContent()
+        #expect(canvas.content.itemLayout?.rowCounts[.effects] == 1)
+        let drawing = canvas.motion.agentGhosts
+        let ghost = try #require(drawing.ghosts.first { $0.changeID == change.id })
+        #expect(ghost.row == 1)
+        #expect(ghost.label == "undone")
+        let rect = try #require(ghost.rects(viewport: drawing.viewport, header: canvas.headerWidth,
+                                           height: drawing.rowHeight, width: canvas.motion.bounds.width).first)
+        #expect(rect.maxY <= canvas.motion.bounds.maxY)
+    }
+
     @Test func steppingToUndoneMusicSeeksToItsGhost() async throws {
         let original = try ContextDemoProject.upgradeToV4(project())
         var styled = original

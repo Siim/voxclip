@@ -163,7 +163,10 @@ struct TimelineContent: Equatable {
     private var overviewExtraHeight: CGFloat { CGFloat(content.recordingRegions.count) * TimelineOverviewLane.recordingRowHeight }
     var rulerRow: TimelineMetrics.Row { .init(y: TimelineMetrics.ruler.y + overviewExtraHeight, height: TimelineMetrics.ruler.height) }
     var trackRows: [TimelineMetrics.Row] {
-        let counts = content.itemLayout?.rowCounts ?? [:]
+        var counts = content.itemLayout?.rowCounts.filter { $0.key != .video && $0.key != .voice } ?? [:]
+        for ghost in content.agentGhosts where ghost.row > 0 {
+            counts[ghost.lane] = max(counts[ghost.lane, default: 1], ghost.row + 1)
+        }
         var slivers: Set<TimelineItemLane> = []
         if compactChat {
             var occupied = Set(content.items.map(\.item.lane) + content.agentGhosts.map(\.lane))
@@ -171,7 +174,7 @@ struct TimelineContent: Equatable {
             if !content.pieces.pieces.isEmpty { occupied.formUnion([.video, .voice]) }
             slivers = Set(TimelineItemLane.allCases).subtracting(occupied)
         }
-        return TimelineMetrics.rows(trackHeight, counts: counts.filter { $0.key != .video && $0.key != .voice }, slivers: slivers)
+        return TimelineMetrics.rows(trackHeight, counts: counts, slivers: slivers)
             .map { .init(y: $0.y + overviewExtraHeight, height: $0.height) }
     }
     var compactChat = false {
