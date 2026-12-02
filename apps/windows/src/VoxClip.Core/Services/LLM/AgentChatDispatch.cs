@@ -57,6 +57,8 @@ public sealed partial class AgentChatSession
             if (tool == HarnessTool.ProposeTimeline && snapshot != Project) throw new HarnessException("stale: the words changed");
             candidate = Project;
             output = result.Fields;
+            var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);
+            if (revision is not null && refusal is not null) throw new HarnessException(refusal);
             var firstOffer = turn.Offers.Count;
             if (result.Proposal is { } wire)
                 (candidate, turn) = Apply(HarnessProposal.Read(JsonSerializer.SerializeToElement(wire, Wire.JsonObject)), result, output, basis, candidate, turn, revision, run);
@@ -86,7 +88,6 @@ public sealed partial class AgentChatSession
                 if (turn.Offers.Count > firstOffer)
                     output["offers"] = new JsonArray(turn.Offers.Skip(firstOffer).Select(QuoteResult).ToArray());
             }
-            var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);
             if (refusal is not null || run.RefusedTool == call.Tool)
             {
                 run.Refusal = refusal;

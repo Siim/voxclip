@@ -133,6 +133,33 @@ public sealed class AgentChatSessionTests
         }
     }
 
+    [Fact]
+    public async Task RefusedReplacementLeavesThePendingRevisionUnchanged()
+    {
+        var creation = TimelineCall(JsonNode.Parse("""
+            {"newClip":{"kind":"stretch","title":"Original"},"reason":"Make a clip.","parts":[{"startWord":14,"endWord":16}]}
+            """)!.AsObject());
+        var revision = TimelineCall(JsonNode.Parse("""
+            {"clipId":"clip-2f1c","title":"Replacement","reason":"Replace the clip with this one.",
+             "edits":[{"op":"trim","item":"clip:missing","edge":"start","toWord":16}]}
+            """)!.AsObject(), "t1");
+        revision["args"]!["timelines"]!.AsArray().Add(JsonNode.Parse("""
+            {"newClip":{"kind":"stretch","title":"Another clip"},"reason":"Make another clip.","parts":[{"startWord":15,"endWord":17}]}
+            """));
+        var session = Session(new ScriptedConnector([Reply("Created", true, creation), Reply("Revised", true, revision)]));
+        await session.SendAsync(new("Make a clip", []), Cancellation);
+        var before = session.Project;
+        Assert.Contains(before.Edits.Clips, clip => clip.Title == "Original");
+
+        await session.SendAsync(new("Revise the clip", []), Cancellation);
+
+        Assert.Equal(before.Edits.Clips, session.Project.Edits.Clips);
+        Assert.Equal(before.AgentThread!.Turns[0], session.Project.AgentThread!.Turns[0]);
+        var step = Assert.Single(session.Project.AgentThread.Turns[^1].Steps);
+        Assert.False(step.Ok);
+        Assert.Contains("Select an item on this timeline", step.Digest);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
