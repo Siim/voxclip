@@ -1,0 +1,174 @@
+import SwiftUI
+import VoxClipCore
+
+@MainActor struct AgentChatComposer: View {
+    @Bindable var chat: AgentChatViewModel
+    @FocusState private var focused: Bool
+    @State private var menu: Options?
+
+    private enum Options { case mode, agent }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            if let query = mention, !matches(query).isEmpty { mentionList(query) }
+            if !chat.attachments.isEmpty { attachedContexts }
+            HStack(alignment: .top, spacing: 8) {
+                field
+                if chat.isRunning {
+                    Button("Stop") { chat.stop() }.controlSize(.small)
+                        .help("Stop at the next safe point")
+                }
+                Button {
+                    send()
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill").font(.title3)
+                }
+                .buttonStyle(.plain)
+                .disabled(chat.draftReason != nil)
+                .accessibilityLabel(chat.isRunning ? "Queue message" : "Send message")
+            }
+            if let reason = chat.disabledReason { Text(reason).font(.caption).foregroundStyle(.secondary) }
+            if case .running(let step) = chat.status, !step.isEmpty {
+                Text("Working · \(step)").font(.caption).foregroundStyle(.secondary)
+            } else if case .failed(let reason) = chat.status {
+                Text(reason).font(.caption).foregroundStyle(.orange)
+            } else if case .modelUnavailable(let reason) = chat.status {
+                Text(reason).font(.caption).foregroundStyle(.orange)
+            }
+            optionRow
+            if let menu { options(menu) }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .onChange(of: chat.focusRevision, initial: true) { _, revision in
+            if revision != 0 { focused = true }
+        }
+        .task(id: chat.provider?.id) { await chat.refreshProviders() }
+    }
+
+    private var field: some View {
+        TextField(chat.placeholder, text: $chat.draft, axis: .vertical)
+            .font(.callout)
+            .lineLimit(1...6)
+            .textFieldStyle(.plain)
+            .padding(6)
+            .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+            .focused($focused)
+            .disabled(chat.disabledReason != nil)
+            .accessibilityIdentifier("voxclip.chat.composer")
+            .onKeyPress(keys: [.return], phases: [.down]) { press in
+                if press.modifiers.contains(.shift) { return .ignored }
+                send(steer: press.modifiers.contains(.command))
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                guard chat.isRunning, chat.draft.isEmpty else { return .ignored }
+                chat.stop()
+                return .handled
+            }
+    }
+
+    private var optionRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack { modeButton; agentButton; Spacer(minLength: 0); capLine }.fixedSize(horizontal: true, vertical: false)
+                VStack(alignment: .leading, spacing: 4) { HStack { modeButton; agentButton }; capLine }
+            }
+            if let reason = chat.optionReason { Text(reason).font(.caption).foregroundStyle(.secondary) }
+        }
+        .controlSize(.small)
+    }
+
+    private var modeButton: some View {
+        Button { toggle(.mode) } label: { optionLabel(modeTitle(chat.mode)) }
+            .disabled(chat.optionReason != nil)
+            .accessibilityLabel("Mode: \(modeTitle(chat.mode))")
+    }
+
+    private var agentButton: some View {
+        Button { toggle(.agent) } label: {
+            optionLabel(chat.provider.map { "\($0.choiceName) · \(chat.billing($0))" } ?? "No agent chosen")
+        }
+        .disabled(chat.optionReason != nil)
+        .accessibilityLabel("Agent: \(chat.provider?.choiceName ?? "No agent chosen")")
+    }
+
+    private func optionLabel(_ text: String) -> some View {
+        HStack(spacing: 4) { Text(text); Image(systemName: "chevron.down").font(.caption2) }
+    }
+
+    @ViewBuilder private var capLine: some View {
+        if let cap = chat.spendCap, let left = chat.capLeft {
+            Text("Cap \(EditorModel.makeItDollars(cap)) · \(EditorModel.makeItDollars(left)) left")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func options(_ menu: Options) -> some View {
+        switch menu {
+        case .mode:
+            HStack { modeOption(.propose); modeOption(.claude) }
+        case .agent:
+            ScrollView {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(chat.providers) { provider in
+                        ChatAction(title: "\(provider.choiceName) · \(chat.billing(provider))", reason: chat.providerReason(provider)) {
+                            chat.selectProvider(provider)
+                            self.menu = nil
+                        }
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 140).scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private func modeOption(_ mode: AgentThread.Mode) -> some View {
+        ChatAction(title: "\(chat.mode == mode ? "✓ " : "")\(modeTitle(mode))", reason: chat.optionReason) {
+            chat.setMode(mode)
+            menu = nil
+        }
+    }
+
+    private func modeTitle(_ mode: AgentThread.Mode) -> String { mode == .claude ? "Claude does it all" : "Propose" }
+
+    private func toggle(_ option: Options) {
+        menu = menu == option ? nil : option
+        if menu == .agent { Task { await chat.refreshProviders(all: true) } }
+    }
+
+    private func send(steer: Bool = false) { Task { await chat.submitDraft(steer: steer) } }
+
+    private var attachedContexts: some View {
+        ScrollView(.horizontal) {
+            HStack {
+                ForEach(Array(chat.attachments.enumerated()), id: \.offset) { _, context in
+                    Button("\(chat.attachmentLabel(context)) ✕") { chat.remove(context) }
+                        .controlSize(.small).accessibilityLabel("Remove \(chat.attachmentLabel(context))")
+                }
+            }
+        }.scrollBounceBehavior(.basedOnSize)
+    }
+
+    private var mention: String? {
+        guard focused, let at = chat.draft.lastIndex(of: "@"), at == chat.draft.startIndex || chat.draft[chat.draft.index(before: at)].isWhitespace else { return nil }
+        let query = chat.draft[chat.draft.index(after: at)...]
+        return query.contains("\n") ? nil : String(query)
+    }
+
+    private func matches(_ query: String) -> [AgentChatViewModel.Mention] {
+        Array(chat.mentions.filter { query.isEmpty || $0.label.localizedCaseInsensitiveContains(query) }.prefix(8))
+    }
+
+    private func mentionList(_ query: String) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(matches(query).enumerated()), id: \.offset) { _, item in
+                    Button(item.label) {
+                        chat.attach(item.context)
+                        if let at = chat.draft.lastIndex(of: "@") { chat.draft.removeSubrange(at...) }
+                        focused = true
+                    }.buttonStyle(.link)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+        }.frame(maxHeight: 100).scrollBounceBehavior(.basedOnSize)
+    }
+}

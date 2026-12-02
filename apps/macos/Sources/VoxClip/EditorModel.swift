@@ -998,6 +998,7 @@ struct EditorRenderSnapshot {
         if mediaUsable { await updatePreview(load: true); await transcription.openOnImport() }
     }
     func close() {
+        agentChat.close()
         recordingMediaRevision &+= 1
         recordingMediaCheck = nil
         stopRecordingAudition(restore: false)

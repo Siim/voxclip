@@ -10,7 +10,7 @@ import VoxClipCore
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
-                        if index == chat.turns.count - 1 || turn.isPending {
+                        if index == chat.turns.count - 1 || turn.isPending || turn.steps.contains(where: { !$0.ok }) || turn.offers.contains(where: { $0.state == .offered }) {
                             AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
                         } else {
                             DisclosureGroup("Turn \(index + 1) · \(title(turn)) · \(state(turn))") {
@@ -27,6 +27,8 @@ import VoxClipCore
             .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .scrollBounceBehavior(.basedOnSize)
             .accessibilityLabel("Chat thread")
+            Divider()
+            AgentChatComposer(chat: chat)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -86,7 +88,7 @@ import VoxClipCore
         VStack(alignment: .leading, spacing: 4) {
             Text(turn.request.text).textSelection(.enabled)
             ForEach(Array(turn.request.context.enumerated()), id: \.offset) { _, context in
-                Text(contextLabel(context)).font(.caption).foregroundStyle(.secondary)
+                Text(chat.attachmentLabel(context)).font(.caption).foregroundStyle(.secondary)
             }
         }
         .font(.callout)
@@ -243,7 +245,7 @@ private func state(_ turn: AgentTurn) -> String {
     }
 }
 
-private func contextLabel(_ context: AgentTurn.Context) -> String {
+func contextLabel(_ context: AgentTurn.Context) -> String {
     switch context.kind {
     case .part: "Part \(context.part ?? 1)"
     case .line: "Line \(context.line ?? 1)"

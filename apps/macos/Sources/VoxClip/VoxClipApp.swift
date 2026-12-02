@@ -332,6 +332,12 @@ import VoxClipCore
         }
         let shell = model.shell
         switch item.tag {
+        case 100:
+            if let window = keyShell, let editor = window.editor { window.focusChat(for: editor) }
+            return
+        case 101, 102, 103:
+            keyEditor?.agentChat.steps = AgentChatViewModel.Steps.allCases[item.tag - 101]
+            return
         case 97:
             if let (editor, line) = recordingLineForMenu() { editor.showRecordingLineVersions(line) }
             return
@@ -515,6 +521,12 @@ import VoxClipCore
             return NSApp.keyWindow != nil
         }
         if item.action == #selector(performEditorCommand(_:)) {
+            if item.tag == 100 { return keyEditor != nil }
+            if (101...103).contains(item.tag) {
+                guard let editor = keyEditor else { return false }
+                item.state = editor.agentChat.steps == AgentChatViewModel.Steps.allCases[item.tag - 101] ? .on : .off
+                return true
+            }
             if let shortcut = TimelineItemShortcut(menuTag: item.tag) {
                 guard let canvas = TimelineItemShortcut.focusedCanvas(NSApp.keyWindow?.firstResponder) else { return false }
                 if shortcut == .snap { item.state = canvas.model.timelineSnapping ? .on : .off }
@@ -750,6 +762,18 @@ import VoxClipCore
         command(view, "Show Cuts", 60, "c", [.command, .option])
         command(view, "Show Pauses", 11)
         command(view, "Hide Viewer", 12, "i", [.command, .option])
+        let chatItem = NSMenuItem(title: "Chat", action: nil, keyEquivalent: "")
+        let chat = NSMenu(title: "Chat")
+        chatItem.submenu = chat
+        view.addItem(chatItem)
+        command(chat, "Focus Composer", 100, "l")
+        let stepsItem = NSMenuItem(title: "Steps", action: nil, keyEquivalent: "")
+        let steps = NSMenu(title: "Steps")
+        stepsItem.submenu = steps
+        chat.addItem(stepsItem)
+        for (index, option) in AgentChatViewModel.Steps.allCases.enumerated() {
+            command(steps, option.rawValue, 101 + index)
+        }
         command(view, "Browse Music", 63)
         command(view, "Open Picture", 64)
         command(view, "Compare with As Filmed", 78, "\\", [])

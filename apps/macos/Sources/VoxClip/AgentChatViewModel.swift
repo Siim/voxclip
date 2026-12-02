@@ -7,12 +7,23 @@ import VoxClipCore
         case show = "Show", hideSuccessful = "Hide successful", hide = "Hide"
     }
 
+    struct Mention {
+        let label: String
+        let context: AgentTurn.Context
+    }
+
     unowned let editor: EditorModel
     private(set) var status: AgentChatSession.Status = .idle
     private(set) var next: [String] = []
     private(set) var undoConfirmation: AgentTurns.UndoPlan?
     private(set) var notice: String?
     private(set) var chosenMode: AgentThread.Mode = .propose
+    var draft = ""
+    private(set) var attachments: [AgentTurn.Context] = []
+    private(set) var focusRevision = 0
+    private(set) var selectedProviderID: String?
+    private var sending = 0
+    private var closed = false
     @ObservationIgnored private var session: AgentChatSession?
     @ObservationIgnored private var sessionKey: String?
 
@@ -20,7 +31,7 @@ import VoxClipCore
 
     var turns: [AgentTurn] { _ = editor.projectRevision; return editor.project.agentThread?.turns ?? [] }
     var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
-    var isRunning: Bool { if case .running = status { true } else { false } }
+    var isRunning: Bool { if case .running = status { true } else { sending > 0 && !status.isApprovalRequired } }
     var pendingCount: Int { turns.filter(\.isPending).count }
     var steps: Steps {
         get { Steps(rawValue: editor.app.string("ui.chat.steps")) ?? .hideSuccessful }
@@ -28,7 +39,47 @@ import VoxClipCore
     }
 
     var provider: ProviderChoice? {
-        editor.app.providers.first { $0.id == editor.app.string("llm.connector") }
+        let id = selectedProviderID ?? editor.app.string("llm.connector")
+        return editor.app.providers.first { $0.id == id }
+    }
+
+    var providers: [ProviderChoice] { editor.app.providers.filter(Self.supports) }
+    var placeholder: String {
+        if isRunning { return "Queue a follow-up…" }
+        return turns.isEmpty ? "Tell VoxClip what to make…" : "Tell VoxClip what to change…"
+    }
+    var draftReason: String? {
+        if status.isApprovalRequired { return "Approve this key for the thread to send." }
+        return disabledReason ?? (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Enter a message to send." : nil)
+    }
+    var optionReason: String? {
+        if isRunning { return "Stop the running turn to change this setting." }
+        if status.isApprovalRequired { return "Answer the key approval first." }
+        return nil
+    }
+
+    func providerReason(_ provider: ProviderChoice) -> String? {
+        optionReason ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
+    }
+
+    func billing(_ provider: ProviderChoice) -> String {
+        let connector = ConnectorID(rawValue: provider.id)
+        if let connector, editor.app.cliSignIn(connector) == .apiKey { return "billed to your key" }
+        switch connector {
+        case .claudeCode: return "on your plan"
+        case .codex: return "on your ChatGPT plan"
+        case .anthropic, .openai: return "billed to your key"
+        default: return ""
+        }
+    }
+
+    func refreshProviders(all: Bool = false) async {
+        guard !TestProcess.isRunning, !closed else { return }
+        for provider in all ? providers : [provider].compactMap({ $0 }) {
+            if Task.isCancelled { return }
+            let result = await editor.app.connectorStatus(provider)
+            if result == .ready, provider.id == self.provider?.id, case .unavailable = status { status = .idle }
+        }
     }
 
     var disabledReason: String? {
@@ -82,14 +133,78 @@ import VoxClipCore
 
     func syncProject() { session?.updateProject(editor.project) }
 
-    func send(_ text: String, steer: Bool = false) async {
+    func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = []) async {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
+        guard !closed, !text.isEmpty, !status.isApprovalRequired, disabledReason == nil, let session = currentSession() else { return }
         syncProject()
-        session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft)
+        if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
         notice = nil
-        if steer { await session.steer(.init(text: text)) }
-        else { await session.send(.init(text: text)) }
+        sending += 1
+        defer { sending -= 1 }
+        let request = AgentTurn.Request(text: text, context: context)
+        if steer { await session.steer(request) }
+        else { await session.send(request) }
+    }
+
+    func submitDraft(steer: Bool = false) async {
+        guard draftReason == nil else { return }
+        let message = draft, context = attachments
+        draft = ""
+        attachments = []
+        await send(message, steer: steer, context: context)
+    }
+
+    func focusComposer(includeSelection: Bool) {
+        if includeSelection, let first = editor.selectedIDs.first, let last = editor.selectedIDs.last {
+            attach(.init(kind: .words, clipId: editor.renderedActiveClipID, startWordId: first, endWordId: last))
+        }
+        focusRevision += 1
+    }
+
+    func attach(_ context: AgentTurn.Context) {
+        if !attachments.contains(context) { attachments.append(context) }
+    }
+
+    func remove(_ context: AgentTurn.Context) { attachments.removeAll { $0 == context } }
+
+    var mentions: [Mention] {
+        let clock = ProjectClock.build(editor.project)
+        let recordings = clock.regions.map { Mention(label: $0.label, context: .init(kind: .recording, sourceKey: $0.key)) }
+        let clips = editor.project.edits.clips.flatMap { clip -> [Mention] in
+            let context = AgentTurn.Context(kind: .clip, clipId: clip.id)
+            let parts = (clip.parts ?? []).enumerated().map { index, part -> Mention in
+                let context = AgentTurn.Context(kind: .part, clipId: clip.id, part: index + 1,
+                    sourceKey: clock.region(of: part.startWordId)?.key, startWordId: part.startWordId, endWordId: part.endWordId)
+                return Mention(label: "\(editor.scopeName(clip.id)) · \(attachmentLabel(context))", context: context)
+            }
+            return [Mention(label: attachmentLabel(context), context: context)] + parts
+        }
+        let panels = ["captions", "music", "rewrite", "export", "outline"].map {
+            Mention(label: $0.capitalized, context: .init(kind: .panel, panel: $0))
+        }
+        return recordings + clips + panels
+    }
+
+    func attachmentLabel(_ context: AgentTurn.Context) -> String {
+        if context.kind == .clip, let id = context.clipId { return editor.scopeName(id) }
+        if context.kind == .recording, let key = context.sourceKey { return editor.recordingLabel(key) }
+        let fallback = contextLabel(context)
+        guard let startID = context.startWordId, let endID = context.endWordId else { return fallback }
+        let clock = ProjectClock.build(editor.project)
+        guard let start = clock.words.first(where: { $0.id == startID }), let end = clock.words.first(where: { $0.id == endID }),
+              let region = clock.region(of: startID), region.key == clock.region(of: endID)?.key else { return fallback }
+        let offset = Double(region.offsetSamples) / Double(clock.sampleRate)
+        func time(_ seconds: Double) -> String {
+            let value = Int(max(0, seconds - offset))
+            return "\(value / 60):\(String(format: "%02d", value % 60))"
+        }
+        return "\(fallback) · \(region.label) \(time(start.start))–\(time(end.end))"
+    }
+
+    func close() {
+        closed = true
+        session?.stop()
+        session = nil
     }
 
     func stop() { session?.stop() }
@@ -97,7 +212,7 @@ import VoxClipCore
     func respond(_ approval: AgentChatApproval, allow: Bool) async { await session?.respond(to: approval, allow: allow) }
 
     func setMode(_ mode: AgentThread.Mode) {
-        guard !isRunning, self.mode != mode else { return }
+        guard optionReason == nil, self.mode != mode else { return }
         chosenMode = mode
         var project = editor.project
         if project.agentThread != nil { project.agentThread?.mode = mode; update(project, name: "Change chat mode") }
@@ -105,8 +220,8 @@ import VoxClipCore
     }
 
     func selectProvider(_ provider: ProviderChoice) {
-        guard !isRunning, Self.supports(provider) else { return }
-        editor.app.set("llm.connector", .string(provider.id))
+        guard providerReason(provider) == nil, Self.supports(provider) else { return }
+        selectedProviderID = provider.id
         sessionKey = nil
         status = .idle
     }

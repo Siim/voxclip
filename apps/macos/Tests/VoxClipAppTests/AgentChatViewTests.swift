@@ -126,4 +126,37 @@ import VoxClipTestSupport
         #expect(approvals == [offer.id])
         #expect(editor.project.music.isEmpty)
     }
+
+    @Test func composerQueuesReturnAndSteersCommandReturn() async throws {
+        let (entered, observe) = AsyncStream<Void>.makeStream()
+        let (release, allow) = AsyncStream<Void>.makeStream()
+        let active = reply([], done: false), ready = reply([])
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                observe.yield(); observe.finish()
+                for await _ in release { break }
+                return .init(object: active, model: model, stop: .complete)
+            },
+            { _, model in .init(object: ready, model: model, stop: .complete) },
+            { _, model in .init(object: ready, model: model, stop: .complete) }
+        ])
+        let editor = try open(connector)
+        defer { editor.close(); allow.finish() }
+        let chat = editor.agentChat
+        chat.draft = "Start"
+        let run = Task { defer { observe.finish() }; await chat.submitDraft() }
+        for await _ in entered { break }
+        #expect(chat.placeholder == "Queue a follow-up…")
+        chat.draft = "Queued separately"
+        await chat.submitDraft()
+        chat.draft = "Change direction"
+        await chat.submitDraft(steer: true)
+        allow.yield(); allow.finish()
+        await run.value
+        let requests = await connector.requests
+        #expect(requests.count == 3)
+        #expect(requests.dropFirst().first?.instruction.contains("Change direction") == true)
+        #expect(chat.turns.map(\.request.text) == ["Start", "Queued separately"])
+        #expect(chat.draft.isEmpty)
+    }
 }

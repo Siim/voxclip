@@ -102,6 +102,12 @@ extension EditorModel {
 }
 
 extension WorkspaceShell {
+    func focusChat(for editor: EditorModel, includeSelection: Bool = true) {
+        if !viewerShown { toggleViewer() }
+        choosePanelJob(.chat, for: editor)
+        editor.agentChat.focusComposer(includeSelection: includeSelection)
+    }
+
     func showRewriteFailure() {
         guard let editor, let session = editor.openRewrite, session.failureStatus != nil else { return }
         choose(session.project.edits.activeClipId.map(SidebarItem.clip) ?? .fullTake, byClick: false)
