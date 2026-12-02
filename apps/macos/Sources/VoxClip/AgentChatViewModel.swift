@@ -357,6 +357,19 @@ import VoxClipCore
         } catch { notice = reason(for: error) }
     }
 
+    func handEditUndoReason(_ id: String, at index: Int, event: AgentTurn.Event) -> String? {
+        if isRunning { return "Stop the running turn to undo a change." }
+        guard editor.capabilities.edit else { return "This project can't be edited." }
+        do { _ = try AgentTurns.undoHandEdit(editor.project, turnId: id, at: index, event: event); return nil }
+        catch { return reason(for: error) }
+    }
+
+    func undoHandEdit(_ id: String, at index: Int, event: AgentTurn.Event) {
+        if change("Undo \(event.undoName)", { try AgentTurns.undoHandEdit($0, turnId: id, at: index, event: event) }) {
+            editor.announce("You undid \(event.undoName).")
+        }
+    }
+
     func cancelUndo() { undoConfirmation = nil }
     func applyUndo(_ plan: AgentTurns.UndoPlan) {
         undoConfirmation = nil

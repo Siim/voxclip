@@ -107,6 +107,29 @@ public enum AgentTurns {
         try prepareUndo(project, turnId: turnId, changeId: changeId).plan
     }
 
+    public static func undoHandEdit(_ project: Project, turnId: String, at eventIndex: Int, event: AgentTurn.Event) throws -> Project {
+        var thread = try thread(in: project)
+        let turnIndex = try index(of: turnId, in: thread)
+        let events = thread.turns[turnIndex].events
+        guard events.indices.contains(eventIndex), events[eventIndex] == event, event.kind == .hand else {
+            throw Refusal.unavailable("This hand edit is no longer available to undo.")
+        }
+        guard let patch = event.patch, !patch.isEmpty else { throw Refusal.unavailable(prunedReason) }
+        let laterTurns = thread.turns.dropFirst(turnIndex + 1)
+        let laterEvents = Array(events.dropFirst(eventIndex + 1)) + laterTurns.flatMap(\.events)
+        let laterPatches = laterEvents.filter { $0.kind == .hand }.flatMap { $0.patch ?? [] }
+            + laterTurns.flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
+        let conflict = Refusal.unavailable("A later change touched this edit. Undo it first or edit the item by hand.")
+        guard !laterPatches.contains(where: { later in patch.contains { AgentPatchPath.overlaps($0, later) } }) else { throw conflict }
+        var wire = try document(project)
+        for item in patch.reversed() {
+            do { try AgentPatchPath.apply(item, to: &wire, reverse: true) }
+            catch Refusal.conflict { throw conflict }
+        }
+        thread.turns[turnIndex].events.remove(at: eventIndex)
+        return try finish(Self.project(from: wire, basedOn: project), thread)
+    }
+
     public static func undo(_ project: Project, plan: UndoPlan, confirmed: Bool = false) throws -> Project {
         let prepared = try prepareUndo(project, turnId: plan.turnId, changeId: plan.changeId)
         guard prepared.plan == plan else { throw Refusal.stalePlan }

@@ -118,6 +118,36 @@ import VoxClipTestSupport
         #expect(events.dropFirst(eventCount).map(\.undoName) == ["Correct spelling", "Change speed"])
     }
 
+    @Test func inlineHandEditUndoPreservesUnrelatedEditsAndRefusesConflicts() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make a clip")
+        let clip = try #require(editor.project.edits.clips.first { $0.title == "Result" })
+        let wordID = try #require(clip.parts?.first?.startWordId)
+        #expect(editor.setScope(clip.id))
+        let original = editor.project.edits.corrections[wordID]
+        editor.apply(.correct(id: wordID, text: "First"), name: "Correct spelling")
+        let turn = try #require(chat.turns.last)
+        let index = try #require(turn.events.indices.last)
+        let event = turn.events[index]
+        #expect(editor.setSpeed(1.25))
+        #expect(chat.handEditUndoReason(turn.id, at: index, event: event) == nil)
+        editor.apply(.correct(id: wordID, text: "Second"), name: "Correct spelling")
+        let newer = try #require(chat.turns.last?.events)
+        let newerIndex = try #require(newer.indices.last)
+        #expect(chat.handEditUndoReason(turn.id, at: index, event: event) != nil)
+        chat.undoHandEdit(turn.id, at: index, event: event)
+        #expect(editor.project.edits.corrections[wordID] == "Second")
+        chat.undoHandEdit(turn.id, at: newerIndex, event: newer[newerIndex])
+        #expect(editor.project.edits.corrections[wordID] == "First")
+        chat.undoHandEdit(turn.id, at: index, event: event)
+        #expect(editor.project.edits.corrections[wordID] == original)
+        #expect(editor.currentClipControls?.speed == 1.25)
+        #expect(chat.turns.last?.isPending == true)
+        #expect(chat.turns.last?.events.contains(event) == false)
+    }
+
     @Test func chatAnnouncesTurnAndDecisionTransitionsOnce() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
         defer { editor.close() }

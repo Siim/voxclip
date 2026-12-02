@@ -78,11 +78,17 @@ import VoxClipCore
             }
             steps
             if !turn.changes.isEmpty || !turn.offers.isEmpty || turn.check != nil { proposal }
-            ForEach(Array(turn.events.enumerated()), id: \.offset) { _, event in
-                Text(eventCopy(event))
-                    .font(.caption).foregroundStyle(.secondary)
-                    .padding(.leading, 7)
-                    .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 2) }
+            ForEach(Array(turn.events.enumerated()), id: \.offset) { index, event in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(eventCopy(event)).font(.caption).foregroundStyle(.secondary)
+                    if event.kind == .hand {
+                        ChatAction(title: "Undo", reason: chat.handEditUndoReason(turn.id, at: index, event: event)) {
+                            chat.undoHandEdit(turn.id, at: index, event: event)
+                        }
+                    }
+                }
+                .padding(.leading, 7)
+                .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 2) }
             }
         }
     }
