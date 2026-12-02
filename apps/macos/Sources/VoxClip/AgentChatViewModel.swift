@@ -338,6 +338,15 @@ import VoxClipCore
         change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID) }
     }
 
+    func redoReason(_ id: String, change changeID: String) -> String? {
+        if isRunning { return "Stop the running turn to change this proposal." }
+        guard editor.capabilities.edit else { return "This project can't be edited." }
+        do { _ = try AgentTurns.redo(editor.project, turnId: id, changeId: changeID); return nil }
+        catch AgentTurns.Refusal.conflict { return "You changed this since undoing it. Redo would replace your change." }
+        catch AgentTurns.Refusal.unavailable(let reason) { return reason }
+        catch { return "This change can't be redone from the chat." }
+    }
+
     func undoReason(_ id: String, change: String? = nil) -> String? {
         if isRunning { return "Stop the running turn to undo a change." }
         do { _ = try AgentTurns.planUndo(editor.project, turnId: id, changeId: change); return nil }

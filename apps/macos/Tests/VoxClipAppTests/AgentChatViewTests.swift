@@ -221,8 +221,32 @@ import VoxClipTestSupport
         chat.undo(turn.id, change: change.id)
         #expect(chat.turns.last?.changes.map(\.state) == [.applied, .undone])
         #expect(editor.project.edits.clips.count == before + 1)
+        #expect(chat.redoReason(turn.id, change: change.id) == nil)
         chat.redo(turn.id, change: change.id)
         #expect(editor.project.edits.clips.count == before + 2)
+    }
+
+    @Test(arguments: [false, true]) func redoShowsWhyTheChangeCannotBeReapplied(_ pruned: Bool) async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make a clip")
+        let turn = try #require(chat.turns.last)
+        let change = try #require(turn.changes.first)
+        var clip = try #require(chat.clip(for: change))
+        chat.undo(turn.id, change: change.id)
+        var project = editor.project
+        if pruned {
+            let turnIndex = try #require(project.agentThread?.turns.firstIndex { $0.id == turn.id })
+            project.agentThread?.turns[turnIndex].changes[0].patch = []
+        } else {
+            clip.title = "Hand edit"
+            project.edits.clips.append(clip)
+        }
+        editor.replace(project, name: pruned ? "Prune checkpoint" : "Restore clip", fromAgentChat: pruned)
+
+        let expected = pruned ? AgentTurns.prunedReason : "You changed this since undoing it. Redo would replace your change."
+        #expect(chat.redoReason(turn.id, change: change.id) == expected)
     }
 
     @Test func stopLeavesAnAppliedProposalPending() async throws {
