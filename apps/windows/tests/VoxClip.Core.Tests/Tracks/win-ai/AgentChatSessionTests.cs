@@ -182,6 +182,43 @@ public sealed class AgentChatSessionTests
         if (explicitly) Assert.Contains(turn.Steps, step => step.Tool == "check" && step.Ok);
     }
 
+    [Fact]
+    public async Task RechecksTheReplacementClipWithTheExplicitTargets()
+    {
+        string? originalId = null;
+        JsonObject CreateClip(string title, int start, int end) => new()
+        {
+            ["newClip"] = new JsonObject { ["kind"] = "stretch", ["title"] = title }, ["reason"] = $"Make {title}.",
+            ["parts"] = new JsonArray(new JsonObject { ["startWord"] = start, ["endWord"] = end })
+        };
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(Reply("Created", true, TimelineCall(CreateClip("Original", 14, 16))), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Revised", true,
+                new JsonObject { ["tool"] = "check", ["args"] = new JsonObject { ["clipId"] = originalId, ["targets"] = new JsonArray("9:16") } },
+                TimelineCall(CreateClip("Replacement", 15, 17), "t1")), model))
+        });
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+        var calls = new List<string>();
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture", check: (snapshot, id, targets) =>
+        {
+            var title = snapshot.Edits.Clips.SingleOrDefault(clip => clip.Id == id)?.Title ?? "Missing clip";
+            var line = $"{title}:{string.Join(',', targets)}";
+            calls.Add(line);
+            return System.Text.Json.JsonSerializer.SerializeToElement(new { ok = true, lines = new[] { line } });
+        });
+        await session.SendAsync(new("Make a clip", []), Cancellation);
+        originalId = session.Project.Edits.Clips.Single(clip => clip.Title == "Original").Id;
+        session.LiveContext = new(ClipId: originalId);
+        calls.Clear();
+
+        await session.SendAsync(new("Revise the clip for X", []), Cancellation);
+
+        Assert.DoesNotContain(session.Project.Edits.Clips, clip => clip.Id == originalId);
+        Assert.Equal(new[] { "Original:9:16", "Replacement:9:16,X" }, calls);
+        Assert.Equal("Replacement:9:16,X", Assert.Single(session.Project.AgentThread!.Turns[^1].Check!.Lines));
+    }
+
     [Theory]
     [InlineData(true, "X", 2, "1.25:X")]
     [InlineData(false, "YouTube", 2, "1:YouTube,X")]

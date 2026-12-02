@@ -163,6 +163,13 @@ public sealed partial class AgentChatSession
         if (edited == basis) return (live, turn);
         var revised = AgentTurns.Revise(live, edited, revision, turn.Id, $"{revision}-{turn.Id}",
             AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit");
+        if (run.Checked is { } prior && live.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
+            !revised.Edits.Clips.Any(clip => clip.Id == prior.ClipId) &&
+            targets.FirstOrDefault(target => revised.Edits.Clips.Any(clip => clip.Id == target)) is { } replacement)
+        {
+            run.Checked = (prior.Project, replacement, prior.Targets);
+            turn = turn with { Check = null };
+        }
         var changes = revised.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? [];
         fields["changes"] = ChangeList(changes);
         if (Mode == AgentMode.Claude) return (AgentTurns.Keep(revised, revision), turn);
