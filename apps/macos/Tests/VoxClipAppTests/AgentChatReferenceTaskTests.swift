@@ -12,14 +12,26 @@ import VoxClipTestSupport
         let output = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: output) }
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        func localPath(_ reference: MediaReference) throws -> String {
-            let url = output.appendingPathComponent(URL(fileURLWithPath: reference.absolutePath).lastPathComponent)
-            try Data("fixture".utf8).write(to: url)
-            return url.path
+        func localRecording(_ reference: MediaReference) throws -> MediaReference {
+            let filename = URL(fileURLWithPath: reference.absolutePath).lastPathComponent
+            let url = output.appendingPathComponent(filename)
+            let bytes = Data(filename.utf8)
+            try bytes.write(to: url)
+            var local = reference
+            local.absolutePath = url.path
+            local.sizeBytes = Int64(bytes.count)
+            local.contentKey = try JSONProjectStore.contentKey(for: url)
+            return local
         }
-        fixture.media.source.absolutePath = try localPath(fixture.media.source)
-        for index in fixture.media.additionalSources.indices {
-            fixture.media.additionalSources[index].absolutePath = try localPath(fixture.media.additionalSources[index])
+        fixture.media.source = try localRecording(fixture.media.source)
+        let companions = fixture.media.additionalSources
+        fixture.media.additionalSources = try companions.map(localRecording)
+        let localKeys = Dictionary(uniqueKeysWithValues: zip(companions.map(\.contentKey), fixture.media.additionalSources.map(\.contentKey)))
+        if var spokenSources = fixture.media.spokenSources {
+            for index in spokenSources.indices {
+                spokenSources[index].sourceKey = try #require(localKeys[spokenSources[index].sourceKey])
+            }
+            fixture.media.spokenSources = spokenSources
         }
         fixture.export.aspect = .landscape
         fixture.captions.styleId = "off"
@@ -39,11 +51,11 @@ import VoxClipTestSupport
         await shell.attachForTesting(VoxClipDocument(project: fixture), selection: .fullTake, preview: DemoPreviewEngine(), exporter: exporter)
         let editor = try #require(shell.editor)
         defer { editor.close() }
-        await editor.refreshRecordingMedia { url, _ in .found(url) }
-        editor.cancelMediaRelink()
         editor.mediaResolved = true; editor.mediaUnreadable = false; editor.refresh()
         editor.exportJob.folderOverride = output
         editor.exportJob.checkInputForTests = { job, edit in
+            #expect(!edit.words.isEmpty)
+            #expect(edit.recordingBoundaries.count >= 2)
             let track = ExportCheckInput.Track(start: 0, end: edit.duration)
             return .init(expected: edit.words, heard: edit.words.map { .init(text: $0.text, start: $0.start, end: $0.end) },
                          cuts: edit.cuts, phrases: edit.phrases, video: track, audio: track,
@@ -95,6 +107,7 @@ import VoxClipTestSupport
         #expect(actions.count == 7)
         #expect(jobs.map(\.aspect) == [.landscape, .portrait], "\(editor.exportError ?? "")")
         #expect(Set(jobs.map(\.outputURL)).count == 2)
+        #expect(jobs.allSatisfy { Set($0.render.recordings.map(\.url)).count == 3 })
         #expect(jobs.allSatisfy { $0.render.music?.entry.title == "Reference bed" })
         let reviews = editor.exportJob.checks[clip.id, default: []]
         #expect(reviews.count == 2)

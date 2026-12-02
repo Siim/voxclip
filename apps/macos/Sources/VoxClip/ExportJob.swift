@@ -536,9 +536,8 @@ extension EditorModel {
     private func checkClipExport(_ url: URL, job: ExportJob, clipID: String, project: Project) async {
         var report: ExportCheckReport?
         do {
-            var edits = project.edits
-            edits.activeClipId = clipID
-            let state = try project.transcript.map { try EditState(transcript: $0, edits: edits) }
+            var state = try EditState(project: project)
+            state?.activeClipId = clipID
             let edit = try ExportCheckExpectation.edit(render: job.render, state: state)
             report = try await fileExportCheck(url, job: job, project: project, edit: edit)
         } catch is CancellationError { return }

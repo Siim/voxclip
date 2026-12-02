@@ -160,16 +160,10 @@ struct ExportRecord: Codable, Equatable {
         var segments: [EditSegment] = []
         let duration = project.media.source.durationSeconds
         var plan = EditorModel.uncutPlan(duration: duration)
-        if let transcript = project.transcript {
-            let edits = project.edits
-            let pauses = try detectPauses(transcript.words, thresholdSeconds: edits.pauseThresholdSeconds)
-            let state = EditState(transcript: transcript, pauses: pauses, pauseThresholdSeconds: edits.pauseThresholdSeconds,
-                                  pauseKeepSeconds: edits.pauseKeepSeconds, cutWordIds: Set(edits.cutWordIds),
-                                  cutPauseIds: Set(edits.cutPauseIds), corrections: edits.corrections, clips: edits.clips,
-                                  cutEdges: edits.cutEdges)
+        if let state = try EditState(project: project) {
             segments = try buildSegments(state, activeClip: clip)
             let rate: Double = Double(project.media.source.audio?.sampleRate ?? 48_000)
-            plan = try EditPlan.build(transcript: transcript, editState: state, activeClip: clip, duration: duration, sampleRate: rate)
+            plan = try EditPlan.build(transcript: state.transcript, editState: state, activeClip: clip, duration: duration, sampleRate: rate)
         }
         let output = output(project, clipID: clip?.id)
         let preset = CaptionStyleResolver.preset(width: output.size.width, height: output.size.height)
