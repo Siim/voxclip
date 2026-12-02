@@ -145,9 +145,11 @@ private final class ClaudeCalls: Sendable {
         var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
         var transcript = try #require(project.transcript)
         let wordCount = longTake ? 8_100 : 140
-        transcript.words = (0..<wordCount).map { index in
-            TimedWord(id: "w\(index)", text: "w\(index)" + (longTake && index % 10 == 9 ? "." : ""),
-                      kind: .word, start: Double(index) * 0.3, end: Double(index) * 0.3 + 0.28)
+        transcript.words = (0..<wordCount).map { (index: Int) -> TimedWord in
+            // Split up for hosted Xcode 26, which times out type-checking the one-line form.
+            let stop: String = longTake && index % 10 == 9 ? "." : ""
+            let start: Double = Double(index) * 0.3
+            return TimedWord(id: "w\(index)", text: "w\(index)\(stop)", kind: .word, start: start, end: start + 0.28)
         }
         transcript.durationSeconds = Double(wordCount) * 0.3
         project.transcript = transcript
