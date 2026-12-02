@@ -383,9 +383,9 @@ import VoxClipCore
     private func announceProgress(_ turn: AgentTurn, from previous: AgentChatSession.Status) {
         guard previous != status else { return }
         switch status {
-        case .running:
-            if case .running = previous { return }
-            editor.announce("\(turn.displayAgent) is working.")
+        case .running(_, let step):
+            if case .running(_, let previousStep) = previous, step == previousStep { return }
+            editor.announce("\(turn.displayAgent) is working, step \(step).")
         case .finished:
             if turn.isPending, let change = turn.changes.first {
                 editor.announce("\(turn.displayAgent) proposed \(change.label), pending. Keep, Undo.")

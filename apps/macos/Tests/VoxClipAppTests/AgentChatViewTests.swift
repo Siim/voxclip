@@ -254,13 +254,27 @@ import VoxClipTestSupport
         #expect(chat.turns.last?.events.contains(event) == false)
     }
 
+    @Test func chatAnnouncesEachActiveStepOnceEvenWithRepeatedProgressText() async throws {
+        let progress = reply([], done: false)
+        let editor = try open(ScriptedConnector(replies: [progress, progress, reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+
+        await editor.agentChat.send("Make a clip")
+
+        #expect(editor.announcements.filter { $0.hasPrefix("Claude is working") } == [
+            "Claude is working, step 1.",
+            "Claude is working, step 2.",
+            "Claude is working, step 3."
+        ])
+    }
+
     @Test func chatAnnouncesTurnAndDecisionTransitionsOnce() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
         defer { editor.close() }
         let chat = editor.agentChat
         await chat.send("Make a clip")
         let turn = try #require(chat.turns.last)
-        #expect(editor.announcements.filter { $0 == "Claude is working." }.count == 1)
+        #expect(editor.announcements.filter { $0 == "Claude is working, step 1." }.count == 1)
         #expect(editor.announcements.filter { $0.hasPrefix("Claude proposed ") && $0.hasSuffix("pending. Keep, Undo.") }.count == 1)
         chat.keep(turn.id)
         #expect(editor.lastAnnouncement == "You kept 1 turn.")
