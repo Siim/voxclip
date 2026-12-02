@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import VoxClipCore
 import VoxClipTestSupport
@@ -465,6 +466,28 @@ import VoxClipTestSupport
         #expect(editor.musicPanel.prompt == "Quiet piano")
         #expect(editor.musicPanel.generationChoice(model: editor) == candidate)
         #expect(editor.project.music.isEmpty)
+    }
+
+    @Test func modeShortcutDoesNotReopenMenuOnComposerRemount() async throws {
+        let editor = try open(ScriptedConnector(replies: []))
+        defer { editor.close() }
+        let chat = editor.agentChat
+
+        func mountedHeight() async -> CGFloat {
+            let host = NSHostingView(rootView: AgentChatComposer(chat: chat).frame(width: 420))
+            host.frame = CGRect(x: 0, y: 0, width: 420, height: 300)
+            for _ in 0..<20 {
+                host.layoutSubtreeIfNeeded()
+                await Task.yield()
+            }
+            return host.fittingSize.height
+        }
+
+        let closedHeight = await mountedHeight()
+        chat.toggleModeMenu()
+        let openHeight = await mountedHeight()
+        try #require(openHeight > closedHeight)
+        #expect(await mountedHeight() == closedHeight)
     }
 
     @Test func keyApprovalGatesSuggestionSendsWithTheComposerReason() async throws {

@@ -25,6 +25,7 @@ import VoxClipCore
     @ObservationIgnored private var selectionAttachments: [AgentTurn.Context] = []
     private(set) var focusRevision = 0
     private(set) var modeMenuRevision = 0
+    @ObservationIgnored private var consumedModeMenuRevision = 0
     private(set) var selectedProviderID: String?
     private var sending = 0
     private var closed = false
@@ -247,6 +248,12 @@ import VoxClipCore
     }
 
     func toggleModeMenu() { modeMenuRevision += 1 }
+
+    func consumeModeMenuRequest() -> Bool {
+        guard consumedModeMenuRevision != modeMenuRevision else { return false }
+        consumedModeMenuRevision = modeMenuRevision
+        return true
+    }
 
     func attach(_ context: AgentTurn.Context) {
         selectionAttachments.removeAll { $0 == context }

@@ -46,8 +46,8 @@ import VoxClipCore
         .onChange(of: focused) { _, value in
             if value { chat.editor.focusedPane = .panel }
         }
-        .onChange(of: chat.modeMenuRevision, initial: true) { _, revision in
-            if revision != 0 { toggle(.mode) }
+        .onChange(of: chat.modeMenuRevision, initial: true) { _, _ in
+            if chat.consumeModeMenuRequest() { toggle(.mode) }
         }
         .task(id: chat.provider?.id) { await chat.refreshProviders() }
     }
