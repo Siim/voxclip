@@ -9,3 +9,7 @@ Keep accepts the pending turn; Keep All accepts every pending turn. Undo targets
 ## Timeline marks
 
 Proposed edits remain on their normal lanes with a dashed AI-tint outline. Undoing just one change leaves its dashed box labelled “undone” until the turn is kept or undone. VoiceOver announces the change, state, and agent.
+
+## Transcript marks
+
+Pending cuts stay visible as struck words even when Show Cuts is off. Corrected or new words and words in proposed parts have an AI-tint underline. The first word of each marked story part has a numbered pill. Keeping or undoing the turn removes the pending marks without changing the Show Cuts setting.
