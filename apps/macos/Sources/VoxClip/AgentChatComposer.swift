@@ -43,6 +43,9 @@ import VoxClipCore
         .onChange(of: chat.focusRevision, initial: true) { _, revision in
             if revision != 0 { focused = true }
         }
+        .onChange(of: focused) { _, value in
+            if value { chat.editor.focusedPane = .panel }
+        }
         .onChange(of: chat.modeMenuRevision, initial: true) { _, revision in
             if revision != 0 { toggle(.mode) }
         }

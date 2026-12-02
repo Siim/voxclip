@@ -240,7 +240,15 @@ extension WorkspaceShell {
                 }
                 else if job == .voice, model.hasVoiceJob { DirectorVoiceSteps(session: model.app.voiceLabSession, model: model) }
                 else if job == .voice, let feedback = model.currentVoiceFeedback { VoiceRewriteDone(model: model, feedback: feedback) }
-                else if job == .chat { AgentChatView(chat: model.agentChat, shell: shell) }
+                else if job == .chat {
+                    let chat = model.agentChat
+                    AgentChatView(chat: chat, shell: shell)
+                        .modifier(EditorPaneFocus(model: model, pane: .panel, focusNative: {
+                            guard chat.disabledReason == nil, !chat.isAwaitingApproval else { return false }
+                            chat.focusComposer(includeSelection: false)
+                            return true
+                        }))
+                }
                 else if job == .picture { picture }
                 else if job == .music {
                     ScrollView { MusicSection(model: model).padding(.horizontal, 14).padding(.bottom, 12) }

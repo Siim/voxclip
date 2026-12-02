@@ -303,6 +303,23 @@ import Testing
 
     // MARK: The panel's job
 
+    @Test func cyclingToTheChatPanelRequestsComposerFocus() async throws {
+        let (shell, editor) = try await openShell()
+        defer { editor.close() }
+        editor.app.settings.values["llm.connector"] = .string("claude-code")
+        try #require(editor.agentChat.disabledReason == nil)
+        let size = CGSize(width: 380, height: 700)
+        let (window, host) = windowed(PanelHost(model: editor, shell: shell, width: size.width, height: size.height), size: size)
+        defer { window.close() }
+        await settle(host) { DebugRightColumn.markers(in: host)["panel.body"] != nil }
+        let revision = editor.agentChat.focusRevision
+        editor.focusedPane = .viewer
+        shell.movePaneFocus(backward: false)
+        #expect(editor.focusedPane == .panel)
+        let requested = await settle(host) { editor.agentChat.focusRevision == revision + 1 }
+        #expect(requested)
+    }
+
     @Test(arguments: [PanelJob.rewrite, .makeIt]) func chatCanBeSelectedWithoutDismissingActivePanelWork(_ job: PanelJob) async throws {
         let (shell, editor) = try await openShell()
         defer { editor.close() }
