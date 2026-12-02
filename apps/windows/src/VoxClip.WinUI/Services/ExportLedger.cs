@@ -25,7 +25,7 @@ internal sealed class ExportLedger(string file)
         finally { gate.Release(); }
     }
     internal async Task RecordAsync(Project project, ExportTarget target, string output, CancellationToken ct,
-        VoxClip.Core.Domain.VoiceLab.VoiceLabLabelPosition? labelPosition = null)
+        VoxClip.Core.Domain.VoiceLab.VoiceLabLabelPosition? labelPosition = null, bool usesBatchAspect = false)
     {
         await LoadAsync(ct);
         await gate.WaitAsync(ct);
@@ -33,7 +33,7 @@ internal sealed class ExportLedger(string file)
         try
         {
             var entry = new ExportRecord(project.Id, ExportFingerprint.TargetId(target), DateTimeOffset.UtcNow, ExportFingerprint.For(project, target, labelPosition),
-                VoxClip.Core.Domain.Clips.ClipCaptionStyles.StyleId(project, target is ExportTarget.Clip clip ? clip.Id : null), project.Export.Aspect, output);
+                VoxClip.Core.Domain.Clips.ClipCaptionStyles.StyleId(project, target is ExportTarget.Clip clip ? clip.Id : null), project.Export.Aspect, output, usesBatchAspect);
             var next = records.Where(record => record.ProjectId != entry.ProjectId || record.TargetId != entry.TargetId).Append(entry)
                 .OrderBy(record => record.ProjectId, StringComparer.Ordinal).ThenBy(record => record.TargetId, StringComparer.Ordinal).ToArray();
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);

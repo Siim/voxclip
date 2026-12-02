@@ -1164,6 +1164,8 @@ On Windows, the final turn keeps a fresh explicit check that covers the platform
 
 On Windows, a revision replaces clips created by the pending turn unless it explicitly targets their IDs. If any timeline is refused or the revision would remove a clip with paid revoice or lip-sync work, the whole revision is refused and the original edits are kept.
 
+On Windows, after a multi-shape export, the export row compares edits using the last successfully rendered shape, ignoring the saved clip shape override just as the batch does.
+
 On Mac, export checks for conflicts with later edits before keeping any pending turn, even for Full Take and projects with no clips.
 For Original output, Centre captions updates the saved shape position if the output frame uses one; otherwise it updates the default position.
 

@@ -60,6 +60,38 @@ public sealed class ExportWorkflowTests
         Assert.Equal(controls, ClipControlsProject.Controls(clipId, model.Project));
     }
 
+    [Fact]
+    public async Task BatchExportStaysFreshForEachRenderedShapeDespiteSavedOverride()
+    {
+        var shared = Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR")!;
+        var fixture = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(shared, "fixtures", "projects", "clip-from-long-take.voxclip")));
+        var clipId = fixture.Edits.ActiveClipId!;
+        var controls = new ProjectClipControls(clipId, 1, ClipShape.Square, ClipLook.Original, 0, 0, 0, false, false, 0);
+        var model = PendingExportModel(1, ClipControlsProject.Setting(controls, fixture));
+        var folder = Path.Combine(Path.GetTempPath(), "voxclip-ledger-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(folder, "exports.json");
+        var ct = TestContext.Current.CancellationToken;
+        try
+        {
+            var ledger = new ExportLedger(path);
+            var routes = ExportDialogRouting.ForAspects(model, ExportDialogRouting.PendingAspects, clipId, 0, 0, false, folder, "{clip}-{aspect}").ToArray();
+            model.SetExport(routes[0].Project.Export);
+            foreach (var route in routes)
+            {
+                var target = Assert.Single(route.Targets);
+                await route.RecordAsync(ledger, target, route.Paths(target).Mp4, ct);
+                var reloaded = new ExportLedger(path);
+                await reloaded.LoadAsync(ct);
+                model.SetExportRecords(reloaded.Records);
+                Assert.Equal(route.Project.Export.Aspect, Assert.Single(reloaded.Records).Aspect);
+                Assert.Equal(ClipExportState.Exported, model.ExportStatus(clipId).State);
+            }
+            model.SetExport(model.Project.Export with { Quality = ExportQuality.High });
+            Assert.Equal(ClipExportState.ChangedSinceExport, model.ExportStatus(clipId).State);
+        }
+        finally { if (Directory.Exists(folder)) Directory.Delete(folder, true); }
+    }
+
     [Theory]
     [InlineData(0, null)]
     [InlineData(1, "Keeps the pending turn, then exports what you hear.")]

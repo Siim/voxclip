@@ -396,7 +396,7 @@ public sealed partial class EditorPage
                 var job = await route.JobAsync(target, (project, state, token) => SnapshotAsync(token, state, project), ct);
                 using var sourceReads = await route.OpenSourcesAsync(job.Snapshot, App.Services.Projects, ct);
                 var result = await App.Services.Exporter.ExportAsync(job, new Progress<ExportProgress>(value => ViewModel.SetExportActivity(target, ClipExportState.Exporting, value.Fraction)), ct);
-                await App.Services.ExportLedger.RecordAsync(route.Project, target, result.Output, CancellationToken.None,
+                await route.RecordAsync(App.Services.ExportLedger, target, result.Output, CancellationToken.None,
                     job.Snapshot.VoiceLab?.Prepared.Disclosure.Position ?? VoiceLabSettingsState.LabelPosition(App.Services.Settings.GetString("voiceLab.labelPosition")));
                 ViewModel.SetExportRecords(App.Services.ExportLedger.Records);
                 ViewModel.SetExportActivity(target, ClipExportState.None);
