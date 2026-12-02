@@ -2212,6 +2212,7 @@ member VoxClip.App.MainWindow :: field private restartPrepared
 member VoxClip.App.MainWindow :: field private rewriteTones
 member VoxClip.App.MainWindow :: field private rightColumnWidth
 member VoxClip.App.MainWindow :: field private shellModifiedAt
+member VoxClip.App.MainWindow :: field private startImportCancellation
 member VoxClip.App.MainWindow :: field private syncingSelection
 member VoxClip.App.MainWindow :: field private take
 member VoxClip.App.MainWindow :: field private takeLoads
@@ -2219,6 +2220,7 @@ member VoxClip.App.MainWindow :: field private takeRefresh
 member VoxClip.App.MainWindow :: field private textFocus
 member VoxClip.App.MainWindow :: field private updateRestart
 member VoxClip.App.MainWindow :: method internal Accelerator(Windows.System.VirtualKey,Windows.System.VirtualKeyModifiers,System.Action)
+member VoxClip.App.MainWindow :: method internal CancelStartImport()
 member VoxClip.App.MainWindow :: method internal CheckUpdatesAsync(bool)
 member VoxClip.App.MainWindow :: method internal ChooseAsync(bool)
 member VoxClip.App.MainWindow :: method internal ChooseRecordingFolderAsync()
@@ -2258,6 +2260,7 @@ member VoxClip.App.MainWindow :: method private CancelRecentTranscriptionClicked
 member VoxClip.App.MainWindow :: method private CancelTakeTranscriptionClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private CaptionsClipClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private ClaudeModeChangedAsync(System.Func`2<VoxClip.App.ViewModels.EditorViewModel,System.Threading.Tasks.Task>)
+member VoxClip.App.MainWindow :: method private ClearFileDrag()
 member VoxClip.App.MainWindow :: method private ClipCommand(string,System.Func`2<VoxClip.App.ViewModels.EditorViewModel,bool>)
 member VoxClip.App.MainWindow :: method private ClipMenuOpening(object,object)
 member VoxClip.App.MainWindow :: method private ClipRowPointerEntered(object,Microsoft.UI.Xaml.Input.PointerRoutedEventArgs)
@@ -2326,6 +2329,7 @@ member VoxClip.App.MainWindow :: method private RefreshClipStyle()
 member VoxClip.App.MainWindow :: method private RefreshShellStatus()
 member VoxClip.App.MainWindow :: method private RefreshTakeAsync()
 member VoxClip.App.MainWindow :: method private RegionKeyDown(object,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
+member VoxClip.App.MainWindow :: method private RejectBusyFileDrop(Microsoft.UI.Xaml.DragEventArgs)
 member VoxClip.App.MainWindow :: method private RemoveClipClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private RemoveClipInvoked(Microsoft.UI.Xaml.Input.KeyboardAccelerator,Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs)
 member VoxClip.App.MainWindow :: method private RemovePartClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
@@ -2785,7 +2789,6 @@ member VoxClip.App.Pages.HomePage :: field private aiCheck
 member VoxClip.App.Pages.HomePage :: field private aiCheckedAt
 member VoxClip.App.Pages.HomePage :: field private aiSettings
 member VoxClip.App.Pages.HomePage :: field private aiStale
-member VoxClip.App.Pages.HomePage :: field private callout
 member VoxClip.App.Pages.HomePage :: field private cardSettings
 member VoxClip.App.Pages.HomePage :: field private cardTimer
 member VoxClip.App.Pages.HomePage :: field private checkingCard
@@ -2795,8 +2798,12 @@ member VoxClip.App.Pages.HomePage :: field private loads
 member VoxClip.App.Pages.HomePage :: field private window
 member VoxClip.App.Pages.HomePage :: method internal Attach(VoxClip.App.MainWindow)
 member VoxClip.App.Pages.HomePage :: method internal Detach()
-member VoxClip.App.Pages.HomePage :: method internal Refresh()
+member VoxClip.App.Pages.HomePage :: method internal Refresh(bool)
+member VoxClip.App.Pages.HomePage :: method internal RefreshCachedConnector(bool)
+member VoxClip.App.Pages.HomePage :: method internal SetStartDragOver(bool)
+member VoxClip.App.Pages.HomePage :: method internal SetStartImporting(bool)
 member VoxClip.App.Pages.HomePage :: method private AiActionClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.Pages.HomePage :: method private CancelStartImportClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.HomePage :: method private CancelTranscriptionClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.HomePage :: method private Card(VoxClip.Core.Domain.Shared.Project,bool,string)
 member VoxClip.App.Pages.HomePage :: method private CardSettings()
@@ -2819,11 +2826,30 @@ member VoxClip.App.Pages.HomePage :: method private SettingsChanged(object,Syste
 member VoxClip.App.Pages.HomePage :: method private ShowRecentInExplorer(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.HomePage :: method private SortLastOpened(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.HomePage :: method private SortName(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.Pages.HomePage :: method private SourceStageSizeChanged(object,Microsoft.UI.Xaml.SizeChangedEventArgs)
 member VoxClip.App.Pages.HomePage :: method private StallAsync(VoxClip.App.ViewModels.RecentProject,System.Threading.CancellationToken)
 member VoxClip.App.Pages.HomePage :: method private Stamp(string)
 member VoxClip.App.Pages.HomePage :: method private TranscriptionChanged(object,System.EventArgs)
 member VoxClip.App.Pages.HomePage :: method public .ctor()
+member VoxClip.App.Pages.HomePage :: method public get_StartTools()
 member VoxClip.App.Pages.HomePage :: method public get_ViewModel()
+member VoxClip.App.Pages.HomeStartTool :: method private .ctor(VoxClip.App.Pages.HomeStartTool)
+member VoxClip.App.Pages.HomeStartTool :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.Pages.HomeStartTool :: method private get_EqualityContract()
+member VoxClip.App.Pages.HomeStartTool :: method public .ctor(string,string,string)
+member VoxClip.App.Pages.HomeStartTool :: method public Deconstruct(string&,string&,string&)
+member VoxClip.App.Pages.HomeStartTool :: method public Equals(VoxClip.App.Pages.HomeStartTool)
+member VoxClip.App.Pages.HomeStartTool :: method public Equals(object)
+member VoxClip.App.Pages.HomeStartTool :: method public GetHashCode()
+member VoxClip.App.Pages.HomeStartTool :: method public ToString()
+member VoxClip.App.Pages.HomeStartTool :: method public get_Detail()
+member VoxClip.App.Pages.HomeStartTool :: method public get_Glyph()
+member VoxClip.App.Pages.HomeStartTool :: method public get_Title()
+member VoxClip.App.Pages.HomeStartTool :: method public op_Equality(VoxClip.App.Pages.HomeStartTool,VoxClip.App.Pages.HomeStartTool)
+member VoxClip.App.Pages.HomeStartTool :: method public op_Inequality(VoxClip.App.Pages.HomeStartTool,VoxClip.App.Pages.HomeStartTool)
+member VoxClip.App.Pages.HomeStartTool :: method public set_Detail(string)
+member VoxClip.App.Pages.HomeStartTool :: method public set_Glyph(string)
+member VoxClip.App.Pages.HomeStartTool :: method public set_Title(string)
 member VoxClip.App.Program :: method internal get_Arguments()
 member VoxClip.App.Program :: method internal get_Instance()
 member VoxClip.App.Program :: method private .cctor()
@@ -5450,22 +5476,63 @@ member VoxClip.App.ViewModels.HarnessReviewDetails :: method public set_ClipTitl
 member VoxClip.App.ViewModels.HarnessReviewDetails :: method public set_MusicEstimate(string)
 member VoxClip.App.ViewModels.HarnessReviewDetails :: method public set_MusicPrompt(string)
 member VoxClip.App.ViewModels.HarnessReviewDetails :: method public set_Reason(string)
+member VoxClip.App.ViewModels.HomeViewModel :: field private connectorCallout
+member VoxClip.App.ViewModels.HomeViewModel :: field private connectorReady
+member VoxClip.App.ViewModels.HomeViewModel :: field private hasOpenProject
+member VoxClip.App.ViewModels.HomeViewModel :: field private hasStagedCardImport
+member VoxClip.App.ViewModels.HomeViewModel :: field private isFileDragOver
+member VoxClip.App.ViewModels.HomeViewModel :: field private isImporting
+member VoxClip.App.ViewModels.HomeViewModel :: field private notConfigured
+member VoxClip.App.ViewModels.HomeViewModel :: field private observedProjects
 member VoxClip.App.ViewModels.HomeViewModel :: field private query
 member VoxClip.App.ViewModels.HomeViewModel :: field private sort
+member VoxClip.App.ViewModels.HomeViewModel :: method private .cctor()
+member VoxClip.App.ViewModels.HomeViewModel :: method private NotifyAiCallout()
+member VoxClip.App.ViewModels.HomeViewModel :: method private NotifyDropPrompt()
+member VoxClip.App.ViewModels.HomeViewModel :: method private NotifyStartScreen()
+member VoxClip.App.ViewModels.HomeViewModel :: method private RecentProjectChanged(object,System.ComponentModel.PropertyChangedEventArgs)
+member VoxClip.App.ViewModels.HomeViewModel :: method private UpdateRecentProjects()
 member VoxClip.App.ViewModels.HomeViewModel :: method public .ctor()
 member VoxClip.App.ViewModels.HomeViewModel :: method public Callout(string,string,VoxClip.Core.Services.LLM.ConnectorStatus)
-member VoxClip.App.ViewModels.HomeViewModel :: method public ConnectorCheckDue(bool,bool,System.DateTime,System.DateTime)
+member VoxClip.App.ViewModels.HomeViewModel :: method public ConnectorCheckDue(bool,bool,System.DateTime,System.DateTime,bool)
 member VoxClip.App.ViewModels.HomeViewModel :: method public ConnectorSettings(string,System.Func`2<string,string>)
 member VoxClip.App.ViewModels.HomeViewModel :: method public Filter()
+member VoxClip.App.ViewModels.HomeViewModel :: method public UpdateConnector(string,string,VoxClip.Core.Services.LLM.ConnectorStatus)
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_CanChooseStartFile()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_ClaudeStatus()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_CurrentAiCallout()
 member VoxClip.App.ViewModels.HomeViewModel :: method public get_HasNoMatch()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_HasOpenProject()
 member VoxClip.App.ViewModels.HomeViewModel :: method public get_HasProjects()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_HasStagedCardImport()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_IsFileDragOver()
 member VoxClip.App.ViewModels.HomeViewModel :: method public get_IsFirstRun()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_IsImporting()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_IsSourceDropTarget()
 member VoxClip.App.ViewModels.HomeViewModel :: method public get_NoMatch()
 member VoxClip.App.ViewModels.HomeViewModel :: method public get_Query()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_RecentProjectCountLabel()
 member VoxClip.App.ViewModels.HomeViewModel :: method public get_RecentProjects()
 member VoxClip.App.ViewModels.HomeViewModel :: method public get_Shown()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_ShowsAiCallout()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_ShowsDropBar()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_ShowsRecentSection()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_ShowsStartEmptyRecents()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_ShowsStartImportProgress()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_ShowsStartScreen()
 member VoxClip.App.ViewModels.HomeViewModel :: method public get_Sort()
 member VoxClip.App.ViewModels.HomeViewModel :: method public get_SortLabel()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_SourceDropDetail()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_SourceDropTitle()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_StartHeadline()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_StartImportLabel()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_StartImportMessage()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_StartOpenLabel()
+member VoxClip.App.ViewModels.HomeViewModel :: method public get_StartPromise()
+member VoxClip.App.ViewModels.HomeViewModel :: method public set_HasOpenProject(bool)
+member VoxClip.App.ViewModels.HomeViewModel :: method public set_HasStagedCardImport(bool)
+member VoxClip.App.ViewModels.HomeViewModel :: method public set_IsFileDragOver(bool)
+member VoxClip.App.ViewModels.HomeViewModel :: method public set_IsImporting(bool)
 member VoxClip.App.ViewModels.HomeViewModel :: method public set_Query(string)
 member VoxClip.App.ViewModels.HomeViewModel :: method public set_Sort(VoxClip.App.ViewModels.RecentSort)
 member VoxClip.App.ViewModels.IMusicAudition :: method public Play(string)
@@ -6968,6 +7035,7 @@ member VoxClip.App.ViewModels.RateCalibrations :: method internal Seed(string,st
 member VoxClip.App.ViewModels.RateCalibrations :: method internal get_Writes()
 member VoxClip.App.ViewModels.RateCalibrations :: method public .ctor(VoxClip.Core.Services.VoiceLab.VoiceLabRateCalibrationStore,System.Action`1<string>)
 member VoxClip.App.ViewModels.RecentProject :: field private audioOnly
+member VoxClip.App.ViewModels.RecentProject :: field private canOpen
 member VoxClip.App.ViewModels.RecentProject :: field private card
 member VoxClip.App.ViewModels.RecentProject :: field private clipCount
 member VoxClip.App.ViewModels.RecentProject :: field private durationSeconds
@@ -6983,6 +7051,7 @@ member VoxClip.App.ViewModels.RecentProject :: field private transcription
 member VoxClip.App.ViewModels.RecentProject :: field private unavailable
 member VoxClip.App.ViewModels.RecentProject :: field private unreadable
 member VoxClip.App.ViewModels.RecentProject :: method internal get_TranscriptLanguage()
+member VoxClip.App.ViewModels.RecentProject :: method internal set_CanOpen(bool)
 member VoxClip.App.ViewModels.RecentProject :: method private Changed()
 member VoxClip.App.ViewModels.RecentProject :: method private set_Title(string)
 member VoxClip.App.ViewModels.RecentProject :: method private set_TranscriptLanguage(string)
@@ -6992,6 +7061,7 @@ member VoxClip.App.ViewModels.RecentProject :: method public Load(VoxClip.Core.D
 member VoxClip.App.ViewModels.RecentProject :: method public ToString()
 member VoxClip.App.ViewModels.RecentProject :: method public When(System.DateTimeOffset,System.DateTimeOffset)
 member VoxClip.App.ViewModels.RecentProject :: method public get_AccessibleName()
+member VoxClip.App.ViewModels.RecentProject :: method public get_CanOpen()
 member VoxClip.App.ViewModels.RecentProject :: method public get_CancelName()
 member VoxClip.App.ViewModels.RecentProject :: method public get_ClipCount()
 member VoxClip.App.ViewModels.RecentProject :: method public get_Description()
@@ -11127,6 +11197,7 @@ type VoxClip.App.Pages.EditorPage+ImportPreviewDecoder
 type VoxClip.App.Pages.EditorPage+ImportPreviewDecoder+Reader
 type VoxClip.App.Pages.EditorPage+MusicAudition
 type VoxClip.App.Pages.HomePage
+type VoxClip.App.Pages.HomeStartTool
 type VoxClip.App.Program
 type VoxClip.App.Services.AppServices
 type VoxClip.App.Services.CaptionCard
