@@ -447,5 +447,14 @@ public sealed class ClaudeModeTests
         Assert.Contains("story?.Invoke(null)", find);
         Assert.Contains("model.MakeFoundClipsPostable(count)", find);
     }
+
+    [Fact]
+    public void LongTakesIgnoreCustomAndBestVersionsPresets()
+    {
+        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");
+        var find = File.ReadAllText(Path.Combine(app, "Controls", "FindClipsJob.cs"));
+        Assert.Contains("var selectedPreset = storyCount is null ? (ClipPreset)Math.Max(0, preset.SelectedIndex) : ClipPreset.Best;", find);
+        Assert.Contains("var instruction = storyCount is null ? instructions.Text : \"\";", find);
+    }
 }
 #endif

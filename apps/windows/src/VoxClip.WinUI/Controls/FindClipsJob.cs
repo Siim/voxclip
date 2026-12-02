@@ -301,8 +301,8 @@ internal sealed class FindClipsJob
         var presentation = presentationRevision;
         var chosenModel = App.Services.Get("llm.model." + chosen.WireId, chosen.DefaultModel);
         var address = App.Services.Get("llm.baseUrl." + chosen.WireId, "");
-        var selectedPreset = (ClipPreset)Math.Max(0, preset.SelectedIndex);
-        var instruction = instructions.Text;
+        var selectedPreset = storyCount is null ? (ClipPreset)Math.Max(0, preset.SelectedIndex) : ClipPreset.Best;
+        var instruction = storyCount is null ? instructions.Text : "";
         LlmConnector? requestConnector = null;
         CliSignIn? requestSignIn = null;
         bool Current() => !retired && !model.IsLeaving && !model.IsReadOnly && ReferenceEquals(captured, model.Project) &&
