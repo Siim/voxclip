@@ -2374,6 +2374,23 @@ private actor TimelineTestSettings: SettingsStore {
         #expect(canvas.toolTip?.contains("Drag an In or Out bracket") == true)
     }
 
+    @Test func compactChatGrowsCaptionLaneWhenCuesArrive() throws {
+        let model = editor(try app(), project: try project())
+        let canvas = TimelineCanvasView(model: model)
+        defer { canvas.tearDown(); model.close() }
+        canvas.compactChat = true
+        canvas.layout()
+        #expect(canvas.content.cues.isEmpty)
+        #expect(canvas.captions.frame.height == 10)
+        let counts = canvas.content.itemLayout?.rowCounts
+
+        model.captionPages = DebugTimeline.captionPages(model)
+        canvas.renderContent()
+        #expect(!canvas.content.cues.isEmpty)
+        #expect(canvas.content.itemLayout?.rowCounts == counts)
+        #expect(canvas.captions.frame.height == canvas.trackHeight.heights[TimelineItemLane.captions.index])
+    }
+
     @Test func captionPagesStayEmptyUntilLoadedAndFollowCutsBeforeTheNextLayout() throws {
         let app = try app(), model = editor(app, project: try project())
         defer { model.close(); try? FileManager.default.removeItem(at: app.locations.root) }

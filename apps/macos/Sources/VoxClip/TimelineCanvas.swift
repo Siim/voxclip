@@ -393,6 +393,7 @@ struct TimelineContent: Equatable {
         video.setSource(model.timelineFilmstripSource)
         video.mediaName = model.timelineMediaName
         let previous = content
+        let previousRows = trackRows
         if previous.scope != next.scope && rendered {
             model.selectTimelineItems([])
         } else if !model.timelineItemSelection.isEmpty {
@@ -413,7 +414,7 @@ struct TimelineContent: Equatable {
         } else if next.displayRange != previous.displayRange, !next.showsSurroundingContext {
             viewport = fitted ? fittedViewport(for: next) : viewport.panned(by: 0, within: next.displayRange)
         }
-        if next.itemLayout?.rowCounts != previous.itemLayout?.rowCounts || next.recordingRegions.count != previous.recordingRegions.count {
+        if trackRows != previousRows {
             layoutLanes()
         } else { apply() }
     }
