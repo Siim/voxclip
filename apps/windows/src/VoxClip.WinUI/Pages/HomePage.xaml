@@ -59,7 +59,7 @@
                         <StackPanel Spacing="8">
                             <TextBlock Text="02 / Postable clip" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
                             <TextBlock Text="Example · 0:38" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <Grid Height="{x:Bind SourceStage.Height, Mode=OneWay}" ColumnSpacing="12" Background="{ThemeResource VcBgSunkenBrush}">
+                            <Grid MinHeight="{x:Bind SourceStage.Height, Mode=OneWay}" ColumnSpacing="12" Background="{ThemeResource VcBgSunkenBrush}">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                 <Image x:Name="PortraitArt" Width="90" Source="ms-appx:///Assets/HomePortrait.png" Stretch="Uniform" AutomationProperties.Name="Captioned vertical crop of the same illustrated take"/>
                                 <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,8,0" VerticalAlignment="Center">
