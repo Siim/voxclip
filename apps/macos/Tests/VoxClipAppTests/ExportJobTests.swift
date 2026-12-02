@@ -51,19 +51,21 @@ import Testing
         #expect(await exporter.jobs.isEmpty)
     }
 
-    @Test func pendingExportShowsAndAppliesCaptionFixBeforeKeeping() async throws {
+    @Test(arguments: [AspectRatio.portrait, .source])
+    func pendingExportShowsAndAppliesCaptionFixBeforeKeeping(aspect: AspectRatio) async throws {
         let exporter = RegressionExporter()
         let shell = try await shell(exporter: exporter, pending: 1)
         let editor = try #require(shell.editor)
         defer { editor.close() }
         editor.app.styles = try CaptionStyleLibrary(shared: SharedResources.locate()).styles
         var fixture = editor.project
-        fixture.export.aspect = .portrait
+        fixture.export.aspect = aspect
+        fixture.media.source.video = MediaVideo(width: 1080, height: 1920, frameRate: 30, rotationDegrees: 0)
         fixture.captions = .init(styleId: "vox-highlight", positionByAspect: ["9:16": .init(x: 0.5, y: 0.98)])
         editor.replace(fixture, name: "Fixture captions")
         let targets: [ExportTarget] = [.clip("five-1")]
         let blocker = try #require(editor.exportBlockers(targets).first { $0.rule == "caption_band" })
-        #expect(blocker.reason == "Captions reach into the 9:16 bottom band.")
+        #expect(blocker.reason == "Captions reach into the \(aspect.rawValue) bottom band.")
         #expect(blocker.fix == "Centre captions")
         editor.beginExport(targets: targets, folder: FileManager.default.temporaryDirectory)
         #expect(!editor.exporting && editor.project.agentThread?.turns.first?.isPending == true)

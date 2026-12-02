@@ -694,7 +694,19 @@ extension EditorModel {
         var revised = project
         switch blocker.rule {
         case "caption_band":
-            for aspect in blocker.aspects { CaptionFineTuning.position(&revised.captions, aspect: aspect, point: .init(x: 0.5, y: 0.5)) }
+            for aspect in blocker.aspects {
+                var positionAspect = aspect
+                if aspect == .source {
+                    var original = project
+                    original.export.aspect = .source
+                    let size = ExportFingerprint.output(original, clipID: blocker.clipID).size
+                    if let key = CaptionStyleResolver.preset(width: size.width, height: size.height),
+                       project.captions.positionByAspect[key] != nil, let preset = AspectRatio(rawValue: key) {
+                        positionAspect = preset
+                    }
+                }
+                CaptionFineTuning.position(&revised.captions, aspect: positionAspect, point: .init(x: 0.5, y: 0.5))
+            }
         case "title_band":
             for index in revised.clipEffects.indices where revised.clipEffects[index].clipId == blocker.clipID && revised.clipEffects[index].kind == .title {
                 revised.clipEffects[index].position = .center

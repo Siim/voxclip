@@ -2547,6 +2547,8 @@ With pending agent turns, the Export button and the toolbar/menu action read **K
 
 Before keeping, the job checks the selected clips and output aspects. Notes do not block. A blocker disables the render and shows its reason and fix inline, such as **Centre captions**. For missing media: “0010 is missing. Locate it to export parts 1 and 4. Your edits are all here.” **Locate 0010…** opens the existing locate flow.
 
+On Mac, **Centre captions** resets the position used at the output size. This includes an aspect-specific position when **Original** has that aspect.
+
 Setup uses the Captions job's flat spacing, 16 pt inset, 24 pt property rows, 12 pt labels, 11 pt metadata and hairlines. Settings scroll; the footer stays visible.
 
 - **What:** This clip (number, title, duration), All N kept clips in transcript order, or Full video. The requested target is captured when the job opens. Export still uses `.fullEdit` or one `.clip(id)` per target.
