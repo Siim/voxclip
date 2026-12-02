@@ -4,6 +4,7 @@ using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
 using Xunit;
 
@@ -111,6 +112,42 @@ public sealed class ExportWorkflowTests
         Assert.Equal($"{name} is missing. Locate it to export part 1. Your edits are all here.", blocker.Reason);
         Assert.Equal($"Locate {name}…", blocker.Fix);
         Assert.Equal(source.ContentKey, blocker.MediaKey);
+    }
+
+    [Theory]
+    [InlineData("sibling", false)]
+    [InlineData("wrong-content", false)]
+    [InlineData("relative", true)]
+    public async Task PendingExportUsesTheRenderersFootageIdentity(string placement, bool expectedAvailable)
+    {
+        var directory = Directory.CreateTempSubdirectory("voxclip-export-footage-");
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var store = new ProjectStore();
+            var primaryPath = Path.Combine(directory.FullName, "primary.mp4");
+            var footagePath = Path.Combine(directory.FullName, "footage.mp4");
+            var projectPath = Path.Combine(directory.FullName, "test.voxclip");
+            await File.WriteAllTextAsync(primaryPath, "take", ct);
+            await File.WriteAllTextAsync(footagePath, "good", ct);
+            var key = await store.ComputeContentKeyAsync(footagePath, null, ct);
+            if (placement == "wrong-content") await File.WriteAllTextAsync(footagePath, "fake", ct);
+            var model = PendingExportModel(1);
+            model.Select(0); model.Select(3, true);
+            var clip = model.MakeClip()!;
+            var reference = model.Project.Media.Source with { ContentKey = key, SizeBytes = 4, RecordingHash = null,
+                AbsolutePath = placement == "wrong-content" ? footagePath : Path.Combine(directory.FullName, "offline", "footage.mp4"),
+                RelativePath = placement == "relative" ? "footage.mp4" : null };
+            var media = model.Project.Media with { AdditionalSources = [reference],
+                Footage = [new("footage", clip, "bRoll", model.Words[1].Start, model.Words[2].End, new(key, 0))] };
+            Assert.True(model.ReplaceProject(model.Project with { Media = media }, "Fixture footage"));
+            Assert.Equal(expectedAvailable, await store.ResolveMediaAsync(reference, projectPath, ct) is not null);
+            await model.RefreshRecordingMediaAsync(store, projectPath, primaryPath, ct);
+            ExportTarget[] targets = [new ExportTarget.Clip(clip)];
+            Assert.Equal(!expectedAvailable, model.VideoExportBlockers(targets, [ExportAspect.Landscape]).Any(blocker => blocker.MediaKey == key));
+            Assert.Equal(expectedAvailable, await model.TryStartVideoExportAsync(targets, [ExportAspect.Landscape], () => Task.CompletedTask));
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     [Theory]

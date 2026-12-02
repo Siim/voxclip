@@ -1160,7 +1160,7 @@ public sealed partial class EditorPage : Page
             return;
         }
         await new ExportDialog(owner, ViewModel, demo, (project, state, ct) => SnapshotAsync(ct, state, project), clipId, startPending,
-            () => MediaPath is null && ViewModel.IsReadOnly, LocateExportMedia) { XamlRoot = XamlRoot }.ShowAsync();
+            () => MediaPath is null && ViewModel.IsReadOnly, LocateExportMedia, () => media?.Path) { XamlRoot = XamlRoot }.ShowAsync();
     }, "Export");
     internal async Task PromptTranscriptionAsync() => await RunAsync(async () =>
     {

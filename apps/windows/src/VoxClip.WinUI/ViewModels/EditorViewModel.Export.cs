@@ -11,6 +11,7 @@ namespace VoxClip.App.ViewModels;
 public sealed partial class EditorViewModel
 {
     private const string KeepAllForExportUndoName = "Keep All";
+    private (ProjectMedia Media, IReadOnlySet<MediaReference> Resolved)? pendingExportFootage;
     internal sealed record ExportBlocker(string Reason, string? Fix, string Rule, string? ClipId = null,
         string? MediaKey = null, IReadOnlyList<ExportAspect>? Aspects = null);
 
@@ -61,8 +62,8 @@ public sealed partial class EditorViewModel
                 var recordingMissing = (source == project.Media.Source && primaryMissing) ||
                     (recordingMedia?.TryGetValue(source, out var resolution) == true && resolution is { Path: null, Changed: false });
                 var footage = footageBySource[source.FootageKey];
-                var footageMissing = footage.Any() && ResolvedRecordingPath(source) is null &&
-                    !File.Exists(source.AbsolutePath) && !File.Exists(Path.Combine(Path.GetDirectoryName(project.Media.Source.AbsolutePath) ?? "", Path.GetFileName(source.AbsolutePath)));
+                var footageMissing = footage.Any() && (pendingExportFootage is not { } checkedFootage ||
+                    checkedFootage.Media != project.Media || !checkedFootage.Resolved.Contains(source));
                 var affected = parts.Select((part, index) => (part, Index: index + 1)).Where(entry =>
                     (recordingMissing && (clock.RegionOf(entry.part.StartWordId)?.Key == key || clock.RegionOf(entry.part.EndWordId)?.Key == key)) ||
                     (footageMissing && words.TryGetValue(entry.part.StartWordId, out var start) && words.TryGetValue(entry.part.EndWordId, out var end) &&

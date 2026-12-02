@@ -29,6 +29,7 @@ internal sealed class ExportDialog : InlineEditorJob
     private readonly StackPanel form = Ui.Stack(16);
     private readonly StackPanel preflight = Ui.Stack();
     private readonly Func<bool> primaryMissing;
+    private readonly Func<string?> primaryPath;
     private readonly Action<string>? locate;
     private CaptionStyleLibrary? captionStyles;
     private readonly TextBlock disclosure = Ui.Text("This video contains AI-modified speech. It will show AI MODIFIED.", "HelperText");
@@ -45,16 +46,18 @@ internal sealed class ExportDialog : InlineEditorJob
     /// count (ADR-R29).</summary>
     private readonly string? onlyClip;
     private bool running;
+    private bool checkingFootage;
     private bool composing;
     private bool closed;
     private string? exported;
 
     internal ExportDialog(MainWindow owner, EditorViewModel model, bool demo, Func<Project, EditState?, CancellationToken, Task<ComposeSnapshot>> snapshot,
-        string? clipId = null, bool startPending = false, Func<bool>? primaryMissing = null, Action<string>? locate = null) : base(model)
+        string? clipId = null, bool startPending = false, Func<bool>? primaryMissing = null, Action<string>? locate = null, Func<string?>? primaryPath = null) : base(model)
     {
         JobLabel = "Export";
         this.owner = owner; this.model = model; this.demo = demo; this.snapshot = snapshot;
         this.primaryMissing = primaryMissing ?? (() => false);
+        this.primaryPath = primaryPath ?? (() => null);
         this.locate = locate;
         var selected = clipId ?? model.State?.ActiveClipId;
         onlyClip = model.KeptClips.Any(clip => clip.Id == selected) ? selected : null;
@@ -89,6 +92,8 @@ internal sealed class ExportDialog : InlineEditorJob
             styles.Items.Add(new ComboBoxItem { Content = "Off", Tag = "off" });
             foreach (var entry in entries) styles.Items.Add(new ComboBoxItem { Content = entry.Name, Tag = entry.Id });
             styles.SelectedItem = styles.Items.OfType<ComboBoxItem>().FirstOrDefault(item => (string)item.Tag == model.CaptionStyleId);
+            await RefreshFootageAsync();
+            if (closed) return;
             UpdateTargetAvailability();
             if (startPending && model.PendingExportLine is not null && IsPrimaryButtonEnabled) await StartAsync();
         }, "Caption styles");
@@ -203,7 +208,7 @@ internal sealed class ExportDialog : InlineEditorJob
             }
         }
         else if (PrimaryButtonText.StartsWith("Keep All and Export", StringComparison.Ordinal)) PrimaryButtonText = "Export";
-        IsPrimaryButtonEnabled = !demo && !running && !closed && share.Visibility != Visibility.Visible && selectedAvailable &&
+        IsPrimaryButtonEnabled = !demo && !running && !checkingFootage && !closed && share.Visibility != Visibility.Visible && selectedAvailable &&
             (model.PendingExportLine is null || (unavailable is null && blockers.Count == 0));
     }
     private void UpdateDisclosure()
@@ -270,22 +275,41 @@ internal sealed class ExportDialog : InlineEditorJob
         await StartAsync();
     }
 
+    private async Task RefreshFootageAsync()
+    {
+        if (demo || model.PendingExportLine is null || model.Project.Media.Footage is not { Count: > 0 }) return;
+        checkingFootage = true;
+        UpdateTargetAvailability();
+        try
+        {
+            var path = primaryPath() ?? model.Project.Media.Source.AbsolutePath;
+            await model.RefreshRecordingMediaAsync(App.Services.Projects, owner.ProjectPath ?? path, path, lifetime.Token);
+        }
+        finally
+        {
+            checkingFootage = false;
+            if (!closed) UpdateTargetAvailability();
+        }
+    }
+
     private async Task StartAsync()
     {
         if (target.SelectedIndex < 0) return;
-        if (running || demo || model.IsLeaving || model.IsReadOnly) return;
-        var shapes = Shapes;
+        if (running || checkingFootage || demo || model.IsLeaving || model.IsReadOnly) return;
         await Ui.RunAsync(notice, async () =>
         {
             if (model.IsLeaving) return;
             if (!Path.IsPathFullyQualified(folder.Text)) { Ui.Show(notice, "Choose an absolute destination folder.", InfoBarSeverity.Warning); return; }
+            await RefreshFootageAsync();
+            if (closed || model.IsLeaving) return;
+            var shapes = Shapes;
             var targets = Targets();
             if (targets.Count == 0) { Ui.Show(notice, "Choose clips to export."); return; }
             if (targets.Select(job => model.ExportBlocked(demo, false, job is ExportTarget.Clip clip ? clip.Id : null)).FirstOrDefault(reason => reason is not null) is { } blocked) { Ui.Show(notice, blocked); return; }
-            if (!await model.TryStartVideoExportAsync(targets, shapes, RenderAsync, captionStyles, primaryMissing())) UpdateTargetAvailability();
+            if (!await model.TryStartVideoExportAsync(targets, shapes, () => RenderAsync(shapes), captionStyles, primaryMissing())) UpdateTargetAvailability();
         }, "Export");
 
-        async Task RenderAsync()
+        async Task RenderAsync(IReadOnlyList<ExportAspect> shapes)
         {
             var routes = ExportDialogRouting.ForAspects(model, shapes, onlyClip, target.SelectedIndex, quality.SelectedIndex,
                 srt.IsChecked == true, folder.Text, App.Services.Get("export.fileNamePattern", "{project}-{clip}-{aspect}")).ToArray();
