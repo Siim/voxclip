@@ -116,6 +116,37 @@ import Testing
         #expect(checkCount.withLock { $0 } == (editAfterCheck ? 2 : 1))
     }
 
+    @Test func finalCheckSkipsAClipRemovedAfterItsCheck() async throws {
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let open = try #require(project.edits.clips.first { $0.id == "clip-2f1c" })
+        var removed = project
+        removed.edits.clips.removeAll { $0.id == "clip-9a0b" }
+        let check: JSONValue = .object(["tool": .string("check"), "args": .object([
+            "clipId": .string("clip-9a0b"), "targets": .array([.string("9:16")])
+        ])])
+        final class Box: @unchecked Sendable { weak var session: AgentChatSession? }
+        let box = Box()
+        let checked = Mutex<[String]>([])
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: [reply("Ready.", calls: [check])]),
+            model: "fixture", context: .init(clipID: open.id), check: { project, clipID, targets in
+                checked.withLock { $0.append(clipID) }
+                // The checked clip goes away before the turn ends, as when a later step replaces it.
+                // The tool runs off the main actor while the session awaits it, so the main queue is free for this hop.
+                if clipID == "clip-9a0b" {
+                    let remove = { MainActor.assumeIsolated { box.session?.updateProject(removed) } }
+                    if Thread.isMainThread { remove() } else { DispatchQueue.main.sync(execute: remove) }
+                }
+                let title = project.edits.clips.first { $0.id == clipID }?.title ?? "Missing"
+                return .object(["ok": .bool(true), "lines": .array([.string("\(title): \(targets.joined(separator: ","))")])])
+            })
+        box.session = session
+        await session.send(.init(text: "Check it"))
+        let turn = try #require(session.project.agentThread?.turns.last)
+        #expect(checked.withLock { $0 } == ["clip-9a0b", open.id])
+        #expect(turn.check?.lines == ["\(open.title ?? "Missing"): 9:16"])
+    }
+
     @Test(arguments: [false, true]) func checksBeforeDone(explicit: Bool) async throws {
         let vectors = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/check-cases.json"))
         let empty = try #require(vectors[ai: "cases"].aiArray.first { $0[ai: "id"].aiString == "empty" })

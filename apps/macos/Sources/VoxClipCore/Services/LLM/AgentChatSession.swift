@@ -224,7 +224,11 @@ import Foundation
                     continue
                 }
                 next = reply.next
-                if let clip = run.checkedInput?.clipID ?? openClipID ?? project.edits.activeClipId ?? project.edits.clips.first?.id {
+                // The explicitly checked clip, unless a later step removed it: then check a clip that still exists.
+                let liveIDs = Set(project.edits.clips.map(\.id))
+                let checkedClip = (run.checkedInput?.clipID).flatMap { liveIDs.contains($0) ? $0 : nil }
+                let openClip = [openClipID, project.edits.activeClipId].compactMap { $0 }.first { liveIDs.contains($0) }
+                if let clip = checkedClip ?? openClip ?? project.edits.clips.first?.id {
                     let explicitTargets = run.checkedInput?.targets ?? []
                     let names = explicitTargets + TimelineCheck.namedPlatforms(in: run.turn.request.text)
                         .filter { !explicitTargets.contains($0) }
