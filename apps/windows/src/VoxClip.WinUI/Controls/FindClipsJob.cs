@@ -37,6 +37,7 @@ internal sealed class FindClipsJob
     /// another run.</summary>
     private bool starting;
     private FrameworkElement? anchor;
+    private (int Count, FrameworkElement Target)? retryStoryPostable;
 
     internal FindClipsJob(EditorViewModel model, CancellationToken ct)
     {
@@ -140,7 +141,7 @@ internal sealed class FindClipsJob
     }
 
     /// <summary>Run the last search again from the callout's Retry.</summary>
-    internal Task RetryAsync() => Start();
+    internal Task RetryAsync() => retryStoryPostable is { } retry ? RunStoryPostableAsync(retry.Count, retry.Target) : Start();
     /// <summary>A find began: Claude mode goes on once this task has ended (design §6.7), never inside it.</summary>
     internal event EventHandler<Task>? Started;
     private Task Start()
@@ -159,6 +160,7 @@ internal sealed class FindClipsJob
     {
         if (starting || Running is not null || model.Busy || model.IsLeaving || model.State is null)
             return Task.FromResult<IReadOnlyList<(string, ClipAutopilotMoment)>>([]);
+        retryStoryPostable = postableAnchor is null ? null : (count, postableAnchor);
         if (postableAnchor is not null) anchor = postableAnchor;
         FailureKind = null;
         NeedsApproval = false;
@@ -176,14 +178,14 @@ internal sealed class FindClipsJob
     internal bool MakeStoryPostable(int count, FrameworkElement target)
     {
         if (starting || Running is not null || model.Busy || model.IsLeaving || model.State is null) return false;
-        _ = PickAndPlanAsync();
+        _ = RunStoryPostableAsync(count, target);
         return true;
+    }
 
-        async Task PickAndPlanAsync()
-        {
-            var story = await StartStory(count, target);
-            if (!retired && !model.IsLeaving && !ct.IsCancellationRequested) model.MakeStoryPostable(story);
-        }
+    private async Task RunStoryPostableAsync(int count, FrameworkElement target)
+    {
+        var story = await StartStory(count, target);
+        if (!retired && !model.IsLeaving && !ct.IsCancellationRequested) model.MakeStoryPostable(story);
     }
 
     /// <summary>What the last find said when it failed; null otherwise.</summary>
@@ -244,6 +246,7 @@ internal sealed class FindClipsJob
 
     private async Task FindAsync(int? storyCount = null, Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>>? story = null, bool postable = false)
     {
+        if (storyCount is null) retryStoryPostable = null;
         if (storyCount is null && preset.SelectedIndex == (int)ClipPreset.BestTakes && !model.HasSeveralRecordings)
         {
             Problem("Add another recording of the same idea to compare versions.");

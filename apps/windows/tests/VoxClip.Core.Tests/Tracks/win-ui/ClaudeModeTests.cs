@@ -420,5 +420,18 @@ public sealed class ClaudeModeTests
         Assert.Contains("StartStory(model.ClipsAutopilot.Count)", find);
         Assert.Contains("PickMomentsAsync", find);
     }
+
+    [Fact]
+    public void SidebarRetryResumesManualTopPostable()
+    {
+        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");
+        var find = File.ReadAllText(Path.Combine(app, "Controls", "FindClipsJob.cs"));
+        var retry = find[find.IndexOf("internal Task RetryAsync()", StringComparison.Ordinal)..
+            find.IndexOf("internal event EventHandler<Task>? Started", StringComparison.Ordinal)];
+        Assert.Contains("RunStoryPostableAsync(retry.Count, retry.Target)", retry);
+        Assert.Contains("(count, postableAnchor)", find);
+        Assert.Contains("await StartStory(count, target)", find);
+        Assert.Contains("model.MakeStoryPostable(story)", find);
+    }
 }
 #endif
