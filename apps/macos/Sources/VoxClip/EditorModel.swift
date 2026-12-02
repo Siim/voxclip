@@ -143,6 +143,7 @@ struct EditorRenderSnapshot {
     let clipStyleState = ClipStyleState()
     /// ✦ Ask Claude's field, run and Adjust state (design.md §6.8).
     let askClaude = AskClaudeState()
+    @ObservationIgnored lazy var agentChat = AgentChatViewModel(editor: self)
     /// The Rewrite thread's input, request and fold for the focused change (design.md §6.3 "Talk back to Claude").
     let rewriteThread = RewriteThreadState()
     /// What answers the thread; nil asks the open Rewrite's AI (`liveRewriteThreadBackend`). Tests and the smoke stand it in.
@@ -1066,6 +1067,7 @@ struct EditorRenderSnapshot {
     }
     func refresh() {
         let project = project
+        agentChat.syncProject()
         cutEdgeOfferMemo = nil; cutEdgeChoiceMemo = nil; savedPaidRewriteScopesMemo = nil
         if let route = timelineEditor, route.projectID != project.id || route.clipID != project.edits.activeClipId {
             resetTimelineEditor()
@@ -1214,7 +1216,7 @@ struct EditorRenderSnapshot {
         return EditPlan(sampleRate: 48_000, totalSamples: total, cuts: [], kept: total > 0 ? [MediaInterval(startSample: 0, endSample: total)] : [])
     }
     func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false,
-                 joinsEarlierUndo: Bool = false) {
+                 joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false) {
         // A Versions-browser version is read-only.
         guard capabilities.writable, capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return }
         // The title follows the document's name, not the edit history (design §2), so
@@ -1226,7 +1228,12 @@ struct EditorRenderSnapshot {
         if restoringSnapshot, !restoresRecordingScope { newProject.edits.activeClipId = scopeKept(in: newProject) }
         // A new cut's edges move into the quiet in this same step (editing §5.10); Undo and Redo restore snapshots as
         // they were.
-        if !restoringSnapshot { newProject = committingCutEdges(from: project, to: newProject) }
+        if !restoringSnapshot, !fromAgentChat { newProject = committingCutEdges(from: project, to: newProject) }
+        if !restoringSnapshot, !fromAgentChat, project.agentThread != nil,
+           newProject.agentThread == project.agentThread, newProject != project {
+            newProject = (try? AgentTurns.logHandEdit(from: project, to: newProject, undoName: name,
+                target: renderedActiveClipID ?? "full", at: Date())) ?? newProject
+        }
         guard newProject != project else { return }
         preview.pause(); isPlaying = false
         let previous = project

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct AgentChatProtocolTests {

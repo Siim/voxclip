@@ -222,7 +222,7 @@ extension WorkspaceShell {
                 }
                 else if job == .voice, model.hasVoiceJob { DirectorVoiceSteps(session: model.app.voiceLabSession, model: model) }
                 else if job == .voice, let feedback = model.currentVoiceFeedback { VoiceRewriteDone(model: model, feedback: feedback) }
-                else if job == .chat { Color.clear.frame(maxHeight: .infinity) }
+                else if job == .chat { AgentChatView(chat: model.agentChat, shell: shell) }
                 else if job == .picture { picture }
                 else if job == .music {
                     ScrollView { MusicSection(model: model).padding(.horizontal, 14).padding(.bottom, 12) }

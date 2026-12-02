@@ -307,6 +307,7 @@ extension ProviderChoice {
     @ObservationIgnored var connectorConsentOverride: (@MainActor (ProviderChoice, ConnectorConsentAction, ConnectorSendPrompt) async -> Bool)?
     var testingProviders: Set<String> = []
     @ObservationIgnored var providerKeyStoreOverride: (any ProviderKeyStore)?
+    @ObservationIgnored var agentChatOfferOverride: ((AgentTurn.Offer) -> Void)?
     var providerKeyStore: any ProviderKeyStore { providerKeyStoreOverride ?? secrets }
     let falLipsyncCleanupNotice = FalLipsyncCleanupNotice()
     @ObservationIgnored lazy var captions = CaptionHandoff(shared: shared)
