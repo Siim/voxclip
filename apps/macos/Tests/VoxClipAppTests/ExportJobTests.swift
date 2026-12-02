@@ -7,6 +7,29 @@ import Testing
 
 @Suite("Export job", .serialized, .enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil, "Use an isolated VOXCLIP_DATA_DIR"), .offlineFixtures)
 @MainActor struct ExportJobTests {
+    @Test(arguments: [0, 2])
+    func toolbarExportsBothShapesOnlyForPendingTurns(count: Int) async throws {
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter, pending: count)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var fixture = editor.project
+        fixture.export.aspect = .square
+        editor.replace(fixture, name: "Fixture export aspect")
+        editor.presentExport(clipIDs: [], folder: folder)
+        #expect(editor.exportTitle == (count == 0 ? "Export Video…" : "Keep All and Export · 16:9 + 9:16"))
+        editor.activateExportEntry()
+        if count == 0 {
+            #expect(!editor.exporting)
+            editor.beginExport(targets: editor.exportEntryTargets, folder: folder)
+        }
+        await editor.exportTask?.value
+        #expect(await exporter.jobs.map(\.aspect) == (count == 0 ? [.square] : [.landscape, .portrait]))
+        #expect(editor.pendingExportLine == nil)
+    }
+
     @Test(arguments: [0, 1, 2])
     func keepsPendingTurnsBeforeExport(count: Int) async throws {
         let exporter = RegressionExporter()
@@ -78,6 +101,27 @@ import Testing
         #expect(await exporter.jobs.isEmpty)
         editor.fixExportBlocker(blocker)
         #expect(editor.exportBlockers(targets).isEmpty)
+    }
+
+    @Test func toolbarChecksPortraitWithSquareSaved() async throws {
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter, pending: 1)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        editor.app.styles = try CaptionStyleLibrary(shared: SharedResources.locate()).styles
+        var fixture = editor.project
+        fixture.export.aspect = .square
+        fixture.captions = .init(styleId: "vox-highlight", positionByAspect: ["9:16": .init(x: 0.5, y: 0.98)])
+        editor.replace(fixture, name: "Fixture captions")
+        shell.choose(.clip("five-1"))
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        editor.presentExport(clipIDs: ["five-1"], folder: folder)
+        #expect(editor.exportBlockers(editor.exportEntryTargets).isEmpty)
+        #expect(editor.exportEntryBlockers.first?.reason == "Captions reach into the 9:16 bottom band.")
+        editor.activateExportEntry()
+        #expect(!editor.exporting && editor.project.agentThread?.turns.first?.isPending == true)
+        #expect(await exporter.jobs.isEmpty)
     }
 
     @Test func pendingExportOffersToLocateItsMissingRecording() async throws {
@@ -404,8 +448,8 @@ import Testing
     }
     @Test func exportPrimaryUsesTheSamePostingApprovalForItsLabelAndAction() throws {
         let exportSource = try source("ExportJob.swift")
-        let titleUsesApproval = exportSource.contains("model.exportPrimaryTitle(targets, publish: approval)")
-        let actionUsesApproval = exportSource.contains("folder: folder, publish: approval)")
+        let titleUsesApproval = exportSource.contains("model.exportPrimaryTitle(targets, aspects: aspects, publish: approval)")
+        let actionUsesApproval = exportSource.contains("folder: folder, aspects: aspects, publish: approval)")
         #expect(titleUsesApproval && actionUsesApproval)
     }
 

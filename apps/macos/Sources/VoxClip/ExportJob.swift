@@ -209,7 +209,9 @@ import VoxClipMedia
             .onDisappear { job.timelinePreparation = nil }
     }
     private var footer: some View {
-        let blockers = model.exportBlockers(targets)
+        let approval = publishOffer.approval
+        let aspects = approval == nil ? model.exportEntryAspects : nil
+        let blockers = model.exportBlockers(targets, aspects: aspects)
         let reason = blockers.first?.reason ?? model.exportRecordingReason(targets)
             ?? (model.pendingExportLine != nil && !model.canExportTargets(targets) ? model.exportUnavailable ?? "Choose clips to export." : nil)
         return VStack(alignment: .leading, spacing: 8) {
@@ -226,9 +228,8 @@ import VoxClipMedia
                 if let line = model.pendingExportLine {
                     Text(line).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                let approval = publishOffer.approval
-                let title = model.exportPrimaryTitle(targets, publish: approval)
-                Button { model.beginExport(targets: targets, folder: folder, publish: approval) } label: { Text(title).frame(maxWidth: .infinity) }
+                let title = model.exportPrimaryTitle(targets, aspects: aspects, publish: approval)
+                Button { model.beginExport(targets: targets, folder: folder, aspects: aspects, publish: approval) } label: { Text(title).frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent)
                     .accessibilityLabel(model.exportAccessibleName(title, targets: targets))
                     .accessibilityIdentifier("voxclip.export.primary").disabled(!model.canExportTargets(targets) || !blockers.isEmpty)
@@ -617,7 +618,7 @@ extension EditorModel {
         return [project.export.aspect]
     }
 
-    func pendingExportTitle(_ aspects: [AspectRatio]? = nil, posting: Bool = false) -> String? {
+    func pendingExportTitle(_ aspects: [AspectRatio]?, posting: Bool = false) -> String? {
         guard pendingExportLine != nil else { return nil }
         let labels = exportShapes(aspects).map { $0 == .source ? "Original" : $0.rawValue }
         let action = posting ? "Keep All, Export & post" : "Keep All and Export"
@@ -628,16 +629,20 @@ extension EditorModel {
         exportJob.folderOverride ?? ExportSelection.folder(project.export.folder ?? app.string("export.folder", fallback: "~/Movies/VoxClip"))
     }
 
+    var exportEntryAspects: [AspectRatio]? { pendingExportLine == nil ? nil : AgentChatViewModel.proposalExportAspects }
+
     var exportEntryTargets: [ExportTarget] {
         let ids = activeClip.map { [$0.id] } ?? []
         if exportJob.isOpen, exportJob.requestedIDs == ids { return exportTargets(exportJob.scope, requestedIDs: ids) }
         return [activeExportTarget]
     }
 
+    var exportEntryBlockers: [ExportBlocker] { exportBlockers(exportEntryTargets, aspects: exportEntryAspects) }
+
     func activateExportEntry() {
         presentExport()
-        guard pendingExportLine != nil, exportJob.isOpen else { return }
-        beginExport(targets: exportTargets(exportJob.scope, requestedIDs: exportJob.requestedIDs), folder: exportPanelFolder)
+        guard let aspects = exportEntryAspects, exportJob.isOpen else { return }
+        beginExport(targets: exportEntryTargets, folder: exportPanelFolder, aspects: aspects)
     }
 
     func exportBlockers(_ targets: [ExportTarget], aspects: [AspectRatio]? = nil) -> [ExportBlocker] {
