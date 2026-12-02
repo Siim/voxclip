@@ -949,6 +949,7 @@ struct EditorShellState: Equatable {
         observations = []
         observations.append(ShellObservation { [weak self] in self?.renderExport() })
         observations.append(ShellObservation { [weak self] in self?.renderChatToolbar() })
+        observations.append(ShellObservation { [weak self] in self?.renderViewerControls() })
         observations.append(ShellObservation { [weak self] in self?.renderFindClips() })
         observations.append(ShellObservation { [weak self] in self?.followSizes() })
         observations.append(ShellObservation { [weak self] in self?.showCuts.render() })
@@ -976,13 +977,19 @@ struct EditorShellState: Equatable {
         Self.setCollapsed(rightItem, !rightVisible)
         timelineShown = timelineVisible
         Self.setCollapsed(timelineItem, !timelineVisible)
-        timelineItem.canCollapse = rightVisible
-        timelineToggle.isEnabled = rightVisible || !timelineVisible
         showRightOverlay(rightOverlay && !rightVisible)
-        rightToggle.describe((rightVisible || rightOverlay ? EditorIconAction.hideViewer : .showViewer).name, shortcut: "⌥⌘I")
         timelineToggle.describe((timelineVisible ? EditorIconAction.hideTimeline : .showTimeline).name)
         placeTabRow(explorerToggle: explorerToggle)
         renderChatToolbar()
+        renderViewerControls()
+    }
+
+    private func renderViewerControls() {
+        let showsViewer = shell.showsViewerPane(for: shell.panelJob(for: model))
+        timelineItem.canCollapse = rightShown && showsViewer
+        timelineToggle.isEnabled = timelineItem.canCollapse || !timelineShown
+        let action: EditorIconAction = showsViewer && (rightShown || rightOverlay != nil) ? .hideViewer : .showViewer
+        rightToggle.describe(action.name, shortcut: "⌥⌘I")
     }
 
     /// Shows the right column over the editor when it is asked for, and takes it down when
@@ -1091,7 +1098,7 @@ struct EditorShellState: Equatable {
     @objc private func restoreCuts() { model.apply(.restoreCuts, name: "Restore cuts") }
     @objc private func findClips() { model.requestFindClips(from: .clipBar) }
     @objc private func toggleTimeline() { shell.toggleTimeline() }
-    @objc private func toggleRight() { shell.toggleViewer() }
+    @objc private func toggleRight() { shell.toggleViewerPane() }
     @objc private func toggleChat() { shell.toggleChat(for: model) }
 
     /// The Find Clips popover from the menus, ⇧⌘K, ⋯ and Hook with no AI chosen opens at

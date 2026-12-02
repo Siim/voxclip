@@ -19,6 +19,31 @@ private final class FullScreenStandIn: NSWindow {
 /// shown, and settings are never loaded, so nothing is written.
 @Suite("v2 shell controllers", .serialized, .offlineFixtures)
 @MainActor struct EditorShellTests {
+    @Test func viewerControlHidesOnlyTheViewerWhileChatIsOpen() async throws {
+        let (shell, controller, _) = try await openShell()
+        defer { controller.tearDown(); shell.editor?.close() }
+        let model = try #require(shell.editor)
+        let work = try #require(controller.editorWork)
+        shell.focusChat(for: model)
+        #expect(shell.paneOrder.contains(.viewer))
+        shell.toggleTimeline()
+        #expect(!shell.layout.timelineVisible)
+        work.rightToggle.performClick(nil)
+        #expect(shell.layout.rightVisible)
+        #expect(shell.panelJob(for: model) == .chat)
+        #expect(!shell.paneOrder.contains(.viewer))
+        #expect(shell.paneOrder.contains(.panel))
+        #expect(shell.layout.timelineVisible)
+        shell.toggleTimeline()
+        #expect(shell.layout.timelineVisible)
+        shell.toggleChat(for: model)
+        #expect(!shell.layout.rightVisible)
+        shell.toggleChat(for: model)
+        #expect(shell.layout.rightVisible && !shell.paneOrder.contains(.viewer))
+        work.rightToggle.performClick(nil)
+        #expect(shell.layout.rightVisible && shell.paneOrder.contains(.viewer))
+    }
+
     @Test func chatToolbarShowsCapAndBadgesPendingTurnsOnlyWhenHidden() async throws {
         let (shell, controller, _) = try await openShell()
         defer { controller.tearDown(); shell.editor?.close() }

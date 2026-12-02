@@ -219,8 +219,9 @@ extension WorkspaceShell {
         // A story clip's Voice panel shows its disabled options instead of the task, unless a question is open.
         let storyVoice: ClipRange? = job == .voice && model.voiceChange == nil ? model.storyClip(for: nil) : nil
         VStack(spacing: 0) {
-            viewer
-                .modifier(EditorPaneFocus(model: model, pane: .viewer))
+            if shell.showsViewerPane(for: job) {
+                viewer.modifier(EditorPaneFocus(model: model, pane: .viewer))
+            }
             PanelHeader(model: model, shell: shell, job: job, lookInTitle: job == .picture && !pictureHeaderPinned)
             Group {
                 // One branch for the Director panel, whether a question is open or not: answering the question must not

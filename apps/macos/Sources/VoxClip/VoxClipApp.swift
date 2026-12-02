@@ -399,7 +399,7 @@ import VoxClipCore
         case 9: editor.apply(.restoreCuts, name: "Restore cuts")
         case 77: editor.fixCutEdges()
         case 11: editor.showPauses.toggle()
-        case 12: model.shell.toggleViewer()
+        case 12: shell.toggleViewerPane()
         case 21: editor.transport(" ")
         case 22: editor.transport(" ", shift: true)
         case 23: editor.transport("p")
@@ -571,7 +571,7 @@ import VoxClipCore
                 // While the right column is hidden the timeline carries play and the timecode, so it stays (WorkspaceShell.toggleTimeline).
                 let shell = model.shell
                 item.title = shell.layout.timelineVisible ? "Hide Timeline" : "Show Timeline"
-                return mainWindowIsKey && shell.editor != nil && !shell.showsHome && (shell.layout.rightVisible || !shell.layout.timelineVisible)
+                return mainWindowIsKey && shell.editor != nil && !shell.showsHome && (shell.canHideTimeline || !shell.layout.timelineVisible)
             case 35, 36, 61: return true
             case 50, 51: return keyShell.map { $0.tabsShown && $0.tabs.open.count > 1 } ?? false
             case 20, 63: return keyEditor != nil
@@ -657,7 +657,7 @@ import VoxClipCore
                 return editor.capabilities.edit && editor.activeClip != nil
             case 34: return editor.capabilities.ai && !editor.words.isEmpty
             case 11: item.title = editor.showPauses ? "Hide Pauses" : "Show Pauses"
-            case 12: item.title = model.shell.viewerShown ? "Hide Viewer" : "Show Viewer"
+            case 12: item.title = model.shell.viewerPaneShown ? "Hide Viewer" : "Show Viewer"
             case 52, 53, 54, 55:
                 item.state = editor.project.export.aspect == Self.frameAspects[item.tag - 52] ? .on : .off
                 return editor.capabilities.writable && editor.capabilities.media
