@@ -364,7 +364,7 @@ public static partial class ClipAutopilotMapping
     /// <remarks>The look is a look of <paramref name="looks"/> at its amount (<see cref="ClipControlsProject.SettingLookPreset"/>, looks spec
     /// §9.6), the clip's Fix kept; without the library only the four base looks apply.</remarks>
     public static (Project Project, IReadOnlyList<ClipAutopilotOperation> Pending) Apply(IReadOnlyList<ClipAutopilotOperation> operations, Project project,
-        (string Id, ClipStyle Style)? clipCaptions = null, ClipLookLibrary? looks = null)
+        (string Id, ClipStyle Style)? clipCaptions = null, IReadOnlyList<ProjectMusic>? savedTracks = null, ClipLookLibrary? looks = null)
     {
         var result = project;
         var pending = new List<ClipAutopilotOperation>();
@@ -383,7 +383,8 @@ public static partial class ClipAutopilotMapping
                     else result = result with { Captions = captions.Settings };
                     break;
                 case ClipAutopilotAction.SavedMusic saved:
-                    var track = result.Music.FirstOrDefault(entry => entry.Id == saved.TrackId)
+                    var track = savedTracks?.FirstOrDefault(entry => entry.Id == saved.TrackId)
+                        ?? result.Music.FirstOrDefault(entry => entry.Id == saved.TrackId)
                         ?? throw new HarnessException("Choose a saved music track from this project.");
                     var taken = result.Music.Where(entry => entry.ClipId != saved.ClipId).Select(entry => entry.Id).ToHashSet(StringComparer.Ordinal);
                     var id = track.Id;

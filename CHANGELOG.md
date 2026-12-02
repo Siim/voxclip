@@ -3,6 +3,9 @@
 User-facing changes, newest first, one line each. The release scripts read the section whose heading starts with `## <version>` (doc/release.md section 4); replace "Unreleased" with the release date (`YYYY-MM-DD`) in the release commit.
 
 ## 0.1.0 - Unreleased
+
+- The in-app agent toolset can find free music, quote paid steps without buying them, and link to the relevant editing panel; the saved-project CLI is unchanged.
+- Mac and Windows agent chat can suggest next steps based on the recordings, clip edits and export status.
 - Paid voice and lip sync go stale when a shared cut-edge key moves their clip, and ignore keys that do not change its audio. Windows can still resume earlier whole-clip checkpoints.
 - On Mac and Windows, DJI card and folder imports can list recordings, show thumbnails and start transcription from camera previews while the originals are fingerprinted and copied. Projects and exports still use the originals.
 - On Mac, a dragged volume keyframe stays focused for keyboard edits, a frame nudge that crosses an item edge leaves the point in place, and Tab leaves an unselected timeline.

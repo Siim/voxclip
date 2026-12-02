@@ -104,11 +104,12 @@ public sealed partial class EditorViewModel
     }
 
     /// <summary>Replaces the project as one step named <paramref name="name"/> (or the open group's), rebuilding the edit state.</summary>
-    internal bool ReplaceProject(Project next, string name, bool joinsEarlierUndo = false)
+    internal bool ReplaceProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false)
     {
-        if (isLeaving || IsReadOnly || state is null || ReferenceEquals(next, project)) return false;
+        if (isLeaving || IsReadOnly || (state is null && !allowsUntranscribed) || ReferenceEquals(next, project)) return false;
         next = CommittingCutEdges(project, next);
-        if (EditingEngine.FromProject(next) is not { } nextState) return false;
+        var nextState = EditingEngine.FromProject(next);
+        if (nextState is null && (!allowsUntranscribed || state is not null)) return false;
         CaptionDrag.Cancel();
         if (!joinsEarlierUndo) PushHistory(name);
         var modifiedAt = now();

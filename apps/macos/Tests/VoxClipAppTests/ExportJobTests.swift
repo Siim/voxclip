@@ -7,6 +7,188 @@ import Testing
 
 @Suite("Export job", .serialized, .enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil, "Use an isolated VOXCLIP_DATA_DIR"), .offlineFixtures)
 @MainActor struct ExportJobTests {
+    @Test(arguments: [0, 1, 2])
+    func keepsPendingTurnsBeforeExport(count: Int) async throws {
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter, pending: count)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let targets: [ExportTarget] = [.clip("five-1")]
+        #expect(editor.exportPrimaryTitle(targets) == (count == 0 ? "Export Clip 1" : "Keep All and Export · 16:9"))
+        let approval = VoxConvoExportState.Approval(handle: "creator", text: "My draft", addDisclosure: false)
+        #expect(editor.exportPrimaryTitle(targets, publish: approval) == (count == 0 ? "Export & post" : "Keep All, Export & post · 16:9"))
+        #expect(editor.pendingExportLine == [nil, "Keeps the pending turn, then exports what you hear.", "Keeps the 2 pending turns, then exports what you hear."][count])
+        if count > 0 {
+            #expect(editor.exportPrimaryTitle(targets, aspects: [.landscape, .portrait]) == "Keep All and Export · 16:9 + 9:16")
+        }
+        editor.beginExport(targets: targets, folder: folder)
+        #expect(editor.project.agentThread?.turns.map(\.state) == (count == 0 ? nil : Array(repeating: .kept, count: count)))
+        await editor.exportTask?.value
+        #expect(await exporter.jobs.count == 1)
+    }
+
+    @Test func fullTakeCannotKeepAConflictingTurnWithoutClips() async throws {
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var fixture = editor.project
+        fixture.edits.clips.removeAll()
+        fixture.captions.styleId = "off"
+        var proposed = fixture
+        proposed.captions.styleId = "vox-highlight"
+        let change = try #require(try AgentTurns.change(from: fixture, to: proposed, id: "style", label: "Style", undoName: "Style"))
+        proposed = try AgentTurns.record(.init(id: "turn", createdAt: Date(), request: .init(text: "Edit"),
+                                              connector: "fixture", model: "fixture", state: .pending, changes: [change]), in: proposed, threadId: "thread")
+        proposed.captions.styleId = "fixture-later-style"
+        editor.replace(proposed, name: "Fixture conflict")
+        let blockers = editor.exportBlockers([.fullEdit])
+        #expect(blockers.map(\.rule) == ["pending_conflict"])
+        let blocker = try #require(blockers.first)
+        #expect(blocker.fix == nil)
+        #expect(blocker.reason == "A pending change conflicts with a later edit. Undo the later edit, then export again.")
+        editor.beginExport(targets: [.fullEdit], folder: folder)
+        await editor.exportTask?.value
+        #expect(editor.project.agentThread?.turns.first?.isPending == true)
+        #expect(await exporter.jobs.isEmpty)
+    }
+
+    @Test(arguments: [AspectRatio.portrait, .source])
+    func pendingExportShowsAndAppliesCaptionFixBeforeKeeping(aspect: AspectRatio) async throws {
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter, pending: 1)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        editor.app.styles = try CaptionStyleLibrary(shared: SharedResources.locate()).styles
+        var fixture = editor.project
+        fixture.export.aspect = aspect
+        fixture.media.source.video = MediaVideo(width: 1080, height: 1920, frameRate: 30, rotationDegrees: 0)
+        fixture.captions = .init(styleId: "vox-highlight", positionByAspect: ["9:16": .init(x: 0.5, y: 0.98)])
+        editor.replace(fixture, name: "Fixture captions")
+        let targets: [ExportTarget] = [.clip("five-1")]
+        let blocker = try #require(editor.exportBlockers(targets).first { $0.rule == "caption_band" })
+        #expect(blocker.reason == "Captions reach into the \(aspect.rawValue) bottom band.")
+        #expect(blocker.fix == "Centre captions")
+        editor.beginExport(targets: targets, folder: FileManager.default.temporaryDirectory)
+        #expect(!editor.exporting && editor.project.agentThread?.turns.first?.isPending == true)
+        #expect(await exporter.jobs.isEmpty)
+        editor.fixExportBlocker(blocker)
+        #expect(editor.exportBlockers(targets).isEmpty)
+    }
+
+    @Test func pendingExportOffersToLocateItsMissingRecording() async throws {
+        let shell = try await shell(exporter: RegressionExporter(), pending: 1)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        editor.markRecordingMediaReady()
+        editor.mediaResolved = false
+        let name = try #require(ProjectClock.build(editor.project).regions.first?.label)
+        let blocker = try #require(editor.exportBlockers([.clip("five-1")]).first)
+        #expect(blocker.reason == "\(name) is missing. Locate it to export part 1. Your edits are all here.")
+        #expect(blocker.fix == "Locate \(name)…")
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func pendingExportAndRenderAgreeOnFootageIdentity(wrongContent: Bool, trimmedOut: Bool) async throws {
+        let shell = try await shell(exporter: RegressionExporter(), pending: 1)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let root = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                               appropriateFor: FileManager.default.temporaryDirectory, create: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("companion.mp4")
+        let original = Data("original".utf8)
+        try original.write(to: file)
+        var fixture = editor.project
+        var companion = fixture.media.source
+        companion.absolutePath = (wrongContent ? file : root.appendingPathComponent("old/companion.mp4")).path
+        companion.relativePath = file.lastPathComponent
+        companion.sizeBytes = Int64(original.count)
+        companion.contentKey = try JSONProjectStore.contentKey(for: file)
+        if wrongContent && trimmedOut { try FileManager.default.removeItem(at: file) }
+        else if wrongContent { try Data("replaced".utf8).write(to: file) }
+        let clipID = "five-1"
+        let span = try #require(ClipControlsProject.sourceSpan(of: clipID, in: fixture))
+        let start = trimmedOut ? span.upperBound + 0.1 : span.lowerBound
+        fixture.media.additionalSources.append(companion)
+        fixture.media.footage.append(.init(id: "footage", clipID: clipID, kind: .bRoll, start: start,
+                                           end: start + 0.1, footage: .init(sourceKey: companion.footageKey, start: 0)))
+        editor.document.fileURL = root.appendingPathComponent("fixture.voxclip")
+        editor.replace(fixture, name: "Fixture footage")
+        let blockers = editor.exportBlockers([.clip(clipID)])
+        if wrongContent && !trimmedOut {
+            #expect(blockers.contains { $0.rule == "locate" && $0.media == companion })
+        } else {
+            #expect(blockers.isEmpty)
+            let request = try await editor.renderRequest(target: .clip(clipID))
+            #expect(request.footage.map(\.url) == (trimmedOut ? [] : [file]))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func fullTakeOnlyLocatesMissingRecordingsItUses(cut: Bool) async throws {
+        let shared = try SharedResources.locate()
+        var fixture = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/recordings/two-recordings.voxclip")))
+        let companion = fixture.media.additionalSources[0]
+        var spoken = try #require(fixture.media.spokenSources?.first)
+        var word = try #require(spoken.transcript.words.first)
+        word.start = 0
+        word.end = companion.durationSeconds
+        spoken.transcript.words = [word]
+        fixture.media.spokenSources = [spoken]
+        fixture.edits.clips = []
+        fixture.edits.cutWordIds = cut ? ["r2.\(word.id)"] : []
+        fixture.edits.cutPauseIds = []
+        fixture = try AgentTurns.record(.init(id: "turn", createdAt: Date(), request: .init(text: "Edit"),
+                                              connector: "fixture", model: "fixture", state: .pending), in: fixture, threadId: "thread")
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        let editor = EditorModel(document: VoxClipDocument(project: fixture), app: app, preview: DemoPreviewEngine(), exporter: RegressionExporter())
+        defer { editor.close() }
+        let primaryKey = fixture.media.source.contentKey
+        await editor.refreshRecordingMedia { url, reference in reference.contentKey == primaryKey ? .found(url) : .missing }
+        #expect(editor.recordingIsConfirmedMissing(companion.contentKey))
+        let plan = try RenderCallerInputs.editPlan(project: fixture)
+        let region = try #require(ProjectClock.build(fixture).regions.last)
+        #expect(plan.kept.contains { Int($0.startSample) >= region.offsetSamples } == !cut)
+        #expect(editor.exportBlockers([.fullEdit]).contains { $0.media == companion } == !cut)
+    }
+
+    @Test(arguments: [false, true])
+    func claudeExportAllDisclosesKeepAndDoesNotCopyWhenBlocked(blocked: Bool) async throws {
+        let exporter = RegressionExporter()
+        let shell = try await shell(exporter: exporter, pending: 1)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        editor.app.styles = try CaptionStyleLibrary(shared: SharedResources.locate()).styles
+        var fixture = editor.project
+        fixture.export.folder = folder.path
+        if blocked { fixture.captions = .init(styleId: "vox-highlight", positionByAspect: ["9:16": .init(x: 0.5, y: 0.98)]) }
+        editor.replace(fixture, name: "Fixture export settings")
+        let run = MakeItRun(clipID: "five-1", cap: 2)
+        run.phase = .ready
+        run.postText = "Post for clip one"
+        editor.makeIt.insert(run)
+        editor.claudeMode.clipIDs = [run.clipID]
+        editor.claudeMode.phase = .done
+        editor.makeIt.style = MakeItStyle(shapes: [.portrait])
+        var copied: [String] = []
+        editor.pasteboardOverride = { copied.append($0) }
+        #expect(editor.claudeExportAllTitle == "Keep All and Export · 9:16")
+        #expect(editor.canClaudeExportAll == !blocked)
+        #expect(editor.claudeExportAllUnavailable == (blocked ? "Captions reach into the 9:16 bottom band." : nil))
+        editor.claudeExportAll()
+        await editor.exportTask?.value
+        #expect(copied == (blocked ? [] : [run.postText]))
+        #expect(editor.project.agentThread?.turns.first?.isPending == blocked)
+        #expect(await exporter.jobs.count == (blocked ? 0 : 1))
+    }
+
     private func project() throws -> Project {
         let shared = try SharedResources.locate()
         let base = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
@@ -190,10 +372,18 @@ import Testing
         let end = try #require(model.range(of: "func apply(", range: relink.upperBound..<model.endIndex))
         #expect(!model[relink.lowerBound..<end.lowerBound].contains("NSAlert"))
     }
-    private func shell(exporter: RegressionExporter) async throws -> WorkspaceShell {
+    private func shell(exporter: RegressionExporter, pending: Int = 0) async throws -> WorkspaceShell {
         _ = NSApplication.shared
         let shell = WorkspaceShell(app: AppModel(settingsStore: RegressionSettingsStore()))
-        await shell.attachForTesting(VoxClipDocument(project: try project()), selection: .fullTake, preview: DemoPreviewEngine(), exporter: exporter)
+        var fixture = try project()
+        if pending > 0 {
+            fixture.export.aspect = .landscape
+            for number in 1...pending {
+                fixture = try AgentTurns.record(.init(id: "turn-\(number)", createdAt: Date(), request: .init(text: "Edit"),
+                                                      connector: "fixture", model: "fixture", state: .pending), in: fixture, threadId: "thread")
+            }
+        }
+        await shell.attachForTesting(VoxClipDocument(project: fixture), selection: .fullTake, preview: DemoPreviewEngine(), exporter: exporter)
         let editor = try #require(shell.editor)
         editor.mediaResolved = true; editor.mediaUnreadable = false; editor.refresh()
         return shell
@@ -212,6 +402,13 @@ import Testing
         #expect(await exporter.jobs.count == 1)
         #expect(editor.exports.count == 1 && editor.exportError == nil && !editor.exporting)
     }
+    @Test func exportPrimaryUsesTheSamePostingApprovalForItsLabelAndAction() throws {
+        let exportSource = try source("ExportJob.swift")
+        let titleUsesApproval = exportSource.contains("model.exportPrimaryTitle(targets, publish: approval)")
+        let actionUsesApproval = exportSource.contains("folder: folder, publish: approval)")
+        #expect(titleUsesApproval && actionUsesApproval)
+    }
+
     @Test func disabledVoxConvoCannotPostAndKeepsTheFinishedVideo() async throws {
         let shell = try await shell(exporter: RegressionExporter(writesFiles: true)), editor = try #require(shell.editor)
         defer { editor.close() }
@@ -412,7 +609,7 @@ import Testing
         #expect(window.attachedSheet == nil)
         // The existing File > Export… selector calls this same entry with the same captured active scope.
         let menu = try source("VoxClipApp.swift")
-        #expect(menu.contains("@objc private func exportProject(_ sender: Any?) { editor?.presentExport() }"))
+        #expect(menu.contains("@objc private func exportProject(_ sender: Any?) { editor?.activateExportEntry() }"))
         #expect(menu.contains("add(file, \"Export…\", #selector(exportProject(_:)), \"e\", target: self)"))
         editor.finishExportJob(); editor.presentExport()
         #expect(editor.exportClipIDs == ["five-2"] && shell.panelJob(for: editor) == .export)

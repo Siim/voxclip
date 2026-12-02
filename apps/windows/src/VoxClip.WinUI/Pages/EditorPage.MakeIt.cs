@@ -6,6 +6,7 @@ using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Frames;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
@@ -386,17 +387,16 @@ public sealed partial class EditorPage
         try
         {
             Directory.CreateDirectory(folder);
-            foreach (var shape in shapes)
+            foreach (var route in ExportDialogRouting.ForAspects(ViewModel, shapes, clipId, 0, (int)ViewModel.Project.Export.Quality,
+                ViewModel.Project.Export.Srt, folder, pattern))
             {
-                var route = new ExportDialogRouting(ViewModel, clipId, 0, EditorLayout.Frames.ToList().IndexOf(shape), (int)ViewModel.Project.Export.Quality,
-                    ViewModel.Project.Export.Srt, folder, pattern);
                 var target = route.Targets.Single();
                 current = target;
                 ViewModel.SetExportActivity(target, ClipExportState.Exporting, 0);
                 var job = await route.JobAsync(target, (project, state, token) => SnapshotAsync(token, state, project), ct);
                 using var sourceReads = await route.OpenSourcesAsync(job.Snapshot, App.Services.Projects, ct);
                 var result = await App.Services.Exporter.ExportAsync(job, new Progress<ExportProgress>(value => ViewModel.SetExportActivity(target, ClipExportState.Exporting, value.Fraction)), ct);
-                await App.Services.ExportLedger.RecordAsync(route.Project, target, result.Output, CancellationToken.None,
+                await route.RecordAsync(App.Services.ExportLedger, target, result.Output, CancellationToken.None,
                     job.Snapshot.VoiceLab?.Prepared.Disclosure.Position ?? VoiceLabSettingsState.LabelPosition(App.Services.Settings.GetString("voiceLab.labelPosition")));
                 ViewModel.SetExportRecords(App.Services.ExportLedger.Records);
                 ViewModel.SetExportActivity(target, ClipExportState.None);

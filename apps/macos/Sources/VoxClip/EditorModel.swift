@@ -562,7 +562,7 @@ struct EditorRenderSnapshot {
     @ObservationIgnored var onPresentExport: (() -> Void)?
     @ObservationIgnored var onFinishExport: (() -> Void)?
     func presentExport(clipIDs: [String]? = nil, folder: URL? = nil) {
-        guard capabilities.writable, mediaExportable else { return }
+        guard capabilities.writable, mediaExportable || (pendingExportLine != nil && !document.demo) else { return }
         // An idle entry follows the active tab; only a render in flight keeps its
         // captured target regardless of where the user has navigated.
         let requestedIDs = clipIDs ?? activeClip.map { [$0.id] } ?? []
@@ -883,7 +883,7 @@ struct EditorRenderSnapshot {
         return "\(durationLabel(source)) source · \(cutWords) cut in \(places) · \(cutPauses) cut"
     }
     /// "Export Video…" for the full take, "Export Clip…" for a clip (design §3.5).
-    var exportTitle: String { activeClip == nil ? "Export Video…" : "Export Clip…" }
+    var exportTitle: String { pendingExportTitle() ?? (activeClip == nil ? "Export Video…" : "Export Clip…") }
     var activeExportTarget: ExportTarget { activeClip.map { .clip($0.id) } ?? .fullEdit }
     /// The video is there to export: not a demo, found and readable (design §5.4.4).
     var mediaExportable: Bool { !exportBlockedAsDemo && mediaUsable }
@@ -1998,10 +1998,20 @@ struct EditorRenderSnapshot {
         let primaryURL = recordingResolutions?[source.contentKey]?.url ?? URL(fileURLWithPath: source.absolutePath)
         let request = RenderRequest(sourceURL: primaryURL, plan: plan, captions: layout?.track ?? CaptionTrack(),
             output: output, forPreview: target == nil, captionLayout: layout, voiceLab: voiceLab)
-        return try RenderCallerInputs.prepare(request, project: project, clipID: clip?.id, dataRoot: app.locations.root.resolvingSymlinksInPath(),
+        var prepared = try RenderCallerInputs.prepare(request, project: project, clipID: clip?.id, dataRoot: app.locations.root.resolvingSymlinksInPath(),
             shared: app.shared, resolveFootageURL: { JSONProjectStore.footageURL($0, beside: request.sourceURL) },
             projectURL: document.fileURL, recordingResolutions: recordingResolutions,
             reduceMotion: snapshot.reduceMotion, isCancelled: { Task.isCancelled })
+        if project.agentThread != nil {
+            prepared.footage = try prepared.footage.map { input in
+                guard let source = project.media.additionalSources.first(where: { $0.footageKey == input.entry.footage.sourceKey }),
+                      let url = JSONProjectStore.recordingURL(source, beside: primaryURL, projectURL: document.fileURL) else {
+                    throw VoxClipError.mediaMissing(input.url.lastPathComponent)
+                }
+                return .init(entry: input.entry, url: url, expectedKey: input.expectedKey)
+            }
+        }
+        return prepared
     }
     func buildCaptions(segments: [EditSegment]?, plan: EditPlan, output: OutputSpec, forPreview: Bool,
                        project: Project, voiceLab: VoiceLabOutputPlan?,

@@ -204,6 +204,12 @@ internal sealed class CliLlmAdapter(ConnectorId id, LlmCatalog catalog, IProcess
             var status = await StatusAsync(ct).ConfigureAwait(false);
             if (status is not ConnectorStatus.Ready) throw Failure(status switch { ConnectorStatus.CliSignedOut => LlmErrorKind.CliSignedOut, ConnectorStatus.CliTooOld => LlmErrorKind.CliTooOld, ConnectorStatus.CliMissing => LlmErrorKind.CliMissing, _ => LlmErrorKind.Unavailable }, model, request.Feature,
                 status is ConnectorStatus.CliTooOld old ? old.Version : status is ConnectorStatus.Unavailable unavailable ? unavailable.Reason : status is ConnectorStatus.CliMissing ? settings["installHint"]?.GetValue<string>() : null);
+            if (request.Feature == LlmFeature.AgentChat)
+            {
+                var usesKey = AgentChatApproval.UsesKey(AuthMethod, id);
+                if (usesKey is null || (usesKey.Value && !request.AgentChatKeyApproved))
+                    throw Failure(LlmErrorKind.Unavailable, model, request.Feature, "Confirm how this connector is billed before sending an agent chat request.");
+            }
             var detection = detected!;
             using var workspace = new CliWorkspace(onDiagnostic);
             var schemaFile = Path.Combine(workspace.Io, "schema.json");

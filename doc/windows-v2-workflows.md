@@ -28,6 +28,8 @@ Daily transcription accounting is a durable local estimate, not the provider acc
 
 Export consumes the real `ExportDialogRouting`, compose callback, exporter and export ledger. It freezes its chosen target, aspect, quality, captions and source for the run, rejects changed source identity and records a completed output against the captured project even if the panel closes. Output-file, SRT, disclosure and user-initiated share behavior are retained. It never publishes for the user or reports a simulated export as successful.
 
+When agent turns are pending, the Export primary and toolbar/command read **Keep All and Export · {aspects}**. The job says “Keeps the 2 pending turns, then exports what you hear.” For one: “Keeps the pending turn, then exports what you hear.” The clip and output aspects are checked before the single Keep All undo step and the original export. Notes do not block. A blocker disables the render and shows the reason and fix in the job. A missing recording or footage file names the affected parts and offers **Locate {name}…**. Failed or cancelled renders leave the turns kept. Otherwise Export behaves as before.
+
 Voice accounting reads the existing local monthly ledger before progress/current-row filtering and on execution termination, including stale/retired executions. It never refreshes a provider account for display. Retirement first cancels and drains scoped workers. A two-second drain timeout keeps cleanup deferred and retains private scratches; it does not authorize deletion while a producer still runs. Both `Cleanup` and `DeferredCleanup` must be observed by the integrating lifecycle owner.
 
 ## Integrated review and timeline

@@ -6,15 +6,21 @@
 # then review the diff. Fakes, harnesses, probes, seams and DEBUG-only helpers belong under #if DEBUG.
 attribute VoxClip.App.Program :: method private Main(string[]) @ System.STAThreadAttribute()
 attribute VoxClip.App.ViewModels.AskClaudeServices :: method public .ctor() @ System.ObsoleteAttribute("Constructors of types with required members are not supported in this version of your compiler.",true)
+attribute VoxClip.App.ViewModels.ExportRecord :: property UsesBatchAspect @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=2)
 literal "--self-check"
 literal "--transcript-frame-probe"
 literal "Set VOXCLIP_SHARED_DIR for the frame probe."
 literal "VOXCLIP_SHARED_DIR"
+literal "caption_band"
 literal "claude_ai"
 literal "eleven_multilingual_v2"
 literal "eleven_v4"
+literal "missing_footage"
+literal "missing_recording"
 literal "oauth_token"
+literal "pending_conflict"
 literal "scribe_v3"
+literal "title_band"
 member VoxClip.App.App :: field private services
 member VoxClip.App.App :: method internal NewWindow()
 member VoxClip.App.App :: method internal OpenSettings()
@@ -386,7 +392,9 @@ member VoxClip.App.Controls.ExplorerTemplates :: method public set_Suggestion(Mi
 member VoxClip.App.Controls.ExportDialog :: field private activeSnapshot
 member VoxClip.App.Controls.ExportDialog :: field private aspect
 member VoxClip.App.Controls.ExportDialog :: field private caption
+member VoxClip.App.Controls.ExportDialog :: field private captionStyles
 member VoxClip.App.Controls.ExportDialog :: field private captionTarget
+member VoxClip.App.Controls.ExportDialog :: field private checkingFootage
 member VoxClip.App.Controls.ExportDialog :: field private closed
 member VoxClip.App.Controls.ExportDialog :: field private composing
 member VoxClip.App.Controls.ExportDialog :: field private demo
@@ -397,10 +405,14 @@ member VoxClip.App.Controls.ExportDialog :: field private exporting
 member VoxClip.App.Controls.ExportDialog :: field private folder
 member VoxClip.App.Controls.ExportDialog :: field private form
 member VoxClip.App.Controls.ExportDialog :: field private lifetime
+member VoxClip.App.Controls.ExportDialog :: field private locate
 member VoxClip.App.Controls.ExportDialog :: field private model
 member VoxClip.App.Controls.ExportDialog :: field private notice
 member VoxClip.App.Controls.ExportDialog :: field private onlyClip
 member VoxClip.App.Controls.ExportDialog :: field private owner
+member VoxClip.App.Controls.ExportDialog :: field private preflight
+member VoxClip.App.Controls.ExportDialog :: field private primaryMissing
+member VoxClip.App.Controls.ExportDialog :: field private primaryPath
 member VoxClip.App.Controls.ExportDialog :: field private progress
 member VoxClip.App.Controls.ExportDialog :: field private quality
 member VoxClip.App.Controls.ExportDialog :: field private running
@@ -410,17 +422,20 @@ member VoxClip.App.Controls.ExportDialog :: field private snapshot
 member VoxClip.App.Controls.ExportDialog :: field private srt
 member VoxClip.App.Controls.ExportDialog :: field private styles
 member VoxClip.App.Controls.ExportDialog :: field private target
-member VoxClip.App.Controls.ExportDialog :: method internal .ctor(VoxClip.App.MainWindow,VoxClip.App.ViewModels.EditorViewModel,bool,System.Func`4<VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.EditState,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Domain.Shared.ComposeSnapshot>>,string)
+member VoxClip.App.Controls.ExportDialog :: method internal .ctor(VoxClip.App.MainWindow,VoxClip.App.ViewModels.EditorViewModel,bool,System.Func`4<VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.EditState,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Domain.Shared.ComposeSnapshot>>,string,bool,System.Func`1<bool>,System.Action`1<string>,System.Func`1<string>)
 member VoxClip.App.Controls.ExportDialog :: method private ChooseFolderAsync()
 member VoxClip.App.Controls.ExportDialog :: method private Export(object,VoxClip.App.Controls.InlineJobAction)
 member VoxClip.App.Controls.ExportDialog :: method private OpenComposerAsync(string)
 member VoxClip.App.Controls.ExportDialog :: method private ProjectChanged(object,System.EventArgs)
 member VoxClip.App.Controls.ExportDialog :: method private ProjectPropertyChanged(object,System.ComponentModel.PropertyChangedEventArgs)
+member VoxClip.App.Controls.ExportDialog :: method private RefreshFootageAsync()
 member VoxClip.App.Controls.ExportDialog :: method private Share(string)
 member VoxClip.App.Controls.ExportDialog :: method private ShareNow(string)
+member VoxClip.App.Controls.ExportDialog :: method private StartAsync()
 member VoxClip.App.Controls.ExportDialog :: method private Targets()
 member VoxClip.App.Controls.ExportDialog :: method private UpdateDisclosure()
 member VoxClip.App.Controls.ExportDialog :: method private UpdateTargetAvailability()
+member VoxClip.App.Controls.ExportDialog :: method private get_Shapes()
 member VoxClip.App.Controls.FindClipsJob :: field private Announcement
 member VoxClip.App.Controls.FindClipsJob :: field private CalloutShown
 member VoxClip.App.Controls.FindClipsJob :: field private Changed
@@ -2532,6 +2547,7 @@ member VoxClip.App.Pages.EditorPage :: method private AttachCutEdges()
 member VoxClip.App.Pages.EditorPage :: method private AttachRewriteProposal(VoxClip.App.ViewModels.RewriteSession)
 member VoxClip.App.Pages.EditorPage :: method private AudioStatusChanged(object,VoxClip.Core.Services.Media.PreviewAudioStatus)
 member VoxClip.App.Pages.EditorPage :: method private BackClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.Pages.EditorPage :: method private CanOpenExport(string)
 member VoxClip.App.Pages.EditorPage :: method private CheckHarnessIllustrationKeyAsync()
 member VoxClip.App.Pages.EditorPage :: method private CloseFindClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private CompositorFailed(object,VoxClip.Core.Services.Media.PreviewFailureReason)
@@ -2551,8 +2567,9 @@ member VoxClip.App.Pages.EditorPage :: method private EditorKeyDown(object,Micro
 member VoxClip.App.Pages.EditorPage :: method private EditorKeyUp(object,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private EditorSettingsChanged(object,System.EventArgs)
 member VoxClip.App.Pages.EditorPage :: method private EditorSizeChanged(object,Microsoft.UI.Xaml.SizeChangedEventArgs)
-member VoxClip.App.Pages.EditorPage :: method private ExportAsync(string)
+member VoxClip.App.Pages.EditorPage :: method private ExportAsync(string,bool)
 member VoxClip.App.Pages.EditorPage :: method private ExportClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.Pages.EditorPage :: method private ExportEntryLabel(string)
 member VoxClip.App.Pages.EditorPage :: method private FetchMusicAsync(VoxClip.Core.Domain.Music.MusicCandidate,System.Threading.CancellationToken)
 member VoxClip.App.Pages.EditorPage :: method private FillToneMenu()
 member VoxClip.App.Pages.EditorPage :: method private FillersClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
@@ -2591,6 +2608,8 @@ member VoxClip.App.Pages.EditorPage :: method private LedgerChanged(object,Syste
 member VoxClip.App.Pages.EditorPage :: method private LoadCutEdgeLevelsAsync(VoxClip.Core.Domain.Shared.MediaInfo,string,System.Threading.CancellationTokenSource)
 member VoxClip.App.Pages.EditorPage :: method private LoadWaveformAsync(VoxClip.Core.Domain.Shared.MediaInfo,VoxClip.Core.Domain.Shared.Project,System.Threading.CancellationTokenSource,System.Threading.Tasks.Task)
 member VoxClip.App.Pages.EditorPage :: method private LocateClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.Pages.EditorPage :: method private LocateExportMedia(string)
+member VoxClip.App.Pages.EditorPage :: method private LocateRecording(string,bool)
 member VoxClip.App.Pages.EditorPage :: method private MakeClipAndReveal()
 member VoxClip.App.Pages.EditorPage :: method private MakeClipClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private MakeItBilling(VoxClip.App.Services.ProviderEntry,VoxClip.Core.Services.LLM.LlmConnector)
@@ -2607,7 +2626,7 @@ member VoxClip.App.Pages.EditorPage :: method private MeasurePictureAsync(string
 member VoxClip.App.Pages.EditorPage :: method private MediaFromProject(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.Pages.EditorPage :: method private ModelChanged(object,System.EventArgs)
 member VoxClip.App.Pages.EditorPage :: method private MusicFolder()
-member VoxClip.App.Pages.EditorPage :: method private OpenExportTargetAsync(string)
+member VoxClip.App.Pages.EditorPage :: method private OpenExportTargetAsync(string,bool)
 member VoxClip.App.Pages.EditorPage :: method private OpenHarnessRewriteAsync(VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation,VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Rewrite)
 member VoxClip.App.Pages.EditorPage :: method private OpenIntegratedJobAsync(VoxClip.App.ViewModels.ShellJobRequest)
 member VoxClip.App.Pages.EditorPage :: method private OpenMakeItFromClipBar()
@@ -3015,7 +3034,7 @@ member VoxClip.App.Services.ExportLedger :: field private gate
 member VoxClip.App.Services.ExportLedger :: field private loaded
 member VoxClip.App.Services.ExportLedger :: field private records
 member VoxClip.App.Services.ExportLedger :: method internal LoadAsync(System.Threading.CancellationToken)
-member VoxClip.App.Services.ExportLedger :: method internal RecordAsync(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.ExportTarget,string,System.Threading.CancellationToken,System.Nullable`1<VoxClip.Core.Domain.VoiceLab.VoiceLabLabelPosition>)
+member VoxClip.App.Services.ExportLedger :: method internal RecordAsync(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.ExportTarget,string,System.Threading.CancellationToken,System.Nullable`1<VoxClip.Core.Domain.VoiceLab.VoiceLabLabelPosition>,bool)
 member VoxClip.App.Services.ExportLedger :: method internal add_Changed(System.EventHandler)
 member VoxClip.App.Services.ExportLedger :: method internal get_Records()
 member VoxClip.App.Services.ExportLedger :: method internal remove_Changed(System.EventHandler)
@@ -4430,6 +4449,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private Changed
 member VoxClip.App.ViewModels.EditorViewModel :: field private CorrectionChanged
 member VoxClip.App.ViewModels.EditorViewModel :: field private CutEdgesChanged
 member VoxClip.App.ViewModels.EditorViewModel :: field private ExportStatesChanged
+member VoxClip.App.ViewModels.EditorViewModel :: field private KeepAllForExportUndoName
 member VoxClip.App.ViewModels.EditorViewModel :: field private MakeItChangeRequested
 member VoxClip.App.ViewModels.EditorViewModel :: field private MakeItChanged
 member VoxClip.App.ViewModels.EditorViewModel :: field private MakeItPlayRequested
@@ -4470,6 +4490,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private openRecordingVers
 member VoxClip.App.ViewModels.EditorViewModel :: field private openRewrites
 member VoxClip.App.ViewModels.EditorViewModel :: field private paidRewrites
 member VoxClip.App.ViewModels.EditorViewModel :: field private partPickKey
+member VoxClip.App.ViewModels.EditorViewModel :: field private pendingExportFootage
 member VoxClip.App.ViewModels.EditorViewModel :: field private pendingShowCutsSeek
 member VoxClip.App.ViewModels.EditorViewModel :: field private picture
 member VoxClip.App.ViewModels.EditorViewModel :: field private playRangeCache
@@ -4540,6 +4561,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal EndUndoGroup()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ExportStatus(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ExtendTimelineSelection(double,bool,System.Func`2<double,double>,bool,double,VoxClip.App.ViewModels.TimelineStory)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal FinishPartPick()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal FixVideoExportBlocker(VoxClip.App.ViewModels.EditorViewModel+ExportBlocker)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal FollowRecording(int)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal HandleRecordingVersionKey(VoxClip.App.ViewModels.RecordingVersionKey,System.Action`1<VoxClip.App.ViewModels.RecordingAudition>,System.Action)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ImportPreviewFor(VoxClip.Core.Domain.Shared.Project)
@@ -4567,6 +4589,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal MovePart(string
 member VoxClip.App.ViewModels.EditorViewModel :: method internal OpenRecordingVersions(VoxClip.App.ViewModels.RecordingClipLine)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal PaidCutEdgeScopes(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal PartDropIndex(string,string,bool)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal PendingExportTitle(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ExportAspect>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal PickPartFrom(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal PlayTimelineRange()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal PrepareHarnessRecordingAsync(VoxClip.Core.Services.Project.HarnessProposal,int,string,System.Func`4<VoxClip.Core.Domain.Shared.MediaReference,VoxClip.Core.Domain.Transcript.TranscriptionPlan,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Domain.Transcript.Transcript>>,System.Threading.CancellationToken)
@@ -4609,7 +4632,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal RefreshRecordin
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RemovePart(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RemoveRecording(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RemoveRecordingReason(string)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal ReplaceProject(VoxClip.Core.Domain.Shared.Project,string,bool)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal ReplaceProject(VoxClip.Core.Domain.Shared.Project,string,bool,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RequireLegacyRendering(VoxClip.Core.Domain.Editing.EditState)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ResolveShowCutsSeek(VoxClip.App.ViewModels.TimelineSeek,VoxClip.App.ViewModels.TimelineStory)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ResolvedRecordingPath(VoxClip.Core.Domain.Shared.MediaReference)
@@ -4654,9 +4677,11 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal ToggleRecording
 member VoxClip.App.ViewModels.EditorViewModel :: method internal TrimTimelineItemToRange()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal TryReportMissingPreviewRecording(System.Exception)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal TrySetPreviewPosition(double,double)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal TryStartVideoExportAsync(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ExportTarget>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ExportAspect>,System.Func`1<System.Threading.Tasks.Task>,VoxClip.Core.Services.Settings.CaptionStyleLibrary,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UseRecordingLineVersion(VoxClip.App.ViewModels.RecordingClipLine,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UseRecordingVersion(string,VoxClip.App.ViewModels.RecordingVersion)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal UseWholeRecordingAsPart(string)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal VideoExportBlockers(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ExportTarget>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ExportAspect>,VoxClip.Core.Services.Settings.CaptionStyleLibrary,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal VoiceLabAssetReferences(System.Collections.Generic.IEnumerable`1<VoxClip.Core.Domain.Shared.Project>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal WithRecordingReference(VoxClip.Core.Domain.Shared.MediaReference)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal add_CutEdgesChanged(System.EventHandler)
@@ -4693,6 +4718,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_OtherRecord
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_OtherRecordingLinesExpanded()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PartPickPrompt()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PartPickRecording()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PendingExportLine()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_PlaybackRecordingReason()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ProjectClockDuration()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RecordingClipLines()
@@ -4768,6 +4794,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private FindTrimTarget(V
 member VoxClip.App.ViewModels.EditorViewModel :: method private FinishAsync(VoxClip.App.ViewModels.MakeItRun,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItServices,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method private FinishClaudeModeAsync()
 member VoxClip.App.ViewModels.EditorViewModel :: method private Followed(VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation)
+member VoxClip.App.ViewModels.EditorViewModel :: method private FullTakeRecordingKeys(VoxClip.Core.Domain.Editing.ProjectClock)
 member VoxClip.App.ViewModels.EditorViewModel :: method private IndexOfSpeechStart(int)
 member VoxClip.App.ViewModels.EditorViewModel :: method private InitializeState()
 member VoxClip.App.ViewModels.EditorViewModel :: method private IsLeftOut(VoxClip.Core.Domain.Editing.TakeMatch+Take)
@@ -4803,7 +4830,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private PerformAsync(Vox
 member VoxClip.App.ViewModels.EditorViewModel :: method private PerformSeriesAsync(VoxClip.App.ViewModels.MakeItRun[],VoxClip.Core.Domain.Autopilot.WordSpan[],VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.App.ViewModels.MakeItServices,VoxClip.Core.Domain.Autopilot.ClaudeModeClock)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Plural(int,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Progress(System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.MakeItRun>)
-member VoxClip.App.ViewModels.EditorViewModel :: method private PublishRecordingMedia(System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Shared.MediaReference,VoxClip.Core.Services.Project.RecordingMediaResolution>,System.ValueTuple`2<string,string>)
+member VoxClip.App.ViewModels.EditorViewModel :: method private PublishRecordingMedia(System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Shared.MediaReference,VoxClip.Core.Services.Project.RecordingMediaResolution>,System.ValueTuple`2<string,string>,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method private PushHistory(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ReadCutEdgeChoice(System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ReadCutEdgeOffer()
@@ -5169,6 +5196,29 @@ member VoxClip.App.ViewModels.EditorViewModel :: method public set_CorrectionTex
 member VoxClip.App.ViewModels.EditorViewModel :: method public set_Notice(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method public set_SourceTime(double)
 member VoxClip.App.ViewModels.EditorViewModel :: method public set_Tones(VoxClip.App.ViewModels.RewriteToneServices)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method private .ctor(VoxClip.App.ViewModels.EditorViewModel+ExportBlocker)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method private get_EqualityContract()
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public .ctor(string,string,string,string,string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ExportAspect>)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public Deconstruct(string&,string&,string&,string&,string&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ExportAspect>&)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public Equals(VoxClip.App.ViewModels.EditorViewModel+ExportBlocker)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public Equals(object)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public GetHashCode()
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public ToString()
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public get_Aspects()
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public get_ClipId()
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public get_Fix()
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public get_MediaKey()
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public get_Reason()
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public get_Rule()
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public op_Equality(VoxClip.App.ViewModels.EditorViewModel+ExportBlocker,VoxClip.App.ViewModels.EditorViewModel+ExportBlocker)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public op_Inequality(VoxClip.App.ViewModels.EditorViewModel+ExportBlocker,VoxClip.App.ViewModels.EditorViewModel+ExportBlocker)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public set_Aspects(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ExportAspect>)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public set_ClipId(string)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public set_Fix(string)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public set_MediaKey(string)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public set_Reason(string)
+member VoxClip.App.ViewModels.EditorViewModel+ExportBlocker :: method public set_Rule(string)
 member VoxClip.App.ViewModels.EditorViewModel+History :: method private .ctor(VoxClip.App.ViewModels.EditorViewModel+History)
 member VoxClip.App.ViewModels.EditorViewModel+History :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.ViewModels.EditorViewModel+History :: method private get_EqualityContract()
@@ -5242,15 +5292,22 @@ member VoxClip.App.ViewModels.EditorWorkflowSnapshot :: method public .ctor(VoxC
 member VoxClip.App.ViewModels.ExportDialogRouting :: field private pattern
 member VoxClip.App.ViewModels.ExportDialogRouting :: field private state
 member VoxClip.App.ViewModels.ExportDialogRouting :: field private titles
+member VoxClip.App.ViewModels.ExportDialogRouting :: field private usesBatchAspect
 member VoxClip.App.ViewModels.ExportDialogRouting :: method internal .ctor(VoxClip.App.ViewModels.EditorViewModel,string,int,int,int,bool,string,string)
+member VoxClip.App.ViewModels.ExportDialogRouting :: method internal ForAspects(VoxClip.App.ViewModels.EditorViewModel,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.ExportAspect>,string,int,int,bool,string,string)
+member VoxClip.App.ViewModels.ExportDialogRouting :: method internal ForBatchAspect(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.ExportAspect)
 member VoxClip.App.ViewModels.ExportDialogRouting :: method internal JobAsync(VoxClip.Core.Domain.Shared.ExportTarget,System.Func`4<VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.EditState,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Domain.Shared.ComposeSnapshot>>,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.ExportDialogRouting :: method internal OpenSourcesAsync(VoxClip.Core.Domain.Shared.ComposeSnapshot,VoxClip.Core.Services.Project.IProjectStore,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.ExportDialogRouting :: method internal Paths(VoxClip.Core.Domain.Shared.ExportTarget)
+member VoxClip.App.ViewModels.ExportDialogRouting :: method internal RecordAsync(VoxClip.App.Services.ExportLedger,VoxClip.Core.Domain.Shared.ExportTarget,string,System.Threading.CancellationToken,System.Nullable`1<VoxClip.Core.Domain.VoiceLab.VoiceLabLabelPosition>)
 member VoxClip.App.ViewModels.ExportDialogRouting :: method internal Scopes(string)
 member VoxClip.App.ViewModels.ExportDialogRouting :: method internal SelectedTargets(VoxClip.App.ViewModels.EditorViewModel,string,int)
 member VoxClip.App.ViewModels.ExportDialogRouting :: method internal State(VoxClip.Core.Domain.Shared.ExportTarget)
+member VoxClip.App.ViewModels.ExportDialogRouting :: method internal get_PendingAspects()
 member VoxClip.App.ViewModels.ExportDialogRouting :: method internal get_Project()
 member VoxClip.App.ViewModels.ExportDialogRouting :: method internal get_Targets()
+member VoxClip.App.ViewModels.ExportDialogRouting :: method private .cctor()
+member VoxClip.App.ViewModels.ExportDialogRouting :: method private set_Project(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.ExportDialogRouting+SourceReads :: method internal get_Files()
 member VoxClip.App.ViewModels.ExportDialogRouting+SourceReads :: method public .ctor()
 member VoxClip.App.ViewModels.ExportDialogRouting+SourceReads :: method public Dispose()
@@ -5262,8 +5319,8 @@ member VoxClip.App.ViewModels.ExportProgressText :: method internal Format(int,i
 member VoxClip.App.ViewModels.ExportRecord :: method private .ctor(VoxClip.App.ViewModels.ExportRecord)
 member VoxClip.App.ViewModels.ExportRecord :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.ViewModels.ExportRecord :: method private get_EqualityContract()
-member VoxClip.App.ViewModels.ExportRecord :: method public .ctor(string,string,System.DateTimeOffset,string,string,VoxClip.Core.Domain.Shared.ExportAspect,string)
-member VoxClip.App.ViewModels.ExportRecord :: method public Deconstruct(string&,string&,System.DateTimeOffset&,string&,string&,VoxClip.Core.Domain.Shared.ExportAspect&,string&)
+member VoxClip.App.ViewModels.ExportRecord :: method public .ctor(string,string,System.DateTimeOffset,string,string,VoxClip.Core.Domain.Shared.ExportAspect,string,bool)
+member VoxClip.App.ViewModels.ExportRecord :: method public Deconstruct(string&,string&,System.DateTimeOffset&,string&,string&,VoxClip.Core.Domain.Shared.ExportAspect&,string&,bool&)
 member VoxClip.App.ViewModels.ExportRecord :: method public Equals(VoxClip.App.ViewModels.ExportRecord)
 member VoxClip.App.ViewModels.ExportRecord :: method public Equals(object)
 member VoxClip.App.ViewModels.ExportRecord :: method public GetHashCode()
@@ -5275,6 +5332,7 @@ member VoxClip.App.ViewModels.ExportRecord :: method public get_PlanFingerprint(
 member VoxClip.App.ViewModels.ExportRecord :: method public get_ProjectId()
 member VoxClip.App.ViewModels.ExportRecord :: method public get_StyleId()
 member VoxClip.App.ViewModels.ExportRecord :: method public get_TargetId()
+member VoxClip.App.ViewModels.ExportRecord :: method public get_UsesBatchAspect()
 member VoxClip.App.ViewModels.ExportRecord :: method public op_Equality(VoxClip.App.ViewModels.ExportRecord,VoxClip.App.ViewModels.ExportRecord)
 member VoxClip.App.ViewModels.ExportRecord :: method public op_Inequality(VoxClip.App.ViewModels.ExportRecord,VoxClip.App.ViewModels.ExportRecord)
 member VoxClip.App.ViewModels.ExportRecord :: method public set_Aspect(VoxClip.Core.Domain.Shared.ExportAspect)
@@ -5284,6 +5342,7 @@ member VoxClip.App.ViewModels.ExportRecord :: method public set_PlanFingerprint(
 member VoxClip.App.ViewModels.ExportRecord :: method public set_ProjectId(string)
 member VoxClip.App.ViewModels.ExportRecord :: method public set_StyleId(string)
 member VoxClip.App.ViewModels.ExportRecord :: method public set_TargetId(string)
+member VoxClip.App.ViewModels.ExportRecord :: method public set_UsesBatchAspect(bool)
 member VoxClip.App.ViewModels.ExportRenderInput :: method internal CaptionWords(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.EditState,VoxClip.Core.Domain.Editing.EditPlan,VoxClip.Core.Domain.VoiceLab.VoiceLabOutputPlan,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Effects.ClipEffect>)
 member VoxClip.App.ViewModels.ExportRenderInput :: method internal Media(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.ExportRenderInput :: method internal Output(VoxClip.Core.Domain.Shared.MediaInfo,VoxClip.Core.Domain.Shared.ProjectExport,VoxClip.Core.Domain.Clips.ProjectClipControls)
@@ -8939,6 +8998,7 @@ member VoxClip.App.ViewModels.ShellJobRequest :: method public get_ClipId()
 member VoxClip.App.ViewModels.ShellJobRequest :: method public get_Instruction()
 member VoxClip.App.ViewModels.ShellJobRequest :: method public get_Job()
 member VoxClip.App.ViewModels.ShellJobRequest :: method public get_Snapshot()
+member VoxClip.App.ViewModels.ShellJobRequest :: method public get_StartPendingExport()
 member VoxClip.App.ViewModels.ShellJobRequest :: method public get_WordIds()
 member VoxClip.App.ViewModels.ShellJobRequest :: method public op_Equality(VoxClip.App.ViewModels.ShellJobRequest,VoxClip.App.ViewModels.ShellJobRequest)
 member VoxClip.App.ViewModels.ShellJobRequest :: method public op_Inequality(VoxClip.App.ViewModels.ShellJobRequest,VoxClip.App.ViewModels.ShellJobRequest)
@@ -8946,6 +9006,7 @@ member VoxClip.App.ViewModels.ShellJobRequest :: method public set_ClipId(string
 member VoxClip.App.ViewModels.ShellJobRequest :: method public set_Instruction(string)
 member VoxClip.App.ViewModels.ShellJobRequest :: method public set_Job(VoxClip.App.ViewModels.ShellJob)
 member VoxClip.App.ViewModels.ShellJobRequest :: method public set_Snapshot(VoxClip.Core.Domain.Shared.Project)
+member VoxClip.App.ViewModels.ShellJobRequest :: method public set_StartPendingExport(bool)
 member VoxClip.App.ViewModels.ShellJobRequest :: method public set_WordIds(System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.App.ViewModels.ShellNavigation :: method private .cctor()
 member VoxClip.App.ViewModels.ShellNavigation :: method private Open(bool,bool)
@@ -11180,6 +11241,7 @@ type VoxClip.App.ViewModels.EditorTab
 type VoxClip.App.ViewModels.EditorTabs
 type VoxClip.App.ViewModels.EditorUndoGroup
 type VoxClip.App.ViewModels.EditorViewModel
+type VoxClip.App.ViewModels.EditorViewModel+ExportBlocker
 type VoxClip.App.ViewModels.EditorViewModel+History
 type VoxClip.App.ViewModels.EditorViewModel+InlineProgress`1
 type VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate
