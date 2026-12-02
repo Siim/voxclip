@@ -2425,6 +2425,20 @@ Keeping a timeline proposal applies its local edits without sending requests. On
 
 Home is the sidebar's first row, in the main window. It is never a separate window. While Home is selected the window title is "VoxClip" (macOS) and the open project, if any, keeps its sidebar section (rows only, no action footer).
 
+### Mac start screen: From Take to Clip
+
+When no project is open and no card import is staged, Home says “Drop a video. Get a postable clip.” and “Claude chooses the format. You keep control of the cut.” Open Project… and the primary Import Video… sit beside the heading. ⌘O still imports a video, and Search projects still filters by title.
+
+A fictional desk interview appears as a full 16:9 take beside a postable 9:16 clip from the same take. The source shows a crop guide, “Drop your video here,” and “Drop a video or folder · MOV, MP4, M4V.” The clip shows a face-following crop, bold captions and the selected Story format alongside Showreel and Single stretch. At narrower widths the cards stack in the same order.
+
+The next row says “Claude does it all” and “Claude picks the structure and makes the first cut. Review it before you post.” It says “Connect to enable” until the selected connector is ready. Editor tools stay visible and say why they are unavailable. Media and edits stay on this Mac.
+
+Recent projects shows up to four matching projects with thumbnails from the existing store, most recently opened first by default. If there are no recent projects, it says “No recent projects yet” and “Projects you make or open will appear here.” An Open Project… button is also available in this row.
+
+A video or folder can still be dropped anywhere in the window. On this screen, drag-over highlights the source card and shows “Drop your source video” and “Import the take · MOV, MP4, M4V.” The whole-window overlay still applies in the editor and other Home states.
+
+### Other Home layouts
+
 ```text
 ┌ sidebar ──────────────┐  VoxClip                                                        (⌕ Search projects)
 │ ⌂ Home   (selected)   │ ┌ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ┐
@@ -2445,7 +2459,7 @@ Home is the sidebar's first row, in the main window. It is never a separate wind
 - **Windows:** an `AutoSuggestBox` "Search projects" on the trailing side of the "Recent projects" header row.
 - It filters by title. With no results: "No projects match “{query}”."
 
-**Drop bar** (shown once any project exists).
+**Drop bar** (Windows when projects exist; Mac when a project is open or a card import is staged).
 
 - **Box:** 64 high, on `bg.sunken`, with a 1.5 px dashed `line.strong` border (6 on, 4 off; 3.49:1 dark, 3.12:1 light). Radius 14 (macOS) or 10 (Windows).
 - **Contents:** an import glyph, then "Drop a talking-head video, or", then **Import Video…** and **Open Project…**.
@@ -2453,7 +2467,7 @@ Home is the sidebar's first row, in the main window. It is never a separate wind
   - **Open Project…** is macOS `.bordered` large, or a standard Windows button.
   - On the trailing side, in 11 or 12 `text.secondary`: a lock glyph and "MOV, MP4, M4V · stays on this Mac" (Windows: "MP4, MOV, M4V, MKV, WEBM · stays on this PC").
 
-**Whole-window drop target.**
+**Whole-window drop target** (except for the Mac start screen's inset above).
 
 - Dragging a file over the window anywhere, Home or editor, shows an `overlay.drop` fill with a 2 px dashed `overlay.dropBorder` border, radius 14, inset 12. Inside: a download glyph, "Drop to transcribe" (17/600 or 20/28), and a line in `text.secondary`:
   - macOS: "One video at a time · MOV, MP4, M4V";
@@ -2461,13 +2475,13 @@ Home is the sidebar's first row, in the main window. It is never a separate wind
 - With a project open, the line reads "{project} is saved first."
 - Unsupported types show "VoxClip can't open {ext} files on {Mac/PC} yet…" (§13) on drop.
 
-**First run (empty library).** The drop bar becomes a 212-high hero (232 on Windows), dashed the same way, holding:
+**Windows first run (empty library).** The drop bar becomes a 232-high hero, dashed the same way, holding:
 
 - a glyph;
-- "Drop a talking-head video" (22 Title1, or Windows 20/28 semibold);
+- "Drop a talking-head video" (20/28 semibold);
 - "VoxClip transcribes it so you can cut by words, make clips and add captions." in `text.secondary`;
 - **Import Video…** and **Open Project…**;
-- the footnote "🔒 {types} · Media and edits stay on this {Mac/PC}.".
+- the footnote "🔒 {types} · Media and edits stay on this PC.".
 
 There is no Recent header and no grid.
 
