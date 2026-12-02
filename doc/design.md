@@ -508,19 +508,11 @@ At window widths below 1100 the capsule is icon-only: the scissors with the coun
 
 ### 3.6 Right column
 
-On Mac, ✦ Ask Claude from the selection bar, timeline range or clip row opens Chat and focuses the composer with that selection attached. Find Clips is unchanged.
-
-Chat logs hand edits that touch a proposal or the open clip under the reducer's undo name: “You trimmed part 3's end by 1.2 s · Trim part”.
-
-VoiceOver announces when the agent starts or finishes, when a proposal is ready to keep or undo, and when an offer arrives with its price and remaining cap. Keep and Undo announce only after the project changes.
-
-The reference task ends with “Keep All and Export · 16:9 + 9:16”. The inline button keeps the pending turns and starts both exports through the existing export job. The export self-check still runs on each finished file.
-
 From the top:
 
 1. **The viewer** (§5.1): the stage, the viewer bar and the Frame row.
 2. **A hairline.**
-3. **Panel tabs.** Chat is the default, with Captions and Music beside it. Chat starts at 380 pt unless the user dragged the column divider. Opening a task such as Rewrite (§6.3.4) selects its tab; closing the task returns to Chat.
+3. **Panel tabs.** **Chat · Captions · Music**. Chat (§6.11) is the default on Mac and starts at 380 pt unless the user dragged the column divider. Rewrite and Make it postable open in their own tabs and close with **Done**. A running export stays open when another panel is selected.
 
 Chat shows the project's messages, replies and changes in order. New changes are applied as pending proposals; Keep accepts them and Undo takes them back. Individual changes can be undone and redone on the card. Suggested prompts send like typed messages. A priced offer opens the relevant approval flow only when clicked.
 
@@ -534,7 +526,13 @@ The column background is the page (`bg.surface` on Windows). On macOS it is the 
 
 ### 3.7 Narrow widths
 
-With Chat selected on Mac, the sidebar hides below 1200 pt and its ◧ button opens an overlay. The viewer and thread stay in the 360 pt right column. At 960–1039 pt, empty lanes become 10 pt slivers, chips scroll in one row, and successful steps fold. Other tabs keep their existing layout.
+With Chat selected on Mac, the sidebar hides first. The viewer, all eight lanes, composer, pending Keep/Undo and priced buttons stay available. Other tabs keep their existing layout.
+
+| Window width | Mac with Chat selected |
+|---|---|
+| ≥ 1200 pt | Sidebar, transcript and the 380 pt right column. |
+| 1040–1199 pt | Sidebar hides. Its ◧ button opens it as an overlay. The right column is 360 pt. |
+| 960–1039 pt | Transcript about 600 pt, right column 360 pt. Empty lanes become 10 pt slivers with their label on hover. Chips scroll in one row. Successful steps fold. The proposal bar shortens to “2 turns · 1:47” with **Keep All** and **Undo**. |
 
 | Width | macOS | Windows |
 |---|---|---|
@@ -2433,6 +2431,30 @@ Mac uses the same creative proposal card as §6.7 for each harness timeline, wit
 
 Keeping a timeline proposal applies its local edits without sending requests. On Mac, asset rows read **Proposed illustration** or **Proposed sound effect**; Windows shows the prompt or query inline. **Find sound · free**, **Place saved illustration** or **Generate illustration · up to $X** is a separate click beside **Dismiss**. If pricing or a key is missing, keep **Generate illustration** disabled and show **Illustration pricing isn't available.** or **Add a fal.ai key in Settings to generate an illustration.** While checking, show **Checking for a fal.ai key…**. A changed project disables the action with **The edit changed. Ask for a new timeline proposal.** See [harness.md](harness.md) for the proposal and music review contracts.
 
+### 6.11 Agent chat
+
+**Open Chat.** ✦ Ask Claude in the selection bar, timeline range or clip row opens Chat and focuses the composer with the selection attached. **Find Clips** and **Make it postable** keep their existing flows. Opening or focusing an empty Chat doesn't create a thread or change the project.
+
+**Composer.** “Tell VoxClip what to make…” The row shows **Propose**, “Claude Code · on your plan” and “$2.00 left” when applicable. Return sends; while a turn is running, the field reads “Queue a follow-up…”, Return queues, and ⌘Return steers. **Stop** ends the turn at the next safe point without discarding changes already proposed.
+
+**Thread and preview.** The newest reply names what changed. Tool calls fold under “▸ 6 steps · 14 s”. Failed steps, questions and offers never fold. **Before | Proposed** compares the same viewer and **▶ Play** plays the proposed cut. The card, proposal bar, dashed lane ghosts and transcript underlines show the same pending turn. **Keep** accepts it; **Undo** takes it back. **✕** undoes a single change such as “Warm look”; the row stays struck through with **Redo**. A hand trim on a proposal or the open clip appears as “You trimmed part 3's end by 1.2 s · Trim part” under the reducer's undo name.
+
+**Offers.** “♪ Generate a track for 1:47 · $0.40 · $1.60 left”. The agent can't press it. A click opens the existing Music quote and spend ledger flow. If the cap is too low, show “$0.25 is left of this video's $2.00 cap. The free track stays.” and **Continue · $0.15**. The free track stays until the paid track arrives.
+
+**Export.** “Keep All and Export · 16:9 + 9:16”. The line underneath reads “Keeps the 2 pending turns, then exports what you hear.” A plan check runs before the button is enabled. The existing export self-check runs separately on each finished file. If a recording is missing, show “0010 is missing. Locate it to export parts 1 and 4. Your edits are all here.” and **Locate 0010…**.
+
+**Disabled controls.** Show the reason on the line under the control, not in a pop-up.
+
+| State | Copy |
+|---|---|
+| No connector | “Choose an AI in Settings › AI to chat. Start from a recording, the panels and Export work without one.” **Set Up Claude Code…** **Set Up Codex…** |
+| Agent too old | “Codex 0.164 can't use VoxClip's chat tools. Update Codex, or switch to Claude Code.” **Switch to Claude Code** |
+| No clip | **Tighten it to 60 s**. “Needs a clip. Make one first.” |
+| Only one spoken recording | **Make one clip from the best parts**. “Needs two spoken recordings. Add a recording to compare versions.” |
+| Posting requested in Chat | “I can't post for you. Export, then Share to X or LinkedIn… in the Export job opens X with the post text.” **Open the Export Job** |
+
+**VoiceOver.** Announce turn start, finish, Keep, Undo and new offers. For a proposal, announce its name, that it is pending and that Keep and Undo are available. For an offer, include the price and the remaining cap.
+
 ---
 
 ## 7. Home
@@ -2696,7 +2718,7 @@ On Windows avoid **Ctrl+Alt+letter** (AltGr on many layouts types characters). U
 
 ### 11.2 Map
 
-Mac Chat shortcuts (View › Chat): ⌘L Focus Composer, ⇧⌘M Mode Menu, ⌃⌘C Toggle Chat, ⌥J Previous Change, and ⌥K Next Change.
+Mac Chat shortcuts are in **View › Chat**. **⌘L** focuses the composer and attaches selected words; **⇧⌘M** opens the inline mode menu; **⌃⌘C** toggles the Chat column; **⌥J** and **⌥K** move to the previous or next proposal change.
 
 On Mac, **⌥⌘0** chooses All Recordings in the transcript and **⌥⌘1–6** choose recordings in clock order. These keys are separate from **⌘1** and **⌘2**, which switch to Home and Full Take.
 
