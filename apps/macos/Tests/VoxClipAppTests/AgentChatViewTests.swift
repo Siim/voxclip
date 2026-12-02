@@ -61,10 +61,26 @@ import VoxClipTestSupport
         #expect(editor.agentChat.attachments == [.init(kind: .clip, clipId: clip.id)])
         #expect(editor.agentChat.focusRevision == 1)
         let first = try #require(editor.project.transcript?.words.first)
-        editor.openAskClaude(.init(scope: .words(0...0), clipID: nil))
+        editor.openAskClaude(.init(scope: .words(0...0), clipID: nil), addingToChat: false)
+        #expect(editor.agentChat.attachments.last?.startWordId == first.id)
         editor.openAskClaude(.init(scope: .time(first.start...max(first.end, first.start + 0.1)), clipID: nil))
-        #expect(editor.agentChat.attachments.contains { $0.kind == .words && $0.startWordId == first.id })
+        #expect(editor.agentChat.attachments.last?.kind == .timeRange)
         #expect(editor.agentChat.focusRevision == 3)
+    }
+
+    @Test func plainAskReplacesSelectionContextButKeepsManualAttachments() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let panel = AgentTurn.Context(kind: .panel, panel: "captions")
+        let clip = try #require(editor.project.edits.clips.first)
+        chat.attach(panel)
+        editor.openAskClaude(clip: clip.id)
+        editor.openAskClaude(.init(scope: .words(0...0), clipID: nil), addingToChat: false)
+        #expect(chat.attachments.map(\.kind) == [.panel, .words])
+        #expect(chat.attachments.first == panel)
+        editor.openAskClaude(.init(scope: .clip(clip.id), clipID: clip.id), addingToChat: true)
+        #expect(chat.attachments.map(\.kind) == [.panel, .words, .clip])
     }
 
     @Test func timelineAskKeepsExactBoundsWithAndWithoutWords() throws {

@@ -22,6 +22,7 @@ import VoxClipCore
     private(set) var chosenMode: AgentThread.Mode = .propose
     var draft = ""
     private(set) var attachments: [AgentTurn.Context] = []
+    @ObservationIgnored private var selectionAttachments: [AgentTurn.Context] = []
     private(set) var focusRevision = 0
     private(set) var modeMenuRevision = 0
     private(set) var selectedProviderID: String?
@@ -189,12 +190,13 @@ import VoxClipCore
         let message = draft, context = attachments
         draft = ""
         attachments = []
+        selectionAttachments = []
         await send(message, steer: steer, context: context)
     }
 
     func focusComposer(includeSelection: Bool) {
         if includeSelection {
-            for context in selectionContexts() { attach(context) }
+            attachSelection(selectionContexts(), adding: true)
         }
         focusRevision += 1
     }
@@ -247,10 +249,25 @@ import VoxClipCore
     func toggleModeMenu() { modeMenuRevision += 1 }
 
     func attach(_ context: AgentTurn.Context) {
+        selectionAttachments.removeAll { $0 == context }
         if !attachments.contains(context) { attachments.append(context) }
     }
 
-    func remove(_ context: AgentTurn.Context) { attachments.removeAll { $0 == context } }
+    func attachSelection(_ contexts: [AgentTurn.Context], adding: Bool) {
+        if !adding {
+            attachments.removeAll { selectionAttachments.contains($0) }
+            selectionAttachments = []
+        }
+        for context in contexts where !attachments.contains(context) {
+            selectionAttachments.append(context)
+            attachments.append(context)
+        }
+    }
+
+    func remove(_ context: AgentTurn.Context) {
+        selectionAttachments.removeAll { $0 == context }
+        attachments.removeAll { $0 == context }
+    }
 
     var mentions: [Mention] {
         let clock = ProjectClock.build(editor.project)

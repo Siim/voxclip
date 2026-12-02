@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import VoxClipCore
 import VoxClipMedia
 
@@ -87,21 +87,23 @@ extension EditorModel {
     }
 
     /// Opens the inline field on `selection` in the right panel (no pop-up). Nothing is sent until ↵.
-    func openAskClaude(_ selection: AskClaudeSelection, inChat: Bool = true) {
+    func openAskClaude(_ selection: AskClaudeSelection, inChat: Bool = true, addingToChat: Bool? = nil) {
         if inChat {
             let clock = ProjectClock.build(project)
+            let context: AgentTurn.Context
             if case .time(let range) = selection.scope {
                 guard range.lowerBound.isFinite, range.upperBound.isFinite, range.lowerBound >= 0,
                       range.upperBound - range.lowerBound >= 0.1 else { return }
-                agentChat.attach(agentChat.timeContext(range, clipId: selection.clipID, clock: clock))
+                context = agentChat.timeContext(range, clipId: selection.clipID, clock: clock)
             } else if let scope = try? AskClaudeScope.resolve(selection, in: project), scope.isClip, let id = scope.clipID {
-                agentChat.attach(.init(kind: .clip, clipId: id))
+                context = .init(kind: .clip, clipId: id)
             } else if case .words(let span) = selection.scope, let words = project.transcript?.words,
                       words.indices.contains(span.lowerBound), words.indices.contains(span.upperBound) {
                 let first = words[span.lowerBound].id
-                agentChat.attach(.init(kind: .words, clipId: selection.clipID, sourceKey: clock.region(of: first)?.key,
-                                       startWordId: first, endWordId: words[span.upperBound].id))
+                context = .init(kind: .words, clipId: selection.clipID, sourceKey: clock.region(of: first)?.key,
+                                startWordId: first, endWordId: words[span.upperBound].id)
             } else { return }
+            agentChat.attachSelection([context], adding: addingToChat ?? NSEvent.modifierFlags.contains(.shift))
             app.shell.focusChat(for: self, includeSelection: false)
             return
         }
