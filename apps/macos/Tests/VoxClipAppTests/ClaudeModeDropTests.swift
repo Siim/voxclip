@@ -44,7 +44,7 @@ import VoxClipMedia
             transcript.words[index].text = index % 20 == 19 ? "today." : "word"
         }
         transcript.words[0].text = "Siim"
-        let answer = try DebugRewriteSmoke.claudeModeFindReply(words: transcript.words)
+        let answer = try ClaudeModeSmokeConnector.momentsReply(words: transcript.words)
         let connector = DropConnector(reply: answer.replacingOccurrences(of: "Moment", with: "Seem moment"))
         app.connectorOverride = { _ in connector }
         app.connectorConsentOverride = { _, _, _ in true }

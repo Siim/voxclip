@@ -399,7 +399,7 @@ private final class ClaudeCalls: Sendable {
         var project = try DebugExplorer.fiveQuestions(from: base)
         project.edits.clips = []; project.ai.results = []
         let words = project.transcript?.words ?? []
-        let fake = ClaudeModeSmokeConnector(reply: try DebugRewriteSmoke.claudeModeFindReply(words: words))
+        let fake = try ClaudeModeSmokeConnector(words: words)
         app.connectorOverride = { _ in fake }
         app.connectorConsentOverride = { _, _, _ in true }
         #expect(app.set("llm.connector", .string("claude-code")))
@@ -548,7 +548,7 @@ private final class ClaudeCalls: Sendable {
         let base = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
         var project = try DebugExplorer.fiveQuestions(from: base)
         project.edits.clips = []; project.ai.results = []
-        let fake = GatedClaudeCode(reply: try DebugRewriteSmoke.claudeModeFindReply(words: project.transcript?.words ?? []),
+        let fake = GatedClaudeCode(reply: try ClaudeModeSmokeConnector.momentsReply(words: project.transcript?.words ?? []),
                                    status: status, gated: gated, failures: failures)
         app.connectorOverride = { _ in fake }
         app.connectorConsentOverride = { _, _, _ in true }

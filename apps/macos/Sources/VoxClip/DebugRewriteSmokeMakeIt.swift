@@ -55,7 +55,7 @@ extension DebugRewriteSmoke.Harness {
 
     /// Leaves the Rewrite the harness opened by itself: Make it postable opens its own.
     /// `plan` answers one span of a request; a `.clips` request (Make top 3) gets one plan per span, as the service does.
-    func makeItPrepare(_ plan: @escaping @MainActor (ClosedRange<Int>, [TimedWord]) -> ClipAutopilotPlan?) throws -> EditorModel {
+    func makeItPrepare(_ plan: (@MainActor (ClosedRange<Int>, [TimedWord]) -> ClipAutopilotPlan?)? = nil) throws -> EditorModel {
         guard let editor else { throw DebugRewriteSmoke.Failure.setup("no editor") }
         session?.close(); editor.discardRewrite(returnFocus: false); session = nil
         // The record is keyed by the harness's identity, which a later harness may reuse: each scenario starts empty.
@@ -64,14 +64,15 @@ extension DebugRewriteSmoke.Harness {
         editor.musicPanel.services = MusicPanelServices(suggest: { _, _ in MusicSuggestionResult(candidates: [DebugRewriteSmoke.makeItLibraryTrack]) },
                                                         fetch: { _ in wav }, folder: { nil })
         editor.makeIt.services = MakeItServices(
-            plan: { [weak self] request, _, frames, progress in
+            plan: { [weak self] request, editor, frames, progress in
+                self?.planRequests.append(request.mode)
+                guard let plan else { return try await editor.makeItPlanLive(request, frames: frames, progress: progress) }
                 let spans: [ClosedRange<Int>]
                 switch request.mode {
                 case .clip(let span): spans = [span]
                 case .clips(let chosen): spans = chosen
                 case .series: spans = []
                 }
-                self?.planRequests.append(request.mode)
                 for index in spans.indices { progress(.planning(clip: index, of: spans.count)) }
                 // As the live planner does: each clip asks for its frames as its request is sent (none without a frame pass).
                 for (index, span) in spans.enumerated() { _ = await frames?(index, span) }
