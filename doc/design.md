@@ -2553,6 +2553,8 @@ For Mac projects with an agent thread, export checks and rendering look for comp
 
 Export only asks for missing spoken recordings that the selected output actually uses. A recording cut entirely from Full Take does not block that export.
 
+A conflicting pending change blocks Mac export with “A pending change conflicts with a later edit. Undo the later edit, then export again.” It does not show a resolution button while the chat UI is unavailable.
+
 Setup uses the Captions job's flat spacing, 16 pt inset, 24 pt property rows, 12 pt labels, 11 pt metadata and hairlines. Settings scroll; the footer stays visible.
 
 - **What:** This clip (number, title, duration), All N kept clips in transcript order, or Full video. The requested target is captured when the job opens. Export still uses `.fullEdit` or one `.clip(id)` per target.

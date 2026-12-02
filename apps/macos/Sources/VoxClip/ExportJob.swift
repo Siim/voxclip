@@ -637,7 +637,8 @@ extension EditorModel {
                     (try? AgentTurns.planUndo(project, turnId: turn.id, changeId: change.id).conflictingPaths.isEmpty) == false
             }
         }) == true {
-            return [.init(reason: "A pending change conflicts with a later edit.", fix: "Resolve the pending change", rule: "pending_conflict")]
+            return [.init(reason: "A pending change conflicts with a later edit. Undo the later edit, then export again.",
+                          fix: nil, rule: "pending_conflict")]
         }
         let shapes = exportShapes(aspects)
         let clock = ProjectClock.build(project)
@@ -696,6 +697,7 @@ extension EditorModel {
     }
 
     func fixExportBlocker(_ blocker: ExportBlocker) {
+        guard let fix = blocker.fix else { return }
         guard pendingExportLine != nil, !exporting else { return }
         if let media = blocker.media {
             if let region = recordingRegions.first(where: { $0.key == media.contentKey }) { locateRecording(region) }
@@ -727,7 +729,7 @@ extension EditorModel {
             if let clipID = blocker.clipID { setScope(clipID) }
             return
         }
-        if let fix = blocker.fix { replace(revised, name: fix) }
+        replace(revised, name: fix)
     }
 
     func exportPrimaryTitle(_ targets: [ExportTarget], aspects: [AspectRatio]? = nil) -> String {

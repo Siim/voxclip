@@ -44,7 +44,11 @@ import Testing
                                               connector: "fixture", model: "fixture", state: .pending, changes: [change]), in: proposed, threadId: "thread")
         proposed.captions.styleId = "fixture-later-style"
         editor.replace(proposed, name: "Fixture conflict")
-        #expect(editor.exportBlockers([.fullEdit]).map(\.rule) == ["pending_conflict"])
+        let blockers = editor.exportBlockers([.fullEdit])
+        #expect(blockers.map(\.rule) == ["pending_conflict"])
+        let blocker = try #require(blockers.first)
+        #expect(blocker.fix == nil)
+        #expect(blocker.reason == "A pending change conflicts with a later edit. Undo the later edit, then export again.")
         editor.beginExport(targets: [.fullEdit], folder: folder)
         await editor.exportTask?.value
         #expect(editor.project.agentThread?.turns.first?.isPending == true)
