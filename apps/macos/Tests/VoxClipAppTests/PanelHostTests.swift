@@ -303,6 +303,41 @@ import Testing
 
     // MARK: The panel's job
 
+    @Test(arguments: [PanelJob.rewrite, .makeIt]) func chatCanBeSelectedWithoutDismissingActivePanelWork(_ job: PanelJob) async throws {
+        let (shell, editor) = try await openShell()
+        defer { editor.close() }
+        shell.selection = .clip("five-1")
+        let clip = try #require(editor.activeClip)
+        let lower = try #require(editor.index(clip.startWordId))
+        let rewrite = RewriteSession(editor: editor, scope: .selection(lower...(lower + 2)), envelope: nil, connector: nil)
+        let run = MakeItRun(clipID: clip.id, cap: nil)
+        if job == .rewrite {
+            editor.rewrite = rewrite
+            shell.choosePanelJob(.captions, for: editor)
+            rewrite.task.ask(PanelConfirm(question: "Discard changes?",
+                                          cancel: PanelAction(id: "keep", title: "Keep Working") {},
+                                          confirm: PanelAction(id: "discard", title: "Discard") {}))
+        } else {
+            editor.makeIt.insert(run)
+        }
+        let initialJob = shell.panelJob(for: editor)
+        #expect(initialJob == job)
+        shell.choosePanelJob(.chat, for: editor)
+        let selectedTab = shell.panelJob(for: editor)
+        #expect(selectedTab == .chat)
+        shell.choosePanelJob(job, for: editor)
+        let restoredJob = shell.panelJob(for: editor)
+        #expect(restoredJob == job)
+        shell.focusChat(for: editor)
+        let focusedTab = shell.panelJob(for: editor)
+        #expect(focusedTab == .chat)
+        if job == .rewrite {
+            #expect(rewrite.isOpen && rewrite.task.confirm?.question == "Discard changes?")
+        } else {
+            #expect(editor.makeIt.shown === run && run.running)
+        }
+    }
+
     @Test func theSwitcherShowsOnlyJobsThatCanActAndAJobSwitchIsNoEdit() async throws {
         let (shell, editor) = try await openShell()
         defer { editor.close() }

@@ -75,6 +75,8 @@ struct PanelJobChoice {
     var voiceTurn: Int = 0
     weak var rewrite: RewriteSession?
     var besideRewrite = false
+    var confirmationRevision: Int?
+    weak var makeItRun: MakeItRun?
 }
 
 extension EditorModel {
@@ -124,9 +126,8 @@ extension WorkspaceShell {
         _ = chromeFocus?.focus(.panel)
     }
 
-    /// The panel's job for `model` in this window: the open task's job while it asks a
-    /// question (`PanelConfirm`), else the job picked in the switcher while it can act and
-    /// either no task is open (a Rewrite closed under Export leaves Export showing) or the
+    /// The panel's job for `model` in this window: a newly opened question or run, else the
+    /// job picked in the switcher while it can act and either no task is open or the
     /// task and turn it was picked beside are still the open ones, else the open task's job,
     /// else Captions. A job that does not show keeps its own state: an export renders on
     /// behind Captions, Rewrite or its question. In memory only, per window: no undo step and
@@ -134,17 +135,19 @@ extension WorkspaceShell {
     func panelJob(for model: EditorModel) -> PanelJob {
         let jobs = PanelJob.available(in: model)
         let task = model.openRewrite?.task
-        if let asking = model.panelTask, asking.confirm != nil { return asking.job }
-        if model.timelineEditor != nil { return .timelineEdit }
-        // Make it postable drives Rewrite's session itself while it runs: its progress stays in view.
-        if model.makeIt.active != nil, jobs.contains(.makeIt), !model.sendConfirmation.isPresented { return .makeIt }
-        // ✦ Ask Claude just opened (or answered) stays in view until another job is picked.
-        if model.askClaude.inView, jobs.contains(.askClaude) { return .askClaude }
         let flow = model.app.voiceLabSession.flow
         let awaitingSend = model.openRewrite.map { $0.task.state == .running && !$0.sendApproved } == true
+        let selected: PanelJobChoice?
         if let choice = panelChoice, !choice.besideRewrite || choice.rewrite?.isOpen == true || choice.job == .export && model.exportJob.isOpen,
            task == nil || choice.task === task && (choice.turn == (task?.turn ?? 0) || awaitingSend),
-           choice.voiceTurn == flow.turn, jobs.contains(choice.job) { return choice.job }
+           choice.voiceTurn == flow.turn, jobs.contains(choice.job) { selected = choice } else { selected = nil }
+        if let asking = model.panelTask, asking.confirm != nil,
+           selected?.task !== asking || selected?.confirmationRevision != asking.confirmationRevision { return asking.job }
+        if model.timelineEditor != nil { return .timelineEdit }
+        if let run = model.makeIt.active, jobs.contains(.makeIt), !model.sendConfirmation.isPresented,
+           selected?.makeItRun !== run { return .makeIt }
+        if model.askClaude.inView, jobs.contains(.askClaude) { return .askClaude }
+        if let selected { return selected.job }
         if model.hasVoiceJob, flow.originTask === task, flow.originTurn == (task?.turn ?? 0) { return .voice }
         if task == nil, model.currentVoiceFeedback != nil { return .voice }
         return model.panelTask?.job ?? .chat
@@ -177,7 +180,9 @@ extension WorkspaceShell {
         let task = rewrite?.task
         panelChoice = PanelJobChoice(job: job, task: task, turn: task?.turn ?? 0,
                                      voiceTurn: model.app.voiceLabSession.flow.turn,
-                                     rewrite: rewrite, besideRewrite: rewrite != nil)
+                                     rewrite: rewrite, besideRewrite: rewrite != nil,
+                                     confirmationRevision: task.flatMap { $0.confirm == nil ? nil : $0.confirmationRevision },
+                                     makeItRun: model.makeIt.active)
     }
     /// The Export job's Done: back to the job it was opened from while that can act, else Captions.
     func leaveExportJob(for model: EditorModel) {

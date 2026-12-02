@@ -391,6 +391,7 @@ enum PanelError: Equatable, Sendable {
     private(set) var footer = PanelFooter()
     /// The question the panel asks in place of the footer, nil when it asks none. A new step drops it.
     private(set) var confirm: PanelConfirm?
+    private(set) var confirmationRevision = 0
     /// Closes the task ("Close Rewrite", Esc).
     let close: PanelAction
     /// The harness line's borderless action: R2's "Ask again" (notes.md §7).
@@ -442,7 +443,10 @@ enum PanelError: Equatable, Sendable {
         self.state = state; self.headline = headline; self.cards = cards; self.footer = footer; self.contextAction = contextAction
     }
     /// Asks `confirm` in place of the footer until it is answered or the task moves to another step.
-    func ask(_ confirm: PanelConfirm) { self.confirm = confirm }
+    func ask(_ confirm: PanelConfirm) {
+        confirmationRevision += 1
+        self.confirm = confirm
+    }
     func dismissConfirm() { confirm = nil }
     private static func sameStep(_ lhs: State, _ rhs: State) -> Bool {
         if case .proposal = lhs, case .proposal = rhs { return true }
