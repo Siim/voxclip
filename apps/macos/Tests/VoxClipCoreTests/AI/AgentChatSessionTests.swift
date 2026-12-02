@@ -129,7 +129,7 @@ import Testing
         let checked = Mutex<[String]>([])
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
             connector: ScriptedConnector(replies: [reply("Ready.", calls: [check])]),
-            model: "fixture", context: .init(clipID: open.id), check: { project, clipID, targets in
+            model: "fixture", context: .init(clipID: open.id), check: { [removed] project, clipID, targets in
                 checked.withLock { $0.append(clipID) }
                 // The checked clip goes away before the turn ends, as when a later step replaces it.
                 // The tool runs off the main actor while the session awaits it, so the main queue is free for this hop.
