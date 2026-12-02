@@ -21,7 +21,7 @@ public sealed partial class AgentChatView : UserControl
     private readonly Func<AgentChatApproval, bool, Task> respond;
     private readonly HashSet<string> expanded = [];
     private readonly HashSet<string> expandedSteps = [];
-    private readonly ObservableCollection<object> ThreadItems = [];
+    internal ObservableCollection<object> ThreadItems { get; } = [];
 
     internal AgentChatView(AgentChatViewModel model, CancellationToken lifetime, Action<AgentLink> follow,
         Func<string, Task> send, Func<string, Task> act, Func<AgentChatApproval, bool, Task> respond)

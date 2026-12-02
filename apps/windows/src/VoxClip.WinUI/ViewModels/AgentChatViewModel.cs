@@ -81,7 +81,12 @@ internal sealed class AgentChatViewModel : ObservableObject
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
     internal bool IsRunning => session?.Status is Status.Running;
     internal string? EditReason => editReason() ?? (IsRunning ? "Stop the running turn to change this proposal." : null);
-    internal string? SendReason => sendReason() ?? (IsRunning ? "Claude is working." : null);
+    internal string? SendReason => sendReason() ?? (session?.Status switch
+    {
+        Status.Running => "Claude is working.",
+        Status.ApprovalRequired => "Approve this key for the thread to send.",
+        _ => null,
+    });
     internal event EventHandler? Changed;
 
     internal void AttachSession(AgentChatSession next)
@@ -146,13 +151,15 @@ internal sealed class AgentChatViewModel : ObservableObject
 
     private AgentChatOfferRow PresentOffer(AgentOffer offer)
     {
+        if (!decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quote))
+            return new(offer, offer.Label, "The price couldn't be read. Ask Chat for a new offer.");
         var budget = cap();
-        var label = $"{offer.Label} · ${offer.QuoteUSD}" + (budget is { } funds ? $" · {Dollars(funds.Left)} left" : "");
+        var label = $"{offer.Label} · {Dollars(quote)}" + (budget is { } funds ? $" · {Dollars(funds.Left)} left" : "");
         var reason = offer.State != AgentOfferState.Offered ? offer.State.ToString() :
             EditReason ?? (buying ? "Finish the current offer first." : null) ??
             (offer.Target is not { } target || !project().Edits.Clips.Any(clip => clip.Id == target) ? "The clip for this offer isn't here anymore." : null) ??
             (openOffer is null ? "This purchase isn't available here." : offerReason(offer));
-        if (reason is null && budget is { } available && decimal.TryParse(offer.QuoteUSD, NumberStyles.Number, CultureInfo.InvariantCulture, out var quote) && quote > available.Left)
+        if (reason is null && budget is { } available && quote > available.Left)
             return new(offer, label, $"{Dollars(available.Left)} is left of this video's {Dollars(available.Cap)} cap. The free track stays.",
                 approveTopUp is not null && available.Cap > 0 ? Math.Ceiling((quote - available.Left) * 100) / 100 : null);
         return new(offer, label, reason);
@@ -190,15 +197,16 @@ internal sealed class AgentChatViewModel : ObservableObject
 
     internal Task SendAsync(string text, CancellationToken ct = default)
     {
-        if (session is null || string.IsNullOrWhiteSpace(text)) return Task.CompletedTask;
+        if (session is null || SendReason is not null || string.IsNullOrWhiteSpace(text)) return Task.CompletedTask;
         localNotice = null;
         lastRequest = new(text, []);
         return session.SendAsync(lastRequest, ct);
     }
 
-    internal Task RetryAsync(CancellationToken ct) => session is { } active && lastRequest is { } request
+    internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && lastRequest is { } request
         ? active.SendAsync(request, ct) : Task.CompletedTask;
-    internal Task ContinueAsync(CancellationToken ct) => session?.ResumeAsync(ct: ct) ?? Task.CompletedTask;
+    internal Task ContinueAsync(CancellationToken ct) => SendReason is null && session is { } active
+        ? active.ResumeAsync(ct: ct) : Task.CompletedTask;
     internal Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct) =>
         session?.RespondAsync(approval, allow, ct) ?? Task.CompletedTask;
 

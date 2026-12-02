@@ -75,6 +75,50 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task OutOfRangeQuoteCannotOpenThePurchaseFlow()
+    {
+        var basis = Basis();
+        var offer = new AgentOffer("offer", AgentOfferKind.GenerateMusic, "Generate a track", "100000000000000000000000000000.00", AgentOfferState.Offered,
+            Target: basis.Edits.Clips[0].Id);
+        var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
+        var clicks = new List<string>();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false, openOffer: (item, _) =>
+        {
+            clicks.Add(item.Id);
+            return Task.CompletedTask;
+        }, cap: () => (1m, 2m));
+
+        await chat.BuyAsync(offer, TestContext.Current.CancellationToken);
+
+        Assert.Empty(clicks);
+        var row = Assert.Single(Assert.Single(chat.Turns).Offers);
+        Assert.Equal(offer.Label, row.Label);
+        Assert.Equal("The price couldn't be read. Ask Chat for a new offer.", row.Reason);
+        Assert.Null(row.TopUpLabel);
+    }
+
+    [Fact]
+    public async Task ASecondSendDoesNotQueueWhileKeyApprovalIsVisible()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = Basis();
+        var done = new System.Text.Json.Nodes.JsonObject { ["say"] = "Ready", ["done"] = true, ["calls"] = new System.Text.Json.Nodes.JsonArray() };
+        var connector = new ScriptedConnector(new System.Text.Json.Nodes.JsonNode?[] { done, done }, ConnectorId.OpenAI, authMethod: "api_key");
+        var chat = new AgentChatViewModel(() => project, (after, _) => { project = after; return true; });
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        await chat.SendAsync("Look at this clip", ct);
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+        var reason = chat.SendReason;
+        await chat.SendAsync("A stale suggestion", ct);
+        Assert.Empty(connector.Requests);
+        await chat.RespondAsync(approval, allow: true, ct);
+
+        Assert.Single(connector.Requests);
+        Assert.Equal("Approve this key for the thread to send.", reason);
+    }
+
+    [Fact]
     public void OnlySuccessfulStepsFoldAndFailuresStayVisible()
     {
         var project = AgentTurns.Record(Turn() with { Steps = [new("read", true, "14 lines", 2000), new("edit", false, "stale", 100)] }, Basis(), "thread");
