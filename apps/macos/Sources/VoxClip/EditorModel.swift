@@ -146,6 +146,8 @@ struct EditorRenderSnapshot {
     @ObservationIgnored lazy var agentChat = AgentChatViewModel(editor: self)
     var agentPreviewChoice = AgentPreviewMode.proposed
     var agentPreviewNote: String?
+    @ObservationIgnored private var beforePreviewTimeline: RenderTimeline?
+    private var beforePlaybackPosition: (time: Double, duration: Double)?
     @ObservationIgnored var agentPreviewScopes: [String: AgentPreviewScope] = [:]
     /// The Rewrite thread's input, request and fold for the focused change (design.md §6.3 "Talk back to Claude").
     let rewriteThread = RewriteThreadState()
@@ -963,7 +965,7 @@ struct EditorRenderSnapshot {
                 guard let self, !Task.isCancelled else { return }
                 switch event {
                 case .time(let edited, let source):
-                    playhead = edited; sourceTime = source
+                    publishPlaybackPosition(edited: edited, source: source, on: preview.installedTimeline)
                     if let stop = recordingAuditionEnd, edited >= stop { stopRecordingAudition() }
                     if let stop = previewStopOnInstalledClock() {
                         if edited < stop { previewStopArmed = true } else if previewStopArmed { preview.pause(); previewStop = nil }
@@ -1821,6 +1823,21 @@ struct EditorRenderSnapshot {
         seekPreview(edited: renderTimeline.mapTime(source), source: source, stop: stop.map(renderTimeline.mapEndTime))
     }
 
+    var viewerPlaybackPosition: (time: Double, duration: Double) {
+        beforePlaybackPosition ?? (timelinePlayhead(on: timelineAxis), timelineLength(on: timelineAxis))
+    }
+
+    private func publishPlaybackPosition(edited: Double, source: Double, on clock: RenderTimeline?) {
+        sourceTime = source
+        if let clock, clock == beforePreviewTimeline || (agentPreviewMode == .before && clock != renderTimeline) {
+            beforePlaybackPosition = (edited, clock.duration)
+            playhead = clock == renderTimeline ? edited : renderTimeline?.mapTime(source) ?? edited
+        } else {
+            beforePlaybackPosition = nil
+            playhead = edited
+        }
+    }
+
     func seekPreview(edited: Double, source: Double, on timeline: RenderTimeline? = nil,
                      stop: Double? = nil, play: Bool = false) {
         guard let origin = timeline ?? renderTimeline else { return }
@@ -1834,11 +1851,11 @@ struct EditorRenderSnapshot {
                 try await preview.seek(to: edited, on: origin, exact: true)
                 guard isCurrentSeek(intent) else { return }
                 let current = preview.installedTimeline ?? installed
-                if current == installed { playhead = origin.seekTime(edited, on: installed) }
-                else { playhead = preview.editedTime }
-                sourceTime = current == origin && current == installed ? source : current.sourceTime(playhead)
+                let viewerTime = current == installed ? origin.seekTime(edited, on: installed) : preview.editedTime
+                let viewerSource = current == origin && current == installed ? source : current.sourceTime(viewerTime)
+                publishPlaybackPosition(edited: viewerTime, source: viewerSource, on: current)
                 if let stop { setPreviewStop(stop, from: origin, on: current) }
-                if play, let previewStop, previewStop > playhead { preview.play(); isPlaying = preview.isPlaying }
+                if play, let previewStop, previewStop > viewerTime { preview.play(); isPlaying = preview.isPlaying }
             } catch is CancellationError {} catch {
                 guard isCurrentSeek(intent) else { return }
                 let message = await app.safeError(error, context: .preview)
@@ -2140,10 +2157,13 @@ struct EditorRenderSnapshot {
                 guard let request = preparedRequest, isCurrent() else { return }
                 if mode == .proposed { captionPages = request.captionLayout?.pages.map(\.page) ?? [] }
                 pendingPreviewRecordings = request.recordings
+                if mode == .before { beforePreviewTimeline = request.timeline }
                 if load { try await preview.load(request) } else { try await preview.update(request) }
                 guard isCurrent() else { return }
                 guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
                 if mode == .proposed {
+                    beforePreviewTimeline = nil
+                    beforePlaybackPosition = nil
                     stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in
                         (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
                     }

@@ -223,6 +223,45 @@ import VoxClipTestSupport
         #expect(editor.agentChat.proposalBar == nil)
     }
 
+    @Test func trimToPlayheadMapsBeforePlaybackToTheProposedWord() async throws {
+        let makeStory = call("propose_timeline", [
+            "newClip": .object(["kind": .string("story"), "title": .string("Reordered")]),
+            "parts": .array([(18, 21), (8, 11)].map { start, end in
+                .object(["startWord": .number(Double(start)), "endWord": .number(Double(end))])
+            }),
+            "reason": .string("Lead with the second passage.")
+        ])
+        let editor = try open(ScriptedConnector(replies: [reply([makeStory])]))
+        defer { editor.close() }
+        #expect(editor.setScope(nil))
+        await editor.start()
+        await editor.agentChat.send("Reorder the two passages")
+        let clip = try #require(editor.project.edits.clips.first { $0.title == "Reordered" })
+        let part = try #require(clip.parts?.first)
+        let wordIndex = try #require(editor.index(part.startWordId)) + 1
+        let target = editor.words[wordIndex]
+        #expect(editor.setScope(clip.id))
+        await editor.waitForPendingPreviewForAudit()
+        let proposed = try #require(editor.renderTimeline)
+        editor.setAgentPreviewMode(.before)
+        await editor.waitForPendingPreviewForAudit()
+        let before = try #require(editor.preview.installedTimeline)
+        let source = target.start + 0.02
+        let beforeTime = before.mapTime(source)
+        let proposedTime = proposed.mapTime(source)
+        try #require(abs(beforeTime - proposedTime) > 0.1)
+        try await editor.preview.seek(to: beforeTime, exact: true)
+        for _ in 0..<20 where abs(editor.sourceTime - source) > 0.001 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(abs(editor.sourceTime - source) < 0.001)
+        #expect(abs(editor.viewerPlaybackPosition.time - beforeTime) < 0.001)
+        #expect(editor.viewerPlaybackPosition.duration == before.duration)
+        #expect(abs(editor.timelinePlayhead(on: .edited) - proposedTime) < 0.001)
+        editor.trimTimelineItemToPlayhead(.part(part.id), edge: .start)
+        #expect(editor.activeClip?.parts?.first?.startWordId == target.id)
+    }
+
     @Test(arguments: [true, false]) func previewPlaysBeforeTheOldestPendingTurnAndResetsOnResolution(_ keep: Bool) async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14)]), reply([proposal("Second", word: 9)])]))
         defer { editor.close() }

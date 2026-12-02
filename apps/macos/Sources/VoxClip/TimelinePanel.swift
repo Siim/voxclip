@@ -237,16 +237,16 @@ import VoxClipCore
 /// HH:MM:SS:FF, its leading zero groups dimmed. Only this view follows the playhead.
 @MainActor struct TimelineReadout: View {
     let model: EditorModel
-    /// The viewer uses the same axis with a compact current / length readout.
+    /// The viewer uses a compact current / length readout.
     var includesLength = false
     var body: some View {
         let axis = model.timelineAxis
-        let time = model.timelinePlayhead(on: axis)
+        let (time, duration) = includesLength ? model.viewerPlaybackPosition : (model.timelinePlayhead(on: axis), model.timelineLength(on: axis))
         let parts = SMPTETimecode.format(seconds: time)
         // Two fixed-pitch runs side by side read as one timecode.
         Group {
             if includesLength {
-                let text = "\(durationLabel(floor(time))) / \(durationLabel(model.timelineLength(on: axis)))"
+                let text = "\(durationLabel(floor(time))) / \(durationLabel(duration))"
                 Text(text).foregroundStyle(DesignValues.color("overlay.foreground"))
                     .columnLayoutEvidence("viewer.readout", text: text)
             } else {
@@ -260,7 +260,7 @@ import VoxClipCore
             .font(VCType.body.mono(.medium)).tracking(0.13).fixedSize()
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Playback time")
-            .accessibilityValue("\(timecode(floor(time))) of \(timecode(model.timelineLength(on: axis)))")
+            .accessibilityValue("\(timecode(floor(time))) of \(timecode(duration))")
             .accessibilityIdentifier("voxclip.timeline.time")
     }
 }
