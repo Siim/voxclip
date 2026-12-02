@@ -27,10 +27,14 @@ public sealed class HomeViewModel : ObservableObject
             if (!SetProperty(ref isImporting, value)) return;
             OnPropertyChanged(nameof(CanChooseStartFile));
             OnPropertyChanged(nameof(ShowsStartImportProgress));
+            NotifyDropPrompt();
         }
     }
     public bool CanChooseStartFile => !IsImporting;
     public bool ShowsStartImportProgress => ShowsStartScreen && IsImporting;
+    public string StartImportMessage => IsImporting && IsFileDragOver
+        ? "Importing video… Wait or cancel before dropping another video or folder."
+        : "Importing video…";
 
     private static readonly AiCallout notConfigured = new("Find clips with AI isn't set up yet.", "You can still make clips by hand.", "Set up AI…");
     private AiCallout? connectorCallout;
@@ -61,7 +65,7 @@ public sealed class HomeViewModel : ObservableObject
     public bool ShowsDropBar => !ShowsStartScreen;
     private bool isFileDragOver;
     public bool IsFileDragOver { get => isFileDragOver; set { if (SetProperty(ref isFileDragOver, value)) NotifyDropPrompt(); } }
-    public bool IsSourceDropTarget => ShowsStartScreen && IsFileDragOver;
+    public bool IsSourceDropTarget => ShowsStartScreen && IsFileDragOver && !IsImporting;
     public string SourceDropTitle => IsSourceDropTarget ? "Drop your source video" : "Drop your video here";
     public string SourceDropDetail => (IsSourceDropTarget ? "Import the take" : "Drop a video or folder") + " · MP4, MOV, M4V, MKV, WEBM";
 
@@ -85,6 +89,7 @@ public sealed class HomeViewModel : ObservableObject
         OnPropertyChanged(nameof(IsSourceDropTarget));
         OnPropertyChanged(nameof(SourceDropTitle));
         OnPropertyChanged(nameof(SourceDropDetail));
+        OnPropertyChanged(nameof(StartImportMessage));
     }
 
     /// <summary>Every recent project, newest first; the sidebar's Recent rows read this list.</summary>

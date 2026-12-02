@@ -2435,7 +2435,7 @@ The next row says “Claude does it all” and “In Claude mode, Claude picks t
 
 Recent projects counts the recent-project list as “N projects on this Mac” or “N projects on this PC” (“On this Mac” or “On this PC” when empty). It shows up to four tiles after filtering by title and sorting, most recently opened first by default. On Windows, the matches and order update as project titles load. Other Home states keep the full matching list, and the Explorer is not capped to four. If there are no recent projects, the start screen says “No recent projects yet” and “Projects you make or open will appear here.” An Open Project… button is also available in this row.
 
-A video or folder can still be dropped anywhere in the window. Drag-over highlights the source card and shows “Drop your source video” and “Import the take” followed by the supported formats. It scrolls the card into view unless an import is running, so the progress row stays in view. The whole-window overlay still applies in the editor and other Home states.
+A video or folder can still be dropped anywhere in the window. Drag-over highlights the source card and shows “Drop your source video” and “Import the take” followed by the supported formats. It scrolls the card into view. On Windows, while an import is running, drag-over rejects the drop and the progress row says “Importing video… Wait or cancel before dropping another video or folder.” Cancel stays visible. The whole-window overlay still applies in the editor and other Home states.
 
 ### Other Home layouts
 

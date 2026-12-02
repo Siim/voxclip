@@ -993,6 +993,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     {
         if (Palette.Visibility == Visibility.Visible) { args.AcceptedOperation = DataPackageOperation.None; return; }
         if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        if (RejectBusyFileDrop(args)) return;
         args.AcceptedOperation = DataPackageOperation.Copy;
         args.DragUIOverride.Caption = editor is null ? "Import video in this window" : "Open in this window after saving";
         if (ContentFrame.Content is HomePage && home.ViewModel.ShowsStartScreen)
@@ -1019,17 +1020,26 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         dropName = null;
     }
     private void FileDragLeave(object sender, DragEventArgs args) => ClearFileDrag();
+    private bool RejectBusyFileDrop(DragEventArgs args)
+    {
+        if (!home.ViewModel.IsImporting) return false;
+        args.AcceptedOperation = DataPackageOperation.None;
+        DropOverlay.Visibility = Visibility.Collapsed;
+        home.SetStartDragOver(true);
+        return true;
+    }
     private async void FileDropped(object sender, DragEventArgs args)
     {
         ClearFileDrag();
         if (Palette.Visibility == Visibility.Visible) return;
+        if (!args.DataView.Contains(StandardDataFormats.StorageItems) || RejectBusyFileDrop(args)) return;
         try
         {
             var deferral = args.GetDeferral();
             try
             {
                 var items = await args.DataView.GetStorageItemsAsync();
-                if (items.FirstOrDefault() is { } file) await OpenDroppedAsync(file.Path);
+                if (!RejectBusyFileDrop(args) && items.FirstOrDefault() is { } file) await OpenDroppedAsync(file.Path);
             }
             finally { deferral.Complete(); }
         }

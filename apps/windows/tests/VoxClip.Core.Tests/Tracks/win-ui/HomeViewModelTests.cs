@@ -30,6 +30,22 @@ public sealed class HomeViewModelTests
         Assert.False(home.ShowsStartImportProgress);
     }
 
+    [Fact]
+    public void StartScreenRejectsSourceDropsWhileImporting()
+    {
+        var home = new HomeViewModel { IsFileDragOver = true };
+        Assert.True(home.IsSourceDropTarget);
+
+        home.IsImporting = true;
+
+        Assert.False(home.IsSourceDropTarget);
+        Assert.True(home.ShowsStartImportProgress);
+        Assert.Equal("Importing video… Wait or cancel before dropping another video or folder.", home.StartImportMessage);
+
+        home.IsFileDragOver = false;
+        Assert.Equal("Importing video…", home.StartImportMessage);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

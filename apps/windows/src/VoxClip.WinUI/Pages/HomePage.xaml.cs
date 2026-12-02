@@ -262,11 +262,14 @@ public sealed partial class HomePage : Page
     {
         if (ViewModel.IsFileDragOver == targeted) return;
         ViewModel.IsFileDragOver = targeted;
-        if (ViewModel.IsSourceDropTarget && !ViewModel.IsImporting)
+        if (targeted && ViewModel.ShowsStartImportProgress)
+            StartImportProgress.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        else if (ViewModel.IsSourceDropTarget)
             SourceCard.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
     }
     internal void SetStartImporting(bool importing)
     {
+        if (!importing) SetStartDragOver(false);
         ViewModel.IsImporting = importing;
         if (importing)
             DispatcherQueue.TryEnqueue(() =>
