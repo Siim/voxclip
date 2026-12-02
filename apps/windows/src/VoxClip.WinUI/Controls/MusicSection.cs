@@ -31,6 +31,13 @@ internal sealed class MusicSection : UserControl
         search.Focus(FocusState.Programmatic);
     }
 
+    internal Task ReviewChatOfferAsync(string prompt)
+    {
+        search.Text = model.Query = prompt;
+        FocusSearch();
+        return model.SearchAsync();
+    }
+
     internal MusicSection(EditorViewModel editor, Func<nint> window)
     {
         this.editor = editor;

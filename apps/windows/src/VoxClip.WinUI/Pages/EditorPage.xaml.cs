@@ -153,8 +153,7 @@ public sealed partial class EditorPage : Page
         ViewModel.TimelineRangePlayRequested += (_, range) => _ = RunAsync(() => PlayTimelineRangeAsync(range), "Preview");
         Timeline.OpenMusicRequested += (_, _) =>
         {
-            if (Viewer.IsChecked != true) SetViewerVisible(true);
-            rightContent?.ShowMusic();
+            ShowChatMusic();
             timelineMusicSection?.FocusSearch();
         };
         ViewModel.PropertyChanged += (_, args) =>
@@ -201,6 +200,7 @@ public sealed partial class EditorPage : Page
         }
         captions.FitChanged += (_, _) => SizeStage();
         rightContent = new(captions, timelineMusicSection);
+        InitializeAgentChat(rightContent);
         CaptionsHost.Children.Add(rightContent);
         InitializeIntegratedEditor();
         InitializeMakeIt();
@@ -528,6 +528,7 @@ public sealed partial class EditorPage : Page
     }
     private void EditorSettingsChanged(object? sender, EventArgs args)
     {
+        agentChat?.Refresh();
         if (disposed || ViewModel.IsLeaving) return;
         if (ViewModel.SetVoiceLabLabelPosition(VoiceLabSettingsState.LabelPosition(App.Services.Settings.GetString("voiceLab.labelPosition"))))
             _ = RunAsync(UpdatePreviewAsync, "Preview label position");

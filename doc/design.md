@@ -514,6 +514,8 @@ From the top:
 2. **A hairline.**
 3. **Captions** (§6.1), which fills the rest of the column and scrolls. While a task is open, the Rewrite panel (§6.3.4) replaces Captions, and Captions return when it closes.
 
+On Windows, a tab strip below the viewer opens on **Chat**, with **Captions** and **Music** beside it. Open editor jobs get their own tabs; switching tabs leaves their work running. Chat scrolls independently and shows project-specific starter suggestions before the first turn. Its **Steps** menu defaults to **Hide successful** (folds successful steps) and also offers **Show** and **Hide**. Failed steps remain visible. Turn cards keep review actions and their disabled reasons inline; a priced offer does not run until clicked.
+
 The column background is the page (`bg.surface` on Windows). On macOS it is the window background behind the split, with no card and no inset. Pane padding is 16.
 
 **Fit.** The column lays its content out at exactly its own width, anywhere from 300 to 560. Nothing in it may run past the column or the window edge, and nothing is clipped to make it fit. A row that doesn't fit switches to its stacked form: the viewer bar and the Frame row (§5.1), the Captions header and the Fine Tune rows (§6.1), and the Rewrite panel's rows (§6.3.4). The switch is chosen from the content's measured width, not from a fixed breakpoint.

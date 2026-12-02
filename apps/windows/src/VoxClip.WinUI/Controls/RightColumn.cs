@@ -39,7 +39,7 @@ internal sealed class RightColumn : Grid
         "Rewrite" => director.FocusTarget ?? selector,
         "Voice" => voice.FocusTarget ?? selector,
         "Picture" => Picture.FocusTarget,
-        _ => job?.JobLabel == tabs.Selected ? job.FocusTarget : selector,
+        _ => job is { } current && current.JobLabel == tabs.Selected ? current.FocusTarget : selector,
     };
 
     internal PicturePanel Picture => picture ??= NewPicture();
@@ -99,6 +99,8 @@ internal sealed class RightColumn : Grid
     }
 
     private void Attach(UIElement panel) { panel.Visibility = Visibility.Collapsed; surface.Children.Add(panel); }
+
+    internal void SetChat(AgentChatView view) => chat.Content = view;
 
     internal void ShowRewrite(RewritePanel panel)
     {

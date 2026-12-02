@@ -10,7 +10,10 @@ namespace VoxClip.App.ViewModels;
 internal enum AgentChatSteps { Show, HideSuccessful, Hide }
 
 internal sealed record AgentChatNotice(string Text, string? Action = null);
-internal sealed record AgentChatOfferRow(AgentOffer Offer, string Label, string? Reason);
+internal sealed record AgentChatOfferRow(AgentOffer Offer, string Label, string? Reason, decimal? TopUpUSD = null)
+{
+    internal string? TopUpLabel => TopUpUSD is { } amount ? $"Continue · ${amount.ToString("0.00", CultureInfo.InvariantCulture)}" : null;
+}
 internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collapsed, IReadOnlyList<AgentStep> VisibleSteps,
     IReadOnlyList<AgentStep> FoldedSteps, string? FoldedStepsLabel, IReadOnlyList<AgentChatOfferRow> Offers)
 {
@@ -30,11 +33,13 @@ internal sealed class AgentChatViewModel : ObservableObject
     private readonly Func<Project> project;
     private readonly Func<Project, string, bool> replaceProject;
     private readonly Func<string?> editReason;
+    private readonly Func<string?> sendReason;
     private readonly Func<AgentOffer, string?> offerReason;
     private readonly Func<AgentOffer, CancellationToken, Task>? openOffer;
     private readonly Func<AgentSuggestions.Transcription?> transcribing;
     private readonly Func<int> duration;
     private readonly Func<(decimal Left, decimal Cap)?> cap;
+    private readonly Func<decimal, bool>? approveTopUp;
     private AgentChatSession? session;
     private Project? presentedProject;
     private AgentRequest? lastRequest;
@@ -45,16 +50,19 @@ internal sealed class AgentChatViewModel : ObservableObject
     internal AgentChatViewModel(Func<Project> project, Func<Project, string, bool> replaceProject,
         Func<string?>? editReason = null, Func<AgentOffer, string?>? offerReason = null,
         Func<AgentOffer, CancellationToken, Task>? openOffer = null, Func<int>? duration = null,
-        Func<AgentSuggestions.Transcription?>? transcribing = null, Func<(decimal Left, decimal Cap)?>? cap = null)
+        Func<AgentSuggestions.Transcription?>? transcribing = null, Func<(decimal Left, decimal Cap)?>? cap = null,
+        Func<string?>? sendReason = null, Func<decimal, bool>? approveTopUp = null)
     {
         this.project = project;
         this.replaceProject = replaceProject;
         this.editReason = editReason ?? (() => null);
+        this.sendReason = sendReason ?? this.editReason;
         this.offerReason = offerReason ?? (_ => null);
         this.openOffer = openOffer;
         this.duration = duration ?? (() => 0);
         this.transcribing = transcribing ?? (() => null);
         this.cap = cap ?? (() => null);
+        this.approveTopUp = approveTopUp;
         Refresh();
     }
 
@@ -73,6 +81,7 @@ internal sealed class AgentChatViewModel : ObservableObject
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
     internal bool IsRunning => session?.Status is Status.Running;
     internal string? EditReason => editReason() ?? (IsRunning ? "Stop the running turn to change this proposal." : null);
+    internal string? SendReason => sendReason() ?? (IsRunning ? "Claude is working." : null);
     internal event EventHandler? Changed;
 
     internal void AttachSession(AgentChatSession next)
@@ -113,7 +122,7 @@ internal sealed class AgentChatViewModel : ObservableObject
         Chips = AgentSuggestions.Chips(new(current, duration(), Transcribing: transcribing(), Next: session?.Next));
         Notice = localNotice ?? (session?.Status switch
         {
-            Status.Running progress when progress.Progress.Length > 0 => new(progress.Progress),
+            Status.Running progress => new(progress.Progress.Length > 0 ? progress.Progress : "Claude is working.", "Stop"),
             Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue"),
             Status.Stopped => new("Stopped. What Claude proposed is pending."),
             Status.Failed failure => new(failure.Message.Replace("claude-code", "Claude Code", StringComparison.Ordinal)
@@ -144,13 +153,25 @@ internal sealed class AgentChatViewModel : ObservableObject
             (offer.Target is not { } target || !project().Edits.Clips.Any(clip => clip.Id == target) ? "The clip for this offer isn't here anymore." : null) ??
             (openOffer is null ? "This purchase isn't available here." : offerReason(offer));
         if (reason is null && budget is { } available && decimal.TryParse(offer.QuoteUSD, NumberStyles.Number, CultureInfo.InvariantCulture, out var quote) && quote > available.Left)
-            reason = $"{Dollars(available.Left)} is left of this video's {Dollars(available.Cap)} cap. The free track stays.";
+            return new(offer, label, $"{Dollars(available.Left)} is left of this video's {Dollars(available.Cap)} cap. The free track stays.",
+                approveTopUp is not null && available.Cap > 0 ? Math.Ceiling((quote - available.Left) * 100) / 100 : null);
         return new(offer, label, reason);
     }
 
+    internal async Task ContinueOfferAsync(AgentOffer offer, decimal amount, CancellationToken ct)
+    {
+        var current = FindOffer(offer.Id);
+        if (current != offer || PresentOffer(offer).TopUpUSD != amount) return;
+        if (approveTopUp?.Invoke(amount) == true) await BuyAsync(offer, ct);
+        else SetNotice("Finish the current paid step before approving more.");
+    }
+
+    private AgentOffer? FindOffer(string id) => project().AgentThread?.Turns.SelectMany(turn => turn.Offers)
+        .FirstOrDefault(candidate => candidate.Id == id);
+
     internal async Task BuyAsync(AgentOffer offer, CancellationToken ct = default)
     {
-        var current = project().AgentThread?.Turns.SelectMany(turn => turn.Offers).FirstOrDefault(candidate => candidate.Id == offer.Id);
+        var current = FindOffer(offer.Id);
         if (current != offer || PresentOffer(offer).Reason is not null || openOffer is null) return;
         buying = true;
         localNotice = null;
@@ -238,8 +259,8 @@ internal sealed class AgentChatViewModel : ObservableObject
         ConnectorStatus.CliMissing => "The connector isn't installed. Set it up, or switch agents.",
         ConnectorStatus.CliSignedOut => "The connector is signed out. Sign in, or switch agents.",
         ConnectorStatus.CliTooOld old => $"The connector ({old.Version}) can't use VoxClip's chat tools. Update it, or switch agents.",
-        ConnectorStatus.NeedsKey => "Add a key in Settings › AI, or switch agents.",
+        ConnectorStatus.NeedsKey => "Add a key in Settings › Providers & Keys, or switch agents.",
         ConnectorStatus.Unavailable unavailable => unavailable.Reason,
-        _ => "The connector isn't ready. Choose another in Settings › AI.",
+        _ => "The connector isn't ready. Choose another in Settings › Providers & Keys.",
     };
 }
