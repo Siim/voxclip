@@ -13,15 +13,12 @@ extension AgentChatSession {
             if tool == .proposeTimeline, stale { throw HarnessError.invalid("stale: the words changed") }
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
             let revision = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args).1 : nil
-            let basis: Project
             if let revision {
                 guard snapshot.agentThread?.turns.first(where: { $0.id == revision })?.isPending == true else {
                     throw HarnessError.invalid("Turn \(revision.dropFirst()) is already kept. Propose a new change instead.")
                 }
-                let undo = try AgentTurns.planUndo(snapshot, turnId: revision)
-                basis = try AgentTurns.undo(snapshot, plan: undo)
-            } else { basis = snapshot }
-            let result = try await HarnessTools.call(tool, arguments: call.args, project: basis, shared: shared,
+            }
+            let result = try await HarnessTools.call(tool, arguments: call.args, project: snapshot, shared: shared,
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
                                                      music: music, check: check, postableCap: context.capLeft)
             guard !stopping, !Task.isCancelled else { return }
@@ -29,7 +26,7 @@ extension AgentChatSession {
             candidate = project
             let firstOffer = turn.offers.count
             if let proposal = result.proposal {
-                let change = try apply(proposal, result: result, basis: basis, to: candidate, turn: &turn, revision: revision)
+                let change = try apply(proposal, result: result, to: candidate, turn: &turn, revision: revision)
                 candidate = change.project
                 run.claims += change.revised
             }
@@ -74,10 +71,10 @@ extension AgentChatSession {
         run.turn = turn
     }
 
-    private func apply(_ proposal: HarnessProposal, result: HarnessResult, basis: Project, to live: Project,
+    private func apply(_ proposal: HarnessProposal, result: HarnessResult, to live: Project,
                        turn: inout AgentTurn, revision: String?) throws -> (project: Project, revised: [String]) {
         let refused = Set(result.fields["refusals"]?.aiArray.compactMap { $0[ai: "timelineIndex"].aiInt } ?? [])
-        var edited = basis
+        var edited = live
         let labels = result.fields["labels"]?.aiArray ?? []
         for (index, timeline) in proposal.timelines.enumerated() where !refused.contains(index) {
             let single = try HarnessProposal(timeline: timeline, project: edited)
@@ -103,7 +100,7 @@ extension AgentChatSession {
         }
         if mode == .claude { turn.wasKept = true }
         guard let revision else { return (edited, []) }
-        guard edited != basis else { return (live, []) }
+        guard edited != live else { return (live, []) }
         let revised = try AgentTurns.revise(live, proposed: edited, turnId: revision, revisionId: turn.id,
                                             changeId: "\(revision)-\(turn.id)", label: labels.first?.aiString ?? proposal.timeline.reason,
                                             undoName: "Revise agent edit")

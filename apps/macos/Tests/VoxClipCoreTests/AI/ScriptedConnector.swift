@@ -6,7 +6,7 @@ actor ScriptedConnector: LLMConnector {
 
     nonisolated let id: ConnectorID
     nonisolated let authMethod: String?
-    private let script: [Reply]
+    private var script: [Reply]
     private(set) var requests: [LLMRequest] = []
 
     init(id: ConnectorID = .claudeCode, authMethod: String? = "plan", script: [Reply]) {
@@ -19,6 +19,10 @@ actor ScriptedConnector: LLMConnector {
         self.init(id: id, authMethod: authMethod, script: replies.map { reply in
             { _, model in RawCompletion(object: reply, model: model, stop: .complete) }
         })
+    }
+
+    func append(_ reply: JSONValue) {
+        script.append { _, model in RawCompletion(object: reply, model: model, stop: .complete) }
     }
 
     func status() -> ConnectorStatus { .ready }

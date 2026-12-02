@@ -13,6 +13,39 @@ import Testing
                                     model: "fixture", stepBudget: budget)
     }
 
+    @Test func revisesFivePartOpeningOnTheSamePendingClip() async throws {
+        func parts(_ starts: [Int]) -> JSONValue {
+            .array(starts.map { .object(["startWord": .number(Double($0)), "endWord": .number(Double($0))]) })
+        }
+        func proposal(_ args: [String: JSONValue]) -> JSONValue {
+            .object(["tool": .string("propose_timeline"), "args": .object(args)])
+        }
+        let connector = ScriptedConnector(replies: [reply("Here is the cut.", calls: [proposal([
+            "newClip": .object(["kind": .string("story"), "title": .string("Five parts")]),
+            "parts": parts([14, 9, 11, 13, 16]), "reason": .string("Start on the result.")
+        ])])])
+        let session = try session(connector)
+        let originalClips = session.project.edits.clips
+        await session.send(.init(text: "Make one X clip from the best parts"))
+        let original = try #require(session.project.agentThread?.turns.last)
+        let clip = try #require(session.project.edits.clips.first { !originalClips.contains($0) })
+        let correctedParts = parts([15, 9, 11, 13, 16])
+        await connector.append(reply("Changed the opening.", calls: [proposal([
+            "clipId": .string(clip.id), "revises": .string(original.id), "parts": correctedParts,
+            "reason": .string("Use the other opening.")
+        ])]))
+        await session.send(.init(text: "Use the other opening instead"))
+        let thread = try #require(session.project.agentThread)
+        try #require(thread.turns.last?.steps.first?.ok == true)
+        #expect(thread.turns.filter(\.isPending).map(\.id) == [original.id])
+        let revised = try #require(session.project.edits.clips.first { $0.id == clip.id })
+        #expect(revised.parts?.count == 5)
+        #expect(revised.parts?.dropFirst().map(\.startWordId) == clip.parts?.dropFirst().map(\.startWordId))
+        #expect(revised.parts?.first?.startWordId != clip.parts?.first?.startWordId)
+        let undo = try AgentTurns.planUndo(session.project, turnId: original.id)
+        #expect(try AgentTurns.undo(session.project, plan: undo).edits.clips == originalClips)
+    }
+
     @Test(arguments: [false, true]) func checksBeforeDone(explicit: Bool) async throws {
         let vectors = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/agent-chat/check-cases.json"))
         let empty = try #require(vectors[ai: "cases"].aiArray.first { $0[ai: "id"].aiString == "empty" })
