@@ -23,6 +23,8 @@ output is missing or has drifted. The generator owns
 `apps/macos/Resources/Assets.xcassets`, which `bundle.sh` compiles whole: any
 other file there is drift for `check`, and `generate` removes it. There are no
 timestamps or host-dependent paths in the outputs.
+The manually authored Home artwork lives in `apps/macos/Resources/HomeArt.xcassets`;
+the bundle compiles both catalogs together, but token generation doesn't touch the artwork.
 
 - Colour `color.text.primary` becomes `Color.vcTextPrimary` and
   `VcTextPrimaryBrush`. Swift colours use dynamic NSColor providers; XAML has

@@ -2466,6 +2466,20 @@ The macOS DEBUG scene audit captures `chat-frame-1` through `chat-frame-6`; the 
 
 Home is the sidebar's first row, in the main window. It is never a separate window. While Home is selected the window title is "VoxClip" (macOS) and the open project, if any, keeps its sidebar section (rows only, no action footer).
 
+### Start screen: From Take to Clip
+
+On macOS and Windows, when no project is open and no card import is staged, Home says “Drop a video. Get a postable clip.” and “Claude chooses the format. You keep control of the cut.” Open Project… and the primary Import Video… (⌘O on Mac, Ctrl+O on Windows) sit beside the heading. On Windows, the secondary Import folder… action sits with them. While an import runs, the actions stay visible but disabled below “Importing video…” and Cancel. On Windows this row covers reading the source and saving the new project.
+
+A fictional desk interview appears as a full 16:9 take beside a postable 9:16 clip from the same take. The source shows a crop guide, “Drop your video here,” and “Drop a video or folder” followed by the supported formats: “MOV, MP4, M4V” on Mac, “MP4, MOV, M4V, MKV, WEBM” on Windows. The clip shows a face-following crop, bold captions and the selected Story format alongside Showreel and Single stretch. On Windows, the result panel can grow beyond the source image's height to fit larger text. At narrower widths the cards stack in the same order.
+
+The next row says “Claude does it all” and “In Claude mode, Claude picks the structure and makes the first cut. Review it before you post.” It says “Connect to enable” until the selected connector is ready, then “Connected.” On Windows, returning to Home rereads the cached status without probing the connector. The AI setup or sign-in row below the tools gives the action, with or without recent projects. The six editor tools stay visible and say why they are unavailable, including Timeline agent chat marked “Coming · not available yet.” Media and edits stay on this Mac or PC.
+
+Recent projects counts the recent-project list as “N projects on this Mac” or “N projects on this PC” (“On this Mac” or “On this PC” when empty). It shows up to four tiles after filtering by title and sorting, most recently opened first by default. On Windows, the matches and order update as project titles load. While “Importing video…” is shown, the tiles stay visible but cannot open a project, including through Open and Locate…. Other Home states keep the full matching list, and the Explorer is not capped to four. If there are no recent projects, the start screen says “No recent projects yet” and “Projects you make or open will appear here.” An Open Project… button is also available in this row.
+
+A video or folder can still be dropped anywhere in the window. Drag-over highlights the source card and shows “Drop your source video” and “Import the take” followed by the supported formats. It scrolls the card into view. On Windows, while a video import is running, drag-over rejects the drop and the progress row says “Importing video… Wait or cancel before dropping another video or folder.” Cancel stays visible, and the extra message clears when the drag ends. Folder selection opens “Pick recordings” in Home with Copy and open, Open in place, and Cancel. No recordings are imported until a selection is confirmed. The whole-window overlay still applies in the editor and other Home states.
+
+### Other Home layouts
+
 ```text
 ┌ sidebar ──────────────┐  VoxClip                                                        (⌕ Search projects)
 │ ⌂ Home   (selected)   │ ┌ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ─ ┐
@@ -2486,7 +2500,7 @@ Home is the sidebar's first row, in the main window. It is never a separate wind
 - **Windows:** an `AutoSuggestBox` "Search projects" on the trailing side of the "Recent projects" header row.
 - It filters by title. With no results: "No projects match “{query}”."
 
-**Drop bar** (shown once any project exists).
+**Drop bar** (when a project is open or a card import is staged).
 
 - **Box:** 64 high, on `bg.sunken`, with a 1.5 px dashed `line.strong` border (6 on, 4 off; 3.49:1 dark, 3.12:1 light). Radius 14 (macOS) or 10 (Windows).
 - **Contents:** an import glyph, then "Drop a talking-head video, or", then **Import Video…** and **Open Project…**.
@@ -2494,7 +2508,7 @@ Home is the sidebar's first row, in the main window. It is never a separate wind
   - **Open Project…** is macOS `.bordered` large, or a standard Windows button.
   - On the trailing side, in 11 or 12 `text.secondary`: a lock glyph and "MOV, MP4, M4V · stays on this Mac" (Windows: "MP4, MOV, M4V, MKV, WEBM · stays on this PC").
 
-**Whole-window drop target.**
+**Whole-window drop target** (except for the Mac start screen's inset above).
 
 - Dragging a file over the window anywhere, Home or editor, shows an `overlay.drop` fill with a 2 px dashed `overlay.dropBorder` border, radius 14, inset 12. Inside: a download glyph, "Drop to transcribe" (17/600 or 20/28), and a line in `text.secondary`:
   - macOS: "One video at a time · MOV, MP4, M4V";
@@ -2502,13 +2516,13 @@ Home is the sidebar's first row, in the main window. It is never a separate wind
 - With a project open, the line reads "{project} is saved first."
 - Unsupported types show "VoxClip can't open {ext} files on {Mac/PC} yet…" (§13) on drop.
 
-**First run (empty library).** The drop bar becomes a 212-high hero (232 on Windows), dashed the same way, holding:
+**Windows first run (empty library).** The drop bar becomes a 232-high hero, dashed the same way, holding:
 
 - a glyph;
-- "Drop a talking-head video" (22 Title1, or Windows 20/28 semibold);
+- "Drop a talking-head video" (20/28 semibold);
 - "VoxClip transcribes it so you can cut by words, make clips and add captions." in `text.secondary`;
 - **Import Video…** and **Open Project…**;
-- the footnote "🔒 {types} · Media and edits stay on this {Mac/PC}.".
+- the footnote "🔒 {types} · Media and edits stay on this PC.".
 
 There is no Recent header and no grid.
 
