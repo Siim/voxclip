@@ -1060,7 +1060,7 @@ struct EditorShellState: Equatable {
         // Its title and reasons come from the project, which only projectRevision makes observable.
         _ = model.projectRevision
         let title = model.exportTitle
-        let reason = model.exportBlockers(model.exportEntryTargets).first?.reason ?? model.exportUnavailable
+        let reason = model.exportEntryBlockers.first?.reason ?? model.exportUnavailable
         export.exportTitle = title
         export.isEnabled = model.pendingExportLine != nil ? model.capabilities.writable && !model.document.demo : reason == nil && model.canExport
         export.setAccessibilityLabel(model.exportAccessibleName(title, targets: model.activeClip.map { [.clip($0.id)] } ?? [.fullEdit]))

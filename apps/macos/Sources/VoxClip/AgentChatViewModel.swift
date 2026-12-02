@@ -146,15 +146,18 @@ import VoxClipCore
 
     var spendCap: Decimal? {
         if let cap = editor.claudeMode.budget?.cap { return cap }
-        guard mode == .claude || editor.app.settings.values[ClipsMode.capKey] != nil else { return nil }
         return Decimal(editor.clipsAutopilot.capUSD)
     }
     var capLeft: Decimal? {
         if let remaining = editor.claudeMode.budget?.remaining { return remaining }
         guard let spendCap else { return nil }
-        let spent = turns.flatMap(\.offers).filter { $0.state == .bought }
-            .compactMap { Decimal(string: $0.quoteUSD) }.reduce(Decimal(0), +)
+        let spent = turns.flatMap(\.events).compactMap(Self.purchaseAmount).reduce(Decimal(0), +)
         return max(0, spendCap - spent)
+    }
+
+    nonisolated static func purchaseAmount(_ event: AgentTurn.Event) -> Decimal? {
+        guard event.kind == .bought, let separator = event.undoName.lastIndex(of: "$") else { return nil }
+        return Decimal(string: String(event.undoName[event.undoName.index(after: separator)...]), locale: Locale(identifier: "en_US_POSIX"))
     }
 
     func setUp(_ connector: ConnectorID) {
@@ -324,7 +327,12 @@ import VoxClipCore
 
     func stop() { session?.stop() }
 
-    func respond(_ approval: AgentChatApproval, allow: Bool) async { await session?.respond(to: approval, allow: allow) }
+    func respond(_ approval: AgentChatApproval, allow: Bool) async {
+        guard let session else { return }
+        if allow { sending += 1 }
+        defer { if allow { sending -= 1 } }
+        await session.respond(to: approval, allow: allow)
+    }
 
     func setMode(_ mode: AgentThread.Mode) {
         guard optionReason == nil, self.mode != mode else { return }
@@ -335,7 +343,7 @@ import VoxClipCore
     }
 
     func selectProvider(_ provider: ProviderChoice) {
-        guard providerReason(provider) == nil, Self.supports(provider) else { return }
+        guard provider.id != self.provider?.id, providerReason(provider) == nil, Self.supports(provider) else { return }
         selectedProviderID = provider.id
         sessionKey = nil
         status = .idle
@@ -408,6 +416,15 @@ import VoxClipCore
     }
     func redo(_ id: String, change changeID: String) {
         change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID) }
+    }
+
+    func redoReason(_ id: String, change changeID: String) -> String? {
+        if isRunning { return "Stop the running turn to change this proposal." }
+        guard editor.capabilities.edit else { return "This project can't be edited." }
+        do { _ = try AgentTurns.redo(editor.project, turnId: id, changeId: changeID); return nil }
+        catch AgentTurns.Refusal.conflict { return "You changed this since undoing it. Redo would replace your change." }
+        catch AgentTurns.Refusal.unavailable(let reason) { return reason }
+        catch { return "This change can't be redone from the chat." }
     }
 
     func undoReason(_ id: String, change: String? = nil) -> String? {
@@ -500,29 +517,61 @@ import VoxClipCore
         if editor.exporting { return "An export is already running." }
         guard let target = proposalExportTarget else { return "The export needs one clip." }
         if let blocker = editor.exportBlockers([target], aspects: Self.proposalExportAspects).first { return blocker.reason }
-        guard exportTurn?.check?.ok == true else { return "The clip must pass the self-check before export." }
         guard editor.canExportTargets([target]), editor.mediaExportable else { return editor.exportUnavailable ?? "This clip can't be exported yet." }
         return nil
     }
 
     func exportProposal() {
-        guard proposalExportReason == nil, let target = proposalExportTarget else { return }
+        guard exportTurn != nil, proposalExportReason == nil, let target = proposalExportTarget else { return }
         let count = pendingCount
         editor.beginExport(targets: [target], folder: editor.exportPanelFolder, aspects: Self.proposalExportAspects)
         if count > 0, pendingCount == 0 { editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").") }
     }
 
     func play(_ change: AgentChange?, in shell: WorkspaceShell) {
-        let clip = change.flatMap(clip(for:)) ?? editor.activeClip
+        let clip = change.flatMap(previewClip(for:)) ?? editor.activeClip
         if let clip { shell.choose(.clip(clip.id), byClick: false) }
         guard let timeline = editor.renderTimeline else { return }
-        let first = clip?.parts?.first?.startWordId ?? clip?.startWordId
-        let source = first.flatMap(editor.index).map { max(0, editor.words[$0].start - 1.25) } ?? editor.sourceTime
-        let end = (clip?.endWordId).flatMap(editor.index).map { editor.words[$0].end } ?? editor.sourceDuration
-        editor.seekPreview(edited: timeline.mapTime(source), source: source, on: timeline, stop: timeline.mapEndTime(end), play: true)
+        let affected = change.flatMap { affectedTime(for: $0, on: timeline) } ?? 0
+        let start = max(0, affected - 1.25)
+        editor.seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: timeline.duration, play: true)
+    }
+
+    private func previewClip(for change: AgentChange) -> ClipRange? {
+        if let clip = clip(for: change) { return clip }
+        let project = editor.project
+        let id = project.clipEffects.first { change.touches("/clipEffects", id: $0.id) }?.clipId
+            ?? project.motionCues.first { change.touches("/motionCues", id: $0.id) }?.clipID
+            ?? project.music.first { change.touches("/music", id: $0.id) }?.clipId
+        return project.edits.clips.first { $0.id == id }
+    }
+
+    private func affectedTime(for change: AgentChange, on timeline: RenderTimeline) -> Double? {
+        let wordIDs = change.changedIDs(at: "/edits/cutWordIds").union(change.changedCorrectionIDs)
+        let pauseIDs = change.changedIDs(at: "/edits/cutPauseIds")
+        let wordTimes = wordIDs.compactMap(editor.index).map { editor.words[$0].start }
+        let pauseTimes = editor.pauses.filter { pauseIDs.contains($0.id) }.map(\.start)
+        var candidates = (wordTimes + pauseTimes).map(timeline.mapTime)
+        if let plan = editor.plan {
+            let scope = editor.itemEditScope
+            let project = editor.project
+            let items = TimelineItems.layout(project: project, plan: plan, scope: scope, axis: .edited).items
+            let itemStarts = items.filter { change.touchesItem($0.id, scope: scope, project: project) }
+                .compactMap { $0.editedIntervals.first?.start }
+            let base = RenderTimeline.legacy(plan)
+            candidates += itemStarts.map { base.seekTime($0, on: timeline) }
+        }
+        return candidates.min()
     }
 
     func follow(_ link: AgentTurn.Link, in shell: WorkspaceShell) {
+        if link.panel == "rewrite" {
+            guard let session = editor.openRewrite, session.isOpen,
+                  editor.setScope(session.project.edits.activeClipId) else { return }
+            if !shell.viewerShown { shell.toggleViewer() }
+            shell.choosePanelJob(session.task.job, for: editor)
+            return
+        }
         let clip = link.target.flatMap { id in
             editor.project.edits.clips.first { $0.id == id || $0.parts?.contains(where: { $0.id == id }) == true }
         }
@@ -548,7 +597,6 @@ import VoxClipCore
         switch link.panel {
         case "captions": shell.choosePanelJob(.captions, for: editor)
         case "music": shell.showMusic(for: editor)
-        case "rewrite": editor.runRewrite(scope: clip.map { .clip($0.id) })
         case "export": editor.presentExport(clipIDs: clip.map { [$0.id] })
         case "settingsAI": openVoxClipSettings(pane: "ai")
         case "outline": shell.layout.explorerVisible = true
@@ -598,12 +646,52 @@ import VoxClipCore
             shell.showMusic(for: editor)
             musicOffer = offer
             editor.musicPanel.priceGeneration(model: editor)
-        case .revoice, .lipSync: editor.openWholeClipVoice(whole: offer.kind == .revoice, clipID: clip.id)
+        case .revoice, .lipSync: openVoiceOffer(offer, clip: clip, in: shell)
         case .illustration:
             editor.selectedWordIDs = Set(offer.words ?? [clip.startWordId, clip.endWordId])
-            editor.openGeneratedIllustrationReview()
-        case .makeItPostable: editor.makeItPostable(clip.id)
+            editor.openGeneratedIllustrationReview(offerID: offer.id)
+        case .makeItPostable:
+            guard turns.lazy.flatMap(\.offers).first(where: { $0.id == offer.id }) == offer,
+                  let quote = Decimal(string: offer.quoteUSD), quote >= 0,
+                  let left = capLeft, quote <= left + (allowedTopUps[offer.id] ?? 0) else { return }
+            editor.launchMakeIt(clip.id, beginsGroup: true, approvedCap: quote) { [weak self] run in
+                guard run.spent > 0 else { return }
+                let music = run.paidMusic.last(where: { $0.source == .generated })
+                self?.recordPurchase(offerID: offer.id, assetID: music?.id ?? run.clipID, title: offer.label, usd: run.spent)
+            }
         }
+    }
+
+    private func openVoiceOffer(_ offer: AgentTurn.Offer, clip: ClipRange, in shell: WorkspaceShell) {
+        let wordIDs = Set(offer.words ?? [])
+        let positions = wordIDs.compactMap(editor.index)
+        guard positions.count == wordIDs.count, let first = positions.min(), let last = positions.max(),
+              clip.playPartIndices(in: editor.words)?.contains(where: { $0.contains(first) && $0.contains(last) }) == true,
+              Set(editor.words[first...last].filter { $0.kind == .word }.map(\.id)) == wordIDs else {
+            editor.announce("Choose a continuous selection of words in the clip to open Rewrite.")
+            return
+        }
+        let scope = RewriteScope.selection(first...last)
+        if let reason = editor.storyRewriteReason(for: scope) { editor.announce(reason); return }
+        if let open = editor.openRewrite, open.asksBeforeClosing || open.hasUnusedPaidWork {
+            editor.announce("Finish the current Rewrite before opening this offer.")
+            return
+        }
+        guard !editor.transcription.isRunning else { return }
+        let envelope = editor.waveform.map { AudioEnvelope(sampleRate: Double(editor.project.media.source.audio?.sampleRate ?? 48_000), levels: $0.fine) }
+        let session = RewriteSession(editor: editor, scope: scope, envelope: envelope, connector: nil, forClipID: clip.id)
+        let reply = offer.brief ?? session.source.filter { $0.kind == .word }.map(\.text).joined(separator: " ")
+        guard (try? session.receivePassage(reply)) != nil, editor.closeRewrite(returnFocus: false) else { return }
+        editor.selectedWordIDs = wordIDs
+        session.onChatPurchase = { [weak self] assetID, usd in
+            self?.recordPurchase(offerID: offer.id, assetID: assetID, title: offer.label, usd: usd, continuing: true)
+        }
+        editor.openRewrite = session
+        session.showReplyInTranscript()
+        session.showProposal()
+        if !shell.viewerShown { shell.toggleViewer() }
+        shell.choosePanelJob(.rewrite, for: editor)
+        editor.transcriptRevision += 1
     }
 
     func musicQuoteReason(_ candidate: MusicCandidate) -> String? {
@@ -622,15 +710,22 @@ import VoxClipCore
     }
 
     func recordMusicPurchase(_ candidate: MusicCandidate, asset: ProjectMusic) {
-        guard candidate.source == .generated, let offer = matchingMusicOffer, let price = candidate.estimate?.usd,
-              var thread = editor.project.agentThread, let index = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offer.id }) }),
-              let offerIndex = thread.turns[index].offers.firstIndex(where: { $0.id == offer.id && $0.state == .offered }) else { return }
-        thread.turns[index].offers[offerIndex].state = .bought
-        thread.turns[index].offers[offerIndex].assetId = asset.id
-        thread.turns[index].events.append(.init(kind: .bought, undoName: EditorModel.makeItDollars(price), target: asset.title, at: Date()))
-        let extra = allowedTopUps.removeValue(forKey: offer.id) ?? 0
-        editor.claudeMode.budget?.charge(max(0, price - extra))
+        guard candidate.source == .generated, let offer = matchingMusicOffer, let price = candidate.estimate?.usd else { return }
         musicOffer = nil
+        recordPurchase(offerID: offer.id, assetID: asset.id, title: asset.title, usd: price)
+    }
+
+    func recordPurchase(offerID: String, assetID: String, title: String, usd: Decimal, continuing: Bool = false) {
+        guard var thread = editor.project.agentThread,
+              let index = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
+              let offerIndex = thread.turns[index].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || continuing && $0.state == .bought) }) else { return }
+        thread.turns[index].offers[offerIndex].state = .bought
+        thread.turns[index].offers[offerIndex].assetId = assetID
+        thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue, target: title, at: Date()))
+        let extra = allowedTopUps[offerID] ?? 0
+        let usedExtra = min(extra, max(0, usd - (capLeft ?? 0)))
+        editor.claudeMode.budget?.charge(usd - usedExtra)
+        allowedTopUps[offerID] = continuing && extra > usedExtra ? extra - usedExtra : nil
         var project = editor.project
         project.agentThread = thread
         update(project, name: "Record chat purchase")

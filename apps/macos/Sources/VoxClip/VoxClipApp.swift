@@ -665,9 +665,9 @@ import VoxClipCore
             }
         }
         if item.action == #selector(exportProject(_:)) {
-            item.title = editor?.pendingExportTitle() ?? "Export…"
+            item.title = editor.flatMap { $0.pendingExportTitle($0.exportEntryAspects) } ?? "Export…"
             if let editor, let line = editor.pendingExportLine {
-                item.toolTip = editor.exportBlockers(editor.exportEntryTargets).first?.reason ?? editor.exportUnavailable ?? line
+                item.toolTip = editor.exportEntryBlockers.first?.reason ?? editor.exportUnavailable ?? line
                 return editor.capabilities.writable && !editor.document.demo
             }
             item.toolTip = editor?.exportUnavailable

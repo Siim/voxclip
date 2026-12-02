@@ -209,7 +209,9 @@ import VoxClipMedia
             .onDisappear { job.timelinePreparation = nil }
     }
     private var footer: some View {
-        let blockers = model.exportBlockers(targets)
+        let approval = publishOffer.approval
+        let aspects = approval == nil ? model.exportEntryAspects : nil
+        let blockers = model.exportBlockers(targets, aspects: aspects)
         let reason = blockers.first?.reason ?? model.exportRecordingReason(targets)
             ?? (model.pendingExportLine != nil && !model.canExportTargets(targets) ? model.exportUnavailable ?? "Choose clips to export." : nil)
         return VStack(alignment: .leading, spacing: 8) {
@@ -226,9 +228,8 @@ import VoxClipMedia
                 if let line = model.pendingExportLine {
                     Text(line).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                let approval = publishOffer.approval
-                let title = model.exportPrimaryTitle(targets, publish: approval)
-                Button { model.beginExport(targets: targets, folder: folder, publish: approval) } label: { Text(title).frame(maxWidth: .infinity) }
+                let title = model.exportPrimaryTitle(targets, aspects: aspects, publish: approval)
+                Button { model.beginExport(targets: targets, folder: folder, aspects: aspects, publish: approval) } label: { Text(title).frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent)
                     .accessibilityLabel(model.exportAccessibleName(title, targets: targets))
                     .accessibilityIdentifier("voxclip.export.primary").disabled(!model.canExportTargets(targets) || !blockers.isEmpty)
@@ -483,7 +484,8 @@ extension EditorModel {
                         try app.exportLedger.record(ExportRecord(projectID: shaped.id, targetID: ExportLedger.targetID(target), exportedAt: Date(),
                             planFingerprint: fingerprint, styleId: shaped.captionSettings(forClip: ExportLedger.clipID(target)).styleId, aspect: shaped.export.aspect, outputPath: result.outputURL.path,
                             targetName: targetName, durationSeconds: result.durationSeconds, width: result.width, height: result.height,
-                            byteSize: (try? result.outputURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init)))
+                            byteSize: (try? result.outputURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(Int64.init),
+                            planFingerprintVersion: ExportFingerprint.version(for: shaped)))
                         attempt = nil
                         activeExportKey = nil
                         if checkExports, let clipID, FileManager.default.fileExists(atPath: result.outputURL.path) {
@@ -617,7 +619,7 @@ extension EditorModel {
         return [project.export.aspect]
     }
 
-    func pendingExportTitle(_ aspects: [AspectRatio]? = nil, posting: Bool = false) -> String? {
+    func pendingExportTitle(_ aspects: [AspectRatio]?, posting: Bool = false) -> String? {
         guard pendingExportLine != nil else { return nil }
         let labels = exportShapes(aspects).map { $0 == .source ? "Original" : $0.rawValue }
         let action = posting ? "Keep All, Export & post" : "Keep All and Export"
@@ -628,16 +630,20 @@ extension EditorModel {
         exportJob.folderOverride ?? ExportSelection.folder(project.export.folder ?? app.string("export.folder", fallback: "~/Movies/VoxClip"))
     }
 
+    var exportEntryAspects: [AspectRatio]? { pendingExportLine == nil ? nil : AgentChatViewModel.proposalExportAspects }
+
     var exportEntryTargets: [ExportTarget] {
         let ids = activeClip.map { [$0.id] } ?? []
         if exportJob.isOpen, exportJob.requestedIDs == ids { return exportTargets(exportJob.scope, requestedIDs: ids) }
         return [activeExportTarget]
     }
 
+    var exportEntryBlockers: [ExportBlocker] { exportBlockers(exportEntryTargets, aspects: exportEntryAspects) }
+
     func activateExportEntry() {
         presentExport()
-        guard pendingExportLine != nil, exportJob.isOpen else { return }
-        beginExport(targets: exportTargets(exportJob.scope, requestedIDs: exportJob.requestedIDs), folder: exportPanelFolder)
+        guard let aspects = exportEntryAspects, exportJob.isOpen else { return }
+        beginExport(targets: exportEntryTargets, folder: exportPanelFolder, aspects: aspects)
     }
 
     func exportBlockers(_ targets: [ExportTarget], aspects: [AspectRatio]? = nil) -> [ExportBlocker] {

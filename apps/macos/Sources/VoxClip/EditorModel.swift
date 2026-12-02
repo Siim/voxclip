@@ -889,7 +889,7 @@ struct EditorRenderSnapshot {
         return "\(durationLabel(source)) source · \(cutWords) cut in \(places) · \(cutPauses) cut"
     }
     /// "Export Video…" for the full take, "Export Clip…" for a clip (design §3.5).
-    var exportTitle: String { pendingExportTitle() ?? (activeClip == nil ? "Export Video…" : "Export Clip…") }
+    var exportTitle: String { pendingExportTitle(exportEntryAspects) ?? (activeClip == nil ? "Export Video…" : "Export Clip…") }
     var activeExportTarget: ExportTarget { activeClip.map { .clip($0.id) } ?? .fullEdit }
     /// The video is there to export: not a demo, found and readable (design §5.4.4).
     var mediaExportable: Bool { !exportBlockedAsDemo && mediaUsable }

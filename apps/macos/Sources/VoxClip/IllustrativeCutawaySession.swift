@@ -6,11 +6,12 @@ struct IllustrativeCutawayReviewRequest {
     let id = UUID()
     let snapshot: ContextDemoEditorSnapshot
     let clipID: String?
+    var offerID: String? = nil
 }
 
 extension EditorModel {
-    func openGeneratedIllustrationReview() {
-        let request = IllustrativeCutawayReviewRequest(snapshot: contextDemoSnapshot(), clipID: activeClip?.id)
+    func openGeneratedIllustrationReview(offerID: String? = nil) {
+        let request = IllustrativeCutawayReviewRequest(snapshot: contextDemoSnapshot(), clipID: activeClip?.id, offerID: offerID)
         openContextDemoJob()
         contextDemoSession?.illustrationReviewRequest = request
     }
@@ -33,6 +34,7 @@ extension EditorModel {
         let snapshot: ContextDemoEditorSnapshot
         let clipID: String?
         let document: ContextDemoDocument
+        let offerID: String?
     }
 
     @ObservationIgnored private weak var model: EditorModel?
@@ -69,7 +71,7 @@ extension EditorModel {
             if let expected, expected.clipID != model.activeClip?.id || !model.contextDemoIsCurrent(expected.snapshot) {
                 throw IllustrativeCutawayIssue.stale
             }
-            let next = try makeReview(model)
+            let next = try makeReview(model, offerID: expected?.offerID)
             review = next
             prompt = next.selection.suggestedPrompt
         } catch { report(error, fallback: .stale) }
@@ -123,6 +125,9 @@ extension EditorModel {
                 source: TimeRange(start: 0, end: review.selection.duration), editedStartSeconds: review.selection.start)
             let next = try review.document.placing(asset: draft.asset, placement: placement, expectedRevision: review.document.revision)
             guard try model.commitContextDemoDocument(next, expected: review.snapshot, name: "Apply generated illustration") else { return false }
+            if let offerID = review.offerID {
+                model.agentChat.recordPurchase(offerID: offerID, assetID: draft.asset.id, title: "Illustration", usd: 0)
+            }
             self.draft = nil
             reset()
             message = "Illustration applied. Your narration is unchanged. Undo removes the placement."
@@ -175,7 +180,7 @@ extension EditorModel {
 
     private var isCurrent: Bool { review.map(modelIsCurrent) ?? false }
 
-    private func makeReview(_ model: EditorModel) throws -> Review {
+    private func makeReview(_ model: EditorModel, offerID: String? = nil) throws -> Review {
         let snapshot = model.contextDemoSnapshot()
         guard (1...30).contains(snapshot.selectedWordIDs.count), snapshot.selectedPauseIDs.isEmpty else {
             throw IllustrativeCutawayIssue.selection
@@ -191,7 +196,7 @@ extension EditorModel {
         let clipID = model.activeClip?.id
         let selection = try IllustrativeCutawaySelection.matching(project: snapshot.project, clipID: clipID,
             selected: snapshot.selectedWordIDs, timeline: timeline, document: document)
-        return Review(selection: selection, snapshot: snapshot, clipID: clipID, document: document)
+        return Review(selection: selection, snapshot: snapshot, clipID: clipID, document: document, offerID: offerID)
     }
 
     private func modelIsCurrent(_ review: Review) -> Bool {

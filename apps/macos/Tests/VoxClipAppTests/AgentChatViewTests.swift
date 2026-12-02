@@ -3,6 +3,7 @@ import Foundation
 import SwiftUI
 import Testing
 @testable import VoxClipCore
+@testable import VoxClipMedia
 import VoxClipTestSupport
 @testable import VoxClip
 
@@ -39,6 +40,31 @@ import VoxClipTestSupport
 
     private func reply(_ calls: [JSONValue], done: Bool = true) -> JSONValue {
         .object(["say": .string("Here is the cut."), "calls": .array(calls), "done": .bool(done)])
+    }
+
+    @Test(arguments: [false, true])
+    func legacyMultiRecordingExportStaysCurrent(withAgentThread: Bool) throws {
+        let editor = try open(withThreeTakes: true)
+        defer { editor.close() }
+        var fixture = editor.project
+        if withAgentThread { fixture.agentThread = .init(id: "thread") }
+        try #require(ProjectClock.build(fixture).regions.count > 1)
+        editor.replace(fixture, name: "Fixture export project")
+        let target = ExportTarget.fullEdit
+        let legacy = "00769807358ed0b3edb672c365aabeca8d976b6b1b7ddd0133e8b0e4b5d71b39"
+        try editor.app.exportLedger.record(.init(projectID: fixture.id, targetID: ExportLedger.targetID(target),
+            exportedAt: Date(), planFingerprint: legacy, styleId: fixture.captions.styleId,
+            aspect: fixture.export.aspect, outputPath: ""))
+
+        #expect(editor.exportRowStatus(target: target) == .exported)
+        if !withAgentThread {
+            let current = try ExportFingerprint.value(editor.project, target: target)
+            #expect(current == legacy)
+        }
+
+        fixture.export.quality = .high
+        editor.replace(fixture, name: "Fixture quality change")
+        #expect(editor.exportRowStatus(target: target) == .changed)
     }
 
     @Test func openingChatWithoutAnAgentLeavesTheProjectUnchanged() throws {
@@ -417,6 +443,28 @@ import VoxClipTestSupport
         #expect(editor.preview.installedTimeline == editor.renderTimeline)
     }
 
+    @Test func changePlaybackStartsBeforeTheAffectedTime() async throws {
+        let editor = try open()
+        defer { editor.close() }
+        let clip = try #require(editor.activeClip)
+        let effect = ClipEffect(id: "late-title", clipId: clip.id, kind: .title, start: 8.6, end: 9, text: "Late title", position: .center)
+        var proposed = editor.project
+        proposed.clipEffects.append(effect)
+        let change = try #require(try AgentTurns.change(from: editor.project, to: proposed, id: effect.id,
+                                                        label: "Late title", undoName: "Add title"))
+        editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
+        await editor.waitForPendingPreviewForAudit()
+        let timeline = try #require(editor.renderTimeline)
+        let expected = timeline.mapTime(effect.start) - 1.25
+        try #require(expected > 0.5)
+
+        editor.agentChat.play(change, in: WorkspaceShell(app: editor.app))
+        let deadline = ContinuousClock.now + .seconds(1)
+        while !editor.isPlaying && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(editor.isPlaying)
+        #expect(abs(editor.preview.editedTime - expected) < 0.1)
+    }
+
     @Test func undoingOneChangeLeavesTheOtherApplied() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14), proposal("Follow-up", word: 9)])]))
         defer { editor.close() }
@@ -428,8 +476,32 @@ import VoxClipTestSupport
         chat.undo(turn.id, change: change.id)
         #expect(chat.turns.last?.changes.map(\.state) == [.applied, .undone])
         #expect(editor.project.edits.clips.count == before + 1)
+        #expect(chat.redoReason(turn.id, change: change.id) == nil)
         chat.redo(turn.id, change: change.id)
         #expect(editor.project.edits.clips.count == before + 2)
+    }
+
+    @Test(arguments: [false, true]) func redoShowsWhyTheChangeCannotBeReapplied(_ pruned: Bool) async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make a clip")
+        let turn = try #require(chat.turns.last)
+        let change = try #require(turn.changes.first)
+        var clip = try #require(chat.clip(for: change))
+        chat.undo(turn.id, change: change.id)
+        var project = editor.project
+        if pruned {
+            let turnIndex = try #require(project.agentThread?.turns.firstIndex { $0.id == turn.id })
+            project.agentThread?.turns[turnIndex].changes[0].patch = []
+        } else {
+            clip.title = "Hand edit"
+            project.edits.clips.append(clip)
+        }
+        editor.replace(project, name: pruned ? "Prune checkpoint" : "Restore clip", fromAgentChat: pruned)
+
+        let expected = pruned ? AgentTurns.prunedReason : "You changed this since undoing it. Redo would replace your change."
+        #expect(chat.redoReason(turn.id, change: change.id) == expected)
     }
 
     @Test func stopLeavesAnAppliedProposalPending() async throws {
@@ -458,11 +530,14 @@ import VoxClipTestSupport
         #expect(chat.turns.last?.isPending == true)
     }
 
-    @Test func paidOfferDoesNotReachTheApprovalPathUntilClicked() async throws {
+    @Test func freshProposeThreadQuotesPaidOffersAgainstTheDefaultCap() async throws {
         let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string("generateMusic"), "target": .string("clip-2f1c"), "brief": .string("Quiet piano")])])])
         let editor = try open(connector)
         defer { editor.close() }
-        editor.app.set(ClipsMode.capKey, .number(2))
+        #expect(editor.agentChat.mode == .propose)
+        #expect(editor.app.settings.values[ClipsMode.capKey] == nil)
+        #expect(editor.agentChat.spendCap == 2)
+        #expect(editor.agentChat.capLeft == 2)
         let candidate = MusicCandidate(id: "quote", source: .generated, title: "Quiet piano", license: .generated,
             fileExtension: "wav", prompt: "Quiet piano", durationSeconds: 30,
             estimate: .init(provider: "elevenlabs", operation: "musicCompose", units: 30, unit: "second", usd: 0.01, basis: "fixture"))
@@ -521,6 +596,105 @@ import VoxClipTestSupport
         #expect(chat.disabledReason == nil)
     }
 
+    @Test func postableRunUsesTheCeilingShownInChat() async throws {
+        let clipID = "clip-2f1c"
+        let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string("makeItPostable"), "target": .string(clipID)])])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let remaining = Decimal(1) / 100
+        let budget = MakeItBudget(cap: 2, fixed: true)
+        budget.charge(2 - remaining)
+        editor.claudeMode.budget = budget
+        var services = MakeItServices.live
+        services.plan = { _, _, _, _ in throw CancellationError() }
+        let independent = try #require(editor.makeItCap(clipID: clipID))
+        #expect(independent > remaining)
+        await editor.agentChat.send("Offer to make this postable")
+        let offer = try #require(editor.agentChat.turns.last?.offers.first)
+        #expect(Decimal(string: offer.quoteUSD) == remaining)
+        editor.agentChat.openOffer(offer)
+        editor.makeIt.services = services
+        let run = try #require(editor.makeIt.active)
+        #expect(run.cap == remaining)
+        await run.task?.value
+    }
+
+    @Test func postablePurchaseRecordsTheAssetAndActualSpendInChat() async throws {
+        let clipID = "clip-2f1c"
+        let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string("makeItPostable"), "target": .string(clipID)])])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let pcm = try PCMFile(url: url, rate: 48_000, channels: 2, float: false)
+        try pcm.append(Data(count: 48_000 * 4))
+        try pcm.finish()
+        let bytes = try Data(contentsOf: url)
+        let candidate = MusicCandidate(id: "postable-music", source: .generated, title: "Calm piano", license: .generated,
+            fileExtension: "wav", prompt: "Instrumental piano", durationSeconds: 1,
+            estimate: .init(provider: "elevenlabs", operation: "musicCompose", units: 1, unit: "second", usd: 0.04, basis: "fixture"))
+        editor.musicPanel.services = MusicPanelServices(suggest: { _, _ in .init(candidates: [candidate]) },
+            fetch: { _ in bytes }, folder: { nil })
+        editor.makeIt.services = MakeItServices(plan: { request, _, _, _ in
+            guard case .clip(let range) = request.mode else { throw CancellationError() }
+            let plan = ClipAutopilotPlan(startWord: range.lowerBound, endWord: range.upperBound, title: "Ready",
+                hook: "Ready", captions: .init(styleId: "vox-bold", font: .init(family: "Roboto", weight: 900), textCase: .upper, wordsPerCaption: 3),
+                music: [.init(title: "Calm piano", mood: "calm", prompt: "Instrumental piano", reason: "Quiet", underVoiceDb: 18)],
+                musicPick: 0, postText: "Ready", score: 8, verdict: .post)
+            return .init(plans: [plan])
+        }, voice: { _, _ in .init(result: .unavailable("Not requested")) }, voiceAvailable: { _ in false })
+        await editor.agentChat.send("Offer to make this postable")
+        let offer = try #require(editor.agentChat.turns.last?.offers.first)
+        editor.agentChat.openOffer(offer)
+        let run = try #require(editor.makeIt.active)
+        await run.task?.value
+        let asset = try #require(editor.project.music.first)
+        let turn = try #require(editor.agentChat.turns.last)
+        let bought = try #require(turn.offers.first)
+        #expect(bought.state == .bought)
+        #expect(bought.assetId == asset.id)
+        #expect(editor.agentChat.offerReason(bought) != nil)
+        #expect(editor.agentChat.capLeft == Decimal(string: "1.96"))
+        #expect(turn.events.filter { $0.kind == .bought }.count == 1)
+    }
+
+    @Test(arguments: ["revoice", "lipSync"])
+    func voiceOfferOpensASeededSelectionRewrite(kind: String) async throws {
+        let wordIDs = ["w12", "w13"]
+        let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string(kind),
+            "target": .string("clip-2f1c"), "words": .array(wordIDs.map(JSONValue.string)),
+            "brief": .string("Sharper results")])])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        await editor.agentChat.send("Offer a different take")
+        let offer = try #require(editor.agentChat.turns.last?.offers.first)
+        editor.agentChat.openOffer(offer)
+        let rewrite = try #require(editor.openRewrite)
+        #expect(rewrite.source.map(\.id) == wordIDs)
+        #expect(rewrite.changes.flatMap(\.hunk.newTokens) == ["Sharper", "results"])
+        #expect(editor.app.shell.panelJob(for: editor) == .rewrite)
+        #expect(await connector.requests.count == 1)
+    }
+
+    @Test func rewriteSummaryLinkRevealsWithoutStartingAnotherRewrite() throws {
+        let editor = try open(ScriptedConnector(replies: []))
+        defer { editor.close() }
+        let lower = try #require(editor.index("w12"))
+        let session = RewriteSession(editor: editor, scope: .selection(lower...lower), envelope: nil, connector: nil)
+        editor.openRewrite = session
+        try session.receivePassage("Sharper")
+        session.showReplyInTranscript()
+        session.showProposal()
+        let proposal = try #require(editor.proposal?.id)
+        let shell = editor.app.shell
+        shell.choosePanelJob(.chat, for: editor)
+        editor.agentChat.follow(.init(panel: "rewrite", label: "Open Rewrite", target: "clip-2f1c"), in: shell)
+        #expect(editor.rewriteOpenTask == nil)
+        #expect(editor.openRewrite === session)
+        #expect(editor.proposal?.id == proposal)
+        #expect(shell.panelJob(for: editor) == .rewrite)
+    }
+
     @Test func keyApprovalIsInlineAndScopedToThisThread() async throws {
         let connector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
         let editor = try open(connector)
@@ -539,6 +713,58 @@ import VoxClipTestSupport
         await chat.send("Second approved request")
         #expect(await connector.requests.count == 2)
         #expect(chat.turns.map(\.request.text) == ["First approved request", "Second approved request"])
+    }
+
+    @Test func reselectingTheCurrentAgentKeepsKeyApproval() async throws {
+        let connector = ScriptedConnector(id: .anthropic, replies: [reply([]), reply([])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("First request")
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected inline API-key approval"); return }
+        await chat.respond(approval, allow: true)
+        let provider = try #require(chat.provider)
+
+        chat.selectProvider(provider)
+        await chat.send("Second request")
+
+        #expect(await connector.requests.count == 2)
+        #expect(chat.turns.map(\.request.text) == ["First request", "Second request"])
+    }
+
+    @Test func approvedSendLocksAgentSelectionDuringPreflight() async throws {
+        let (preflights, entered) = AsyncStream<Void>.makeStream()
+        let (releases, release) = AsyncStream<Void>.makeStream()
+        defer { entered.finish(); release.finish() }
+        release.yield()
+        let result = reply([])
+        let connector = ScriptedConnector(id: .anthropic, script: [
+            { _, model in RawCompletion(object: result, model: model, stop: .complete) }
+        ], availability: {
+            entered.yield()
+            var wait = releases.makeAsyncIterator()
+            _ = await wait.next()
+            return .ready
+        })
+        let editor = try open(connector)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let replacement = try #require(chat.providers.first { $0.id == ConnectorID.codex.rawValue })
+        var preflight = preflights.makeAsyncIterator()
+        await chat.send("First request")
+        _ = await preflight.next()
+        guard case .approvalRequired(let approval) = chat.status else { Issue.record("Expected inline API-key approval"); return }
+
+        let resumed = Task { await chat.respond(approval, allow: true) }
+        _ = await preflight.next()
+        #expect(chat.isRunning)
+        chat.selectProvider(replacement)
+        #expect(chat.provider?.id == ConnectorID.anthropic.rawValue)
+
+        release.yield()
+        await resumed.value
+        #expect(!chat.isRunning)
+        #expect(chat.turns.last?.request.text == "First request")
     }
 
     @Test func transcribingDisablesTheComposerAtTheDisplayedProgress() async throws {
