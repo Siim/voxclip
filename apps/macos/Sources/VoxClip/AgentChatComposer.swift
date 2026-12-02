@@ -84,7 +84,7 @@ import VoxClipCore
                     Button("Set Up Claude Code…") { chat.setUp(.claudeCode) }
                     Button("Set Up Codex…") { chat.setUp(.codex) }
                 }
-            } else if chat.reasonIsUnsupportedConnector {
+            } else if chat.connectorDisabledReason != nil {
                 Button("Switch to Claude Code") { chat.switchToClaudeCode() }
             }
         }.controlSize(.small)

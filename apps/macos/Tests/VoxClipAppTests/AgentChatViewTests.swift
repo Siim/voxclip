@@ -68,6 +68,27 @@ import VoxClipTestSupport
         #expect(editor.agentChat.focusRevision == 3)
     }
 
+    @Test func localConnectorKeepsAskClaudeInItsLegacyPanel() throws {
+        let editor = try open(ScriptedConnector(id: .ollama, replies: []))
+        defer { editor.close() }
+        #expect(editor.canAskClaude)
+        let word = try #require(editor.words.first)
+        editor.selectedWordIDs = [word.id]
+        editor.openAskClaudeOnSelection()
+        #expect(editor.askClaude.selection?.scope == .words(0...0))
+
+        let clip = try #require(editor.project.edits.clips.first)
+        editor.openAskClaude(clip: clip.id)
+        #expect(editor.askClaude.selection?.scope == .clip(clip.id))
+
+        #expect(editor.setTimelineRange(source: 0.1...0.28, anchor: 0.1))
+        let range = try #require(editor.timelineAskClaudeTimeRange)
+        editor.askClaudeOnTimelineRange()
+        #expect(editor.askClaude.selection?.scope == .time(range))
+        #expect(editor.app.shell.panelJob(for: editor) == .askClaude && editor.askClaude.inView)
+        #expect(editor.agentChat.attachments.isEmpty && editor.agentChat.focusRevision == 0)
+    }
+
     @Test func plainAskReplacesSelectionContextButKeepsManualAttachments() throws {
         let editor = try open()
         defer { editor.close() }

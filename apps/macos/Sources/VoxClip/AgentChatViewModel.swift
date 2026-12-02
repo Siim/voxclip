@@ -96,16 +96,22 @@ import VoxClipCore
         guard editor.capabilities.writable else {
             return "This project opened read-only, so the chat can't change it. Save a copy to edit."
         }
-        guard let provider else {
+        guard provider != nil else {
             return "Choose an AI in Settings › AI to chat. Start from a recording, the panels and Export work without one."
         }
+        if let connectorDisabledReason { return connectorDisabledReason }
+        if let transcription { return "The chat starts when \(transcription.label) is transcribed · \(transcription.percent)%." }
+        if !editor.capabilities.edit { return "Locate the recording to chat. Your edits are all here." }
+        return nil
+    }
+
+    var connectorDisabledReason: String? {
+        guard let provider else { return nil }
         guard Self.supports(provider) else {
             return "The chat needs Claude Code, Codex or an Anthropic or OpenAI key for now. Ask Claude and Find Clips still use \(editor.app.harnessModelName(provider))."
         }
         if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
         if case .unavailable(let status) = self.status { return connectorReason(status, provider: provider) }
-        if let transcription { return "The chat starts when \(transcription.label) is transcribed · \(transcription.percent)%." }
-        if !editor.capabilities.edit { return "Locate the recording to chat. Your edits are all here." }
         return nil
     }
 
@@ -149,11 +155,6 @@ import VoxClipCore
         let spent = turns.flatMap(\.offers).filter { $0.state == .bought }
             .compactMap { Decimal(string: $0.quoteUSD) }.reduce(Decimal(0), +)
         return max(0, spendCap - spent)
-    }
-
-    var reasonIsUnsupportedConnector: Bool {
-        guard let provider else { return false }
-        return !Self.supports(provider) || disabledReason != nil && transcription == nil && editor.capabilities.edit
     }
 
     func setUp(_ connector: ConnectorID) {

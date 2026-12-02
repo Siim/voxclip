@@ -88,7 +88,7 @@ extension EditorModel {
 
     /// Opens the inline field on `selection` in the right panel (no pop-up). Nothing is sent until ↵.
     func openAskClaude(_ selection: AskClaudeSelection, inChat: Bool = true, addingToChat: Bool? = nil) {
-        if inChat {
+        if inChat, agentChat.connectorDisabledReason == nil {
             let clock = ProjectClock.build(project)
             let context: AgentTurn.Context
             if case .time(let range) = selection.scope {
