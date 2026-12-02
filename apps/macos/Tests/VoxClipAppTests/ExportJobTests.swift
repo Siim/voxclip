@@ -86,6 +86,41 @@ import Testing
         #expect(blocker.fix == "Locate \(name)…")
     }
 
+    @Test(arguments: [false, true])
+    func pendingExportAndRenderAgreeOnFootageIdentity(wrongContent: Bool) async throws {
+        let shell = try await shell(exporter: RegressionExporter(), pending: 1)
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let root = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                               appropriateFor: FileManager.default.temporaryDirectory, create: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("companion.mp4")
+        let original = Data("original".utf8)
+        try original.write(to: file)
+        var fixture = editor.project
+        var companion = fixture.media.source
+        companion.absolutePath = (wrongContent ? file : root.appendingPathComponent("old/companion.mp4")).path
+        companion.relativePath = file.lastPathComponent
+        companion.sizeBytes = Int64(original.count)
+        companion.contentKey = try JSONProjectStore.contentKey(for: file)
+        if wrongContent { try Data("replaced".utf8).write(to: file) }
+        let clipID = "five-1"
+        let span = try #require(ClipControlsProject.sourceSpan(of: clipID, in: fixture))
+        fixture.media.additionalSources.append(companion)
+        fixture.media.footage.append(.init(id: "footage", clipID: clipID, kind: .bRoll, start: span.lowerBound,
+                                           end: span.lowerBound + 0.1, footage: .init(sourceKey: companion.footageKey, start: 0)))
+        editor.document.fileURL = root.appendingPathComponent("fixture.voxclip")
+        editor.replace(fixture, name: "Fixture footage")
+        let blockers = editor.exportBlockers([.clip(clipID)])
+        if wrongContent {
+            #expect(blockers.contains { $0.rule == "locate" && $0.media == companion })
+        } else {
+            #expect(blockers.isEmpty)
+            let request = try await editor.renderRequest(target: .clip(clipID))
+            #expect(request.footage.first?.url == file)
+        }
+    }
+
     private func project() throws -> Project {
         let shared = try SharedResources.locate()
         let base = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))

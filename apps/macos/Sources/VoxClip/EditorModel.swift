@@ -1998,10 +1998,20 @@ struct EditorRenderSnapshot {
         let primaryURL = recordingResolutions?[source.contentKey]?.url ?? URL(fileURLWithPath: source.absolutePath)
         let request = RenderRequest(sourceURL: primaryURL, plan: plan, captions: layout?.track ?? CaptionTrack(),
             output: output, forPreview: target == nil, captionLayout: layout, voiceLab: voiceLab)
-        return try RenderCallerInputs.prepare(request, project: project, clipID: clip?.id, dataRoot: app.locations.root.resolvingSymlinksInPath(),
+        var prepared = try RenderCallerInputs.prepare(request, project: project, clipID: clip?.id, dataRoot: app.locations.root.resolvingSymlinksInPath(),
             shared: app.shared, resolveFootageURL: { JSONProjectStore.footageURL($0, beside: request.sourceURL) },
             projectURL: document.fileURL, recordingResolutions: recordingResolutions,
             reduceMotion: snapshot.reduceMotion, isCancelled: { Task.isCancelled })
+        if project.agentThread != nil {
+            prepared.footage = try prepared.footage.map { input in
+                guard let source = project.media.additionalSources.first(where: { $0.footageKey == input.entry.footage.sourceKey }),
+                      let url = JSONProjectStore.recordingURL(source, beside: primaryURL, projectURL: document.fileURL) else {
+                    throw VoxClipError.mediaMissing(input.url.lastPathComponent)
+                }
+                return .init(entry: input.entry, url: url, expectedKey: input.expectedKey)
+            }
+        }
+        return prepared
     }
     func buildCaptions(segments: [EditSegment]?, plan: EditPlan, output: OutputSpec, forPreview: Bool,
                        project: Project, voiceLab: VoiceLabOutputPlan?,

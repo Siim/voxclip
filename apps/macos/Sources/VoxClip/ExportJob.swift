@@ -643,6 +643,7 @@ extension EditorModel {
         let clock = ProjectClock.build(project)
         let words = Dictionary(clock.words.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let sources = [project.media.source] + project.media.additionalSources
+        let primaryURL = verifiedRecordingFiles.first { $0.region.key == project.media.source.contentKey }?.url ?? sourceURL
         var blockers: [ExportBlocker] = []
         for target in targets {
             let clipID = ExportLedger.clipID(target)
@@ -654,7 +655,8 @@ extension EditorModel {
                 let region = clock.regions.first { $0.key == source.contentKey }
                 let recordingMissing = recordingIsConfirmedMissing(source.contentKey)
                 let footage = footageBySource[source.footageKey] ?? []
-                let footageMissing = !footage.isEmpty && !FileManager.default.fileExists(atPath: recordingURL(source).path)
+                let footageMissing = !footage.isEmpty &&
+                    JSONProjectStore.recordingURL(source, beside: primaryURL, projectURL: document.fileURL) == nil
                 let affectedParts = parts.enumerated().compactMap { index, part -> Int? in
                     if recordingMissing, [part.startWordId, part.endWordId].contains(where: { clock.region(of: $0)?.key == source.contentKey }) { return index + 1 }
                     if footageMissing, let start = words[part.startWordId]?.start, let end = words[part.endWordId]?.end,

@@ -2549,6 +2549,8 @@ Before keeping, the job checks the selected clips and output aspects. Notes do n
 
 On Mac, **Centre captions** resets the position used at the output size. This includes an aspect-specific position when **Original** has that aspect.
 
+For Mac projects with an agent thread, export checks and rendering look for companion footage in the same places, including beside the project file. A same-named replacement must match the original recording's content, or export asks you to locate it.
+
 Setup uses the Captions job's flat spacing, 16 pt inset, 24 pt property rows, 12 pt labels, 11 pt metadata and hairlines. Settings scroll; the footer stays visible.
 
 - **What:** This clip (number, title, duration), All N kept clips in transcript order, or Full video. The requested target is captured when the job opens. Export still uses `.fullEdit` or one `.clip(id)` per target.
