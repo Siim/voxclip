@@ -1,0 +1,99 @@
+import SwiftUI
+import VoxClipCore
+
+enum AgentPreviewMode: String, CaseIterable {
+    case before = "Before"
+    case proposed = "Proposed"
+}
+
+struct AgentPreviewScope {
+    let clipID: String?
+}
+
+extension EditorModel {
+    var hasAgentPreviewComparison: Bool {
+        _ = projectRevision
+        return project.agentThread?.turns.contains(where: \.isPending) == true
+    }
+
+    var agentPreviewMode: AgentPreviewMode { hasAgentPreviewComparison ? agentPreviewChoice : .proposed }
+
+    var agentPreviewDisabledReason: String? {
+        mediaResolved && renderTimeline != nil ? nil : "Locate the recording to compare the preview."
+    }
+
+    func setAgentPreviewMode(_ mode: AgentPreviewMode) {
+        guard hasAgentPreviewComparison, agentPreviewMode != mode else { return }
+        if mode == .before {
+            guard agentPreviewDisabledReason == nil else { return }
+            do { _ = try agentBeforeSnapshot() }
+            catch { noteAgentPreviewUnavailable(); return }
+        }
+        agentPreviewNote = nil
+        agentPreviewChoice = mode
+        schedulePreviewUpdate(mediaChanged: false)
+    }
+
+    func resetAgentPreviewMode() {
+        agentPreviewChoice = .proposed
+        agentPreviewNote = nil
+    }
+
+    func noteAgentPreviewUnavailable() {
+        agentPreviewChoice = .proposed
+        agentPreviewNote = "The earlier preview is no longer available."
+    }
+
+    func rememberAgentPreviewScopes(in next: Project) {
+        let current = Set((project.agentThread?.turns ?? []).filter(\.isPending).map(\.id))
+        let nextIDs = Set((next.agentThread?.turns ?? []).filter(\.isPending).map(\.id))
+        agentPreviewScopes = agentPreviewScopes.filter { nextIDs.contains($0.key) }
+        for id in nextIDs.subtracting(current) {
+            agentPreviewScopes[id] = AgentPreviewScope(clipID: project.edits.activeClipId)
+        }
+    }
+
+    func agentBeforeSnapshot() throws -> EditorRenderSnapshot {
+        let current = project
+        var before = current
+        let pending = (current.agentThread?.turns ?? []).filter(\.isPending)
+        for turn in pending.reversed() {
+            guard before.agentThread?.turns.first(where: { $0.id == turn.id })?.isPending == true else { continue }
+            let undo = try AgentTurns.planUndo(before, turnId: turn.id)
+            before = try AgentTurns.undo(before, plan: undo, confirmed: true)
+        }
+        let clipIDs = Set(before.edits.clips.map(\.id))
+        let originalScope = pending.first.flatMap { agentPreviewScopes[$0.id] }
+        let recovered = originalScope.map(\.clipID) ?? before.edits.activeClipId
+        let scope = current.edits.activeClipId.flatMap { clipIDs.contains($0) ? $0 : nil }
+            ?? recovered.flatMap { clipIDs.contains($0) ? $0 : nil }
+        before = before.scoped(to: scope)
+        let plan = try RenderCallerInputs.editPlan(project: before, clipID: scope)
+        guard plan.outputSamples > 0 else { throw VoxClipError.everythingCut }
+        return EditorRenderSnapshot(project: before, state: editState(in: before), plan: plan,
+                                    reduceMotion: EditorAccessibilityPolicy.system.reduceMotion)
+    }
+}
+
+@MainActor struct AgentPreviewComparison: View {
+    let model: EditorModel
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            Picker("Preview comparison", selection: Binding(get: { model.agentPreviewMode }, set: model.setAgentPreviewMode)) {
+                ForEach(AgentPreviewMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .disabled(model.agentPreviewMode == .proposed && model.agentPreviewDisabledReason != nil)
+            if let reason = model.agentPreviewDisabledReason ?? model.agentPreviewNote {
+                Text(reason).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .controlSize(.small)
+        .padding(4)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 6))
+        .padding(8)
+    }
+}

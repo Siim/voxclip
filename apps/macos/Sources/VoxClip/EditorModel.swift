@@ -144,6 +144,9 @@ struct EditorRenderSnapshot {
     /// ✦ Ask Claude's field, run and Adjust state (design.md §6.8).
     let askClaude = AskClaudeState()
     @ObservationIgnored lazy var agentChat = AgentChatViewModel(editor: self)
+    var agentPreviewChoice = AgentPreviewMode.proposed
+    var agentPreviewNote: String?
+    @ObservationIgnored var agentPreviewScopes: [String: AgentPreviewScope] = [:]
     /// The Rewrite thread's input, request and fold for the focused change (design.md §6.3 "Talk back to Claude").
     let rewriteThread = RewriteThreadState()
     /// What answers the thread; nil asks the open Rewrite's AI (`liveRewriteThreadBackend`). Tests and the smoke stand it in.
@@ -1069,6 +1072,7 @@ struct EditorRenderSnapshot {
     func refresh() {
         let project = project
         agentChat.syncProject()
+        if (agentPreviewChoice == .before || agentPreviewNote != nil), !hasAgentPreviewComparison { resetAgentPreviewMode() }
         cutEdgeOfferMemo = nil; cutEdgeChoiceMemo = nil; savedPaidRewriteScopesMemo = nil
         if let route = timelineEditor, route.projectID != project.id || route.clipID != project.edits.activeClipId {
             resetTimelineEditor()
@@ -2100,22 +2104,30 @@ struct EditorRenderSnapshot {
         let revision = previewRevision
         pendingPreviewRecordings = []
         defer { if revision == previewRevision { pendingPreviewRecordings = [] } }
-        let snapshot = renderSnapshot()
+        let baseline = project
+        let snapshot: EditorRenderSnapshot
+        if agentPreviewMode == .before {
+            do { snapshot = try agentBeforeSnapshot() }
+            catch { noteAgentPreviewUnavailable(); snapshot = renderSnapshot() }
+        } else { snapshot = renderSnapshot() }
+        let mode = agentPreviewMode
         func isCurrent() -> Bool {
-            revision == previewRevision && snapshot.project == project && !isLeaving && !Task.isCancelled
+            revision == previewRevision && baseline == project && mode == agentPreviewMode && !isLeaving && !Task.isCancelled
         }
         var preparedRequest: RenderRequest?
         while true {
             do {
-                if preparedRequest == nil { preparedRequest = try await renderRequest(snapshot: snapshot) }
+                if preparedRequest == nil { preparedRequest = try await renderRequest(snapshot: snapshot, previewBaseline: baseline) }
                 guard let request = preparedRequest, isCurrent() else { return }
-                captionPages = request.captionLayout?.pages.map(\.page) ?? []
+                if mode == .proposed { captionPages = request.captionLayout?.pages.map(\.page) ?? [] }
                 pendingPreviewRecordings = request.recordings
                 if load { try await preview.load(request) } else { try await preview.update(request) }
                 guard isCurrent() else { return }
                 guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
-                stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in
-                    (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
+                if mode == .proposed {
+                    stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in
+                        (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
+                    }
                 }
                 previewRecordingRebinding = false
                 previewError = nil

@@ -49,7 +49,10 @@ extension AgentChatViewModel {
         return editor.capabilities.edit ? nil : "This project can't be edited."
     }
 
-    var proposalUndoReason: String? { newestProposal.flatMap { undoReason($0.id) } }
+    var proposalUndoReason: String? {
+        guard editor.capabilities.edit else { return "This project can't be edited." }
+        return newestProposal.flatMap { undoReason($0.id) }
+    }
 
     func keepProposal() {
         guard let turn = newestProposal, proposalKeepReason == nil else { return }
@@ -112,8 +115,8 @@ extension AgentChatViewModel {
                         .disabled(chat.proposalKeepReason != nil)
                     Button("Undo") { chat.undoProposal() }.disabled(chat.proposalUndoReason != nil)
                 }.frame(minHeight: 26)
-                ForEach([bar.previousReason, bar.nextReason, chat.proposalKeepReason, chat.proposalUndoReason]
-                    .compactMap { $0 }, id: \.self) { reason in
+                ForEach(Set([bar.previousReason, bar.nextReason, chat.proposalKeepReason, chat.proposalUndoReason]
+                    .compactMap { $0 }).sorted(), id: \.self) { reason in
                     Text(reason).foregroundStyle(.secondary)
                 }
                 if let plan = chat.undoConfirmation, let turn = chat.turns.last(where: \.isPending), plan.turnId == turn.id {

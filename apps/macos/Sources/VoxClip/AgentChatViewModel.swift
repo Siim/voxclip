@@ -289,11 +289,12 @@ import VoxClipCore
 
     private func update(_ project: Project, name: String) {
         guard project != editor.project else { return }
+        editor.rememberAgentPreviewScopes(in: project)
         editor.replace(project, name: name, joinsEarlierUndo: name == "Chat proposal", fromAgentChat: true)
     }
 
-    func keep(_ id: String) { change("Keep turn") { try AgentTurns.keep($0, turnId: id) } }
-    func keepAll() { change("Keep all turns", AgentTurns.keepAll) }
+    func keep(_ id: String) { change("Keep turn", resolvesProposal: true) { try AgentTurns.keep($0, turnId: id) } }
+    func keepAll() { change("Keep all turns", resolvesProposal: true, AgentTurns.keepAll) }
     func redo(_ id: String, change changeID: String) {
         change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID) }
     }
@@ -323,12 +324,17 @@ import VoxClipCore
     func cancelUndo() { undoConfirmation = nil }
     func applyUndo(_ plan: AgentTurns.UndoPlan) {
         undoConfirmation = nil
-        change("Undo chat change") { try AgentTurns.undo($0, plan: plan, confirmed: true) }
+        change("Undo chat change", resolvesProposal: plan.changeId == nil) { try AgentTurns.undo($0, plan: plan, confirmed: true) }
     }
 
-    private func change(_ name: String, _ apply: (Project) throws -> Project) {
+    private func change(_ name: String, resolvesProposal: Bool = false, _ apply: (Project) throws -> Project) {
         guard !isRunning, editor.capabilities.edit else { return }
-        do { notice = nil; update(try apply(editor.project), name: name) }
+        do {
+            let project = try apply(editor.project)
+            if resolvesProposal { editor.resetAgentPreviewMode() }
+            notice = nil
+            update(project, name: name)
+        }
         catch { notice = reason(for: error) }
     }
 

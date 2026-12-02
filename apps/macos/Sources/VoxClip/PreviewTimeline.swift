@@ -182,6 +182,9 @@ enum ViewerTag: Equatable {
         .frame(width: box.width, height: box.height)
         .background(DesignValues.color("stage"))
         .clipped()
+        .overlay(alignment: .topTrailing) {
+            if model.hasAgentPreviewComparison { AgentPreviewComparison(model: model) }
+        }
         .columnLayoutEvidence("viewer.box")
         .contentShape(Rectangle())
         .onHover { hovering = $0 }

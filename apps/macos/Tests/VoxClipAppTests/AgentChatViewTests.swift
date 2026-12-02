@@ -106,6 +106,41 @@ import VoxClipTestSupport
         #expect(editor.agentChat.proposalBar == nil)
     }
 
+    @Test(arguments: [true, false]) func previewPlaysBeforeTheOldestPendingTurnAndResetsOnResolution(_ keep: Bool) async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14)]), reply([proposal("Second", word: 9)])]))
+        defer { editor.close() }
+        let chat = editor.agentChat
+        let baseline = try #require(editor.renderTimeline)
+        await chat.send("Make a clip")
+        await chat.send("Make a second clip too")
+        #expect(chat.pendingCount == 2)
+        let clip = try #require(chat.turns.last?.changes.first.flatMap(chat.clip(for:)))
+        editor.activate(clip)
+        await editor.waitForPendingPreviewForAudit()
+        let proposed = try #require(editor.renderTimeline)
+        #expect(editor.preview.installedTimeline == proposed)
+        #expect(baseline != proposed)
+        let project = editor.project
+
+        editor.setAgentPreviewMode(.before)
+        await editor.waitForPendingPreviewForAudit()
+        #expect(editor.agentPreviewMode == .before)
+        #expect(editor.preview.installedTimeline == baseline)
+        #expect(editor.project == project)
+        editor.setAgentPreviewMode(.proposed)
+        await editor.waitForPendingPreviewForAudit()
+        #expect(editor.preview.installedTimeline == proposed)
+        #expect(editor.project == project)
+
+        editor.setAgentPreviewMode(.before)
+        await editor.waitForPendingPreviewForAudit()
+        if keep { chat.keepProposal() } else { chat.undoProposal() }
+        await editor.waitForPendingPreviewForAudit()
+        #expect(editor.agentPreviewMode == .proposed)
+        #expect(chat.pendingCount == (keep ? 0 : 1))
+        #expect(editor.preview.installedTimeline == editor.renderTimeline)
+    }
+
     @Test func undoingOneChangeLeavesTheOtherApplied() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14), proposal("Follow-up", word: 9)])]))
         defer { editor.close() }
