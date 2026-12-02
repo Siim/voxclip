@@ -67,6 +67,28 @@ import VoxClipTestSupport
         #expect(editor.agentChat.focusRevision == 3)
     }
 
+    @Test func timelineAskKeepsExactBoundsWithAndWithoutWords() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let clip = try #require(editor.project.edits.clips.first)
+        let word = try #require(editor.words.first { $0.id == clip.startWordId })
+        let recording = try #require(ProjectClock.build(editor.project).region(of: word.id))
+        #expect(editor.setScope(clip.id))
+        let partialWord = (word.start + 0.02)...(word.end - 0.02)
+        #expect(editor.setTimelineRange(source: partialWord, anchor: partialWord.lowerBound))
+        let marked = try #require(editor.timelineAskClaudeTimeRange)
+        editor.askClaudeOnTimelineRange()
+        #expect(editor.agentChat.attachments.last == .init(kind: .timeRange, clipId: clip.id, sourceKey: recording.key,
+            startSeconds: marked.lowerBound, endSeconds: marked.upperBound))
+
+        #expect(editor.setScope(nil))
+        #expect(editor.setTimelineRange(source: 0.1...0.28, anchor: 0.1))
+        let silent = try #require(editor.timelineAskClaudeTimeRange)
+        editor.askClaudeOnTimelineRange()
+        #expect(editor.agentChat.attachments.last == .init(kind: .timeRange, sourceKey: recording.key,
+            startSeconds: silent.lowerBound, endSeconds: silent.upperBound))
+    }
+
     @Test func focusChatAttachesPartsLaneItemsAndSilentRanges() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
         defer { editor.close() }

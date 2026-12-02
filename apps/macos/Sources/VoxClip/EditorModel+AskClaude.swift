@@ -89,17 +89,19 @@ extension EditorModel {
     /// Opens the inline field on `selection` in the right panel (no pop-up). Nothing is sent until ↵.
     func openAskClaude(_ selection: AskClaudeSelection, inChat: Bool = true) {
         if inChat {
-            guard let scope = try? AskClaudeScope.resolve(selection, in: project) else { return }
             let clock = ProjectClock.build(project)
-            if scope.isClip, let id = scope.clipID {
+            if case .time(let range) = selection.scope {
+                guard range.lowerBound.isFinite, range.upperBound.isFinite, range.lowerBound >= 0,
+                      range.upperBound - range.lowerBound >= 0.1 else { return }
+                agentChat.attach(agentChat.timeContext(range, clipId: selection.clipID, clock: clock))
+            } else if let scope = try? AskClaudeScope.resolve(selection, in: project), scope.isClip, let id = scope.clipID {
                 agentChat.attach(.init(kind: .clip, clipId: id))
-            } else if let span = scope.words, let words = project.transcript?.words {
+            } else if case .words(let span) = selection.scope, let words = project.transcript?.words,
+                      words.indices.contains(span.lowerBound), words.indices.contains(span.upperBound) {
                 let first = words[span.lowerBound].id
-                agentChat.attach(.init(kind: .words, clipId: scope.clipID, sourceKey: clock.region(of: first)?.key,
+                agentChat.attach(.init(kind: .words, clipId: selection.clipID, sourceKey: clock.region(of: first)?.key,
                                        startWordId: first, endWordId: words[span.upperBound].id))
-            } else if let recording = clock.region(at: Int(scope.start * Double(clock.sampleRate))) {
-                agentChat.attach(.init(kind: .recording, sourceKey: recording.key))
-            }
+            } else { return }
             app.shell.focusChat(for: self, includeSelection: false)
             return
         }
