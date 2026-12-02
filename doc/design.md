@@ -2549,7 +2549,7 @@ Before keeping, the job checks the selected clips and output aspects. Notes do n
 
 On Mac, **Centre captions** resets the position used at the output size. This includes an aspect-specific position when **Original** has that aspect.
 
-For Mac projects with an agent thread, export checks and rendering look for companion footage in the same places, including beside the project file. A same-named replacement must match the original recording's content, or export asks you to locate it.
+For Mac projects with an agent thread, export checks only the companion footage used by the target's render plan. Export checks and rendering look for that footage in the same places, including beside the project file. A same-named replacement must match the original recording's content, or export asks you to locate it.
 
 Export only asks for missing spoken recordings that the selected output actually uses. A recording cut entirely from Full Take does not block that export.
 

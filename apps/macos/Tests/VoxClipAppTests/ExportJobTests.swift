@@ -92,8 +92,8 @@ import Testing
         #expect(blocker.fix == "Locate \(name)…")
     }
 
-    @Test(arguments: [false, true])
-    func pendingExportAndRenderAgreeOnFootageIdentity(wrongContent: Bool) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func pendingExportAndRenderAgreeOnFootageIdentity(wrongContent: Bool, trimmedOut: Bool) async throws {
         let shell = try await shell(exporter: RegressionExporter(), pending: 1)
         let editor = try #require(shell.editor)
         defer { editor.close() }
@@ -109,21 +109,23 @@ import Testing
         companion.relativePath = file.lastPathComponent
         companion.sizeBytes = Int64(original.count)
         companion.contentKey = try JSONProjectStore.contentKey(for: file)
-        if wrongContent { try Data("replaced".utf8).write(to: file) }
+        if wrongContent && trimmedOut { try FileManager.default.removeItem(at: file) }
+        else if wrongContent { try Data("replaced".utf8).write(to: file) }
         let clipID = "five-1"
         let span = try #require(ClipControlsProject.sourceSpan(of: clipID, in: fixture))
+        let start = trimmedOut ? span.upperBound + 0.1 : span.lowerBound
         fixture.media.additionalSources.append(companion)
-        fixture.media.footage.append(.init(id: "footage", clipID: clipID, kind: .bRoll, start: span.lowerBound,
-                                           end: span.lowerBound + 0.1, footage: .init(sourceKey: companion.footageKey, start: 0)))
+        fixture.media.footage.append(.init(id: "footage", clipID: clipID, kind: .bRoll, start: start,
+                                           end: start + 0.1, footage: .init(sourceKey: companion.footageKey, start: 0)))
         editor.document.fileURL = root.appendingPathComponent("fixture.voxclip")
         editor.replace(fixture, name: "Fixture footage")
         let blockers = editor.exportBlockers([.clip(clipID)])
-        if wrongContent {
+        if wrongContent && !trimmedOut {
             #expect(blockers.contains { $0.rule == "locate" && $0.media == companion })
         } else {
             #expect(blockers.isEmpty)
             let request = try await editor.renderRequest(target: .clip(clipID))
-            #expect(request.footage.first?.url == file)
+            #expect(request.footage.map(\.url) == (trimmedOut ? [] : [file]))
         }
     }
 

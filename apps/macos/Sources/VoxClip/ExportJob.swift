@@ -652,7 +652,8 @@ extension EditorModel {
             let clipID = ExportLedger.clipID(target)
             let clip = project.edits.clips.first { $0.id == clipID }
             let parts = clip.map { $0.parts ?? [.init(id: $0.id, startWordId: $0.startWordId, endWordId: $0.endWordId)] } ?? []
-            let footageBySource = Dictionary(grouping: project.media.footage.filter { $0.clipID == clipID }, by: \.footage.sourceKey)
+            let footage = RenderCallerInputs.footage(project: project, clipID: clipID).map(\.entry)
+            let footageBySource = Dictionary(grouping: footage, by: \.footage.sourceKey)
             let renderedRecordings = (try? RenderCallerInputs.timeline(project: project, clipID: clipID)).map { timeline in
                 let starts: [Int64]
                 switch timeline {
