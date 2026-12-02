@@ -828,6 +828,7 @@ struct EditorShellState: Equatable {
     /// row, or in the overlay over the editor while that shows.
     private(set) var rightColumnHost: NSViewController!
     private var rightStack: ShellStackView!
+    private var editorItem: NSSplitViewItem!
     private(set) var rightItem: NSSplitViewItem!
     private(set) var timelineItem: NSSplitViewItem!
     private var topItem: NSSplitViewItem!
@@ -892,7 +893,7 @@ struct EditorShellState: Equatable {
         let width = max(800, shell.windowWidth - (layout.explorerVisible ? layout.explorerWidth : 0))
         editorStack.setFrameSize(NSSize(width: width - layout.rightWidth, height: 560))
         rightStack.setFrameSize(NSSize(width: layout.rightWidth, height: 560))
-        let editorItem = Self.item(editorColumn, holding: 250, collapses: false)
+        editorItem = Self.item(editorColumn, holding: 250, collapses: false)
         // The editor's minimum less the two dividers its rows include (ShellRegion).
         editorItem.minimumThickness = CGFloat(WorkspaceShell.minimumTranscriptPane) - 2
         rightItem = Self.item(rightColumn, thickness: CGFloat(WorkspaceLayout.rightRange.lowerBound)...CGFloat(WorkspaceLayout.rightRange.upperBound), holding: 251, collapses: true)
@@ -1119,6 +1120,11 @@ struct EditorShellState: Equatable {
     private func followSizes() {
         let layout = shell.layout
         _ = (layout.rightWidth, layout.timelineHeight)
+        let legacyMinimum = CGFloat(WorkspaceShell.minimumTranscriptPane) - 2
+        let dockedSidebar = layout.explorerVisible ? layout.explorerWidth : 0
+        let available = CGFloat(layout.windowWidth - dockedSidebar - layout.rightWidth) - columns.divider.dividerThickness
+        editorItem.minimumThickness = layout.prefersChatWidth() ? min(legacyMinimum, max(0, available)) : legacyMinimum
+        rightItem.minimumThickness = CGFloat(layout.prefersChatWidth() ? 360 : WorkspaceLayout.rightRange.lowerBound)
         top?.overlayWidth = CGFloat(layout.rightWidth)
         schedulePlacement()
     }

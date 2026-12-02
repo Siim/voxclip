@@ -168,6 +168,17 @@ private final class FullScreenStandIn: NSWindow {
         #expect(titleRow.leadingInset == ShellMetrics.windowButtons)
     }
 
+    @Test func chatColumnAndTranscriptFitTheNarrowestWindow() async throws {
+        let (shell, controller, window) = try await openShell(width: 960)
+        defer { controller.tearDown(); shell.editor?.close(); _ = window }
+        let work = try #require(controller.editorWork)
+        let transcript = try #require(work.columns.splitViewItems.first)
+        #expect(!shell.layout.explorerVisible)
+        #expect(!work.rightItem.isCollapsed)
+        #expect(work.rightItem.minimumThickness == 360)
+        #expect(transcript.minimumThickness + work.columns.divider.dividerThickness + work.rightItem.minimumThickness <= 960)
+    }
+
     /// At 1024 a drag of the right column's divider is Show Viewer or Hide Viewer, and
     /// nothing stores a width. Below 904 the collapsed column's divider cannot be dragged:
     /// Show Viewer shows the column over the editor instead (impl-plan §3.5).

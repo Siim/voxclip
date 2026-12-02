@@ -2434,6 +2434,8 @@ Keeping a timeline proposal applies its local edits without sending requests. On
 
 ### 6.11 Agent chat
 
+The macOS DEBUG scene audit captures `chat-frame-1` through `chat-frame-6`; the last frame shows Chat at 960 pt.
+
 **Open Chat.** ✦ Ask Claude in the selection bar, timeline range or clip row opens Chat and focuses the composer with the selection attached. **Find Clips** and **Make it postable** keep their existing flows. Opening or focusing an empty Chat doesn't create a thread or change the project.
 
 **Composer.** “Tell VoxClip what to make…” The row shows **Propose**, “Claude Code · on your plan” and “$2.00 left” when applicable. Return sends; while a turn is running, the field reads “Queue a follow-up…”, Return queues, and ⌘Return steers. **Stop** ends the turn at the next safe point without discarding changes already proposed.
