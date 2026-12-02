@@ -73,7 +73,9 @@ public enum TimelineCheck {
         guard let timeline = try? RenderCallerInputs.timeline(project: project, clipID: clipId), timeline.outputSamples > 0 else {
             return missingRecording ? lines : lines + [empty]
         }
-        let duration = timeline.duration
+        let speed = ClipControlsProject.controls(for: clipId, in: project)?.speed ?? 1
+        let timing = ClipSpeedTiming(speed: speed, timeline: timeline, effects: ClipEffects.rendered(in: project, clipID: clipId))
+        let duration = timing.rendered(timeline.duration)
         let plan: EditPlan?
         switch timeline {
         case .legacy(let legacy): plan = legacy
