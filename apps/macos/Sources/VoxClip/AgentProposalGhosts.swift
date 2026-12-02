@@ -36,6 +36,19 @@ extension AgentChange {
         }
     }
 
+    func touchesLook(in clipID: String) -> Bool {
+        let escaped = clipID.replacingOccurrences(of: "~", with: "~0").replacingOccurrences(of: "/", with: "~1")
+            .replacingOccurrences(of: "[", with: "~2").replacingOccurrences(of: "]", with: "~3")
+        let member = "/clipControls[id=\(escaped)]"
+        return patch.contains { patch in
+            ["look", "colorGrade", "colorAdjustments"].contains { key in
+                if patch.path == member { return field(key, in: patch.before) != field(key, in: patch.after) }
+                let path = "\(member)/\(key)"
+                return patch.path == path || patch.path.hasPrefix("\(path)/")
+            }
+        }
+    }
+
     func touchesItem(_ id: TimelineItemID, scope: String?, project: Project) -> Bool {
         switch id {
         case .clip(let id): return touches("/edits/clips", id: id)
@@ -158,6 +171,17 @@ extension EditorModel {
                     if let mark = ghost(.captions, ranges: cues.isEmpty ? [TimeRange(start: range.lowerBound, end: range.upperBound)] : cues) {
                         ghosts.append(mark)
                     }
+                }
+                if let scope, change.touchesLook(in: scope), let range = content.inOut,
+                   let mark = ghost(.effects, ranges: [TimeRange(start: range.lowerBound, end: range.upperBound)]) {
+                    ghosts.append(mark)
+                } else if scope == nil, let timeline = renderTimeline {
+                    let ranges = content.clips.filter { change.touchesLook(in: $0.id) }.map { clip in
+                        let start = clip.source.lowerBound, end = clip.source.upperBound
+                        return content.axis == .source ? TimeRange(start: start, end: end)
+                            : TimeRange(start: timeline.mapTime(start), end: timeline.mapEndTime(end))
+                    }
+                    if let mark = ghost(.effects, ranges: ranges) { ghosts.append(mark) }
                 }
                 return ghosts
             }

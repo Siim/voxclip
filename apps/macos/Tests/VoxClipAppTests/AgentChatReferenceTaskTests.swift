@@ -97,8 +97,21 @@ import VoxClipTestSupport
         #expect(last.steps.map(\.ok) == [true, true, true, true], "\(last.steps.map(\.digest))")
         #expect(last.offers.first?.state == .offered)
         let look = try #require(last.changes.first { $0.label == "Warm look" })
+        let canvas = TimelineCanvasView(model: editor)
+        canvas.renderContent()
+        #expect(canvas.content.scope == clip.id)
+        let clipRange = try #require(canvas.content.inOut)
+        let pendingLook = canvas.content.agentGhosts.first { $0.changeID == look.id }
+        #expect(pendingLook?.lane == .effects)
+        #expect(pendingLook?.ranges == [TimeRange(start: clipRange.lowerBound, end: clipRange.upperBound)])
+        #expect(pendingLook?.undone == false)
         actions.append("undo change"); chat.undo(last.id, change: look.id)
         #expect(chat.turns.last?.changes.first { $0.id == look.id }?.state == .undone)
+        canvas.renderContent()
+        let undoneLook = canvas.content.agentGhosts.first { $0.changeID == look.id }
+        #expect(undoneLook?.lane == .effects)
+        #expect(undoneLook?.ranges == [TimeRange(start: clipRange.lowerBound, end: clipRange.upperBound)])
+        #expect(undoneLook?.label == "undone")
 
         #expect(chat.proposalExportReason == nil, "\(chat.proposalExportReason ?? "")")
         actions.append("Keep All and Export"); chat.exportProposal()
