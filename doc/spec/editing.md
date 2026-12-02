@@ -415,6 +415,10 @@ Decoders differ slightly between AVFoundation and FFmpeg, so a fresh import of t
 
 The local pass recognizes whole-word commands without regard to case or punctuation: `cut this`, `cut that`, `cut this again`, `scratch that`, `let me redo that`, `start again`, `lõika see välja`, and `uuesti`. It ignores already cut words. It always proposes cutting the command. It also proposes cutting the preceding sentence or fragment, bounded by the previous sentence or command, if the next sentence or fragment before another command repeats at least two distinct content words. Function words do not count. The pass returns source word IDs without modifying their timing or text.
 
+On Mac, the first confirmed transcript of a newly imported video adds the proposed IDs to `edits.cutWordIds` in one undoable edit, before the automatic Find Clips step. The inline row is "Cut 1 spoken “cut this” retake" or "Cut {n} spoken “cut this” retakes". **Keep** dismisses the review; **Undo** restores just those words. Claude does it all keeps the cuts without a row. There's no edit or row if no commands matched. Opening an existing project or replacing its transcript doesn't run the pass again.
+
+If the Mac sends an Apple Speech draft to Find Clips before confirmation, it uses the cuts detected on that draft without writing an edit. It maps the picked moments to the confirmed transcript and validates them with the confirmed cut IDs; a retry uses those IDs too. The moments and planner prompts omit cut words. Harness `read_transcript` keeps the source words and their positions and reports them as `cut: true`.
+
 ### 5.2 cleanWords
 
 ```text
