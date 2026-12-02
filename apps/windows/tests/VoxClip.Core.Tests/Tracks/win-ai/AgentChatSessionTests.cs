@@ -14,6 +14,23 @@ public sealed class AgentChatSessionTests
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task QuotesATimelineRewriteOnItsActualClipAndWords()
+    {
+        var story = JsonNode.Parse(FixtureLoader.ReadText("fixtures/clips-mode/harness-proposal-cases.json"))!["story"]!.DeepClone().AsObject();
+        var connector = new ScriptedConnector([Reply("Ready", true, TimelineCall(story))]);
+        var session = Session(connector);
+        await session.SendAsync(new("Suggest a new opening", []), Cancellation);
+
+        var turn = Assert.Single(session.Project.AgentThread!.Turns);
+        var offer = Assert.Single(turn.Offers);
+        Assert.Equal(AgentOfferKind.Revoice, offer.Kind);
+        Assert.Equal(AgentOfferState.Offered, offer.State);
+        Assert.Equal("Start here", offer.Brief);
+        Assert.Equal(Assert.Single(session.Project.Edits.Clips, clip => clip.Title == "Result first").Id, offer.Target);
+        Assert.Equal(ProjectClock.Build(session.Project).Words[14].Id, Assert.Single(offer.Words!));
+    }
+
+    [Fact]
     public async Task ReportsTheAppliedTargetsAndChangesUnderTheSameProposalId()
     {
         var call = TimelineCall(JsonNode.Parse("""

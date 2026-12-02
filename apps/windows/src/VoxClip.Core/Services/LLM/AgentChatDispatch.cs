@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.Project;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
@@ -114,13 +115,23 @@ public sealed partial class AgentChatSession
                 turn = turn with { Changes = [.. turn.Changes, change] };
             var target = proposal.ClipIdAt(index);
             targets.Add(target);
+            using var rewrites = review.Pending.Select(operation => operation.Action).OfType<ClipAutopilotAction.Rewrite>().GetEnumerator();
             foreach (var action in fields["pricedActions"] as JsonArray ?? [])
             {
                 if (action?["timelineIndex"]?.GetValue<int>() != index || AgentChatPrompt.String(action["kind"]) is not { } kind) continue;
                 var offerFields = new JsonObject { ["kind"] = kind == "generateIllustration" ? "illustration" : kind,
                     ["target"] = target, ["brief"] = action["prompt"]?.DeepClone(), ["quote"] = action["price"]?.DeepClone() };
+                if (kind == "rewrite")
+                {
+                    var words = ProjectClock.Build(review.Project).Words;
+                    if (!rewrites.MoveNext() || rewrites.Current is not { Words: { Start: >= 0, Count: > 0 and <= 500 } span } rewrite || span.End >= words.Count)
+                        throw new HarnessException("The rewrite words are no longer available for an offer.");
+                    offerFields["kind"] = "revoice";
+                    offerFields["brief"] = rewrite.Text;
+                    offerFields["words"] = new JsonArray([.. words.Skip(span.Start).Take(span.Count).Select(word => JsonValue.Create(word.Id))]);
+                }
                 try { turn = turn with { Offers = [.. turn.Offers, AgentOfferCatalog.Make($"{turn.Id}-o{turn.Offers.Count + 1}", offerFields, review.Project)] }; }
-                catch (HarnessException) { }
+                catch (HarnessException) when (kind != "rewrite") { }
             }
             edited = review.Project;
         }
