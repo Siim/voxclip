@@ -19,6 +19,35 @@ private final class FullScreenStandIn: NSWindow {
 /// shown, and settings are never loaded, so nothing is written.
 @Suite("v2 shell controllers", .serialized, .offlineFixtures)
 @MainActor struct EditorShellTests {
+    @Test func chatToolbarShowsCapAndBadgesPendingTurnsOnlyWhenHidden() async throws {
+        let (shell, controller, _) = try await openShell()
+        defer { controller.tearDown(); shell.editor?.close() }
+        let model = try #require(shell.editor)
+        let work = try #require(controller.editorWork)
+        var fixture = model.project
+        fixture.agentThread = AgentThread(id: "toolbar", mode: .claude, turns: [
+            AgentTurn(id: "pending", createdAt: Date(timeIntervalSince1970: 0), request: .init(text: "Make a clip"),
+                      connector: "fixture", model: "fixture", state: .pending),
+        ])
+        model.document.replaceProject(fixture)
+        #expect(model.app.set(ClipsMode.capKey, .number(2)))
+        work.apply(rightVisible: true, timelineVisible: true)
+        let row = try #require(work.export.superview as? ShellBand)
+        let button = try #require(row.trailing.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "voxclip.shell.toggleChat" })
+        #expect(row.trailing.firstIndex(of: button)! < row.trailing.firstIndex(of: work.export)!)
+        #expect(button.title == "Chat")
+        #expect(row.trailing.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "$2.00 left" })
+        button.performClick(nil)
+        #expect(!shell.viewerShown)
+        work.apply(rightVisible: false, timelineVisible: true)
+        #expect(button.title == "Chat  1")
+        #expect(work.tabRow.trailing.contains(button))
+        button.performClick(nil)
+        #expect(shell.viewerShown)
+        work.apply(rightVisible: true, timelineVisible: true)
+        #expect(button.title == "Chat")
+    }
+
     private func project() throws -> Project {
         let shared = try SharedResources.locate()
         return try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/voice-lab/passage-render-v3.voxclip")))

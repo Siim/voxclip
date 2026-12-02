@@ -820,6 +820,8 @@ struct EditorShellState: Equatable {
     /// Show cuts at the tab row's end, before ⋯ (notes.md §1; impl-plan V8b).
     let showCuts: ShowCutsToggle
     let surroundingContext: SurroundingContextToggle
+    private let chatToggle = NSButton(title: "Chat", target: nil, action: nil)
+    private let chatCap = NSTextField(labelWithString: "")
     let export = ShellExportButton()
     let timelineToggle = ShellIconButton(symbol: "rectangle.bottomthird.inset.filled", identifier: "voxclip.shell.toggleTimeline")
     let rightToggle = ShellIconButton(symbol: "sidebar.right", identifier: "voxclip.shell.toggleRight")
@@ -933,10 +935,20 @@ struct EditorShellState: Equatable {
         timelineToggle.action = #selector(toggleTimeline)
         rightToggle.target = self
         rightToggle.action = #selector(toggleRight)
+        chatToggle.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.toggleChat")
+        chatToggle.image = NSImage(systemSymbolName: "rectangle.righthalf.inset.filled", accessibilityDescription: nil)
+        chatToggle.imagePosition = .imageLeading
+        chatToggle.bezelStyle = .accessoryBarAction
+        chatToggle.controlSize = .small
+        chatToggle.target = self
+        chatToggle.action = #selector(toggleChat)
+        chatCap.font = VCType.body.nsFont(.medium)
+        chatCap.textColor = .secondaryLabelColor
         export.handler = { [weak self] in self?.model.activateExportEntry() }
         placeTabRow(explorerToggle: nil)
         observations = []
         observations.append(ShellObservation { [weak self] in self?.renderExport() })
+        observations.append(ShellObservation { [weak self] in self?.renderChatToolbar() })
         observations.append(ShellObservation { [weak self] in self?.renderFindClips() })
         observations.append(ShellObservation { [weak self] in self?.followSizes() })
         observations.append(ShellObservation { [weak self] in self?.showCuts.render() })
@@ -970,6 +982,7 @@ struct EditorShellState: Equatable {
         rightToggle.describe((rightVisible || rightOverlay ? EditorIconAction.hideViewer : .showViewer).name, shortcut: "⌥⌘I")
         timelineToggle.describe((timelineVisible ? EditorIconAction.hideTimeline : .showTimeline).name)
         placeTabRow(explorerToggle: explorerToggle)
+        renderChatToolbar()
     }
 
     /// Shows the right column over the editor when it is asked for, and takes it down when
@@ -1003,9 +1016,32 @@ struct EditorShellState: Equatable {
         let rightShows = rightItem.map { !$0.isCollapsed } ?? true
         let contextControls: [NSView] = model.scopeBounds == nil ? [] : [surroundingContext]
         let controls: [NSView] = contextControls + [showCuts, overflow]
-        tabRow.set(leading: [explorerToggle, tabBar].compactMap { $0 }, trailing: rightShows ? controls : controls + [export, timelineToggle, rightToggle])
+        let toolbar: [NSView] = [chatCap, chatToggle, export, timelineToggle, rightToggle]
+        tabRow.set(leading: [explorerToggle, tabBar].compactMap { $0 }, trailing: rightShows ? controls : controls + toolbar)
         rightTitle.fillsLeading = commandLauncher
-        rightTitle.set(leading: rightShows ? [commandLauncher] : [], trailing: rightShows ? [export, timelineToggle, rightToggle] : [])
+        rightTitle.set(leading: rightShows ? [commandLauncher] : [], trailing: rightShows ? toolbar : [])
+    }
+
+    private func renderChatToolbar() {
+        let columnShown = shell.viewerShown
+        let chatShown = columnShown && shell.panelJob(for: model) == .chat
+        let pending = model.agentChat.pendingCount
+        let badge = !columnShown && pending > 0
+        let title = NSMutableAttributedString(string: "Chat")
+        if badge {
+            title.append(NSAttributedString(string: "  "))
+            title.append(NSAttributedString(string: "\(pending)", attributes: [
+                .font: VCType.body.nsFont(.semibold), .backgroundColor: NSColor.quaternaryLabelColor,
+            ]))
+        }
+        chatToggle.attributedTitle = title
+        let action = chatShown ? "Hide Chat" : "Show Chat"
+        chatToggle.setAccessibilityLabel(badge ? "\(action), \(pending) pending \(pending == 1 ? "turn" : "turns")" : action)
+        chatToggle.toolTip = "\(action) (⌃⌘C)"
+        chatCap.stringValue = model.agentChat.capLeft.map { "\(EditorModel.makeItDollars($0)) left" } ?? ""
+        chatCap.isHidden = chatCap.stringValue.isEmpty
+        tabRow.needsLayout = true
+        rightTitle.needsLayout = true
     }
 
     private func renderSurroundingContext() {
@@ -1056,6 +1092,7 @@ struct EditorShellState: Equatable {
     @objc private func findClips() { model.requestFindClips(from: .clipBar) }
     @objc private func toggleTimeline() { shell.toggleTimeline() }
     @objc private func toggleRight() { shell.toggleViewer() }
+    @objc private func toggleChat() { shell.toggleChat(for: model) }
 
     /// The Find Clips popover from the menus, ⇧⌘K, ⋯ and Hook with no AI chosen opens at
     /// the clip bar's Hook (impl-plan item 17).
