@@ -265,6 +265,8 @@ struct MakeItRow: Identifiable, Equatable {
     enum Phase: Equatable {
         case planning, applying, ready, stopped, failed(String)
     }
+
+    var rateLimitLine: String? { lines.last.flatMap { $0.hasPrefix("Waiting for Claude (rate limited)") ? $0 : nil } }
     let clipID: String
     /// The click's approved ceiling, USD; nil when nothing can cost anything.
     let cap: Decimal?
@@ -589,7 +591,10 @@ extension EditorModel {
             return
         }
         for (index, run) in runs.enumerated() {
-            let plan = series.plan(atInputIndex: index) ?? series.plans.first { spans[index].contains($0.startWord) && spans[index].contains($0.endWord) }
+            let offered = request.moments[index].parts
+            let plan = series.plan(atInputIndex: index) ?? series.plans.first { plan in
+                plan.parts.allSatisfy { part in offered.contains { $0.startWord <= part.startWord && part.endWord <= $0.endWord } }
+            }
             if applied.contains(index) {
                 if let look = deferredLooks[index], let plan { applySeriesLook(plan, run: run, look: look, history: lookHistory) }
                 continue
@@ -708,6 +713,9 @@ extension EditorModel {
                 case .planning(let clip, let total):
                     guard runs.indices.contains(clip) else { return }
                     runs[clip].line(total > 1 ? "Reading clip \(clip + 1) of \(total)…" : "Reading the clip…")
+                case .waitingForRateLimit(let clip, let seconds):
+                    guard runs.indices.contains(clip) else { return }
+                    runs[clip].line("Waiting for Claude (rate limited) · retrying in \(seconds) s")
                 case .planned(let clip, let total):
                     guard runs.indices.contains(clip) else { return }
                     runs[clip].line(total > 1 ? "Planned clip \(clip + 1) of \(total)." : "Planned.")
@@ -1932,8 +1940,8 @@ extension EditorModel {
         }
         let catalog = LLMCatalog(document: try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.root.appendingPathComponent("catalog/llm-providers.json"))))
         let service = ClipAutopilotService(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
-        // Claude Code runs one process per connector: two more lanes plan a series' clips three at once.
-        let lanes: [any LLMConnector] = cardPlanConnector == nil && provider.id == ConnectorID.claudeCode.rawValue
+        // The signed-in CLIs run one process per connector: two more lanes plan a series' clips three at once.
+        let lanes: [any LLMConnector] = cardPlanConnector == nil && [ConnectorID.claudeCode, .codex].contains(connector.id)
             ? [app.connector(provider.id), app.connector(provider.id)] : []
         var described = request
         described.footageDescriptions = try await makeItFootageDescriptions(request.footageSources)

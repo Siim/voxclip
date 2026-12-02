@@ -209,7 +209,7 @@ extension EditorModel {
         }
     }
 
-    private static let findRetryDelays: [Duration] = [.seconds(2), .seconds(8), .seconds(30)]
+    private static let findRetryDelays: [Duration] = ClipAutopilotService.connectorRetrySeconds.map { .seconds($0) }
 
     private func claudeModeRetryFind(_ error: any Error, connectorSignature: [String]) async -> Bool {
         switch (error as? LLMError, error as? VoxClipError) {
@@ -465,6 +465,8 @@ extension EditorModel {
             case .ready: steps.append(ClaudeStep(id: run.clipID, state: .done, text: "Clip \(number)\(title) ready", detail: durationLabel(run.seconds)))
             case .stopped: steps.append(ClaudeStep(id: run.clipID, state: .note, text: "Clip \(number) stopped · what was done is kept"))
             case .failed(let message): steps.append(ClaudeStep(id: run.clipID, state: .note, text: "Clip \(number): \(message)"))
+            case .planning where run.rateLimitLine != nil:
+                steps.append(ClaudeStep(id: run.clipID, state: .now, text: run.rateLimitLine ?? "", detail: "Clip \(number)\(title)"))
             case .planning where claudeClipState(run.clipID) == .waiting:
                 steps.append(ClaudeStep(id: run.clipID, state: .todo, text: "Clip \(number) waits"))
             case .planning, .applying:

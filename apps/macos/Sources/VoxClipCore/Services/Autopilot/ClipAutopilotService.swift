@@ -26,6 +26,7 @@ public enum ClipAutopilotProgress: Sendable, Equatable {
     /// The first stage's checked moments, in its rank order; the second stage plans each one.
     case picked([ClipAutopilotMoment])
     case planning(clip: Int, of: Int)
+    case waitingForRateLimit(clip: Int, retryInSeconds: Int)
     case planned(clip: Int, of: Int)
     /// That clip's checked plan, sent the moment it is ready and before `planned`, while the other clips are still
     /// planned: Claude mode applies and shows each clip as it comes (ai.md §16.12).
@@ -51,6 +52,7 @@ public actor ClipAutopilotService {
     public static let momentsEffort: Effort = .high
     /// Clip plans in flight at once in a series or a `clips` request.
     public static let maxParallelPlans = 3
+    public static let connectorRetrySeconds = [2, 8, 30]
 
     private let runner: LLMRunner
     private let shared: SharedResources
@@ -244,7 +246,8 @@ public actor ClipAutopilotService {
                 group.addTask {
                     do {
                         let shown = try await prepared.showing(frames, clip: item, resources: resources)
-                        let reply = try await send(shown, lane: chosen, model: model, catalog: resources.catalog)
+                        let reply = try await sendSeriesPlan(shown, lane: chosen, model: model, catalog: resources.catalog,
+                                                             clip: item, total: items.count, progress: progress)
                         return (lane, item, .success((reply, ClipAutopilotValidator.plan(reply.object, context: shown.context),
                                                       ClipAutopilotValidator.dimFace(shown.context))))
                     } catch {
@@ -278,6 +281,21 @@ public actor ClipAutopilotService {
         }
         if plans.allSatisfy({ $0 == nil }), let firstError { throw firstError }
         return (plans, replies.compactMap { $0 }, failures, dimFaces)
+    }
+
+    static func sendSeriesPlan(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog, clip: Int, total: Int,
+                               progress: (@Sendable (ClipAutopilotProgress) -> Void)?) async throws -> LLMResult {
+        if lane.connector.id == .claudeCode || lane.connector.id == .codex {
+            for seconds in connectorRetrySeconds {
+                do { return try await send(prepared, lane: lane, model: model, catalog: catalog) }
+                catch LLMError.rateLimited {
+                    progress?(.waitingForRateLimit(clip: clip, retryInSeconds: seconds))
+                    try await Task.sleep(for: .seconds(seconds))
+                    progress?(.planning(clip: clip, of: total))
+                }
+            }
+        }
+        return try await send(prepared, lane: lane, model: model, catalog: catalog)
     }
 
     static func result(_ series: ClipAutopilotSeries, replies: [LLMResult], model: String, resources: Resources) -> ClipAutopilotResult {

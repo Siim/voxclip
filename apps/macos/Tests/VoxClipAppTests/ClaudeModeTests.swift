@@ -13,6 +13,9 @@ private actor StoryDropConnector: LLMConnector {
     static let story = [75...84, 0...9, 50...59, 25...34]
     static let stretch = [100...129]
     private(set) var requests: [LLMRequest] = []
+    private var rateLimitFirstPlan: Bool
+
+    init(rateLimitFirstPlan: Bool) { self.rateLimitFirstPlan = rateLimitFirstPlan }
 
     func status() -> ConnectorStatus { .ready }
     func knownCLIAuthMethod() async -> String? { "claude.ai" }
@@ -21,6 +24,10 @@ private actor StoryDropConnector: LLMConnector {
 
     func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
         requests.append(request)
+        if request.schemaName == "clip_autopilot_plan", request.cachedBlock?.contains("[100]w100") != true, rateLimitFirstPlan {
+            rateLimitFirstPlan = false
+            throw LLMError.rateLimited(retryAfter: nil)
+        }
         let story = Self.reply(Self.story, title: "Story", kind: "story", score: 9)
         let stretch = Self.reply(Self.stretch, title: "Stretch", kind: "stretch", score: 8)
         let reply: [String: Any] = request.schemaName == "clip_autopilot_moments" ? ["clips": [story, stretch]]
@@ -57,8 +64,8 @@ private final class ClaudeCalls: Sendable {
 /// the keychain.
 @Suite("Claude does it all", .serialized, .offlineFixtures)
 @MainActor struct ClaudeModeTests {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false])
-    func storyFirstDropPlansTheFourPartsInPlayOrder(_ automatic: Bool) async throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false], [false, true])
+    func storyFirstDropPlansTheFourPartsInPlayOrder(_ automatic: Bool, rateLimited: Bool) async throws {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())
         app.loadCatalogue()
@@ -74,7 +81,7 @@ private final class ClaudeCalls: Sendable {
         project.transcript = transcript
         project.edits = ProjectEdits()
         project.ai.results = []
-        let connector = StoryDropConnector()
+        let connector = StoryDropConnector(rateLimitFirstPlan: rateLimited)
         app.connectorOverride = { _ in connector }
         app.connectorConsentOverride = { _, _, _ in true }
         let provider = try #require(app.providers.first { $0.id == "claude-code" })
@@ -100,9 +107,13 @@ private final class ClaudeCalls: Sendable {
         await editor.makeIt.waitForQueue()
         let names = await connector.requests.map(\.schemaName)
         #expect(names.first == "clip_autopilot_moments")
-        #expect(Array(names.dropFirst()) == ["clip_autopilot_plan", "clip_autopilot_plan"])
+        #expect(Array(names.dropFirst()) == Array(repeating: "clip_autopilot_plan", count: rateLimited ? 3 : 2))
         #expect(checked?.plans.count == 2)
         #expect(checked?.plan(atInputIndex: 0)?.parts.map { $0.startWord...$0.endWord } == StoryDropConnector.story)
+        if rateLimited {
+            let first = try #require(editor.makeIt.series.first)
+            #expect(editor.makeIt.run(for: first)?.lines.contains("Waiting for Claude (rate limited) · retrying in 2 s") == true)
+        }
     }
 
     private struct Fixture {
