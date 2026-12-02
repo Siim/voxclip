@@ -7,6 +7,12 @@
         Padding="32,32,16,32" SizeChanged="GridSizeChanged" AutomationProperties.Name="Recent projects" TabNavigation="Once">
         <GridView.Header>
             <StackPanel Margin="0,0,16,16" Spacing="{StaticResource VcSpacing5}">
+                <StackPanel x:Name="StartImportProgress" Orientation="Horizontal" Spacing="8"
+                    Visibility="{x:Bind ViewModel.ShowsStartImportProgress, Mode=OneWay}">
+                    <ProgressRing Width="16" Height="16" IsActive="{x:Bind ViewModel.ShowsStartImportProgress, Mode=OneWay}"/>
+                    <TextBlock Text="Importing video…" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                    <Button Content="Cancel" Click="CancelStartImportClicked" AutomationProperties.Name="Cancel video import"/>
+                </StackPanel>
                 <Grid x:Name="StartHeader" RowSpacing="12" ColumnSpacing="16" Visibility="{x:Bind ViewModel.ShowsStartScreen, Mode=OneWay}">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -15,8 +21,9 @@
                         <TextBlock Text="{x:Bind ViewModel.StartPromise}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
                     </StackPanel>
                     <StackPanel x:Name="StartActions" Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <Button Content="{x:Bind ViewModel.StartOpenLabel}" Click="OpenClicked"/>
-                        <Button Content="{x:Bind ViewModel.StartImportLabel}" Style="{StaticResource AccentButtonStyle}" Click="ImportClicked" AutomationProperties.AcceleratorKey="Ctrl+O" ToolTipService.ToolTip="Import Video (Ctrl+O)"/>
+                        <Button Content="{x:Bind ViewModel.StartOpenLabel}" Click="OpenClicked" IsEnabled="{x:Bind ViewModel.CanChooseStartFile, Mode=OneWay}"/>
+                        <Button Content="{x:Bind ViewModel.StartImportLabel}" Style="{StaticResource AccentButtonStyle}" Click="ImportClicked"
+                            IsEnabled="{x:Bind ViewModel.CanChooseStartFile, Mode=OneWay}" AutomationProperties.AcceleratorKey="Ctrl+O" ToolTipService.ToolTip="Import Video (Ctrl+O)"/>
                     </StackPanel>
                 </Grid>
                 <Grid ColumnSpacing="12" RowSpacing="8" Visibility="{x:Bind ViewModel.ShowsStartScreen, Mode=OneWay}">

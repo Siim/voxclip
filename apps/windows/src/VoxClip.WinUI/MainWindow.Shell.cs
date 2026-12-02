@@ -60,7 +60,7 @@ public sealed partial class MainWindow
     {
         var commands = new List<ShellCommand>
         {
-            new("open", "Open video or project…", "Ctrl+O", () => !App.Restart.IsPreparing, () => _ = ChooseAsync(false)),
+            new("open", "Open video or project…", "Ctrl+O", () => !App.Restart.IsPreparing && home.ViewModel.CanChooseStartFile, () => _ = ChooseAsync(false)),
             new("home", "Go to Home", "Ctrl+1", () => !App.Restart.IsPreparing, () => ShowHome(ShellPath.HomeShortcut)),
             new("explorer", "Toggle Explorer", "Ctrl+B", () => true, ToggleExplorer),
             new("settings", "Open Settings", "Ctrl+,", () => !App.Restart.IsPreparing, App.OpenSettings)

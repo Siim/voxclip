@@ -243,8 +243,20 @@ public sealed partial class HomePage : Page
     {
         if (ViewModel.IsFileDragOver == targeted) return;
         ViewModel.IsFileDragOver = targeted;
-        if (ViewModel.IsSourceDropTarget) SourceCard.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        if (ViewModel.IsSourceDropTarget && !ViewModel.IsImporting)
+            SourceCard.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
     }
+    internal void SetStartImporting(bool importing)
+    {
+        ViewModel.IsImporting = importing;
+        if (importing)
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (ViewModel.ShowsStartImportProgress)
+                    StartImportProgress.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+            });
+    }
+    private void CancelStartImportClicked(object sender, RoutedEventArgs args) => window?.CancelStartImport();
     private void SearchChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput) ViewModel.Query = sender.Text;

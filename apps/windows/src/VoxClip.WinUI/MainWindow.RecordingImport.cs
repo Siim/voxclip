@@ -50,7 +50,7 @@ public sealed partial class MainWindow
 
     internal async Task ImportRecordingFolderAsync(string folder)
     {
-        if (importingRecordingFolder || App.Restart.IsPreparing) return;
+        if (importingRecordingFolder || App.Restart.IsPreparing || home.ViewModel.IsImporting) return;
         importingRecordingFolder = true;
         home.ViewModel.HasStagedCardImport = true;
         try

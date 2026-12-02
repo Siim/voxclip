@@ -2437,6 +2437,8 @@ Recent projects says how many projects are on this Mac and shows up to four matc
 
 A video or folder can still be dropped anywhere in the window. On this screen, drag-over scrolls the source card into view, highlights it and shows “Drop your source video” and “Import the take · MOV, MP4, M4V.” The whole-window overlay still applies in the editor and other Home states.
 
+On Windows, “Importing video…” and Cancel appear above the start heading while VoxClip reads the source and saves the new project. Open Project… and Import Video… stay visible but disabled. Drag-over still highlights the source card without scrolling away from the progress row.
+
 ### Other Home layouts
 
 ```text

@@ -16,6 +16,21 @@ namespace VoxClip.Ui.Tests;
 public sealed class HomeViewModelTests
 {
     [Fact]
+    public void StartScreenKeepsActionsVisibleButDisablesThemWhileImporting()
+    {
+        var home = new HomeViewModel();
+        Assert.True(home.CanChooseStartFile);
+        Assert.False(home.ShowsStartImportProgress);
+        home.IsImporting = true;
+        Assert.True(home.ShowsStartScreen);
+        Assert.False(home.CanChooseStartFile);
+        Assert.True(home.ShowsStartImportProgress);
+        home.IsImporting = false;
+        Assert.True(home.CanChooseStartFile);
+        Assert.False(home.ShowsStartImportProgress);
+    }
+
+    [Fact]
     public void StartScreenShowsAiSetupAndSignInWithoutRecents()
     {
         var home = new HomeViewModel();

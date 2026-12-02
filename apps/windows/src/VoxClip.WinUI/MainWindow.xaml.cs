@@ -33,6 +33,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private readonly WindowEffects effects;
     private readonly ShellTextFocus textFocus;
     private readonly SemaphoreSlim navigation = new(1, 1);
+    private CancellationTokenSource? startImportCancellation;
     private bool closingApproved;
     private bool closingInProgress;
     private bool restartPrepared;
@@ -261,6 +262,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 
     internal async Task ChooseAsync(bool projectOnly)
     {
+        if (!home.ViewModel.CanChooseStartFile) return;
         try
         {
             var picker = new FileOpenPicker();
@@ -271,6 +273,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         }
         catch (Exception exception) { ShowError(exception, "Open video"); }
     }
+
+    internal void CancelStartImport() => startImportCancellation?.Cancel();
 
     /// <summary>Open a video or project in place (design §2): a window that already holds it comes forward instead, and the
     /// open project is saved through the leave boundary first. <paramref name="via"/> names the path for ShellNavigation.</summary>
@@ -286,7 +290,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 #if DEBUG
         DebugOpenError = null;
 #endif
-        if (App.Restart.IsPreparing) return;
+        if (App.Restart.IsPreparing || home.ViewModel.IsImporting) return;
         var fullPath = Path.GetFullPath(path);
         if (Path.GetExtension(fullPath).Equals(".lrf", StringComparison.OrdinalIgnoreCase)) return;
         folderImports.TryGetValue(fullPath, out var folderImport);
@@ -336,20 +340,40 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             }
             else
             {
-                importClock?.Begin(ClaudeModeStage.Probe);
-                var media = await App.Services.Probe.ProbeAsync(fullPath, lifetime.Token);
-                importClock?.End(ClaudeModeStage.Probe);
-                var contentKey = await App.Services.Projects.ComputeContentKeyAsync(fullPath, null, lifetime.Token);
-                project = ProjectFactory.Create(fullPath, media, contentKey);
-                mediaPath = fullPath;
-                fullPath = ProjectFactory.AvailablePath(Path.ChangeExtension(fullPath, ".voxclip"));
-                try { await App.Services.Projects.SaveAsync(project, fullPath, lifetime.Token); }
-                catch (UnauthorizedAccessException)
+                using var startImport = ShowingHome && home.ViewModel.ShowsStartScreen
+                    ? CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token) : null;
+                var importToken = startImport?.Token ?? lifetime.Token;
+                if (startImport is not null)
                 {
-                    fullPath = Path.Combine(App.Services.Data.Autosave, project.Id + ".voxclip");
-                    await App.Services.Projects.SaveAsync(project, fullPath, lifetime.Token);
-                    WindowNotice.Message = "Saved in VoxClip's folder. Use Save project as… to keep it with the video.";
-                    WindowNotice.IsOpen = true;
+                    startImportCancellation = startImport;
+                    home.SetStartImporting(true);
+                }
+                try
+                {
+                    importClock?.Begin(ClaudeModeStage.Probe);
+                    var media = await App.Services.Probe.ProbeAsync(fullPath, importToken);
+                    importClock?.End(ClaudeModeStage.Probe);
+                    var contentKey = await App.Services.Projects.ComputeContentKeyAsync(fullPath, null, importToken);
+                    project = ProjectFactory.Create(fullPath, media, contentKey);
+                    mediaPath = fullPath;
+                    fullPath = ProjectFactory.AvailablePath(Path.ChangeExtension(fullPath, ".voxclip"));
+                    try { await App.Services.Projects.SaveAsync(project, fullPath, importToken); }
+                    catch (UnauthorizedAccessException)
+                    {
+                        fullPath = Path.Combine(App.Services.Data.Autosave, project.Id + ".voxclip");
+                        await App.Services.Projects.SaveAsync(project, fullPath, importToken);
+                        WindowNotice.Message = "Saved in VoxClip's folder. Use Save project as… to keep it with the video.";
+                        WindowNotice.IsOpen = true;
+                    }
+                }
+                catch (OperationCanceledException) when (startImport?.IsCancellationRequested == true) { return; }
+                finally
+                {
+                    if (startImport is not null)
+                    {
+                        startImportCancellation = null;
+                        home.SetStartImporting(false);
+                    }
                 }
             }
             if (renaming is not null) FinishInlineRename(false, restoreFocus: false);

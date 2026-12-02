@@ -17,6 +17,20 @@ public sealed record AiCallout(string Title, string Message, string Action);
 /// <summary>UI-thread recent-project mirror and the Home grid's search and sort; design §7 (ADR-R29).</summary>
 public sealed class HomeViewModel : ObservableObject
 {
+    private bool isImporting;
+    public bool IsImporting
+    {
+        get => isImporting;
+        set
+        {
+            if (!SetProperty(ref isImporting, value)) return;
+            OnPropertyChanged(nameof(CanChooseStartFile));
+            OnPropertyChanged(nameof(ShowsStartImportProgress));
+        }
+    }
+    public bool CanChooseStartFile => !IsImporting;
+    public bool ShowsStartImportProgress => ShowsStartScreen && IsImporting;
+
     private static readonly AiCallout notConfigured = new("Find clips with AI isn't set up yet.", "You can still make clips by hand.", "Set up AI…");
     private AiCallout? connectorCallout;
     private bool connectorReady;
@@ -58,6 +72,7 @@ public sealed class HomeViewModel : ObservableObject
     private void NotifyStartScreen()
     {
         OnPropertyChanged(nameof(ShowsStartScreen));
+        OnPropertyChanged(nameof(ShowsStartImportProgress));
         OnPropertyChanged(nameof(ShowsDropBar));
         NotifyDropPrompt();
         NotifyAiCallout();
