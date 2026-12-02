@@ -98,18 +98,22 @@ public sealed partial class AgentChatSession
     {
         var refused = (fields["refusals"] as JsonArray ?? []).Select(refusal => refusal?["timelineIndex"]?.GetValue<int>()).ToHashSet();
         var labels = fields["labels"] as JsonArray ?? [];
+        var targets = new List<string>();
+        fields["changes"] = new JsonArray();
+        var priorChanges = turn.Changes.Count;
         var edited = basis;
         var intents = proposal.Timelines;
         for (var index = 0; index < intents.Count; index++)
         {
             if (refused.Contains(index)) continue;
-            var single = new HarnessProposal(HarnessTimeline.Read(proposal.TimelineAt(index)), edited);
+            var single = proposal.PinTimeline(index, edited);
             var transcript = proposal.RecordingKeyAt(index) is { } key ? HarnessRecording.CachedTranscript(key, cache ?? DataLocations.Resolve().Cache) : null;
             var review = single.Review(edited, sharedRoot, recordingTranscript: transcript, preparedMusic: result.PreparedMusic);
             var label = (index < labels.Count ? AgentChatPrompt.String(labels[index]) : null) ?? intents[index].Reason;
             if (revision is null && AgentTurns.Change(edited, review.Project, $"{turn.Id}-c{turn.Changes.Count + 1}", label, "Agent edit") is { } change)
                 turn = turn with { Changes = [.. turn.Changes, change] };
-            var target = single.ClipIdAt(0);
+            var target = proposal.ClipIdAt(index);
+            targets.Add(target);
             foreach (var action in fields["pricedActions"] as JsonArray ?? [])
             {
                 if (action?["timelineIndex"]?.GetValue<int>() != index || AgentChatPrompt.String(action["kind"]) is not { } kind) continue;
@@ -120,15 +124,27 @@ public sealed partial class AgentChatSession
             }
             edited = review.Project;
         }
+        fields["clipIds"] = new JsonArray([.. targets.Select(target => JsonValue.Create(target))]);
         if (Mode == AgentMode.Claude) turn = turn with { WasKept = true };
-        if (revision is null) return (edited, turn);
+        if (revision is null)
+        {
+            fields["changes"] = ChangeList(turn.Changes.Skip(priorChanges));
+            return (edited, turn);
+        }
         if (edited == basis) return (live, turn);
         var revised = AgentTurns.Revise(live, edited, revision, turn.Id, $"{revision}-{turn.Id}",
             AgentChatPrompt.String(labels.FirstOrDefault()) ?? proposal.Timelines[0].Reason, "Revise agent edit");
+        var changes = revised.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? [];
+        fields["changes"] = ChangeList(changes);
         if (Mode == AgentMode.Claude) return (AgentTurns.Keep(revised, revision), turn);
-        run.Claims.AddRange(AgentChatMatch.Kinds(revised.AgentThread?.Turns.FirstOrDefault(item => item.Id == revision)?.Changes ?? []));
+        run.Claims.AddRange(AgentChatMatch.Kinds(changes));
         return (revised, turn);
     }
+
+    private static JsonArray ChangeList(IEnumerable<AgentChange> changes) => new([.. changes.Select(change => new JsonObject
+    {
+        ["id"] = change.Id, ["label"] = change.Label, ["paths"] = new JsonArray([.. change.Patch.Select(patch => JsonValue.Create(patch.Path))])
+    })]);
 
     private static JsonObject QuoteResult(AgentOffer offer) => new() { ["offerId"] = offer.Id, ["quote"] = offer.QuoteUSD };
 

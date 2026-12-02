@@ -317,6 +317,8 @@ public sealed class HarnessProposal
     public HarnessProposal? Remaining(int index, Domain.Shared.Project project) => timelines.Count == 1 ? null :
         new(Id, Without(index), project);
 
+    internal HarnessProposal PinTimeline(int index, Domain.Shared.Project project) => new(Id, [timelines[index]], project);
+
     /// <summary>Remove a timeline without authorizing any changes to the base revision.</summary>
     public HarnessProposal? Discarding(int index) => timelines.Count == 1 ? null : new(version, Id, ProjectId, BaseRevision, Without(index));
 

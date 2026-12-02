@@ -14,6 +14,27 @@ public sealed class AgentChatSessionTests
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task ReportsTheAppliedTargetsAndChangesUnderTheSameProposalId()
+    {
+        var call = TimelineCall(JsonNode.Parse("""
+            {"newClip":{"kind":"stretch","title":"A new clip"},"reason":"Make a clip.","parts":[{"startWord":14,"endWord":16}]}
+            """)!.AsObject());
+        var connector = new ScriptedConnector([Reply("Working", false, call), Reply("Ready")]);
+        var session = Session(connector);
+        await session.SendAsync(new("Make a clip", []), Cancellation);
+
+        var result = ToolResult(connector.Requests[1]);
+        var proposalId = result["proposal"]!["id"]!.GetValue<string>();
+        var clipId = Assert.Single(session.Project.Edits.Clips, clip => clip.Title == "A new clip").Id;
+        Assert.StartsWith($"harness-{proposalId}-", clipId);
+        Assert.Equal(clipId, Assert.Single(result["clipIds"]!.AsArray())!.GetValue<string>());
+        var change = Assert.Single(Assert.Single(session.Project.AgentThread!.Turns).Changes);
+        var reported = Assert.Single(result["changes"]!.AsArray())!;
+        Assert.Equal(change.Id, reported["id"]!.GetValue<string>());
+        Assert.Equal(change.Patch.Select(patch => patch.Path), reported["paths"]!.AsArray().Select(path => path!.GetValue<string>()));
+    }
+
+    [Fact]
     public async Task RevisesANewClipWithoutReplacingItsIdentity()
     {
         string? clipId = null;
@@ -227,6 +248,12 @@ public sealed class AgentChatSessionTests
         new() { ["say"] = say, ["calls"] = new JsonArray(calls), ["done"] = done };
 
     private static JsonObject ExportCall() => new() { ["tool"] = "export", ["args"] = new JsonObject() };
+
+    private static JsonNode ToolResult(LlmRequest request)
+    {
+        var block = request.Instruction.Split("\n\n").Single(section => section.StartsWith("TOOL CALLS AND RESULTS THIS TURN", StringComparison.Ordinal));
+        return Assert.Single(JsonNode.Parse(block[(block.IndexOf('\n') + 1)..])!.AsArray())!["result"]!;
+    }
 
     private static JsonObject TimelineCall(JsonObject timeline, string? revises = null)
     {
