@@ -66,9 +66,12 @@ public static class TimelineCheck
         try { plan = timeline is RenderTimeline.Legacy legacy ? legacy.Plan : RenderCallerInputs.PlacementPlan(project, clipId); }
         catch (Exception exception) when (exception is VoxClipException or VoiceLabProjectException or ArgumentException) { plan = null; }
         if (plan is not null && CutsThroughWord(plan, clock.Words)) Add("cut_inside_word", "A cut lands inside a word.", "Move the cut between words");
-        if (project.ClipStyle is { } style && timeline.Duration > style.MaxLengthSec)
+        var speed = ClipControlsProject.Controls(clipId, project)?.Speed ?? 1;
+        var timing = ClipSpeedTiming.ForEffects(speed, timeline.MapTime, ClipEffects.Rendered(project, clipId), timeline.MapEndTime);
+        var duration = timing.Rendered(timeline.Duration);
+        if (project.ClipStyle is { } style && duration > style.MaxLengthSec)
             Add("style_length", FormattableString.Invariant($"The edited clip is longer than the {style.MaxLengthSec}-second clip style limit."), "Shorten the clip", "note");
-        if (targets.Names?.Any(name => name.Equals("X", StringComparison.OrdinalIgnoreCase) || name.Equals("Twitter", StringComparison.OrdinalIgnoreCase)) == true && timeline.Duration > 140)
+        if (targets.Names?.Any(name => name.Equals("X", StringComparison.OrdinalIgnoreCase) || name.Equals("Twitter", StringComparison.OrdinalIgnoreCase)) == true && duration > 140)
             Add("platform_length", "The edited clip is longer than X's 2:20 limit.", "Shorten the clip");
         if (MusicProject.Entry(clipId, project) is { } music)
         {

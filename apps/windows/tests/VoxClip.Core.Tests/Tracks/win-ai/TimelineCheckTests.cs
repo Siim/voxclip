@@ -16,6 +16,18 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 public sealed class TimelineCheckTests
 {
     [Fact]
+    public void ChecksThePlatformLimitAtRenderedSpeed()
+    {
+        var cases = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/check-cases.json"))!["cases"]!.AsArray();
+        var project = cases.Single(vector => vector!["id"]!.GetValue<string>() == "x-limit")!["project"]!
+            .Deserialize(ProjectJsonContext.Default.Project)!;
+        const string clipId = "clip-main";
+        var faster = ClipControlsProject.SettingSpeed(1.25, clipId, project);
+
+        Assert.DoesNotContain(TimelineCheck.Run(faster, clipId, new(["X"])), line => line.Rule == "platform_length");
+    }
+
+    [Fact]
     public void SharedVectors()
     {
         var cases = JsonNode.Parse(FixtureLoader.ReadText("fixtures/agent-chat/check-cases.json"))!["cases"]!.AsArray();
