@@ -25,10 +25,16 @@ extension AgentChatSession {
             guard tool != .proposeTimeline || snapshot == project else { throw HarnessError.invalid("stale: the words changed") }
             candidate = project
             let firstOffer = turn.offers.count
+            var fields = result.fields
             if let proposal = result.proposal {
                 let change = try apply(proposal, result: result, to: candidate, turn: &turn, revision: revision)
                 candidate = change.project
-                run.claims += change.revised
+                fields["clipIds"] = .array(change.clipIDs.map(JSONValue.string))
+                fields["changes"] = .array(change.changes.map { change in
+                    .object(["id": .string(change.id), "label": .string(change.label),
+                             "paths": .array(change.patch.map { .string($0.path) })])
+                })
+                if revision != nil, mode != .claude { run.claims += AgentChatMatch.kinds(in: change.changes) }
             }
             if tool == .offer {
                 let offerID = "\(turn.id)-o\(turn.offers.count + 1)"
@@ -48,7 +54,6 @@ extension AgentChatSession {
                                     data: jpeg, width: 0, height: 0)
                 }
             }
-            var fields = result.fields
             if turn.offers.count > firstOffer {
                 fields["offerId"] = nil
                 fields["offers"] = AgentChatPrompt.json(Array(turn.offers.dropFirst(firstOffer)))
@@ -78,49 +83,49 @@ extension AgentChatSession {
     }
 
     private func apply(_ proposal: HarnessProposal, result: HarnessResult, to live: Project,
-                       turn: inout AgentTurn, revision: String?) throws -> (project: Project, revised: [String]) {
+                       turn: inout AgentTurn, revision: String?) throws -> (project: Project, clipIDs: [String], changes: [AgentChange]) {
         let refused = Set(result.fields["refusals"]?.aiArray.compactMap { $0[ai: "timelineIndex"].aiInt } ?? [])
         var edited = live
+        var clipIDs: [String] = []
+        let firstChange = turn.changes.count
         let labels = result.fields["labels"]?.aiArray ?? []
         for (index, timeline) in proposal.timelines.enumerated() where !refused.contains(index) {
-            let single = try HarnessProposal(timeline: timeline, project: edited)
+            let single = try proposal.pinTimeline(at: index, to: edited)
             let transcript = timeline.recordingKey.flatMap { HarnessRecording.cachedTranscript($0, cache: DataLocations().cache) }
             let review = try single.review(edited, shared: shared, recordingTranscript: transcript, preparedMusic: result.preparedMusic)
             if revision == nil, let change = try AgentTurns.change(from: edited, to: review.project,
                 id: "\(turn.id)-c\(turn.changes.count + 1)", label: labels.indices.contains(index) ? labels[index].aiString ?? timeline.reason : timeline.reason,
                 undoName: "Agent edit") { turn.changes.append(change) }
-            let oldClips = Set(edited.edits.clips.map(\.id))
-            let target = timeline.clipId.isEmpty ? review.project.edits.clips.first(where: { !oldClips.contains($0.id) })?.id : timeline.clipId
-            if let target {
-                var rewrites = review.pending.filter { $0.decision == .rewrite }.makeIterator()
-                for action in result.fields["pricedActions"]?.aiArray ?? [] where action[ai: "timelineIndex"].aiInt == index {
-                    guard let actionKind = action[ai: "kind"].aiString else { continue }
-                    let kind = actionKind == "generateIllustration" ? "illustration" : actionKind
-                    var fields: [String: JSONValue] = ["kind": .string(kind), "target": .string(target),
-                        "brief": action[ai: "prompt"], "quote": action[ai: "price"]]
-                    if actionKind == "rewrite" {
-                        let words = ProjectClock.build(review.project).words
-                        guard case .rewrite(.selection(let range), let text)? = rewrites.next()?.action,
-                              words.indices.contains(range.lowerBound), words.indices.contains(range.upperBound) else {
-                            throw HarnessError.invalid("The rewrite words are no longer available.")
-                        }
-                        fields["kind"] = .string("revoice")
-                        fields["brief"] = .string(text)
-                        fields["words"] = .array(words[range].map { .string($0.id) })
+            let target = try single.clipID(at: 0)
+            clipIDs.append(target)
+            var rewrites = review.pending.filter { $0.decision == .rewrite }.makeIterator()
+            for action in result.fields["pricedActions"]?.aiArray ?? [] where action[ai: "timelineIndex"].aiInt == index {
+                guard let actionKind = action[ai: "kind"].aiString else { continue }
+                let kind = actionKind == "generateIllustration" ? "illustration" : actionKind
+                var fields: [String: JSONValue] = ["kind": .string(kind), "target": .string(target),
+                    "brief": action[ai: "prompt"], "quote": action[ai: "price"]]
+                if actionKind == "rewrite" {
+                    let words = ProjectClock.build(review.project).words
+                    guard case .rewrite(.selection(let range), let text)? = rewrites.next()?.action,
+                          words.indices.contains(range.lowerBound), words.indices.contains(range.upperBound) else {
+                        throw HarnessError.invalid("The rewrite words are no longer available.")
                     }
-                    turn.offers.append(try AgentOfferCatalog.make(id: "\(turn.id)-o\(turn.offers.count + 1)", fields: fields, project: review.project))
+                    fields["kind"] = .string("revoice")
+                    fields["brief"] = .string(text)
+                    fields["words"] = .array(words[range].map { .string($0.id) })
                 }
+                turn.offers.append(try AgentOfferCatalog.make(id: "\(turn.id)-o\(turn.offers.count + 1)", fields: fields, project: review.project))
             }
             edited = review.project
         }
         if mode == .claude { turn.wasKept = true }
-        guard let revision else { return (edited, []) }
-        guard edited != live else { return (live, []) }
+        guard let revision else { return (edited, clipIDs, Array(turn.changes.dropFirst(firstChange))) }
+        guard edited != live else { return (live, clipIDs, []) }
         let revised = try AgentTurns.revise(live, proposed: edited, turnId: revision, revisionId: turn.id,
                                             changeId: "\(revision)-\(turn.id)", label: labels.first?.aiString ?? proposal.timeline.reason,
                                             undoName: "Revise agent edit")
-        if mode == .claude { return (try AgentTurns.keep(revised, turnId: revision), []) }
-        return (revised, AgentChatMatch.kinds(in: revised.agentThread?.turns.first(where: { $0.id == revision })?.changes ?? []))
+        let changes = revised.agentThread?.turns.first(where: { $0.id == revision })?.changes ?? []
+        return (mode == .claude ? try AgentTurns.keep(revised, turnId: revision) : revised, clipIDs, changes)
     }
 
     func digest() async -> JSONValue {

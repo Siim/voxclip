@@ -174,6 +174,10 @@ public struct HarnessProposal: Codable, Sendable, Equatable, Identifiable {
         try self.init(id: UUID(), timelines: timelines, project: project)
     }
 
+    func pinTimeline(at index: Int, to project: Project) throws -> Self {
+        try Self(id: id, timelines: [timelines[index]], project: project)
+    }
+
     private init(id: UUID, timelines: [HarnessTimeline], project: Project) throws {
         guard (1...6).contains(timelines.count) else { throw HarnessError.invalid("Propose one to six timelines.") }
         version = 2

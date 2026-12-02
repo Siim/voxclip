@@ -1,7 +1,31 @@
+import Foundation
 import Testing
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct AgentChatProtocolTests {
+    @Test @MainActor func liveProposalReportsTheAppliedClipIDAndChanges() async throws {
+        let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
+        let session = try AgentChatSession(project: project, shared: SharedResources.locate(),
+            connector: ScriptedConnector(replies: []), model: "fixture")
+        let turn = AgentTurn(id: "t1", createdAt: Date(), request: .init(text: "Create a clip"), connector: "fixture", model: "fixture")
+        var run = AgentChatSession.Run(turn: turn)
+        let args: JSONValue = .object([
+            "newClip": .object(["kind": .string("story"), "title": .string("Lead with the result")]),
+            "parts": .array([.object(["startWord": .number(14), "endWord": .number(16)]),
+                             .object(["startWord": .number(9), "endWord": .number(11)])]),
+            "reason": .string("Start on the result.")
+        ])
+        try await session.perform(.init(tool: "propose_timeline", args: args), run: &run, stale: false)
+        let response = try #require(run.results.last)
+        try #require(response[ai: "ok"].aiBool == true)
+        let fields = response[ai: "result"]
+        let proposal = try JSONDecoder().decode(HarnessProposal.self, from: JSONEncoder().encode(fields[ai: "proposal"]))
+        let clipID = try proposal.clipID(at: 0)
+        #expect(session.project.edits.clips.contains { $0.id == clipID })
+        #expect(fields[ai: "clipIds"].aiArray == [.string(clipID)])
+        #expect(fields[ai: "changes"].aiArray.first?[ai: "label"].aiString == "Start on the result.")
+    }
+
     @Test func loadsVersionedAgentStepContract() throws {
         let prompt = try FixtureLoader.decode(JSONValue.self, at: "prompts/agent-chat.json")
         #expect(prompt[ai: "promptVersion"] == .number(1))
