@@ -252,10 +252,12 @@ public sealed partial class AgentChatSession
                     continue;
                 }
                 Next = reply.Next;
-                var clip = OpenClipId ?? Project.Edits.ActiveClipId ?? Project.Edits.Clips.FirstOrDefault()?.Id;
-                var names = TimelineCheck.NamedPlatforms(run.Turn.Request.Text);
-                if (run.Checked is not { } prior || prior.ClipId != clip || prior.Project != (Project with { AgentThread = null }) ||
-                    !prior.Targets.SequenceEqual(names, StringComparer.OrdinalIgnoreCase))
+                var prior = run.Checked;
+                var clip = prior?.ClipId ?? OpenClipId ?? Project.Edits.ActiveClipId ?? Project.Edits.Clips.FirstOrDefault()?.Id;
+                var explicitTargets = prior?.Targets ?? [];
+                var names = explicitTargets.Concat(TimelineCheck.NamedPlatforms(run.Turn.Request.Text)
+                    .Except(explicitTargets, StringComparer.OrdinalIgnoreCase)).ToArray();
+                if (prior is null || prior.Value.Project != (Project with { AgentThread = null }) || explicitTargets.Count != names.Length)
                     run.Turn = run.Turn with { Check = null };
                 if (run.Turn.Check is null && clip is not null)
                 {

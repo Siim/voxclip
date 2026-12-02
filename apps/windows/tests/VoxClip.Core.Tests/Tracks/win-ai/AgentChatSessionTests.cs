@@ -137,9 +137,12 @@ public sealed class AgentChatSessionTests
 
     [Theory]
     [InlineData(true, "X", 2, "1.25:X")]
-    [InlineData(false, "YouTube", 2, "1:X")]
+    [InlineData(false, "YouTube", 2, "1:YouTube,X")]
     [InlineData(false, "X", 1, "1:X")]
-    public async Task ReusesOnlyACheckThatMatchesTheFinalClipAndTargets(bool edit, string target, int checks, string finalLine)
+    [InlineData(false, "9:16", 1, "1:9:16", "Check this clip in 9:16")]
+    [InlineData(true, "9:16", 2, "1.25:9:16,X")]
+    public async Task ReusesOnlyACheckThatMatchesTheFinalClipAndTargets(bool edit, string target, int checks, string finalLine,
+        string request = "Get the clip ready for X")
     {
         var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
         var clipId = project.Edits.Clips[0].Id;
@@ -155,7 +158,7 @@ public sealed class AgentChatSessionTests
                 calls.Add(line);
                 return System.Text.Json.JsonSerializer.SerializeToElement(new { ok = true, lines = new[] { line } });
             });
-        await session.SendAsync(new("Get the clip ready for X", []), Cancellation);
+        await session.SendAsync(new(request, []), Cancellation);
 
         Assert.Equal(finalLine, Assert.Single(Assert.Single(session.Project.AgentThread!.Turns).Check!.Lines));
         Assert.Equal(checks, calls.Count);
