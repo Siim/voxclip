@@ -411,6 +411,10 @@ Each step calls `analyze` with its own input items, so `threshold` is recomputed
 
 Decoders differ slightly between AVFoundation and FFmpeg, so a fresh import of the same file can refine differently by one frame (10 ms) on the two platforms. Stored projects are unaffected.
 
+### 5.1a Spoken edit commands
+
+The local pass recognizes whole-word commands without regard to case or punctuation: `cut this`, `cut that`, `cut this again`, `scratch that`, `let me redo that`, `start again`, `lõika see välja`, and `uuesti`. It ignores already cut words. It always proposes cutting the command. It also proposes cutting the preceding sentence or fragment, bounded by the previous sentence or command, if the next sentence or fragment before another command repeats at least two distinct content words. Function words do not count. The pass returns source word IDs without modifying their timing or text.
+
 ### 5.2 cleanWords
 
 ```text
