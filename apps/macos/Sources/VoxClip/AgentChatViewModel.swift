@@ -436,13 +436,39 @@ import VoxClipCore
     }
 
     func play(_ change: AgentChange?, in shell: WorkspaceShell) {
-        let clip = change.flatMap(clip(for:)) ?? editor.activeClip
+        let clip = change.flatMap(previewClip(for:)) ?? editor.activeClip
         if let clip { shell.choose(.clip(clip.id), byClick: false) }
         guard let timeline = editor.renderTimeline else { return }
-        let first = clip?.parts?.first?.startWordId ?? clip?.startWordId
-        let source = first.flatMap(editor.index).map { max(0, editor.words[$0].start - 1.25) } ?? editor.sourceTime
-        let end = (clip?.endWordId).flatMap(editor.index).map { editor.words[$0].end } ?? editor.sourceDuration
-        editor.seekPreview(edited: timeline.mapTime(source), source: source, on: timeline, stop: timeline.mapEndTime(end), play: true)
+        let affected = change.flatMap { affectedTime(for: $0, on: timeline) } ?? 0
+        let start = max(0, affected - 1.25)
+        editor.seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: timeline.duration, play: true)
+    }
+
+    private func previewClip(for change: AgentChange) -> ClipRange? {
+        if let clip = clip(for: change) { return clip }
+        let project = editor.project
+        let id = project.clipEffects.first { change.touches("/clipEffects", id: $0.id) }?.clipId
+            ?? project.motionCues.first { change.touches("/motionCues", id: $0.id) }?.clipID
+            ?? project.music.first { change.touches("/music", id: $0.id) }?.clipId
+        return project.edits.clips.first { $0.id == id }
+    }
+
+    private func affectedTime(for change: AgentChange, on timeline: RenderTimeline) -> Double? {
+        let wordIDs = change.changedIDs(at: "/edits/cutWordIds").union(change.changedCorrectionIDs)
+        let pauseIDs = change.changedIDs(at: "/edits/cutPauseIds")
+        let wordTimes = wordIDs.compactMap(editor.index).map { editor.words[$0].start }
+        let pauseTimes = editor.pauses.filter { pauseIDs.contains($0.id) }.map(\.start)
+        var candidates = (wordTimes + pauseTimes).map(timeline.mapTime)
+        if let plan = editor.plan {
+            let scope = editor.itemEditScope
+            let project = editor.project
+            let items = TimelineItems.layout(project: project, plan: plan, scope: scope, axis: .edited).items
+            let itemStarts = items.filter { change.touchesItem($0.id, scope: scope, project: project) }
+                .compactMap { $0.editedIntervals.first?.start }
+            let base = RenderTimeline.legacy(plan)
+            candidates += itemStarts.map { base.seekTime($0, on: timeline) }
+        }
+        return candidates.min()
     }
 
     func follow(_ link: AgentTurn.Link, in shell: WorkspaceShell) {

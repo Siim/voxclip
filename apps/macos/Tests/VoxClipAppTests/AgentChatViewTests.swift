@@ -210,6 +210,28 @@ import VoxClipTestSupport
         #expect(editor.preview.installedTimeline == editor.renderTimeline)
     }
 
+    @Test func changePlaybackStartsBeforeTheAffectedTime() async throws {
+        let editor = try open()
+        defer { editor.close() }
+        let clip = try #require(editor.activeClip)
+        let effect = ClipEffect(id: "late-title", clipId: clip.id, kind: .title, start: 8.6, end: 9, text: "Late title", position: .center)
+        var proposed = editor.project
+        proposed.clipEffects.append(effect)
+        let change = try #require(try AgentTurns.change(from: editor.project, to: proposed, id: effect.id,
+                                                        label: "Late title", undoName: "Add title"))
+        editor.replace(proposed, name: "Chat proposal", fromAgentChat: true)
+        await editor.waitForPendingPreviewForAudit()
+        let timeline = try #require(editor.renderTimeline)
+        let expected = timeline.mapTime(effect.start) - 1.25
+        try #require(expected > 0.5)
+
+        editor.agentChat.play(change, in: WorkspaceShell(app: editor.app))
+        let deadline = ContinuousClock.now + .seconds(1)
+        while !editor.isPlaying && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(editor.isPlaying)
+        #expect(abs(editor.preview.editedTime - expected) < 0.1)
+    }
+
     @Test func undoingOneChangeLeavesTheOtherApplied() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14), proposal("Follow-up", word: 9)])]))
         defer { editor.close() }

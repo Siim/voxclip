@@ -28,6 +28,26 @@ struct TranscriptAgentMark: Equatable {
     }
 }
 
+extension AgentChange {
+    func changedIDs(at path: String) -> Set<String> {
+        guard let entry = patch.first(where: { $0.path == path }) else { return [] }
+        func strings(_ value: JSONValue) -> Set<String> {
+            guard case .array(let array) = value else { return [] }
+            return Set(array.compactMap { if case .string(let value) = $0 { return value }; return nil })
+        }
+        return strings(entry.before).symmetricDifference(strings(entry.after))
+    }
+
+    var changedCorrectionIDs: [String] {
+        let prefix = "/edits/corrections/"
+        return patch.filter { $0.path.hasPrefix(prefix) }.map {
+            String($0.path.dropFirst(prefix.count))
+                .replacingOccurrences(of: "~3", with: "]").replacingOccurrences(of: "~2", with: "[")
+                .replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
+        }
+    }
+}
+
 extension EditorModel {
     func transcriptAgentMarks() -> [String: TranscriptAgentMark] {
         let turns = agentChat.turns.filter(\.isPending)
@@ -46,26 +66,13 @@ extension EditorModel {
             guard let start = index[first], let end = index[last], start <= end else { return }
             for word in words[start...end] { mark(word.id, agent: agent) }
         }
-        func strings(_ value: JSONValue) -> Set<String> {
-            guard case .array(let array) = value else { return [] }
-            return Set(array.compactMap { if case .string(let value) = $0 { return value }; return nil })
-        }
-        let correctionPath = "/edits/corrections/"
         for turn in turns.reversed() {
             let agent = turn.displayAgent
             for change in turn.changes.reversed() where change.state == .applied {
-                for patch in change.patch {
-                    if patch.path == "/edits/cutWordIds" {
-                        for id in strings(patch.after).symmetricDifference(strings(patch.before)) {
-                            mark(id, agent: agent, cut: cuts.contains(id))
-                        }
-                    } else if patch.path.hasPrefix(correctionPath) {
-                        let id = String(patch.path.dropFirst(correctionPath.count))
-                            .replacingOccurrences(of: "~3", with: "]").replacingOccurrences(of: "~2", with: "[")
-                            .replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
-                        mark(id, agent: agent)
-                    }
+                for id in change.changedIDs(at: "/edits/cutWordIds") {
+                    mark(id, agent: agent, cut: cuts.contains(id))
                 }
+                for id in change.changedCorrectionIDs { mark(id, agent: agent) }
                 for clip in project.edits.clips where change.touches("/edits/clips", id: clip.id) {
                     for (position, part) in (clip.parts ?? []).enumerated() where change.touchesPart(part, in: clip) {
                         markWords(part.startWordId, part.endWordId, agent: agent)
