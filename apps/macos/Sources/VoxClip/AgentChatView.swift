@@ -224,7 +224,7 @@ import VoxClipCore
         case .keep: "You kept \(event.target)"
         case .undo: "You undid \(event.target)"
         case .redo: "You redid \(event.target)"
-        case .bought: "Bought: \(event.target) · \(event.undoName)"
+        case .bought: "Bought: \(event.target) · \(AgentChatViewModel.purchaseAmount(event).map(EditorModel.makeItDollars) ?? event.undoName)"
         }
     }
 }

@@ -144,9 +144,13 @@ import VoxClipCore
     var capLeft: Decimal? {
         if let remaining = editor.claudeMode.budget?.remaining { return remaining }
         guard let spendCap else { return nil }
-        let spent = turns.flatMap(\.offers).filter { $0.state == .bought }
-            .compactMap { Decimal(string: $0.quoteUSD) }.reduce(Decimal(0), +)
+        let spent = turns.flatMap(\.events).compactMap(Self.purchaseAmount).reduce(Decimal(0), +)
         return max(0, spendCap - spent)
+    }
+
+    nonisolated static func purchaseAmount(_ event: AgentTurn.Event) -> Decimal? {
+        guard event.kind == .bought, let separator = event.undoName.lastIndex(of: "$") else { return nil }
+        return Decimal(string: String(event.undoName[event.undoName.index(after: separator)...]), locale: Locale(identifier: "en_US_POSIX"))
     }
 
     var reasonIsUnsupportedConnector: Bool {
@@ -518,12 +522,16 @@ import VoxClipCore
         case .revoice, .lipSync: openVoiceOffer(offer, clip: clip, in: shell)
         case .illustration:
             editor.selectedWordIDs = Set(offer.words ?? [clip.startWordId, clip.endWordId])
-            editor.openGeneratedIllustrationReview()
+            editor.openGeneratedIllustrationReview(offerID: offer.id)
         case .makeItPostable:
             guard turns.lazy.flatMap(\.offers).first(where: { $0.id == offer.id }) == offer,
                   let quote = Decimal(string: offer.quoteUSD), quote >= 0,
                   let left = capLeft, quote <= left + (allowedTopUps[offer.id] ?? 0) else { return }
-            editor.launchMakeIt(clip.id, beginsGroup: true, approvedCap: quote)
+            editor.launchMakeIt(clip.id, beginsGroup: true, approvedCap: quote) { [weak self] run in
+                guard run.spent > 0 else { return }
+                let music = run.paidMusic.last(where: { $0.source == .generated })
+                self?.recordPurchase(offerID: offer.id, assetID: music?.id ?? run.clipID, title: offer.label, usd: run.spent)
+            }
         }
     }
 
@@ -548,6 +556,9 @@ import VoxClipCore
         let reply = offer.brief ?? session.source.filter { $0.kind == .word }.map(\.text).joined(separator: " ")
         guard (try? session.receivePassage(reply)) != nil, editor.closeRewrite(returnFocus: false) else { return }
         editor.selectedWordIDs = wordIDs
+        session.onChatPurchase = { [weak self] assetID, usd in
+            self?.recordPurchase(offerID: offer.id, assetID: assetID, title: offer.label, usd: usd, continuing: true)
+        }
         editor.openRewrite = session
         session.showReplyInTranscript()
         session.showProposal()
@@ -572,15 +583,22 @@ import VoxClipCore
     }
 
     func recordMusicPurchase(_ candidate: MusicCandidate, asset: ProjectMusic) {
-        guard candidate.source == .generated, let offer = matchingMusicOffer, let price = candidate.estimate?.usd,
-              var thread = editor.project.agentThread, let index = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offer.id }) }),
-              let offerIndex = thread.turns[index].offers.firstIndex(where: { $0.id == offer.id && $0.state == .offered }) else { return }
-        thread.turns[index].offers[offerIndex].state = .bought
-        thread.turns[index].offers[offerIndex].assetId = asset.id
-        thread.turns[index].events.append(.init(kind: .bought, undoName: EditorModel.makeItDollars(price), target: asset.title, at: Date()))
-        let extra = allowedTopUps.removeValue(forKey: offer.id) ?? 0
-        editor.claudeMode.budget?.charge(max(0, price - extra))
+        guard candidate.source == .generated, let offer = matchingMusicOffer, let price = candidate.estimate?.usd else { return }
         musicOffer = nil
+        recordPurchase(offerID: offer.id, assetID: asset.id, title: asset.title, usd: price)
+    }
+
+    func recordPurchase(offerID: String, assetID: String, title: String, usd: Decimal, continuing: Bool = false) {
+        guard var thread = editor.project.agentThread,
+              let index = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
+              let offerIndex = thread.turns[index].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || continuing && $0.state == .bought) }) else { return }
+        thread.turns[index].offers[offerIndex].state = .bought
+        thread.turns[index].offers[offerIndex].assetId = assetID
+        thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue, target: title, at: Date()))
+        let extra = allowedTopUps[offerID] ?? 0
+        let usedExtra = min(extra, max(0, usd - (capLeft ?? 0)))
+        editor.claudeMode.budget?.charge(usd - usedExtra)
+        allowedTopUps[offerID] = continuing && extra > usedExtra ? extra - usedExtra : nil
         var project = editor.project
         project.agentThread = thread
         update(project, name: "Record chat purchase")

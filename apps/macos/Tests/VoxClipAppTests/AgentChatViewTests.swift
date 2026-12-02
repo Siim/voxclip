@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import VoxClipCore
+@testable import VoxClipMedia
 import VoxClipTestSupport
 @testable import VoxClip
 
@@ -273,6 +274,45 @@ import VoxClipTestSupport
         let run = try #require(editor.makeIt.active)
         #expect(run.cap == remaining)
         await run.task?.value
+    }
+
+    @Test func postablePurchaseRecordsTheAssetAndActualSpendInChat() async throws {
+        let clipID = "clip-2f1c"
+        let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string("makeItPostable"), "target": .string(clipID)])])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let pcm = try PCMFile(url: url, rate: 48_000, channels: 2, float: false)
+        try pcm.append(Data(count: 48_000 * 4))
+        try pcm.finish()
+        let bytes = try Data(contentsOf: url)
+        let candidate = MusicCandidate(id: "postable-music", source: .generated, title: "Calm piano", license: .generated,
+            fileExtension: "wav", prompt: "Instrumental piano", durationSeconds: 1,
+            estimate: .init(provider: "elevenlabs", operation: "musicCompose", units: 1, unit: "second", usd: 0.04, basis: "fixture"))
+        editor.musicPanel.services = MusicPanelServices(suggest: { _, _ in .init(candidates: [candidate]) },
+            fetch: { _ in bytes }, folder: { nil })
+        editor.makeIt.services = MakeItServices(plan: { request, _, _, _ in
+            guard case .clip(let range) = request.mode else { throw CancellationError() }
+            let plan = ClipAutopilotPlan(startWord: range.lowerBound, endWord: range.upperBound, title: "Ready",
+                hook: "Ready", captions: .init(styleId: "vox-bold", font: .init(family: "Roboto", weight: 900), textCase: .upper, wordsPerCaption: 3),
+                music: [.init(title: "Calm piano", mood: "calm", prompt: "Instrumental piano", reason: "Quiet", underVoiceDb: 18)],
+                musicPick: 0, postText: "Ready", score: 8, verdict: .post)
+            return .init(plans: [plan])
+        }, voice: { _, _ in .init(result: .unavailable("Not requested")) }, voiceAvailable: { _ in false })
+        await editor.agentChat.send("Offer to make this postable")
+        let offer = try #require(editor.agentChat.turns.last?.offers.first)
+        editor.agentChat.openOffer(offer)
+        let run = try #require(editor.makeIt.active)
+        await run.task?.value
+        let asset = try #require(editor.project.music.first)
+        let turn = try #require(editor.agentChat.turns.last)
+        let bought = try #require(turn.offers.first)
+        #expect(bought.state == .bought)
+        #expect(bought.assetId == asset.id)
+        #expect(editor.agentChat.offerReason(bought) != nil)
+        #expect(editor.agentChat.capLeft == Decimal(string: "1.96"))
+        #expect(turn.events.filter { $0.kind == .bought }.count == 1)
     }
 
     @Test(arguments: ["revoice", "lipSync"])

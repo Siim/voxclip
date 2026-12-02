@@ -128,6 +128,7 @@ import VoxClipMedia
     /// The last offers refresh failed for a reason other than a change in the takes: the row offers Prepare Lip Sync Again.
     private(set) var offersFailed = false
     @ObservationIgnored var backend: Backend?
+    @ObservationIgnored var onPaidResult: (@MainActor (String, Decimal) -> Void)?
     @ObservationIgnored var automaticallyRefreshOffers = true
     @ObservationIgnored private var pending: [Offer] = []
     @ObservationIgnored private var active: Offer?
@@ -476,6 +477,9 @@ import VoxClipMedia
                     currentRun = nil
                     remember(window, of: offer)
                     if let receipt = receipts.firstIndex(where: { $0.id == offer.id }) { receipts[receipt].requestIDs.append(result.provenance.requestID) }
+                    if mayPay, !result.recovered, let price = result.provenance.estimate.usd {
+                        onPaidResult?(result.asset.id, price)
+                    }
                     // A result that came back was paid for: it goes in, or it is kept for a free Try Again. Never a cancel.
                     guard !run.isCancelled, !Task.isCancelled, offer.isCurrent(), !invalidated.contains(offer.id) else {
                         setAside(result, phrases: phrases, offer: offer, cancelled: run.isCancelled || Task.isCancelled)
