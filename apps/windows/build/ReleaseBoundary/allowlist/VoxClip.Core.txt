@@ -8360,6 +8360,20 @@ member VoxClip.Core.Domain.Editing.SourceMapEntry :: method public op_Inequality
 member VoxClip.Core.Domain.Editing.SourceMapEntry :: method public set_OutputEnd(long)
 member VoxClip.Core.Domain.Editing.SourceMapEntry :: method public set_OutputStart(long)
 member VoxClip.Core.Domain.Editing.SourceMapEntry :: method public set_Source(VoxClip.Core.Domain.Editing.MediaInterval)
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: field private FunctionWords
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: field private Phrases
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private .cctor()
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private ContentWords(string[][],int,int)
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private EndsSentence(string)
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private IsContentWord(string)
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private IsLetter(System.Text.Rune)
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private Matches(System.Collections.Generic.List`1<System.ValueTuple`4<string,int,bool,bool>>,int,string[])
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private Tokenize(string)
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private get_OtherAlphabeticRangeBoundaries()
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method public Propose(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlySet`1<string>)
+member VoxClip.Core.Domain.Editing.SpokenEditCommands+Proposal :: method internal .ctor(int,System.Collections.Generic.IReadOnlySet`1<string>)
+member VoxClip.Core.Domain.Editing.SpokenEditCommands+Proposal :: method public get_CommandCount()
+member VoxClip.Core.Domain.Editing.SpokenEditCommands+Proposal :: method public get_CutWordIds()
 member VoxClip.Core.Domain.Editing.StoryClipKind :: field public Showreel
 member VoxClip.Core.Domain.Editing.StoryClipKind :: field public Story
 member VoxClip.Core.Domain.Editing.StoryClipKind :: field public value__
@@ -23619,6 +23633,8 @@ type VoxClip.Core.Domain.Editing.RelinkDecision
 type VoxClip.Core.Domain.Editing.Relinking
 type VoxClip.Core.Domain.Editing.SMPTETimecode
 type VoxClip.Core.Domain.Editing.SourceMapEntry
+type VoxClip.Core.Domain.Editing.SpokenEditCommands
+type VoxClip.Core.Domain.Editing.SpokenEditCommands+Proposal
 type VoxClip.Core.Domain.Editing.StoryClipKind
 type VoxClip.Core.Domain.Editing.StoryClips
 type VoxClip.Core.Domain.Editing.TakeMatch

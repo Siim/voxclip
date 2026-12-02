@@ -12,7 +12,7 @@ import Testing
     }
 
     @Test func sharedVectors() throws {
-        let vectors = try FixtureLoader.decode([Vector].self, at: "fixtures/editing/spoken-commands/vectors.json")
+        let vectors = try FixtureLoader.decode([Vector].self, at: "fixtures/spoken-commands/vectors.json")
         #expect(!vectors.isEmpty)
         for vector in vectors {
             let words = vector.words.enumerated().map { index, word in
