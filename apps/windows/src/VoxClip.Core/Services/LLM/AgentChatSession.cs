@@ -167,13 +167,21 @@ public sealed partial class AgentChatSession
             {
                 suspended = null;
                 stopping = false;
-                if (await PreflightAsync(ct) is { } blocker)
+                var blocker = await PreflightAsync(ct);
+                if (stopping)
+                {
+                    queue.Dequeue();
+                    steering.Clear();
+                    SetStatus(new SessionStatus.Stopped());
+                    break;
+                }
+                if (blocker is not null)
                 {
                     if (blocker is not SessionStatus.ApprovalRequired) queue.Dequeue();
                     SetStatus(blocker);
                     break;
                 }
-                if (stopping || ct.IsCancellationRequested) break;
+                if (ct.IsCancellationRequested) break;
                 var request = queue.Dequeue();
                 var ordinal = (Project.AgentThread?.Turns ?? []).Select(turn => int.TryParse(turn.Id.AsSpan(1), out var number) ? number : 0).DefaultIfEmpty().Max() + 1;
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],

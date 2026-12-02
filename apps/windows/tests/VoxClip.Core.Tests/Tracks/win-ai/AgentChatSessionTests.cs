@@ -146,6 +146,37 @@ public sealed class AgentChatSessionTests
         Assert.Equal(new[] { "Start", "Queued separately" }, session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StopDuringPreflightDropsOnlyTheInFlightRequest(bool ready)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector([Reply("Queued done"), Reply("Next done")])
+        {
+            StatusProbe = async (count, ct) =>
+            {
+                if (count != 1) return new ConnectorStatus.Ready();
+                entered.SetResult();
+                await release.Task.WaitAsync(ct);
+                return ready ? new ConnectorStatus.Ready() : new ConnectorStatus.Unavailable("Offline");
+            }
+        };
+        var session = Session(connector);
+        var sending = session.SendAsync(new("First request", []), Cancellation);
+        await entered.Task.WaitAsync(Cancellation);
+        await session.SendAsync(new("Queued request", []), Cancellation);
+        session.Stop();
+        release.SetResult();
+        await sending;
+
+        Assert.IsType<AgentChatSession.SessionStatus.Stopped>(session.Status);
+        Assert.Empty(connector.Requests);
+        await session.SendAsync(new("Next request", []), Cancellation);
+        Assert.Equal(["Queued request", "Next request"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+    }
+
     [Fact]
     public async Task DiscardsTheInFlightReplyOnStop()
     {

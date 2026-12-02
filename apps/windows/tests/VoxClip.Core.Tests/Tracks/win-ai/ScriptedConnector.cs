@@ -14,6 +14,7 @@ internal sealed class ScriptedConnector : ILlmConnector
     internal string? AuthMethod { get; }
     public string? KnownCliAuthMethod => AuthMethod;
     internal ConnectorStatus Status { get; set; } = new ConnectorStatus.Ready();
+    internal Func<int, CancellationToken, Task<ConnectorStatus>>? StatusProbe { get; init; }
     internal int StatusCalls { get; private set; }
     internal int ContextCalls { get; private set; }
     internal int ContextTokens { get; set; } = 128000;
@@ -37,7 +38,7 @@ internal sealed class ScriptedConnector : ILlmConnector
         : this(replies.Select<JsonNode?, Reply>(reply => (_, model, _) => Task.FromResult(
             new RawCompletion(null, reply?.DeepClone(), model, new StopKind.Complete(), null, null))).ToArray(), id, authMethod) { }
 
-    public Task<ConnectorStatus> GetStatusAsync(CancellationToken ct) { ct.ThrowIfCancellationRequested(); StatusCalls++; return Task.FromResult(Status); }
+    public Task<ConnectorStatus> GetStatusAsync(CancellationToken ct) { ct.ThrowIfCancellationRequested(); StatusCalls++; return StatusProbe?.Invoke(StatusCalls, ct) ?? Task.FromResult(Status); }
     public Task<IReadOnlyList<LlmModel>> GetModelsAsync(bool refresh, CancellationToken ct) => Task.FromResult<IReadOnlyList<LlmModel>>([]);
     public Task<int?> GetContextTokensAsync(string model, CancellationToken ct) { ct.ThrowIfCancellationRequested(); ContextCalls++; return Context?.Invoke(model, ct) ?? Task.FromResult<int?>(ContextTokens); }
 
