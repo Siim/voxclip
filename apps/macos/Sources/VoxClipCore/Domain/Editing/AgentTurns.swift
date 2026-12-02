@@ -71,16 +71,36 @@ public enum AgentTurns {
                                    openClipID: String? = nil) throws -> Project {
         guard var thread = before.agentThread, let last = thread.turns.indices.last else { return after }
         let watched = thread.turns.flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
-        let openClipPath = openClipID.flatMap { id in
-            thread.turns.contains(where: \.isPending) ? "/edits/clips[id=\(AgentPatchPath.escape(id))]" : nil
+        let openClip = openClipID.flatMap { id in
+            thread.turns.contains(where: \.isPending) ? before.edits.clips.first { $0.id == id } : nil
         }
+        let words = before.transcript?.words ?? []
+        let openWordIDs = Set((openClip?.playPartIndices(in: words) ?? []).flatMap { words[$0].map(\.id) })
         let patch = try diff(before, after).filter { item in
             watched.contains { AgentPatchPath.overlaps($0, item) }
-                || openClipPath.map { item.path == $0 || item.path.hasPrefix($0 + "/") } == true
+                || openClip.map { isOpenClipPatch(item, clipID: $0.id, wordIDs: openWordIDs) } == true
         }
         guard !patch.isEmpty else { return after }
         thread.turns[last].events.append(.init(kind: .hand, undoName: undoName, target: target, at: at, patch: patch))
         return try finish(after, thread)
+    }
+
+    private static func isOpenClipPatch(_ patch: AgentPatch, clipID: String, wordIDs: Set<String>) -> Bool {
+        guard let tokens = AgentPatchPath.tokens(patch.path) else { return false }
+        if tokens.starts(with: [.key("edits"), .key("clips"), .member(clipID)])
+            || tokens.starts(with: [.key("clipControls"), .member(clipID)]) { return true }
+        if tokens.count == 3, tokens[0] == .key("edits"),
+           tokens[1] == .key("corrections") || tokens[1] == .key("cutEdges"), case .key(let id) = tokens[2] {
+            return wordIDs.contains(id)
+        }
+        if tokens == [.key("edits"), .key("cutWordIds")],
+           case .array(let before) = patch.before, case .array(let after) = patch.after {
+            return Set(before).symmetricDifference(after).allSatisfy { value in
+                if case .string(let id) = value { return wordIDs.contains(id) }
+                return false
+            }
+        }
+        return false
     }
 
     public static func planUndo(_ project: Project, turnId: String, changeId: String? = nil) throws -> UndoPlan {

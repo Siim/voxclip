@@ -99,6 +99,25 @@ import VoxClipTestSupport
         #expect(event.target.hasPrefix("part 1"))
     }
 
+    @Test func pendingTurnLogsWordEditsAndControlsOnlyForTheOpenClip() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
+        defer { editor.close() }
+        await editor.agentChat.send("Make a clip")
+        let clip = try #require(editor.project.edits.clips.first { $0.title == "Result" })
+        let part = try #require(clip.parts?.first)
+        let outside = try #require(editor.words.first { word in
+            word.kind == .word && !clip.playParts.contains { $0.startWordId == word.id || $0.endWordId == word.id }
+        })
+        #expect(editor.setScope(clip.id))
+        let eventCount = try #require(editor.agentChat.turns.last?.events.count)
+        editor.apply(.correct(id: outside.id, text: "Outside"), name: "Correct spelling")
+        #expect(editor.agentChat.turns.last?.events.count == eventCount)
+        editor.apply(.correct(id: part.startWordId, text: "Inside"), name: "Correct spelling")
+        #expect(editor.setSpeed(1.25))
+        let events = try #require(editor.agentChat.turns.last?.events)
+        #expect(events.dropFirst(eventCount).map(\.undoName) == ["Correct spelling", "Change speed"])
+    }
+
     @Test func chatAnnouncesTurnAndDecisionTransitionsOnce() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Result", word: 14)])]))
         defer { editor.close() }
