@@ -25,7 +25,7 @@ import Testing
             let partsPath = ["properties", "clips", "items", "properties", "parts"]
             let parts = partsPath.reduce(request.schema) { $0[ai: $1] }
             #expect(parts[ai:"minItems"].aiInt == 1)
-            #expect(parts[ai:"maxItems"].aiInt == (preset.id == .custom ? 8 : 1))
+            #expect(parts[ai:"maxItems"].aiInt == 8)
             if preset.id != .custom { #expect(request.schema == template) }
             #expect(request.maxOutputTokens == raw[ai:"generation"][ai:"maxOutputTokens"].aiInt)
         }
