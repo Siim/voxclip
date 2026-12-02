@@ -67,6 +67,28 @@ public sealed class ExportWorkflowTests
     }
 
     [Fact]
+    public async Task PendingConflictBlocksFullTakeBeforeKeeping()
+    {
+        var model = PendingExportConflictModel();
+        Assert.NotEmpty(AgentTurns.PlanUndo(model.Project, "turn-1", "change").ConflictingPaths);
+        ExportTarget[] targets = [new ExportTarget.FullEdit()];
+        Assert.Contains(model.VideoExportBlockers(targets, [ExportAspect.Landscape]), blocker => blocker.Rule == "pending_conflict");
+        Assert.False(await model.TryStartVideoExportAsync(targets, [ExportAspect.Landscape], () => throw new InvalidOperationException("Blocked render started")));
+        Assert.True(Assert.Single(model.Project.AgentThread!.Turns).IsPending);
+    }
+
+    private static EditorViewModel PendingExportConflictModel()
+    {
+        var model = PendingExportModel(1);
+        var project = model.Project;
+        var applied = project with { Captions = project.Captions with { StyleId = "vox-highlight" } };
+        var change = AgentTurns.Change(project, applied, "change", "Caption style", "Changed the caption style");
+        Assert.NotNull(change);
+        var turn = Assert.Single(project.AgentThread!.Turns) with { Changes = [change] };
+        return new EditorViewModel(applied with { Captions = applied.Captions with { StyleId = "off" }, AgentThread = project.AgentThread with { Turns = [turn] } });
+    }
+
+    [Fact]
     public void PendingExportShowsLocateCopyForMissingRecording()
     {
         var model = PendingExportModel(1);

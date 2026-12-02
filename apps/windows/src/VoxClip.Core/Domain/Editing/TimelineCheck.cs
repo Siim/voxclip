@@ -18,6 +18,10 @@ public static class TimelineCheck
     internal static IReadOnlyList<string> NamedPlatforms(string request) =>
         System.Text.RegularExpressions.Regex.IsMatch(request, @"\b(?:X|(?i:Twitter))\b") ? ["X"] : [];
 
+    public static Line? PendingConflict(Project project) => project.AgentThread?.Turns.Any(turn => turn.IsPending && turn.Changes.Any(change =>
+        change.State == AgentChangeState.Applied && HasUndoConflict(project, turn.Id, change.Id))) == true
+        ? new("pending_conflict", "blocker", "A pending change conflicts with a later edit.", "Resolve the pending change") : null;
+
     public static IReadOnlyList<Line> Run(Project project, string clipId, Targets? targets = null)
     {
         targets ??= new();
@@ -49,9 +53,7 @@ public static class TimelineCheck
         if ((project.Media.Footage ?? []).Any(item => item.ClipId == clipId && !media.Any(reference =>
             reference.FootageKey == item.Footage.SourceKey && targets.MissingMediaKeys?.Contains(reference.ContentKey) != true)))
             Add("missing_footage", "A footage file is missing.", "Relink the footage");
-        if (project.AgentThread?.Turns.Any(turn => turn.IsPending && turn.Changes.Any(change =>
-            change.State == AgentChangeState.Applied && HasUndoConflict(project, turn.Id, change.Id))) == true)
-            Add("pending_conflict", "A pending change conflicts with a later edit.", "Resolve the pending change");
+        if (PendingConflict(project) is { } conflict) lines.Add(conflict);
 
         if (crossing) return lines;
         RenderTimeline? timeline;

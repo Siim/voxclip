@@ -45,6 +45,7 @@ public sealed partial class EditorViewModel
         var words = clock.Words.ToDictionary(word => word.Id);
         var sources = new[] { project.Media.Source }.Concat(project.Media.AdditionalSources ?? []);
         var result = new List<ExportBlocker>();
+        if (TimelineCheck.PendingConflict(project) is { } conflict) result.Add(new(conflict.Text, conflict.Fix, conflict.Rule));
         foreach (var target in targets)
         {
             var clipId = (target as ExportTarget.Clip)?.Id;
@@ -78,6 +79,7 @@ public sealed partial class EditorViewModel
             var lines = TimelineCheck.Run(project, clipId, new(aspects.Select(ShapeName).ToArray(), frame => styles?.Resolve(captions, frame), missingKeys));
             foreach (var line in lines.Where(line => line.Severity == "blocker"))
             {
+                if (line.Rule == "pending_conflict") continue;
                 if (missingKeys.Count > 0 && line.Rule is "missing_recording" or "missing_footage") continue;
                 var shapes = aspects.Where(aspect => line.Text.Contains($"into the {ShapeName(aspect)} ", StringComparison.Ordinal)).ToArray();
                 result.Add(new(line.Text, line.Fix, line.Rule, clipId, Aspects: shapes));
