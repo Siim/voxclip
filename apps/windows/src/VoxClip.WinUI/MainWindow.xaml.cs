@@ -66,7 +66,9 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         InitializeComponent();
         Activated += (_, args) =>
         {
-            if (args.WindowActivationState != WindowActivationState.Deactivated) editor?.RefreshRecordingMedia();
+            if (args.WindowActivationState == WindowActivationState.Deactivated) return;
+            editor?.RefreshRecordingMedia();
+            if (ContentFrame.Content is HomePage) home.RefreshCachedConnector(activated: true);
         };
         if (Content is not FrameworkElement || Root is null || ContentFrame is null || AppTitleBar is null)
             throw new InvalidOperationException("MainWindow XAML root did not load. Check the app PRI and compiled XAML.");
@@ -524,7 +526,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void ShowContent(Page page)
     {
         if (RenameEditor.Visibility == Visibility.Visible) FinishInlineRename(false, restoreFocus: false);
-        if (page is HomePage) home.Refresh();
+        if (page is HomePage) home.Refresh(activated: true);
         ContentFrame.Content = page;
         UpdateShell();
     }

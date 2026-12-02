@@ -84,7 +84,7 @@ public sealed partial class HomePage : Page
     }
     /// <summary>Home is cached per window (ADR-R29), so it re-reads the recent list, the open flags and any project file
     /// that changed since its card was made each time it is shown.</summary>
-    internal void Refresh()
+    internal void Refresh(bool activated = false)
     {
         var paths = App.Services.Get<string[]>("general.recentProjects", []);
         foreach (var stale in ViewModel.RecentProjects.Where(row => !paths.Contains(row.Path, StringComparer.OrdinalIgnoreCase)).ToArray())
@@ -105,8 +105,11 @@ public sealed partial class HomePage : Page
             row.Transcription = TranscriptionActivity.Status(row.Path);
             if (!loadedAt.TryGetValue(row.Path, out var stamp) || stamp != Stamp(row.Path)) _ = LoadRecentAsync(row, loads.Token);
         }
-        // A CLI sign-in or a local server can change outside VoxClip; look again at most once a minute.
-        if (HomeViewModel.ConnectorCheckDue(aiStale, aiCheck is { IsCancellationRequested: false }, aiCheckedAt, DateTime.UtcNow)) _ = RefreshAiAsync();
+        RefreshCachedConnector(activated);
+    }
+    internal void RefreshCachedConnector(bool activated)
+    {
+        if (HomeViewModel.ConnectorCheckDue(aiStale, aiCheck is { IsCancellationRequested: false }, aiCheckedAt, DateTime.UtcNow, activated)) _ = RefreshAiAsync();
     }
     private static DateTime Stamp(string path)
     {

@@ -412,7 +412,15 @@ public sealed class HomeViewModelTests
             ClipCallouts.NotReady(ConnectorId.Codex, "Codex (installed CLI)", new ConnectorStatus.CliSignedOut(), null, "Open Terminal and run codex login.").Message);
     }
 
-    /// <summary>Home looks at the connector as it is shown at most once a minute, again at once when the connector's own settings
+    [Fact]
+    public void HomeActivationRereadsConnectorCacheWithinAMinute()
+    {
+        var checkedAt = new DateTime(2026, 10, 27, 9, 0, 0, DateTimeKind.Utc);
+        Assert.True(HomeViewModel.ConnectorCheckDue(false, false, checkedAt, checkedAt.AddSeconds(1), activated: true));
+        Assert.False(HomeViewModel.ConnectorCheckDue(false, true, checkedAt, checkedAt.AddSeconds(1), activated: true));
+    }
+
+    /// <summary>Without activation, Home looks at the connector at most once a minute, again at once when the connector's own settings
     /// change or a check was cancelled, and never while one runs.</summary>
     [Fact]
     public void HomeChecksTheConnectorOnlyWhenItMayHaveChanged()

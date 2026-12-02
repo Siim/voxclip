@@ -142,10 +142,9 @@ public sealed class HomeViewModel : ObservableObject
     public static string ConnectorSettings(string connector, Func<string, string?> raw) =>
         string.Join('\n', new[] { "llm.connector", "llm.baseUrl." + connector, "llm.cliPath." + connector, "llm.cloudConsent." + connector }.Select(key => key + "=" + raw(key)));
 
-    /// <summary>Whether Home looks at the connector again as it is shown: when a check is owed (its settings changed, or the
-    /// last check was cancelled) or a minute after the last one, and never while one is running.</summary>
-    public static bool ConnectorCheckDue(bool owed, bool running, DateTime checkedAt, DateTime now) =>
-        !running && (owed || now - checkedAt > TimeSpan.FromMinutes(1));
+    /// <summary>Whether Home rereads the cached status on activation, when a check is owed, or after a minute.</summary>
+    public static bool ConnectorCheckDue(bool owed, bool running, DateTime checkedAt, DateTime now, bool activated = false) =>
+        !running && (activated || owed || now - checkedAt > TimeSpan.FromMinutes(1));
 
     /// <summary>The AI callout for the chosen connector (delta §7); null when Find clips with AI can run. The label is the
     /// connector's name in copy (<see cref="ClipCallouts.ConnectorName"/>).</summary>
