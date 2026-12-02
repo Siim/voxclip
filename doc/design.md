@@ -2425,23 +2425,17 @@ Keeping a timeline proposal applies its local edits without sending requests. On
 
 Home is the sidebar's first row, in the main window. It is never a separate window. While Home is selected the window title is "VoxClip" (macOS) and the open project, if any, keeps its sidebar section (rows only, no action footer).
 
-### Mac start screen: From Take to Clip
+### Start screen: From Take to Clip
 
-When no project is open and no card import is staged, Home says “Drop a video. Get a postable clip.” and “Claude chooses the format. You keep control of the cut.” Open Project… and the primary Import Video… sit beside the heading. While an import runs, both stay visible but disabled under the import progress row. ⌘O still imports a video, and Search projects still filters by title.
+On macOS and Windows, when no project is open and no card import is staged, Home says “Drop a video. Get a postable clip.” and “Claude chooses the format. You keep control of the cut.” Open Project… and the primary Import Video… (⌘O on Mac, Ctrl+O on Windows) sit beside the heading. While an import runs, both stay visible but disabled below “Importing video…” and Cancel. On Windows this row covers reading the source and saving the new project.
 
-A fictional desk interview appears as a full 16:9 take beside a postable 9:16 clip from the same take. The source shows a crop guide, “Drop your video here,” and “Drop a video or folder · MOV, MP4, M4V.” The clip shows a face-following crop, bold captions and the selected Story format alongside Showreel and Single stretch. At narrower widths the cards stack in the same order.
+A fictional desk interview appears as a full 16:9 take beside a postable 9:16 clip from the same take. The source shows a crop guide, “Drop your video here,” and “Drop a video or folder” followed by the supported formats: “MOV, MP4, M4V” on Mac, “MP4, MOV, M4V, MKV, WEBM” on Windows. The clip shows a face-following crop, bold captions and the selected Story format alongside Showreel and Single stretch. At narrower widths the cards stack in the same order.
 
-The next row says “Claude does it all” and “In Claude mode, Claude picks the structure and makes the first cut. Review it before you post.” It says “Connect to enable” until the selected connector is ready, and the AI setup or sign-in row below the tools gives the action, with or without recent projects. Editor tools stay visible and say why they are unavailable. Media and edits stay on this Mac.
+The next row says “Claude does it all” and “In Claude mode, Claude picks the structure and makes the first cut. Review it before you post.” It says “Connect to enable” until the selected connector is ready, then “Connected.” The AI setup or sign-in row below the tools gives the action, with or without recent projects. The six editor tools stay visible and say why they are unavailable, including Timeline agent chat marked “Coming · not available yet.” Media and edits stay on this Mac or PC.
 
-Recent projects says how many projects are on this Mac and shows up to four matching projects with thumbnails from the existing store, most recently opened first by default. If there are no recent projects, it says “No recent projects yet” and “Projects you make or open will appear here.” An Open Project… button is also available in this row.
+Recent projects counts the recent-project list as “N projects on this Mac” or “N projects on this PC” (“On this Mac” or “On this PC” when empty). It shows up to four tiles after filtering by title and sorting, most recently opened first by default. Other Home states keep the full matching list, and the Explorer is not capped to four. If there are no recent projects, the start screen says “No recent projects yet” and “Projects you make or open will appear here.” An Open Project… button is also available in this row.
 
-A video or folder can still be dropped anywhere in the window. On this screen, drag-over scrolls the source card into view, highlights it and shows “Drop your source video” and “Import the take · MOV, MP4, M4V.” The whole-window overlay still applies in the editor and other Home states.
-
-On Windows, “Importing video…” and Cancel appear above the start heading while VoxClip reads the source and saves the new project. Open Project… and Import Video… stay visible but disabled. Drag-over still highlights the source card without scrolling away from the progress row.
-
-Windows shows the same six editor tools below the Claude row, including Timeline agent chat marked “Coming · not available yet.” Media and edits stay on this PC.
-
-Windows counts the full recent-project list as “N projects on this PC” (“On this PC” when empty). The start screen shows up to four tiles after search and sort; other Home states and the Explorer keep the full list.
+A video or folder can still be dropped anywhere in the window. Drag-over highlights the source card and shows “Drop your source video” and “Import the take” followed by the supported formats. It scrolls the card into view unless an import is running, so the progress row stays in view. The whole-window overlay still applies in the editor and other Home states.
 
 ### Other Home layouts
 
