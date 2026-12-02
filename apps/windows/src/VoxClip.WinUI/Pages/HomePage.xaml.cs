@@ -6,9 +6,21 @@ using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 namespace VoxClip.App.Pages;
 
+public sealed record HomeStartTool(string Glyph, string Title, string Detail);
+
 /// <summary>Home: drop bar, AI callout and the Recent projects grid; design §7 (ADR-R29), owned by win-ui.</summary>
 public sealed partial class HomePage : Page
 {
+    public IReadOnlyList<HomeStartTool> StartTools { get; } =
+    [
+        new("\uE720", "Voice Lab · Beta", "Rewrite the words in your own voice"),
+        new("\uE7F0", "Captions", "Add video to enable"),
+        new("\uE9E9", "Looks", "Add video to enable"),
+        new("\uE8D6", "Music", "Add video to enable"),
+        new("\uE7B3", "Face-following 9:16", "Add video to enable"),
+        new("\uE8BD", "Timeline agent chat", "Coming · not available yet"),
+    ];
+
     private MainWindow? window;
     private readonly DispatcherTimer cardTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private string? djiCard;

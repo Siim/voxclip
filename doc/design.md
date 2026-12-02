@@ -2439,6 +2439,8 @@ A video or folder can still be dropped anywhere in the window. On this screen, d
 
 On Windows, “Importing video…” and Cancel appear above the start heading while VoxClip reads the source and saves the new project. Open Project… and Import Video… stay visible but disabled. Drag-over still highlights the source card without scrolling away from the progress row.
 
+Windows shows the same six editor tools below the Claude row, including Timeline agent chat marked “Coming · not available yet.” Media and edits stay on this PC.
+
 ### Other Home layouts
 
 ```text
