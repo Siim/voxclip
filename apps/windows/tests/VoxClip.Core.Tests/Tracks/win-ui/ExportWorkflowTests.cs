@@ -114,6 +114,39 @@ public sealed class ExportWorkflowTests
         Assert.Equal(source.ContentKey, blocker.MediaKey);
     }
 
+    [Fact]
+    public async Task PendingFullTakeIgnoresMissingRecordingWhenAllItsWordsAreCut()
+    {
+        var directory = Directory.CreateTempSubdirectory("voxclip-export-full-take-");
+        try
+        {
+            var ct = TestContext.Current.CancellationToken;
+            var store = new ProjectStore();
+            var primaryPath = Path.Combine(directory.FullName, "primary.mp4");
+            await File.WriteAllTextAsync(primaryPath, "take", ct);
+            var project = ClipSemanticsTests.RecordingOpening().Project;
+            var source = project.Media.Source with { AbsolutePath = primaryPath, RelativePath = null, SizeBytes = 4,
+                ContentKey = await store.ComputeContentKeyAsync(primaryPath, null, ct) };
+            var spoken = Assert.Single(project.Media.SpokenSources!);
+            var missing = Assert.Single(project.Media.AdditionalSources!, reference => reference.ContentKey == spoken.SourceKey) with
+                { AbsolutePath = Path.Combine(directory.FullName, "missing.mp4"), RelativePath = null };
+            spoken = spoken with { Transcript = spoken.Transcript with { Words = [spoken.Transcript.Words[0] with { Start = 0, End = missing.DurationSeconds }] } };
+            project = project with { Media = project.Media with { Source = source, AdditionalSources = [missing], SpokenSources = [spoken] },
+                AgentThread = PendingExportModel(1).Project.AgentThread };
+            var model = new EditorViewModel(project);
+            await model.RefreshRecordingMediaAsync(store, Path.Combine(directory.FullName, "test.voxclip"), primaryPath, ct);
+            ExportTarget[] targets = [new ExportTarget.FullEdit()];
+            Assert.Equal(missing.ContentKey, Assert.Single(model.VideoExportBlockers(targets, [ExportAspect.Landscape])).MediaKey);
+            var clock = ProjectClock.Build(project);
+            var cut = clock.Words.Where(word => clock.RegionOf(word.Id)?.Key == missing.ContentKey).Select(word => word.Id).ToArray();
+            Assert.True(model.ReplaceProject(project with { Edits = project.Edits with { CutWordIds = cut } }, "Cut companion words"));
+            Assert.Null(model.RecordingRenderReason(null));
+            Assert.Empty(model.VideoExportBlockers(targets, [ExportAspect.Landscape]));
+            Assert.True(await model.TryStartVideoExportAsync(targets, [ExportAspect.Landscape], () => Task.CompletedTask));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Theory]
     [InlineData("sibling", false)]
     [InlineData("wrong-content", false)]

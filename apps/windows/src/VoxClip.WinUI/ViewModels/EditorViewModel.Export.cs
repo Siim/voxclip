@@ -46,6 +46,7 @@ public sealed partial class EditorViewModel
         var words = clock.Words.ToDictionary(word => word.Id);
         var sources = new[] { project.Media.Source }.Concat(project.Media.AdditionalSources ?? []);
         var result = new List<ExportBlocker>();
+        HashSet<string>? fullTakeRecordings = null;
         if (TimelineCheck.PendingConflict(project) is { } conflict)
             result.Add(new($"{conflict.Text} Close Export. Undo the later edit, then export again.", null, conflict.Rule));
         foreach (var target in targets)
@@ -68,7 +69,9 @@ public sealed partial class EditorViewModel
                     (recordingMissing && (clock.RegionOf(entry.part.StartWordId)?.Key == key || clock.RegionOf(entry.part.EndWordId)?.Key == key)) ||
                     (footageMissing && words.TryGetValue(entry.part.StartWordId, out var start) && words.TryGetValue(entry.part.EndWordId, out var end) &&
                      footage.Any(item => item.Start < end.End && item.End > start.Start))).Select(entry => entry.Index).ToArray();
-                if (!(recordingMissing && (clipId is null || affected.Length > 0)) && !footageMissing) continue;
+                var usesMissingRecording = recordingMissing && (clipId is null
+                    ? (fullTakeRecordings ??= FullTakeRecordingKeys(clock)).Contains(key) : affected.Length > 0);
+                if (!usesMissingRecording && !footageMissing) continue;
                 missingKeys.Add(key);
                 var name = region?.Label ?? ProjectClock.Label(source);
                 var numbers = affected.Length == 0 ? Enumerable.Range(1, Math.Max(1, parts.Count)).ToArray() : affected;
@@ -88,6 +91,16 @@ public sealed partial class EditorViewModel
             }
         }
         return result;
+    }
+
+    private HashSet<string> FullTakeRecordingKeys(ProjectClock clock)
+    {
+        try
+        {
+            var plan = ExportRenderInput.Plan(ExportRenderInput.Media(project), state is { } edit ? edit with { ActiveClipId = null } : null);
+            return plan.Kept.Select(span => clock.RegionAt(span.StartSample)?.Key).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        }
+        catch (VoxClipException) { return clock.Regions.Select(region => region.Key).ToHashSet(StringComparer.Ordinal); }
     }
 
     internal bool FixVideoExportBlocker(ExportBlocker blocker)
