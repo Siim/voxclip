@@ -19234,6 +19234,7 @@ member VoxClip.Core.Services.LLM.AgentChatSession :: method private ReadCheck(Sy
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SameValue`1(!!0,!!0)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private Save(VoxClip.Core.Domain.Editing.AgentTurn,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private SetStatus(VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus)
+member VoxClip.Core.Services.LLM.AgentChatSession :: method private Unordered(VoxClip.Core.Domain.Shared.ProjectEdits)
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private get_Mode()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private get_OpenClipId()
 member VoxClip.Core.Services.LLM.AgentChatSession :: method private get_ThreadId()
