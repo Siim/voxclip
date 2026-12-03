@@ -2574,11 +2574,23 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         try #require(editor.openRewrite == nil && editor.project.voiceLab.segments.count == 1)
 
         let sends = await script.requests.count
-        let providerRequests = ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa, $0.gets] }
+        let providerRequests = ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa] }
         if bringBackFirst {
             try #require(editor.unappliedRewriteNotices.first).bringBack.perform()
             await editor.rewriteOpenTask?.value
-            try #require(editor.openRewrite?.changes.map(\.hunk.newTokens) == [["fresh"]])
+            let reopened = try #require(editor.openRewrite)
+            try #require(reopened.changes.map(\.hunk.newTokens) == [["fresh"]])
+            reopened.configureGeneration(client: fixture.client, store: fixture.store,
+                speaker: VoiceSpeakerCheck(embedder: ClipTakeSpeaker(), calibratedThreshold: 0.45))
+            let generation = try #require(reopened.generation)
+            generation.prepareQuote = {}
+            await generation.discover(language: "en"); await generation.finishQuotePreparationForTests()
+            await reopened.prepareTakes()
+            let adopted = try #require(reopened.takePlan, "\(reopened.problem)")
+            let catalog = try VoiceLabPriceCatalog.load(shared: SharedResources.locate())
+            let check = try #require(RewriteSession.wordCheckUSD(catalog))
+            #expect(adopted.adoptedPhraseCount == 1)
+            #expect(adopted.estimate?.usd == check, "only the word check is priced")
         }
         undo.undo()
         await editor.rewriteOpenTask?.value
@@ -2587,7 +2599,7 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(restored.phrases.first?.selectedID == chosen && restored.phrases.first?.videoChoice == .source)
         #expect(restored.phrases.last?.leftOut == true && restored.phrases.last?.takes.map(\.id) == otherTakes)
         #expect(await script.requests.count == sends)
-        #expect(ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa, $0.gets] } == providerRequests)
+        #expect(ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa] } == providerRequests)
     }
 
     private func draftScript() -> ScopeStub {

@@ -1378,6 +1378,7 @@ struct RewriteChange: Equatable, Sendable {
                 finish?.captureFinishedDraft(from: self)
                 skipDraftOnClose = true
                 if finish != nil {
+                    takePlan.releaseUnusedJournalClaims(usedPhraseIDs: Set(made.phraseIDs))
                     editor.suspendFinishedReview(self)
                     focusTranscript(in: editor.window)
                 } else { editor.closeRewrite() }

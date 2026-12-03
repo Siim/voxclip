@@ -42,7 +42,8 @@ import VoxClipCore
         guard isFinished, review == .takes, editor.project.id == record.projectId,
               let retainedReview, retainedReview.canResumeFinishedReview(on: project),
               let session = editor.openRewrite, session.savedProposalScope == record.scope,
-              session.takePlan == nil, !session.isReasking, session.ownProposal?.threads.isEmpty == true,
+              session.takePlan.map({ $0.approvalID != nil && $0.phrases.allSatisfy(\.takes.isEmpty) }) ?? true,
+              !session.hasPaidPatchWork, !session.isReasking, session.ownProposal?.threads.isEmpty == true,
               let finishedDraftData, session.draftProposalData == finishedDraftData,
               let url = draftURL(in: editor), (try? Data(contentsOf: url)) == finishedDraftData,
               let saved = RewriteSavedProposalStore.load(url), var current = session.finishProposalSnapshot() else { return }

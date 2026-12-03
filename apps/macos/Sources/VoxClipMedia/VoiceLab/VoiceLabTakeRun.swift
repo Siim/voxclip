@@ -200,6 +200,9 @@ public actor VoiceLabTakeRun {
         guard let entry, !journalAssets.contains(entry.assetFile), pending?.adopted?.assetFile != entry.assetFile else { return }
         VoiceLabTakeJournalClaims.shared.release(VoiceLabTakeJournalClaims.key(entry.assetFile, paidRoot: storage.paidRoot), owner: claimOwner)
     }
+    public nonisolated func releaseJournalClaims() {
+        VoiceLabTakeJournalClaims.shared.releaseAll(owner: claimOwner)
+    }
     /// An adopted take's synthesis quote: the checked request's own fields, a fresh ID and a price of zero. It never reaches
     /// the client, which holds only the word check's quote.
     static func adoptedQuote(_ checked: VoiceLabQuote) -> VoiceLabQuote {
