@@ -38,8 +38,10 @@ public sealed class AgentChatTests
         session.MarkBatchEstimateShown(batch);
         var exactPrice = batch.Estimate.Usd!.Value;
         Assert.True(exactPrice > 0.01m);
+        var budget = new MakeItBudget(exactPrice);
+        if (!fitsCap) budget.Charge(0.01m);
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
-            cap: () => (fitsCap ? exactPrice : exactPrice - 0.01m, exactPrice), openOffer: (_, _) => Task.CompletedTask);
+            cap: () => budget, openOffer: (_, _) => Task.CompletedTask);
         session.ConfigureChatOffer(offer, chat);
         var confirmations = 0;
 
@@ -233,8 +235,9 @@ public sealed class AgentChatTests
             Target: basis.Edits.Clips[0].Id);
         var second = first with { Id = "second" };
         var project = AgentTurns.Record(Turn() with { Offers = [first, second] }, basis, "thread");
+        var budget = new MakeItBudget(0.65m);
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
-            cap: () => (0.65m - AgentOffers.Spent(project), 0.65m), openOffer: (_, _) => Task.CompletedTask);
+            cap: () => budget, openOffer: (_, _) => Task.CompletedTask);
         var calls = 0;
         Task<AgentOffers.Receipt?> Purchase(CancellationToken _)
         {
@@ -256,6 +259,41 @@ public sealed class AgentChatTests
         Assert.Equal(AgentOfferState.Bought, turn.Offers[0].State);
         Assert.Equal(AgentOfferState.Offered, turn.Offers[1].State);
         Assert.Equal(AgentEventKind.Bought, Assert.Single(turn.Events).Kind);
+    }
+
+    [Theory]
+    [InlineData("paid", "0.25")]
+    [InlineData("over quote", "1.10")]
+    [InlineData("failed", "0")]
+    [InlineData("cancelled", "0")]
+    public async Task ChatPurchaseHoldsTheVideoCap(string outcome, string receiptAmount)
+    {
+        var basis = Basis();
+        var offer = new AgentOffer("chat", AgentOfferKind.GenerateMusic, "Generate a track", "0.60", AgentOfferState.Offered,
+            Target: basis.Edits.Clips[0].Id);
+        var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
+        var budget = new MakeItBudget(1m);
+        var competingRun = new MakeItRun("competing", 1m, budget);
+        var standalone = new MakeItRun("standalone", 0.50m, videoBudget: budget);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
+            cap: () => budget);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var charge = decimal.Parse(receiptAmount, System.Globalization.CultureInfo.InvariantCulture);
+
+        var purchased = await chat.PurchaseOfferAsync(offer, 0.60m, async token =>
+        {
+            await Task.Yield();
+            Assert.Equal(0.40m, budget.Remaining);
+            Assert.Equal(0.40m, competingRun.Remaining);
+            Assert.Equal(0.40m, standalone.Remaining);
+            if (outcome == "cancelled") cancellation.Cancel();
+            return token.IsCancellationRequested || charge == 0 ? null : new AgentOffers.Receipt("asset", charge);
+        }, cancellation.Token);
+
+        Assert.Equal(charge > 0, purchased);
+        Assert.Equal(charge, budget.Spent);
+        Assert.Equal(Math.Max(0, 1m - charge), budget.Remaining);
+        Assert.Equal(charge, AgentOffers.Spent(project));
     }
 
     [Fact]
@@ -306,11 +344,13 @@ public sealed class AgentChatTests
             Target: basis.Edits.Clips[0].Id);
         var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
         var clicks = new List<string>();
+        var budget = new MakeItBudget(2m);
+        budget.Charge(1m);
         var chat = new AgentChatViewModel(() => project, (_, _) => false, openOffer: (item, _) =>
         {
             clicks.Add(item.Id);
             return Task.CompletedTask;
-        }, cap: () => (1m, 2m));
+        }, cap: () => budget);
 
         await chat.BuyAsync(offer, TestContext.Current.CancellationToken);
 

@@ -203,24 +203,65 @@ struct MakeItRow: Identifiable, Equatable {
 /// exactly the shortfall, or Stop. Nothing is ever spent past `approved`.
 @MainActor @Observable final class MakeItBudget {
     /// The per-video cap the creator chose (Settings `clips.autopilot.capUSD`).
-    let cap: Decimal
+    var cap: Decimal { configuredCap?() ?? initialCap }
+    private let initialCap: Decimal
+    private let configuredCap: (@MainActor () -> Decimal)?
     private let fixed: Bool
     /// The cap plus every amount Continue approved.
-    private(set) var approved: Decimal
+    var approved: Decimal { cap + addedApproval }
+    private var addedApproval: Decimal = 0
     private(set) var spent: Decimal = 0
     private(set) var plannerSpent: Decimal = 0
     private var plannerReserved: Decimal = 0
+    private var purchaseReserved: Decimal = 0
     /// What the waiting step needs beyond what is left, in whole cents; nil while nothing waits.
     private(set) var needed: Decimal?
     @ObservationIgnored private var waiting: CheckedContinuation<Bool, Never>?
 
     convenience init(cap: Decimal) { self.init(cap: cap, fixed: false) }
-    init(cap: Decimal, fixed: Bool) { self.cap = cap; self.fixed = fixed; approved = cap }
+    init(cap: Decimal, fixed: Bool, configuredCap: (@MainActor () -> Decimal)? = nil) {
+        initialCap = cap; self.fixed = fixed; self.configuredCap = configuredCap
+    }
 
-    var remaining: Decimal { max(0, approved - spent) }
+    var remaining: Decimal { max(0, approved - spent - purchaseReserved) }
     /// A $0 cap means no paid voice or music at all: fixes are cuts and wording only, and nothing asks for more.
     var paidAllowed: Bool { cap > 0 }
     func charge(_ usd: Decimal) { spent += usd }
+
+    func reservePurchase(_ amount: Decimal, extra: Decimal) -> Purchase? {
+        guard amount >= 0, amount <= remaining + extra else { return nil }
+        let purchase = Purchase(budget: self, held: amount, included: remaining, extra: extra)
+        purchaseReserved += amount
+        return purchase
+    }
+
+    @MainActor final class Purchase {
+        private let budget: MakeItBudget
+        private var held: Decimal
+        private var included: Decimal
+        private var extra: Decimal
+
+        init(budget: MakeItBudget, held: Decimal, included: Decimal, extra: Decimal) {
+            self.budget = budget; self.held = held; self.included = included; self.extra = extra
+        }
+
+        func capture(_ actual: Decimal) -> Decimal {
+            let usedExtra = min(extra, max(0, actual - included))
+            included = max(0, included - actual)
+            extra -= usedExtra
+            budget.addedApproval += usedExtra
+            let captured = min(held, actual)
+            budget.purchaseReserved -= captured
+            held -= captured
+            budget.charge(actual)
+            return usedExtra
+        }
+
+        func release() {
+            budget.purchaseReserved -= held
+            held = 0
+        }
+    }
 
     func reservePlanner(_ estimate: Decimal) -> Bool {
         guard estimate > 0, plannerSpent + plannerReserved + estimate <= cap else { return false }
@@ -245,7 +286,7 @@ struct MakeItRow: Identifiable, Equatable {
     /// Continue: approves exactly what the waiting step needs, and it goes on.
     func approveNeeded() {
         guard let needed, let waiting else { return }
-        approved += needed
+        addedApproval += needed
         self.needed = nil
         self.waiting = nil
         waiting.resume(returning: true)
@@ -315,13 +356,16 @@ struct MakeItRow: Identifiable, Equatable {
     @ObservationIgnored var cancelled = false
     /// Claude mode: the video's shared pool this run draws on instead of its own cap.
     let budget: MakeItBudget?
+    let videoBudget: MakeItBudget?
 
-    init(clipID: String, cap: Decimal?, budget: MakeItBudget? = nil) { self.clipID = clipID; self.cap = cap; self.budget = budget }
+    init(clipID: String, cap: Decimal?, budget: MakeItBudget? = nil, videoBudget: MakeItBudget? = nil) {
+        self.clipID = clipID; self.cap = cap; self.budget = budget; self.videoBudget = videoBudget
+    }
 
     var running: Bool { phase == .planning || phase == .applying || revisionInFlight }
-    /// What the run may still spend: its own cap's rest, or the video pool's.
-    var remaining: Decimal? { budget.map(\.remaining) ?? cap.map { max(0, $0 - spent) } }
-    func charge(_ usd: Decimal) { spent += usd; budget?.charge(usd) }
+    /// What the run may still spend from its approval and the video pool.
+    var remaining: Decimal? { budget.map(\.remaining) ?? cap.map { min(max(0, $0 - spent), videoBudget?.remaining ?? $0) } }
+    func charge(_ usd: Decimal) { spent += usd; (budget ?? videoBudget)?.charge(usd) }
     func line(_ text: String) { if lines.last != text { lines.append(text) } }
 }
 
@@ -455,7 +499,7 @@ extension EditorModel {
     func launchMakeIt(_ clipID: String, beginsGroup: Bool, approvedCap: Decimal? = nil, completion: (@MainActor (MakeItRun) -> Void)? = nil) {
         guard canMakeItPostable(clipID) else { if !beginsGroup { endUndoGroup() }; return }
         let cap = approvedCap ?? makeItCap(clipID: clipID)
-        let run = MakeItRun(clipID: clipID, cap: cap)
+        let run = MakeItRun(clipID: clipID, cap: cap, videoBudget: approvedCap == nil ? videoSpendBudget : nil)
         makeIt.insert(run)
         if beginsGroup { beginUndoGroup("Make it postable") }
         if isSuggestion(clipID) { _ = keepForRowAction(clipID) }
@@ -522,7 +566,8 @@ extension EditorModel {
                                       budget: MakeItBudget?, clock: ClaudeModeClock?, storyFirst: Bool) {
         guard !ranked.isEmpty, makeIt.active == nil, capabilities.ai, capabilities.edit, let transcript = project.transcript else { return }
         makeIt.setSeries(ranked.map(\.id), budget: budget)
-        let runs = ranked.map { MakeItRun(clipID: $0.id, cap: budget?.cap ?? makeItCap(clipID: $0.id), budget: budget) }
+        let runs = ranked.map { MakeItRun(clipID: $0.id, cap: budget?.cap ?? makeItCap(clipID: $0.id), budget: budget,
+                                         videoBudget: budget == nil ? videoSpendBudget : nil) }
         for run in runs.reversed() { makeIt.insert(run); run.line("Waiting for Claude…") }
         onShowMakeIt?()
         var request = makeStoryRequest(transcript)
@@ -933,7 +978,7 @@ extension EditorModel {
                 run.revisionError = "Claude couldn't revise this proposal. Nothing was changed."
                 return
             }
-            let next = MakeItRun(clipID: run.clipID, cap: run.cap, budget: run.budget)
+            let next = MakeItRun(clipID: run.clipID, cap: run.cap, budget: run.budget, videoBudget: run.videoBudget)
             next.task = run.task
             next.spent = run.spent
             next.paidMusic = saved

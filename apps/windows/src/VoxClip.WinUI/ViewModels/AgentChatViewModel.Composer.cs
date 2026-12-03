@@ -38,7 +38,7 @@ internal sealed partial class AgentChatViewModel
     internal string? ProgressLine => session?.Status is Status.Running { Progress.Length: > 0 } running ? $"Working · {running.Progress}" : null;
     internal bool CanStop => IsRunning && !stopRequested;
     internal AgentMode Mode => project().AgentThread?.Mode ?? chosenMode ?? DefaultMode();
-    internal string? CapLine => cap() is { } funds ? $"Cap {Dollars(funds.Cap)} · {Dollars(funds.Left)} left" : null;
+    internal string? CapLine => cap() is { } funds ? $"Cap {Dollars(funds.Cap)} · {Dollars(funds.Remaining)} left" : null;
 
     internal void DetachSession()
     {
@@ -279,7 +279,7 @@ internal sealed partial class AgentChatViewModel
         foreach (var offer in row.Offers.Where(offer => offer.Offer.State == AgentOfferState.Offered && announcedOffers.Add((row.Turn.Id, offer.Offer.Id))))
         {
             var quote = decimal.TryParse(offer.Offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var cost) ? $", {SpokenDollars(cost)}" : "";
-            var left = cap() is { } funds ? $", {SpokenDollars(funds.Left)} left" : "";
+            var left = cap() is { } funds ? $", {SpokenDollars(funds.Remaining)} left" : "";
             Announced?.Invoke(this, new($"{row.Agent} offered {offer.Offer.Label}{quote}{left}.", "chat.offer"));
         }
     }

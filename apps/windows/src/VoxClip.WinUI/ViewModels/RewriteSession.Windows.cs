@@ -348,7 +348,6 @@ internal sealed partial class RewriteSession
             return;
         }
         if (run.Estimate.Usd is not { } amount) return;
-        var ledger = Editor.ClaudeMode.Budget;
         await review.Chat.PurchaseOfferAsync(review.Offer, amount, async _ =>
         {
             chatReceipt = null;
@@ -356,7 +355,7 @@ internal sealed partial class RewriteSession
             try { await GenerateApprovedWindowsAsync(run, confirm, readCap); }
             finally { ChatOfferApproved = false; }
             return chatReceipt;
-        }, lifetime.Token, ledger is null ? null : ledger.Charge, useRewriteBatchPrice: true);
+        }, lifetime.Token, useRewriteBatchPrice: true);
     }
 
     private async Task GenerateApprovedWindowsAsync(VoiceLabTakeRunParts run, Func<object, string, Func<bool>, CancellationToken, Task<bool>> confirm,

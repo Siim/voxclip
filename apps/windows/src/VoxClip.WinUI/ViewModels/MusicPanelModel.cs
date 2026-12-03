@@ -174,14 +174,13 @@ public sealed class MusicPanelModel(EditorViewModel editor)
                 if (services.Quote?.Invoke(candidate) is not { Estimate.Usd: { } amount } quote ||
                     candidate.Estimate?.Usd != amount || services.Compose is not { } compose)
                     throw new VoxClipException(VoxClipErrorCode.ProviderError, "This price is out of date. Review the offer again.");
-                var ledger = editor.ClaudeMode.Budget;
                 if (!await review.Chat.PurchaseOfferAsync(review.Offer, amount, async approved =>
                 {
                     var audio = await compose(quote, approved);
                     var asset = MusicAssetStore.Store(audio, candidate.Title, candidate.FileExtension, projectId, services.DataRoot);
                     stored = asset;
                     return new(MusicAssetStore.Id(asset.Sha256), amount);
-                }, token, ledger is null ? null : ledger.Charge))
+                }, token))
                 {
                     Phase = MusicPanelPhase.Idle; UsingId = null;
                     return;

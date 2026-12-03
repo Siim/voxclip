@@ -350,10 +350,10 @@ public sealed class MakeItPostableTests
         Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
         var video = new MakeItBudget(0.05m);
         video.Charge(0.02m);
-        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (video.Remaining, video.Cap));
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => video);
 
         Assert.False(await chat.PurchaseOfferAsync(offer, 0.03m, token => editor.BuyMakeItPostableAsync("c1", 0.03m, token),
-            TestContext.Current.CancellationToken, video.Charge));
+            TestContext.Current.CancellationToken));
 
         Assert.Equal(0.03m, video.Remaining);
         Assert.Equal(0m, AgentOffers.Spent(editor.Project));
@@ -377,10 +377,10 @@ public sealed class MakeItPostableTests
         Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
         var video = new MakeItBudget(0.05m);
         video.Charge(0.02m);
-        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (video.Remaining, video.Cap));
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => video);
 
         Assert.True(await chat.PurchaseOfferAsync(offer, 0.03m, token => editor.BuyMakeItPostableAsync("c1", 0.03m, token),
-            TestContext.Current.CancellationToken, video.Charge));
+            TestContext.Current.CancellationToken));
 
         Assert.Equal([0.03m, 0.01m], stub.Voiced.Select(request => request.Budget).ToArray());
         Assert.Equal(0.01m, video.Remaining);

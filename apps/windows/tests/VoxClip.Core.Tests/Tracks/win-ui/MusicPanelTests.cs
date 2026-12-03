@@ -119,8 +119,9 @@ public sealed class MusicPanelTests : IDisposable
         var turn = new AgentTurn("turn", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Edit this", []),
             "claude-code", "fixture", "Offered music", [], AgentTurnState.Pending, [], [offer], []);
         Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
-        var remaining = 0.20m;
-        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (remaining, 0.40m),
+        var budget = new MakeItBudget(0.40m);
+        budget.Charge(0.20m);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => budget,
             offerReason: _ => editor.Music.Phase == MusicPanelPhase.Using ? "Finish the current music task first." : null);
         var candidate = Generated(0.35m);
         var quote = new MusicQuote(Guid.NewGuid(), "Quiet percussion", 95, candidate.Estimate!, DateTimeOffset.UnixEpoch);
@@ -139,7 +140,7 @@ public sealed class MusicPanelTests : IDisposable
         Assert.Empty(sources.Fetched);
         Assert.Equal(0, AgentOffers.Spent(editor.Project));
 
-        remaining = 0.40m;
+        budget = new MakeItBudget(0.40m);
         await editor.Music.UseAsync(candidate);
         Assert.Equal(1, compositions);
         Assert.Empty(sources.Fetched);

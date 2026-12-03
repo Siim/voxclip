@@ -47,7 +47,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private readonly Func<AgentOffer, CancellationToken, Task>? openOffer;
     private readonly Func<AgentSuggestions.Transcription?> transcribing;
     private readonly Func<int> duration;
-    private readonly Func<(decimal Left, decimal Cap)?> cap;
+    private readonly Func<MakeItBudget?> cap;
     private readonly Func<decimal, bool>? approveTopUp;
     private AgentChatSession? session;
     private long editRevision;
@@ -61,7 +61,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal AgentChatViewModel(Func<Project> project, Func<Project, string, bool> replaceProject,
         Func<string?>? editReason = null, Func<AgentOffer, string?>? offerReason = null,
         Func<AgentOffer, CancellationToken, Task>? openOffer = null, Func<int>? duration = null,
-        Func<AgentSuggestions.Transcription?>? transcribing = null, Func<(decimal Left, decimal Cap)?>? cap = null,
+        Func<AgentSuggestions.Transcription?>? transcribing = null, Func<MakeItBudget?>? cap = null,
         Func<string?>? sendReason = null, Func<decimal, bool>? approveTopUp = null)
     {
         this.project = project;
@@ -193,14 +193,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (!decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quote))
             return new(offer, offer.Label, "The price couldn't be read. Ask Chat for a new offer.");
         var budget = cap();
-        var label = $"{offer.Label} · {Dollars(quote)}" + (budget is { } funds ? $" · {Dollars(funds.Left)} left" : "");
+        var label = $"{offer.Label} · {Dollars(quote)}" + (budget is { } funds ? $" · {Dollars(funds.Remaining)} left" : "");
         var reason = offer.State != AgentOfferState.Offered ? offer.State.ToString() :
             EditReason ?? (buying || purchasing ? "Finish the current offer first." : null) ??
             (offer.Target is not { } target || !project().Edits.Clips.Any(clip => clip.Id == target) ? "The clip for this offer isn't here anymore." : null) ??
             (openOffer is null ? "This purchase isn't available here." : offerReason(offer));
-        if (reason is null && budget is { } available && quote > available.Left)
-            return new(offer, label, $"{Dollars(available.Left)} is left of this video's {Dollars(available.Cap)} cap. The free track stays.",
-                approveTopUp is not null && available.Cap > 0 && CanTopUp() ? Math.Ceiling((quote - available.Left) * 100) / 100 : null);
+        if (reason is null && budget is { } available && quote > available.Remaining)
+            return new(offer, label, $"{Dollars(available.Remaining)} is left of this video's {Dollars(available.Cap)} cap. The free track stays.",
+                approveTopUp is not null && available.Cap > 0 && CanTopUp() ? Math.Ceiling((quote - available.Remaining) * 100) / 100 : null);
         return new(offer, label, reason);
     }
 
@@ -243,7 +243,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     }
 
     internal async Task<bool> PurchaseOfferAsync(AgentOffer offer, decimal approved,
-        Func<CancellationToken, Task<AgentOffers.Receipt?>> purchase, CancellationToken ct, Action<decimal>? charge = null,
+        Func<CancellationToken, Task<AgentOffers.Receipt?>> purchase, CancellationToken ct,
         bool useRewriteBatchPrice = false)
     {
         var snapshot = project();
@@ -251,26 +251,26 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             FindOffer(offer.Id) != offer || offer.State != AgentOfferState.Offered ||
             !snapshot.Edits.Clips.Any(clip => clip.Id == offer.Target) || snapshot.AgentThread is null) return false;
         var requiresExactQuote = !useRewriteBatchPrice || offer.Kind is not (AgentOfferKind.Revoice or AgentOfferKind.LipSync);
-        if (approved < 0 || cap() is not { } budget || approved > budget.Left ||
-            (requiresExactQuote && (!decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quote) || approved > quote)))
+        if ((requiresExactQuote && (!decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quote) || approved > quote)) ||
+            cap()?.ReservePurchase(approved) is not { } reservation)
         {
             SetNotice("The price or remaining cap changed. Nothing was bought.");
             return false;
         }
 
         purchasing = true;
-        Refresh();
         try
         {
-            if (await purchase(ct) is not { } receipt) return false;
+            Refresh();
+            if (await purchase(ct) is not { ChargeUSD: >= 0 } receipt) return false;
+            reservation.Settle(receipt.ChargeUSD);
             var live = project();
             if (live.Id != snapshot.Id || live.AgentThread?.Id != snapshot.AgentThread.Id) return false;
             var next = AgentOffers.RecordPurchase(live, offer, receipt, DateTimeOffset.UtcNow);
             if (ReferenceEquals(live, next) || !replaceProject(next, "Chat purchase")) return false;
-            charge?.Invoke(receipt.ChargeUSD);
             return true;
         }
-        finally { purchasing = false; Refresh(); }
+        finally { reservation.Dispose(); purchasing = false; Refresh(); }
     }
 
     internal void SetNotice(string? text, string? action = null)

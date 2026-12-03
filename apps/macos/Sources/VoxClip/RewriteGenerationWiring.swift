@@ -107,6 +107,7 @@ extension RewriteSession {
                     await app?.refreshMonthlySpend()
                 }, wordCheckFailures: wordCheckFailures)
             created = plan
+            plan.reserveChatPurchase = reserveChatPurchase
             plan.onPaidTake = onChatPurchase
             plan.onFailure = { [weak self] error in self?.logFailure(error, stage: "takes") }
             plan.describeStale = { [weak self, weak plan] in

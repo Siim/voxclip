@@ -128,7 +128,8 @@ import VoxClipMedia
     /// The last offers refresh failed for a reason other than a change in the takes: the row offers Prepare Lip Sync Again.
     private(set) var offersFailed = false
     @ObservationIgnored var backend: Backend?
-    @ObservationIgnored var onPaidResult: (@MainActor (String, Decimal) -> Void)?
+    @ObservationIgnored var reserveChatPurchase: (@MainActor (Decimal) throws -> MakeItBudget.Purchase)?
+    @ObservationIgnored var onPaidResult: (@MainActor (String, Decimal, Decimal) -> Void)?
     @ObservationIgnored var automaticallyRefreshOffers = true
     @ObservationIgnored private var pending: [Offer] = []
     @ObservationIgnored private var active: Offer?
@@ -450,7 +451,13 @@ import VoxClipMedia
             active = offer
             let started = ContinuousClock.now
             var ran: Set<Int> = []
+            var purchase: MakeItBudget.Purchase?
+            defer { purchase?.release() }
             do {
+                if offer.mayPay, let reserveChatPurchase {
+                    guard let amount = offer.estimate.usd else { throw ClipTakePlan.Failure.unknownSpend }
+                    purchase = try reserveChatPurchase(amount)
+                }
                 for (index, window) in offer.windows.enumerated() {
                     try Task.checkCancellation()
                     guard offer.isCurrent(), !invalidated.contains(offer.id) else { throw CancellationError() }
@@ -478,7 +485,7 @@ import VoxClipMedia
                     remember(window, of: offer)
                     if let receipt = receipts.firstIndex(where: { $0.id == offer.id }) { receipts[receipt].requestIDs.append(result.provenance.requestID) }
                     if mayPay, !result.recovered, let price = result.provenance.estimate.usd {
-                        onPaidResult?(result.asset.id, price)
+                        onPaidResult?(result.asset.id, price, purchase?.capture(price) ?? 0)
                     }
                     // A result that came back was paid for: it goes in, or it is kept for a free Try Again. Never a cancel.
                     guard !run.isCancelled, !Task.isCancelled, offer.isCurrent(), !invalidated.contains(offer.id) else {

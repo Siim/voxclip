@@ -359,15 +359,14 @@ extension EditorModel {
     /// Make top N postable with the per-video cap as its budget: the cap is the approval for paid voice and music.
     private func startClaudeMode(story: [MakeItSeriesMoment]? = nil, only clipIDs: Set<String>? = nil) {
         guard claudeMode.armed, makeIt.active == nil, capabilities.ai, capabilities.edit else { return }
-        let settings = clipsAutopilot
-        let budget = MakeItBudget(cap: Decimal(settings.capUSD))
+        let budget = videoSpendBudget
         claudeMode.armed = false
         claudeMode.found = clipIDs?.count ?? suggestedClips.count
         claudeMode.budget = budget
         let clock = claudeMode.clock ?? ClaudeModeClock()
         claudeMode.clock = clock
         if let story { makeStoryPostable(story, budget: budget, clock: clock) }
-        else { makeTopPostable(settings.count, budget: budget, clock: clock, only: clipIDs) }
+        else { makeTopPostable(clipsAutopilot.count, budget: budget, clock: clock, only: clipIDs) }
         claudeMode.clipIDs = makeIt.series
         guard !claudeMode.clipIDs.isEmpty else { claudeMode.phase = .blocked(.findAgain("Claude couldn't start on these clips.")); return }
         claudeMode.phase = .running

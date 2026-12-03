@@ -285,7 +285,8 @@ public sealed partial class EditorViewModel
     private MakeItRun? StartMakeIt(string clipId, bool beginsGroup, MakeItBudget? approved = null)
     {
         if (!CanMakeItPostable(clipId) || MakeIt.Services is not { } services) return null;
-        var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved) { ChatApproved = approved is not null };
+        var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved,
+            videoBudget: approved is null ? VideoSpendBudget : null) { ChatApproved = approved is not null };
         MakeIt.Insert(run);
         if (beginsGroup || undoGroup is null) BeginUndoGroup("Make it postable");
         if (Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested == true) KeepForRowAction(clipId);
@@ -365,7 +366,8 @@ public sealed partial class EditorViewModel
         if (ranked.Count == 0 || MakeIt.Services is not { } services || project.Transcript is not { } transcript) return false;
         var spans = ranked.Select(item => new WordSpan(item.Moment.StartWord, item.Moment.EndWord)).ToArray();
         MakeIt.SetSeries(ranked.Select(item => item.Id).ToArray(), budget);
-        var runs = ranked.Select(item => new MakeItRun(item.Id, budget?.Cap ?? MakeItCap(item.Id), budget)).ToArray();
+        var runs = ranked.Select(item => new MakeItRun(item.Id, budget?.Cap ?? MakeItCap(item.Id), budget,
+            videoBudget: budget is null ? VideoSpendBudget : null)).ToArray();
         foreach (var run in runs.Reverse()) { MakeIt.Insert(run); run.Line("Waiting for Claude…"); }
         MakeItShown?.Invoke(this, EventArgs.Empty);
         MakeItNotify();

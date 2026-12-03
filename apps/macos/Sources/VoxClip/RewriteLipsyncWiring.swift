@@ -52,6 +52,7 @@ extension RewriteSession {
     }
 
     func configureLipsync(_ plan: ClipTakePlan) {
+        plan.lipsync.reserveChatPurchase = reserveChatPurchase
         plan.lipsync.onPaidResult = onChatPurchase
         let redoVersion = usedWholeClip.map { "voice-\($0.id)" }
         plan.lipsync.backend = lipsyncBackend(redoVersion: redoVersion, wholeClip: { [weak self, weak plan] in

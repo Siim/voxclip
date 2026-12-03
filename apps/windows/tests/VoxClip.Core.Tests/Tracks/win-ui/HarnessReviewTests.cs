@@ -100,7 +100,8 @@ public sealed class HarnessReviewTests
                     return Task.FromResult(JsonSerializer.SerializeToElement(new { id = offer.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile }));
                 })
         };
-        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (0.05m, 0.05m));
+        var budget = new MakeItBudget(0.05m);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => budget);
         var request = new ClipAutopilotAction.Asset(offer.Id, "illustration", clip, 1, 1.2, "A lighthouse");
 
         Assert.Equal(!handEdit, await editor.BuyChatIllustrationAsync(offer, request, chat, TestContext.Current.CancellationToken));

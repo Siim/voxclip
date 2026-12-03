@@ -144,6 +144,16 @@ struct EditorRenderSnapshot {
     /// ✦ Ask Claude's field, run and Adjust state (design.md §6.8).
     let askClaude = AskClaudeState()
     @ObservationIgnored lazy var agentChat = AgentChatViewModel(editor: self)
+    @ObservationIgnored private lazy var initialVideoSpendBudget: MakeItBudget = {
+        let cap = Decimal(clipsAutopilot.capUSD)
+        let budget = MakeItBudget(cap: cap, fixed: false, configuredCap: { [weak self] in
+            self.map { Decimal($0.clipsAutopilot.capUSD) } ?? cap
+        })
+        let spent = project.agentThread?.turns.flatMap(\.events).compactMap(AgentChatViewModel.purchaseAmount) ?? []
+        budget.charge(spent.reduce(0, +))
+        return budget
+    }()
+    var videoSpendBudget: MakeItBudget { claudeMode.budget ?? initialVideoSpendBudget }
     var agentPreviewChoice = AgentPreviewMode.proposed
     var agentPreviewNote: String?
     @ObservationIgnored private var beforePreviewTimeline: RenderTimeline?

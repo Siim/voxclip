@@ -290,7 +290,9 @@ import VoxClipMedia
     @ObservationIgnored var describeStale: (@MainActor () -> StaleStop?)?
     /// Each failure the plan reports, for the Rewrite's release log line (`RewriteSession.logFailure`).
     @ObservationIgnored var onFailure: (@MainActor (any Error) -> Void)?
-    @ObservationIgnored var onPaidTake: (@MainActor (String, Decimal) -> Void)?
+    @ObservationIgnored var reserveChatPurchase: (@MainActor (Decimal) throws -> MakeItBudget.Purchase)?
+    @ObservationIgnored private var chatPurchase: MakeItBudget.Purchase?
+    @ObservationIgnored var onPaidTake: (@MainActor (String, Decimal, Decimal) -> Void)?
     /// Phrases kept as recorded because their takes can't go into the video (`Failure.unusable`), for the session's line.
     @ObservationIgnored var onUnusable: (@MainActor ([Int]) -> Void)?
     #if DEBUG
@@ -1106,11 +1108,17 @@ import VoxClipMedia
         let version = revision
         operation = Task { [weak self] in
             guard let self else { return }
+            defer { chatPurchase?.release(); chatPurchase = nil }
             do {
                 try checkCurrent(version)
                 try validate(phrases.map(\.window))
-                try await checkCap(Self.sum([batch.estimate] + laterEstimates), version: version)
+                let approved = Self.sum([batch.estimate] + laterEstimates)
+                try await checkCap(approved, version: version)
                 try validateContextInputs(inputs)
+                if let reserveChatPurchase {
+                    guard let amount = approved.usd else { throw Failure.unknownSpend }
+                    chatPurchase = try reserveChatPurchase(amount)
+                }
                 try await backend.approve(batch, batchIndices, false)
                 var part = batch
                 run: while true {
@@ -1373,7 +1381,9 @@ import VoxClipMedia
             if let input = takeInputs[row.id] { wordCheckFailures.record(row, input: input) }
             let newIDs = row.acceptedRequestIDs.subtracting(sent)
             var price: Decimal?
-            defer { if let price { onPaidTake?(row.id.uuidString, price) } }
+            defer {
+                if let price { onPaidTake?(row.id.uuidString, price, chatPurchase?.capture(price) ?? 0) }
+            }
             if !newIDs.isEmpty {
                 let charge = batch.estimate(of: newIDs)
                 charges.append(charge); sent.formUnion(newIDs)

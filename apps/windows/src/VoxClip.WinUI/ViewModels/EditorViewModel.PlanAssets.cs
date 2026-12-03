@@ -77,7 +77,6 @@ public sealed partial class EditorViewModel
 
         JsonElement? effect = null;
         var canPlace = false;
-        var ledger = ClaudeMode.Budget;
         var settled = await chat.PurchaseOfferAsync(offer, amount, async token =>
         {
             decimal charged = 0;
@@ -94,7 +93,7 @@ public sealed partial class EditorViewModel
                 return null;
             }
             return new(IllustrationAssetId(saved, request.Id), charged);
-        }, ct, ledger is null ? null : ledger.Charge);
+        }, ct);
 
         if (!settled) return false;
         if (canPlace && !ct.IsCancellationRequested && HarnessKeepBlocked is null && ReferenceEquals(snapshot.Edits, project.Edits) &&
