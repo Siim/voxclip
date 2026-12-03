@@ -137,13 +137,17 @@ voxclip-cli new --open Talk.mp4 --out Talk.voxclip
 voxclip-cli apply-timeline --project Talk.voxclip < timeline.json
 ```
 
-`new` reads the video's cached transcript and probes the media using VoxClip's import code. It saves the source path, content key, byte size, duration, and video and audio formats. It does not start transcription. If the cache is missing, run `voxclip-cli transcribe --open Talk.mp4 --out Transcription.voxclip` to populate it, then retry. `new` never replaces an existing output unless you pass `--force`.
+On Windows, both commands require acceptance of the runtime component terms. Review them with `voxclip-cli --runtime-terms` and, if you accept, run `voxclip-cli --accept-runtime-terms <SHA-256>`. Until then, both commands exit `7` with the terms message instead of their JSON output.
+
+`new` reads the video's cached transcript and probes the media using VoxClip's import code. It saves the source path, content key, byte size, duration, and video and audio formats. It does not start transcription. If the cache is missing, run `voxclip-cli transcribe --open Talk.mp4 --engine whisper --out Transcription.voxclip` to populate it, then retry. `new` never replaces an existing output unless you pass `--force`.
 
 `new` exits `0` and writes `{"output":"/path/to/Talk.voxclip","words":120}` to stdout. If it can't create the project, it exits `3` with a reason on stderr and leaves any existing project untouched.
 
 `apply-timeline` accepts the same JSON as `propose-timeline`: one timeline or a `timelines` array of one to six. It uses the same validation and local edit path as **Keep**, applies timelines in order, and saves accepted changes together in one atomic write. It neither stages nor clears a proposal. Music generation, voice rewrites, illustrations, and any other paid actions are never run or purchased. A refused action doesn't stop other valid local changes from being applied.
 
-`apply-timeline` always reports `applied` and `refusals` on stdout after the arguments parse. `timelineIndex` is zero-based; `changes` lists the kinds of edits applied, and a refusal names the action in `kind` when applicable. It exits `0` if it saved any changes or `3` if nothing was saved. For example:
+`apply-timeline` never transcribes. A `useRecording` edit needs a cached local transcript for the recording it attaches. If it is missing, first run `voxclip-cli transcribe --open Recording.mp4 --engine whisper --out Recording-transcript.voxclip`. On attachment, `apply-timeline` uses the same local level matching as **Keep** and saves the measured gain with the recording.
+
+After argument parsing and the Windows terms check, `apply-timeline` reports `applied` and `refusals` on stdout. `timelineIndex` is zero-based; `changes` lists the kinds of edits applied, and a refusal names the action in `kind` when applicable. It exits `0` if it saved any changes or `3` if nothing was saved. For example:
 
 ```json
 {
@@ -152,7 +156,7 @@ voxclip-cli apply-timeline --project Talk.voxclip < timeline.json
 }
 ```
 
-Both commands exit `2` for invalid command-line arguments. Close the project in VoxClip before using `apply-timeline`. The CLI checks whether the saved file changed while applying, but cannot tell whether the app has it open or has unsaved edits.
+Both commands exit `2` for invalid command-line arguments. Close the project in VoxClip before using `apply-timeline`. The CLI checks whether the saved file changed while applying, but cannot tell whether the app has it open or has unsaved edits. Run only one `apply-timeline` at a time per project; concurrent applies to the same project are not locked against each other.
 
 ## Review in VoxClip on Mac or Windows
 
