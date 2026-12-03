@@ -205,7 +205,7 @@ import Foundation
                 run.feedback = nil
                 run.turn.summary = reply.say
                 if !reply.done { setStatus(.running(reply.say, step: activeStep)) }
-                let stale = requestSnapshot != project
+                let stale = !Self.proposalInputsMatch(requestSnapshot, project)
                 for call in reply.calls {
                     if stopping || Task.isCancelled { break }
                     try await perform(call, run: &run, stale: stale)

@@ -39,12 +39,14 @@ private struct ChatTestKeys: ProviderKeyStore {
         .object(["tool": .string(name), "args": .object(args)])
     }
 
-    private func proposal(_ title: String, word: Int) -> JSONValue {
-        call("propose_timeline", [
+    private func proposal(_ title: String, word: Int, font: String? = nil) -> JSONValue {
+        var args: [String: JSONValue] = [
             "newClip": .object(["kind": .string("story"), "title": .string(title)]),
             "parts": .array([word + 1, word].map { .object(["startWord": .number(Double($0)), "endWord": .number(Double($0))]) }),
             "reason": .string("Keep the result.")
-        ])
+        ]
+        if let font { args["font"] = .object(["family": .string(font), "weight": .number(400)]) }
+        return call("propose_timeline", args)
     }
 
     private func reply(_ calls: [JSONValue], done: Bool = true) -> JSONValue {
@@ -205,6 +207,36 @@ private struct ChatTestKeys: ProviderKeyStore {
         TranscriptTextView.render(editor, coordinator: coordinator)
         #expect(renderer.attributes[word.id]?[.backgroundColor] as? NSColor == DesignValues.nsColor("pause.background"))
         #expect(renderer.attributes[word.id]?[.vcUnderlineColor] as? NSColor == pendingTint)
+    }
+
+    @Test func retriesARefusedProposalAfterTheEditorRefreshes() async throws {
+        let (entered, start) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let rejected = reply([proposal("Rejected cut", word: 14, font: "Unbundled Test Font")], done: false)
+        let retried = reply([proposal("Retried cut", word: 14)])
+        let editor = try open(ScriptedConnector(script: [
+            { _, model in .init(object: rejected, model: model, stop: .complete) },
+            { _, model in
+                start.yield(())
+                for await _ in released { break }
+                return .init(object: retried, model: model, stop: .complete)
+            }
+        ]))
+        defer { editor.close() }
+
+        let sending = Task { await editor.agentChat.send("Make a cut with captions") }
+        for await _ in entered { break }
+        var saved = editor.project
+        saved.modifiedAt = saved.modifiedAt.addingTimeInterval(60)
+        editor.replace(saved, name: "Chat proposal", fromAgentChat: true)
+        release.yield(())
+        await sending.value
+
+        let turn = try #require(editor.agentChat.turns.last)
+        #expect(turn.steps.map(\.ok) == [false, true])
+        #expect(turn.steps.first?.digest.contains("Choose a bundled caption font.") == true)
+        #expect(turn.state == .pending)
+        #expect(editor.project.edits.clips.contains { $0.title == "Retried cut" })
     }
 
     @Test func aChipMakesARealTurnThatCanBeKeptAndUndone() async throws {

@@ -1,6 +1,17 @@
 import Foundation
 
 extension AgentChatSession {
+    static func proposalInputsMatch(_ snapshot: Project, _ current: Project) -> Bool {
+        var snapshotEdits = snapshot.edits
+        snapshotEdits.activeClipId = current.edits.activeClipId
+        return snapshot.id == current.id && snapshot.transcript == current.transcript
+            && snapshotEdits == current.edits && snapshot.media == current.media
+            && snapshot.captions == current.captions && snapshot.clipStyle == current.clipStyle
+            && snapshot.clipControls == current.clipControls && snapshot.motionCues == current.motionCues
+            && snapshot.clipEffects == current.clipEffects && snapshot.music == current.music
+            && snapshot.share.captions == current.share.captions && snapshot.voiceLab == current.voiceLab
+    }
+
     func perform(_ call: AgentChatReply.Call, run: inout Run, stale: Bool) async throws {
         let start = ContinuousClock.now
         let snapshot = project
@@ -22,7 +33,9 @@ extension AgentChatSession {
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
                                                      music: music, check: check, postableCap: context.capLeft)
             guard !stopping, !Task.isCancelled else { return }
-            guard tool != .proposeTimeline || snapshot == project else { throw HarnessError.invalid("stale: the words changed") }
+            guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, project) else {
+                throw HarnessError.invalid("stale: the words changed")
+            }
             candidate = project
             let firstOffer = turn.offers.count
             var fields = result.fields
