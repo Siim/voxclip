@@ -94,6 +94,7 @@ public sealed partial class EditorPage
     {
         if (syncingComparison || agentChat is not { } chat || ProposalCompare.SelectedIndex < 0) return;
         chat.SetBefore(ProposalCompare.SelectedIndex == 0);
+        if (chat.ComparingBefore) HidePicturePreview();
         RefreshComparisonPreview();
     }
 
