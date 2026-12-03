@@ -421,6 +421,37 @@ public sealed class RewritePanelTests
     }
 
     [Fact]
+    public async Task RedoRestoresThePostFinishDraftWithItsClaudeReplies()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        var scope = draft.MakeClip();
+        using var session = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        var ordinal = Array.FindIndex(session.Review!.Diff.Hunks.ToArray(), hunk => hunk.Kind == VoiceLabDiffHunkKind.Voice) + 1;
+        session.ThreadBackend = (_, _) => Task.FromResult(new RewriteFollowupReply(["scored"], "A clearer verb.", ["Name the team"]));
+        session.FocusChange(ordinal);
+        await session.SendThreadAsync("Choose a clearer verb");
+        session.AskToLeaveNewWords();
+        Assert.True(session.ConfirmLeaveNewWords());
+        var store = new SavedRewriteProposalStore(draft.Root, draft.Editor.Project.Id, scope, null, draft: true);
+        var postFinish = Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+        Assert.Single(postFinish.PhraseThreads!);
+        draft.Editor.Undo();
+        var undoSnapshot = Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+        var nextSecond = undoSnapshot.SavedAt.AddSeconds(1) - DateTimeOffset.UtcNow;
+        if (nextSecond > TimeSpan.Zero) await Task.Delay(nextSecond + TimeSpan.FromMilliseconds(20), TestContext.Current.CancellationToken);
+
+        draft.Editor.Redo();
+
+        var replay = Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+        Assert.Equal(postFinish.NewWords, replay.NewWords);
+        Assert.Equal("A clearer verb.", Assert.Single(replay.PhraseThreads!).Versions[1].Note);
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Fact]
     public async Task UndoOfOlderFinishKeepsANewerDraftClosed()
     {
         using var draft = new DraftFixture("WORD10 word11 word12 word13 word14");

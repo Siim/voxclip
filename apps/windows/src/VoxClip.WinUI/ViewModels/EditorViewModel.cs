@@ -730,7 +730,7 @@ public sealed partial class EditorViewModel : ObservableObject
         if (undoGroup is not null) undoGroup.Interrupted = true;
         var next = from.Pop();
         var keepRewrite = ReferenceEquals(from, redo) && next.RewriteFinish?.HasChangedOpenReview == true;
-        if (ReferenceEquals(from, redo) && !keepRewrite) next.RewriteFinish?.SuspendRetainedTakesForRedo();
+        if (ReferenceEquals(from, redo) && !keepRewrite) next.RewriteFinish?.PrepareRedo();
         to.Push(CaptureHistory(next.ActionName) with { RewriteFinish = next.RewriteFinish });
         var restored = next.Project;
         foreach (var (look, pending) in next.DeferredLooks ?? [])

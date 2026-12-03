@@ -104,21 +104,18 @@ internal sealed partial class RewriteSession
             return session;
         }
 
-        internal void SuspendRetainedTakesForRedo()
+        internal void PrepareRedo()
         {
-            if (retainedTakes is { IsOpen: true } session && reopened?.TryGetTarget(out var target) == true &&
-                ReferenceEquals(target, session)) session.SuspendTakeReview();
+            if (reopened is null || !reopened.TryGetTarget(out var session) || !session.IsOpen) return;
+            session.suppressProposalWrite = true;
+            if (ReferenceEquals(retainedTakes, session)) session.SuspendTakeReview();
         }
 
         internal void Reapply(EditorViewModel editor)
         {
             if (!isFinished) return;
             editor.ForgetDeferredWholeClipFinish(scopeKey, this);
-            if (reopened?.TryGetTarget(out var session) == true && session.IsOpen)
-            {
-                session.suppressProposalWrite = true;
-                session.Dispose();
-            }
+            if (reopened?.TryGetTarget(out var session) == true && session.IsOpen) session.Dispose();
             if (undoSnapshot is null || snapshotStore is null) return;
             try
             {
