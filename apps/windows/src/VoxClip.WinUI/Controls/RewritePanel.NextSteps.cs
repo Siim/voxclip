@@ -254,7 +254,7 @@ internal sealed partial class RewritePanel
             case RewriteFooterAction.KeepChangeWords: session.KeepCollidedOriginal(session.FooterStep.Phrase); break;
             case RewriteFooterAction.KeepMyWords: session.KeepMyWords(); break;
             case RewriteFooterAction.AskForShorter: await AskForShorterAsync(session.FooterStep.Phrase); break;
-            case RewriteFooterAction.AskForLonger: await session.AskForLongerAsync(); break;
+            case RewriteFooterAction.AskForLonger: await session.AskForLongerAsync(session.FooterStep.Phrase); break;
             case RewriteFooterAction.ChooseDuration: session.ChooseDuration(session.FooterStep.Phrase); break;
             case RewriteFooterAction.StopReask: session.StopReask(); break;
             case RewriteFooterAction.StopAutoFix: session.StopAutoFix(); break;
