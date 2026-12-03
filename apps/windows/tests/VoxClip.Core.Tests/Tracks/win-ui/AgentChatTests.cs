@@ -183,6 +183,39 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task CompletedOfferChargesActualCostOnceAndBlocksAnUnaffordableSecondOffer()
+    {
+        var basis = Basis();
+        var first = new AgentOffer("first", AgentOfferKind.GenerateMusic, "Generate a track", "0.40", AgentOfferState.Offered,
+            Target: basis.Edits.Clips[0].Id);
+        var second = first with { Id = "second" };
+        var project = AgentTurns.Record(Turn() with { Offers = [first, second] }, basis, "thread");
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
+            cap: () => (0.65m - AgentOffers.Spent(project), 0.65m), openOffer: (_, _) => Task.CompletedTask);
+        var calls = 0;
+        Task<AgentOffers.Receipt?> Purchase(CancellationToken _)
+        {
+            calls++;
+            return Task.FromResult<AgentOffers.Receipt?>(new("stored-track", 0.30m));
+        }
+
+        var ct = TestContext.Current.CancellationToken;
+        await chat.BuyAsync(first, ct);
+        Assert.Empty(Assert.Single(project.AgentThread!.Turns).Events);
+        await chat.PurchaseOfferAsync(first, 0.35m, Purchase, ct);
+        await chat.PurchaseOfferAsync(first, 0.35m, Purchase, ct);
+        await chat.PurchaseOfferAsync(second, 0.40m, Purchase, ct);
+
+        var turn = Assert.Single(project.AgentThread.Turns);
+        Assert.Equal(1, calls);
+        Assert.Equal(0.30m, AgentOffers.Spent(project));
+        Assert.Equal("stored-track", turn.Offers[0].AssetId);
+        Assert.Equal(AgentOfferState.Bought, turn.Offers[0].State);
+        Assert.Equal(AgentOfferState.Offered, turn.Offers[1].State);
+        Assert.Equal(AgentEventKind.Bought, Assert.Single(turn.Events).Kind);
+    }
+
+    [Fact]
     public async Task DisplayingAnOfferDoesNotCallItsApprovalFlow()
     {
         var basis = Basis();

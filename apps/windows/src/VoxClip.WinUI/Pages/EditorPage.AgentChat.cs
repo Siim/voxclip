@@ -222,8 +222,7 @@ public sealed partial class EditorPage
     {
         if (ChatCap() is { } active) return active;
         var cap = ViewModel.ClipsAutopilot.CapUsd;
-        var spent = (ViewModel.Project.AgentThread?.Turns ?? []).SelectMany(turn => turn.Events).Where(entry => entry.Kind == AgentEventKind.Bought)
-            .Sum(entry => entry.UndoName.LastIndexOf('$') is var dollar && dollar >= 0 && decimal.TryParse(entry.UndoName.AsSpan(dollar + 1), NumberStyles.Number, CultureInfo.InvariantCulture, out var price) ? price : 0m);
+        var spent = AgentOffers.Spent(ViewModel.Project);
         return (Math.Max(0, cap - spent), cap);
     }
 

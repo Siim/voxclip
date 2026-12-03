@@ -47,6 +47,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private AgentChatNotice? localNotice;
     private AgentChatSteps steps = AgentChatSteps.HideSuccessful;
     private bool buying;
+    private bool purchasing;
 
     internal AgentChatViewModel(Func<Project> project, Func<Project, string, bool> replaceProject,
         Func<string?>? editReason = null, Func<AgentOffer, string?>? offerReason = null,
@@ -172,7 +173,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         var budget = cap();
         var label = $"{offer.Label} · {Dollars(quote)}" + (budget is { } funds ? $" · {Dollars(funds.Left)} left" : "");
         var reason = offer.State != AgentOfferState.Offered ? offer.State.ToString() :
-            EditReason ?? (buying ? "Finish the current offer first." : null) ??
+            EditReason ?? (buying || purchasing ? "Finish the current offer first." : null) ??
             (offer.Target is not { } target || !project().Edits.Clips.Any(clip => clip.Id == target) ? "The clip for this offer isn't here anymore." : null) ??
             (openOffer is null ? "This purchase isn't available here." : offerReason(offer));
         if (reason is null && budget is { } available && quote > available.Left)
@@ -203,6 +204,35 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception) { localNotice = new("Couldn't open the offer. Your project and paid output are intact."); }
         finally { buying = false; Refresh(); }
+    }
+
+    internal async Task<bool> PurchaseOfferAsync(AgentOffer offer, decimal approved,
+        Func<CancellationToken, Task<AgentOffers.Receipt?>> purchase, CancellationToken ct, Action<decimal>? charge = null)
+    {
+        var snapshot = project();
+        if (purchasing || ct.IsCancellationRequested || EditReason is not null || offerReason(offer) is not null ||
+            FindOffer(offer.Id) != offer || offer.State != AgentOfferState.Offered ||
+            !snapshot.Edits.Clips.Any(clip => clip.Id == offer.Target) || snapshot.AgentThread is null) return false;
+        if (!decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quote) || approved < 0 || approved > quote ||
+            cap() is not { } budget || approved > budget.Left)
+        {
+            SetNotice("The price or remaining cap changed. Nothing was bought.");
+            return false;
+        }
+
+        purchasing = true;
+        Refresh();
+        try
+        {
+            if (await purchase(ct) is not { } receipt) return false;
+            var live = project();
+            if (live.Id != snapshot.Id || live.AgentThread?.Id != snapshot.AgentThread.Id) return false;
+            var next = AgentOffers.RecordPurchase(live, offer, receipt, DateTimeOffset.UtcNow);
+            if (ReferenceEquals(live, next) || !replaceProject(next, "Chat update")) return false;
+            charge?.Invoke(receipt.ChargeUSD);
+            return true;
+        }
+        finally { purchasing = false; Refresh(); }
     }
 
     internal void SetNotice(string? text, string? action = null)
