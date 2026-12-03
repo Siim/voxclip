@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Clips;
@@ -47,6 +48,11 @@ public sealed record ClipRange(string Id, string StartWordId, string EndWordId, 
 {
     /// <summary>Exact bounds displaced by a line version change, kept for switching back.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<ClipWordRange>? DisplacedVersions { get; init; }
+    /// <summary>Clip-local pacing cuts and creator restorations, keyed by pause ID.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyDictionary<string, bool>? PacingPauseCuts { get; init; }
+    internal ImmutableHashSet<string> ManualPacingRecutIds { get; init; } = ImmutableHashSet<string>.Empty;
+    internal IReadOnlyDictionary<string, bool>? StoryPartPacingPauseCuts { get; init; }
+    internal IReadOnlyDictionary<string, bool>? PlaybackPacingPauseCuts => StoryPartPacingPauseCuts ?? (PlayParts.Count > 1 ? PacingPauseCuts : null);
 
     /// <summary>Ordered playback ranges; synthesizes one part for an ordinary clip.</summary>
     [JsonIgnore] public IReadOnlyList<ClipPart> PlayParts => Parts is { Count: > 0 } ? Parts : [new(Id, StartWordId, EndWordId)];
@@ -61,6 +67,20 @@ public sealed record EditState(TranscriptModel Transcript, IReadOnlyList<Pause> 
     double PauseKeepSeconds, IReadOnlySet<string> CutWordIds, IReadOnlySet<string> CutPauseIds,
     IReadOnlyDictionary<string, string> Corrections, IReadOnlyList<ClipRange> Clips, string? ActiveClipId)
 {
+    internal IReadOnlySet<string> KeptPauseIds { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Inline markers and effective cut IDs for the open transcript.</summary>
+    public (IReadOnlyList<Pause> Pauses, IReadOnlySet<string> CutIds) TranscriptPauseMarkers()
+    {
+        var clip = Clips.FirstOrDefault(clip => clip.Id == ActiveClipId);
+        if (clip?.Parts is not { Count: > 1 } || clip.PacingPauseCuts is not { Count: > 0 } pacing ||
+            clip.PlayPartIndices(Transcript.Words) is not { } parts) return (Pauses, CutPauseIds);
+        var paced = StoryClips.PacingPauses(Transcript.Words, ProjectClock).Where(pause =>
+            pacing.ContainsKey(pause.Id) && parts.Any(part => pause.AfterIndex >= part.Start && pause.AfterIndex < part.End)).ToArray();
+        var detected = Pauses.Select(pause => pause.Id).ToHashSet(StringComparer.Ordinal);
+        var cuts = paced.Where(pause => pacing[pause.Id] && !KeptPauseIds.Contains(pause.Id)).Select(pause => pause.Id);
+        return (Pauses.Concat(paced.Where(pause => !detected.Contains(pause.Id))).ToArray(), CutPauseIds.Concat(cuts).ToHashSet(StringComparer.Ordinal));
+    }
     /// <summary>Present when the editor snapshot uses the joined recording clock.</summary>
     [JsonIgnore] public ProjectClock? ProjectClock { get; internal init; }
     /// <summary>Stored cut edges (editing §5.10): later word id to that recording's local seconds; the planner reads them.</summary>
@@ -265,6 +285,10 @@ public abstract record EditOperation
     public sealed record SetWordCuts(IReadOnlyList<string> Ids, bool Cut) : EditOperation;
     /// <summary>Set cut state of pauses.</summary>
     public sealed record SetPauseCuts(IReadOnlyList<string> Ids, bool Cut) : EditOperation;
+    /// <summary>Replace a clip's pacing cuts as one edit.</summary>
+    public sealed record SetClipPacingPauseCuts(string Id, IReadOnlyDictionary<string, bool>? Cuts) : EditOperation;
+    /// <summary>Restore changed pacing keys when their current value still matches the operation.</summary>
+    public sealed record RestoreClipPacingPauseCuts(string Id, IReadOnlyDictionary<string, (bool? Before, bool? After)> Changes) : EditOperation;
     /// <summary>Apply caption correction without moving timings.</summary>
     public sealed record Correct(string Id, string Text) : EditOperation;
     /// <summary>Cut fillers using current corrected text.</summary>

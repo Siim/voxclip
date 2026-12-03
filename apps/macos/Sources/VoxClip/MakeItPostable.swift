@@ -839,7 +839,9 @@ extension EditorModel {
     func makeItRequest(_ clipID: String, consumesNote: Bool = true) -> ClipAutopilotRequest? {
         guard let transcript = project.transcript, let clip = project.edits.clips.first(where: { $0.id == clipID }),
               let lower = index(clip.startWordId), let upper = index(clip.endWordId), lower <= upper else { return nil }
-        var request = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .clip(lower...upper),
+        var edits = project.edits
+        edits.activeClipId = clipID
+        var request = ClipAutopilotRequest(transcript: transcript, edits: edits, mode: .clip(lower...upper),
                                     captionPreference: makeItStyle.captionPreference, note: consumesNote ? makeItNoteText() : nil,
                                     tone: consumesNote ? makeItPlannerTone() : nil,
                                     footageSources: project.media.additionalSources)
@@ -1099,6 +1101,12 @@ extension EditorModel {
                 guard let old = before.edits.clips.first(where: { $0.id == id }) else { return (nil, nil) }
                 return (.edits([.setClipParts(id: id, parts: old.playParts, kind: old.kind)]),
                         MakeItRow(id: operation.id, text: "Updated the clip parts", play: clipPlay(id, in: project), undoable: true))
+            case .setClipPacingPauseCuts(let id, let cuts):
+                let previous = before.edits.clips.first { $0.id == id }?.pacingPauseCuts ?? [:]
+                let next = cuts ?? [:]
+                return (.edits([.restoreClipPacingPauseCuts(id: id,
+                    before: previous.filter { next[$0.key] != $0.value }, after: next.filter { previous[$0.key] != $0.value })]),
+                        MakeItRow(id: operation.id, text: "Tightened pauses in the clip", undoable: true))
             case .renameClip(let id, let title):
                 let old = before.edits.clips.first { $0.id == id }?.title
                 return (.edits([.renameClip(id: id, title: old)]), MakeItRow(id: operation.id, kind: .choice, text: "Claude chose the title “\(title ?? "")”", undoable: true, change: .rename))

@@ -1910,6 +1910,7 @@ member VoxClip.App.Controls.TranscriptView :: field private showCuts
 member VoxClip.App.Controls.TranscriptView :: field private showPauses
 member VoxClip.App.Controls.TranscriptView :: field private threadFocusRequest
 member VoxClip.App.Controls.TranscriptView :: field private threadView
+member VoxClip.App.Controls.TranscriptView :: field private transcriptCutPauseIds
 member VoxClip.App.Controls.TranscriptView :: field private unsupportedInsertionSubscriber
 member VoxClip.App.Controls.TranscriptView :: method internal Announce(string)
 member VoxClip.App.Controls.TranscriptView :: method internal AttachProposal(VoxClip.App.ViewModels.RewriteSession)
@@ -5306,6 +5307,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_TimelineRan
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_TimelineRangeTrimTarget()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_TimelineSelectionStatus()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_TimelineTrimToRangeReason()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_TranscriptPauseMarkers()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_TranscriptRecordingView()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_UnappliedRewrites()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_UndoGroupName()

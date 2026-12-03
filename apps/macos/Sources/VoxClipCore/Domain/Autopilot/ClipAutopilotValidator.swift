@@ -24,7 +24,8 @@ public enum ClipAutopilotValidator {
             log.drop(item.field, "the plan cuts that word")
             return false
         }.map(\.correction)
-        let pauseCuts = pauseCuts(checkedValue[ai: "pauseCuts"], span: span, rewrites: rewrites, context: context, log: &log)
+        let pacingKeepIDs = parts.count > 1 ? context.pacingKeepIDs : []
+        let pauseCuts = pauseCuts(checkedValue[ai: "pauseCuts"], span: span, rewrites: rewrites, context: context, pacingKeepIDs: pacingKeepIDs, log: &log)
         let captions = captions(value, context: context, log: &log)
         let look = look(value, context: context, log: &log)
         let speed = speed(value, context: context, log: &log)
@@ -39,9 +40,12 @@ public enum ClipAutopilotValidator {
         let tightened = Set(pauseCuts.map(\.afterWord))
         let tightenedAfter = tightened.union(context.pauses.filter { context.cutPauseIDs.contains($0.id) }.map(\.afterIndex))
         let effects = effects(checkedValue[ai: "effects"], span: span, context: context, cut: cutIDs, tightenedAfter: tightenedAfter, log: &log)
+        let pacing = parts.count > 1 ? StoryClips.pacingPauses(context.words).filter {
+            !context.cutPauseIDs.contains($0.id) && !pacingKeepIDs.contains($0.id)
+        } : []
         let durations = parts.map { part in
             ClipAutopilotMapping.editedSeconds(span: part, words: context.words, cut: cutIDs, pauses: context.pauses,
-                tightened: tightened, cutPauseIDs: context.cutPauseIDs, keepSeconds: context.pauseKeepSeconds) / (speed?.rate ?? 1)
+                tightened: tightened, cutPauseIDs: context.cutPauseIDs, keepSeconds: context.pauseKeepSeconds, pacing: pacing) / (speed?.rate ?? 1)
         }
         let seconds = durations.reduce(0, +)
         let trackID = value[ai: "musicTrackId"].aiString.flatMap { context.musicTrackIDs.contains($0) ? $0 : nil }
@@ -387,7 +391,15 @@ public enum ClipAutopilotValidator {
             parts.append(first...last)
         }
         if isSeries {
-            let durations = parts.map { context.words[$0.upperBound].end - context.words[$0.lowerBound].start }
+            let pacing = parts.count > 1 ? StoryClips.pacingPauses(context.words).filter {
+                !context.cutPauseIDs.contains($0.id) && !context.pacingKeepIDs.contains($0.id)
+            } : []
+            let durations = parts.map { part in
+                if parts.count == 1 { return context.words[part.upperBound].end - context.words[part.lowerBound].start }
+                return ClipAutopilotMapping.editedSeconds(span: part, words: context.words, cut: context.cutWordIDs,
+                    pauses: context.pauses, tightened: [], cutPauseIDs: context.cutPauseIDs,
+                    keepSeconds: context.pauseKeepSeconds, pacing: pacing)
+            }
             switch value[ai: "kind"].aiString {
             case "showreel": guard validShowreel(durations) else { return nil }
             case "stretch": guard parts.count == 1 else { return nil }
@@ -512,7 +524,7 @@ public enum ClipAutopilotValidator {
 
     /// Pause cuts: a detected, uncut pause after a listed word, both of its words inside the span and outside every rewrite.
     static func pauseCuts(_ value: JSONValue, span: ClosedRange<Int>, rewrites: [ClipAutopilotPlan.Rewrite], context: ClipAutopilotContext,
-                          log: inout Log) -> [ClipAutopilotPlan.PauseCut] {
+                          pacingKeepIDs: Set<String>, log: inout Log) -> [ClipAutopilotPlan.PauseCut] {
         var accepted: [ClipAutopilotPlan.PauseCut] = []
         for (index, item) in value.aiArray.enumerated() {
             let field = "pauseCuts[\(index)]"
@@ -521,6 +533,7 @@ public enum ClipAutopilotValidator {
                   let pause = context.pauses.first(where: { $0.afterIndex == after }), !context.cutPauseIDs.contains(pause.id) else {
                 log.drop(field, "no pause the editor can tighten follows that word"); continue
             }
+            if pacingKeepIDs.contains(pause.id) { log.drop(field, "the creator kept that pause"); continue }
             guard !rewrites.contains(where: { ($0.startWord..<$0.endWord).contains(after) }) else { log.drop(field, "inside a rewrite"); continue }
             guard !accepted.contains(where: { $0.afterWord == after }) else { log.drop(field, "repeats another pause cut"); continue }
             accepted.append(.init(afterWord: after, reason: text(item[ai: "reason"], limit: context.prompt.limits.maxReasonScalars,

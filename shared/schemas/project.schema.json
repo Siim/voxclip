@@ -1547,6 +1547,16 @@
             "$ref": "#/$defs/clipPart"
           }
         },
+        "pacingPauseCuts": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/pauseId"
+          },
+          "additionalProperties": {
+            "type": "boolean"
+          },
+          "description": "Clip-local pacing: true tightens this pause; false records the creator's restoration."
+        },
         "kind": {
           "enum": [
             "story",
@@ -1603,6 +1613,14 @@
         },
         "cutPauseIds": {
           "description": "Cut pauses, in transcript order.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/pauseId"
+          }
+        },
+        "keptPauseIds": {
+          "description": "Pauses explicitly restored in the full take or a single stretch; exempt from story pacing.",
           "type": "array",
           "uniqueItems": true,
           "items": {

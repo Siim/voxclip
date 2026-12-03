@@ -78,7 +78,7 @@ import VoxClipCore
         coordinator.updating = true
         defer { coordinator.updating = wasUpdating }
         let content = Coordinator.Content(model: model)
-        let appearance = TranscriptAppearance(cutWords: model.cutWordIDs, cutPauses: model.cutPauseIDs, query: model.query, scope: model.scopeBounds, lowConfidence: model.app.bool("general.showLowConfidence"),
+        let appearance = TranscriptAppearance(cutWords: model.cutWordIDs, cutPauses: model.transcriptCutPauseIDs, query: model.query, scope: model.scopeBounds, lowConfidence: model.app.bool("general.showLowConfidence"),
                                               activeClipID: model.activeClip?.id, playhead: model.sourceTime, changesPending: content.proposal?.pending ?? false)
         if force || coordinator.content != content {
             coordinator.content = content
@@ -131,7 +131,7 @@ import VoxClipCore
                 layout = model.transcriptLayoutRevision; showsCuts = model.showsCuts; showPauses = model.showPauses; textSize = model.textSize
                 showsSurroundingContext = model.showsSurroundingContext
                 pauseThreshold = model.project.edits.pauseThresholdSeconds; scope = model.scopeBounds; openEnds = model.openFoldEnds
-                cutWords = model.cutWordIDs; cutPauses = model.cutPauseIDs
+                cutWords = model.cutWordIDs; cutPauses = model.transcriptCutPauseIDs
                 proposal = model.proposalDisplay
                 agentProposalRevision = model.agentChat.pendingCount > 0 ? model.projectRevision : nil
                 recordingScope = model.hasSeveralRecordings ? model.transcriptRecordingScope : nil
@@ -159,7 +159,7 @@ import VoxClipCore
             var words = Set<String>(), pauses = Set<String>()
             for span in spans {
                 if span.kind == .fold {
-                    for id in span.ids { if model.pauseIndex[id] != nil { pauses.insert(id) } else { words.insert(id) } }
+                    for id in span.ids { if model.transcriptPauseIndex[id] != nil { pauses.insert(id) } else { words.insert(id) } }
                 } else if span.pause { pauses.insert(span.id) } else { words.formUnion(span.ids.isEmpty ? [span.id] : span.ids) }
             }
             model.selectedWordIDs = words
@@ -962,7 +962,7 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
     /// The take time of the word or pause at a character: its start, or its end with `end`.
     func takeTime(atCharacter offset: Int, end: Bool) -> Double? {
         guard let model, let span = map.span(at: offset) else { return nil }
-        if span.pause, let pause = model.pauseIndex[span.id] { return end ? pause.end : pause.start }
+        if span.pause, let pause = model.transcriptPauseIndex[span.id] { return end ? pause.end : pause.start }
         let ids = span.ids.isEmpty ? [span.id] : span.ids
         guard let id = end ? ids.last : ids.first, let position = model.index(id) else { return nil }
         return end ? model.words[position].end : model.words[position].start
@@ -984,7 +984,7 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
     func refreshSelectionBar() {
         guard let model else { return }
         let display = model.proposalDisplay
-        let signature = "\(model.selectedWordIDs.sorted()):\(model.selectedPauseIDs.sorted()):\(model.findVisible):\(model.correctionID ?? ""):\(model.cutWordIDs):\(model.cutPauseIDs):\(model.capabilities):\(model.rewriteAsksFirst):\(display?.focused ?? 0):\(display?.actions ?? [])"
+        let signature = "\(model.selectedWordIDs.sorted()):\(model.selectedPauseIDs.sorted()):\(model.findVisible):\(model.correctionID ?? ""):\(model.cutWordIDs):\(model.transcriptCutPauseIDs):\(model.capabilities):\(model.rewriteAsksFirst):\(display?.focused ?? 0):\(display?.actions ?? [])"
         guard signature != barSignature else { return }
         barSignature = signature
         configureAccessibilityActions()
@@ -1242,8 +1242,8 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
         // removal", read alike by word and as a line's attributed text.
         if span.kind == .inserted { return ["proposed"] }
         if span.pause {
-            guard let pause = model.pauseIndex[span.id] else { return [] }
-            return ["pause \(toFixed1(pause.duration)) seconds"] + (model.cutPauseIDs.contains(span.id) ? ["cut"] : [])
+            guard let pause = model.transcriptPauseIndex[span.id] else { return [] }
+            return ["pause \(toFixed1(pause.duration)) seconds"] + (model.transcriptCutPauseIDs.contains(span.id) ? ["cut"] : [])
         }
         let modified = aiModified(span)
         var states: [String] = []

@@ -671,6 +671,9 @@ struct EditorRenderSnapshot {
     var transcriptLayoutRevision = 0
     var wordIndex: [String: Int] = [:]
     var pauseByAfterIndex: [Int: Pause] = [:]
+    var transcriptPauseByAfterIndex: [Int: Pause] = [:]
+    var transcriptPauseIndex: [String: Pause] = [:]
+    var transcriptCutPauseIDs: Set<String> = []
     var pauseIndex: [String: Pause] = [:]
     var cutWordIDs: Set<String> = []
     var cutPauseIDs: Set<String> = []
@@ -1135,7 +1138,7 @@ struct EditorRenderSnapshot {
         projectRevision += 1
         scopeDurations.removeAll(keepingCapacity: true)
         scopeCards.removeAll(keepingCapacity: true)
-        if transcriptChanged || renderedEdits?.clips != edits.clips || renderedVoiceLab != project.voiceLab {
+        if transcriptChanged || renderedEdits?.clips != edits.clips || renderedEdits?.activeClipId != edits.activeClipId || renderedVoiceLab != project.voiceLab {
             transcriptLayoutRevision += 1
         }
         if transcriptChanged || renderedEdits?.corrections != edits.corrections {
@@ -1167,6 +1170,12 @@ struct EditorRenderSnapshot {
             return wordIndex[id].map(scopeBounds.contains) ?? false
         }
         let state = editState()
+        var transcriptState = state
+        transcriptState?.keptPauseIds = Set(edits.keptPauseIds)
+        let markers = transcriptState?.transcriptPauseMarkers() ?? (pauses: [], cutIDs: [])
+        transcriptPauseByAfterIndex = Dictionary(uniqueKeysWithValues: markers.pauses.map { ($0.afterIndex, $0) })
+        transcriptPauseIndex = Dictionary(uniqueKeysWithValues: markers.pauses.map { ($0.id, $0) })
+        transcriptCutPauseIDs = markers.cutIDs
         if history == nil, let state { history = EditHistory(state: state) }
         let coreSummary = summaryCache.first { $0.edits == edits }?.summary ?? state?.summary
         editingAvailable = coreSummary != nil
@@ -1552,14 +1561,14 @@ struct EditorRenderSnapshot {
         if timelineRange != nil { announce(Self.timelineCutRangeReason); return }
         let selected = selectedIDs + selectedPauseIDs.sorted()
         let ids = restore ? selected : selected.filter { (id: String) -> Bool in
-            !cutWordIDs.contains(id) && !cutPauseIDs.contains(id)
+            !cutWordIDs.contains(id) && !transcriptCutPauseIDs.contains(id)
         }
         guard !ids.isEmpty else { return }
         apply(restore ? .restoreSelection(ids: ids) : .cutSelection(ids: ids), name: restore ? "Restore selection" : "Cut selection")
     }
     func toggleSelectionCut() {
         let ids = selectedIDs + selectedPauseIDs.sorted()
-        let restore: Bool = !ids.isEmpty && ids.allSatisfy { (id: String) -> Bool in cutWordIDs.contains(id) || cutPauseIDs.contains(id) }
+        let restore: Bool = !ids.isEmpty && ids.allSatisfy { (id: String) -> Bool in cutWordIDs.contains(id) || transcriptCutPauseIDs.contains(id) }
         cutSelection(restore: restore)
     }
     /// Make Clip (⌥⌘K, design §3.4): one undo step adds the clip and selects its row. A
@@ -1823,7 +1832,7 @@ struct EditorRenderSnapshot {
             if upper.map({ position > $0.position }) ?? true { upper = (position, id) }
         }
         for id in selectedWordIDs { consider(id, at: wordIndex[id].map { 2 * $0 }) }
-        for id in selectedPauseIDs { consider(id, at: pauseIndex[id].map { 2 * $0.afterIndex + 1 }) }
+        for id in selectedPauseIDs { consider(id, at: transcriptPauseIndex[id].map { 2 * $0.afterIndex + 1 }) }
         let ends = [lower?.id, upper?.id].compactMap { $0 }
         let unique = ends.count == 2 && ends[0] == ends[1] ? [ends[0]] : ends
         if unique != selectionEnds { selectionEnds = unique }

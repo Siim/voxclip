@@ -208,6 +208,9 @@ public sealed record ProjectEdits(double PauseThresholdSeconds, double PauseKeep
     IReadOnlyList<string> CutWordIds, IReadOnlyList<string> CutPauseIds, IReadOnlyDictionary<string, string> Corrections,
     IReadOnlyList<ClipRange> Clips, string? ActiveClipId)
 {
+    /// <summary>Pauses restored outside a story or showreel, exempt from automatic pacing.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? KeptPauseIds { get; init; }
     /// <summary>Cut edges seated in the quiet (editing §5.10): the later word's clock id at a kept/cut boundary to that recording's
     /// local seconds, sample-rounded. Schema v8 only; absent when there are none.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
