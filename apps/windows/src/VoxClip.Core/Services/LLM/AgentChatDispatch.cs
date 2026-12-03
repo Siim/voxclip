@@ -18,13 +18,19 @@ public sealed partial class AgentChatSession
 
     private static bool ProposalInputsMatch(ClipProject snapshot, ClipProject current) =>
         snapshot.Id == current.Id && SameValue(snapshot.Transcript, current.Transcript) &&
-        SameValue(snapshot.Edits.ActiveClipId == current.Edits.ActiveClipId
-            ? snapshot.Edits : snapshot.Edits with { ActiveClipId = current.Edits.ActiveClipId }, current.Edits) &&
+        SameValue(Unordered(snapshot.Edits with { ActiveClipId = current.Edits.ActiveClipId }), Unordered(current.Edits)) &&
         SameValue(snapshot.Media, current.Media) && SameValue(snapshot.Captions, current.Captions) &&
         SameValue(snapshot.ClipStyle, current.ClipStyle) && SameValue(snapshot.ClipControls, current.ClipControls) &&
         SameValue(snapshot.MotionCues, current.MotionCues) && SameValue(snapshot.ClipEffects, current.ClipEffects) &&
         SameValue(snapshot.Music, current.Music) && SameValue(snapshot.Share.Captions, current.Share.Captions) &&
         SameValue(snapshot.VoiceLab, current.VoiceLab);
+
+    /// <summary>The editor rebuilds cuts from sets, so their order carries no meaning.</summary>
+    private static ProjectEdits Unordered(ProjectEdits edits) => edits with
+    {
+        CutWordIds = [.. edits.CutWordIds.Order(StringComparer.Ordinal)],
+        CutPauseIds = [.. edits.CutPauseIds.Order(StringComparer.Ordinal)],
+    };
 
     private static bool SameValue<T>(T snapshot, T current) =>
         ReferenceEquals(snapshot, current) || JsonElement.DeepEquals(

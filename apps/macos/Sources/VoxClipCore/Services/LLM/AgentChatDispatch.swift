@@ -2,10 +2,13 @@ import Foundation
 
 extension AgentChatSession {
     static func proposalInputsMatch(_ snapshot: Project, _ current: Project) -> Bool {
-        var snapshotEdits = snapshot.edits
+        var snapshotEdits = snapshot.edits, currentEdits = current.edits
         snapshotEdits.activeClipId = current.edits.activeClipId
+        // The editor rebuilds cuts from sets, so their order carries no meaning.
+        snapshotEdits.cutWordIds.sort(); currentEdits.cutWordIds.sort()
+        snapshotEdits.cutPauseIds.sort(); currentEdits.cutPauseIds.sort()
         return snapshot.id == current.id && snapshot.transcript == current.transcript
-            && snapshotEdits == current.edits && snapshot.media == current.media
+            && snapshotEdits == currentEdits && snapshot.media == current.media
             && snapshot.captions == current.captions && snapshot.clipStyle == current.clipStyle
             && snapshot.clipControls == current.clipControls && snapshot.motionCues == current.motionCues
             && snapshot.clipEffects == current.clipEffects && snapshot.music == current.music

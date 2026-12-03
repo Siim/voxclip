@@ -15,6 +15,38 @@ import VoxClipTestSupport
                                     model: "fixture", stepBudget: budget)
     }
 
+    /// The editor rebuilds cuts from sets, so a round trip can reorder them without changing what is cut.
+    @Test func reorderedCutsDoNotMakeAProposalStale() async throws {
+        let (entered, start) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let proposal = JSONValue.object(["tool": .string("propose_timeline"), "args": .object([
+            "newClip": .object(["kind": .string("stretch"), "title": .string("Updated cut")]),
+            "parts": .array([.object(["startWord": .number(14), "endWord": .number(15)])]),
+            "reason": .string("Use the opening.")
+        ])])
+        let response = reply("Here is the cut.", calls: [proposal])
+        let connector = ScriptedConnector(script: [{ _, model in
+            start.yield(())
+            for await _ in released { break }
+            return .init(object: response, model: model, stop: .complete)
+        }])
+        let session = try session(connector)
+        var base = session.project
+        let words = try #require(base.transcript?.words)
+        base.edits.cutWordIds = [words[0].id, words[1].id]
+        session.updateProject(base)
+        let sending = Task { await session.send(.init(text: "Make a cut")) }
+        for await _ in entered { break }
+        var reordered = session.project
+        reordered.edits.cutWordIds.reverse()
+        session.updateProject(reordered)
+        release.yield(())
+        await sending.value
+
+        let step = try #require(session.project.agentThread?.turns.last?.steps.first)
+        #expect(step.ok, "\(step.digest)")
+    }
+
     enum InFlightChange: CaseIterable { case bookkeeping, word, cut, clip }
 
     @Test(arguments: InFlightChange.allCases)

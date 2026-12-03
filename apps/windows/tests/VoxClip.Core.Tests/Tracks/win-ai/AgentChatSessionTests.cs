@@ -43,6 +43,35 @@ public sealed class AgentChatSessionTests
         Assert.True(turn.IsPending);
     }
 
+    /// <summary>The editor rebuilds cuts from sets, so a round trip can reorder them without changing what is cut.</summary>
+    [Fact]
+    public async Task ReorderedCutsDoNotMakeAProposalStale()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = Session(new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Here is the cut", true, Proposal()), model);
+            }
+        }));
+        var words = session.Project.Transcript!.Words;
+        session.UpdateProject(session.Project with { Edits = session.Project.Edits with { CutWordIds = [words[0].Id, words[1].Id] } });
+
+        var sending = session.SendAsync(new("Make a cut", []), Cancellation);
+        await entered.Task.WaitAsync(Cancellation);
+        var edits = session.Project.Edits;
+        session.UpdateProject(session.Project with { Edits = edits with { CutWordIds = [.. edits.CutWordIds.Reverse()] } });
+        release.SetResult();
+        await sending;
+
+        var step = session.Project.AgentThread!.Turns[^1].Steps[0];
+        Assert.True(step.Ok, step.Digest);
+    }
+
     [Theory]
     [InlineData("bookkeeping")]
     [InlineData("word")]
