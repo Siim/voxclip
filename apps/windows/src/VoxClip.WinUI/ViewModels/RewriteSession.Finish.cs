@@ -17,14 +17,20 @@ internal sealed partial class RewriteSession
 
         internal void Restore(EditorViewModel editor)
         {
+            reopened = null;
             if (review is not null && drafts is not null)
             {
-                try { drafts.Save(review, DateTimeOffset.UtcNow); }
+                try
+                {
+                    var now = DateTimeOffset.UtcNow;
+                    if (drafts.Load(editor.Project, now, includeSetAside: true) is { } current &&
+                        (postFinishDraft is null || current.DraftId != postFinishDraft.DraftId || current.SavedAt != postFinishDraft.SavedAt)) return;
+                    drafts.Save(review, now);
+                }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 { UiError.WriteFailure(error, "Rewrite finish undo"); }
                 editor.RewriteFinishDraftChanged();
             }
-            reopened = null;
             if (editor.HasOpenRewrite || editor.Busy || editor.IsLeaving || editor.IsReadOnly ||
                 editor.Project.Edits.ActiveClipId != clip && !editor.SetScope(clip) || reopen() is not { } session) return;
             reopened = new(session);
@@ -45,7 +51,11 @@ internal sealed partial class RewriteSession
                 if (drafts.Load(editor.Project, now, includeSetAside: true) is { } current && current.DraftId == review.DraftId)
                 {
                     if (postFinishDraft is null) drafts.Remove();
-                    else drafts.Save(postFinishDraft, now);
+                    else
+                    {
+                        drafts.Save(postFinishDraft, now);
+                        RememberPostFinishDraft(editor.Project);
+                    }
                 }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)

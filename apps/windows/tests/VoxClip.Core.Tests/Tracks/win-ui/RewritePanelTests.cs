@@ -391,6 +391,33 @@ public sealed class RewritePanelTests
     }
 
     [Fact]
+    public async Task UndoOfOlderFinishKeepsANewerDraftClosed()
+    {
+        using var draft = new DraftFixture("WORD10 word11 word12 word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        var scope = draft.MakeClip();
+        using (var finished = draft.Open(scope))
+        {
+            Assert.True(await RewriteAutoFixTests.ProposeAsync(finished), finished.Problem);
+            Assert.True(finished.ApplyLocalChanges());
+        }
+        var line = ScopeRewritePlan.Make(draft.Editor.Project, scope, "Fix mistakes", "en", Envelope()).Lines[0];
+        draft.Connector.Edits = new(new JsonObject { ["line"] = line.Label, ["text"] = "WORD10 WORD11 word12 word13 word14", ["reason"] = "Clearer" });
+        using (var newer = draft.Open(scope)) Assert.True(await RewriteAutoFixTests.ProposeAsync(newer), newer.Problem);
+        var store = new SavedRewriteProposalStore(draft.Root, draft.Editor.Project.Id, scope, null, draft: true);
+        var newest = Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+        var opened = false;
+        draft.Editor.RewriteRestoredByUndo += _ => opened = true;
+
+        draft.Editor.Undo();
+
+        Assert.Equal("word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.False(opened);
+        Assert.Single(draft.Editor.UnappliedRewrites);
+        Assert.Equal(newest.DraftId, store.Load(draft.Editor.Project, DateTimeOffset.UtcNow, includeSetAside: true)?.DraftId);
+    }
+
+    [Fact]
     public void UndoOfWholeClipUseRestoresThePaidReview()
     {
         var fixture = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Shared, "fixtures", "voice-lab", "whole-clip-revoice-project.voxclip")));
