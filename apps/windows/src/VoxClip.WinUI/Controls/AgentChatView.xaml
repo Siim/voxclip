@@ -19,7 +19,7 @@
         </DropDownButton>
         <ScrollViewer Grid.Row="1" x:Name="ThreadScroll" Padding="12,4,12,16"
                       HorizontalScrollMode="Disabled" AutomationProperties.Name="Chat thread">
-            <ItemsRepeater ItemsSource="{x:Bind ThreadItems}">
+            <ItemsRepeater x:Name="ThreadRows" ItemsSource="{x:Bind ThreadItems}">
                 <ItemsRepeater.Layout>
                     <StackLayout Spacing="12" />
                 </ItemsRepeater.Layout>

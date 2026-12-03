@@ -434,6 +434,23 @@ public sealed class AgentChatTests
         Assert.False(chat.IsSelectedPreview(before));
     }
 
+    [Fact]
+    public void BackgroundRefreshRetainsUnchangedTurnRows()
+    {
+        var basis = TimelineBasis("full");
+        var (_, chat) = OpenReview(basis, basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } });
+        var original = Assert.Single(chat.Turns);
+        chat.Refresh();
+        Assert.Same(original, Assert.Single(chat.Turns));
+
+        chat.PlaybackReason = () => "Playback is unavailable.";
+        chat.Refresh();
+        var updated = Assert.Single(chat.Turns);
+        Assert.NotSame(original, updated);
+        chat.Refresh();
+        Assert.Same(updated, Assert.Single(chat.Turns));
+    }
+
     private static Project TimelineBasis(string name) => ProjectSerialization.Deserialize(JsonNode.Parse(
         FixtureLoader.ReadText("fixtures/timeline-edits/edit-cases.json"))!["bases"]![name]!.ToJsonString());
 

@@ -37,7 +37,8 @@ public static class AgentTurns
             Checkpoint = checkpoint;
         }
 
-        internal bool Matches(UndoPlan other) => ProjectId == other.ProjectId && Dependants.SequenceEqual(other.Dependants) &&
+        public bool Matches(UndoPlan other) => ProjectId == other.ProjectId && TurnId == other.TurnId && ChangeId == other.ChangeId &&
+            Dependants.SequenceEqual(other.Dependants) &&
             ConflictingPaths.SequenceEqual(other.ConflictingPaths) && Checkpoint.Count == other.Checkpoint.Count &&
             Checkpoint.Zip(other.Checkpoint).All(pair =>
                 (pair.First with { Before = default, After = default }) == (pair.Second with { Before = default, After = default }) &&

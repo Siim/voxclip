@@ -3,6 +3,8 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.LLM;
@@ -52,11 +54,22 @@ public sealed partial class AgentChatView : UserControl
         if (model.Question is { } question) next.Add(question);
         if (model.Notice is { } notice) next.Add(notice);
         if (model.Chips.Count > 0 && model.Question is null && model.Approval is null) next.Add(model.Chips);
+        var root = ThreadRows.XamlRoot;
+        var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;
         while (ThreadItems.Count > next.Count) ThreadItems.RemoveAt(ThreadItems.Count - 1);
         for (var index = 0; index < next.Count; index++)
         {
             if (index >= ThreadItems.Count) ThreadItems.Add(next[index]);
-            else if (!Equals(ThreadItems[index], next[index])) ThreadItems[index] = next[index];
+            else if (!Equals(ThreadItems[index], next[index]))
+            {
+                var actionId = focused is not null && ThreadRows.TryGetElement(index) is { } element && ContainsElement(element, focused)
+                    ? AutomationProperties.GetAutomationId(focused) : null;
+                var focusState = focused?.FocusState ?? FocusState.Unfocused;
+                var matchingRow = next[index] is AgentChatTurnRow row && actionId?.StartsWith($"Chat.{row.Turn.Id}.", StringComparison.Ordinal) == true ? row : null;
+                if (matchingRow is { Collapsed: true }) expanded.Add(matchingRow.Turn.Id);
+                ThreadItems[index] = next[index];
+                if (matchingRow is not null) RestoreActionFocus(index, matchingRow, actionId!, focusState);
+            }
         }
         if (stickToBottom && Visibility == Visibility.Visible)
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => ThreadScroll.ChangeView(null, ThreadScroll.ScrollableHeight, null, true));
@@ -104,6 +117,34 @@ public sealed partial class AgentChatView : UserControl
                 foreach (var chip in chips)
                     chipHost.Children.Add(ActionRow(chip.Label, chip.Enabled ? model.SendReason : chip.Reason ?? "This step isn't available yet.", () => _ = send(new(chip.Prompt, []), false)));
                 break;
+        }
+    }
+
+    private static bool ContainsElement(DependencyObject container, DependencyObject element)
+    {
+        for (DependencyObject? parent = element; parent is not null; parent = VisualTreeHelper.GetParent(parent))
+            if (ReferenceEquals(parent, container)) return true;
+        return false;
+    }
+
+    private void RestoreActionFocus(int index, AgentChatTurnRow row, string actionId, FocusState state)
+    {
+        if (ThreadRows.XamlRoot is not { } root) return;
+        var fallbackFocus = FocusManager.GetFocusedElement(root);
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (!ReferenceEquals(ThreadRows.XamlRoot, root) || ThreadRows.TryGetElement(index) is not FrameworkElement panel ||
+                !ReferenceEquals(panel.DataContext, row) ||
+                !ReferenceEquals(FocusManager.GetFocusedElement(root), fallbackFocus)) return;
+            Find(panel)?.Focus(state == FocusState.Unfocused ? FocusState.Programmatic : state);
+        });
+
+        Button? Find(DependencyObject element)
+        {
+            if (element is Button { IsEnabled: true } button && AutomationProperties.GetAutomationId(button) == actionId) return button;
+            for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
+                if (Find(VisualTreeHelper.GetChild(element, index)) is { } child) return child;
+            return null;
         }
     }
 
@@ -163,49 +204,50 @@ public sealed partial class AgentChatView : UserControl
     private Border TurnCard(AgentChatTurnRow row)
     {
         var turn = row.Turn;
+        string IdFor(string action, string? target = null) => $"Chat.{turn.Id}.{action}.{target}";
         var card = Ui.Stack(6);
         card.Children.Add(Line($"{row.Title} · {row.State}", strong: true));
-        foreach (var change in turn.Changes)
+        foreach (var (index, change) in turn.Changes.Index())
         {
             var undone = change.State == AgentChangeState.Undone;
             var label = Line(undone ? $"– {change.Label}" : $"✓ {change.Label}", small: true);
             if (undone) label.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough;
-            var action = model.UndoAction(turn.Id, change.Id);
-            var button = undone ? ActionButton("Redo", model.EditReason, () => model.Redo(turn.Id, change.Id), $"Redo {change.Label}")
-                : ActionButton(action.Label, action.Reason, () => { if (action.Plan is { } plan) model.UndoReviewed(plan); }, $"{(action.Confirmed ? "Undo Both" : "Undo")} {change.Label}");
+            var action = row.UndoActions[index + 1];
+            var button = undone ? ActionButton("Redo", action.Reason, () => model.Redo(turn.Id, change.Id), $"Redo {change.Label}", IdFor("change-edit", change.Id))
+                : ActionButton(action.Label, action.Reason, () => { if (action.Plan is { } plan) model.UndoReviewed(plan); }, $"{(action.Confirmed ? "Undo Both" : "Undo")} {change.Label}", IdFor("change-edit", change.Id));
             var changeRow = new Grid { ColumnSpacing = 6 };
             changeRow.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
             changeRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             changeRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             changeRow.Children.Add(label);
-            var play = ActionButton("▶", model.PlaybackReason(), () => model.Review(new(turn, change), true), $"Play {change.Label}");
+            var play = ActionButton("▶", row.PlaybackReason, () => model.Review(new(turn, change), true), $"Play {change.Label}", IdFor("change-play", change.Id));
             Grid.SetColumn(play, 1); changeRow.Children.Add(play);
             Grid.SetColumn(button, 2);
             changeRow.Children.Add(button);
             card.Children.Add(changeRow);
-            if ((undone ? model.EditReason : action.Reason ?? action.Explanation) is { } reason)
+            if ((action.Reason ?? action.Explanation) is { } reason)
                 card.Children.Add(Line(reason, small: true));
         }
         if (turn.Check is { } check)
             foreach (var line in check.Lines) card.Children.Add(DetailLine($"{(check.Ok ? "✓ Checked" : "Check")} · {line}", warning: !check.Ok));
         foreach (var offer in row.Offers)
         {
-            card.Children.Add(ActionRow(offer.Label, offer.Reason, () => _ = model.BuyAsync(offer.Offer, lifetime)));
+            card.Children.Add(ActionRow(offer.Label, offer.Reason, () => _ = model.BuyAsync(offer.Offer, lifetime), actionId: IdFor("offer", offer.Offer.Id)));
             if (offer.TopUpUSD is { } amount && offer.TopUpLabel is { } topUp)
-                card.Children.Add(ActionRow(topUp, null, () => _ = model.ContinueOfferAsync(offer.Offer, amount, lifetime)));
+                card.Children.Add(ActionRow(topUp, null, () => _ = model.ContinueOfferAsync(offer.Offer, amount, lifetime), actionId: IdFor("offer-top-up", offer.Offer.Id)));
         }
         if (row.Offers.Count > 0)
             card.Children.Add(DetailLine($"{row.Agent} offered this. It runs only if you click it."));
         var actions = Ui.Stack(4);
-        if (turn.Changes.Count > 0) actions.Children.Add(ActionRow("▶ Play", model.PlaybackReason(), () => model.PlayTurn(turn)));
-        actions.Children.Add(ActionRow("Keep", model.EditReason ?? (turn.IsPending ? null : "This turn isn't pending."), () => model.Keep(turn.Id)));
-        var undo = model.UndoAction(turn.Id);
-        actions.Children.Add(ActionRow(undo.Label, undo.Reason, () => { if (undo.Plan is { } plan) model.UndoReviewed(plan); }, undo.Explanation));
+        if (turn.Changes.Count > 0) actions.Children.Add(ActionRow("▶ Play", row.PlaybackReason, () => model.PlayTurn(turn), actionId: IdFor("play")));
+        actions.Children.Add(ActionRow("Keep", row.EditReason ?? (turn.IsPending ? null : "This turn isn't pending."), () => model.Keep(turn.Id), actionId: IdFor("keep")));
+        var undo = row.UndoActions[0];
+        actions.Children.Add(ActionRow(undo.Label, undo.Reason, () => { if (undo.Plan is { } plan) model.UndoReviewed(plan); }, undo.Explanation, IdFor("undo")));
         card.Children.Add(actions);
-        if (model.PendingCount > 1 && row.Number == model.Turns.Last(item => item.Turn.IsPending).Number)
+        if (row.ShowBulkActions)
         {
-            card.Children.Add(ActionRow("Keep All", model.EditReason, model.KeepAll));
-            card.Children.Add(ActionRow("Undo All", model.EditReason, model.UndoAll));
+            card.Children.Add(ActionRow("Keep All", row.EditReason, model.KeepAll, actionId: IdFor("keep-all")));
+            card.Children.Add(ActionRow("Undo All", row.EditReason, model.UndoAll, actionId: IdFor("undo-all")));
         }
         return new Border { Child = card, Padding = new(10), CornerRadius = new(8), Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush") };
     }
@@ -233,20 +275,21 @@ public sealed partial class AgentChatView : UserControl
         return line;
     }
 
-    private static Button ActionButton(string label, string? reason, Action action, string? accessibleName = null)
+    private static Button ActionButton(string label, string? reason, Action action, string? accessibleName = null, string? actionId = null)
     {
         var button = Ui.Button(label, action);
         button.Content = Line(label);
         button.IsEnabled = reason is null;
         if (accessibleName is not null) AutomationProperties.SetName(button, accessibleName);
+        if (actionId is not null) AutomationProperties.SetAutomationId(button, actionId);
         if (reason is not null) AutomationProperties.SetHelpText(button, reason);
         return button;
     }
 
-    private static StackPanel ActionRow(string label, string? reason, Action action, string? explanation = null)
+    private static StackPanel ActionRow(string label, string? reason, Action action, string? explanation = null, string? actionId = null)
     {
         var row = Ui.Stack(2);
-        row.Children.Add(ActionButton(label, reason, action));
+        row.Children.Add(ActionButton(label, reason, action, actionId: actionId));
         if ((reason ?? explanation) is { } line) row.Children.Add(Line(line, small: true));
         return row;
     }
