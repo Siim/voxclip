@@ -27,7 +27,10 @@ public enum AgentTurns {
 
     public static func change(from before: Project, to after: Project, id: String, label: String, undoName: String) throws -> AgentChange? {
         let patch = try diff(before, after)
-        return patch.isEmpty ? nil : AgentChange(id: id, label: label, undoName: undoName, patch: patch)
+        guard !patch.isEmpty else { return nil }
+        let order = before.agentThread?.turns.last.flatMap { $0.state == .running ? latestHandOrder($0) : nil }
+        let orderedID = order.flatMap { UTCTimestamp.string(milliseconds: $0) }.map { id + handOrderMarker + $0 } ?? id
+        return AgentChange(id: orderedID, label: label, undoName: undoName, patch: patch)
     }
 
     public static func record(_ turn: AgentTurn, in project: Project, threadId: String) throws -> Project {
@@ -81,7 +84,10 @@ public enum AgentTurns {
                 || openClip.map { isOpenClipPatch(item, clipID: $0.id, wordIDs: openWordIDs) } == true
         }
         guard !patch.isEmpty else { return after }
-        thread.turns[last].events.append(.init(kind: .hand, undoName: undoName, target: target, at: at, patch: patch))
+        let orderedAt = UTCTimestamp.milliseconds(from: at).map { milliseconds in
+            UTCTimestamp.date(milliseconds: max(milliseconds, latestHandOrder(thread.turns[last]).map { $0 + 1 } ?? milliseconds))
+        } ?? at
+        thread.turns[last].events.append(.init(kind: .hand, undoName: undoName, target: target, at: orderedAt, patch: patch))
         return try finish(after, thread)
     }
 
@@ -115,10 +121,15 @@ public enum AgentTurns {
             throw Refusal.unavailable("This hand edit is no longer available to undo.")
         }
         guard let patch = event.patch, !patch.isEmpty else { throw Refusal.unavailable(prunedReason) }
-        let laterTurns = thread.turns.dropFirst(turnIndex + 1)
-        let laterEvents = Array(events.dropFirst(eventIndex + 1)) + laterTurns.flatMap(\.events)
-        let laterPatches = laterEvents.filter { $0.kind == .hand }.flatMap { $0.patch ?? [] }
-            + laterTurns.flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
+        let laterPatches = thread.turns[turnIndex...].enumerated().flatMap { offset, turn in
+            let order = editOrder(turn)
+            let later = offset == 0 ? order.drop(while: { $0.change || $0.index != eventIndex }).dropFirst() : order[...]
+            return later.flatMap { item in
+                if !item.change { return turn.events[item.index].patch ?? [] }
+                let change = turn.changes[item.index]
+                return change.state == .applied ? change.patch : []
+            }
+        }
         let conflict = Refusal.unavailable("A later change touched this edit. Undo it first or edit the item by hand.")
         guard !laterPatches.contains(where: { later in patch.contains { AgentPatchPath.overlaps($0, later) } }) else { throw conflict }
         var wire = try document(project)
@@ -179,6 +190,25 @@ public enum AgentTurns {
         var dependency: Dependency?
     }
 
+    private static let handOrderMarker = "~hand@"
+
+    private static func handOrder(_ change: AgentChange) -> Int64? {
+        change.id.range(of: handOrderMarker, options: .backwards)
+            .flatMap { UTCTimestamp.milliseconds(from: String(change.id[$0.upperBound...])) }
+    }
+
+    private static func latestHandOrder(_ turn: AgentTurn) -> Int64? {
+        (turn.changes.compactMap(handOrder) + turn.events.filter { $0.kind == .hand }.compactMap { UTCTimestamp.milliseconds(from: $0.at) }).max()
+    }
+
+    private static func editOrder(_ turn: AgentTurn) -> [(change: Bool, index: Int)] {
+        let changes = turn.changes.enumerated().map { (order: handOrder($0.element) ?? Int64.min, phase: 1, index: $0.offset) }
+        let hands = turn.events.enumerated().filter { $0.element.kind == .hand }
+            .map { (order: UTCTimestamp.milliseconds(from: $0.element.at) ?? Int64.min, phase: 0, index: $0.offset) }
+        return (changes + hands).sorted { ($0.order, $0.phase, $0.index) < ($1.order, $1.phase, $1.index) }
+            .map { (change: $0.phase == 1, index: $0.index) }
+    }
+
     private static func prepareUndo(_ project: Project, turnId: String, changeId: String?) throws -> (plan: UndoPlan, document: JSONValue, thread: AgentThread) {
         var thread = try thread(in: project)
         let start = try index(of: turnId, in: thread)
@@ -187,21 +217,27 @@ public enum AgentTurns {
             let change = target.changes[index]
             return change.state == .applied && (changeId == nil || change.id == changeId)
         }
-        guard let first = selected.first else { throw Refusal.unknownChange }
+        guard !selected.isEmpty else { throw Refusal.unknownChange }
         guard selected.allSatisfy({ !target.changes[$0].patch.isEmpty }) else { throw Refusal.unavailable(prunedReason) }
         var paths = selected.flatMap { target.changes[$0].patch }
         var actions: [Action] = []
         for turnIndex in start..<thread.turns.count {
             let turn = thread.turns[turnIndex]
-            for (index, change) in turn.changes.enumerated() where change.state == .applied {
-                if turnIndex == start && index < first { continue }
-                let own = turnIndex == start && selected.contains(index)
-                guard own || change.patch.contains(where: { item in paths.contains { AgentPatchPath.overlaps($0, item) } }) else { continue }
-                let dependency = own ? nil : Dependency(turnId: turn.id, changeId: change.id, undoName: change.undoName, target: nil)
-                actions.append(Action(turn: turnIndex, index: index, change: true, patch: change.patch, dependency: dependency))
-                if !own { paths.append(contentsOf: change.patch) }
-            }
-            for (index, event) in turn.events.enumerated() where event.kind == .hand {
+            var started = turnIndex != start
+            for (isChange, index) in editOrder(turn) {
+                if isChange {
+                    let change = turn.changes[index]
+                    let own = turnIndex == start && selected.contains(index)
+                    started = started || own
+                    guard started, change.state == .applied,
+                          own || change.patch.contains(where: { item in paths.contains { AgentPatchPath.overlaps($0, item) } }) else { continue }
+                    let dependency = own ? nil : Dependency(turnId: turn.id, changeId: change.id, undoName: change.undoName, target: nil)
+                    actions.append(Action(turn: turnIndex, index: index, change: true, patch: change.patch, dependency: dependency))
+                    if !own { paths.append(contentsOf: change.patch) }
+                    continue
+                }
+                guard started else { continue }
+                let event = turn.events[index]
                 let relevant = (event.patch ?? []).filter { item in paths.contains { AgentPatchPath.overlaps($0, item) } }
                 if !relevant.isEmpty {
                     let dependency = Dependency(turnId: turn.id, changeId: nil, undoName: event.undoName, target: event.target)

@@ -48,6 +48,8 @@ public static class AgentTurns
     public static AgentChange? Change(Project before, Project after, string id, string label, string undoName)
     {
         var patch = Diff(before, after);
+        if (before.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } turn && LatestHandOrder(turn) is { } order)
+            id += HandOrderMarker + UtcTimestamp.Format(order);
         return patch.Count == 0 ? null : new(id, label, undoName, AgentChangeState.Applied, patch);
     }
 
@@ -92,6 +94,8 @@ public static class AgentTurns
         var patch = Diff(before, after).Select(item => AgentPatchPath.HandFields(item, watched)).OfType<AgentPatch>().ToArray();
         if (patch.Length == 0) return after;
         var turns = thread.Turns.ToArray();
+        if (UtcTimestamp.TryRound(at, out var rounded))
+            at = LatestHandOrder(turns[^1]) is { } order && rounded <= order ? order.AddMilliseconds(1) : rounded;
         turns[^1] = turns[^1] with { Events = [.. turns[^1].Events, new(AgentEventKind.Hand, undoName, target, at, patch)] };
         return Finish(after, thread with { Turns = turns });
     }
@@ -142,6 +146,23 @@ public static class AgentTurns
 
     private sealed record UndoAction(int Turn, int Index, bool Change, IReadOnlyList<AgentPatch> Patch, Dependency? Dependency);
 
+    private const string HandOrderMarker = "~hand@";
+
+    private static DateTimeOffset? HandOrder(string changeId)
+    {
+        var marker = changeId.LastIndexOf(HandOrderMarker, StringComparison.Ordinal);
+        return marker >= 0 && UtcTimestamp.TryParse(changeId[(marker + HandOrderMarker.Length)..], out var order) ? order : null;
+    }
+
+    private static DateTimeOffset? LatestHandOrder(AgentTurn turn) => turn.Changes.Select(change => HandOrder(change.Id))
+        .Concat(turn.Events.Where(item => item.Kind == AgentEventKind.Hand).Select(item => (DateTimeOffset?)item.At)).Max();
+
+    private static IEnumerable<(bool Change, int Index)> EditOrder(AgentTurn turn) => turn.Changes.Index()
+        .Select(item => (Change: true, item.Index, Order: HandOrder(item.Item.Id)))
+        .Concat(turn.Events.Index().Where(item => item.Item.Kind == AgentEventKind.Hand)
+            .Select(item => (Change: false, item.Index, Order: (DateTimeOffset?)item.Item.At)))
+        .OrderBy(item => item.Order).ThenBy(item => item.Change).Select(item => (item.Change, item.Index));
+
     private static (UndoPlan Plan, JsonObject Document, AgentThread Thread) PrepareUndo(Project project, string turnId, string? changeId)
     {
         var thread = Thread(project);
@@ -155,17 +176,21 @@ public static class AgentTurns
         for (var turnIndex = start; turnIndex < thread.Turns.Count; turnIndex++)
         {
             var turn = thread.Turns[turnIndex];
-            foreach (var (index, change) in turn.Changes.Index())
+            var started = turnIndex != start;
+            foreach (var (isChange, index) in EditOrder(turn))
             {
-                if (change.State != AgentChangeState.Applied || (turnIndex == start && index < selected[0].Index)) continue;
-                var own = turnIndex == start && selected.Any(item => item.Index == index);
-                if (!own && !change.Patch.Any(item => paths.Any(other => AgentPatchPath.Overlaps(item, other)))) continue;
-                actions.Add(new(turnIndex, index, true, change.Patch, own ? null : new(turn.Id, change.Id, change.UndoName, null)));
-                if (!own) paths.AddRange(change.Patch);
-            }
-            foreach (var (index, item) in turn.Events.Index())
-            {
-                if (item.Kind != AgentEventKind.Hand || item.Patch is null) continue;
+                if (isChange)
+                {
+                    var change = turn.Changes[index];
+                    var own = turnIndex == start && selected.Any(item => item.Index == index);
+                    started |= own;
+                    if (!started || change.State != AgentChangeState.Applied || (!own && !change.Patch.Any(item => paths.Any(other => AgentPatchPath.Overlaps(item, other))))) continue;
+                    actions.Add(new(turnIndex, index, true, change.Patch, own ? null : new(turn.Id, change.Id, change.UndoName, null)));
+                    if (!own) paths.AddRange(change.Patch);
+                    continue;
+                }
+                var item = turn.Events[index];
+                if (!started || item.Patch is null) continue;
                 var relevant = item.Patch.Select(patch => AgentPatchPath.HandFields(patch, paths)).OfType<AgentPatch>().ToArray();
                 if (relevant.Length == 0) continue;
                 actions.Add(new(turnIndex, index, false, relevant, new(turn.Id, null, item.UndoName, item.Target)));

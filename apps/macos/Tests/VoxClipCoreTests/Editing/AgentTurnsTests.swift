@@ -119,6 +119,30 @@ import Testing
         #expect(throws: AgentTurns.Refusal.unavailable(AgentTurns.prunedReason)) { try AgentTurns.planUndo(project, turnId: "kept-1") }
     }
 
+    @Test func undoSecondProposalKeepsAnEarlierHandEditInTheSameTurn() throws {
+        let basis = try Self.base()
+        let first = try Self.setting(.object(["captions": .object(["styleId": .string("off")])]), in: basis)
+        let firstChange = try #require(try AgentTurns.change(from: basis, to: first, id: "first", label: "Style", undoName: "Style"))
+        let turn = AgentTurn(id: "t1", createdAt: Self.at, request: .init(text: "Edit this"), connector: "claude-code", model: "default",
+                             summary: "Changed the edit", state: .running, changes: [firstChange])
+        let running = try AgentTurns.record(turn, in: first, threadId: "th-test")
+        let edited = try Self.setting(.object(["captions": .object(["styleId": .string("vox-bold")])]), in: running)
+        let hand = try AgentTurns.logHandEdit(from: running, to: edited, undoName: "Hand style", target: "Captions", at: Self.at)
+        let second = try Self.setting(.object(["captions": .object(["styleId": .string("vox-highlight")])]), in: hand)
+        let secondChange = try #require(try AgentTurns.change(from: hand, to: second, id: "second", label: "Style again", undoName: "Style again"))
+        var updated = try #require(hand.agentThread?.turns.first)
+        updated.changes.append(secondChange)
+        updated.state = .pending
+        let pending = try AgentTurns.record(updated, in: second, threadId: "th-test")
+        let reopened = try ProjectJSON.decode(ProjectJSON.encode(pending))
+
+        let plan = try AgentTurns.planUndo(reopened, turnId: "t1", changeId: secondChange.id)
+        try #require(!plan.requiresConfirmation)
+        let undone = try AgentTurns.undo(reopened, plan: plan)
+        #expect(try Self.editingBytes(hand) == Self.editingBytes(undone))
+        #expect(undone.agentThread?.turns.first?.events.contains { $0.kind == .hand && $0.undoName == "Hand style" } == true)
+    }
+
     private static func record(_ id: String, _ changes: [AgentChange], in project: Project) throws -> Project {
         try AgentTurns.record(.init(id: id, createdAt: at, request: .init(text: "Edit this"), connector: "claude-code", model: "default",
                                     summary: "Changed the edit", state: .pending, changes: changes), in: project, threadId: "th-test")
