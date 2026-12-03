@@ -16,12 +16,13 @@ internal sealed record AgentChatOfferRow(AgentOffer Offer, string Label, string?
 }
 internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collapsed, IReadOnlyList<AgentStep> VisibleSteps,
     IReadOnlyList<AgentStep> FoldedSteps, string? FoldedStepsLabel, IReadOnlyList<AgentChatOfferRow> Offers,
-    string? EditReason, string? PlaybackReason, bool ShowBulkActions, IReadOnlyList<AgentChatViewModel.ReviewUndo> UndoActions)
+    string? EditReason, string? PlaybackReason, bool ShowBulkActions, IReadOnlyList<AgentChatViewModel.ReviewUndo> UndoActions,
+    IReadOnlyList<string?> HandUndoReasons)
 {
     internal bool SameCard(AgentChatTurnRow other) => Turn == other.Turn && Number == other.Number && Collapsed == other.Collapsed &&
         FoldedStepsLabel == other.FoldedStepsLabel && VisibleSteps.SequenceEqual(other.VisibleSteps) && FoldedSteps.SequenceEqual(other.FoldedSteps) &&
         Offers.SequenceEqual(other.Offers) && EditReason == other.EditReason && PlaybackReason == other.PlaybackReason &&
-        ShowBulkActions == other.ShowBulkActions && UndoActions.Count == other.UndoActions.Count &&
+        ShowBulkActions == other.ShowBulkActions && HandUndoReasons.SequenceEqual(other.HandUndoReasons) && UndoActions.Count == other.UndoActions.Count &&
         UndoActions.Zip(other.UndoActions).All(pair => pair.First.Matches(pair.Second));
 
     internal string Title => $"Turn {Number} · {(Turn.Summary.Length == 0 ? "Working…" : Turn.Summary)}";
@@ -182,7 +183,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         var edit = EditReason;
         var undo = sameProjectRow is not null && sameProjectRow.EditReason == edit ? sameProjectRow.UndoActions :
             [UndoAction(turn.Id), .. turn.Changes.Select(change => change.State == AgentChangeState.Undone ? new ReviewUndo("Redo", edit) : UndoAction(turn.Id, change.Id))];
-        return new(turn, index + 1, collapsed, visible, folded, label, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo);
+        var handUndo = sameProjectRow is not null && sameProjectRow.EditReason == edit ? sameProjectRow.HandUndoReasons :
+            turn.Events.Select((item, eventIndex) => item.Kind == AgentEventKind.Hand ? HandUndoReason(turn.Id, eventIndex, item) : null).ToArray();
+        return new(turn, index + 1, collapsed, visible, folded, label, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo);
     }
 
     private AgentChatOfferRow PresentOffer(AgentOffer offer)

@@ -199,7 +199,7 @@ public sealed partial class AgentChatView : UserControl
             UIElement content = line;
             if (item.Kind == AgentEventKind.Hand)
             {
-                var reason = model.HandUndoReason(turn.Id, index, item);
+                var reason = row.HandUndoReasons[index];
                 var eventRow = new Grid { ColumnSpacing = 6 };
                 eventRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 eventRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

@@ -553,9 +553,40 @@ public sealed class AgentChatTests
     public void HandEditEventRowHasItsOwnUndoAction()
     {
         var source = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Controls/AgentChatView.xaml.cs"));
-        Assert.Contains("model.HandUndoReason(turn.Id, index, item)", source);
+        Assert.Contains("row.HandUndoReasons[index]", source);
         Assert.Contains("model.UndoHandEdit(turn.Id, index, item)", source);
         Assert.Contains("ActionButton(\"Undo\", reason", source);
+    }
+
+    [Fact]
+    public void HandUndoCardRefreshesWhenALaterTurnAddsAndClearsOverlap()
+    {
+        var basis = TimelineBasis("full");
+        var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
+        var (editor, chat) = OpenReview(basis, proposed);
+        var handTurn = Turn() with { Id = "hand-turn" };
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(handTurn, editor.Project, editor.Project.AgentThread!.Id), "Next turn"));
+        Assert.True(editor.Apply(new EditOperation.Correct("w3", "hand edit")));
+        var available = chat.Turns[1];
+        Assert.Equal(AgentEventKind.Hand, Assert.Single(available.Turn.Events).Kind);
+        Assert.Null(Assert.Single(available.HandUndoReasons));
+
+        var before = editor.Project;
+        var corrections = new Dictionary<string, string>(before.Edits.Corrections) { ["w3"] = "later turn" };
+        var after = before with { Edits = before.Edits with { Corrections = corrections } };
+        var overlap = AgentTurns.Change(before, after, "overlap", "Word edit", "Word edit")!;
+        var later = Turn() with { Id = "later", State = AgentTurnState.Kept, Changes = [overlap] };
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(later, after, before.AgentThread!.Id), "Later proposal"));
+
+        var blocked = chat.Turns[1];
+        Assert.NotSame(available, blocked);
+        Assert.Contains("A later edit", Assert.Single(blocked.HandUndoReasons));
+
+        chat.Undo("later", "overlap");
+        Assert.Equal("hand edit", editor.Project.Edits.Corrections["w3"]);
+        var restored = chat.Turns[1];
+        Assert.NotSame(blocked, restored);
+        Assert.Null(Assert.Single(restored.HandUndoReasons));
     }
 
     [Fact]
