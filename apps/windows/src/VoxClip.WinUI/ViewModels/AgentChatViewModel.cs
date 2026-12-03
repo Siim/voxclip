@@ -284,7 +284,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (dispatching)
         {
             if (!IsRunning) return Task.CompletedTask;
-            Announced?.Invoke(this, new(steer ? "Message sent to the running turn." : "Message queued.", "chat.message"));
+            Announced?.Invoke(this, new("Message queued.", "chat.message"));
             return steer ? current.SteerAsync(request, ct) : current.SendAsync(request, ct);
         }
         lastRequest = request;

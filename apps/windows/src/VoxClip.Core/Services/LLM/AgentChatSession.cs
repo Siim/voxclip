@@ -188,7 +188,6 @@ public sealed partial class AgentChatSession
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
                     AgentTurnState.Running, [], [], []);
                 await ExecuteAsync(new(turn), ct);
-                steering.Clear();
             }
         }
         finally { active = false; }
@@ -283,6 +282,11 @@ public sealed partial class AgentChatSession
             var outcome = stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : Failure(error);
             try { Finish(run, outcome, resumable: outcome is not SessionStatus.Stopped); }
             catch (Exception) { SetStatus(new SessionStatus.Failed("Couldn't save the chat turn. The project and paid output are intact.")); }
+        }
+        finally
+        {
+            foreach (var request in steering) queue.Enqueue(request);
+            steering.Clear();
         }
     }
 

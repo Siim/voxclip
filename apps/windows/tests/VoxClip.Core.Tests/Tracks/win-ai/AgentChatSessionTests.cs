@@ -450,6 +450,34 @@ public sealed class AgentChatSessionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
+    public async Task QueuesSteerWhenTheFinalStepHasAlreadyStarted(bool done)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Last reply", done), model);
+            },
+            (_, model, _) => Task.FromResult(Completion(Reply("Follow-up done"), model))
+        });
+        var session = Session(connector, budget: 1);
+        var sending = session.SendAsync(new("Start", []), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        try { await session.SteerAsync(new("Change direction", []), Cancellation); }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+
+        Assert.Equal(["Start", "Change direction"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+        Assert.Equal(2, connector.Requests.Count);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
     public async Task StopDuringPreflightDropsOnlyTheInFlightRequest(bool ready)
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
