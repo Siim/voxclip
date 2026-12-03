@@ -707,6 +707,8 @@ public sealed class MakeItPostableTests
     [InlineData("two", 2)]
     [InlineData("saved", 0)]
     [InlineData("free", 1)]
+    [InlineData("missing", 1)]
+    [InlineData("deleted", 1)]
     public async Task SeriesSharesMusicByMood(string scenario, int expected)
     {
         var editor = RewriteAutoFixTests.Editor();
@@ -738,11 +740,13 @@ public sealed class MakeItPostableTests
                 (candidate, _) => { fetched.Add(candidate.Id); return Task.FromResult<byte[]>([1, 2, (byte)fetched.Count]); },
                 () => null, (_, _) => Task.FromResult(0.15), data.FullName);
             ProjectMusic? saved = null;
-            if (scenario == "saved")
+            if (scenario is "saved" or "missing" or "deleted")
             {
                 await editor.Music.UseAsync(drums, forClipId: "s0");
                 saved = Assert.Single(editor.Project.Music);
                 editor.Undo();
+                if (scenario != "saved") Assert.True(editor.SetMusic(saved with { ClipId = null }, null, "Save music"));
+                if (scenario == "missing") File.Delete(MusicRenderInput.PathFor(saved.Asset, data.FullName));
                 fetched.Clear();
             }
             var stub = new Stub
@@ -750,6 +754,7 @@ public sealed class MakeItPostableTests
                 StreamReadyPlans = true,
                 Series = request =>
                 {
+                    if (scenario == "deleted" && saved is not null) File.Delete(MusicRenderInput.PathFor(saved.Asset, data.FullName));
                     var plans = ((ClipAutopilotMode.Clips)request.Mode).Spans.Select((span, index) =>
                     {
                         var mood = index == 2 ? scenario == "two" ? "Light drums" : " CALM PIANO " : "Calm piano";
@@ -769,7 +774,9 @@ public sealed class MakeItPostableTests
             Assert.True(editor.MakeTopPostable(3, budget));
             await editor.MakeIt.WaitForSeriesAsync();
 
-            if (saved is not null)
+            if (saved is not null && scenario == "missing")
+                Assert.DoesNotContain(saved.Id, Assert.Single(stub.Requests).MusicTracks.Keys);
+            else if (saved is not null)
             {
                 Assert.True(Assert.Single(stub.Requests).MusicTracks.TryGetValue(saved.Id, out var description));
                 Assert.Contains(saved.Title, description);
@@ -780,7 +787,7 @@ public sealed class MakeItPostableTests
             var beds = editor.MakeIt.Series.Select(id => Assert.Single(editor.Project.Music, track => track.ClipId == id)).ToArray();
             Assert.Equal(beds[0].Asset.Sha256, beds[1].Asset.Sha256);
             Assert.Equal(scenario == "two", beds[0].Asset.Sha256 != beds[2].Asset.Sha256);
-            if (saved is not null) Assert.All(beds, bed => Assert.Equal(saved.Asset.Sha256, bed.Asset.Sha256));
+            if (saved is not null && scenario == "saved") Assert.All(beds, bed => Assert.Equal(saved.Asset.Sha256, bed.Asset.Sha256));
             if (scenario == "same") Assert.Equal("Music: “Calm piano” for 3 clips", editor.MakeItMusicSummary(editor.MakeIt.Series));
             var story = beds[1];
             Assert.Null(story.Segments);

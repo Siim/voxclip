@@ -581,7 +581,8 @@ extension EditorModel {
         var stopped = false
         await withTaskCancellationHandler {
             for await (index, plan) in ready where runs.indices.contains(index) && !applied.contains(index) {
-                if canGenerate, (makeItStyle.music || plan.kind == .showreel), MakeItSeriesMusic.mood(for: plan) != nil,
+                if canGenerate, (makeItStyle.music || plan.kind == .showreel),
+                   MakeItSeriesMusic.mood(for: makeItMusicPlan(plan, series: music)) != nil,
                    MusicProject.entry(for: runs[index].clipID, in: project) == nil {
                     continue
                 }
@@ -619,7 +620,7 @@ extension EditorModel {
                 plan.parts.allSatisfy { part in offered.contains { $0.startWord <= part.startWord && part.endWord <= $0.endWord } }
             }
         }
-        music.collect(finalPlans.compactMap { $0 })
+        music.collect(finalPlans.compactMap { $0 }.map { makeItMusicPlan($0, series: music) })
         for (index, run) in runs.enumerated() {
             let plan = finalPlans[index]
             if applied.contains(index) {
@@ -800,7 +801,8 @@ extension EditorModel {
     }
 
     /// Applies a checked plan as the run's step, inside the undo group the caller opened.
-    private func finish(_ run: MakeItRun, plan: ClipAutopilotPlan, services: MakeItServices, series: Bool = false) async {
+    private func finish(_ run: MakeItRun, plan planned: ClipAutopilotPlan, services: MakeItServices, series: Bool = false) async {
+        let plan = makeItMusicPlan(planned, series: run.seriesMusic, retained: run.paidMusic)
         if run.proposalInput == nil {
             run.proposalInput = makeItRequest(run.clipID, consumesNote: false)
         }
@@ -838,8 +840,24 @@ extension EditorModel {
             request.selectedParts = clip.playPartIndices(in: transcript.words)?.map { .init(startWord: $0.lowerBound, endWord: $0.upperBound) }
             request.selectedKind = clip.kind == .showreel ? .showreel : .story
         }
-        if makeItStyle.music { request.musicTracks = Dictionary(project.music.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first }) }
+        if makeItStyle.music {
+            let tracks = project.music.filter { MakeItSeriesMusic.hasFile($0, dataRoot: app.locations.root) }
+            request.musicTracks = Dictionary(tracks.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        }
         return request
+    }
+
+    private func availableMakeItTrack(_ id: String, series: MakeItSeriesMusic?, retained: [ProjectMusic] = []) -> ProjectMusic? {
+        guard let track = series?.savedTracks[id] ?? retained.first(where: { $0.id == id }) ?? project.music.first(where: { $0.id == id }),
+              MakeItSeriesMusic.hasFile(track, dataRoot: app.locations.root) else { return nil }
+        return track
+    }
+
+    private func makeItMusicPlan(_ plan: ClipAutopilotPlan, series: MakeItSeriesMusic?, retained: [ProjectMusic] = []) -> ClipAutopilotPlan {
+        guard let id = plan.savedMusicTrackId, availableMakeItTrack(id, series: series, retained: retained) == nil else { return plan }
+        var fallback = plan
+        fallback.savedMusicTrackId = nil
+        return fallback
     }
 
     func creativeProposalBlocker(_ run: MakeItRun) -> String? {
@@ -1153,18 +1171,14 @@ extension EditorModel {
             return nil
         case .savedMusic(let clipID, let trackID, let shape):
             var operation = operation
-            var saved = run.paidMusic
-            if var track = run.seriesMusic?.savedTracks[trackID] ?? saved.first(where: { $0.id == trackID })
-                ?? project.music.first(where: { $0.id == trackID }) {
-                if clipID != track.clipId || plan.kind != .stretch {
-                    track.segments = nil
-                    operation = .init(id: operation.id, decision: operation.decision,
-                                      action: .savedMusic(clipID: clipID, trackID: trackID, shape: shape?.wholeBed), reason: operation.reason)
-                }
-                saved.insert(track, at: 0)
+            guard var track = availableMakeItTrack(trackID, series: run.seriesMusic, retained: run.paidMusic) else { return (nil, nil) }
+            if clipID != track.clipId || plan.kind != .stretch {
+                track.segments = nil
+                operation = .init(id: operation.id, decision: operation.decision,
+                                  action: .savedMusic(clipID: clipID, trackID: trackID, shape: shape?.wholeBed), reason: operation.reason)
             }
             guard makeItStyle.music || plan.kind == .showreel,
-                  let changed = try? ClipAutopilotMapping.apply([operation], to: project, savedTracks: saved).project,
+                  let changed = try? ClipAutopilotMapping.apply([operation], to: project, savedTracks: [track]).project,
                   let entry = MusicProject.entry(for: clipID, in: changed), changed != project else { return (nil, nil) }
             let previous = MusicProject.entry(for: clipID, in: project)
             project = changed
@@ -1897,7 +1911,8 @@ extension Array {
     init(project: Project, dataRoot: URL, offerTracks: Bool) {
         let generated = offerTracks ? MusicAssetStore.generatedTracks(projectId: project.id, dataRoot: dataRoot) : []
         let generatedMoods = Dictionary(generated.map { ($0.track.asset.sha256, $0.mood) }, uniquingKeysWith: { first, _ in first })
-        savedTracks = Dictionary(((offerTracks ? project.music : []) + generated.map(\.track)).map { ($0.id, $0) },
+        let local = (offerTracks ? project.music : []).filter { Self.hasFile($0, dataRoot: dataRoot) }
+        savedTracks = Dictionary((local + generated.map(\.track)).map { ($0.id, $0) },
                                  uniquingKeysWith: { first, _ in first })
         offers = savedTracks.mapValues { track in
             let mood = generatedMoods[track.asset.sha256] ?? track.title
@@ -1906,6 +1921,12 @@ extension Array {
     }
 
     static func key(_ mood: String) -> String { mood.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased() }
+
+    static func hasFile(_ track: ProjectMusic, dataRoot: URL) -> Bool {
+        var isDirectory: ObjCBool = false
+        let path = MusicRenderInput.url(for: track.asset, dataRoot: dataRoot).path
+        return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && !isDirectory.boolValue
+    }
 
     static func mood(for plan: ClipAutopilotPlan) -> String? {
         guard plan.savedMusicTrackId == nil else { return nil }

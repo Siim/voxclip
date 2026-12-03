@@ -1311,7 +1311,7 @@ extension ClaudeModeTests {
                           captions: MakeItPostableTestsPlan.captions, postText: "Early.", score: 9, verdict: .postFirst)
     }
 
-    @Test(arguments: ["same", "two", "saved", "free"])
+    @Test(arguments: ["same", "two", "saved", "free", "missing", "deleted"])
     func seriesSharesMusicByMood(_ scenario: String) async throws {
         let fixture = try fixture()
         defer { close(fixture) }
@@ -1336,9 +1336,17 @@ extension ClaudeModeTests {
             return try Data(contentsOf: url)
         }
         let pianoAudio = try audio(4_800), drumAudio = try audio(7_200)
-        let saved = scenario == "saved" ? try await MusicAssetStore.importing(drumAudio, candidate: drumCandidate,
+        let saved = ["saved", "missing", "deleted"].contains(scenario) ? try await MusicAssetStore.importing(drumAudio, candidate: drumCandidate,
             projectId: project.id, clipId: nil, dataRoot: fixture.root) : nil
         if let saved { try MusicProject.validate(saved, projectId: project.id) }
+        let savedFile = saved.map { MusicRenderInput.url(for: $0.asset, dataRoot: fixture.root) }
+        if let saved, scenario != "saved" {
+            let withMusic = try MusicProject.setting(saved, clipId: nil, in: editor.project)
+            fixture.undo.beginUndoGrouping()
+            editor.replace(withMusic, name: "Save music")
+            fixture.undo.endUndoGrouping()
+        }
+        if scenario == "missing", let savedFile { try FileManager.default.removeItem(at: savedFile) }
         let calls = fixture.calls
         editor.musicPanel.services = MusicPanelServices(suggest: { brief, _ in
             MusicSuggestionResult(candidates: [brief.mood.lowercased().contains("drums") ? drumCandidate : piano])
@@ -1350,10 +1358,13 @@ extension ClaudeModeTests {
         }, folder: { nil })
 
         editor.makeIt.services?.plan = { request, _, _, progress in
-            if let saved {
+            if let saved, scenario == "missing" {
+                #expect(request.musicTracks[saved.id] == nil)
+            } else if let saved {
                 #expect(request.musicTracks[saved.id]?.contains(saved.title) == true)
                 #expect(request.musicTracks[saved.id]?.contains("0.15") == true)
             }
+            if scenario == "deleted", let savedFile { try FileManager.default.removeItem(at: savedFile) }
             var plans = request.moments.enumerated().map { index, moment in
                 let mood = index == 2 ? (scenario == "two" ? "Light drums" : " CALM PIANO ") : "Calm piano"
                 return ClipAutopilotPlan(startWord: moment.startWord, endWord: moment.endWord, title: moment.title, hook: "",
@@ -1382,7 +1393,7 @@ extension ClaudeModeTests {
         try #require(beds.count == 3)
         #expect(beds[0].asset.sha256 == beds[1].asset.sha256)
         #expect((beds[0].asset.sha256 != beds[2].asset.sha256) == (scenario == "two"))
-        if let saved { #expect(beds.allSatisfy { $0.asset.sha256 == saved.asset.sha256 }) }
+        if let saved, scenario == "saved" { #expect(beds.allSatisfy { $0.asset.sha256 == saved.asset.sha256 }) }
         if scenario == "same" { #expect(editor.makeItMusicSummary(editor.makeIt.series) == "Music: “Calm piano” for 3 clips") }
         let story = beds[1]
         #expect(story.segments == nil)

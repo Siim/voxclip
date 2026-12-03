@@ -59,7 +59,7 @@ internal sealed class MakeItSeriesMusic
     {
         var generated = offerTracks && dataRoot is not null ? MusicAssetStore.GeneratedTracks(project.Id, dataRoot) : [];
         var generatedMoods = generated.DistinctBy(item => item.Track.Asset.Sha256).ToDictionary(item => item.Track.Asset.Sha256, item => item.Mood);
-        SavedTracks = (offerTracks ? project.Music : []).Concat(generated.Select(item => item.Track))
+        SavedTracks = (offerTracks ? project.Music : []).Where(track => HasFile(track, dataRoot)).Concat(generated.Select(item => item.Track))
             .DistinctBy(track => track.Id).ToDictionary(track => track.Id, StringComparer.Ordinal);
         static string Short(string text) => text.Length <= 60 ? text : text[..60];
         Offers = SavedTracks.ToDictionary(pair => pair.Key, pair =>
@@ -69,6 +69,9 @@ internal sealed class MakeItSeriesMusic
             return string.Create(CultureInfo.InvariantCulture, $"{Short(track.Title)} · {track.Asset.DurationSeconds} s · Mood: {Short(mood)}");
         }, StringComparer.Ordinal);
     }
+
+    internal static bool HasFile(ProjectMusic track, string? dataRoot) =>
+        dataRoot is not null && File.Exists(MusicRenderInput.PathFor(track.Asset, dataRoot));
 
     internal static string Key(string mood) => string.Join(' ', mood.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
     internal static string? Mood(ClipAutopilotPlan plan) => plan.PickedMusic is { } pick ? Key(pick.Mood) : null;
@@ -413,7 +416,7 @@ public sealed partial class EditorViewModel
                 if (index < 0 || index >= runs.Length || applied.Contains(index)) continue;
                 if (stopped) continue;
                 if (plan is not null && canGenerate && (MakeItStyle.Music || plan.Kind == "showreel") &&
-                    MakeItSeriesMusic.Mood(plan) is not null && MusicProject.Entry(runs[index].ClipId, project) is null) continue;
+                    MakeItSeriesMusic.Mood(MakeItMusicPlan(plan, music)) is not null && MusicProject.Entry(runs[index].ClipId, project) is null) continue;
                 applied.Add(index);
                 if (plan is null)
                 {
@@ -452,7 +455,7 @@ public sealed partial class EditorViewModel
                 return series!.PlanAtInputIndex(index) ?? series.Plans.FirstOrDefault(candidate => candidate.Parts.All(part =>
                     offered.Any(range => range.StartWord <= part.StartWord && part.EndWord <= range.EndWord)));
             }).ToArray();
-            music.Collect(finalPlans);
+            music.Collect(finalPlans.Select(plan => plan is null ? null : MakeItMusicPlan(plan, music)));
             for (var index = 0; index < runs.Length; index++)
             {
                 var run = runs[index];
@@ -639,6 +642,7 @@ public sealed partial class EditorViewModel
     /// <summary>Applies a checked plan as the run's step, inside the undo group the caller opened.</summary>
     private async Task FinishAsync(MakeItRun run, ClipAutopilotPlan plan, MakeItServices services, bool series = false)
     {
+        plan = MakeItMusicPlan(plan, run.SeriesMusic);
         run.Plan = plan;
         MakeIt.Record(plan.Score, plan.Verdict, run.ClipId);
         if (MakeItStopped(run)) { run.Phase = MakeItPhase.Stopped; return; }
@@ -678,7 +682,17 @@ public sealed partial class EditorViewModel
         clip.Parts is null ? null : clip.PlayPartIndices(words)?.Select(part => new ClipProposal.Part(part.Start, part.End)).ToArray();
 
     private IReadOnlyDictionary<string, string> MakeItMusicTracks() => MakeItStyle.Music
-        ? project.Music.ToDictionary(track => track.Id, track => track.Title) : new Dictionary<string, string>();
+        ? project.Music.Where(track => MakeItSeriesMusic.HasFile(track, Music.Services?.DataRoot)).ToDictionary(track => track.Id, track => track.Title)
+        : new Dictionary<string, string>();
+
+    private ProjectMusic? AvailableMakeItTrack(string id, MakeItSeriesMusic? series)
+    {
+        var track = series?.SavedTracks.GetValueOrDefault(id) ?? project.Music.FirstOrDefault(entry => entry.Id == id);
+        return track is not null && MakeItSeriesMusic.HasFile(track, Music.Services?.DataRoot) ? track : null;
+    }
+
+    private ClipAutopilotPlan MakeItMusicPlan(ClipAutopilotPlan plan, MakeItSeriesMusic? series) =>
+        plan.SavedMusicTrackId is { } id && AvailableMakeItTrack(id, series) is null ? plan with { SavedMusicTrackId = null } : plan;
 
     /// <summary>The planner's tone (ai.md §16.3): the style's. Auto offers the catalogue tones; a tone this PC does not know plans as Auto.</summary>
     public ClipAutopilotTone? MakeItPlannerTone()
@@ -977,18 +991,13 @@ public sealed partial class EditorViewModel
             case ClipAutopilotAction.SavedMusic saved when style.Music || plan.Kind == "showreel":
             {
                 var previous = Core.Domain.Music.MusicProject.Entry(saved.ClipId, next);
-                IReadOnlyList<ProjectMusic>? tracks = null;
-                if ((run.SeriesMusic?.SavedTracks.GetValueOrDefault(saved.TrackId)
-                    ?? next.Music.FirstOrDefault(entry => entry.Id == saved.TrackId)) is { } track)
+                if (AvailableMakeItTrack(saved.TrackId, run.SeriesMusic) is not { } track) return (null, null);
+                if (track.ClipId != saved.ClipId || plan.Kind != "stretch")
                 {
-                    if (track.ClipId != saved.ClipId || plan.Kind != "stretch")
-                    {
-                        track = track with { Segments = null };
-                        operation = operation with { Action = saved with { Shape = saved.Shape?.WholeBed } };
-                    }
-                    tracks = [track];
+                    track = track with { Segments = null };
+                    operation = operation with { Action = saved with { Shape = saved.Shape?.WholeBed } };
                 }
-                var (changed, pending) = ClipAutopilotMapping.Apply([operation], next, savedTracks: tracks);
+                var (changed, pending) = ClipAutopilotMapping.Apply([operation], next, savedTracks: [track]);
                 if (pending.Count != 0 || changed == next || Core.Domain.Music.MusicProject.Entry(saved.ClipId, changed) is not { } entry) return (null, null);
                 next = changed;
                 return (new MakeItInverse.ReusedMusic(entry, previous), new(operation.Id, $"Reused music: {entry.Title}") { Undoable = true });
