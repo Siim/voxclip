@@ -305,27 +305,56 @@ extension RewriteSession {
         // Only where the footer would otherwise apply the free changes alone and close (Voice Lab off): the state that lost
         // Claude's new words (#64). Where takes or a voice can be made here, that stays the primary action.
         if free > 0, !voices.isEmpty, !hasPaidWork, footer.primary?.id == "apply", let voiceStep {
-            let names = voices.map { voice in
-                let words = voice.newWords.joined(separator: " ")
-                let short = words.count > 40 ? String(words.prefix(39)) + "…" : words
-                return "\"\(short)\""
-            }.joined(separator: ", ")
+            let names = voices.map { "\"\(Self.shortNewWords($0))\"" }.joined(separator: ", ")
             let title = free == 1 ? "Apply 1 text fix" : "Apply \(free) text fixes"
             footer = PanelFooter(note: "Claude's new words (\(names)) need your voice and aren't applied yet.", link: voiceStep,
                                  primary: PanelAction(id: "apply", title: title) { [weak self] in self?.applyTextFixesKeepingVoice() },
-                                 noteBelowActions: true)
+                                 noteBelowActions: true, detailLink: leaveNewWordsAction(applyingTextFixes: true))
         } else if appliedTextFixCount > 0 {
             if !voices.isEmpty {
                 let applied = appliedTextFixCount == 1 ? "1 text fix applied." : "\(appliedTextFixCount) text fixes applied."
                 let left = voices.count == 1 ? "1 phrase left: it needs your voice." : "\(voices.count) phrases left: they need your voice."
                 headline.text = applied + " " + left
                 headline.sub = nil
+                if !hasPaidWork { footer.detailLink = leaveNewWordsAction(applyingTextFixes: false) }
             }
             if let undo = undoTextFixesAction {
                 footer.primary = footer.primary ?? voiceStep
                 footer.link = undo
             }
         }
+    }
+
+    private static func shortNewWords(_ voice: ProposalItem) -> String {
+        let words = voice.newWords.joined(separator: " ")
+        return words.count > 40 ? String(words.prefix(39)) + "…" : words
+    }
+
+    private func leaveNewWordsAction(applyingTextFixes: Bool) -> PanelAction {
+        PanelAction(id: "leaveNewWordsOut", title: "Leave Claude's new words out…") { [weak self] in
+            self?.askToLeaveNewWords(applyingTextFixes: applyingTextFixes)
+        }
+    }
+
+    private func askToLeaveNewWords(applyingTextFixes: Bool) {
+        guard current, !isProposing, !hasPaidWork, task.confirm == nil,
+              let proposalID = ownProposal?.id, case .proposal(let set) = task.state else { return }
+        let voices = pendingNewWords(in: set)
+        let phrases = voices.map { "“\(Self.shortNewWords($0))”" }
+        guard let last = phrases.last else { return }
+        let names = phrases.count == 1 ? last : phrases.dropLast().joined(separator: ", ") + " and " + last
+        let scope = task.words.name
+        task.ask(PanelConfirm(question: "Leave \(names) out?",
+                              cancel: PanelAction(id: "keepWorking", title: "Keep working") { [weak self] in self?.task.dismissConfirm() },
+                              confirm: PanelAction(id: "confirmLeaveNewWordsOut", title: "Leave them out") { [weak self] in
+            guard let self else { return }
+            task.dismissConfirm()
+            guard current, !isProposing, !hasPaidWork, ownProposal?.id == proposalID, case .proposal(let shown) = task.state,
+                  pendingNewWords(in: shown).map(\.newWords) == voices.map(\.newWords) else { return }
+            if applyingTextFixes, !applyTextFixesKeepingVoice(announce: false) { return }
+            if editor.closeRewrite() { editor.announce("Left Claude's new words out. Bring them back from Rewrite on \(scope).") }
+        },
+                              detail: "You can bring them back from Rewrite on \(scope)."))
     }
 
     /// A change's row: its words (a cut's removed words; otherwise the words it would leave), its state, and the line

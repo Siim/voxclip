@@ -1243,15 +1243,16 @@ struct RewriteChange: Equatable, Sendable {
         return proposal.changes.count { $0.state == .kept && application.ordinals.contains($0.ordinal) }
     }
 
-    func applyTextFixesKeepingVoice() {
+    @discardableResult func applyTextFixesKeepingVoice(announce: Bool = true) -> Bool {
         guard current, !isProposing, let proposal = ownProposal, case .proposal(let set) = task.state,
-              !pendingNewWords(in: set).isEmpty, !hasPaidWork else { return }
+              !pendingNewWords(in: set).isEmpty, !hasPaidWork else { return false }
         let ordinals = Set(pendingFree.map(\.ordinal))
-        guard !ordinals.isEmpty, editor.keepAllChanges(textOnly: true) else { return }
+        guard !ordinals.isEmpty, editor.keepAllChanges(textOnly: true) else { return false }
         textFixApplication = TextFixApplication(proposalID: proposal.id, ordinals: ordinals, project: editor.project)
         showProposal()
-        editor.announce(task.headline.text)
+        if announce { editor.announce(task.headline.text) }
         if let proposal = ownProposal { persistDraft(changes, proposal: proposal, in: editor.project) }
+        return true
     }
 
     var undoTextFixesAction: PanelAction? {

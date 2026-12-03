@@ -128,9 +128,10 @@ struct PanelFooter: Equatable {
     var link: PanelAction? = nil
     var primary: PanelAction? = nil
     var noteBelowActions = false
+    var detailLink: PanelAction? = nil
 }
 
-/// A question the task asks in place of its footer before it drops the user's work (impl-plan §13.1: inline, not an
+/// A question the task asks inline before it drops the user's work (impl-plan §13.1: not an
 /// alert): "Discard these 6 changes?" with the safe answer as the primary ("Keep Working"), which Return and Esc choose,
 /// and the other as the link ("Discard Changes"; "Discard Takes and Continue" when a waiting thread version asks).
 struct PanelConfirm: Equatable {
@@ -140,6 +141,7 @@ struct PanelConfirm: Equatable {
     /// Who asked, when the asker shows its own waiting state (a Rewrite thread version waiting for the paid takes'
     /// discard, design.md §6.3 "Talk back to Claude"): it waits while this question stands, and not after.
     var owner: UUID? = nil
+    var detail: String? = nil
 }
 
 /// One step of a task's work log: Rewrite's own steps (R1), or one tool call in Phase 1.
@@ -443,12 +445,14 @@ enum PanelError: Equatable, Sendable {
         if !Self.sameStep(state, self.state) { keyboardHandover = keyboardHandover || keyboardInPanel; confirm = nil }
         self.state = state; self.headline = headline; self.cards = cards; self.footer = footer; self.contextAction = contextAction
     }
-    /// Asks `confirm` in place of the footer until it is answered or the task moves to another step.
+    /// Asks inline until answered or until the task moves to another step.
     func ask(_ confirm: PanelConfirm) {
         confirmationRevision += 1
         self.confirm = confirm
     }
+    var footerDisabledReason: String? { confirm?.detail.map { _ in "Answer the question first." } }
     func dismissConfirm() { confirm = nil }
+    func pressEscape() { (confirm?.cancel ?? headline.stop ?? close).perform() }
     private static func sameStep(_ lhs: State, _ rhs: State) -> Bool {
         if case .proposal = lhs, case .proposal = rhs { return true }
         return lhs == rhs
