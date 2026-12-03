@@ -599,6 +599,29 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.music.isEmpty)
     }
 
+    @Test func chatMusicCountsAcceptedAudioThatCannotBeImported() async throws {
+        let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string("generateMusic"), "target": .string("clip-2f1c"), "brief": .string("Quiet piano")])])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let candidate = MusicCandidate(id: "quote", source: .generated, title: "Quiet piano", license: .generated,
+            fileExtension: "wav", prompt: "Quiet piano", durationSeconds: 30,
+            estimate: .init(provider: "elevenlabs", operation: "musicCompose", units: 30, unit: "second", usd: 0.01, basis: "fixture"))
+        editor.musicPanel.services = .init(suggest: { _, _ in .init(candidates: []) }, fetch: { _ in throw CancellationError() },
+            folder: { nil }, generate: { _, accepted in
+                await accepted()
+                await accepted()
+                return Data()
+            }, price: { _, _ in .init(candidates: [candidate]) })
+        await editor.agentChat.send("Offer music")
+        editor.agentChat.openOffer(try #require(editor.agentChat.turns.last?.offers.first))
+        await editor.musicPanel.settled()
+        editor.musicPanel.use(candidate, model: editor)
+        await editor.musicPanel.settled()
+        #expect(editor.project.music.isEmpty)
+        #expect(editor.agentChat.turns.last?.offers.first?.assetId == nil)
+        #expect(editor.agentChat.capLeft == Decimal(string: "1.99"))
+    }
+
     @Test func modeShortcutDoesNotReopenMenuOnComposerRemount() async throws {
         let editor = try open(ScriptedConnector(replies: []))
         defer { editor.close() }

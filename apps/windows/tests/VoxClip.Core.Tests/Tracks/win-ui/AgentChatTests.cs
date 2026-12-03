@@ -26,7 +26,7 @@ public sealed class AgentChatTests
         RewriteSession? rewrite = null;
         var runner = new RewriteAutoFixTests.Runner((_, _) =>
         {
-            rewrite!.RecordChatVoiceCharge("paid-take", 0.02m);
+            rewrite!.RecordChatVoiceCharge(Guid.Parse("57aab2ac-6116-4552-8d0e-4f569ced5d67"), 0.02m);
             return (0, RewriteAutoFixTests.Passed);
         }) { Price = _ => 0.05m };
         var connector = new RewriteAutoFixTests.Connector(RewriteAutoFixTests.Reply, (_, _) => new JsonArray());

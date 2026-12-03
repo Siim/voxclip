@@ -360,12 +360,17 @@ struct MusicPanelServices: Sendable {
             do {
                 guard !Task.isCancelled else { return }
                 guard QuoteScope(model) == scope else { self?.phase = .idle; return }
-                var entry = try await importer.importTrack(candidate, projectId: projectId, clipId: clipId, dataRoot: dataRoot)
+                var usedExtra: Decimal?
+                var assetID: String?
                 defer {
-                    if let (offer, price, purchase) = chatPurchase {
-                        model.agentChat.recordMusicPurchase(offer, asset: entry, price: price, purchase: purchase)
+                    if let (offer, price, _) = chatPurchase, let usedExtra, model.project.id == projectId {
+                        model.agentChat.recordMusicPurchase(offer, assetID: assetID, title: candidate.title, price: price, usedExtra: usedExtra)
                     }
                 }
+                var entry = try await importer.importTrack(candidate, projectId: projectId, clipId: clipId, dataRoot: dataRoot) { @MainActor in
+                    if let (_, price, purchase) = chatPurchase, usedExtra == nil { usedExtra = purchase.capture(price) }
+                }
+                assetID = entry.id
                 guard let self, chatPurchase != nil || !Task.isCancelled else { return }
                 guard QuoteScope(model) == scope else {
                     self.phase = .failed("The clip changed. The downloaded track was not added to it."); return

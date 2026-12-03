@@ -130,7 +130,7 @@ public sealed class MusicPanelTests : IDisposable
         editor.Music.Services = editor.Music.Services! with
         {
             Quote = _ => quote,
-            Compose = (_, _) => { compositions++; return Task.FromResult<byte[]>([1, 2, 3]); },
+            Compose = (_, accepted, _) => { compositions++; accepted(); return Task.FromResult<byte[]>([1, 2, 3]); },
             Duration = (_, _) => throw new InvalidOperationException("Placement failed")
         };
 

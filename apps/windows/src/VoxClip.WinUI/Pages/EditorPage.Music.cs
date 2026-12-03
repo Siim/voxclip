@@ -37,7 +37,7 @@ public sealed partial class EditorPage
             App.Services.Data.Root)
         {
             Quote = musicSuggestions.Quote,
-            Compose = elevenMusic is { } composer ? composer.ComposeAsync : null
+            Compose = elevenMusic is { } composer ? (quote, accepted, ct) => composer.ComposeAsync(quote, ct, () => OnUi(accepted)) : null
         };
         ViewModel.Music.Audition = new MusicAudition(this);
     }

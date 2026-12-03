@@ -286,6 +286,14 @@ public sealed class MakeItBudget(decimal cap, bool allowsTopUp = true, Func<deci
     {
         private decimal held = amount;
 
+        internal void Capture(decimal actual)
+        {
+            var captured = Math.Min(held, actual);
+            budget.reserved -= captured;
+            held -= captured;
+            budget.Charge(actual);
+        }
+
         internal void Settle(decimal actual)
         {
             Dispose();
@@ -407,6 +415,11 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
             purchase?.Settle(actual);
             run.RecordCharge(actual, assetId);
             Dispose();
+        }
+
+        internal void AttachAsset(string assetId)
+        {
+            if (finished && usd > 0) run.PurchasedAssetId = assetId;
         }
 
         public void Dispose()

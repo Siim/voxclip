@@ -4,7 +4,7 @@
 
 Chat purchases and automatic paid work in Claude mode and Make it postable hold their approved amounts before sending. All three see the video's remaining cap after subtracting live holds. A standalone Make it postable run also respects the price approved for that click. A rewrite that can make multiple paid requests holds its approved allowance until it returns.
 
-Receipts count at their actual price, even above the hold. A failure or cancellation releases any unused hold and keeps any receipts already received. Holds exist only in memory while the work runs.
+A provider-confirmed charge counts once, even above the hold and even if later decoding, saving, or import fails. Attach an asset only when it is saved; recovery of the same paid request does not charge again. Failure or cancellation releases only the unused hold. Holds exist only in memory while the work runs.
 
 Spend and holds belong to the project that started the work. Switching projects in the editor uses the new project's cap and recorded spend; late receipts still settle against the original project budget.
 

@@ -47,7 +47,8 @@ public struct ClipPlanAssets: Sendable {
         return Self.picture(request, path: path)
     }
 
-    public func illustration(_ request: ClipPlanAsset, projectID: String, root: URL, quote: ClipIllustrationQuote, key: String) async throws -> ClipEffect {
+    public func illustration(_ request: ClipPlanAsset, projectID: String, root: URL, quote: ClipIllustrationQuote, key: String,
+                             accepted: @escaping @Sendable () async -> Void = {}) async throws -> ClipEffect {
         let path = Self.illustrationPath(request, quote: quote, projectID: projectID)
         var call = URLRequest(url: quote.endpoint)
         call.httpMethod = "POST"
@@ -70,6 +71,7 @@ public struct ClipPlanAssets: Sendable {
               bytes.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else {
             throw VoxClipError.providerError("Illustration generation did not return a PNG", provider: "fal")
         }
+        await accepted()
         _ = try Self.save(bytes, relative: path, projectID: projectID, root: ClipEffectsRenderInput.imageRoot(dataRoot: root))
         return Self.picture(request, path: path)
     }

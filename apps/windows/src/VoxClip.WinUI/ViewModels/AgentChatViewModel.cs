@@ -242,8 +242,12 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         finally { buying = false; Refresh(); }
     }
 
-    internal async Task<bool> PurchaseOfferAsync(AgentOffer offer, decimal approved,
+    internal Task<bool> PurchaseOfferAsync(AgentOffer offer, decimal approved,
         Func<CancellationToken, Task<AgentOffers.Receipt?>> purchase, CancellationToken ct,
+        bool useRewriteBatchPrice = false) => PurchaseOfferAsync(offer, approved, (token, _) => purchase(token), ct, useRewriteBatchPrice);
+
+    internal async Task<bool> PurchaseOfferAsync(AgentOffer offer, decimal approved,
+        Func<CancellationToken, Action<decimal>, Task<AgentOffers.Receipt?>> purchase, CancellationToken ct,
         bool useRewriteBatchPrice = false)
     {
         var snapshot = project();
@@ -262,13 +266,32 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         try
         {
             Refresh();
-            if (await purchase(ct) is not { ChargeUSD: >= 0 } receipt) return false;
-            reservation.Settle(receipt.ChargeUSD);
-            var live = project();
-            if (live.Id != snapshot.Id || live.AgentThread?.Id != snapshot.AgentThread.Id) return false;
-            var next = AgentOffers.RecordPurchase(live, offer, receipt, DateTimeOffset.UtcNow);
-            if (ReferenceEquals(live, next) || !replaceProject(next, "Chat purchase")) return false;
-            return true;
+            AgentOffers.Receipt? receipt = null;
+            decimal? charged = null;
+            var recorded = false;
+            try
+            {
+                receipt = await purchase(ct, amount =>
+                {
+                    reservation.Capture(amount);
+                    charged = (charged ?? 0) + amount;
+                });
+            }
+            finally
+            {
+                if (charged is { } accepted) receipt = new(receipt?.AssetId, accepted);
+                if (receipt is { ChargeUSD: >= 0 })
+                {
+                    if (charged is null) reservation.Settle(receipt.ChargeUSD);
+                    var live = project();
+                    if (live.Id == snapshot.Id && live.AgentThread?.Id == snapshot.AgentThread.Id)
+                    {
+                        var next = AgentOffers.RecordPurchase(live, offer, receipt, DateTimeOffset.UtcNow);
+                        recorded = !ReferenceEquals(live, next) && replaceProject(next, "Chat purchase");
+                    }
+                }
+            }
+            return recorded;
         }
         finally { reservation.Dispose(); purchasing = false; Refresh(); }
     }

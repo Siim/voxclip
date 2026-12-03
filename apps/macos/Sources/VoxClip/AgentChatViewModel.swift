@@ -684,6 +684,7 @@ import VoxClipCore
         session.onChatPurchase = { [weak self] assetID, usd, usedExtra in
             self?.recordPurchase(offerID: offer.id, assetID: assetID, title: offer.label, usd: usd, usedExtra: usedExtra, continuing: true)
         }
+        session.onChatPurchaseAsset = { [weak self] assetID in self?.attachPurchase(offerID: offer.id, assetID: assetID) }
         editor.openRewrite = session
         session.showReplyInTranscript()
         session.showProposal()
@@ -711,23 +712,33 @@ import VoxClipCore
         editor.videoSpendBudget.reservePurchase(amount, extra: allowedTopUps[offerID] ?? 0)
     }
 
-    func recordMusicPurchase(_ offer: AgentTurn.Offer, asset: ProjectMusic, price: Decimal, purchase: MakeItBudget.Purchase) {
+    func recordMusicPurchase(_ offer: AgentTurn.Offer, assetID: String?, title: String, price: Decimal, usedExtra: Decimal) {
         if musicOffer?.id == offer.id { musicOffer = nil }
-        recordPurchase(offerID: offer.id, assetID: asset.id, title: asset.title, usd: price, usedExtra: purchase.capture(price))
+        recordPurchase(offerID: offer.id, assetID: assetID, title: title, usd: price, usedExtra: usedExtra)
     }
 
-    func recordPurchase(offerID: String, assetID: String, title: String, usd: Decimal, usedExtra: Decimal = 0, continuing: Bool = false) {
+    func recordPurchase(offerID: String, assetID: String?, title: String, usd: Decimal, usedExtra: Decimal = 0, continuing: Bool = false) {
         guard var thread = editor.project.agentThread,
               let index = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
               let offerIndex = thread.turns[index].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || continuing && $0.state == .bought) }) else { return }
         thread.turns[index].offers[offerIndex].state = .bought
-        thread.turns[index].offers[offerIndex].assetId = assetID
+        if let assetID { thread.turns[index].offers[offerIndex].assetId = assetID }
         thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue, target: title, at: Date()))
         let extra = allowedTopUps[offerID] ?? 0
         allowedTopUps[offerID] = continuing && extra > usedExtra ? extra - usedExtra : nil
         var project = editor.project
         project.agentThread = thread
         update(project, name: "Record chat purchase")
+    }
+
+    private func attachPurchase(offerID: String, assetID: String) {
+        var project = editor.project
+        guard var thread = project.agentThread,
+              let turn = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
+              let offer = thread.turns[turn].offers.firstIndex(where: { $0.id == offerID && $0.state == .bought }) else { return }
+        thread.turns[turn].offers[offer].assetId = assetID
+        project.agentThread = thread
+        update(project, name: "Attach chat purchase")
     }
 }
 

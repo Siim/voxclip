@@ -9,19 +9,20 @@ namespace VoxClip.App.ViewModels;
 internal sealed partial class RewriteSession
 {
     private (AgentOffer Offer, AgentChatViewModel Chat)? chatOffer;
-    private AgentOffers.Receipt? chatReceipt;
-    private decimal chatVoiceSpend;
+    private Action<decimal>? chargeChatVoice;
+    private readonly HashSet<Guid> billedChatRequests = [];
+    private string? chatVoiceAsset;
     internal bool HasChatOffer => chatOffer is not null;
     internal bool ChatOfferApproved { get; private set; }
     internal Action<string?, decimal>? PostablePurchaseSaved { get; set; }
     internal void ConfigureChatOffer(AgentOffer offer, AgentChatViewModel chat) => chatOffer = (offer, chat);
 
-    internal void RecordChatVoiceCharge(string? asset, decimal amount)
+    internal void RecordChatVoiceCharge(Guid request, decimal amount)
     {
-        chatVoiceSpend += amount;
-        if (chatReceipt is not null || asset is not null)
-            chatReceipt = new(chatReceipt?.AssetId ?? asset!, chatVoiceSpend);
+        if (chargeChatVoice is { } charge && billedChatRequests.Add(request)) charge(amount);
     }
+
+    internal void RecordChatVoiceAsset(string asset) => chatVoiceAsset ??= asset;
 
     private readonly List<RewriteGeneration> generationWindows = [];
     /// <summary>ADR-R37: this Rewrite plan's generated speech and voice mismatches, shared by every phrase's take runs.</summary>
@@ -348,13 +349,13 @@ internal sealed partial class RewriteSession
             return;
         }
         if (run.Estimate.Usd is not { } amount) return;
-        await review.Chat.PurchaseOfferAsync(review.Offer, amount, async _ =>
+        await review.Chat.PurchaseOfferAsync(review.Offer, amount, async (_, charge) =>
         {
-            chatReceipt = null;
-            chatVoiceSpend = 0;
+            chatVoiceAsset = null;
+            chargeChatVoice = charge;
             try { await GenerateApprovedWindowsAsync(run, confirm, readCap); }
-            finally { ChatOfferApproved = false; }
-            return chatReceipt;
+            finally { ChatOfferApproved = false; chargeChatVoice = null; }
+            return chatVoiceAsset is { } asset ? new(asset, 0) : null;
         }, lifetime.Token, useRewriteBatchPrice: true);
     }
 

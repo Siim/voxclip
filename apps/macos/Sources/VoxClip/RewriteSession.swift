@@ -122,7 +122,8 @@ struct RewriteChange: Equatable, Sendable {
     private(set) var revision = 0
     private(set) var generation: RewriteGenerationSession?
     @ObservationIgnored var reserveChatPurchase: (@MainActor (Decimal) throws -> MakeItBudget.Purchase)?
-    @ObservationIgnored var onChatPurchase: (@MainActor (String, Decimal, Decimal) -> Void)?
+    @ObservationIgnored var onChatPurchase: (@MainActor (String?, Decimal, Decimal) -> Void)?
+    @ObservationIgnored var onChatPurchaseAsset: (@MainActor (String) -> Void)?
     var takePlan: ClipTakePlan? {
         didSet {
             guard takePlan !== oldValue else { return }

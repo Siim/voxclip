@@ -15,7 +15,7 @@ public sealed class AgentOffers(Func<ClipProject> project, Action<ClipProject> u
 {
     private int buying;
 
-    public sealed record Receipt(string AssetId, decimal ChargeUSD);
+    public sealed record Receipt(string? AssetId, decimal ChargeUSD);
 
     public static decimal Spent(ClipProject project) => (project.AgentThread?.Turns ?? [])
         .SelectMany(turn => turn.Events).Where(entry => entry.Kind == AgentEventKind.Bought)
@@ -24,7 +24,8 @@ public sealed class AgentOffers(Func<ClipProject> project, Action<ClipProject> u
 
     public static ClipProject RecordPurchase(ClipProject project, AgentOffer offer, Receipt receipt, DateTimeOffset at)
     {
-        if (project.AgentThread is not { } thread || receipt.ChargeUSD < 0 || string.IsNullOrWhiteSpace(receipt.AssetId)) return project;
+        if (project.AgentThread is not { } thread || receipt.ChargeUSD < 0 ||
+            (receipt.AssetId is { } asset && string.IsNullOrWhiteSpace(asset))) return project;
         var turns = thread.Turns.ToList();
         var index = turns.FindLastIndex(turn => turn.Offers.Contains(offer));
         if (index < 0 || offer.State != AgentOfferState.Offered) return project;

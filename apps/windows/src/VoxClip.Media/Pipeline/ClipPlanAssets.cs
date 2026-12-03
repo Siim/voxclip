@@ -54,7 +54,7 @@ public sealed class ClipPlanAssets(IMusicHttp http)
     }
 
     /// <summary>Dispatch one approved illustration and save its bytes before returning the placement.</summary>
-    public async Task<JsonElement> IllustrationAsync(ClipAutopilotAction.Asset request, string projectId, string root, ClipIllustrationQuote quote, string key, CancellationToken ct)
+    public async Task<JsonElement> IllustrationAsync(ClipAutopilotAction.Asset request, string projectId, string root, ClipIllustrationQuote quote, string key, CancellationToken ct, Func<Task>? accepted = null)
     {
         using var call = new HttpRequestMessage(HttpMethod.Post, quote.Endpoint);
         call.Headers.Authorization = new("Key", key);
@@ -71,6 +71,7 @@ public sealed class ClipPlanAssets(IMusicHttp http)
         var bytes = Convert.FromBase64String(url[prefix.Length..]);
         if (!bytes.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
             throw new InvalidDataException("Illustration generation did not return a PNG.");
+        if (accepted is not null) await accepted().ConfigureAwait(false);
         var relative = IllustrationPath(request, projectId, quote);
         Save(bytes, relative, projectId, ClipEffectsRenderInput.ImageRoot(root));
         return Picture(request, relative);

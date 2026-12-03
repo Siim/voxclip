@@ -245,7 +245,7 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
             syncMode: .cutOff, seed: nil, submittedAt: Date(), importedAt: Date(), estimate: estimate)
         let gate = gate
         plan.lipsync.backend = .init(offers: { ([0: offer], nil) }, hasKey: { true }, hasConsent: { true }, acceptConsent: {},
-            cap: { nil }, run: { [weak self] _, _, _, _, _, _ in
+            cap: { nil }, run: { [weak self] _, _, _, _, _, _, _ in
                 await withTaskCancellationHandler { await gate.pause() } onCancel: { Task { @MainActor in self?.cancelled += 1; gate.release() } }
                 try Task.checkCancellation()
                 return ImportedLipsyncResult(asset: asset, url: URL(fileURLWithPath: "/synthetic/result.mp4"), provenance: provenance)
@@ -564,7 +564,7 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
             Issue.record("Whole Clip must not prepare background phrase offers")
             guard let plan else { throw CancellationError() }
             return try await plan.makeLipsyncOffers()
-        }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { request, window, _, model, mayPay, _ in
+        }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { request, window, _, model, mayPay, _, _ in
             requests.append(request); models.append(model)
             #expect(mayPay)
             if requests.count == 1 { throw LipsyncError.http(503) }
@@ -668,7 +668,7 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         plan.lipsync.backend = .init(offers: { [weak plan] in
             guard let plan else { throw CancellationError() }
             return try await plan.makeLipsyncOffers()
-        }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { _, _, _, _, _, _ in
+        }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { _, _, _, _, _, _, _ in
             throw LipsyncError.http(503)
         }, changed: {})
         let whole = WholeClipRevoiceSession()
@@ -967,7 +967,7 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         plan.lipsync.backend = .init(offers: { [weak plan] in
             guard let plan else { throw CancellationError() }
             return try await plan.makeLipsyncOffers()
-        }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { _, _, _, model, pays, _ in
+        }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { _, _, _, model, pays, _, _ in
             mayPay(pays)
             let sha = String(repeating: "a", count: 64)
             let asset = VoiceLabVideoAsset(id: "fixture-sync", file: "fixture.mp4", sha256: sha, durationSeconds: 5, frameRate: 30, width: 320, height: 180)
@@ -1552,7 +1552,7 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
             checks += 1
             if checks == 2 { requested.finished() }
             return true
-        }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { _, _, _, _, _, _ in
+        }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { _, _, _, _, _, _, _ in
             Issue.record("Preparing a lip-sync offer must not dispatch it")
             throw CancellationError()
         }, changed: {})

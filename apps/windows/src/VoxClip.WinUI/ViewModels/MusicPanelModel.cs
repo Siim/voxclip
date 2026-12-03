@@ -32,7 +32,7 @@ public sealed record MusicPanelServices(
     string DataRoot)
 {
     public Func<MusicCandidate, MusicQuote?>? Quote { get; init; }
-    public Func<MusicQuote, CancellationToken, Task<byte[]>>? Compose { get; init; }
+    public Func<MusicQuote, Action, CancellationToken, Task<byte[]>>? Compose { get; init; }
 }
 
 /// <summary>What the Music section is doing.</summary>
@@ -174,9 +174,15 @@ public sealed class MusicPanelModel(EditorViewModel editor)
                 if (services.Quote?.Invoke(candidate) is not { Estimate.Usd: { } amount } quote ||
                     candidate.Estimate?.Usd != amount || services.Compose is not { } compose)
                     throw new VoxClipException(VoxClipErrorCode.ProviderError, "This price is out of date. Review the offer again.");
-                if (!await review.Chat.PurchaseOfferAsync(review.Offer, amount, async approved =>
+                if (!await review.Chat.PurchaseOfferAsync(review.Offer, amount, async (approved, bill) =>
                 {
-                    var audio = await compose(quote, approved);
+                    var accepted = false;
+                    var audio = await compose(quote, () =>
+                    {
+                        if (accepted) return;
+                        accepted = true;
+                        bill(amount);
+                    }, approved);
                     var asset = MusicAssetStore.Store(audio, candidate.Title, candidate.FileExtension, projectId, services.DataRoot);
                     stored = asset;
                     return new(MusicAssetStore.Id(asset.Sha256), amount);

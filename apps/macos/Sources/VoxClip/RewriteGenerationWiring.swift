@@ -108,7 +108,7 @@ extension RewriteSession {
                 }, wordCheckFailures: wordCheckFailures)
             created = plan
             plan.reserveChatPurchase = reserveChatPurchase
-            plan.onPaidTake = onChatPurchase
+            plan.onPaidTake = { [weak self] in self?.onChatPurchase?($0, $1, $2) }
             plan.onFailure = { [weak self] error in self?.logFailure(error, stage: "takes") }
             plan.describeStale = { [weak self, weak plan] in
                 guard let self, let plan, takePlan === plan, takePlanBasis?.plan === plan else { return nil }

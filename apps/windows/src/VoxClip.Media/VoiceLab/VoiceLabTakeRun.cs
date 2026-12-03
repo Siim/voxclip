@@ -64,6 +64,8 @@ public sealed class VoiceLabTakeRun : IVoiceLabTakeRunner
     public Func<bool>? CanStartPaidRun { get; set; }
     /// <summary>Reports accepted synthesis and word checks against saved takes.</summary>
     public Func<string?, decimal, Task>? PurchaseSaved { get; set; }
+    public Func<Guid, decimal, Task>? PurchaseAccepted { get; set; }
+    public Func<string, Task>? PurchaseAssetSaved { get; set; }
     public VoiceLabTakeRun(ElevenLabsVoiceLab client, VoiceConsentStore store, VoiceSpeakerCheck speaker,
         VoiceLabTakeStorage storage, VoiceLabDispatchGate inputGate, Func<CancellationToken, Task<bool>> inputsAreCurrent)
         : this(client, store, storage, inputGate, inputsAreCurrent, ProductionChecks(store, speaker)) { }
@@ -346,8 +348,10 @@ public sealed class VoiceLabTakeRun : IVoiceLabTakeRunner
             VoiceLabAudioResult? generated = null;
             VoiceLabReceipt? qaReceipt = null;
             VoiceLabTakeAudio? audio = null;
-            var synthesisAccepted = new VoiceLabRequestAcceptance();
-            var qaAccepted = new VoiceLabRequestAcceptance();
+                var synthesisAccepted = new VoiceLabRequestAcceptance(() => Accept(take.Synthesis.Review.RequestId, take.Synthesis.Estimate.Usd));
+            var qaAccepted = new VoiceLabRequestAcceptance(() => Accept(take.Qa.Review.RequestId, take.Qa.Estimate.Usd));
+            Task Accept(Guid request, decimal? estimate) => estimate is { } amount && PurchaseAccepted is { } accepted
+                ? accepted(request, amount) : Task.CompletedTask;
             // An adopted take's synthesis is approved and never sent: the row counts it, at no charge, so the set's progress adds up.
             IReadOnlySet<Guid> adoptedRequest = take.AdoptedAsset is null ? System.Collections.Frozen.FrozenSet<Guid>.Empty
                 : new[] { take.Synthesis.Review.RequestId }.ToFrozenSet();
@@ -619,6 +623,7 @@ public sealed class VoiceLabTakeRun : IVoiceLabTakeRunner
         }, CancellationToken.None).ConfigureAwait(false);
         lock (sync) { paidAssets[requestId] = paid; journalAssets.Add(paid.File); }
         if (estimate is { } amount && PurchaseSaved is { } purchased) await purchased(paid.Id, amount).ConfigureAwait(false);
+        if (PurchaseAssetSaved is { } attach) await attach(paid.Id).ConfigureAwait(false);
         VoiceLabTakeJournalClaims.Claim(VoiceLabTakeJournalClaims.Key(paid.File, storage.PaidRoot), claimOwner);
         if (!journaled) client.Note("voicelab take journal unwritten");
         else if (PaidAudioSaved is { } saved)

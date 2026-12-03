@@ -56,6 +56,21 @@ private actor EffectFixtureHTTP: MusicHTTP {
         #expect(await http.requests.count == 1)
     }
 
+    @Test @MainActor func paidIllustrationReportsItsChargeEvenWhenThePNGCannotBeSaved() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data().write(to: root)
+        let client = ClipPlanAssets(http: EffectFixtureHTTP())
+        let quote = try ClipIllustrationQuote.load(shared: SharedResources.locate())
+        let asset = ClipPlanAsset(id: "image", kind: .illustration, clipID: "clip", start: 1, end: 2, text: "a paper boat")
+        var charges = 0
+        let accepted: @MainActor @Sendable () -> Void = { charges += 1 }
+        await #expect(throws: (any Error).self) {
+            try await client.illustration(asset, projectID: project, root: root, quote: quote, key: "offline-fixture", accepted: { await accepted() })
+        }
+        #expect(charges == 1)
+    }
+
     @Test(.timeLimit(.minutes(2))) func realExportCarriesTheSoundCreditAndTheTimedCutaway() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
