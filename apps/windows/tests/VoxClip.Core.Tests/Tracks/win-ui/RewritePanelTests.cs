@@ -337,6 +337,36 @@ public sealed class RewritePanelTests
         Assert.Equal("You can bring them back from Rewrite on these words.", choice.Detail);
     }
 
+    [Fact]
+    public async Task EditingTheClipShowsTheMacChangedCopyAndUndoRestoresTheProposal()
+    {
+        const string reply = "WORD10 word11 hit word13 word14";
+        using var draft = new DraftFixture(reply);
+        draft.Editor.Select(10);
+        draft.Editor.Select(14, extend: true);
+        var scope = RewriteScope.Clip(draft.Editor.MakeClip()!);
+        var line = ScopeRewritePlan.Make(draft.Editor.Project, scope, "Fix mistakes", "en", Envelope()).Lines[0];
+        draft.Connector.Edits = new(new JsonObject { ["line"] = line.Label, ["text"] = reply, ["reason"] = "Clearer" });
+        using var session = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        var footer = session.FooterStep;
+        var words = session.NewWords;
+        Assert.Equal("Apply 1 text fix", footer.Title);
+
+        Assert.True(draft.Editor.Apply(new EditOperation.Correct("w13", "changed")));
+        Assert.True(session.IsOpen);
+        Assert.Equal("Clip 1 changed", session.ScopeChangedHeadline);
+        Assert.Equal("You edited clip 1, so these changes may no longer fit. Nothing was applied, and no takes were paid for.", session.ScopeChangedBody);
+
+        draft.Editor.Undo();
+        Assert.True(session.IsOpen);
+        Assert.Null(session.ScopeChangedHeadline);
+        Assert.Equal(footer, session.FooterStep);
+        Assert.Equal(words, session.NewWords);
+        Assert.Single(draft.Connector.Requests);
+    }
+
     private sealed class DraftFixture(string reply = "WORD10 word11 clearer words word14", TaskCompletionSource<RawCompletion>? pending = null) : IDisposable
     {
         private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("voxclip-rewrite-");
