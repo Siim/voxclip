@@ -8,6 +8,8 @@ A provider-confirmed charge counts once, even above the hold and even if later d
 
 Spend and holds belong to the project that started the work. Switching projects in the editor uses the new project's cap and recorded spend; late receipts still settle against the original project budget.
 
+If the video cap refuses a lip-sync purchase, Rewrite shows the refusal inline. Nothing is sent or charged, and the same offer can be retried.
+
 ## Proposal bar
 
 The bar above the timeline appears for a pending turn. It names the newest turn and shows the selected change and the total. The arrows select and reveal that turn's changes; they stop at the ends. The shortcuts are ⇧⌥J and ⇧⌥K so ⌥K still adds a volume keyframe.

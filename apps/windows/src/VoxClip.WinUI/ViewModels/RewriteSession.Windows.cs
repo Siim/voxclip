@@ -351,12 +351,17 @@ internal sealed partial class RewriteSession
         if (run.Estimate.Usd is not { } amount) return;
         await review.Chat.PurchaseOfferAsync(review.Offer, amount, async (_, charge) =>
         {
+            if (reviewProblem == AgentChatViewModel.PurchaseCapRefusalCopy) reviewProblem = "";
             chatVoiceAsset = null;
             chargeChatVoice = charge;
             try { await GenerateApprovedWindowsAsync(run, confirm, readCap); }
             finally { ChatOfferApproved = false; chargeChatVoice = null; }
             return chatVoiceAsset is { } asset ? new(asset, 0) : null;
-        }, lifetime.Token, useRewriteBatchPrice: true);
+        }, lifetime.Token, useRewriteBatchPrice: true, reportCapRefusal: review.Offer.Kind == AgentOfferKind.LipSync ? message =>
+        {
+            reviewProblem = message;
+            Changed?.Invoke(this, EventArgs.Empty);
+        } : null);
     }
 
     private async Task GenerateApprovedWindowsAsync(VoiceLabTakeRunParts run, Func<object, string, Func<bool>, CancellationToken, Task<bool>> confirm,

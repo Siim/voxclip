@@ -242,13 +242,15 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         finally { buying = false; Refresh(); }
     }
 
+    internal const string PurchaseCapRefusalCopy = "The price or remaining cap changed. Nothing was bought.";
+
     internal Task<bool> PurchaseOfferAsync(AgentOffer offer, decimal approved,
         Func<CancellationToken, Task<AgentOffers.Receipt?>> purchase, CancellationToken ct,
         bool useRewriteBatchPrice = false) => PurchaseOfferAsync(offer, approved, (token, _) => purchase(token), ct, useRewriteBatchPrice);
 
     internal async Task<bool> PurchaseOfferAsync(AgentOffer offer, decimal approved,
         Func<CancellationToken, Action<decimal>, Task<AgentOffers.Receipt?>> purchase, CancellationToken ct,
-        bool useRewriteBatchPrice = false)
+        bool useRewriteBatchPrice = false, Action<string>? reportCapRefusal = null)
     {
         var snapshot = project();
         if (purchasing || ct.IsCancellationRequested || EditReason is not null ||
@@ -258,7 +260,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if ((requiresExactQuote && (!decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quote) || approved > quote)) ||
             cap()?.ReservePurchase(approved) is not { } reservation)
         {
-            SetNotice("The price or remaining cap changed. Nothing was bought.");
+            SetNotice(PurchaseCapRefusalCopy);
+            reportCapRefusal?.Invoke(PurchaseCapRefusalCopy);
             return false;
         }
 

@@ -516,9 +516,14 @@ import VoxClipMedia
                     }
                 }
             } catch {
+                let refusal = error as? ClipTakePlan.Failure
+                let capRefused = refusal == .spendingCap || refusal == .unknownSpend
+                if capRefused { receipts.removeAll { $0.id == offer.id } }
                 // Phrases of windows that never ran were never sent: they go back to their offers, with no charge.
                 for phrase in offer.phraseIDs where !ran.contains(phrase) && applied[phrase] == nil {
-                    states.removeValue(forKey: phrase); errors[phrase] = nil
+                    states[phrase] = capRefused ? .failed(reason: "The price or remaining cap changed. Nothing was bought.",
+                                                         price: offer.price, mayBill: false) : nil
+                    errors[phrase] = capRefused ? error : nil
                 }
             }
             await backend.changed()

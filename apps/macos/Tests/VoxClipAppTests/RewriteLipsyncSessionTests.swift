@@ -547,6 +547,31 @@ struct RewriteLipsyncSessionTests {
         #expect(submitted == 2)
     }
 
+    @Test func aChatCapRefusalStaysInlineAndAllowsTheSameOfferToRetry() async throws {
+        let (session, offer, gate) = try setup()
+        let budget = MakeItBudget(cap: 1)
+        let hold = try #require(budget.reservePurchase(Decimal(string: "0.9")!, extra: 0))
+        session.reserveChatPurchase = { amount in
+            guard let purchase = budget.reservePurchase(amount, extra: 0) else { throw ClipTakePlan.Failure.spendingCap }
+            return purchase
+        }
+        await session.refresh()
+        try #require(session.start(offer))
+        try await session.waitForUseTakes()
+        session.finishUseTakes()
+
+        #expect(!gate.started)
+        #expect(session.failureLine(0)?.contains("The price or remaining cap changed. Nothing was bought.") == true)
+        #expect(session.failedActions(0).contains(.tryAgain(free: false)))
+        hold.release()
+        try #require(session.start(offer))
+        await TestDeadline.until { gate.started }
+        gate.release()
+        try await session.waitForUseTakes()
+        session.finishUseTakes()
+        #expect(session.failureLine(0) == nil)
+    }
+
     @Test func approvalKeyCapAndUndoKeepReceipt() async throws {
         let (session, offer, gate) = try setup()
         await session.refresh()

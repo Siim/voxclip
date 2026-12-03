@@ -15,12 +15,13 @@ namespace VoxClip.Core.Tests;
 public sealed class AgentChatTests
 {
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task RewriteOfferChecksTheBatchAgainstTheRemainingCap(bool fitsCap)
+    [InlineData(true, AgentOfferKind.Revoice)]
+    [InlineData(false, AgentOfferKind.Revoice)]
+    [InlineData(false, AgentOfferKind.LipSync)]
+    public async Task RewriteOfferChecksTheBatchAgainstTheRemainingCap(bool fitsCap, AgentOfferKind kind)
     {
         var basis = Basis();
-        var offer = new AgentOffer("voice", AgentOfferKind.Revoice, "Revoice in Rewrite", "0.01", AgentOfferState.Offered,
+        var offer = new AgentOffer("voice", kind, "Voice offer in Rewrite", "0.01", AgentOfferState.Offered,
             Target: basis.Edits.Clips[0].Id);
         var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
         RewriteSession? rewrite = null;
@@ -39,7 +40,7 @@ public sealed class AgentChatTests
         var exactPrice = batch.Estimate.Usd!.Value;
         Assert.True(exactPrice > 0.01m);
         var budget = new MakeItBudget(exactPrice);
-        if (!fitsCap) budget.Charge(0.01m);
+        using var hold = fitsCap ? null : budget.ReservePurchase(0.01m);
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
             cap: () => budget, openOffer: (_, _) => Task.CompletedTask);
         session.ConfigureChatOffer(offer, chat);
@@ -56,6 +57,16 @@ public sealed class AgentChatTests
         Assert.Equal(fitsCap ? 1 : 0, runner.Sends);
         Assert.Equal(fitsCap ? 0.02m : 0m, AgentOffers.Spent(project));
         if (!fitsCap) Assert.Equal("The price or remaining cap changed. Nothing was bought.", chat.Notice?.Text);
+        if (!fitsCap && kind == AgentOfferKind.LipSync)
+        {
+            Assert.Equal("The price or remaining cap changed. Nothing was bought.", session.Problem);
+            Assert.True(session.CanGenerateAll);
+            Assert.Equal(AgentOfferState.Offered, Assert.Single(Assert.Single(project.AgentThread!.Turns).Offers).State);
+            hold!.Dispose();
+            await session.GenerateWindowsAsync((_, _, _, _) => Task.FromResult(true), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+            Assert.Equal(1, runner.Sends);
+            Assert.Equal("", session.Problem);
+        }
     }
 
     [Fact]
