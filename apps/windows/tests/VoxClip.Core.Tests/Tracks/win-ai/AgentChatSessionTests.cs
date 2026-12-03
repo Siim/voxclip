@@ -450,7 +450,7 @@ public sealed class AgentChatSessionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task QueuesSteerWhenTheFinalStepHasAlreadyStarted(bool done)
+    public async Task RunsUndeliveredSteersBeforeQueuedTurns(bool done)
     {
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -462,17 +462,24 @@ public sealed class AgentChatSessionTests
                 await release.Task.WaitAsync(cancellationToken);
                 return Completion(Reply("Last reply", done), model);
             },
-            (_, model, _) => Task.FromResult(Completion(Reply("Follow-up done"), model))
+            (_, model, _) => Task.FromResult(Completion(Reply("Follow-up done"), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Follow-up done"), model)),
+            (_, model, _) => Task.FromResult(Completion(Reply("Queued done"), model))
         });
         var session = Session(connector, budget: 1);
         var sending = session.SendAsync(new("Start", []), Cancellation);
         await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
-        try { await session.SteerAsync(new("Change direction", []), Cancellation); }
+        try
+        {
+            await session.SteerAsync(new("Change direction", []), Cancellation);
+            await session.SteerAsync(new("Change tone", []), Cancellation);
+            await session.SendAsync(new("Queued separately", []), Cancellation);
+        }
         finally { release.SetResult(); }
         await sending.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
 
-        Assert.Equal(["Start", "Change direction"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
-        Assert.Equal(2, connector.Requests.Count);
+        Assert.Equal(["Start", "Change direction", "Change tone", "Queued separately"], session.Project.AgentThread!.Turns.Select(turn => turn.Request.Text));
+        Assert.Equal(4, connector.Requests.Count);
     }
 
     [Theory]

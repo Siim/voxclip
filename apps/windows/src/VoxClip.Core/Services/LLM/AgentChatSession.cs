@@ -50,7 +50,7 @@ public sealed partial class AgentChatSession
     private readonly AgentChatPrompt prompt;
     private readonly (decimal Minimum, decimal Maximum)? estimatedUSD;
     private readonly HashSet<string> keyApprovedThreads = [];
-    private readonly Queue<AgentRequest> queue = [];
+    private Queue<AgentRequest> queue = [];
     private readonly List<AgentRequest> steering = [];
     private bool active;
     private bool stopping;
@@ -285,7 +285,7 @@ public sealed partial class AgentChatSession
         }
         finally
         {
-            foreach (var request in steering) queue.Enqueue(request);
+            if (steering.Count > 0) queue = new(steering.Concat(queue));
             steering.Clear();
         }
     }

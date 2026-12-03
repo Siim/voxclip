@@ -295,6 +295,34 @@ import VoxClipTestSupport
         #expect(session.project.agentThread?.turns.map(\.request.text) == ["Start", "Queued separately"])
     }
 
+    @Test(arguments: [true, false]) func runsUndeliveredSteersBeforeQueuedTurns(done: Bool) async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let last = reply("Last reply", done: done)
+        let complete = reply("Done")
+        let connector = ScriptedConnector(script: [
+            { _, model in
+                started.yield(())
+                for await _ in released { break }
+                return .init(object: last, model: model, stop: .complete)
+            },
+            { _, model in .init(object: complete, model: model, stop: .complete) },
+            { _, model in .init(object: complete, model: model, stop: .complete) },
+            { _, model in .init(object: complete, model: model, stop: .complete) }
+        ])
+        let session = try session(connector, budget: 1)
+        let sending = Task { await session.send(.init(text: "Start")) }
+        for await _ in entered { break }
+        await session.steer(.init(text: "Change direction"))
+        await session.steer(.init(text: "Change tone"))
+        await session.send(.init(text: "Queued separately"))
+        release.yield(())
+        await sending.value
+
+        #expect(await connector.requests.count == 4)
+        #expect(session.project.agentThread?.turns.map(\.request.text) == ["Start", "Change direction", "Change tone", "Queued separately"])
+    }
+
     @Test func discardsTheInFlightReplyOnStop() async throws {
         let (entered, started) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
