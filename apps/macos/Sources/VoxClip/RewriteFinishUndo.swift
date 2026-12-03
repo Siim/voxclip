@@ -8,6 +8,7 @@ import VoxClipCore
     private let scope: RewriteScope
     private let tabClipID: String?
     private let retainedReview: RewriteSession?
+    private let takeReview: (plan: ClipTakePlan, selections: [ClipTakePlan.FinishSelection])?
     private let transcript: TranscriptProposal?
     private let review: Review
     private weak var reopened: RewriteSession?
@@ -25,6 +26,7 @@ import VoxClipCore
         self.review = review
         self.isFinished = isFinished
         retainedReview = review == .text ? nil : session
+        takeReview = review == .takes ? session.takePlan.map { ($0, $0.finishSelections) } : nil
         transcript = session.ownProposal
     }
 
@@ -33,6 +35,19 @@ import VoxClipCore
         guard let url = session.draftProposalURL, let data = session.draftProposalData,
               (try? Data(contentsOf: url)) == data else { return }
         finishedDraftData = data
+    }
+
+    func prepareToRestore(in editor: EditorModel, project: Project) {
+        guard isFinished, review == .takes, editor.project.id == record.projectId,
+              let retainedReview, retainedReview.canResumeFinishedReview(on: project),
+              let session = editor.openRewrite, session.savedProposalScope == record.scope,
+              session.takePlan == nil, !session.isReasking, session.ownProposal?.threads.isEmpty == true,
+              let finishedDraftData, session.draftProposalData == finishedDraftData,
+              let url = draftURL(in: editor), (try? Data(contentsOf: url)) == finishedDraftData,
+              let saved = RewriteSavedProposalStore.load(url), var current = session.finishProposalSnapshot() else { return }
+        current.savedAt = saved.savedAt
+        guard current == saved else { return }
+        session.closeReappliedFinish(paid: false)
     }
 
     func restore(in editor: EditorModel) {
@@ -58,6 +73,9 @@ import VoxClipCore
         guard editor.openRewrite == nil, !editor.transcription.isRunning, editor.setScope(tabClipID) else { return }
         editor.cancelRewriteOpen()
         if let retainedReview, retainedReview.canResumeFinishedReview(on: editor.project) {
+            if let takeReview, retainedReview.takePlan === takeReview.plan {
+                takeReview.plan.restoreFinishSelections(takeReview.selections)
+            }
             retainedReview.resumeFinishedReview(proposal: transcript, draftData: draftData)
             editor.openRewrite = retainedReview
             editor.revealRewritePanel()

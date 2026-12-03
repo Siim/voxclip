@@ -1244,6 +1244,30 @@ import VoxClipMedia
         }
     }
 
+    struct FinishSelection: Equatable {
+        let phraseID: Int
+        let takeID: UUID?
+        let explicitlySelected: Bool
+        let leftOut: Bool
+        let videoChoice: VoiceLabVideoMode?
+    }
+
+    var finishSelections: [FinishSelection] {
+        phrases.map { .init(phraseID: $0.id, takeID: $0.selectedID, explicitlySelected: $0.explicitlySelected,
+                            leftOut: $0.leftOut, videoChoice: $0.videoChoice) }
+    }
+
+    func restoreFinishSelections(_ selections: [FinishSelection]) {
+        guard selections != finishSelections, selections.map(\.phraseID) == phrases.map(\.id) else { return }
+        clearPreparedVideo()
+        for (index, selection) in selections.enumerated() {
+            phrases[index].selectedID = selection.takeID
+            phrases[index].explicitlySelected = selection.explicitlySelected
+            phrases[index].leftOut = selection.leftOut
+            phrases[index].videoChoice = selection.videoChoice
+        }
+    }
+
     /// The user's choice of a passing take. Choosing one with a join advisory accepts the advisory (ADR-R39).
     @discardableResult func select(take: UUID, phrase: Int, at date: Date = Date()) -> Bool {
         if phrases.indices.contains(phrase), phrases[phrase].selectedID != take, lipsync.blocksMutation(phrase) { return false }

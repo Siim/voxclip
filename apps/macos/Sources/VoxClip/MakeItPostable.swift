@@ -1894,6 +1894,7 @@ extension EditorModel {
         undoManager?.registerUndo(withTarget: self) { model in
             let redoing = model.undoManager?.isRedoing == true
             if redoing { snapshot.rewriteFinish?.reapply(in: model) }
+            else { snapshot.rewriteFinish?.prepareToRestore(in: model, project: snapshot.resolved) }
             model.withRewriteFinish(snapshot.rewriteFinish) {
                 model.replace(snapshot.resolved, name: name, restoringSnapshot: true, restoresRecordingScope: restoresRecordingScope)
             }

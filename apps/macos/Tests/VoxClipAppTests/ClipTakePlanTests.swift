@@ -2548,6 +2548,48 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa, $0.gets] } == providerRequests)
     }
 
+    @Test(arguments: [false, true]) func undoPartialUseReopensTheTakeReview(bringBackFirst: Bool) async throws {
+        let fixture = try await fixture(indices: [3, 10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let script = draftScript()
+        let (editor, session) = try await productionSession(fixture, scope: .clip("c1"), script: script) { project in
+            project.edits.clips = [ClipRange(id: "c1", startWordId: "w0", endWordId: "w19")]
+            project.transcript?.words[3].text = "third"
+            project.transcript?.words[10].text = "tenth"
+        }
+        defer { editor.close() }
+        let undo = UndoManager(); editor.undoManager = undo
+        let plan = try await makeTakes(session)
+        try #require(plan.phrases.count == 2)
+        let chosen = try #require(plan.phrases[0].selectedID)
+        let otherTakes = plan.phrases[1].takes.map(\.id)
+        plan.leaveOut(phrase: plan.phrases[1].id)
+        try #require(plan.chooseVideo(.source, phrase: plan.phrases[0].id))
+        session.showProposal()
+        let use = try #require(session.task.footer.primary)
+        try #require(use.id == "useTakes")
+        undo.beginUndoGrouping()
+        use.perform()
+        await session.takesTask?.value
+        undo.endUndoGrouping()
+        try #require(editor.openRewrite == nil && editor.project.voiceLab.segments.count == 1)
+
+        let sends = await script.requests.count
+        let providerRequests = ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa, $0.gets] }
+        if bringBackFirst {
+            try #require(editor.unappliedRewriteNotices.first).bringBack.perform()
+            await editor.rewriteOpenTask?.value
+            try #require(editor.openRewrite?.changes.map(\.hunk.newTokens) == [["fresh"]])
+        }
+        undo.undo()
+        await editor.rewriteOpenTask?.value
+        let restored = try #require(editor.openRewrite?.takePlan)
+        #expect(editor.project.voiceLab.segments.isEmpty && restored.phrases.count == 2)
+        #expect(restored.phrases.first?.selectedID == chosen && restored.phrases.first?.videoChoice == .source)
+        #expect(restored.phrases.last?.leftOut == true && restored.phrases.last?.takes.map(\.id) == otherTakes)
+        #expect(await script.requests.count == sends)
+        #expect(ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa, $0.gets] } == providerRequests)
+    }
+
     private func draftScript() -> ScopeStub {
         ScopeStub(id: .claudeCode, authMethod: "claude.ai") { lines in
             lines.map { line in
