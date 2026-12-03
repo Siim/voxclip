@@ -137,7 +137,7 @@ voxclip-cli new --open Talk.mp4 --out Talk.voxclip
 voxclip-cli apply-timeline --project Talk.voxclip < timeline.json
 ```
 
-On Windows, both commands require acceptance of the runtime component terms. Review them with `voxclip-cli --runtime-terms` and, if you accept, run `voxclip-cli --accept-runtime-terms <SHA-256>`. Until then, both commands exit `7` with the terms message instead of their JSON output.
+On Windows, both commands require acceptance of the runtime component terms. Review them with `voxclip-cli --runtime-terms` and, if you accept, run `voxclip-cli --accept-runtime-terms <SHA-256>`. Until then, both commands exit `7` instead of printing their JSON output: they write the terms message to stderr, or with `--json`, the usual JSON error with code `runtimeTermsRequired`.
 
 `new` reads the video's cached transcript and probes the media using VoxClip's import code. It saves the source path, content key, byte size, duration, and video and audio formats. It does not start transcription. If the cache is missing, run `voxclip-cli transcribe --open Talk.mp4 --engine whisper --out Transcription.voxclip` to populate it, then retry. `new` never replaces an existing output unless you pass `--force`.
 
