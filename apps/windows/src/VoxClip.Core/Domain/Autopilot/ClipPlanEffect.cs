@@ -28,6 +28,10 @@ public sealed class ClipPlanEffect
     private readonly JsonObject shape;
     private double? FadeIn => AiJson.Number(shape["fadeIn"]);
     private double? FadeOut => AiJson.Number(shape["fadeOut"]);
+    internal string? TemplateName => Kind == "motionTemplate" ? AiJson.String(payload["name"]) : null;
+    internal string? TitleText => Kind == "motionTitle" ? AiJson.String(payload)
+        : TemplateName == "titleCard" ? AiJson.String(payload["text"]) : null;
+    internal double? PartSpeed => Kind == "speedForPart" ? AiJson.Number(payload) : null;
 
     private ClipPlanEffect(string kind, int startWord, int endWord, string reason, string payloadKey, JsonNode payload, JsonObject shape)
     {
@@ -138,6 +142,7 @@ public sealed class ClipPlanEffect
         {
             if (AiJson.String(template["name"]) == "counter") template.Remove("text");
             else { template.Remove("from"); template.Remove("to"); }
+            if (AiJson.String(template["position"]) == "") template.Remove("position");
         }
         return Read(projected);
     }
@@ -181,8 +186,10 @@ public sealed class ClipPlanEffect
         WriteFades(overlay);
         if (Kind == "motionTemplate")
         {
+            var template = (JsonObject)payload.DeepClone();
+            if (TemplateName != "titleCard") template["position"] ??= "auto";
             overlay["kind"] = Kind;
-            overlay["template"] = payload.DeepClone();
+            overlay["template"] = template;
         }
         else
         {

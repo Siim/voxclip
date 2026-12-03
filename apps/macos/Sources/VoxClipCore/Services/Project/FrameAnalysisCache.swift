@@ -26,6 +26,11 @@ public struct FrameAnalysisCache: Sendable {
         return result
     }
 
+    public func placementObservations(contentKey: String) -> [FrameObservation] {
+        let frames = allFrames(contentKey: contentKey)
+        return frames.keys.sorted().compactMap { frames[$0] }
+    }
+
     /// Adds observations to the cached ones of a pass, keyed by the millisecond each was asked for.
     public func store(_ observations: [(requested: Double, observation: FrameObservation)], contentKey: String, pass: String) async {
         guard !observations.isEmpty else { return }

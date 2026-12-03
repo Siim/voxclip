@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
@@ -10,6 +11,53 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 
 public sealed class ClipPlanEffectTests
 {
+    [Fact]
+    public void LegacyProjectKeepsMotionTemplatePositions()
+    {
+        var wire = JsonNode.Parse(FixtureProject())!.AsObject();
+        wire["clipEffects"] = JsonNode.Parse(FixtureLoader.ReadText("fixtures/clip-effects/legacy-motion-templates.json"));
+        var project = ProjectSerialization.Deserialize(wire.ToJsonString());
+        var positions = project.ClipEffects.Select(effect => ClipEffect.Parse(effect).Template!.Placement(null, null).Position);
+        Assert.Equal(new[] { "bottom", "center", "center" }, positions);
+    }
+
+    [Fact]
+    public void AuthoredMotionTemplateReopensFaceSafe()
+    {
+        var vectors = JsonNode.Parse(FixtureLoader.ReadText("fixtures/clip-effects/motion-template-placement.json"))!.AsArray();
+        var entry = Assert.IsType<ClipPlanEffect>(ClipPlanEffect.ProviderEntry(vectors[0]!["plan"]));
+        var operation = entry.Operation("new-counter", "clip-main", new WordSpan(9, 10),
+            word => word == 9 ? (0.3, 0.8) : (0.8, 1.3), _ => false, new HashSet<string>());
+        var overlay = Assert.IsType<ClipAutopilotAction.Effect>(operation?.Action);
+        var project = ProjectSerialization.Deserialize(FixtureProject()) with { ClipEffects = [overlay.Value] };
+        var saved = ProjectSerialization.Serialize(project);
+        using var wire = JsonDocument.Parse(saved);
+        var reopened = ProjectSerialization.Deserialize(saved);
+        var stored = wire.RootElement.GetProperty("clipEffects")[0].GetProperty("template");
+        Assert.Equal(("auto", true), (stored.TryGetProperty("position", out var position) ? position.GetString() : null,
+            ClipEffect.Parse(Assert.Single(reopened.ClipEffects)).Template!.UsesFaceSafePlacement));
+    }
+
+    private static string FixtureProject() => FixtureLoader.ReadText("fixtures/clip-effects/effects-project.voxclip");
+
+    [Fact]
+    public void SharedMotionTemplatePlacement()
+    {
+        var vectors = JsonNode.Parse(FixtureLoader.ReadText("fixtures/clip-effects/motion-template-placement.json"))!.AsArray();
+        static ClipEffectRect? Rect(JsonNode? node) => node is null ? null : new((double)node["x"]!, (double)node["y"]!, (double)node["width"]!, (double)node["height"]!);
+        Assert.All(vectors, vector =>
+        {
+            var entry = Assert.IsType<ClipPlanEffect>(ClipPlanEffect.ProviderEntry(vector!["plan"]));
+            var operation = entry.Operation("test", "clip", new WordSpan(9, 10), word => (word, word + 0.5), _ => false, new HashSet<string>());
+            var overlay = Assert.IsType<ClipAutopilotAction.Effect>(operation?.Action);
+            var template = Assert.IsType<MotionTemplate>(ClipEffect.Parse(overlay.Value).Template);
+            var placement = template.Placement(Rect(vector["crop"]), Rect(vector["face"]), Rect(vector["motionCrop"]), Rect(vector["caption"]));
+            Assert.Equal((string)vector["position"]!, placement.Position);
+            var top = placement.TopEdge(placement.Position == "bottom" ? 0.67 : 0.13, 0.1);
+            Assert.True(Math.Abs(top - (double)vector["top"]!) < 0.00001, $"{vector["id"] ?? vector["position"]}: got {top}");
+        });
+    }
+
     public static IEnumerable<object[]> MotionTemplates() =>
         JsonNode.Parse(FixtureLoader.ReadText("fixtures/clip-effects/motion-template-cases.json"))!.AsArray()
             .Select(vector => new object[] { (string)vector!["template"]!["name"]!, vector.ToJsonString() });
@@ -53,6 +101,7 @@ public sealed class ClipPlanEffectTests
             var plan = new JsonObject { ["kind"] = "motionTemplate", ["startWord"] = 9, ["endWord"] = 10,
                 ["reason"] = "Try a malformed template.", ["template"] = template!.DeepClone() };
             Assert.Null(ClipPlanEffect.Read(plan));
+            if (template!.AsObject().ContainsKey("position")) Assert.Null(ClipPlanEffect.ProviderEntry(plan));
         }
     }
 

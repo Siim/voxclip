@@ -118,8 +118,8 @@ public struct ClipPlanEffect: Codable, Sendable, Equatable {
         var fields = Dictionary(uniqueKeysWithValues: keys.map { ($0, value[ai: $0]) })
         for key in kind.shapeKeys where value[ai: key] != .null { fields[key] = value[ai: key] }
         if kind == .motionTemplate, let template = fields["template"]?.aiObject {
-            let used = template["name"]?.aiString == "counter" ? ["name", "from", "to"] : ["name", "text"]
-            fields["template"] = .object(template.filter { used.contains($0.key) })
+            let used = template["name"]?.aiString == "counter" ? ["name", "from", "to", "position"] : ["name", "text", "position"]
+            fields["template"] = .object(template.filter { used.contains($0.key) && !($0.key == "position" && $0.value.aiString == "") })
         }
         return read(.object(fields))
     }

@@ -4,6 +4,9 @@ import Foundation
 /// repaired when one safe repair exists, otherwise dropped, and every change is listed in `repairs`. Only a series moment
 /// whose span cannot be read, is too short or too long, or overlaps a better-ranked moment is left out, and the series lists it.
 public enum ClipAutopilotValidator {
+    private static let hookTitleWordLimit = 6
+    private static let titleSpacing = 15.0
+
     /// One clip reply. A span that cannot be read falls back to the whole scope; nil only when the scope has no word.
     public static func plan(_ value: JSONValue, context base: ClipAutopilotContext) -> ClipAutopilotPlan? {
         var log = Log()
@@ -39,15 +42,26 @@ public enum ClipAutopilotValidator {
         let cutIDs = context.cutWordIDs.union(cuts.flatMap { ($0.startWord...$0.endWord).map { context.words[$0].id } })
         let tightened = Set(pauseCuts.map(\.afterWord))
         let tightenedAfter = tightened.union(context.pauses.filter { context.cutPauseIDs.contains($0.id) }.map(\.afterIndex))
-        let effects = effects(checkedValue[ai: "effects"], span: span, context: context, cut: cutIDs, tightenedAfter: tightenedAfter, log: &log)
+        let entries = Self.effects(checkedValue[ai: "effects"], span: span, context: context, cut: cutIDs, tightenedAfter: tightenedAfter, log: &log)
         let pacing = parts.count > 1 ? StoryClips.pacingPauses(context.words).filter {
             !context.cutPauseIDs.contains($0.id) && !pacingKeepIDs.contains($0.id)
         } : []
-        let durations = parts.map { part in
+        func editedSeconds(_ part: ClosedRange<Int>) -> Double {
             ClipAutopilotMapping.editedSeconds(span: part, words: context.words, cut: cutIDs, pauses: context.pauses,
-                tightened: tightened, cutPauseIDs: context.cutPauseIDs, keepSeconds: context.pauseKeepSeconds, pacing: pacing) / (speed?.rate ?? 1)
+                tightened: tightened, cutPauseIDs: context.cutPauseIDs, keepSeconds: context.pauseKeepSeconds, pacing: pacing)
         }
+        let rate = speed?.rate ?? 1
+        let editedDurations = parts.map(editedSeconds)
+        let durations = editedDurations.map { $0 / rate }
         let seconds = durations.reduce(0, +)
+        var hook = text(value[ai: "hook"], limit: limits.maxHookScalars, field: "hook", log: &log)
+        let hookWords = hook.split(whereSeparator: \.isWhitespace)
+        if hookWords.count > hookTitleWordLimit {
+            hook = String(hook[..<hookWords[hookTitleWordLimit - 1].endIndex])
+            log.repair("hook", "cut to \(hookTitleWordLimit) words")
+        }
+        let effects = storyGraphics(entries, parts: parts, partDurations: editedDurations, editedSeconds: editedSeconds,
+                                    rate: rate, useHook: kind != .showreel, hook: &hook, log: &log)
         let trackID = value[ai: "musicTrackId"].aiString.flatMap { context.musicTrackIDs.contains($0) ? $0 : nil }
         if kind == .showreel {
             let opening = parts[0].first { context.isListedWord($0) && !cutIDs.contains(context.words[$0].id) }
@@ -65,7 +79,7 @@ public enum ClipAutopilotValidator {
         let frames = frames(value, context: context, log: &log)
         var plan = ClipAutopilotPlan(startWord: span.lowerBound, endWord: span.upperBound,
             title: title.isEmpty ? fallbackTitle : title,
-            hook: text(value[ai: "hook"], limit: limits.maxHookScalars, field: "hook", log: &log),
+            hook: hook,
             cuts: cuts, pauseCuts: pauseCuts, corrections: corrections, rewrites: rewrites, captions: captions, look: look, speed: speed,
             music: music, musicPick: pick, zooms: zooms,
             postText: text(value[ai: "postText"], limit: limits.maxPostScalars, field: "postText", log: &log),
@@ -89,11 +103,11 @@ public enum ClipAutopilotValidator {
     }
 
     static func effects(_ value: JSONValue, span: ClosedRange<Int>, context: ClipAutopilotContext, cut: Set<String>,
-                        tightenedAfter: Set<Int>, log: inout Log) -> [ClipPlanEffect]? {
+                        tightenedAfter: Set<Int>, log: inout Log) -> [(index: Int, effect: ClipPlanEffect)]? {
         guard value != .null else { return nil }
         let entries = value.aiArray
         if entries.count > ClipPlanEffect.maximumEntries { log.drop("effects", "too many effects") }
-        var accepted: [ClipPlanEffect] = []
+        var accepted: [(Int, ClipPlanEffect)] = []
         for (index, raw) in entries.prefix(ClipPlanEffect.maximumEntries).enumerated() {
             guard let entry = ClipPlanEffect.providerEntry(raw),
                   entry.operation(id: "validate", clipID: "clip", scope: span, words: context.words, cut: cut,
@@ -101,9 +115,68 @@ public enum ClipAutopilotValidator {
                 log.drop("effects[\(index)]", "invalid effect or not on a kept phrase")
                 continue
             }
-            accepted.append(entry)
+            accepted.append((index, entry))
         }
         return accepted
+    }
+
+    private static func storyGraphics(_ entries: [(index: Int, effect: ClipPlanEffect)]?, parts: [ClosedRange<Int>],
+                                      partDurations: [Double], editedSeconds: (ClosedRange<Int>) -> Double, rate: Double,
+                                      useHook: Bool, hook: inout String, log: inout Log) -> [ClipPlanEffect]? {
+        guard let entries else { return nil }
+        func editedRange(_ entry: ClipPlanEffect) -> Range<Double>? {
+            guard let partIndex = parts.firstIndex(where: { $0.contains(entry.startWord) && $0.contains(entry.endWord) }) else { return nil }
+            let first = parts[partIndex].lowerBound
+            let offset = partDurations.prefix(partIndex).reduce(0, +)
+            let start = offset + max(0, editedSeconds(first...entry.startWord) - editedSeconds(entry.startWord...entry.startWord))
+            let end = offset + editedSeconds(first...entry.endWord)
+            return start < end ? start..<end : nil
+        }
+        let overrides = entries.compactMap { item -> ClipSpeedTiming.Span? in
+            guard item.effect.kind == .speedForPart, let rate = item.effect.rate, let range = editedRange(item.effect) else { return nil }
+            return .init(start: range.lowerBound, end: range.upperBound, rate: rate)
+        }
+        let timing = ClipSpeedTiming(speed: rate, overrides: overrides)
+        var titles: [(index: Int, range: Range<Double>, text: String)] = []
+        var counters: [(index: Int, range: Range<Double>)] = []
+        for (index, effect) in entries {
+            guard effect.kind == .motionTitle || effect.kind == .motionTemplate, let edited = editedRange(effect) else { continue }
+            let range = timing.rendered(edited.lowerBound)..<timing.rendered(edited.upperBound)
+            if case .counter = effect.template { counters.append((index, range)) }
+            if case .titleCard(let text) = effect.template { titles.append((index, range, text)) }
+            else if effect.kind == .motionTitle, let text = effect.text { titles.append((index, range, text)) }
+        }
+        titles.sort { ($0.range.lowerBound, $0.index) < ($1.range.lowerBound, $1.index) }
+        var drops: [Int: String] = [:]
+        let validTitles = titles.filter { title in
+            guard title.range.lowerBound < ClipHookTitle.seconds,
+                  title.text.split(whereSeparator: \.isWhitespace).count > hookTitleWordLimit else { return true }
+            drops[title.index] = "hook title exceeds \(hookTitleWordLimit) words"
+            return false
+        }
+        var kept: [Range<Double>] = []
+        if useHook && !hook.isEmpty {
+            if let opening = validTitles.first, opening.range.lowerBound < ClipHookTitle.seconds {
+                hook = ""
+                log.drop("hook", "an opening title already covers the hook")
+            } else {
+                kept.append(0..<ClipHookTitle.seconds)
+            }
+        }
+        for title in validTitles {
+            if let previous = kept.last, title.range.lowerBound - previous.lowerBound < titleSpacing {
+                drops[title.index] = "less than 15 seconds after the previous title"
+            } else {
+                kept.append(title.range)
+            }
+        }
+        for counter in counters where kept.contains(where: { $0.overlaps(counter.range) }) {
+            drops[counter.index] = "a title overlaps the counter"
+        }
+        return entries.compactMap { index, effect in
+            if let reason = drops[index] { log.drop("effects[\(index)]", reason); return nil }
+            return effect
+        }
     }
 
     /// The frame choices (prompt version 8, ai.md §19.6), checked against the candidates the request listed. Nil when the

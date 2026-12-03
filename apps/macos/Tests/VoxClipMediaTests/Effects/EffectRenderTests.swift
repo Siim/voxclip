@@ -13,6 +13,13 @@ import UniformTypeIdentifiers
 /// mute bounds in the mixed audio, the sound-effect mix and Vision tracking. Goldens live in shared/fixtures/media/effects;
 /// `VOXCLIP_RECORD_EFFECT_GOLDENS=1` rewrites them, and every run writes its frames to /tmp/voxclip-ask-claude/.
 @Suite(.serialized) struct EffectRenderTests {
+    @Test(arguments: ["999999", String(repeating: "9", count: 60)]) func counterUsesTitleTextSize(text: String) {
+        let output = CGSize(width: 1080, height: 1920)
+        let frames = EffectFrames(input: .init(effects: [], soundURLs: [:]))
+        let layout = frames.titleLayout(text, position: .top, output: output, template: .counter(from: 0, to: 999_999))
+        #expect(layout.size == frames.titleLayout(text, position: .top, output: output).size)
+    }
+
     static var goldens: URL { ((try? SharedResources.locate().root) ?? URL(fileURLWithPath: "shared")).appendingPathComponent("fixtures/media/effects", isDirectory: true) }
     static let captures = URL(fileURLWithPath: "/tmp/voxclip-ask-claude", isDirectory: true)
     static let context = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
