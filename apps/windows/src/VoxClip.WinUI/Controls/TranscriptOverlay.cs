@@ -77,12 +77,13 @@ internal sealed class TranscriptOverlay : IDisposable
         behind.Offset = above.Offset = new(-82, -8, 0);
     }
 
-    internal void Word(Run run, bool cut, bool filler, bool lowConfidence, bool corrected, bool ai, bool selected, bool playing, bool rewrite)
+    internal void Word(Run run, bool cut, bool filler, bool lowConfidence, bool corrected, bool ai, bool selected, bool playing, bool rewrite, bool pending = false)
     {
-        if (!cut && !filler && !lowConfidence && !corrected && !ai && !selected && !playing && !rewrite) return;
+        if (!cut && !filler && !lowConfidence && !corrected && !ai && !selected && !playing && !rewrite && !pending) return;
         var firstRectangle = true;
         foreach (var rect in Cached(run))
         {
+            if (pending) Rectangle(above, new(rect.X, rect.Bottom - 1, rect.Width, 1), "VcAiTintBrush");
             if (ai && !selected && !Ui.HighContrast) Rectangle(behind, rect, "VcAiTintBrush", 2, opacity: 0.10f);
             if (VoxClip.App.ViewModels.TranscriptWordHighlight.For(selected, false, Ui.HighContrast) is { } selection)
                 Rectangle(behind, rect, selection.BackgroundBrush, 2);

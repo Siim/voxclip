@@ -303,6 +303,7 @@ public sealed partial class EditorPage
             }, progress =>
             {
                 recordingProgress = progress;
+                agentChat?.Refresh();
                 if (recordingProgressText is not null) recordingProgressText.Text = $"{ProjectClock.Label(source)} · {progress}";
             });
             recordingTranscription = job;
@@ -312,6 +313,7 @@ public sealed partial class EditorPage
                 recordingProgress = null;
                 recordingTranscription = null;
                 RefreshSelectorBar();
+                agentChat?.Refresh();
             };
             await job.ShowAsync();
 

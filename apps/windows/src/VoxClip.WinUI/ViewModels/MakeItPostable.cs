@@ -157,7 +157,10 @@ public sealed record MakeItFrameRecord(MakeItFrameAi Ai, ClipAutopilotFrames Sen
 /// <param name="Text">The planner's words.</param>
 /// <param name="ClipId">The clip the run is on.</param>
 /// <param name="Budget">What this rewrite may still spend, USD; null means no paid step may run.</param>
-public sealed record MakeItRewriteRequest(int First, int Last, string Text, string ClipId, decimal? Budget);
+public sealed record MakeItRewriteRequest(int First, int Last, string Text, string ClipId, decimal? Budget)
+{
+    internal Action<string?, decimal>? PurchaseSaved { get; init; }
+}
 
 /// <summary>What voicing one rewrite came to.</summary>
 public abstract record MakeItRewriteResult
@@ -253,7 +256,7 @@ public sealed record MakeItRow(string Id, string Text)
 /// <summary>Claude mode's per-video spend (design §6.7): every run of the video draws on one pool. The cap is the approval for
 /// paid voice; a step that needs more waits at the cap until Continue approves exactly the shortfall, or Stop. Nothing is ever
 /// spent past <see cref="Approved"/>.</summary>
-public sealed class MakeItBudget(decimal cap)
+public sealed class MakeItBudget(decimal cap, bool allowsTopUp = true)
 {
     private TaskCompletionSource<bool>? waiting;
     /// <summary>The per-video cap the creator chose.</summary>
@@ -273,7 +276,7 @@ public sealed class MakeItBudget(decimal cap)
     /// <summary>Waits at the cap: true once Continue approved <paramref name="shortfall"/> (rounded up to the cent), false after Stop.</summary>
     public Task<bool> AskAsync(decimal shortfall)
     {
-        if (!PaidAllowed || shortfall <= 0 || waiting is not null) return Task.FromResult(false);
+        if (!PaidAllowed || !allowsTopUp || shortfall <= 0 || waiting is not null) return Task.FromResult(false);
         Needed = Math.Ceiling(shortfall * 100) / 100;
         var pending = waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Changed?.Invoke(this, EventArgs.Empty);
@@ -341,7 +344,14 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
     public bool Running => Phase is MakeItPhase.Planning or MakeItPhase.Applying;
     /// <summary>What the run may still spend: its own cap's rest, or the video pool's.</summary>
     public decimal? Remaining => Budget is { } pool ? pool.Remaining : Cap is { } cap ? Math.Max(0, cap - Spent) : null;
-    public void Charge(decimal usd) { Spent += usd; Budget?.Charge(usd); }
+    internal bool ChatApproved { get; init; }
+    internal string? PurchasedAssetId { get; private set; }
+    public void Charge(decimal usd, string? assetId = null)
+    {
+        Spent += usd;
+        Budget?.Charge(usd);
+        if (usd > 0 && assetId is not null) PurchasedAssetId = assetId;
+    }
     public void Line(string text) { if (Lines.Count == 0 || Lines[^1] != text) Lines.Add(text); }
 }
 

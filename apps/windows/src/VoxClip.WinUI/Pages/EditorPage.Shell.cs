@@ -187,6 +187,7 @@ public sealed partial class EditorPage
     internal void ShowCaptions()
     {
         if (Viewer.IsChecked != true) SetViewerVisible(true);
+        rightContent?.ShowCaptions();
         captions?.FocusTarget.Focus(FocusState.Programmatic);
     }
 

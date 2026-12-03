@@ -106,6 +106,26 @@ public sealed class AgentTurnsTests
         Assert.Equal(AgentTurns.PrunedReason, error.Message);
     }
 
+    [Fact]
+    public void UndoSecondProposalKeepsAnEarlierHandEditInTheSameTurn()
+    {
+        var basis = Basis();
+        var first = Setting(JsonNode.Parse("""{"captions":{"styleId":"off"}}""")!, basis);
+        var firstChange = Assert.IsType<AgentChange>(AgentTurns.Change(basis, first, "first", "Style", "Style"));
+        var running = AgentTurns.Record(Turn("t1", [firstChange]) with { State = AgentTurnState.Running }, first, "th-test");
+        var hand = AgentTurns.LogHandEdit(running, Setting(JsonNode.Parse("""{"captions":{"styleId":"vox-bold"}}""")!, running), "Hand style", "Captions", At);
+        var second = Setting(JsonNode.Parse("""{"captions":{"styleId":"vox-highlight"}}""")!, hand);
+        var secondChange = Assert.IsType<AgentChange>(AgentTurns.Change(hand, second, "second", "Style again", "Style again"));
+        var pending = AgentTurns.Record(hand.AgentThread!.Turns[0] with { Changes = [firstChange, secondChange], State = AgentTurnState.Pending }, second, "th-test");
+        var reopened = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(pending));
+
+        var plan = AgentTurns.PlanUndo(reopened, "t1", secondChange.Id);
+        Assert.False(plan.RequiresConfirmation);
+        var undone = AgentTurns.Undo(reopened, plan);
+        Assert.Equal(EditingBytes(hand), EditingBytes(undone));
+        Assert.Contains(undone.AgentThread!.Turns[0].Events, item => item.Kind == AgentEventKind.Hand && item.UndoName == "Hand style");
+    }
+
     private static AgentTurn Turn(string id, IReadOnlyList<AgentChange> changes) => new(id, AgentTurnKind.Agent, At,
         new("Edit this", []), "claude-code", "default", "Changed the edit", [], AgentTurnState.Pending, changes, [], []);
 

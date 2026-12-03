@@ -735,6 +735,7 @@ public sealed partial class VoiceLabTakeRunTests
         /// <summary>The synthesis (1-based) that answers <see cref="FirstStatus"/>.</summary>
         internal int StatusAtSeed = 1;
         internal int QaStatus = 200;
+        internal bool MalformedQa;
         /// <summary>What every word check hears instead of the typed text; empty means no words.</summary>
         internal string? Heard;
         internal int Mismatches;
@@ -793,6 +794,7 @@ public sealed partial class VoiceLabTakeRunTests
             var size = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(offset + 4)) + 8;
             QaWavs.Add(bytes.AsSpan(offset, size).ToArray());
             if (QaStatus != 200) return Json(new { }, QaStatus);
+            if (MalformedQa) return Json(new { words = "invalid" });
             // Words lie inside the audio sent: the QA mix (0.6 s in), or a take's own PCM when its timing is recovered.
             var seconds = (size - 44) / 2.0 / BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(offset + 24));
             var fits = 0.65 + Duration - 0.3 <= seconds;

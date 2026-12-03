@@ -158,7 +158,13 @@ public static class ShortcutPolicy
     /// <summary>The editor shortcuts that also act while focus is in the sidebar pane (design §11.1), written as gestures. The
     /// window forwards them to the attached editor; single-letter keys stay with the editor.</summary>
     public static IReadOnlyList<string> PaneGestures { get; } =
-        ["Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+R", "Ctrl+E", "Ctrl+Shift+K", "Ctrl+Shift+I", "Ctrl+Shift+U", "Ctrl+Shift+P", "Ctrl+Shift+R", "F1"];
+        ["Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+R", "Ctrl+E", "Ctrl+Shift+K", "Ctrl+Shift+I", "Ctrl+Shift+U", "Ctrl+Shift+P", "Ctrl+Shift+R", "F1", ChatFocusGesture, ChatModeGesture, ChatToggleGesture, "Alt+J", "Alt+K"];
+
+    internal const string ChatFocusGesture = "Ctrl+L";
+    internal const string ChatModeGesture = "Ctrl+Shift+M";
+    internal const string ChatToggleGesture = "Ctrl+Shift+C";
+    internal static bool ProposalGesture(string gesture) => gesture is "Alt+J" or "Alt+K";
+    internal static bool ChatFromAnywhere(string gesture) => gesture is ChatFocusGesture or ChatModeGesture or ChatToggleGesture;
     internal static IReadOnlyList<string> RecordingGestures { get; } = Enumerable.Range(0, 7).Select(number => $"Ctrl+Alt+Number{number}").ToArray();
 
     internal const string RecordingVersionsGesture = "Ctrl+Shift+Y";

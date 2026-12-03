@@ -244,7 +244,8 @@ public sealed class InlineWorkflowTests
         Assert.Contains("VoiceLabCopy.SpeakerUnavailable", Source("DirectorVoiceSteps.cs"));
         Assert.Contains("VoiceSpeakerCheck.WindowsNativeParityVerified && session.CanGenerateAll", Source("RewritePanel.cs"));
         var host = Source("RightColumn.cs");
-        Assert.True(host.IndexOf("captionsTab.Focus", StringComparison.Ordinal) < host.IndexOf("job = null; surface.Child", StringComparison.Ordinal));
+        Assert.Contains("var wasSelected = tabs.Selected == previous.JobLabel;", host);
+        Assert.Contains("if (wasSelected) FocusTarget.Focus(FocusState.Programmatic);", host);
     }
 
     private static InlineApproval Approval(object snapshot, Func<bool>? current = null, CancellationToken token = default) =>

@@ -34,7 +34,11 @@ public sealed partial class EditorPage
             FetchMusicAsync,
             MusicFolder,
             VoxClip.Media.Audio.MusicFiles.DurationSecondsAsync,
-            App.Services.Data.Root);
+            App.Services.Data.Root)
+        {
+            Quote = musicSuggestions.Quote,
+            Compose = elevenMusic is { } composer ? composer.ComposeAsync : null
+        };
         ViewModel.Music.Audition = new MusicAudition(this);
     }
 

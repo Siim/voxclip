@@ -364,6 +364,7 @@ public sealed partial class TranscriptView : UserControl
         public string Value => owner.model?.SelectionAnnouncement(App.Services.Get("general.showLowConfidence", false)) is { Length: > 0 } text ? text : "No words selected";
         public void SetValue(string value) => throw new InvalidOperationException("The transcript is edited with its own commands.");
     }
+    private IReadOnlyDictionary<string, ProposalWord> pendingWords = new Dictionary<string, ProposalWord>();
     private void ModelChanged(object? sender, EventArgs args)
     {
         if (model?.State is not { } state) return;
@@ -371,6 +372,7 @@ public sealed partial class TranscriptView : UserControl
         {
             presentationState = state;
             presentationProject = model.Project;
+            pendingWords = AgentProposalChange.Words(model.Project);
             pausesByIndex = state.Pauses.ToDictionary(pause => pause.AfterIndex);
             CloseInlineEditor(false);
             if (proposalSession is { IsOpen: false } || !ReferenceEquals(proposalProject, model.Project)) DetachProposal();

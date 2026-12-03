@@ -10,17 +10,17 @@ namespace VoxClip.Ui.Tests;
 public sealed class StartupCheckTests
 {
     [Fact]
-    public void RightColumnHasABoundedSingleSurfaceWithoutInactivePeerSubtrees()
+    public void RightColumnHasOneBoundedSurfaceAndKeepsInactiveJobsAttached()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
         var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/RightColumn.cs"));
         Assert.Equal(1, source.Split("Children.Add(surface)", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("Children.Insert(", source);
         Assert.Contains("director.Show(rewrite)", source);
-        Assert.Contains("surface.Child = director", source);
-        Assert.Contains("host.surface.Child = next", source);
-        Assert.DoesNotContain("surface.Children", source);
-        Assert.DoesNotContain("captions.Visibility", source);
+        Assert.Contains("SelectorBar selector", source);
+        Assert.Contains("host.Attach(next)", source);
+        Assert.Contains("child.Visibility = child == active ? Visibility.Visible : Visibility.Collapsed", source);
+        Assert.DoesNotContain("surface.Children.Clear()", source);
     }
 
     [Fact]

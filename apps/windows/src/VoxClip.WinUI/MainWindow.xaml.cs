@@ -68,6 +68,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated) return;
             editor?.RefreshRecordingMedia();
+            editor?.RefreshChatAvailability();
             if (ContentFrame.Content is HomePage) home.RefreshCachedConnector(activated: true);
         };
         if (Content is not FrameworkElement || Root is null || ContentFrame is null || AppTitleBar is null)
@@ -216,8 +217,9 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         };
         accelerator.Invoked += (_, args) =>
         {
-            if (textFocus.OwnsComposition) return;
-            if (editor is { } page && !ShowingHome && FocusInPane() && !InputState.IsTextFocus(FocusManager.GetFocusedElement(Root.XamlRoot))
+            if (textFocus.OwnsComposition || FocusInDialog()) return;
+            var fromAnywhere = ShortcutPolicy.ChatFromAnywhere(gesture);
+            if (editor is { } page && !ShowingHome && (fromAnywhere || FocusInPane() && !InputState.IsTextFocus(FocusManager.GetFocusedElement(Root.XamlRoot)))
                 && page.InvokeFromPane(gesture)) args.Handled = true;
         };
         return accelerator;
@@ -982,7 +984,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void PaneToggleRequested(TitleBar sender, object args) => ToggleExplorer();
     private void RootSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        if (args.NewSize.Width < 1000 && args.PreviousSize.Width >= 1000) Nav.IsPaneOpen = false;
+        if (!chatOverlay && args.NewSize.Width < 1000 && args.PreviousSize.Width >= 1000) Nav.IsPaneOpen = false;
         if (Workspace.ActualHeight > 0) Palette.MaxHeight = Math.Max(120, Workspace.ActualHeight - 32);
     }
     private void SettingsClicked(object sender, RoutedEventArgs args) => App.OpenSettings();

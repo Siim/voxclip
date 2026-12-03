@@ -1,0 +1,86 @@
+<UserControl
+    x:Class="VoxClip.App.Controls.AgentChatView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+        <DropDownButton x:Name="ChatSteps" Grid.Row="0" Margin="12,0,12,4" HorizontalAlignment="Right" Content="Steps">
+            <DropDownButton.Flyout>
+                <MenuFlyout>
+                    <RadioMenuFlyoutItem x:Name="ShowStepsItem" Text="Show" GroupName="ChatSteps" Click="StepsClicked" />
+                    <RadioMenuFlyoutItem x:Name="FoldStepsItem" Text="Hide successful" GroupName="ChatSteps" Click="StepsClicked" />
+                    <RadioMenuFlyoutItem x:Name="HideStepsItem" Text="Hide" GroupName="ChatSteps" Click="StepsClicked" />
+                </MenuFlyout>
+            </DropDownButton.Flyout>
+        </DropDownButton>
+        <ScrollViewer Grid.Row="1" x:Name="ThreadScroll" Padding="12,4,12,16"
+                      HorizontalScrollMode="Disabled" AutomationProperties.Name="Chat thread">
+            <ItemsRepeater x:Name="ThreadRows" ItemsSource="{x:Bind ThreadItems}">
+                <ItemsRepeater.Layout>
+                    <StackLayout Spacing="12" />
+                </ItemsRepeater.Layout>
+                <ItemsRepeater.ItemTemplate>
+                    <DataTemplate>
+                        <StackPanel Spacing="6" DataContextChanged="ThreadItemChanged" />
+                    </DataTemplate>
+                </ItemsRepeater.ItemTemplate>
+            </ItemsRepeater>
+        </ScrollViewer>
+        <StackPanel Grid.Row="2" Margin="12,4,12,8" Spacing="5">
+            <ScrollViewer x:Name="MentionsScroll" MaxHeight="100" HorizontalScrollMode="Disabled" Visibility="Collapsed"
+                          AutomationProperties.Name="Chat attachments to choose from">
+                <StackPanel x:Name="MentionOptions" Spacing="4" />
+            </ScrollViewer>
+            <ScrollViewer x:Name="AttachmentsScroll" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollMode="Disabled" Visibility="Collapsed" AutomationProperties.Name="Attached context">
+                <StackPanel x:Name="ContextChips" Orientation="Horizontal" Spacing="4" />
+            </ScrollViewer>
+            <Grid ColumnSpacing="5">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBox x:Name="Composer" AcceptsReturn="True" TextWrapping="Wrap" MaxHeight="142"
+                         ScrollViewer.VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Chat composer"
+                         AutomationProperties.AutomationId="Chat.Composer" AutomationProperties.AcceleratorKey="Ctrl+L" />
+                <Button x:Name="StopButton" Grid.Column="1" Content="Stop" VerticalAlignment="Top" Visibility="Collapsed"
+                        AutomationProperties.AutomationId="Chat.Stop" />
+                <Button x:Name="SendButton" Grid.Column="2" Content="Send" VerticalAlignment="Top" AutomationProperties.AutomationId="Chat.Send" />
+            </Grid>
+            <TextBlock x:Name="ComposerReason" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed" />
+            <StackPanel x:Name="ComposerFixes" Spacing="4" Visibility="Collapsed" />
+            <StackPanel x:Name="KeyApproval" Spacing="5" Visibility="Collapsed">
+                <TextBlock Text="Use your API key for this thread?" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+                <TextBlock x:Name="ApprovalDetails" TextWrapping="Wrap" FontSize="12" />
+                <StackPanel Orientation="Horizontal" Spacing="5">
+                    <Button x:Name="AllowKey" Content="Allow for This Thread" AutomationProperties.AutomationId="Chat.AllowForThread" />
+                    <Button x:Name="DeclineKey" Content="Not Now" AutomationProperties.AutomationId="Chat.DeclineKey" />
+                </StackPanel>
+            </StackPanel>
+            <TextBlock x:Name="ProgressLine" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed" />
+            <Grid ColumnSpacing="5">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Button x:Name="ModeButton" AutomationProperties.AutomationId="Chat.Mode"
+                        AutomationProperties.AcceleratorKey="Ctrl+Shift+M" />
+                <Button x:Name="AgentButton" Grid.Column="1" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="Chat.Agent" />
+            </Grid>
+            <TextBlock x:Name="CapLine" FontSize="12" Visibility="Collapsed" />
+            <TextBlock x:Name="OptionReason" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed" />
+            <StackPanel x:Name="ModeOptions" Spacing="4" Visibility="Collapsed" AutomationProperties.Name="Chat modes">
+                <Button x:Name="ProposeMode" AutomationProperties.AutomationId="Chat.Mode.Propose" />
+                <Button x:Name="ClaudeMode" AutomationProperties.AutomationId="Chat.Mode.Claude" />
+            </StackPanel>
+            <ScrollViewer x:Name="AgentsScroll" MaxHeight="140" HorizontalScrollMode="Disabled" Visibility="Collapsed" AutomationProperties.Name="Chat agents">
+                <StackPanel x:Name="AgentOptions" Spacing="4" />
+            </ScrollViewer>
+        </StackPanel>
+    </Grid>
+</UserControl>

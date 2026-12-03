@@ -1,0 +1,380 @@
+using System.Globalization;
+using CommunityToolkit.Mvvm.ComponentModel;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
+using Status = VoxClip.Core.Services.LLM.AgentChatSession.SessionStatus;
+
+namespace VoxClip.App.ViewModels;
+
+internal enum AgentChatSteps { Show, HideSuccessful, Hide }
+
+internal sealed record AgentChatNotice(string Text, string? Action = null);
+internal sealed record AgentChatOfferRow(AgentOffer Offer, string Label, string? Reason, decimal? TopUpUSD = null)
+{
+    internal string? TopUpLabel => TopUpUSD is { } amount ? $"Continue · ${amount.ToString("0.00", CultureInfo.InvariantCulture)}" : null;
+}
+internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collapsed, IReadOnlyList<AgentStep> VisibleSteps,
+    IReadOnlyList<AgentStep> FoldedSteps, string? FoldedStepsLabel, IReadOnlyList<AgentChatOfferRow> Offers,
+    string? EditReason, string? PlaybackReason, bool ShowBulkActions, IReadOnlyList<AgentChatViewModel.ReviewUndo> UndoActions,
+    IReadOnlyList<string?> HandUndoReasons)
+{
+    internal bool SameCard(AgentChatTurnRow other) => Turn == other.Turn && Number == other.Number && Collapsed == other.Collapsed &&
+        FoldedStepsLabel == other.FoldedStepsLabel && VisibleSteps.SequenceEqual(other.VisibleSteps) && FoldedSteps.SequenceEqual(other.FoldedSteps) &&
+        Offers.SequenceEqual(other.Offers) && EditReason == other.EditReason && PlaybackReason == other.PlaybackReason &&
+        ShowBulkActions == other.ShowBulkActions && HandUndoReasons.SequenceEqual(other.HandUndoReasons) && UndoActions.Count == other.UndoActions.Count &&
+        UndoActions.Zip(other.UndoActions).All(pair => pair.First.Matches(pair.Second));
+
+    internal string Title => $"Turn {Number} · {(Turn.Summary.Length == 0 ? "Working…" : Turn.Summary)}";
+    internal string? TurnPlaybackReason => AgentChatViewModel.FirstAppliedChange(Turn) is null ? "No applied changes remain." : PlaybackReason;
+    internal string State => Turn.State switch
+    {
+        AgentTurnState.Partial => "partly undone",
+        AgentTurnState.Stopped when Turn.IsPending => "pending",
+        _ => Turn.State.ToString().ToLowerInvariant(),
+    };
+
+    internal string Agent => Turn.Connector is "codex" or "openai" ? "Codex" : "Claude";
+}
+
+internal sealed partial class AgentChatViewModel : ObservableObject
+{
+    private readonly Func<Project> project;
+    private readonly Func<Project, string, bool> replaceProject;
+    private readonly Func<string?> editReason;
+    private readonly Func<string?> sendReason;
+    private readonly Func<AgentOffer, string?> offerReason;
+    private readonly Func<AgentOffer, CancellationToken, Task>? openOffer;
+    private readonly Func<AgentSuggestions.Transcription?> transcribing;
+    private readonly Func<int> duration;
+    private readonly Func<(decimal Left, decimal Cap)?> cap;
+    private readonly Func<decimal, bool>? approveTopUp;
+    private AgentChatSession? session;
+    private long editRevision;
+    private Project? presentedProject;
+    private AgentRequest? lastRequest;
+    private AgentChatNotice? localNotice;
+    private AgentChatSteps steps = AgentChatSteps.HideSuccessful;
+    private bool buying;
+    private bool purchasing;
+
+    internal AgentChatViewModel(Func<Project> project, Func<Project, string, bool> replaceProject,
+        Func<string?>? editReason = null, Func<AgentOffer, string?>? offerReason = null,
+        Func<AgentOffer, CancellationToken, Task>? openOffer = null, Func<int>? duration = null,
+        Func<AgentSuggestions.Transcription?>? transcribing = null, Func<(decimal Left, decimal Cap)?>? cap = null,
+        Func<string?>? sendReason = null, Func<decimal, bool>? approveTopUp = null)
+    {
+        this.project = project;
+        this.replaceProject = replaceProject;
+        this.editReason = editReason ?? (() => null);
+        this.sendReason = sendReason ?? this.editReason;
+        this.offerReason = offerReason ?? (_ => null);
+        this.openOffer = openOffer;
+        this.duration = duration ?? (() => 0);
+        this.transcribing = transcribing ?? (() => null);
+        this.cap = cap ?? (() => null);
+        this.approveTopUp = approveTopUp;
+        Refresh();
+    }
+
+    internal AgentChatSteps Steps
+    {
+        get => steps;
+        set { if (SetProperty(ref steps, value)) Refresh(); }
+    }
+
+    internal AgentChatSession? Session => session;
+    internal IReadOnlyList<AgentChatTurnRow> Turns { get; private set; } = [];
+    internal IReadOnlyList<AgentSuggestions.Chip> Chips { get; private set; } = [];
+    internal AgentChatNotice? Notice { get; private set; }
+    internal AgentChatSession.Question? Question => (session?.Status as Status.Waiting)?.Question;
+    internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
+    internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
+    internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null && Question is null;
+    internal string? EditReason => editReason() ?? (IsRunning ? "Stop the running turn to change this proposal." : null);
+    internal string? SendReason => sendReason() ?? (session?.Status switch
+    {
+        Status.ApprovalRequired => "Approve this key for the thread to send.",
+        Status.Unavailable unavailable => ConnectorReason(unavailable.Availability, Provider),
+        _ => null,
+    });
+    internal event EventHandler? Changed;
+
+    internal void AttachSession(AgentChatSession next)
+    {
+        if (session is not null) session.OnChange = null;
+        session = next;
+        editRevision = next.EditRevision;
+        session.UpdateProject(project());
+        session.OnChange = SessionChanged;
+        announcedStatus = null;
+        lastObservedTurn = next.Project.AgentThread?.Turns.LastOrDefault()?.Id;
+        foreach (var turn in project().AgentThread?.Turns ?? [])
+            foreach (var offer in turn.Offers) announcedOffers.Add((turn.Id, offer.Id));
+        Refresh();
+    }
+
+    internal void UpdateProject()
+    {
+        var current = project();
+        if (ReferenceEquals(current, presentedProject)) return;
+        session?.UpdateProject(current);
+        Refresh();
+    }
+
+    private void SessionChanged()
+    {
+        if (session is not { } current) return;
+        var next = current.Project;
+        if (next.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } turn && turn.Id != lastObservedTurn)
+        {
+            lastObservedTurn = turn.Id;
+            lastRequest = turn.Request;
+            stopRequested = false;
+        }
+        if (current.Status is Status.Stopped) stopRequested = false;
+        if (!ReferenceEquals(next, project()))
+        {
+            var incomingEdit = editRevision != current.EditRevision;
+            editRevision = current.EditRevision;
+            replaceProject(next, incomingEdit ? "Chat proposal" : "Chat update");
+            current.UpdateProject(project());
+        }
+        Refresh();
+        AnnounceSessionChange(current);
+    }
+
+    internal void Refresh()
+    {
+        var current = project();
+        var sameProject = ReferenceEquals(presentedProject, current);
+        RefreshReview(current);
+        presentedProject = current;
+        var turns = current.AgentThread?.Turns ?? [];
+        var previousRows = Turns.ToDictionary(row => row.Turn.Id);
+        var bulkTurnId = turns.Count(turn => turn.IsPending) > 1 ? turns.Last(turn => turn.IsPending).Id : null;
+        Turns = turns.Select((turn, index) =>
+        {
+            var previous = previousRows.GetValueOrDefault(turn.Id);
+            var next = Present(turn, index, turns.Count, turn.Id == bulkTurnId, sameProject ? previous : null);
+            return previous is not null && next.SameCard(previous) ? previous : next;
+        }).ToArray();
+        Chips = AgentSuggestions.Chips(new(current, duration(), Transcribing: transcribing(), Next: session?.Next));
+        Notice = localNotice ?? (session?.Status switch
+        {
+            Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue"),
+            Status.Stopped => new("Stopped. What Claude proposed is pending."),
+            Status.Failed failure => new(failure.Message.Replace("claude-code", "Claude Code", StringComparison.Ordinal)
+                .Replace("codex", "Codex", StringComparison.Ordinal), "Try Again"),
+            Status.ModelUnavailable failure => new($"{failure.Model} isn't available. Pick another in the agent menu. Your project and paid output are intact.", "AI Settings…"),
+            null when turns.LastOrDefault()?.State == AgentTurnState.Stopped => new("Stopped when VoxClip quit. What it proposed is still pending."),
+            _ => null,
+        });
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private AgentChatTurnRow Present(AgentTurn turn, int index, int count, bool showBulkActions, AgentChatTurnRow? sameProjectRow)
+    {
+        var displaySteps = Compact && steps == AgentChatSteps.Show ? AgentChatSteps.HideSuccessful : steps;
+        var visible = displaySteps == AgentChatSteps.Show ? turn.Steps : turn.Steps.Where(step => !step.Ok).ToArray();
+        var folded = displaySteps == AgentChatSteps.HideSuccessful ? turn.Steps.Where(step => step.Ok).ToArray() : [];
+        var label = folded.Length == 0 ? null : $"{folded.Length} {(folded.Length == 1 ? "step" : "steps")} · {folded.Sum(step => (long)step.Ms) / 1000d:0.#} s";
+        var collapsed = index < count - 1 && !turn.IsPending && turn.Steps.All(step => step.Ok) && turn.Offers.All(offer => offer.State != AgentOfferState.Offered);
+        var edit = EditReason;
+        var undo = sameProjectRow is not null && sameProjectRow.EditReason == edit ? sameProjectRow.UndoActions :
+            [UndoAction(turn.Id), .. turn.Changes.Select(change => change.State == AgentChangeState.Undone ? new ReviewUndo("Redo", edit) : UndoAction(turn.Id, change.Id))];
+        var handUndo = sameProjectRow is not null && sameProjectRow.EditReason == edit ? sameProjectRow.HandUndoReasons :
+            turn.Events.Select((item, eventIndex) => item.Kind == AgentEventKind.Hand ? HandUndoReason(turn.Id, eventIndex, item) : null).ToArray();
+        return new(turn, index + 1, collapsed, visible, folded, label, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo);
+    }
+
+    private AgentChatOfferRow PresentOffer(AgentOffer offer)
+    {
+        if (!decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quote))
+            return new(offer, offer.Label, "The price couldn't be read. Ask Chat for a new offer.");
+        var budget = cap();
+        var label = $"{offer.Label} · {Dollars(quote)}" + (budget is { } funds ? $" · {Dollars(funds.Left)} left" : "");
+        var reason = offer.State != AgentOfferState.Offered ? offer.State.ToString() :
+            EditReason ?? (buying || purchasing ? "Finish the current offer first." : null) ??
+            (offer.Target is not { } target || !project().Edits.Clips.Any(clip => clip.Id == target) ? "The clip for this offer isn't here anymore." : null) ??
+            (openOffer is null ? "This purchase isn't available here." : offerReason(offer));
+        if (reason is null && budget is { } available && quote > available.Left)
+            return new(offer, label, $"{Dollars(available.Left)} is left of this video's {Dollars(available.Cap)} cap. The free track stays.",
+                approveTopUp is not null && available.Cap > 0 && CanTopUp() ? Math.Ceiling((quote - available.Left) * 100) / 100 : null);
+        return new(offer, label, reason);
+    }
+
+    internal async Task ContinueOfferAsync(AgentOffer offer, decimal amount, CancellationToken ct)
+    {
+        var current = FindOffer(offer.Id);
+        if (current != offer || PresentOffer(offer).TopUpUSD != amount) return;
+        if (approveTopUp?.Invoke(amount) == true) await BuyAsync(offer, ct);
+        else SetNotice("Finish the current paid step before approving more.");
+    }
+
+    private AgentOffer? FindOffer(string id) => project().AgentThread?.Turns.SelectMany(turn => turn.Offers)
+        .FirstOrDefault(candidate => candidate.Id == id);
+
+    internal static (int First, int Last, string Text)? VoiceOfferSelection(Project project, AgentOffer offer)
+    {
+        if (offer.Kind is not (AgentOfferKind.Revoice or AgentOfferKind.LipSync) || offer.Words is not { Count: > 0 } ids ||
+            project.Transcript?.Words is not { } words || project.Edits.Clips.FirstOrDefault(clip => clip.Id == offer.Target) is not { } clip)
+            return null;
+        var wanted = ids.ToHashSet(StringComparer.Ordinal);
+        var positions = Enumerable.Range(0, words.Count).Where(index => wanted.Contains(words[index].Id)).ToArray();
+        if (positions.Length != wanted.Count || clip.PlayPartIndices(words)?.Any(part => part.Start <= positions[0] && part.End >= positions[^1]) != true)
+            return null;
+        var passage = words.Skip(positions[0]).Take(positions[^1] - positions[0] + 1).Where(word => word.Kind == WordKind.Word).ToArray();
+        if (!wanted.SetEquals(passage.Select(word => word.Id))) return null;
+        return (positions[0], positions[^1], offer.Brief ?? string.Join(" ", passage.Select(word => word.Text)));
+    }
+
+    internal async Task BuyAsync(AgentOffer offer, CancellationToken ct = default)
+    {
+        var current = FindOffer(offer.Id);
+        if (current != offer || PresentOffer(offer).Reason is not null || openOffer is null) return;
+        buying = true;
+        localNotice = null;
+        Refresh();
+        try { await openOffer(current, ct); }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception) { localNotice = new("Couldn't open the offer. Your project and paid output are intact."); }
+        finally { buying = false; Refresh(); }
+    }
+
+    internal async Task<bool> PurchaseOfferAsync(AgentOffer offer, decimal approved,
+        Func<CancellationToken, Task<AgentOffers.Receipt?>> purchase, CancellationToken ct, Action<decimal>? charge = null,
+        bool useRewriteBatchPrice = false)
+    {
+        var snapshot = project();
+        if (purchasing || ct.IsCancellationRequested || EditReason is not null ||
+            FindOffer(offer.Id) != offer || offer.State != AgentOfferState.Offered ||
+            !snapshot.Edits.Clips.Any(clip => clip.Id == offer.Target) || snapshot.AgentThread is null) return false;
+        var requiresExactQuote = !useRewriteBatchPrice || offer.Kind is not (AgentOfferKind.Revoice or AgentOfferKind.LipSync);
+        if (approved < 0 || cap() is not { } budget || approved > budget.Left ||
+            (requiresExactQuote && (!decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quote) || approved > quote)))
+        {
+            SetNotice("The price or remaining cap changed. Nothing was bought.");
+            return false;
+        }
+
+        purchasing = true;
+        Refresh();
+        try
+        {
+            if (await purchase(ct) is not { } receipt) return false;
+            var live = project();
+            if (live.Id != snapshot.Id || live.AgentThread?.Id != snapshot.AgentThread.Id) return false;
+            var next = AgentOffers.RecordPurchase(live, offer, receipt, DateTimeOffset.UtcNow);
+            if (ReferenceEquals(live, next) || !replaceProject(next, "Chat purchase")) return false;
+            charge?.Invoke(receipt.ChargeUSD);
+            return true;
+        }
+        finally { purchasing = false; Refresh(); }
+    }
+
+    internal void SetNotice(string? text, string? action = null)
+    {
+        localNotice = text is null ? null : new(text, action);
+        Refresh();
+    }
+
+    internal Task SendAsync(string text, CancellationToken ct = default) => SendAsync(new AgentRequest(text, []), ct: ct);
+
+    internal Task SendAsync(AgentRequest request, bool steer = false, CancellationToken ct = default)
+    {
+        if (session is not { } current || SendReason is not null || string.IsNullOrWhiteSpace(request.Text)) return Task.CompletedTask;
+        request = request with { Text = request.Text.Trim() };
+        localNotice = null;
+        if (dispatching)
+        {
+            if (!IsRunning) return Task.CompletedTask;
+            Announced?.Invoke(this, new("Message queued.", "chat.message"));
+            return steer ? current.SteerAsync(request, ct) : current.SendAsync(request, ct);
+        }
+        lastRequest = request;
+        return DispatchAsync(() => current.SendAsync(request, ct));
+    }
+
+    internal Task RetryAsync(CancellationToken ct) => SendReason is null && session is { } active && lastRequest is { } request
+        ? DispatchAsync(() => active.SendAsync(request, ct)) : Task.CompletedTask;
+    internal Task ContinueAsync(CancellationToken ct) => SendReason is null && session is { } active
+        ? DispatchAsync(() => active.ResumeAsync(ct: ct)) : Task.CompletedTask;
+    internal Task RespondAsync(AgentChatApproval approval, bool allow, CancellationToken ct) =>
+        session is { } active ? DispatchAsync(() => active.RespondAsync(approval, allow, ct)) : Task.CompletedTask;
+
+    internal void Keep(string turnId) => Edit("Keep turn", current => AgentTurns.Keep(current, turnId));
+    internal void KeepAll() => Edit("Keep all turns", AgentTurns.KeepAll);
+    internal void Undo(string turnId, string? changeId = null, bool confirmed = false) => Edit("Undo turn change",
+        current => AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turnId, changeId), confirmed));
+    internal void Redo(string turnId, string changeId) => Edit("Redo turn change", current => AgentTurns.Redo(current, turnId, changeId));
+
+    internal void UndoHandEdit(string turnId, int eventIndex, AgentEvent item) => Edit($"Undo {item.UndoName}",
+        current => AgentTurns.UndoHandEdit(current, turnId, eventIndex, item));
+
+    internal string? HandUndoReason(string turnId, int eventIndex, AgentEvent item)
+    {
+        if (EditReason is { } reason) return reason;
+        try { _ = AgentTurns.UndoHandEdit(project(), turnId, eventIndex, item); return null; }
+        catch (AgentTurnException error) { return UndoReason(error); }
+    }
+
+    internal void UndoAll() => Edit("Undo all turns", current =>
+    {
+        foreach (var turn in (current.AgentThread?.Turns ?? []).Reverse())
+        {
+            if (!turn.IsPending) continue;
+            var live = current.AgentThread!.Turns.First(item => item.Id == turn.Id);
+            if (live.IsPending) current = AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turn.Id));
+        }
+        return current;
+    });
+
+    internal sealed record ReviewUndo(string Label, string? Reason, AgentTurns.UndoPlan? Plan = null)
+    {
+        internal bool Matches(ReviewUndo other) => Label == other.Label && Reason == other.Reason &&
+            (Plan is null ? other.Plan is null : other.Plan is not null && Plan.Matches(other.Plan));
+
+        internal bool Confirmed => Plan?.RequiresConfirmation == true;
+        internal string? Explanation => !Confirmed ? null : "Also restores: " + string.Join("; ", Plan!.Dependants.Select(item =>
+            string.Join(" · ", new[] { item.UndoName, item.Target }.OfType<string>())).Concat(Plan.ConflictingPaths.Select(path =>
+            "Later edit to " + path.TrimStart('/').Replace("[id=", " · ").Replace("]", "").Replace("/", " › "))).Distinct());
+    }
+
+    internal ReviewUndo UndoAction(string turnId, string? changeId = null)
+    {
+        var label = changeId is null ? "Undo" : "✕";
+        if (EditReason is { } idleReason) return new(label, idleReason);
+        try
+        {
+            var plan = AgentTurns.PlanUndo(project(), turnId, changeId);
+            return new(plan.RequiresConfirmation ? "Undo Both" : label, null, plan);
+        }
+        catch (AgentTurnException error) { return new(label, UndoReason(error)); }
+    }
+
+    private void Edit(string name, Func<Project, Project> edit)
+    {
+        if (EditReason is not null) return;
+        try
+        {
+            var current = project();
+            var next = edit(current);
+            if (!ReferenceEquals(next, current) && replaceProject(next, name)) session?.UpdateProject(project());
+            localNotice = null;
+        }
+        catch (AgentTurnException error) { localNotice = new(UndoReason(error)); }
+        Refresh();
+    }
+
+    private static string UndoReason(AgentTurnException error) => error.Error switch
+    {
+        AgentTurnError.Unavailable => AgentTurns.PrunedReason,
+        AgentTurnError.ConfirmationRequired or AgentTurnError.Conflict => "A later edit changed the same part of the project. Review the affected change before undoing it.",
+        AgentTurnError.StalePlan => "The affected changes have changed. Review them again before undoing.",
+        _ => "This chat change can't be undone. Your edits are safe.",
+    };
+
+    private static string Dollars(decimal amount) => "$" + amount.ToString("0.00", CultureInfo.InvariantCulture);
+
+}

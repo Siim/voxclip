@@ -14,7 +14,7 @@ public sealed partial class AgentChatSession
     public abstract record SessionStatus
     {
         public sealed record Idle : SessionStatus;
-        public sealed record Running(string Progress) : SessionStatus;
+        public sealed record Running(string Progress, int Step = 1) : SessionStatus;
         public sealed record Finished : SessionStatus;
         public sealed record Stopped : SessionStatus;
         public sealed record Budget(int Steps) : SessionStatus;
@@ -28,6 +28,7 @@ public sealed partial class AgentChatSession
     public sealed record Context(string? ClipId = null, double? Playhead = null, IReadOnlyList<AgentContext>? Selection = null, decimal? CapLeft = null);
 
     public ClipProject Project { get; private set; }
+    public long EditRevision { get; private set; }
     public SessionStatus Status { get; private set; } = new SessionStatus.Idle();
     public IReadOnlyList<string> Next { get; private set; } = [];
     public Context LiveContext { get; set; }
@@ -49,7 +50,7 @@ public sealed partial class AgentChatSession
     private readonly AgentChatPrompt prompt;
     private readonly (decimal Minimum, decimal Maximum)? estimatedUSD;
     private readonly HashSet<string> keyApprovedThreads = [];
-    private readonly Queue<AgentRequest> queue = [];
+    private Queue<AgentRequest> queue = [];
     private readonly List<AgentRequest> steering = [];
     private bool active;
     private bool stopping;
@@ -187,7 +188,6 @@ public sealed partial class AgentChatSession
                 var turn = new AgentTurn($"t{ordinal}", AgentTurnKind.Agent, now(), request, LlmCatalog.WireId(connector.Id), model, "", [],
                     AgentTurnState.Running, [], [], []);
                 await ExecuteAsync(new(turn), ct);
-                steering.Clear();
             }
         }
         finally { active = false; }
@@ -207,7 +207,7 @@ public sealed partial class AgentChatSession
                 if (index > 0 && await PreflightAsync(ct) is { } blocker) { Finish(run, blocker, resumable: true); return; }
                 foreach (var addition in steering) run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
                 steering.Clear();
-                SetStatus(new SessionStatus.Running(run.Turn.Summary));
+                SetStatus(new SessionStatus.Running(run.Turn.Summary, index + 1));
                 var snapshot = Project;
                 var request = await MakeRequestAsync(run, ct);
                 if (stopping || ct.IsCancellationRequested) break;
@@ -229,7 +229,7 @@ public sealed partial class AgentChatSession
                 index++;
                 run.Feedback = null;
                 run.Turn = run.Turn with { Summary = reply.Say };
-                if (!reply.Done) SetStatus(new SessionStatus.Running(reply.Say));
+                if (!reply.Done) SetStatus(new SessionStatus.Running(reply.Say, index));
                 var stale = !ProposalInputsMatch(snapshot, Project);
                 foreach (var call in reply.Calls)
                 {
@@ -282,6 +282,11 @@ public sealed partial class AgentChatSession
             var outcome = stopping || ct.IsCancellationRequested ? new SessionStatus.Stopped() : Failure(error);
             try { Finish(run, outcome, resumable: outcome is not SessionStatus.Stopped); }
             catch (Exception) { SetStatus(new SessionStatus.Failed("Couldn't save the chat turn. The project and paid output are intact.")); }
+        }
+        finally
+        {
+            if (steering.Count > 0) queue = new(steering.Concat(queue));
+            steering.Clear();
         }
     }
 
@@ -344,7 +349,9 @@ public sealed partial class AgentChatSession
             var offers = current.Offers.ToDictionary(offer => offer.Id);
             turn = turn with { Events = current.Events, Offers = turn.Offers.Select(offer => offers.GetValueOrDefault(offer.Id) ?? offer).ToArray() };
         }
+        var recordsEdit = basis != Project;
         Project = AgentTurns.Record(turn, basis with { AgentThread = thread }, thread.Id);
+        if (recordsEdit) EditRevision++;
         OnChange?.Invoke();
     }
 

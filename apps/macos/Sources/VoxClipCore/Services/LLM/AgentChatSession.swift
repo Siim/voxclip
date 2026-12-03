@@ -164,11 +164,14 @@ import Foundation
             let ordinal = (turns.compactMap { Int($0.id.dropFirst()) }.max() ?? 0) + 1
             let turn = AgentTurn(id: "t\(ordinal)", createdAt: now(), request: request, connector: connector.id.rawValue, model: model)
             await execute(Run(turn: turn))
-            steering.removeAll()
         }
     }
 
     private func execute(_ initial: Run) async {
+        defer {
+            if !steering.isEmpty { queue.insert(contentsOf: steering, at: 0) }
+            steering.removeAll()
+        }
         var run = initial
         next = []
         do {

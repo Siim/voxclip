@@ -125,7 +125,12 @@ public sealed partial class EditorPage
     private void OpenMakeItFromClipBar()
     {
         if (ViewModel.State?.ActiveClipId is not { } active) return;
-        if (ViewModel.MakeIt.Run(active) is { Running: false }) { ViewModel.MakeIt.ShownClipId = active; ShowMakeItPanel(); return; }
+        if (ViewModel.MakeIt.Run(active) is { Running: false })
+        {
+            ViewModel.MakeIt.ShownClipId = active;
+            ShowMakeItPanel(reveal: true);
+            return;
+        }
         MakeItPostable(active);
     }
 
@@ -140,15 +145,23 @@ public sealed partial class EditorPage
     /// <summary>"✦ Make top 3 postable" under Suggested.</summary>
     internal bool MakeTopPostable() => ShellReady && ViewModel.MakeTopPostable();
 
-    private void ShowMakeItPanel()
+    private void ShowMakeItPanel(bool reveal = false)
     {
-        if (makeItPanel is not null) return;
-        var panel = new MakeItPanel(ViewModel);
-        panel.Dismissed += (_, _) => { if (ReferenceEquals(makeItPanel, panel)) makeItPanel = null; };
-        if (!Controls.RightColumn.TryShow(ViewModel, panel)) return;
-        makeItPanel = panel;
+        if (makeItPanel is null)
+        {
+            var panel = new MakeItPanel(ViewModel);
+            panel.Dismissed += (_, _) => { if (ReferenceEquals(makeItPanel, panel)) makeItPanel = null; };
+            if (!Controls.RightColumn.TryShow(ViewModel, panel)) return;
+            makeItPanel = panel;
+        }
+        else if (!reveal) return;
         SetViewerVisible(true);
         SizeStage();
+        if (reveal)
+        {
+            makeItPanel.RefreshReview();
+            Controls.RightColumn.RevealJob(ViewModel, makeItPanel);
+        }
     }
 
     private async Task PlayMakeItAsync(double time)
@@ -345,8 +358,11 @@ public sealed partial class EditorPage
             return new(new MakeItRewriteResult.NeedsYou("Allow ElevenLabs in Rewrite to voice this fix. Nothing was sent."));
         if (rewrite is { IsOpen: true, HoldsPaidWork: true })
             return new(new MakeItRewriteResult.NeedsYou("Finish the open Rewrite first; its paid takes are kept."));
-        var driver = new MakeItRewriteDriver(ViewModel, request, OpenMakeItRewriteAsync, ReadMakeItVoiceCapAsync, session => makeItSessions[(request.First, request.Last)] = session);
-        return await driver.RunAsync(ct);
+        RewriteSession? open = null;
+        var driver = new MakeItRewriteDriver(ViewModel, request, async plan => open = await OpenMakeItRewriteAsync(plan),
+            ReadMakeItVoiceCapAsync, session => makeItSessions[(request.First, request.Last)] = session);
+        try { return await driver.RunAsync(ct); }
+        finally { if (open is not null) open.PostablePurchaseSaved = null; }
     }
 
     /// <summary>Rewrite's own session on the planned words, with the page's take windows and no AI connector: the planner's words are
@@ -359,6 +375,7 @@ public sealed partial class EditorPage
         var envelope = !demo && media is not null ? await App.Services.Waveform.GetEnvelopeAsync(media, project.Media.Source.ContentKey, lifetime.Token) : null;
         if (disposed || ViewModel.IsLeaving) return null;
         var session = new RewriteSession(ViewModel, request.First, request.Last, envelope, null, prices: VoiceLabPrices.Load(), forClipId: request.ClipId);
+        session.PostablePurchaseSaved = request.PurchaseSaved;
         if (!demo) session.ConfigureSavedProposal(Path.Combine(App.Services.Data.Root, "VoiceLab"), restore: false);
         ConfigureRewriteGeneration(session);
         return session;

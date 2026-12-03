@@ -6,6 +6,9 @@ namespace VoxClip.App.ViewModels;
 /// Sizes come in from the page's tokens.</summary>
 public static class EditorLayout
 {
+    internal static (bool Overlay, bool Compact, double Width) ChatLayout(double windowWidth) =>
+        (windowWidth < 1200, windowWidth < 1040, windowWidth < 1200 ? 360 : 380);
+
     public static bool StackMeasuredRow(double availableWidth, double leadingWidth, double trailingWidth, double gap) =>
         leadingWidth > 0 && leadingWidth + trailingWidth + gap > availableWidth;
 

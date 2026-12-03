@@ -10,6 +10,45 @@ namespace VoxClip.Ui.Tests;
 public sealed class AccessibilityMonitorTests
 {
     [Fact]
+    public void PendingCorrectionNamesItsAgentAndSeeksTheAffectedWord()
+    {
+        var editor = ClipSemanticsTests.RecordingStory();
+        var basis = editor.Project;
+        var word = editor.Words[^1];
+        var corrected = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string>(basis.Edits.Corrections) { [word.Id] = "amended" } } };
+        var change = AgentTurns.Change(basis, corrected, "spelling", "Spelling", "Correct spelling")!;
+        var turn = new AgentTurn("turn", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Correct spelling", []), "codex", "fixture", "Spelling", [], AgentTurnState.Pending, [change], [], []);
+        var project = AgentTurns.Record(turn, corrected, "thread");
+        var entry = Assert.Single(AgentProposalChange.Pending(project));
+        Assert.Equal("Spelling, pending, from Codex", entry.Hint);
+        Assert.Equal(word.Start, entry.FirstSpeechSource(editor.State));
+        Assert.Equal("Codex", AgentProposalChange.Words(project)[word.Id].Agent);
+        Assert.Empty(AgentProposalChange.Words(AgentTurns.KeepAll(project)));
+    }
+
+    [Fact]
+    public void ChatAnnouncesTheCurrentModeAndContextChangesOnlyWhenTheyHappen()
+    {
+        var project = ClipSemanticsTests.RecordingStory().Project;
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var announcements = new List<AgentChatAnnouncement>();
+        chat.Announced += (_, announcement) => announcements.Add(announcement);
+        var context = new AgentContext(AgentContextKind.LaneItem, ItemId: "music-1", ItemKind: "music");
+
+        Assert.True(chat.SetMode(AgentMode.Claude));
+        chat.AttachSelection([context], adding: true);
+        chat.AttachSelection([context], adding: true);
+        chat.Refresh();
+        chat.Remove(context);
+        var mention = new AgentContext(AgentContextKind.Panel, Panel: "music");
+        chat.Attach(mention);
+        chat.Attach(mention);
+
+        Assert.Equal(new AgentChatAnnouncement[] { new("Mode: Claude does it all.", "chat.mode"), new("Attached: Music.", "chat.context"),
+            new("Removed Music.", "chat.context"), new("Attached: Music.", "chat.context") }, announcements);
+    }
+
+    [Fact]
     public void NarratorHearsTheVersionCountAndTheResultsOfLineEdits()
     {
         var model = ClipSemanticsTests.RecordingReference();

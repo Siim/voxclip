@@ -374,10 +374,13 @@ public static class MusicAssetStore
     {
         if (!double.IsFinite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 1800)
             throw new VoxClipException(VoxClipErrorCode.DecodeFailed, "The music file is longer than 30 minutes or has no length.");
-        return new("music-" + stored.Sha256[..12], clipId, new(stored.File, stored.Sha256, durationSeconds), candidate.Source, candidate.Title, candidate.Creator,
+        return new(Id(stored.Sha256), clipId, new(stored.File, stored.Sha256, durationSeconds), candidate.Source, candidate.Title, candidate.Creator,
             candidate.License, candidate.Attribution, candidate.SourceUrl, candidate.Source == MusicSource.Generated ? candidate.Prompt : null,
             -20, true, 0.5, 1.5, 0);
     }
+
+    /// <summary>The project asset ID of a stored music file.</summary>
+    public static string Id(string sha256) => "music-" + sha256[..12];
 }
 
 /// <summary>Claude's best three across sources for one brief (music.md §3.4), the twin of Mac MusicSuggestionService: one free library

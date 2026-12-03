@@ -43,8 +43,12 @@ for path in sorted(app.rglob('*.xaml')):
     cls = root.get('{%s}Class' % XAML)
     if not cls:
         continue
-    code = sources.get(path.with_suffix('.xaml.cs'), '')
-    page_members = members_of(cls.rsplit('.', 1)[1]) | set(re.findall(r'\b(\w+)\s*\(', code))
+    namespace, type_name = cls.rsplit('.', 1)
+    partial = re.compile(r'\bpartial\s+class\s+' + re.escape(type_name) + r'\b')
+    scope = re.compile(r'\bnamespace\s+' + re.escape(namespace) + r'\s*[;{]')
+    code = '\n'.join(text for source, text in sources.items() if source == path.with_suffix('.xaml.cs') or
+                     (partial.search(text) and scope.search(text)))
+    page_members = members_of(type_name) | set(re.findall(r'\b(\w+)\s*\(', code))
     # x:Name elements are fields of the page, so x:Bind paths may start at them.
     page_members |= {e.get('{%s}Name' % XAML) for e in root.iter() if e.get('{%s}Name' % XAML)}
 

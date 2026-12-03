@@ -1,9 +1,26 @@
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.VoiceLab;
+using VoxClip.Core.Services.LLM;
 
 namespace VoxClip.App.ViewModels;
 
 internal sealed partial class RewriteSession
 {
+    private (AgentOffer Offer, AgentChatViewModel Chat)? chatOffer;
+    private AgentOffers.Receipt? chatReceipt;
+    private decimal chatVoiceSpend;
+    internal bool HasChatOffer => chatOffer is not null;
+    internal bool ChatOfferApproved { get; private set; }
+    internal Action<string?, decimal>? PostablePurchaseSaved { get; set; }
+    internal void ConfigureChatOffer(AgentOffer offer, AgentChatViewModel chat) => chatOffer = (offer, chat);
+
+    internal void RecordChatVoiceCharge(string? asset, decimal amount)
+    {
+        chatVoiceSpend += amount;
+        if (chatReceipt is not null || asset is not null)
+            chatReceipt = new(chatReceipt?.AssetId ?? asset!, chatVoiceSpend);
+    }
+
     private readonly List<RewriteGeneration> generationWindows = [];
     /// <summary>ADR-R37: this Rewrite plan's generated speech and voice mismatches, shared by every phrase's take runs.</summary>
     internal VoxClip.Media.VoiceLab.VoiceLabVoiceCheckSession VoiceChecks { get; } = new();
@@ -322,6 +339,26 @@ internal sealed partial class RewriteSession
         Func<CancellationToken, Task<VoiceLabMonthlyCap?>> readCap)
     {
         if (!CanGenerateAll || PreparedBatch is not { } run) return;
+        if (chatOffer is not { } review)
+        {
+            await GenerateApprovedWindowsAsync(run, confirm, readCap);
+            return;
+        }
+        if (run.Estimate.Usd is not { } amount) return;
+        var ledger = Editor.ClaudeMode.Budget;
+        await review.Chat.PurchaseOfferAsync(review.Offer, amount, async _ =>
+        {
+            chatReceipt = null;
+            chatVoiceSpend = 0;
+            try { await GenerateApprovedWindowsAsync(run, confirm, readCap); }
+            finally { ChatOfferApproved = false; }
+            return chatReceipt;
+        }, lifetime.Token, ledger is null ? null : ledger.Charge, useRewriteBatchPrice: true);
+    }
+
+    private async Task GenerateApprovedWindowsAsync(VoiceLabTakeRunParts run, Func<object, string, Func<bool>, CancellationToken, Task<bool>> confirm,
+        Func<CancellationToken, Task<VoiceLabMonthlyCap?>> readCap)
+    {
         var identity = ReviewIdentity;
         var all = generationWindows.ToArray();
         var included = IncludedWindows.ToArray();
@@ -346,8 +383,9 @@ internal sealed partial class RewriteSession
             var copy = $"Generate up to {run.TakeCount} takes across {run.Windows.Count} passages. " +
                 (decision.Text.Length == 0 ? "No charge." : decision.Text);
             if (!await confirm(run, copy, Current, lifetime.Token) || !Current()) return;
+            ChatOfferApproved = HasChatOffer;
             // The approved price also covers automatic fixes up to max($0.10, the price) (voice-lab.md §8.2.2).
-            ArmAutoFix(run);
+            if (!HasChatOffer) ArmAutoFix(run);
             // ADR-R37: the run is one approval; its short takes are voice-checked together after its last phrase.
             if (windows.Any(window => window.PoolsShortTakes))
             {

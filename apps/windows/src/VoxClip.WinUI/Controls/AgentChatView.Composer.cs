@@ -1,0 +1,256 @@
+using System.Globalization;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Services.LLM;
+using VirtualKey = Windows.System.VirtualKey;
+
+namespace VoxClip.App.Controls;
+
+public sealed partial class AgentChatView
+{
+    private Func<IReadOnlyList<(string Label, Func<Task> Action)>> composerFixes = null!;
+    private Action<AgentMode> chooseMode = null!;
+    private Func<ConnectorId, Task> chooseAgent = null!;
+    private IReadOnlyList<AgentChatAgent> agents = [];
+    private (AgentContext Context, string Label)[] renderedChips = [];
+    private string[] renderedFixes = [];
+    private bool composingText;
+    private bool compositionJustEnded;
+
+    private void InitializeComposer(Func<IReadOnlyList<(string Label, Func<Task> Action)>> fixes, Action<AgentMode> mode, Func<ConnectorId, Task> agent)
+    {
+        composerFixes = fixes;
+        chooseMode = mode;
+        chooseAgent = agent;
+        Composer.TextCompositionStarted += (_, _) => { composingText = true; compositionJustEnded = false; };
+        Composer.TextCompositionEnded += (_, _) => { composingText = false; compositionJustEnded = true; };
+        Composer.KeyUp += (_, _) => compositionJustEnded = false;
+        Composer.LostFocus += (_, _) => { composingText = false; compositionJustEnded = false; };
+        Composer.TextChanged += (_, _) =>
+        {
+            model.Draft = Composer.Text;
+            RefreshDraftActions();
+            UpdateMentions();
+        };
+        Composer.PreviewKeyDown += ComposerKeyDown;
+        SendButton.Click += (_, _) => SubmitDraft(steer: false);
+        StopButton.Click += (_, _) => { FocusComposer(); model.Stop(); };
+        ModeButton.Click += (_, _) => ToggleModeOptions();
+        AgentButton.Click += (_, _) =>
+        {
+            var open = AgentsScroll.Visibility != Visibility.Visible;
+            ModeOptions.Visibility = Visibility.Collapsed;
+            AgentsScroll.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            if (open) RenderAgentOptions();
+        };
+        ProposeMode.Click += (_, _) => ChooseMode(AgentMode.Propose);
+        ClaudeMode.Click += (_, _) => ChooseMode(AgentMode.Claude);
+        AllowKey.Click += (_, _) => AnswerApproval(true);
+        DeclineKey.Click += (_, _) => AnswerApproval(false);
+    }
+
+    internal void SetAgents(IReadOnlyList<AgentChatAgent> available)
+    {
+        if (agents.SequenceEqual(available)) return;
+        agents = available;
+        if (AgentsScroll.Visibility == Visibility.Visible) RenderAgentOptions();
+    }
+
+    internal void FocusComposer() => DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+    {
+        if (!Composer.Focus(FocusState.Programmatic) &&
+            !(KeyApproval.Visibility == Visibility.Visible && DeclineKey.Focus(FocusState.Programmatic)))
+            ChatSteps.Focus(FocusState.Programmatic);
+    });
+
+    internal void FocusMode() => DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+    {
+        if (ModeButton.Focus(FocusState.Programmatic)) ToggleModeOptions();
+        else FocusComposer();
+    });
+
+    private void ComposerKeyDown(object sender, KeyRoutedEventArgs args)
+    {
+        if (composingText || compositionJustEnded) return;
+        var action = AgentChatViewModel.ComposerKey(args.Key.ToString(), InputState.Down(VirtualKey.Shift), InputState.Down(VirtualKey.Control),
+            InputState.Down(VirtualKey.Menu), Composer.Text.Length == 0, model.IsRunning);
+        if (action == AgentChatKey.None) return;
+        args.Handled = true;
+        if (args.KeyStatus.WasKeyDown) return;
+        if (action == AgentChatKey.Stop) model.Stop();
+        else SubmitDraft(action == AgentChatKey.Steer);
+    }
+
+    private void SubmitDraft(bool steer)
+    {
+        if (model.TakeDraft() is { } request)
+        {
+            _ = send(request, steer);
+            if (Composer.IsEnabled) FocusComposer();
+        }
+    }
+
+    private void AnswerApproval(bool allow)
+    {
+        if (model.Approval is not { } approval) return;
+        _ = respond(approval, allow);
+        FocusComposer();
+    }
+
+    private void RefreshComposer()
+    {
+        if (Composer.Text != model.Draft) Composer.Text = model.Draft;
+        var blocked = model.SendReason;
+        var approval = model.Approval;
+        var wasFocused = Composer.FocusState != FocusState.Unfocused || SendButton.FocusState != FocusState.Unfocused;
+        var showApproval = KeyApproval.Visibility != Visibility.Visible && approval is not null;
+        Composer.PlaceholderText = model.Placeholder;
+        SetAvailable(Composer, blocked);
+        RefreshDraftActions();
+        StopButton.Visibility = model.IsRunning ? Visibility.Visible : Visibility.Collapsed;
+        SetAvailable(StopButton, model.CanStop ? null : "Stopping at the next safe point.", "Stop at the next safe point");
+        SetLine(ProgressLine, model.ProgressLine);
+        SetLine(CapLine, model.CapLine);
+        SetLine(OptionReason, model.OptionReason);
+        SetAvailable(ModeButton, model.OptionReason);
+        SetAvailable(AgentButton, model.OptionReason);
+        if (model.OptionReason is not null)
+        {
+            ModeOptions.Visibility = Visibility.Collapsed;
+            AgentsScroll.Visibility = Visibility.Collapsed;
+        }
+        var mode = AgentChatViewModel.ModeTitle(model.Mode);
+        var provider = model.Provider;
+        SetButtonText(ModeButton, $"{mode} ▾", $"Mode: {mode}");
+        SetButtonText(AgentButton, provider is null ? "No agent chosen ▾" : $"{provider.Name} ▾ · {provider.Billing}", $"Agent: {provider?.Name ?? "No agent chosen"}{(provider is null ? "" : $", {provider.Billing}")}");
+        RefreshModeButtons();
+
+        KeyApproval.Visibility = approval is null ? Visibility.Collapsed : Visibility.Visible;
+        if (approval is not null)
+        {
+            ApprovalDetails.Text = approval.EstimatedUSD is { } estimate
+                ? $"{approval.Billing} · about {estimate.Minimum.ToString("$0.00", CultureInfo.InvariantCulture)}–{estimate.Maximum.ToString("0.00", CultureInfo.InvariantCulture)} a turn on {(approval.Model == "claude-sonnet-5-5" ? "Claude Sonnet 5.5" : approval.Model)}."
+                : $"{approval.Billing}. The cost per turn depends on the model and how much it reads and writes.";
+            if (showApproval && wasFocused) FocusComposer();
+        }
+        RefreshChips();
+        RefreshFixes(blocked is null || approval is not null ? [] : composerFixes());
+    }
+
+    private void RefreshDraftActions()
+    {
+        SetAvailable(SendButton, model.DraftReason);
+        SetButtonText(SendButton, model.IsRunning ? "Queue" : "Send", model.IsRunning ? "Queue message" : "Send message");
+        SetLine(ComposerReason, model.DraftReason);
+    }
+
+    private void RefreshFixes(IReadOnlyList<(string Label, Func<Task> Action)> fixes)
+    {
+        var labels = fixes.Select(fix => fix.Label).ToArray();
+        if (renderedFixes.SequenceEqual(labels)) return;
+        renderedFixes = labels;
+        ComposerFixes.Children.Clear();
+        foreach (var fix in fixes) ComposerFixes.Children.Add(ActionButton(fix.Label, null, () => _ = fix.Action()));
+        ComposerFixes.Visibility = fixes.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void RefreshChips()
+    {
+        var chips = model.Attachments.Select(context => (Context: context, Label: model.AttachmentLabel(context))).ToArray();
+        if (renderedChips.SequenceEqual(chips)) return;
+        renderedChips = chips;
+        ContextChips.Children.Clear();
+        foreach (var chip in chips)
+            ContextChips.Children.Add(ActionButton($"{chip.Label} ✕", null, () => { model.Remove(chip.Context); FocusComposer(); }, $"Remove {chip.Label}"));
+        AttachmentsScroll.Visibility = chips.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void UpdateMentions()
+    {
+        var draft = model.Draft;
+        var at = draft.LastIndexOf('@');
+        MentionOptions.Children.Clear();
+        if (at >= 0 && (at == 0 || char.IsWhiteSpace(draft[at - 1])) && draft[(at + 1)..] is { } query && !query.Contains('\n') && !query.Contains('\r'))
+        {
+            foreach (var item in model.Mentions().Where(item => item.Label.Contains(query, StringComparison.CurrentCultureIgnoreCase)).Take(8))
+                MentionOptions.Children.Add(ActionButton(item.Label, null, () =>
+                {
+                    model.Attach(item.Context);
+                    Composer.Text = draft[..at];
+                    Composer.SelectionStart = Composer.Text.Length;
+                    FocusComposer();
+                }, $"Attach {item.Label}"));
+        }
+        MentionsScroll.Visibility = MentionOptions.Children.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void ToggleModeOptions()
+    {
+        var open = ModeOptions.Visibility != Visibility.Visible;
+        AgentsScroll.Visibility = Visibility.Collapsed;
+        ModeOptions.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+        if (open)
+        {
+            var selected = model.Mode == AgentMode.Claude ? ClaudeMode : ProposeMode;
+            DispatcherQueue.TryEnqueue(() => selected.Focus(FocusState.Programmatic));
+        }
+    }
+
+    private void RefreshModeButtons()
+    {
+        void SetModeButton(Button button, AgentMode mode)
+        {
+            var title = AgentChatViewModel.ModeTitle(mode);
+            var selected = model.Mode == mode;
+            SetButtonText(button, selected ? $"✓ {title}" : title, selected ? $"{title}, selected" : title);
+        }
+        SetModeButton(ProposeMode, AgentMode.Propose);
+        SetModeButton(ClaudeMode, AgentMode.Claude);
+    }
+
+    private void ChooseMode(AgentMode mode)
+    {
+        chooseMode(mode);
+        ModeOptions.Visibility = Visibility.Collapsed;
+        ModeButton.Focus(FocusState.Programmatic);
+    }
+
+    private void RenderAgentOptions()
+    {
+        AgentOptions.Children.Clear();
+        foreach (var agent in agents)
+        {
+            var selected = model.Provider?.Id == agent.Id;
+            AgentOptions.Children.Add(ActionButton($"{(selected ? "✓ " : "")}{agent.Name} · {agent.Billing}", null, () =>
+            {
+                AgentsScroll.Visibility = Visibility.Collapsed;
+                _ = chooseAgent(agent.Id);
+                AgentButton.Focus(FocusState.Programmatic);
+            }, $"{agent.Name}, {agent.Billing}{(selected ? ", selected" : "")}"));
+        }
+    }
+
+    private static void SetAvailable(Control control, string? reason, string helpText = "")
+    {
+        control.IsEnabled = reason is null;
+        AutomationProperties.SetHelpText(control, reason ?? helpText);
+    }
+
+    private static void SetButtonText(Button button, string text, string name)
+    {
+        if (button.Content is TextBlock current && current.Text == text) return;
+        button.Content = Line(text);
+        AutomationProperties.SetName(button, name);
+    }
+
+    private static void SetLine(TextBlock line, string? text)
+    {
+        line.Text = text ?? "";
+        line.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+    }
+}

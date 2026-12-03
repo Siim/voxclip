@@ -1,0 +1,103 @@
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
+
+namespace VoxClip.App.ViewModels;
+
+internal sealed partial class AgentChatViewModel
+{
+    private (string Turn, string Change)? cursor;
+    private readonly Dictionary<string, string?> originalScopes = [];
+    private Project? beforeSource;
+    private Project? beforeProject;
+    internal bool ComparingBefore { get; private set; }
+    internal bool Compact { get; private set; }
+    internal AgentProposalChange[] ReviewChanges { get; private set; } = [];
+    internal int ReviewIndex => Array.FindIndex(ReviewChanges, entry => cursor == (entry.Turn.Id, entry.Change.Id)) is >= 0 and var index
+        ? index : Array.FindIndex(ReviewChanges, entry => entry.Turn.Id == ReviewChanges.LastOrDefault()?.Turn.Id);
+    internal event Action<AgentProposalChange, bool>? ReviewRequested;
+    internal Func<string?> PlaybackReason { get; set; } = () => null;
+
+    private void RefreshReview(Project next)
+    {
+        if (ReferenceEquals(presentedProject, next)) return;
+        var pending = (next.AgentThread?.Turns ?? []).Where(turn => turn.IsPending).Select(turn => turn.Id).ToHashSet();
+        foreach (var id in originalScopes.Keys.Where(id => !pending.Contains(id)).ToArray()) originalScopes.Remove(id);
+        foreach (var id in pending) originalScopes.TryAdd(id, presentedProject is null ? next.Edits.ActiveClipId : presentedProject.Edits.ActiveClipId);
+        ReviewChanges = AgentProposalChange.Pending(next).ToArray();
+        beforeSource = beforeProject = null;
+        if (pending.Count == 0) { ComparingBefore = false; cursor = null; }
+    }
+
+    internal bool SetLayout(bool visible, bool compact, bool viewerVisible)
+    {
+        var restorePreview = !viewerVisible && ComparingBefore;
+        if (Compact == (visible && compact) && !restorePreview) return false;
+        Compact = visible && compact;
+        if (restorePreview) SetBefore(false); else Refresh();
+        return restorePreview;
+    }
+
+    internal void StepReview(int offset)
+    {
+        var index = ReviewIndex + offset;
+        if (index >= 0 && index < ReviewChanges.Length) Review(ReviewChanges[index], false);
+    }
+
+    internal void Review(AgentProposalChange entry, bool play)
+    {
+        if (play && PlaybackReason() is not null) return;
+        cursor = (entry.Turn.Id, entry.Change.Id);
+        ReviewRequested?.Invoke(entry, play);
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal void PlayTurn(AgentTurn turn)
+    {
+        if (FirstAppliedChange(turn) is { } first) Review(new(turn, first), true);
+    }
+
+    internal static AgentChange? FirstAppliedChange(AgentTurn turn) => turn.Changes.FirstOrDefault(change => change.State == AgentChangeState.Applied);
+
+    internal void KeepPending()
+    {
+        if (PendingCount > 1) KeepAll();
+        else if (Turns.LastOrDefault(row => row.Turn.IsPending) is { } row) Keep(row.Turn.Id);
+    }
+
+    internal void UndoReviewed(AgentTurns.UndoPlan plan) => Edit("Undo turn", current => AgentTurns.Undo(current, plan, confirmed: true));
+
+    internal bool IsSelectedPreview(Project? loaded) => loaded is not null && (ComparingBefore
+        ? ReferenceEquals(loaded, beforeProject) && ReferenceEquals(project(), beforeSource)
+        : ReferenceEquals(loaded, project()));
+
+    internal Project PreviewProject()
+    {
+        var current = project();
+        if (!ComparingBefore) return current;
+        if (ReferenceEquals(current, beforeSource) && beforeProject is not null) return beforeProject;
+        var earlier = current;
+        var pending = (current.AgentThread?.Turns ?? []).Where(turn => turn.IsPending).ToArray();
+        foreach (var turn in pending.Reverse())
+            if (earlier.AgentThread!.Turns.First(item => item.Id == turn.Id).IsPending)
+                earlier = AgentTurns.Undo(earlier, AgentTurns.PlanUndo(earlier, turn.Id), confirmed: true);
+        bool Exists(string? id) => earlier.Edits.Clips.Any(clip => clip.Id == id);
+        var original = pending.Length > 0 && originalScopes.TryGetValue(pending[0].Id, out var saved) ? saved : earlier.Edits.ActiveClipId;
+        var scope = Exists(current.Edits.ActiveClipId) ? current.Edits.ActiveClipId : Exists(original) ? original : null;
+        earlier = earlier with { Edits = earlier.Edits with { ActiveClipId = scope } };
+        if (RenderCallerInputs.PlacementPlan(earlier, scope).Duration <= 0) throw new InvalidOperationException("The earlier preview is empty.");
+        beforeSource = current;
+        return beforeProject = earlier;
+    }
+
+    internal void SetBefore(bool before)
+    {
+        ComparingBefore = before && PendingCount > 0;
+        try { _ = PreviewProject(); }
+        catch (InvalidOperationException)
+        {
+            ComparingBefore = false;
+            SetNotice("The earlier preview is no longer available.");
+        }
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+}
