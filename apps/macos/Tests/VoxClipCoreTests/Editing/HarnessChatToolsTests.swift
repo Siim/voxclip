@@ -3,6 +3,16 @@ import Testing
 @testable import VoxClipCore
 
 @Suite struct HarnessChatToolsTests {
+    @Test func proposalDescriptionListsExactlyTheBundledCaptionFonts() throws {
+        let (_, _, shared) = try setup()
+        let proposal = try #require(HarnessTool.agentDefinitions(shared: shared).first { $0[ai: "name"].aiString == "propose_timeline" })
+        let description = try #require(proposal[ai: "description"].aiString)
+        let advertised = description.components(separatedBy: ": ").last?.components(separatedBy: ", ") ?? []
+        let expected = try ClipAutopilotFonts.load(shared: shared).keys.map { "\($0.family) (\($0.weight))" }
+        #expect(!expected.isEmpty)
+        #expect(advertised.sorted() == expected.sorted())
+    }
+
     private func setup() throws -> (JSONValue, Project, SharedResources) {
         let root = try FixtureLoader.sharedRoot()
         let fixture = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: root.appendingPathComponent("fixtures/agent-chat/tool-cases.json")))

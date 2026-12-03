@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
@@ -10,6 +11,18 @@ namespace VoxClip.Core.Tests.Tracks.WinCoreNative;
 
 public sealed class HarnessChatToolsTests
 {
+    [Fact]
+    public void ProposalDescriptionListsExactlyTheBundledCaptionFonts()
+    {
+        var shared = FixtureLoader.SharedRoot;
+        var proposal = HarnessToolDefinition.AgentDefinitions(shared).Single(tool => tool?["name"]?.GetValue<string>() == "propose_timeline")!;
+        var description = Assert.IsAssignableFrom<JsonValue>(proposal["description"]).GetValue<string>();
+        var advertised = description.Split(": ")[^1].Split(", ").Order(StringComparer.Ordinal);
+        var expected = ClipAutopilotFonts.Load(shared).Keys.Select(font => $"{font.Family} ({font.Weight})").Order(StringComparer.Ordinal).ToArray();
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected, advertised);
+    }
+
     [Fact]
     public async Task OffersQuoteTheSameLocalPricesAsProposals()
     {
