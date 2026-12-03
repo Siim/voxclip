@@ -240,14 +240,16 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     }
 
     internal async Task<bool> PurchaseOfferAsync(AgentOffer offer, decimal approved,
-        Func<CancellationToken, Task<AgentOffers.Receipt?>> purchase, CancellationToken ct, Action<decimal>? charge = null)
+        Func<CancellationToken, Task<AgentOffers.Receipt?>> purchase, CancellationToken ct, Action<decimal>? charge = null,
+        bool useRewriteBatchPrice = false)
     {
         var snapshot = project();
         if (purchasing || ct.IsCancellationRequested || EditReason is not null ||
             FindOffer(offer.Id) != offer || offer.State != AgentOfferState.Offered ||
             !snapshot.Edits.Clips.Any(clip => clip.Id == offer.Target) || snapshot.AgentThread is null) return false;
-        if (!decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quote) || approved < 0 || approved > quote ||
-            cap() is not { } budget || approved > budget.Left)
+        var requiresExactQuote = !useRewriteBatchPrice || offer.Kind is not (AgentOfferKind.Revoice or AgentOfferKind.LipSync);
+        if (approved < 0 || cap() is not { } budget || approved > budget.Left ||
+            (requiresExactQuote && (!decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quote) || approved > quote)))
         {
             SetNotice("The price or remaining cap changed. Nothing was bought.");
             return false;

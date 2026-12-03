@@ -353,7 +353,7 @@ internal sealed partial class RewriteSession
             try { await GenerateApprovedWindowsAsync(run, confirm, readCap); }
             finally { ChatOfferApproved = false; }
             return chatReceipt;
-        }, lifetime.Token, ledger is null ? null : ledger.Charge);
+        }, lifetime.Token, ledger is null ? null : ledger.Charge, useRewriteBatchPrice: true);
     }
 
     private async Task GenerateApprovedWindowsAsync(VoiceLabTakeRunParts run, Func<object, string, Func<bool>, CancellationToken, Task<bool>> confirm,

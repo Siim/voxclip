@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Tests.Tracks.WinAi;
 using VoxClip.Core.Tests.Tracks.WinUi;
@@ -13,6 +14,48 @@ namespace VoxClip.Core.Tests;
 
 public sealed class AgentChatTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RewriteOfferChecksTheBatchAgainstTheRemainingCap(bool fitsCap)
+    {
+        var basis = Basis();
+        var offer = new AgentOffer("voice", AgentOfferKind.Revoice, "Revoice in Rewrite", "0.01", AgentOfferState.Offered,
+            Target: basis.Edits.Clips[0].Id);
+        var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
+        RewriteSession? rewrite = null;
+        var runner = new RewriteAutoFixTests.Runner((_, _) =>
+        {
+            rewrite!.RecordChatVoiceCharge("paid-take", 0.02m);
+            return (0, RewriteAutoFixTests.Passed);
+        }) { Price = _ => 0.05m };
+        var connector = new RewriteAutoFixTests.Connector(RewriteAutoFixTests.Reply, (_, _) => new JsonArray());
+        using var session = rewrite = RewriteAutoFixTests.Session(connector);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session));
+        RewriteAutoFixTests.Configure(session, runner);
+        await session.DiscoverWindowsAsync();
+        var batch = session.PreparedBatch!;
+        session.MarkBatchEstimateShown(batch);
+        var exactPrice = batch.Estimate.Usd!.Value;
+        Assert.True(exactPrice > 0.01m);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
+            cap: () => (fitsCap ? exactPrice : exactPrice - 0.01m, exactPrice), openOffer: (_, _) => Task.CompletedTask);
+        session.ConfigureChatOffer(offer, chat);
+        var confirmations = 0;
+
+        await session.GenerateWindowsAsync((review, _, _, _) =>
+        {
+            Assert.Equal(exactPrice, Assert.IsType<VoiceLabTakeRunParts>(review).Estimate.Usd);
+            confirmations++;
+            return Task.FromResult(true);
+        }, _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+
+        Assert.Equal(fitsCap ? 1 : 0, confirmations);
+        Assert.Equal(fitsCap ? 1 : 0, runner.Sends);
+        Assert.Equal(fitsCap ? 0.02m : 0m, AgentOffers.Spent(project));
+        if (!fitsCap) Assert.Equal("The price or remaining cap changed. Nothing was bought.", chat.Notice?.Text);
+    }
+
     [Fact]
     public async Task ComposerQueuesAndSteersTheSameSessionWhileAnotherTabIsSelected()
     {
