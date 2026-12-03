@@ -12,13 +12,13 @@ import Testing
         try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/plan-validation-cases.json"))
     }
 
-    static func transcript() throws -> Transcript {
-        let words = try fixture()[ai: "transcript"][ai: "words"].aiArray.map { item in
+    static func transcript(_ source: JSONValue? = nil, duration: Double = 12) throws -> Transcript {
+        let words = try (source ?? fixture())[ai: "transcript"][ai: "words"].aiArray.map { item in
             TimedWord(id: try #require(item[ai: "id"].aiString), text: try #require(item[ai: "text"].aiString),
                       kind: item[ai: "kind"].aiString == "event" ? .event : .word,
                       start: try #require(item[ai: "start"].aiDouble), end: try #require(item[ai: "end"].aiDouble))
         }
-        return Transcript(words: words, language: "en", durationSeconds: 12, engine: EngineRef(id: .whispercpp, engineVersion: "fixture"),
+        return Transcript(words: words, language: "en", durationSeconds: duration, engine: EngineRef(id: .whispercpp, engineVersion: "fixture"),
                           verbatim: false, refined: false, rawKey: String(repeating: "0", count: 64), createdAt: Date(timeIntervalSince1970: 0))
     }
 
@@ -29,9 +29,9 @@ import Testing
     }
 
     static func context(scope: ClosedRange<Int>, edits: ProjectEdits = ProjectEdits(pauseThresholdSeconds: 1),
-                        preference: ClipAutopilotCaptionPreference? = nil) throws -> ClipAutopilotContext {
+                        preference: ClipAutopilotCaptionPreference? = nil, transcript suppliedTranscript: Transcript? = nil) throws -> ClipAutopilotContext {
         let shared = try shared()
-        let transcript = try transcript()
+        let transcript = try suppliedTranscript ?? transcript()
         let state = try EditState(transcript: transcript, edits: edits)
         return ClipAutopilotContext(words: transcript.words, corrections: edits.corrections, cutWordIDs: Set(edits.cutWordIds),
             pauses: state.pauses, cutPauseIDs: Set(edits.cutPauseIds), scope: scope,
@@ -210,6 +210,24 @@ import Testing
     }
 
     // MARK: Validation
+
+    @Test(arguments: ["hook-word-limit", "opening-motion-title-word-limit", "opening-title-card-word-limit",
+                      "sliding-window-keeps-first-in-playback-order", "counter-overlap-keeps-title-and-allows-touching",
+                      "hook-reserves-time-and-its-own-overlay", "reordered-parts-use-edited-time", "part-speed-uses-rendered-time"])
+    func validatorChecksStoryGraphics(_ id: String) throws {
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/plan-graphics-cases.json"))
+        let vector = try #require(fixture[ai: "cases"].aiArray.first { $0[ai: "id"].aiString == id })
+        let transcript = try Self.transcript(fixture, duration: 40)
+        let context = try Self.context(scope: 0...39, transcript: transcript)
+        let plan = try #require(ClipAutopilotValidator.plan(vector[ai: "reply"], context: context))
+        let notes = plan.repairs.filter { $0.field == "hook" || $0.field.hasPrefix("effects[") }
+        let actual: JSONValue = .object([
+            "effectStarts": .array((plan.effects ?? []).map { .number(Double($0.startWord)) }),
+            "hook": .string(plan.hook),
+            "repairs": .array(notes.map { .array([.string($0.field), .string($0.action.rawValue), .string($0.detail)]) }),
+        ])
+        #expect(actual == vector[ai: "expect"])
+    }
 
     @Test(arguments: ["valid-clip", "out-of-range", "overlaps", "unknown-style", "off-style-bundled-font", "bridge-words", "rewrite-limit",
                       "malformed", "cut-everything", "span-tightened-no-music"])

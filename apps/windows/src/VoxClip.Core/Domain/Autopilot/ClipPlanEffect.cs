@@ -28,6 +28,10 @@ public sealed class ClipPlanEffect
     private readonly JsonObject shape;
     private double? FadeIn => AiJson.Number(shape["fadeIn"]);
     private double? FadeOut => AiJson.Number(shape["fadeOut"]);
+    internal string? TemplateName => Kind == "motionTemplate" ? AiJson.String(payload["name"]) : null;
+    internal string? TitleText => Kind == "motionTitle" ? AiJson.String(payload)
+        : TemplateName == "titleCard" ? AiJson.String(payload["text"]) : null;
+    internal double? PartSpeed => Kind == "speedForPart" ? AiJson.Number(payload) : null;
 
     private ClipPlanEffect(string kind, int startWord, int endWord, string reason, string payloadKey, JsonNode payload, JsonObject shape)
     {

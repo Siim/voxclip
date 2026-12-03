@@ -66,6 +66,30 @@ public sealed class ClipAutopilotTests
     internal static JsonObject Case(JsonObject fixture, string id) => fixture["cases"]!.AsArray().Single(item => item!["id"]!.GetValue<string>() == id)!.AsObject();
     internal static JsonObject Reply(string id) => Case(Validation(), id)["reply"]!.DeepClone().AsObject();
 
+    [Theory]
+    [InlineData("hook-word-limit")]
+    [InlineData("opening-motion-title-word-limit")]
+    [InlineData("opening-title-card-word-limit")]
+    [InlineData("sliding-window-keeps-first-in-playback-order")]
+    [InlineData("counter-overlap-keeps-title-and-allows-touching")]
+    [InlineData("hook-reserves-time-and-its-own-overlay")]
+    [InlineData("reordered-parts-use-edited-time")]
+    [InlineData("part-speed-uses-rendered-time")]
+    public void ValidatorChecksStoryGraphics(string id)
+    {
+        var fixture = Fixture("plan-graphics-cases.json");
+        var vector = fixture["cases"]!.AsArray().Single(item => item!["id"]!.GetValue<string>() == id)!;
+        var plan = Assert.IsType<ClipAutopilotPlan>(ClipAutopilotValidator.Plan(vector["reply"], Context(Transcript(fixture, 40), new(0, 39))));
+        var notes = plan.Repairs.Where(note => note.Field == "hook" || note.Field.StartsWith("effects[", StringComparison.Ordinal));
+        var actual = JsonSerializer.SerializeToNode(new
+        {
+            effectStarts = (plan.Effects ?? []).Select(effect => effect.StartWord),
+            hook = plan.Hook,
+            repairs = notes.Select(note => new[] { note.Field, note.Dropped ? "dropped" : "repaired", note.Detail }),
+        });
+        Assert.True(JsonNode.DeepEquals(vector["expect"], actual), $"Expected {vector["expect"]!.ToJsonString()}, got {actual!.ToJsonString()}");
+    }
+
     [Fact]
     public void PlannerKeepsOnlySupportedEffectsOnKeptWords()
     {
