@@ -172,8 +172,7 @@ public sealed class MakeItPostableTests
         Assert.IsType<ClipAutopilotTone.Auto>(request.Tone);
     }
 
-    [Fact]
-    public async Task StoryPacingPersistsAndUndoesWithTheWholePlan()
+    private static (EditorViewModel Editor, ClipAutopilotPlan Plan) StoryPacingFixture()
     {
         var fixture = System.Text.Json.Nodes.JsonNode.Parse(FixtureLoader.ReadText("fixtures/autopilot/story-pacing.json"))!;
         var duration = fixture["wordDuration"]!.GetValue<double>();
@@ -189,6 +188,14 @@ public sealed class MakeItPostableTests
         var editor = new EditorViewModel(basis with { Edits = before, Transcript = basis.Transcript! with { Words = words } });
         var plan = Plan(0, 4) with { OrderedParts = [new(0, 3), new(4, 4)], Cuts = [], PauseCuts = [], Corrections = [],
             Rewrites = [], Zooms = [], MusicChoices = [], MusicPick = null, Hook = "" };
+        return (editor, plan);
+    }
+
+    [Fact]
+    public async Task StoryPacingPersistsAndUndoesWithTheWholePlan()
+    {
+        var (editor, plan) = StoryPacingFixture();
+        var before = editor.Project.Edits;
         var run = await RunAsync(editor, new Stub { Series = _ => new([plan], [], []) });
         Assert.True(run.Phase == MakeItPhase.Ready, $"{run.Phase}: {run.Failure}");
         Assert.Contains(run.Rows, row => row.Id == "story-pacing");
@@ -218,6 +225,21 @@ public sealed class MakeItPostableTests
         editor.Apply(new EditOperation.Toggle(shortPause.Id));
         Assert.Contains(editor.TranscriptPauseMarkers.Pauses, pause => pause.Id == shortPause.Id);
         Assert.DoesNotContain(shortPause.Id, editor.TranscriptPauseMarkers.CutIds);
+    }
+
+    [Fact]
+    public async Task PacingRowUndoKeepsAnInterveningPauseRestore()
+    {
+        var (editor, plan) = StoryPacingFixture();
+        var existing = Assert.Single(EditingAlgorithms.DetectPauses(editor.Words, .4), pause => pause.AfterIndex == 1);
+        editor.Apply(new EditOperation.SetClipPacingPauseCuts("c1", new Dictionary<string, bool> { [existing.Id] = true }));
+        var run = await RunAsync(editor, new Stub { Series = _ => new([plan], [], []) });
+        Assert.Contains(run.Rows, row => row.Id == "story-pacing");
+        editor.Apply(new EditOperation.Toggle(existing.Id));
+        Assert.True(editor.MakeItUndo("story-pacing", run));
+        var cuts = Assert.IsAssignableFrom<IReadOnlyDictionary<string, bool>>(
+            Assert.Single(editor.Project.Edits.Clips, clip => clip.Id == run.ClipId).PacingPauseCuts);
+        Assert.Equal(new KeyValuePair<string, bool>(existing.Id, false), Assert.Single(cuts));
     }
 
     [Fact]

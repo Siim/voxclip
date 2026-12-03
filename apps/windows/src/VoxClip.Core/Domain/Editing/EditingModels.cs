@@ -285,6 +285,8 @@ public abstract record EditOperation
     public sealed record SetPauseCuts(IReadOnlyList<string> Ids, bool Cut) : EditOperation;
     /// <summary>Replace a clip's pacing cuts as one edit.</summary>
     public sealed record SetClipPacingPauseCuts(string Id, IReadOnlyDictionary<string, bool>? Cuts) : EditOperation;
+    /// <summary>Restore changed pacing keys when their current value still matches the operation.</summary>
+    public sealed record RestoreClipPacingPauseCuts(string Id, IReadOnlyDictionary<string, (bool? Before, bool? After)> Changes) : EditOperation;
     /// <summary>Apply caption correction without moving timings.</summary>
     public sealed record Correct(string Id, string Text) : EditOperation;
     /// <summary>Cut fillers using current corrected text.</summary>

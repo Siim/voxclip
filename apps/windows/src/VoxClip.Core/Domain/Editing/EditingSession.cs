@@ -105,6 +105,22 @@ internal static class EditingSession
                 var pacedClipIndex = clips.FindIndex(clip => clip.Id == pacing.Id);
                 if (pacedClipIndex >= 0) clips[pacedClipIndex] = clips[pacedClipIndex] with { PacingPauseCuts = pacing.Cuts };
                 break;
+            case EditOperation.RestoreClipPacingPauseCuts restorePacing:
+                var restoreClipIndex = clips.FindIndex(clip => clip.Id == restorePacing.Id);
+                if (restoreClipIndex < 0) break;
+                var restoredClip = clips[restoreClipIndex];
+                var restoredCuts = new Dictionary<string, bool>(restoredClip.PacingPauseCuts ?? new Dictionary<string, bool>(), StringComparer.Ordinal);
+                var pacingChanged = false;
+                foreach (var (pauseId, change) in restorePacing.Changes)
+                {
+                    bool? current = restoredCuts.TryGetValue(pauseId, out var value) ? value : null;
+                    if (current != change.After || current == change.Before) continue;
+                    if (change.Before is { } previousValue) restoredCuts[pauseId] = previousValue;
+                    else restoredCuts.Remove(pauseId);
+                    pacingChanged = true;
+                }
+                if (pacingChanged) clips[restoreClipIndex] = restoredClip with { PacingPauseCuts = restoredCuts.Count == 0 ? null : restoredCuts };
+                break;
             case EditOperation.CutFillers:
                 foreach (var word in words.Where((word, index) => InScope(index, scope) && Filler(state, word))) cutWords.Add(word.Id);
                 break;

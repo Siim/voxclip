@@ -279,6 +279,23 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(!fixture.editor.transcriptCutPauseIDs.contains(shortPause.id))
     }
 
+    @Test func pacingRowUndoKeepsAnInterveningPauseRestore() async throws {
+        var plan = Self.plan(music: false, rewrite: false)
+        plan.startWord = 0; plan.endWord = 4; plan.cuts = []; plan.pauseCuts = []; plan.zooms = []; plan.hook = ""
+        plan.orderedParts = [.init(startWord: 0, endWord: 3), .init(startWord: 4, endWord: 4)]
+        let fixture = try fixture(plan: plan, storyPacing: true)
+        let editor = fixture.editor
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let pauses = try detectPauses(editor.words, thresholdSeconds: 0.4)
+        let existing = try #require(pauses.first { $0.afterIndex == 1 })
+        step(fixture.undo) { editor.apply(.setClipPacingPauseCuts(id: "clip-main", cuts: [existing.id: true]), name: "Seed pacing") }
+        let run = try await run(fixture)
+        #expect(run.rows.contains { $0.id == "story-pacing" })
+        step(fixture.undo) { editor.apply(.toggle(id: existing.id), name: "Restore pause") }
+        step(fixture.undo) { editor.makeItUndo("story-pacing", in: run) }
+        #expect(editor.project.edits.clips.first { $0.id == run.clipID }?.pacingPauseCuts == [existing.id: false])
+    }
+
     @Test func theWholeRunIsOneUndoStepAndEachDecisionUndoesOnItsOwn() async throws {
         let fixture = try fixture()
         defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }

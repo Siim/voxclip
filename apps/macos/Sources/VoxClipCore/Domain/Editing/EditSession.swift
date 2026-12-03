@@ -107,6 +107,12 @@ func reduceEditingState(_ state: EditState, command: EditCommand, aiResults: [Pr
     case .setClipPacingPauseCuts(let id, let cuts):
         guard let index = result.clips.firstIndex(where: { $0.id == id }) else { return state }
         result.clips[index].pacingPauseCuts = cuts
+    case .restoreClipPacingPauseCuts(let id, let before, let after):
+        guard let index = result.clips.firstIndex(where: { $0.id == id }) else { return state }
+        let current = result.clips[index].pacingPauseCuts ?? [:]
+        var cuts = current
+        for key in Set(before.keys).union(after.keys) where current[key] == after[key] { cuts[key] = before[key] }
+        if cuts != current { result.clips[index].pacingPauseCuts = cuts.isEmpty ? nil : cuts }
     case .correct(let id, let text):
         let corrected = EditingPrimitives.jsTrim(EditingPrimitives.nfc(text))
         guard corrected.unicodeScalars.count <= EditingLimits.maxCorrectionScalars else { return state }

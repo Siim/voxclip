@@ -633,6 +633,7 @@ public enum EditCommand: Sendable, Equatable {
     case updateClip(id: String, startIndex: Int, endIndex: Int)
     case setClipParts(id: String, parts: [ClipPart], kind: StoryClipKind? = nil)
     case setClipPacingPauseCuts(id: String, cuts: [String: Bool]?)
+    case restoreClipPacingPauseCuts(id: String, before: [String: Bool], after: [String: Bool])
     case makeClipOfPart(clipId: String, partId: String)
     case renameClip(id: String, title: String?)
     case setClipSelected(id: String, selected: Bool)

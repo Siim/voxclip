@@ -890,7 +890,12 @@ public sealed partial class EditorViewModel
                             new(operation.Id, "Updated the clip parts") { Play = ClipPlay(parts.Id, next), Undoable = true });
                     case EditOperation.SetClipPacingPauseCuts pacing:
                         var previousPacing = beforeState.Clips.FirstOrDefault(clip => clip.Id == pacing.Id)?.PacingPauseCuts;
-                        return (new MakeItInverse.Edits([new EditOperation.SetClipPacingPauseCuts(pacing.Id, previousPacing)]),
+                        var changes = (previousPacing?.Keys ?? []).Union(pacing.Cuts?.Keys ?? [], StringComparer.Ordinal)
+                            .Select(key => (Key: key, Before: previousPacing?.TryGetValue(key, out var before) == true ? before : (bool?)null,
+                                After: pacing.Cuts?.TryGetValue(key, out var after) == true ? after : (bool?)null))
+                            .Where(change => change.Before != change.After)
+                            .ToDictionary(change => change.Key, change => (change.Before, change.After), StringComparer.Ordinal);
+                        return (new MakeItInverse.Edits([new EditOperation.RestoreClipPacingPauseCuts(pacing.Id, changes)]),
                             new(operation.Id, "Tightened pauses in the clip") { Undoable = true });
                     case EditOperation.AddClip add:
                         return (new MakeItInverse.Edits([new EditOperation.RemoveClip(add.Clip.Id)]), new(operation.Id, "Added the clip") { Undoable = true });
