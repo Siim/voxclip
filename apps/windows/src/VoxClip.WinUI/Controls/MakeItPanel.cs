@@ -145,6 +145,7 @@ internal sealed class MakeItPanel : InlineEditorJob
             item.Click += (_, _) => { Editor.MakeIt.ShownClipId = id; Editor.SetScope(id); Render(); };
             body.Children.Add(item);
         }
+        if (Editor.MakeItMusicSummary(series) is { Length: > 0 } music) body.Children.Add(new TextBlock { Text = music, TextWrapping = TextWrapping.Wrap });
     }
 
     private FrameworkElement Row(MakeItRun run, MakeItRow row)

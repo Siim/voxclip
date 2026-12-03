@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
@@ -326,6 +327,54 @@ public static class MusicLibraryFolder
 /// the content hash, so a track is stored once and an existing file is never overwritten.</summary>
 public static class MusicAssetStore
 {
+    /// <summary>Source metadata for a generated file, independent of any placement on a clip.</summary>
+    /// <param name="Track">The stored audio and its source details.</param>
+    /// <param name="Mood">The mood used for this generation.</param>
+    public sealed record GeneratedTrack(ProjectMusic Track, string Mood);
+
+    /// <summary>Reads generated-track metadata for audio still present in this project's Music folder.</summary>
+    public static IReadOnlyList<GeneratedTrack> GeneratedTracks(string projectId, string dataRoot)
+    {
+        var folder = Path.Combine(MusicRenderInput.Root(dataRoot), projectId);
+        string[] paths;
+        try { paths = Directory.GetFiles(folder, "*.generated.json"); }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return []; }
+        List<GeneratedTrack> tracks = [];
+        foreach (var path in paths.Order(StringComparer.Ordinal))
+        {
+            try
+            {
+                if (new FileInfo(path).Length > 16_384 ||
+                    JsonSerializer.Deserialize(File.ReadAllBytes(path), GeneratedMusicJsonContext.Default.GeneratedTrack) is not { Track.Source: MusicSource.Generated } item ||
+                    item.Track.Asset is null) continue;
+                MusicProject.Validate(item.Track, projectId);
+                var audio = Path.Combine(MusicRenderInput.Root(dataRoot), item.Track.Asset.File);
+                if (Path.GetFullPath(path) == Path.GetFullPath(audio + ".generated.json") && File.Exists(audio)) tracks.Add(item);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or VoxClipException or ArgumentException) { }
+        }
+        return tracks;
+    }
+
+    /// <summary>Records a generated track beside the audio so it can be reused after its placement is removed.</summary>
+    public static void RememberGenerated(ProjectMusic track, string audioPath, string? mood)
+    {
+        if (track.Source != MusicSource.Generated) return;
+        var path = audioPath + ".generated.json";
+        var partial = path + "." + Guid.NewGuid().ToString("N") + ".partial";
+        try
+        {
+            File.WriteAllBytes(partial, JsonSerializer.SerializeToUtf8Bytes(new GeneratedTrack(track with { ClipId = null }, mood ?? track.Title),
+                GeneratedMusicJsonContext.Default.GeneratedTrack));
+            File.Move(partial, path, overwrite: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        finally
+        {
+            try { File.Delete(partial); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+    }
     /// <summary>Stores <paramref name="data"/>; returns the project-relative file, its SHA-256 and its full path.</summary>
     public static (string File, string Sha256, string Path) Store(byte[] data, string title, string extension, string projectId, string dataRoot)
     {
@@ -382,6 +431,10 @@ public static class MusicAssetStore
     /// <summary>The project asset ID of a stored music file.</summary>
     public static string Id(string sha256) => "music-" + sha256[..12];
 }
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(MusicAssetStore.GeneratedTrack))]
+internal sealed partial class GeneratedMusicJsonContext : JsonSerializerContext;
 
 /// <summary>Claude's best three across sources for one brief (music.md §3.4), the twin of Mac MusicSuggestionService: one free library
 /// match, one Eleven Music track priced but not yet made, and the user's own file when one fits by name. A source that cannot

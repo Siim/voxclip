@@ -4,6 +4,7 @@ using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
+using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
@@ -59,6 +60,7 @@ public sealed class MakeItPostableTests
         internal List<ClipAutopilotRequest> Requests { get; } = [];
         internal List<MakeItRewriteRequest> Voiced { get; } = [];
         internal Func<ClipAutopilotRequest, ClipAutopilotSeries> Series { get; set; } = _ => new([Plan()], [], []);
+        internal bool StreamReadyPlans { get; set; }
         internal Func<MakeItRewriteRequest, MakeItRewriteOutcome> Voice { get; set; } = _ => new(new MakeItRewriteResult.NeedsYou("Rewrite is waiting for you."));
         internal TaskCompletionSource? Gate { get; set; }
         internal bool VoiceReady { get; set; }
@@ -91,7 +93,11 @@ public sealed class MakeItPostableTests
                 progress.Report(new ClipAutopilotProgress.Planning(0, 1));
                 if (Gate is { } gate) await gate.Task.WaitAsync(ct);
                 ct.ThrowIfCancellationRequested();
-                return Series(request);
+                var series = Series(request);
+                if (StreamReadyPlans)
+                    for (var index = series.Plans.Count - 1; index >= 0; index--)
+                        progress.Report(new ClipAutopilotProgress.Ready(index, series.Plans.Count, series.Plans[index]));
+                return series;
             },
             (rewrite, _) => { Voiced.Add(rewrite); return Task.FromResult(Voice(rewrite)); },
             () => VoiceReady,
@@ -694,6 +700,93 @@ public sealed class MakeItPostableTests
         for (var index = 0; index < 3; index++) { Assert.Equal("Make it postable", editor.UndoActionName); editor.Undo(); }
         Assert.False(editor.CanUndo);
         Assert.Equal(4, editor.SuggestedClips.Count);
+    }
+
+    [Theory]
+    [InlineData("same", 1)]
+    [InlineData("two", 2)]
+    [InlineData("saved", 0)]
+    public async Task SeriesSharesGeneratedMusicByMood(string scenario, int expected)
+    {
+        var editor = RewriteAutoFixTests.Editor();
+        var starts = new[] { 0, 20, 40 };
+        var project = editor.Project with
+        {
+            Ai = new([Result(starts.Select(start => new AiClip("Clip " + start, "", 9 - start / 20, "w" + start, "w" + (start + 9))).ToArray())]),
+            Edits = editor.Project.Edits with
+            {
+                Clips = starts.Select((start, index) => new ClipRange("s" + index, "w" + start, "w" + (start + 9), null, ClipOrigin.Ai, "r1", index, false,
+                    Parts: index == 1 ? [new("part-1", "w" + (start + 7), "w" + (start + 9)), new("part-2", "w" + start, "w" + (start + 2))] : null,
+                    Kind: index == 1 ? StoryClipKind.Story : null)).ToArray()
+            }
+        };
+        editor = new(project);
+        var data = Directory.CreateTempSubdirectory("voxclip-series-music-");
+        try
+        {
+            var piano = new MusicCandidate("piano", MusicSource.Generated, "Calm piano", MusicLicense.Generated, "mp3")
+            {
+                Prompt = "Instrumental piano", Estimate = new("elevenlabs", "musicCompose", 10, "second", 0.10m, null, "catalog")
+            };
+            var drums = piano with { Id = "drums", Title = "Light drums" };
+            var fetched = new List<string>();
+            editor.Music.Services = new(
+                (brief, _, _) => Task.FromResult(new MusicSuggestionResult([brief.Mood.Contains("drums", StringComparison.OrdinalIgnoreCase) ? drums : piano], new Dictionary<MusicSource, string>())),
+                (candidate, _) => { fetched.Add(candidate.Id); return Task.FromResult<byte[]>([1, 2, (byte)fetched.Count]); },
+                () => null, (_, _) => Task.FromResult(0.15), data.FullName);
+            ProjectMusic? saved = null;
+            if (scenario == "saved")
+            {
+                await editor.Music.UseAsync(drums, forClipId: "s0");
+                saved = Assert.Single(editor.Project.Music);
+                editor.Undo();
+                fetched.Clear();
+            }
+            var stub = new Stub
+            {
+                StreamReadyPlans = true,
+                Series = request =>
+                {
+                    var plans = ((ClipAutopilotMode.Clips)request.Mode).Spans.Select((span, index) =>
+                    {
+                        var mood = index == 2 ? scenario == "two" ? "Light drums" : " CALM PIANO " : "Calm piano";
+                        return Plan(span.Start, span.End) with
+                        {
+                            Cuts = [], Rewrites = [], Corrections = [], Zooms = [], Questions = [],
+                            MusicChoices = [new(mood, mood, "Instrumental cue " + index, "Under speech", 18)],
+                            SavedMusicTrackId = saved?.Id,
+                            OrderedParts = request.Moments[index].OrderedParts
+                        };
+                    }).ToArray();
+                    return new(plans, [], []);
+                }
+            };
+            editor.MakeIt.Services = stub.Services();
+            var budget = new MakeItBudget(2);
+            Assert.True(editor.MakeTopPostable(3, budget));
+            await editor.MakeIt.WaitForSeriesAsync();
+
+            if (saved is not null)
+            {
+                Assert.True(Assert.Single(stub.Requests).MusicTracks.TryGetValue(saved.Id, out var description));
+                Assert.Contains(saved.Title, description);
+                Assert.Contains("0.15", description);
+            }
+            Assert.Equal(expected, fetched.Count);
+            Assert.Equal(expected / 10m, budget.Spent);
+            var beds = editor.MakeIt.Series.Select(id => Assert.Single(editor.Project.Music, track => track.ClipId == id)).ToArray();
+            Assert.Equal(beds[0].Asset.Sha256, beds[1].Asset.Sha256);
+            Assert.Equal(scenario == "two", beds[0].Asset.Sha256 != beds[2].Asset.Sha256);
+            if (saved is not null) Assert.All(beds, bed => Assert.Equal(saved.Asset.Sha256, bed.Asset.Sha256));
+            if (scenario == "same") Assert.Equal("Music: “Calm piano” for 3 clips", editor.MakeItMusicSummary(editor.MakeIt.Series));
+            var story = beds[1];
+            Assert.Null(story.Segments);
+            const int rate = 48_000;
+            var pieces = MusicMix.LoopPieces((long)(story.Asset.DurationSeconds * rate), 0,
+                (long)(editor.MakeItRenderedSeconds(story.ClipId!) * rate), (long)(MusicMix.LoopCrossfadeSeconds * rate));
+            Assert.Contains(pieces.Skip(1), piece => piece.FadeIn > 0);
+        }
+        finally { data.Delete(true); }
     }
 
     [Fact]
