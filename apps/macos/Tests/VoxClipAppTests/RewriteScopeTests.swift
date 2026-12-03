@@ -529,6 +529,28 @@ private final class WorkThreads: Sendable {
         #expect(await stub.requests.count == 1)
     }
 
+    @Test func applyingTextFixesKeepsTimingBlockedNewWordsOpen() async throws {
+        let stub = claudeMixedProposalStub(includeCut: true)
+        let (app, _) = app("claude-code", stub: stub)
+        enableVoiceLab(app)
+        let (editor, _) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let long = String(repeating: "collaboratively ", count: 8)
+        session.receive(session.changes.map { change in
+            change.hunk.kind == .voice ? RewriteChange(hunk: VoiceLabWordingFit.reword(change.hunk, text: long, tags: [])) : change
+        })
+        session.finishRun(seconds: 0.1)
+        try #require(session.blockedVoiceOrdinals.count == 2 && session.includedVoice.isEmpty)
+        let apply = try #require(session.task.footer.primary)
+        #expect(apply.title == "Apply 2 text fixes")
+        apply.perform()
+        #expect(editor.openRewrite === session)
+        #expect(session.task.headline.text == "2 text fixes applied. 2 phrases left: they need wording that fits.")
+        #expect(session.task.footer.note == session.timingBlockedNote)
+        #expect(session.task.footer.detailLink?.id == "leaveNewWordsOut")
+    }
+
     @Test(arguments: ["close", "AI change", "scope edit"]) func reopeningAFinishedRewriteDoesNotSendAgain(reason: String) async throws {
         let stub = ScopeStub()
         let (app, _) = app("ollama", stub: stub)

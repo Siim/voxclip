@@ -298,16 +298,26 @@ extension RewriteSession {
 
     private func finishTextFixes(in set: ChangeSet, headline: inout PanelHeadline, footer: inout PanelFooter) {
         let voices = pendingNewWords(in: set)
-        let voiceStep = [footer.primary, footer.link].compactMap { $0 }.first {
+        let timingStep: PanelAction?
+        let blocked = Set(blockedVoiceOrdinals)
+        if let first = voices.first, voices.allSatisfy({ blocked.contains($0.ordinal) }) {
+            let shorter = voiceReview(first.ordinal)?.timing?.tooLong == true
+            timingStep = PanelAction(id: "fixPhraseTiming", title: shorter ? "Ask for shorter" : "Ask for longer") { [weak self] in
+                self?.phraseTimingAction(shorter ? .shorter : .longer, ordinal: first.ordinal)
+            }
+        } else {
+            timingStep = nil
+        }
+        let voiceStep = timingStep ?? [footer.primary, footer.link].compactMap { $0 }.first {
             ["turnOnVoiceLab", "makeVoice", "makeTakes", "prepareTakes"].contains($0.id)
         }
         let free = set.items.count { $0.kind != .voice && $0.state == .pending && $0.reviewable }
-        // Only where the footer would otherwise apply the free changes alone and close (Voice Lab off): the state that lost
-        // Claude's new words (#64). Where takes or a voice can be made here, that stays the primary action.
+        // Where the footer would apply free changes alone and close, keep the remaining new words in review.
         if free > 0, !voices.isEmpty, !hasPaidWork, footer.primary?.id == "apply", let voiceStep {
             let names = voices.map { "\"\(Self.shortNewWords($0))\"" }.joined(separator: ", ")
             let title = free == 1 ? "Apply 1 text fix" : "Apply \(free) text fixes"
-            footer = PanelFooter(note: "Claude's new words (\(names)) need your voice and aren't applied yet.", link: voiceStep,
+            let note = timingStep == nil ? "Claude's new words (\(names)) need your voice and aren't applied yet." : timingBlockedNote
+            footer = PanelFooter(note: note, link: voiceStep,
                                  primary: PanelAction(id: "apply", title: title) { [weak self] in self?.applyTextFixesKeepingVoice() },
                                  noteBelowActions: true, detailLink: leaveNewWordsAction(applyingTextFixes: true))
         } else if appliedTakeCount > 0, !voices.isEmpty {
@@ -323,9 +333,14 @@ extension RewriteSession {
         } else if appliedTextFixCount > 0 {
             if !voices.isEmpty {
                 let applied = appliedTextFixCount == 1 ? "1 text fix applied." : "\(appliedTextFixCount) text fixes applied."
-                let left = voices.count == 1 ? "1 phrase left: it needs your voice." : "\(voices.count) phrases left: they need your voice."
+                let need = timingStep == nil ? "your voice" : "wording that fits"
+                let left = voices.count == 1 ? "1 phrase left: it needs \(need)." : "\(voices.count) phrases left: they need \(need)."
                 headline.text = applied + " " + left
                 headline.sub = nil
+                if let timingStep {
+                    footer.primary = timingStep
+                    footer.note = timingBlockedNote
+                }
                 if !hasPaidWork { footer.detailLink = leaveNewWordsAction(applyingTextFixes: false) }
             }
             if let undo = undoTextFixesAction {
