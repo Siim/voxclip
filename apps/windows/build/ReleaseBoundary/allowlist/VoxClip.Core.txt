@@ -8381,7 +8381,7 @@ member VoxClip.Core.Domain.Editing.SpokenEditCommands :: field private FunctionW
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: field private Phrases
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private .cctor()
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private ContentWords(VoxClip.Core.Domain.Shared.TimedWord[],int,int)
-member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private EndsSentence(string)
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private EndsSentence(string,bool)
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private IsContentWord(string)
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private IsLetter(System.Text.Rune)
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private Matches(System.Collections.Generic.List`1<System.ValueTuple`4<string,int,bool,bool>>,int,string[])

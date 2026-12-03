@@ -42,11 +42,11 @@ public enum SpokenEditCommands {
         var commandCount = 0
         var previousEnd = 0
         for (index, command) in commands.enumerated() {
+            guard utteranceBoundary(before: command.lowerBound) ||
+                endsSentence(visible[command.lowerBound - 1].text, orMarkedBreak: true) else { continue }
             let nextStart = index + 1 < commands.count ? commands[index + 1].lowerBound : visible.count
             let restartFirst = (command.upperBound..<nextStart).first(where: { !tokensByWord[$0].isEmpty }) ?? nextStart
-            let standalone = utteranceBoundary(before: command.lowerBound) &&
-                (command.upperBound...restartFirst).contains { utteranceBoundary(before: $0) }
-            if !standalone && tokensByWord[command.lowerBound] == ["uuesti"] { continue }
+            let hasRightBoundary = (command.upperBound...restartFirst).contains { utteranceBoundary(before: $0) }
 
             var matchingAttempt: Range<Int>?
             if let attemptLast = (previousEnd..<command.lowerBound).last(where: { !tokensByWord[$0].isEmpty }),
@@ -59,7 +59,7 @@ public enum SpokenEditCommands {
                 let repeated = contentWords(visible[attempt]).intersection(contentWords(visible[restartFirst..<restartEnd]))
                 if repeated.count >= 2 { matchingAttempt = attempt }
             }
-            guard standalone || matchingAttempt != nil else { continue }
+            guard hasRightBoundary || matchingAttempt != nil else { continue }
             commandCount += 1
             previousEnd = command.upperBound
             cuts.formUnion(visible[command].map(\.id))
@@ -80,8 +80,9 @@ public enum SpokenEditCommands {
         ["let", "me", "redo", "that"], ["start", "again"], ["lõika", "see", "välja"], ["uuesti"]
     ]
 
-    private static func endsSentence(_ text: String) -> Bool {
-        TranscriptParagraphs.endsSentence(String(text.reversed().drop(while: { "\"'”’»)]}".contains($0) || $0.isWhitespace }).reversed()))
+    private static func endsSentence(_ text: String, orMarkedBreak: Bool = false) -> Bool {
+        guard let last = text.reversed().first(where: { !"\"'”’»)]}".contains($0) && !$0.isWhitespace }) else { return false }
+        return TranscriptParagraphs.endsSentence(String(last)) || (orMarkedBreak && last == "—")
     }
 
     private static func wordTokens(in text: String) -> [String] {

@@ -145,9 +145,9 @@
     "cutWordIds": ["b", "c"]
   },
   {
-    "name": "an immediate restart confirms an unpunctuated command and attempt",
+    "name": "an immediate restart supplies the right boundary after a marked break",
     "words": [
-      { "id": "a", "text": "Copper" }, { "id": "b", "text": "lanterns" }, { "id": "c", "text": "dimmed" },
+      { "id": "a", "text": "Copper" }, { "id": "b", "text": "lanterns" }, { "id": "c", "text": "dimmed—" },
       { "id": "d", "text": "cut" }, { "id": "e", "text": "this" },
       { "id": "f", "text": "copper" }, { "id": "g", "text": "lanterns" }, { "id": "h", "text": "glowed." }
     ],
@@ -157,6 +157,37 @@
   {
     "name": "a sentence boundary cannot fall inside a command phrase",
     "words": [{ "id": "a", "text": "Cut." }, { "id": "b", "text": "This." }],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "ordinary cut this speech survives repeated content words",
+    "words": [
+      { "id": "a", "text": "Studio" }, { "id": "b", "text": "editors" },
+      { "id": "c", "text": "cut" }, { "id": "d", "text": "this" },
+      { "id": "e", "text": "footage" }, { "id": "f", "text": "for" },
+      { "id": "g", "text": "studio" }, { "id": "h", "text": "editors" }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "marked break admits an Estonian retake with a short pause",
+    "words": [
+      { "id": "a", "text": "Me" }, { "id": "b", "text": "teeme—" },
+      { "id": "c", "text": "uuesti.", "start": 2.2 }, { "id": "d", "text": "Me", "start": 3.2 },
+      { "id": "e", "text": "teeme", "start": 4.2 }, { "id": "f", "text": "plaani.", "start": 5.2 }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["c"]
+  },
+  {
+    "name": "a right sentence boundary and an immediate repeat cannot isolate mid-sentence cut this",
+    "words": [
+      { "id": "a", "text": "Copper" }, { "id": "b", "text": "lanterns" },
+      { "id": "c", "text": "cut" }, { "id": "d", "text": "this." },
+      { "id": "e", "text": "Copper" }, { "id": "f", "text": "lanterns" }, { "id": "g", "text": "glowed." }
+    ],
     "commandCount": 0,
     "cutWordIds": []
   }

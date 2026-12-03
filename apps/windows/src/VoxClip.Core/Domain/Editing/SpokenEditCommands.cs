@@ -79,12 +79,11 @@ public static class SpokenEditCommands
         for (var commandIndex = 0; commandIndex < commands.Count; commandIndex++)
         {
             var (commandStart, commandEnd) = commands[commandIndex];
+            if (!UtteranceBoundary(commandStart) && !EndsSentence(visible[commandStart - 1].Text, orMarkedBreak: true)) continue;
             var nextStart = commandIndex + 1 < commands.Count ? commands[commandIndex + 1].Start : visible.Length;
             var restartFirst = commandEnd;
             while (restartFirst < nextStart && tokensByWord[restartFirst].Length == 0) restartFirst++;
-            var standalone = UtteranceBoundary(commandStart) &&
-                Enumerable.Range(commandEnd, restartFirst - commandEnd + 1).Any(UtteranceBoundary);
-            if (!standalone && tokensByWord[commandStart] is ["uuesti"]) continue;
+            var hasRightBoundary = Enumerable.Range(commandEnd, restartFirst - commandEnd + 1).Any(UtteranceBoundary);
 
             int? matchingAttemptStart = null;
             var attemptLast = commandStart - 1;
@@ -100,7 +99,7 @@ public static class SpokenEditCommands
                 if (repeated.Count >= 2) matchingAttemptStart = attemptStart;
             }
 
-            if (!standalone && matchingAttemptStart is null) continue;
+            if (!hasRightBoundary && matchingAttemptStart is null) continue;
             commandCount++;
             previousEnd = commandEnd;
             for (var wordIndex = matchingAttemptStart ?? commandStart; wordIndex < commandEnd; wordIndex++)
@@ -142,7 +141,7 @@ public static class SpokenEditCommands
         return tokens.ToArray();
     }
 
-    private static bool EndsSentence(string text)
+    private static bool EndsSentence(string text, bool orMarkedBreak = false)
     {
         const string closing = "\"'”’»)]}";
         var last = ReadOnlySpan<char>.Empty;
@@ -156,7 +155,7 @@ public static class SpokenEditCommands
                 last = element;
             remainder = remainder[length..];
         }
-        return last.Length == 1 && TranscriptParagraphs.EndsSentence(last.ToString());
+        return last.Length == 1 && (TranscriptParagraphs.EndsSentence(last.ToString()) || (orMarkedBreak && last[0] == '—'));
     }
 
     private static HashSet<string> ContentWords(TimedWord[] words, int start, int end)

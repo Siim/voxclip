@@ -15,7 +15,7 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 
 public sealed class SpokenRetakeReviewTests
 {
-    private static readonly string[] RetakeWords = ["Intro.", "discardedmarker", "cobalt", "lanterns", "Cut", "this.", "cobalt", "lanterns", "keptmarker."];
+    private static readonly string[] RetakeWords = ["Intro.", "discardedmarker", "cobalt", "lanterns—", "Cut", "this.", "cobalt", "lanterns", "keptmarker."];
     private static readonly string[] RetakeIds = ["word1", "word2", "word3", "word4", "word5"];
 
     [Fact]

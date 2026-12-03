@@ -260,7 +260,7 @@ public sealed class RecordingImportRowTests : IDisposable
         var template = await LoadTemplateAsync();
         var source = new MediaReference(sourcePath, Path.GetFileName(sourcePath), new FileInfo(sourcePath).Length, 30, contentKey, null, new(48000, 1));
         var project = template with { Id = Guid.NewGuid().ToString(), Transcript = null, Media = new(source) };
-        string[] text = ["Intro.", "discarded", "cobalt", "lanterns", "Cut", "this.", "cobalt", "lanterns", "kept."];
+        string[] text = ["Intro.", "discarded", "cobalt", "lanterns—", "Cut", "this.", "cobalt", "lanterns", "kept."];
         var transcript = template.Transcript! with { Words = text.Select((word, index) => new TimedWord($"word{index}", word, WordKind.Word,
             index + 1, index + 1.4, null, null, null, null, TimingSource.Native)).ToArray(), DurationSeconds = 30 };
         return (project, transcript, Path.ChangeExtension(sourcePath, ".voxclip"));
