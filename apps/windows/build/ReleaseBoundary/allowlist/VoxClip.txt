@@ -5051,7 +5051,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private summarize
 member VoxClip.App.ViewModels.EditorViewModel :: field private trimTargetCache
 member VoxClip.App.ViewModels.EditorViewModel :: field private undo
 member VoxClip.App.ViewModels.EditorViewModel :: field private undoGroup
-member VoxClip.App.ViewModels.EditorViewModel :: field private videoSpendBudget
+member VoxClip.App.ViewModels.EditorViewModel :: field private videoSpendBudgets
 member VoxClip.App.ViewModels.EditorViewModel :: field private voiceLabEdits
 member VoxClip.App.ViewModels.EditorViewModel :: field private voiceLabLabelPosition
 member VoxClip.App.ViewModels.EditorViewModel :: field public AsSaidId
@@ -5339,11 +5339,13 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private CheckAskIllustra
 member VoxClip.App.ViewModels.EditorViewModel :: method private CheckLocatedRecordingAsync(VoxClip.Core.Services.Project.IProjectStore,VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.EditorViewModel :: method private Clamp(double)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ClaudeModeContinueAsync(bool,System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>>,System.Collections.Generic.IReadOnlyList`1<string>)
+member VoxClip.App.ViewModels.EditorViewModel :: method private ClaudeSpendBudgetChanged(object,System.EventArgs)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ClipPlay(string,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ClipSpan(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private CommittingCutEdges(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method private CutEdgeInputsChanged()
 member VoxClip.App.ViewModels.EditorViewModel :: method private DescribeCut(System.Text.Json.JsonElement)
+member VoxClip.App.ViewModels.EditorViewModel :: method private DetachClaudeSpendBudget()
 member VoxClip.App.ViewModels.EditorViewModel :: method private DirtyIdentity(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method private DragPlayhead(VoxClip.App.ViewModels.TimelineStory)
 member VoxClip.App.ViewModels.EditorViewModel :: method private DropExactRange()
@@ -6859,6 +6861,8 @@ member VoxClip.App.ViewModels.MakeItRowKind :: field public Decision
 member VoxClip.App.ViewModels.MakeItRowKind :: field public Note
 member VoxClip.App.ViewModels.MakeItRowKind :: field public Question
 member VoxClip.App.ViewModels.MakeItRowKind :: field public value__
+member VoxClip.App.ViewModels.MakeItRun :: field private reserved
+member VoxClip.App.ViewModels.MakeItRun :: method internal ReserveSpend(System.Decimal)
 member VoxClip.App.ViewModels.MakeItRun :: method internal get_Cancellation()
 member VoxClip.App.ViewModels.MakeItRun :: method internal get_ChatApproved()
 member VoxClip.App.ViewModels.MakeItRun :: method internal get_Inverses()
@@ -6883,6 +6887,7 @@ member VoxClip.App.ViewModels.MakeItRun :: method internal set_SeriesColourPendi
 member VoxClip.App.ViewModels.MakeItRun :: method internal set_SeriesMusic(VoxClip.App.ViewModels.MakeItSeriesMusic)
 member VoxClip.App.ViewModels.MakeItRun :: method internal set_Task(System.Threading.Tasks.Task)
 member VoxClip.App.ViewModels.MakeItRun :: method internal set_VoiceSpent(System.Decimal)
+member VoxClip.App.ViewModels.MakeItRun :: method private RecordCharge(System.Decimal,string)
 member VoxClip.App.ViewModels.MakeItRun :: method private set_PurchasedAssetId(string)
 member VoxClip.App.ViewModels.MakeItRun :: method private set_Spent(System.Decimal)
 member VoxClip.App.ViewModels.MakeItRun :: method public .ctor(string,System.Nullable`1<System.Decimal>,VoxClip.App.ViewModels.MakeItBudget,VoxClip.App.ViewModels.MakeItBudget)
@@ -6909,6 +6914,10 @@ member VoxClip.App.ViewModels.MakeItRun :: method public get_Running()
 member VoxClip.App.ViewModels.MakeItRun :: method public get_Seconds()
 member VoxClip.App.ViewModels.MakeItRun :: method public get_Spent()
 member VoxClip.App.ViewModels.MakeItRun :: method public get_VoiceSpent()
+member VoxClip.App.ViewModels.MakeItRun+Spend :: field private finished
+member VoxClip.App.ViewModels.MakeItRun+Spend :: method internal Settle(System.Decimal,string)
+member VoxClip.App.ViewModels.MakeItRun+Spend :: method public .ctor(VoxClip.App.ViewModels.MakeItRun,System.Decimal,VoxClip.App.ViewModels.MakeItBudget+Purchase)
+member VoxClip.App.ViewModels.MakeItRun+Spend :: method public Dispose()
 member VoxClip.App.ViewModels.MakeItSeriesLookHistory :: method internal get_Active()
 member VoxClip.App.ViewModels.MakeItSeriesLookHistory :: method internal get_Id()
 member VoxClip.App.ViewModels.MakeItSeriesLookHistory :: method public .ctor()
@@ -12234,6 +12243,7 @@ type VoxClip.App.ViewModels.MakeItRewriteResult+Voiced
 type VoxClip.App.ViewModels.MakeItRow
 type VoxClip.App.ViewModels.MakeItRowKind
 type VoxClip.App.ViewModels.MakeItRun
+type VoxClip.App.ViewModels.MakeItRun+Spend
 type VoxClip.App.ViewModels.MakeItSeriesLookHistory
 type VoxClip.App.ViewModels.MakeItSeriesMusic
 type VoxClip.App.ViewModels.MakeItServices
