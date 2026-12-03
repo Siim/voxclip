@@ -751,11 +751,15 @@ public sealed class MakeItPostableTests
                 await editor.Music.UseAsync(drums, forClipId: "s0");
                 saved = Assert.Single(editor.Project.Music);
                 editor.Undo();
-                if (scenario is "missing" or "deleted") Assert.True(editor.SetMusic(saved with { ClipId = null }, null, "Save music"));
+                if (scenario is "missing" or "deleted" or "legacy") Assert.True(editor.SetMusic(saved with { ClipId = null }, null, "Save music"));
                 if (scenario == "missing") File.Delete(MusicRenderInput.PathFor(saved.Asset, data.FullName));
                 if (scenario == "legacy")
                 {
                     File.Delete(MusicRenderInput.PathFor(saved.Asset, data.FullName) + ".generated.json");
+                    var removed = new MusicCandidate("library-piano", MusicSource.Library, "Quiet piano", MusicLicense.By, "mp3")
+                        { Creator = "Artist", Attribution = "Quiet piano by Artist (CC BY 3.0).", SourceUrl = "https://example.com/piano" };
+                    await editor.Music.UseAsync(removed, forClipId: "s2");
+                    editor.Undo();
                     MusicAssetStore.Store([4, 5, 6], "Another project", "mp3", Guid.NewGuid().ToString(), data.FullName);
                     MusicAssetStore.Store([7, 8, 9], "Unreadable", "mp3", project.Id, data.FullName);
                 }
@@ -795,7 +799,7 @@ public sealed class MakeItPostableTests
             if (saved is not null && scenario == "missing")
                 Assert.DoesNotContain(saved.Id, Assert.Single(stub.Requests).MusicTracks.Keys);
             else if (saved is not null && scenario == "legacy")
-                Assert.Equal(new KeyValuePair<string, string>(saved.Id, "Earlier track 1 · 0.15 s · Mood: Earlier track 1"),
+                Assert.Equal(new KeyValuePair<string, string>(saved.Id, $"{saved.Title} · 0.15 s · Mood: {saved.Title}"),
                     Assert.Single(Assert.Single(stub.Requests).MusicTracks));
             else if (saved is not null)
             {

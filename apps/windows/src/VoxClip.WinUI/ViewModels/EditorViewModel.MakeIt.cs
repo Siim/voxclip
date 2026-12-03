@@ -397,7 +397,7 @@ public sealed partial class EditorViewModel
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(runs.Select(run => run.Cancellation.Token).ToArray());
             var musicServices = Music.Services;
             var stored = offerTracks && musicServices is not null
-                ? await MusicAssetStore.ReusableTracksAsync(musicProject.Id, musicServices.DataRoot, musicServices.Duration, linked.Token) : [];
+                ? await MusicAssetStore.ReusableTracksAsync(musicProject.Id, musicServices.DataRoot, linked.Token) : [];
             if (linked.IsCancellationRequested) return;
             var music = new MakeItSeriesMusic(musicProject, musicServices?.DataRoot, offerTracks, stored);
             request = request with { MusicTracks = music.Offers };

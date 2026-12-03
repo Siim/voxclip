@@ -1340,7 +1340,7 @@ extension ClaudeModeTests {
             projectId: project.id, clipId: nil, dataRoot: fixture.root) : nil
         if let saved { try MusicProject.validate(saved, projectId: project.id) }
         let savedFile = saved.map { MusicRenderInput.url(for: $0.asset, dataRoot: fixture.root) }
-        if let saved, scenario == "missing" || scenario == "deleted" {
+        if let saved, ["missing", "deleted", "legacy"].contains(scenario) {
             let withMusic = try MusicProject.setting(saved, clipId: nil, in: editor.project)
             fixture.undo.beginUndoGrouping()
             editor.replace(withMusic, name: "Save music")
@@ -1349,6 +1349,8 @@ extension ClaudeModeTests {
         if scenario == "missing", let savedFile { try FileManager.default.removeItem(at: savedFile) }
         if scenario == "legacy", let savedFile {
             try FileManager.default.removeItem(at: savedFile.appendingPathExtension("generated.json"))
+            _ = try await MusicAssetStore.importing(pianoAudio, candidate: MakeItPostableTests.library,
+                                                   projectId: project.id, clipId: "clip-third", dataRoot: fixture.root)
             _ = try MusicAssetStore.store(pianoAudio, title: "Another project", fileExtension: "wav",
                                           projectId: UUID().uuidString.lowercased(), dataRoot: fixture.root)
             _ = try MusicAssetStore.store(Data([1, 2, 3]), title: "Unreadable", fileExtension: "wav",
@@ -1368,7 +1370,7 @@ extension ClaudeModeTests {
             if let saved, scenario == "missing" {
                 #expect(request.musicTracks[saved.id] == nil)
             } else if let saved, scenario == "legacy" {
-                #expect(request.musicTracks == [saved.id: "Earlier track 1 · 0.15 s · Mood: Earlier track 1"])
+                #expect(request.musicTracks == [saved.id: "\(saved.title) · 0.15 s · Mood: \(saved.title)"])
             } else if let saved {
                 #expect(request.musicTracks[saved.id]?.contains(saved.title) == true)
                 #expect(request.musicTracks[saved.id]?.contains("0.15") == true)

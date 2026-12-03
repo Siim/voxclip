@@ -333,8 +333,7 @@ public static class MusicAssetStore
     public sealed record StoredTrack(ProjectMusic Track, string Mood);
 
     /// <summary>Finds reusable tracks in this project's Music folder, probing files without metadata.</summary>
-    public static async Task<IReadOnlyList<StoredTrack>> ReusableTracksAsync(string projectId, string dataRoot,
-        Func<string, CancellationToken, Task<double>> duration, CancellationToken ct)
+    public static async Task<IReadOnlyList<StoredTrack>> ReusableTracksAsync(string projectId, string dataRoot, CancellationToken ct)
     {
         if (!Guid.TryParseExact(projectId, "D", out _)) return [];
         var folder = Path.Combine(MusicRenderInput.Root(dataRoot), projectId);
@@ -347,7 +346,6 @@ public static class MusicAssetStore
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return []; }
         var names = paths.ToHashSet(StringComparer.Ordinal);
         List<StoredTrack> tracks = [];
-        var earlier = 0;
         foreach (var path in paths.Order(StringComparer.Ordinal))
         {
             if (ct.IsCancellationRequested) break;
@@ -360,25 +358,13 @@ public static class MusicAssetStore
                 if ((audio.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || audio.Length is <= 0 or > 200 * 1024 * 1024) continue;
                 var file = projectId + "/" + name;
                 var sidecar = path + ".generated.json";
-                if (names.Contains(sidecar))
-                {
-                    var metadata = new FileInfo(sidecar);
-                    if ((metadata.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || metadata.Length > 16_384 ||
-                        JsonSerializer.Deserialize(File.ReadAllBytes(sidecar), GeneratedMusicJsonContext.Default.StoredTrack) is not { Track.Source: MusicSource.Generated } item ||
-                        item.Track.Asset?.File != file) continue;
-                    MusicProject.Validate(item.Track, projectId);
-                    tracks.Add(item);
-                    continue;
-                }
-                var seconds = await duration(path, ct).ConfigureAwait(false);
-                using var stream = File.OpenRead(path);
-                var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false));
-                var label = $"Earlier track {earlier + 1}";
-                var candidate = new MusicCandidate(Id(hash), MusicSource.File, label, MusicLicense.Own, extension[1..]);
-                var track = Entry(candidate, (file, hash, path), seconds, null);
-                MusicProject.Validate(track, projectId);
-                tracks.Add(new(track, label));
-                earlier++;
+                if (!names.Contains(sidecar)) continue;
+                var metadata = new FileInfo(sidecar);
+                if ((metadata.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || metadata.Length > 16_384 ||
+                    JsonSerializer.Deserialize(await File.ReadAllBytesAsync(sidecar, ct).ConfigureAwait(false), GeneratedMusicJsonContext.Default.StoredTrack)
+                        is not { Track.Source: MusicSource.Generated } item || item.Track.Asset?.File != file) continue;
+                MusicProject.Validate(item.Track, projectId);
+                tracks.Add(item);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or VoxClipException or ArgumentException or InvalidDataException) { }
