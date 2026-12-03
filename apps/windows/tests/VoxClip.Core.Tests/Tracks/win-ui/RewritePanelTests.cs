@@ -347,6 +347,32 @@ public sealed class RewritePanelTests
     }
 
     [Fact]
+    public async Task RedoClosesTheUnchangedReviewOpenedWithBringBack()
+    {
+        using var draft = new DraftFixture("WORD10 word11 word12 word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        var scope = draft.MakeClip();
+        using var finished = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(finished), finished.Problem);
+        Assert.True(finished.ApplyLocalChanges());
+        using (var other = draft.Open(RewriteScope.FullTake))
+        {
+            draft.Editor.Undo();
+            Assert.True(other.IsOpen);
+        }
+        Assert.True(draft.Editor.BringBackRewrite(Assert.Single(draft.Editor.UnappliedRewrites)));
+        using var reopened = draft.Open(scope);
+        Assert.True(reopened.HasRestoredProposal);
+
+        draft.Editor.Redo();
+
+        Assert.False(reopened.IsOpen);
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Empty(draft.Editor.UnappliedRewrites);
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Fact]
     public async Task UndoOfLeaveThemOutReopensReviewButOrdinaryUndoDoesNot()
     {
         const string reply = "WORD10 word11 hit word13 word14";

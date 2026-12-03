@@ -136,10 +136,16 @@ internal sealed partial class RewriteSession
         if (proposalStore.Load(Project, now) is { Changes.Count: > 0 } paid && RestoreProposal(paid))
         {
             ReadRecoverableTakes(paid);
+            Editor.AssociateRestoredRewrite(this, paid);
             return true;
         }
         if (draftStore.Load(Project, now, includeSetAside: true) is not { } saved) return false;
-        if (saved.Inputs == draftStore.Inputs(Project)) return RestoreProposal(saved);
+        if (saved.Inputs == draftStore.Inputs(Project))
+        {
+            if (!RestoreProposal(saved)) return false;
+            Editor.AssociateRestoredRewrite(this, saved);
+            return true;
+        }
         setAsideDraft = saved;
         wordingInputsCurrent = false;
         return true;

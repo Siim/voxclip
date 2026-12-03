@@ -35,6 +35,12 @@ public sealed partial class EditorViewModel
         foreach (var entry in undo.Concat(redo)) entry.RewriteFinish?.ReleaseTakes();
     }
 
+    internal void AssociateRestoredRewrite(RewriteSession session, SavedRewriteProposal saved)
+    {
+        foreach (var entry in redo)
+            if (entry.RewriteFinish?.AssociateRestoredReview(session, saved) == true) return;
+    }
+
     internal bool ApplyRewriteFinish(RewriteSession.Finish? finish, Func<bool> apply)
     {
         undo.TryPeek(out var before);

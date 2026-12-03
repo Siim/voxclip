@@ -78,10 +78,22 @@ internal sealed partial class RewriteSession
                 editor.Project.Edits.ActiveClipId != clip && !editor.SetScope(clip) ||
                 (ResumeTakes(editor.Project) ?? reopen()) is not { } session) return false;
             editor.ForgetDeferredWholeClipFinish(scopeKey, this);
-            reopened = new(session);
             editor.RevealRewriteFromUndo(session, scope);
-            matchesReview = session.CaptureReviewMatch();
+            TrackReopenedReview(session);
             return true;
+        }
+
+        internal bool AssociateRestoredReview(RewriteSession session, SavedRewriteProposal saved)
+        {
+            if (!SavedRewriteProposalStore.IsSameSnapshot(undoSnapshot, saved)) return false;
+            TrackReopenedReview(session);
+            return true;
+        }
+
+        private void TrackReopenedReview(RewriteSession session)
+        {
+            reopened = new(session);
+            matchesReview = session.CaptureReviewMatch();
         }
 
         private RewriteSession? ResumeTakes(Project project)

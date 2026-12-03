@@ -234,6 +234,10 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
     }
 
     private static bool IoFailure(Exception error) => error is IOException or UnauthorizedAccessException or VoiceLabException or VoiceConsentException;
+    /// <summary>Compares persisted snapshots including their scope, timestamp, and review contents.</summary>
+    public static bool IsSameSnapshot(SavedRewriteProposal? left, SavedRewriteProposal? right) =>
+        left is not null && right is not null && left.SavedAt == right.SavedAt && Encode(left) == Encode(right);
+
     private static string Encode(SavedRewriteProposal record) => JsonSerializer.Serialize(record, Context.SavedRewriteProposal);
     private static bool ValidId(string value) => value.Length > 0 && value is not ("." or "..") &&
         !value.EndsWith(' ') && !value.EndsWith('.') && value.IndexOfAny(['/', '\\', ':']) < 0 && value.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;
