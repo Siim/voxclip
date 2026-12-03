@@ -1310,6 +1310,7 @@ struct RewriteChange: Equatable, Sendable {
             }
             persistDraft(changes, proposal: remaining, in: editor.project)
         }
+        finish?.captureFinishedDraft(from: self)
         skipDraftOnClose = true
         if applyingTextFixesOnly {
             editor.closingUnasked { editor.closeRewrite(returnFocus: false) }
@@ -1364,6 +1365,7 @@ struct RewriteChange: Equatable, Sendable {
                 } else {
                     forgetDraft()
                 }
+                finish?.captureFinishedDraft(from: self)
                 skipDraftOnClose = true
                 if finish != nil {
                     editor.suspendFinishedReview(self)

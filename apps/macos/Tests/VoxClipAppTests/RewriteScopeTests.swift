@@ -688,6 +688,7 @@ private final class WorkThreads: Sendable {
         step(undo) { finish.perform() }
         let after = editor.project.edits
         #expect(after != before && editor.openRewrite == nil && editor.undoSteps == 1)
+        let draft = try #require(RewriteSavedProposalStore.load(session.draftProposalURL))
 
         undo.undo()
         await editor.rewriteOpenTask?.value
@@ -701,7 +702,8 @@ private final class WorkThreads: Sendable {
 
         undo.redo()
         #expect(editor.project.edits == after && editor.openRewrite == nil)
-        #expect(editor.unappliedRewriteNotices.isEmpty && RewriteSavedProposalStore.load(session.draftProposalURL) == nil)
+        #expect(editor.unappliedRewriteNotices.count == 1)
+        #expect(RewriteSavedProposalStore.load(session.draftProposalURL) == draft)
     }
 
     @Test(arguments: [false, true]) func undoRewriteApplyChangesRespectsAnOpenPanel(onAnotherClip: Bool) async throws {

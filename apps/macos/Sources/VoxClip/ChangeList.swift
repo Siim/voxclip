@@ -351,11 +351,14 @@ extension RewriteSession {
             task.dismissConfirm()
             guard current, !isProposing, !hasPaidWork, ownProposal?.id == proposalID, case .proposal(let shown) = task.state,
                   pendingNewWords(in: shown).map(\.newWords) == voices.map(\.newWords) else { return }
+            let finish = applyingTextFixes ? RewriteFinishUndo(self, review: .text) : nil
             if applyingTextFixes {
-                let finish = RewriteFinishUndo(self, review: .text)
                 guard editor.withRewriteFinish(finish, { applyTextFixesKeepingVoice(announce: false) }) else { return }
             }
-            if editor.closeRewrite() { editor.announce("Left Claude's new words out. Bring them back from Rewrite on \(scope).") }
+            if editor.closeRewrite() {
+                finish?.captureFinishedDraft(from: self)
+                editor.announce("Left Claude's new words out. Bring them back from Rewrite on \(scope).")
+            }
         },
                               detail: "You can bring them back from Rewrite on \(scope)."))
     }

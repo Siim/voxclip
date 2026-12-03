@@ -14,6 +14,7 @@ import VoxClipCore
     private var reopenedRevision: Int?
     private var reopenedProposalID: UUID?
     private var draftData: Data?
+    private var finishedDraftData: Data?
 
     init?(_ session: RewriteSession, review: Review) {
         guard session.editor.undoManager != nil, let record = session.finishProposalSnapshot() else { return nil }
@@ -23,6 +24,12 @@ import VoxClipCore
         self.review = review
         retainedReview = review == .text ? nil : session
         transcript = review == .text ? nil : session.ownProposal
+    }
+
+    func captureFinishedDraft(from session: RewriteSession) {
+        guard let url = session.draftProposalURL, let data = session.draftProposalData,
+              (try? Data(contentsOf: url)) == data else { return }
+        finishedDraftData = data
     }
 
     func restore(in editor: EditorModel) {
@@ -69,7 +76,15 @@ import VoxClipCore
             }
         }
         if let url = draftURL(in: editor), let draftData, (try? Data(contentsOf: url)) == draftData {
-            RewriteSavedProposalStore.remove(url)
+            if let finishedDraftData {
+                do {
+                    try RewriteSavedProposalStore.write(finishedDraftData, to: url)
+                } catch {
+                    Task { [log = editor.app.log] in await log.write(LogEntry(level: .warn, category: "voice-lab", message: "rewrite finish draft save failed")) }
+                }
+            } else {
+                RewriteSavedProposalStore.remove(url)
+            }
         }
         editor.refreshSavedRewriteDrafts()
     }
