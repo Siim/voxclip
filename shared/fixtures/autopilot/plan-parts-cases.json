@@ -1530,6 +1530,61 @@
           ]
         }
       ]
+    },
+    {
+      "wordTiming": {
+        "index": 59,
+        "start": 30.2,
+        "end": 31.3
+      },
+      "reply": {
+        "clips": [
+          {
+            "kind": "showreel",
+            "parts": [
+              {
+                "startWord": 52,
+                "endWord": 59
+              },
+              {
+                "startWord": 12,
+                "endWord": 19
+              },
+              {
+                "startWord": 32,
+                "endWord": 39
+              },
+              {
+                "startWord": 0,
+                "endWord": 7
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "showreel",
+          "parts": [
+            [
+              52,
+              59
+            ],
+            [
+              12,
+              19
+            ],
+            [
+              32,
+              39
+            ],
+            [
+              0,
+              7
+            ]
+          ]
+        }
+      ]
     }
   ],
   "plans": [

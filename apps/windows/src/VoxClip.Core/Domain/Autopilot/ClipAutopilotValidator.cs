@@ -391,7 +391,11 @@ public static partial class ClipAutopilotValidator
         }
         if (isSeries)
         {
-            var durations = parts.Select(part => context.Words[part.End].End - context.Words[part.Start].Start).ToArray();
+            var pacing = parts.Count > 1 ? StoryClips.PacingPauses(context.Words).Where(pause =>
+                !context.CutPauseIds.Contains(pause.Id) && !context.PacingKeepIds.Contains(pause.Id)).ToArray() : [];
+            var durations = parts.Select(part => parts.Count == 1 ? context.Words[part.End].End - context.Words[part.Start].Start :
+                ClipAutopilotMapping.EditedSeconds(part, context.Words, context.CutWordIds, context.Pauses, FrozenSet<int>.Empty,
+                    context.CutPauseIds, context.PauseKeepSeconds, pacing)).ToArray();
             var kind = AiJson.String(AiJson.Get(value, "kind"));
             if (kind is not ("stretch" or "story" or "showreel") || (kind == "stretch" && parts.Count != 1) ||
                 (kind == "showreel" && !ValidShowreel(durations)) || durations.Sum() < context.Prompt.Limits.MinClipSeconds ||

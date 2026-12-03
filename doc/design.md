@@ -2178,7 +2178,7 @@ A suggestion is kept first, in the same undo step as everything the run applies.
 
 **Pacing.** Claude mode and Make it postable tighten pauses of 0.4 s or longer within each story or showreel part to 0.12 s, leaving single stretches and the creator’s pause edits alone. Turning a story or showreel into one stretch disables its pacing cuts. A pause restored in the full take or a single stretch stays restored when a story or showreel uses it. The Pace line and duration checks count restored pauses at their full length. One Undo reverts the plan and its pacing cuts together.
 
-The active story or showreel shows its paced pauses inline, even below the project’s pause threshold. Restore an individual pause from its transcript marker. Undo on the pacing row reverses only the pause changes made by that row, leaving later pause edits alone.
+The active story or showreel shows its paced pauses inline, even below the project’s pause threshold. Restore an individual pause from its transcript marker. Undo on the pacing row reverses only the pause changes made by that row, leaving later pause edits alone. Series discovery checks the lengths of multi-part clips and showreel parts after pacing, not against the recorded spans.
 
 **Stop** ends at the next safe point and keeps what is done. ⌘Z during a run stops it too.
 

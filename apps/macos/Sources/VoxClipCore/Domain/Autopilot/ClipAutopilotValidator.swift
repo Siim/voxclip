@@ -391,7 +391,15 @@ public enum ClipAutopilotValidator {
             parts.append(first...last)
         }
         if isSeries {
-            let durations = parts.map { context.words[$0.upperBound].end - context.words[$0.lowerBound].start }
+            let pacing = parts.count > 1 ? StoryClips.pacingPauses(context.words).filter {
+                !context.cutPauseIDs.contains($0.id) && !context.pacingKeepIDs.contains($0.id)
+            } : []
+            let durations = parts.map { part in
+                if parts.count == 1 { return context.words[part.upperBound].end - context.words[part.lowerBound].start }
+                return ClipAutopilotMapping.editedSeconds(span: part, words: context.words, cut: context.cutWordIDs,
+                    pauses: context.pauses, tightened: [], cutPauseIDs: context.cutPauseIDs,
+                    keepSeconds: context.pauseKeepSeconds, pacing: pacing)
+            }
             switch value[ai: "kind"].aiString {
             case "showreel": guard validShowreel(durations) else { return nil }
             case "stretch": guard parts.count == 1 else { return nil }

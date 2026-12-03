@@ -114,7 +114,16 @@ import Testing
         func bounds(_ parts: [ClipProposal.Part]) -> [[Int]] { parts.map { [$0.startWord, $0.endWord] } }
         func expected(_ value: JSONValue) -> [[Int]] { value.aiArray.map { $0.aiArray.compactMap(\.aiInt) } }
         for vector in fixture[ai: "moments"].aiArray {
-            let moments = ClipAutopilotValidator.moments(vector[ai: "reply"], context: context).moments
+            var discoveryContext = context
+            let timing = vector[ai: "wordTiming"]
+            if let index = timing[ai: "index"].aiInt {
+                var pacedWords = words
+                pacedWords[index].start = try #require(timing[ai: "start"].aiDouble)
+                pacedWords[index].end = try #require(timing[ai: "end"].aiDouble)
+                discoveryContext = ClipAutopilotContext(words: pacedWords, scope: context.scope, styleIDs: context.styleIDs,
+                    fonts: context.fonts, prompt: prompt)
+            }
+            let moments = ClipAutopilotValidator.moments(vector[ai: "reply"], context: discoveryContext).moments
             let wanted = vector[ai: "expect"].aiArray
             #expect(moments.map { $0.kind.rawValue } == wanted.compactMap { $0[ai: "kind"].aiString })
             #expect(moments.map { bounds($0.parts) } == wanted.map { expected($0[ai: "parts"]) })

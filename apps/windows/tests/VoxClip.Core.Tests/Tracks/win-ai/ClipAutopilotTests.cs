@@ -134,7 +134,15 @@ public sealed class ClipAutopilotTests
         static int[][] ExpectedParts(JsonNode? node) => node!.AsArray().Select(part => new[] { part![0]!.GetValue<int>(), part[1]!.GetValue<int>() }).ToArray();
         foreach (var vector in fixture["moments"]!.AsArray())
         {
-            var moments = ClipAutopilotValidator.Moments(vector!["reply"], context).Moments;
+            var discoveryContext = context;
+            if (vector!["wordTiming"] is { } timing)
+            {
+                var pacedWords = context.Words.ToArray();
+                var wordIndex = timing["index"]!.GetValue<int>();
+                pacedWords[wordIndex] = pacedWords[wordIndex] with { Start = timing["start"]!.GetValue<double>(), End = timing["end"]!.GetValue<double>() };
+                discoveryContext = context with { Words = pacedWords };
+            }
+            var moments = ClipAutopilotValidator.Moments(vector["reply"], discoveryContext).Moments;
             var expected = vector["expect"]!.AsArray();
             Assert.Equal(expected.Select(item => item!["kind"]!.GetValue<string>()), moments.Select(moment => moment.Kind));
             for (var index = 0; index < moments.Count; index++)
