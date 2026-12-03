@@ -14,6 +14,10 @@ public sealed class ClipPlanMusicShape
     private readonly JsonObject fields;
     private ClipPlanMusicShape(JsonObject fields) => this.fields = fields;
 
+    /// <summary>Keeps the mix settings while letting the track play and loop across the whole clip.</summary>
+    public ClipPlanMusicShape WholeBed => new(new JsonObject(fields.Where(pair => pair.Key != "segments")
+        .Select(pair => KeyValuePair.Create(pair.Key, pair.Value?.DeepClone()))));
+
     internal static ClipPlanMusicShape? Read(JsonNode? value, bool provider = false)
     {
         var fields = new JsonObject();

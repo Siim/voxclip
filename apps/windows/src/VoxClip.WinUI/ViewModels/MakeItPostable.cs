@@ -321,6 +321,7 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
     internal string? RateLimitLine => Lines.LastOrDefault() is { } line && line.StartsWith("Waiting for Claude (rate limited)", StringComparison.Ordinal) ? line : null;
     public ClipAutopilotPlan? Plan { get; internal set; }
     internal bool SeriesColourPending { get; set; }
+    internal MakeItSeriesMusic? SeriesMusic { get; set; }
     /// <summary>What the clip's plan request carried of the picture; null when it went as text only without frames.</summary>
     public MakeItFrameRecord? Frames { get; internal set; }
     public List<MakeItRow> Rows { get; } = [];

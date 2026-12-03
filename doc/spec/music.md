@@ -137,6 +137,13 @@ was added. Missing music in the plan never authorizes generation. With an explic
 and spend-cap rules still apply when there are no free suggestions. If generation is unavailable, the review shows
 the source's key or price note; otherwise it explains why generation wasn't attempted or why the track failed.
 
+On both platforms, each series clip plan can pick a saved track or a generated track indexed in `Music/<projectId>/` by ID, mood and duration; a short bed loops with the existing crossfade instead of costing another generation.
+Stories and showreels use a continuous bed for both saved and new tracks, even when planned on their own.
+Free-only series reuse a successful pick as soon as it is placed; paid generation still waits for all plans.
+Only tracks with a local audio file are offered; if a selected file goes missing, the usual music choices apply. A showreel with no alternate music cue tries free tracks only.
+Earlier generated audio is offered only from a generated-track sidecar or the project's own track records. An unrecorded file without a sidecar is not offered; its source and credits are unknown.
+Series group new-track requests with the same mood words in the same order, ignoring case, punctuation, whitespace, and the fillers “a”, “an”, “and”, “the”, and “with”. The original mood and prompt still describe the music to make.
+
 ## 4. Mix
 
 The composition builder renders the bed (`MusicBedRenderer`) and adds it as a second audio track, so preview and export

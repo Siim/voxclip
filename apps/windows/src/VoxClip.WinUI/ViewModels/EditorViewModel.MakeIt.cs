@@ -1,12 +1,15 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
+using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Music;
 using VoxClip.Core.Services.Project;
 using VoxClip.Media.Frames;
 
@@ -45,6 +48,46 @@ internal sealed class MakeItDeferredLook(string clipId, ClipColorState before)
 }
 
 /// <summary>Snapshots taken after a streamed clip's undo step inherit its final colour, but not over a later hand edit.</summary>
+internal sealed class MakeItSeriesMusic
+{
+    internal IReadOnlyDictionary<string, ProjectMusic> SavedTracks { get; }
+    internal IReadOnlyDictionary<string, string> Offers { get; }
+    private HashSet<string> moods = [];
+    internal Dictionary<string, ProjectMusic> Beds { get; } = new(StringComparer.Ordinal);
+    internal HashSet<string> Attempted { get; } = new(StringComparer.Ordinal);
+
+    internal MakeItSeriesMusic(Project project, string? dataRoot, bool offerTracks, IReadOnlyList<MusicAssetStore.StoredTrack> stored)
+    {
+        var generatedMoods = stored.Where(item => item.Track.Source == MusicSource.Generated)
+            .DistinctBy(item => item.Track.Asset.Sha256).ToDictionary(item => item.Track.Asset.Sha256, item => item.Mood);
+        SavedTracks = (offerTracks ? project.Music : []).Where(track => HasFile(track, dataRoot)).Concat(stored.Select(item => item.Track))
+            .DistinctBy(track => track.Id).ToDictionary(track => track.Id, StringComparer.Ordinal);
+        static string Short(string text) => text.Length <= 60 ? text : text[..60];
+        Offers = SavedTracks.ToDictionary(pair => pair.Key, pair =>
+        {
+            var track = pair.Value;
+            var mood = generatedMoods.GetValueOrDefault(track.Asset.Sha256) ?? track.Title;
+            return string.Create(CultureInfo.InvariantCulture, $"{Short(track.Title)} · {track.Asset.DurationSeconds} s · Mood: {Short(mood)}");
+        }, StringComparer.Ordinal);
+    }
+
+    internal static bool HasFile(ProjectMusic track, string? dataRoot) =>
+        dataRoot is not null && File.Exists(MusicRenderInput.PathFor(track.Asset, dataRoot));
+
+    private static readonly HashSet<string> MoodFillers = new(StringComparer.Ordinal) { "a", "an", "and", "the", "with" };
+
+    internal static string Key(string mood)
+    {
+        var words = Regex.Split(mood.ToLowerInvariant(), @"[^\p{L}\p{M}\p{N}]+").Where(word => word.Length > 0).ToArray();
+        var meaningful = words.Where(word => !MoodFillers.Contains(word)).ToArray();
+        return string.Join(' ', meaningful.Length == 0 ? words : meaningful);
+    }
+    internal static string? Mood(ClipAutopilotPlan plan) => plan.PickedMusic is { } pick ? Key(pick.Mood) : null;
+    internal void Collect(IEnumerable<ClipAutopilotPlan?> plans) => moods = plans.Select(plan => plan is null ? null : Mood(plan)).OfType<string>().ToHashSet(StringComparer.Ordinal);
+    internal bool CanGenerate(string mood) => moods.Contains(mood) && !Attempted.Contains(mood);
+    internal void Remember(ProjectMusic track, string mood) => Beds.TryAdd(mood, track);
+}
+
 internal sealed class MakeItSeriesLookHistory
 {
     internal Guid Id { get; } = Guid.NewGuid();
@@ -326,32 +369,39 @@ public sealed partial class EditorViewModel
         foreach (var run in runs.Reverse()) { MakeIt.Insert(run); run.Line("Waiting for Claude…"); }
         MakeItShown?.Invoke(this, EventArgs.Empty);
         MakeItNotify();
+        var offerTracks = MakeItStyle.Music || ranked.Any(item => item.Moment.Kind == "showreel");
         var request = MakeStoryRequest(transcript) with
         {
             Mode = storyFirst ? new ClipAutopilotMode.Series(null) : new ClipAutopilotMode.Clips(spans),
             Moments = ranked.Select(item => item.Moment).ToArray()
         };
-        var task = PerformSeriesAsync(runs, spans, request, services, clock);
+        var task = PerformSeriesAsync(runs, spans, request, services, clock, project, offerTracks);
         foreach (var run in runs) run.Task = task;
         MakeIt.SeriesTask = task;
         return true;
     }
 
-    /// <summary>Plans the series and applies each clip the moment its plan is ready (<see cref="ClipAutopilotProgress.Ready"/>), one at a
-    /// time in the order they come. A clip whose plan failed fails on its own; the others go on. Stop cancels every plan in flight and the
-    /// clip being applied stops at its next safe point. A planner that sends no Ready (a stub) has its clips applied in rank order when it
-    /// returns.</summary>
-    private async Task PerformSeriesAsync(MakeItRun[] runs, WordSpan[] spans, ClipAutopilotRequest request, MakeItServices services, ClaudeModeClock? clock)
+    /// <summary>Applies ready plans as they arrive, except plans that may buy music wait for the full series. A failed plan does not
+    /// stop the other clips. Stop cancels planning and stops the clip being applied at its next safe point.</summary>
+    private async Task PerformSeriesAsync(MakeItRun[] runs, WordSpan[] spans, ClipAutopilotRequest request, MakeItServices services, ClaudeModeClock? clock,
+        Project musicProject, bool offerTracks)
     {
         var applied = new HashSet<int>();
         var lookHistory = seriesLookHistory ??= new MakeItSeriesLookHistory();
         var deferredLooks = new Dictionary<int, MakeItDeferredLook>();
         var stopped = false;
+        var canGenerate = Music.Services is not null && runs.Any(run => run.Remaining is not null && run.Budget is not { PaidAllowed: false });
         // Each clip's frames, from the whole video's pass, just before its send (null without faces: text only, as before).
         var frames = MakeItFrameSource(runs.Select(run => run.ClipId).ToArray());
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(runs.Select(run => run.Cancellation.Token).ToArray());
+            var musicServices = Music.Services;
+            var stored = offerTracks && musicServices is not null
+                ? await MusicAssetStore.ReusableTracksAsync(musicProject.Id, musicServices.DataRoot, linked.Token) : [];
+            if (linked.IsCancellationRequested) return;
+            var music = new MakeItSeriesMusic(musicProject, musicServices?.DataRoot, offerTracks, stored);
+            request = request with { MusicTracks = music.Offers };
             // The planner reports from its own threads; the ready plans and failures come back here, on the editor's thread, in order.
             var events = System.Threading.Channels.Channel.CreateUnbounded<(int Clip, ClipAutopilotPlan? Plan)>();
             var lines = Progress(runs);
@@ -377,8 +427,11 @@ public sealed partial class EditorViewModel
             var planning = PlanAsync();
             await foreach (var (index, plan) in events.Reader.ReadAllAsync())
             {
-                if (index < 0 || index >= runs.Length || !applied.Add(index)) continue;
+                if (index < 0 || index >= runs.Length || applied.Contains(index)) continue;
                 if (stopped) continue;
+                if (plan is not null && canGenerate && (MakeItStyle.Music || plan.Kind == "showreel") &&
+                    MakeItSeriesMusic.Mood(MakeItMusicPlan(plan, music)) is not null && MusicProject.Entry(runs[index].ClipId, project) is null) continue;
+                applied.Add(index);
                 if (plan is null)
                 {
                     if (runs[index].Phase == MakeItPhase.Planning) Fail(runs[index], "Claude couldn't plan this clip. Nothing was changed.");
@@ -392,7 +445,7 @@ public sealed partial class EditorViewModel
                     deferredLooks.Add(index, look);
                     run.SeriesColourPending = true;
                 }
-                stopped = await ApplyPlannedAsync(run, plan, spans[index], services, clock, index + 1, look);
+                stopped = await ApplyPlannedAsync(run, plan, spans[index], services, clock, index + 1, music, look);
                 if (stopped) await linked.CancelAsync();
             }
             var (series, error) = await planning;
@@ -410,12 +463,17 @@ public sealed partial class EditorViewModel
                     Fail(run, message.Length == 0 ? "Claude couldn't plan these clips. Nothing was changed." : message);
                 return;
             }
+            var finalPlans = runs.Select((_, index) =>
+            {
+                var offered = request.Moments[index].Parts;
+                return series!.PlanAtInputIndex(index) ?? series.Plans.FirstOrDefault(candidate => candidate.Parts.All(part =>
+                    offered.Any(range => range.StartWord <= part.StartWord && part.EndWord <= range.EndWord)));
+            }).ToArray();
+            music.Collect(finalPlans.Select(plan => plan is null ? null : MakeItMusicPlan(plan, music)));
             for (var index = 0; index < runs.Length; index++)
             {
                 var run = runs[index];
-                var offered = request.Moments[index].Parts;
-                var plan = series!.PlanAtInputIndex(index) ?? series.Plans.FirstOrDefault(candidate => candidate.Parts.All(part =>
-                    offered.Any(range => range.StartWord <= part.StartWord && part.EndWord <= range.EndWord)));
+                var plan = finalPlans[index];
                 if (applied.Contains(index))
                 {
                     if (plan is not null && deferredLooks.TryGetValue(index, out var look)) ApplySeriesLook(plan, run, look, lookHistory);
@@ -424,7 +482,7 @@ public sealed partial class EditorViewModel
                 }
                 if (!run.Running) continue;
                 if (plan is null) { Fail(run, "Claude couldn't plan this clip. Nothing was changed."); continue; }
-                if (await ApplyPlannedAsync(run, plan, spans[index], services, clock, index + 1)) break;
+                if (await ApplyPlannedAsync(run, plan, spans[index], services, clock, index + 1, music)) break;
             }
         }
         finally
@@ -456,7 +514,7 @@ public sealed partial class EditorViewModel
     /// <summary>Applies one planned clip of a series as its own undo step, kept first, sharing the planner's AI lease with its own Rewrite
     /// steps while the other clips are still planned. True when the run was stopped.</summary>
     private async Task<bool> ApplyPlannedAsync(MakeItRun run, ClipAutopilotPlan plan, WordSpan span, MakeItServices services, ClaudeModeClock? clock, int clip,
-        MakeItDeferredLook? deferredLook = null)
+        MakeItSeriesMusic music, MakeItDeferredLook? deferredLook = null)
     {
         if (run.Cancelled) { run.Phase = MakeItPhase.Stopped; return true; }
         // A plan may tighten its span; it stays inside the span it was asked for.
@@ -467,13 +525,14 @@ public sealed partial class EditorViewModel
         if (reveal) MakeIt.ShownClipId = run.ClipId;
         BeginUndoGroup("Make it postable");
         undoGroup!.DeferredLook = deferredLook;
+        run.SeriesMusic = music;
         try
         {
             if (Clips.FirstOrDefault(item => item.Id == run.ClipId)?.IsSuggested == true) KeepForRowAction(run.ClipId);
             if (reveal) SetScope(run.ClipId);
             await LlmRuns.SharingAsync(() => FinishAsync(run, plan, services, series: true));
         }
-        finally { EndUndoGroup(); }
+        finally { run.SeriesMusic = null; EndUndoGroup(); }
         if (run.Phase == MakeItPhase.Ready && deferredLook is not null) deferredLook.ReadyProject = project;
         if (run.Phase == MakeItPhase.Ready && clock is not null && started is { } since) clock.Record(ClaudeModeStage.Apply, clip, since);
         return run.Phase == MakeItPhase.Stopped;
@@ -597,6 +656,7 @@ public sealed partial class EditorViewModel
     /// <summary>Applies a checked plan as the run's step, inside the undo group the caller opened.</summary>
     private async Task FinishAsync(MakeItRun run, ClipAutopilotPlan plan, MakeItServices services, bool series = false)
     {
+        plan = MakeItMusicPlan(plan, run.SeriesMusic);
         run.Plan = plan;
         MakeIt.Record(plan.Score, plan.Verdict, run.ClipId);
         if (MakeItStopped(run)) { run.Phase = MakeItPhase.Stopped; return; }
@@ -636,7 +696,17 @@ public sealed partial class EditorViewModel
         clip.Parts is null ? null : clip.PlayPartIndices(words)?.Select(part => new ClipProposal.Part(part.Start, part.End)).ToArray();
 
     private IReadOnlyDictionary<string, string> MakeItMusicTracks() => MakeItStyle.Music
-        ? project.Music.ToDictionary(track => track.Id, track => track.Title) : new Dictionary<string, string>();
+        ? project.Music.Where(track => MakeItSeriesMusic.HasFile(track, Music.Services?.DataRoot)).ToDictionary(track => track.Id, track => track.Title)
+        : new Dictionary<string, string>();
+
+    private ProjectMusic? AvailableMakeItTrack(string id, MakeItSeriesMusic? series)
+    {
+        var track = series?.SavedTracks.GetValueOrDefault(id) ?? project.Music.FirstOrDefault(entry => entry.Id == id);
+        return track is not null && MakeItSeriesMusic.HasFile(track, Music.Services?.DataRoot) ? track : null;
+    }
+
+    private ClipAutopilotPlan MakeItMusicPlan(ClipAutopilotPlan plan, MakeItSeriesMusic? series) =>
+        plan.SavedMusicTrackId is { } id && AvailableMakeItTrack(id, series) is null ? plan with { SavedMusicTrackId = null } : plan;
 
     /// <summary>The planner's tone (ai.md §16.3): the style's. Auto offers the catalogue tones; a tone this PC does not know plans as Auto.</summary>
     public ClipAutopilotTone? MakeItPlannerTone()
@@ -735,11 +805,13 @@ public sealed partial class EditorViewModel
             }
         }
         // "Picking music…": the plan's mood in the Music section, the first free track, or a generated one within the cap (design §6.7 step 4).
-        if ((style.Music || plan.Kind == "showreel") && !MakeItStopped(run) && operations.FirstOrDefault(operation => operation.Action is ClipAutopilotAction.Music) is { Action: ClipAutopilotAction.Music music })
+        var pick = (operations.FirstOrDefault(operation => operation.Action is ClipAutopilotAction.Music)?.Action as ClipAutopilotAction.Music)?.Cue.Picked;
+        if ((style.Music || plan.Kind == "showreel") && !MakeItStopped(run) &&
+            (pick is not null || (plan.Kind == "showreel" && plan.SavedMusicTrackId is null)))
         {
             run.Line("Picking music…");
             MakeItNotify();
-            rows.Add(await MusicStepAsync(music.Cue, run));
+            rows.Add(await MusicStepAsync(pick, run));
             MakeItNotify();
         }
         if (hookRow is not null) rows.Add(hookRow);
@@ -935,7 +1007,13 @@ public sealed partial class EditorViewModel
             case ClipAutopilotAction.SavedMusic saved when style.Music || plan.Kind == "showreel":
             {
                 var previous = Core.Domain.Music.MusicProject.Entry(saved.ClipId, next);
-                var (changed, pending) = ClipAutopilotMapping.Apply([operation], next);
+                if (AvailableMakeItTrack(saved.TrackId, run.SeriesMusic) is not { } track) return (null, null);
+                if (track.ClipId != saved.ClipId || plan.Kind != "stretch")
+                {
+                    track = track with { Segments = null };
+                    operation = operation with { Action = saved with { Shape = saved.Shape?.WholeBed } };
+                }
+                var (changed, pending) = ClipAutopilotMapping.Apply([operation], next, savedTracks: [track]);
                 if (pending.Count != 0 || changed == next || Core.Domain.Music.MusicProject.Entry(saved.ClipId, changed) is not { } entry) return (null, null);
                 next = changed;
                 return (new MakeItInverse.ReusedMusic(entry, previous), new(operation.Id, $"Reused music: {entry.Title}") { Undoable = true });
@@ -948,25 +1026,56 @@ public sealed partial class EditorViewModel
     /// <summary>The run's music (twin of Mac musicStep): the Music section suggests from the plan's mood on the clip; the first free track
     /// (library or folder) is used, else a generated one when the run's cap covers its price (Claude mode waits at the cap for Continue),
     /// set to the plan's level under the voice. The row has ▶, Undo (the previous track comes back) and Change (opens Music).</summary>
-    private async Task<MakeItRow> MusicStepAsync(ClipAutopilotMusicCue cue, MakeItRun run)
+    private async Task<MakeItRow> MusicStepAsync(ClipAutopilotPlan.Music? pick, MakeItRun run)
     {
         var previous = Core.Domain.Music.MusicProject.Entry(run.ClipId, project);
-        var row = new MakeItRow("music", $"Claude chose music “{cue.Picked.Title}”") { Kind = MakeItRowKind.Choice, Detail = cue.Picked.Reason, Change = MakeItChange.Music };
+        var row = new MakeItRow("music", pick is null ? "No music added" : $"Claude chose music “{pick.Title}”")
+            { Kind = MakeItRowKind.Choice, Detail = pick?.Reason ?? "", Change = MakeItChange.Music };
+        var series = run.SeriesMusic;
+        var mood = pick is null ? null : MakeItSeriesMusic.Key(pick.Mood);
+        var gain = -pick?.UnderVoiceDb;
+        var length = series is null ? (double?)null : MakeItRenderedSeconds(run.ClipId);
+        var shape = run.Plan?.Kind is "story" or "showreel" ? pick?.TimelineShape?.WholeBed : pick?.TimelineShape;
+        MakeItRow Placed(ProjectMusic entry, bool reused) => row with
+        {
+            Text = reused ? $"Reused music: {entry.Title}" : $"Claude chose music “{entry.Title}”" + (entry.Source == MusicSource.Generated ? " (generated)" : ""),
+            Detail = string.Join(" · ", new[] { pick?.Reason, $"{Math.Round(-entry.GainDb).ToString(CultureInfo.InvariantCulture)} dB under your voice" }.Where(part => !string.IsNullOrEmpty(part))),
+            Play = ClipPlay(run.ClipId, project), Undoable = true
+        };
+        if ((series is not null || pick is null) && previous is not null)
+            return row with { Kind = MakeItRowKind.Note, Text = $"Kept music “{previous.Title}”" };
+        if (mood is not null && series?.Beds.GetValueOrDefault(mood) is { } bed)
+        {
+            var placement = bed with { ClipId = run.ClipId, GainDb = Math.Round(Math.Clamp(gain ?? bed.GainDb, -40, 0) * 2) / 2 };
+            var bedShape = length > bed.Asset.DurationSeconds ? shape?.WholeBed : shape;
+            try { placement = bedShape?.Place(placement, project, run.ClipId) ?? placement; }
+            catch (Exception exception) when (exception is HarnessException or VoxClipException) { }
+            if (!MakeItStopped(run) && SetMusic(placement, run.ClipId, "Add music") && MusicProject.Entry(run.ClipId, project) is { } reused)
+            {
+                run.Inverses["music"] = new MakeItInverse.Music(run.ClipId, previous);
+                return Placed(reused, true);
+            }
+            return row with { Kind = MakeItRowKind.Note, Detail = "The shared track couldn't be added. Change to try another." };
+        }
         var panel = Music;
         if (panel.Services is null)
-            return row with { Kind = MakeItRowKind.Note, Text = $"Claude suggests music “{cue.Picked.Title}”", Detail = "Music has no sources here. Change opens Music." };
-        await panel.SuggestAsync(Core.Domain.Music.MusicBrief.From(cue.Picked), run.ClipId);
+            return row with { Kind = MakeItRowKind.Note, Text = pick is null ? row.Text : $"Claude suggests music “{pick.Title}”", Detail = "Music has no sources here. Change opens Music." };
+        var brief = pick is null ? new MusicBrief("soft instrumental background") : MusicBrief.From(pick);
+        await panel.SuggestAsync(brief, run.ClipId);
         var candidate = panel.Candidates.FirstOrDefault(item => item.Source != Core.Domain.Music.MusicSource.Generated);
-        if (candidate is null && panel.Candidates.FirstOrDefault(item => item.NeedsGeneration) is { Estimate.Usd: { } usd } made && run.Budget is not { PaidAllowed: false })
+        if (candidate is null && mood is not null && (series?.CanGenerate(mood) ?? true) &&
+            panel.Candidates.FirstOrDefault(item => item.NeedsGeneration) is { Estimate.Usd: { } usd } made && run.Budget is not { PaidAllowed: false })
         {
             if (run.Remaining is { } remaining && usd <= remaining) candidate = made;
             else if (run.Budget is { } budget && !MakeItStopped(run) && await WaitAtCapAsync(run, budget, usd - budget.Remaining) && usd <= budget.Remaining) candidate = made;
         }
         if (candidate is null || MakeItStopped(run))
-            return row with { Kind = MakeItRowKind.Note, Text = $"No free track fit “{cue.Picked.Mood}”",
-                Detail = panel.Notes.Count > 0 ? panel.Notes[0] + " Change to pick one." : "A generated track would pass this clip's cap. Change to pick one." };
-        await panel.UseAsync(candidate, -cue.Picked.UnderVoiceDb, run.ClipId, cue.Picked.TimelineShape,
-            receipt => run.Charge(receipt.ChargeUSD, receipt.AssetId));
+            return row with { Kind = MakeItRowKind.Note, Text = $"No free track fit “{brief.Mood}”",
+                Detail = pick is null ? "The plan had no music cue, so only free tracks were tried. Change to pick one." :
+                    panel.Notes.Count > 0 ? panel.Notes[0] + " Change to pick one." : "A generated track would pass this clip's cap. Change to pick one." };
+        if (candidate.NeedsGeneration && mood is not null) series?.Attempted.Add(mood);
+        await panel.UseAsync(candidate, gain, run.ClipId, shape,
+            receipt => run.Charge(receipt.ChargeUSD, receipt.AssetId), pick?.Mood, length);
         if (Core.Domain.Music.MusicProject.Entry(run.ClipId, project) is not { } entry || entry == previous)
         {
             var reason = panel.Failure ?? "";
@@ -974,12 +1083,16 @@ public sealed partial class EditorViewModel
             return row with { Kind = MakeItRowKind.Note, Detail = (reason.Length == 0 ? "The track couldn't be added." : reason) + " Change to try another." };
         }
         run.Inverses["music"] = new MakeItInverse.Music(run.ClipId, previous);
-        return row with
-        {
-            Text = $"Claude chose music “{entry.Title}”" + (candidate.Source == Core.Domain.Music.MusicSource.Generated ? " (generated)" : ""),
-            Detail = string.Join(" · ", new[] { cue.Picked.Reason, $"{Math.Round(cue.Picked.UnderVoiceDb).ToString(CultureInfo.InvariantCulture)} dB under your voice" }.Where(part => part.Length > 0)),
-            Play = ClipPlay(run.ClipId, project), Undoable = true
-        };
+        if (mood is not null) series?.Remember(entry with { Segments = null }, mood);
+        return Placed(entry, false);
+    }
+
+    /// <summary>Names each distinct series bed once with the number of clips using it.</summary>
+    public string MakeItMusicSummary(IReadOnlyList<string> clipIds)
+    {
+        var tracks = clipIds.Select(id => MusicProject.Entry(id, project)).OfType<ProjectMusic>().GroupBy(track => track.Asset.Sha256);
+        var descriptions = tracks.Select(group => $"“{group.First().Title}” for {group.Count()} {(group.Count() == 1 ? "clip" : "clips")}").ToArray();
+        return descriptions.Length == 0 ? "" : "Music: " + string.Join(", ", descriptions);
     }
 
     /// <summary>The caption style's display name, from the page's library; the id when it isn't known.</summary>
