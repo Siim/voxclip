@@ -82,6 +82,41 @@ import VoxClipMedia
         }
     }
 
+    @Test func applySavesTheRecordingGainUsedByKeep() async throws {
+        let directory = try cliDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = try FixtureLoader.sharedRoot().appendingPathComponent("fixtures/media")
+        let primary = media.appendingPathComponent("recording-0007.mp4")
+        let companion = media.appendingPathComponent("recording-0010.mp4")
+        let output = directory.appendingPathComponent("primary.voxclip")
+        let companionProject = directory.appendingPathComponent("companion.voxclip")
+        let cache = directory.appendingPathComponent("data/Cache")
+        var transcript = try ProjectJSON.decoder().decode(Transcript.self, from: FixtureLoader.data("fixtures/media/fillers-chirp.transcript.json"))
+        transcript.durationSeconds = 6
+        transcript.engine.id = .whispercpp
+        transcript.words = [TimedWord(id: "w1", text: "Opening", start: 0.3, end: 1.7),
+                            TimedWord(id: "w2", text: "Payoff", start: 2.3, end: 3.7)]
+        let store = JSONProjectStore()
+        for (source, destination) in [(primary, output), (companion, companionProject)] {
+            RecordingTranscriptCache.write(transcript, key: try JSONProjectStore.contentKey(for: source), cache: cache)
+            let created = try runCLI(["new", "--open", source.path, "--out", destination.path], directory: directory)
+            try #require(created.status == 0)
+        }
+        var project = try await ContextDemoProject.upgradeToV4(store.load(from: output))
+        let reference = try await store.load(from: companionProject).media.source
+        project.media.additionalSources = [reference]
+        try await store.save(project, to: output)
+        let expected = try #require(try await RecordingLoudness.match(primary: primary, project: project, recording: companion, transcript: transcript))
+        try #require(expected > 1)
+
+        let input = Data(#"{"newClip":{"kind":"story","title":"Opening and payoff"},"reason":"Use both recordings.","edits":[{"op":"useRecording","key":"\#(reference.contentKey)"}],"parts":[{"startWord":0,"endWord":1},{"startWord":2,"endWord":3}]}"#.utf8)
+        let result = try runCLI(["apply-timeline", "--project", output.path], directory: directory, input: input)
+        try #require(result.status == 0)
+        let saved = try await store.load(from: output)
+        let recording = try #require(saved.media.spokenSources?.first { $0.sourceKey == reference.contentKey })
+        #expect(recording.gainDb == expected)
+    }
+
     @Test(arguments: [false, true]) func applyWithoutChangesLeavesOriginalBytes(_ priced: Bool) throws {
         let directory = try cliDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

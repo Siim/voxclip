@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.ContextDemo;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.Project;
+using VoxClip.Media.Audio;
 using VoxClip.Media.Ffmpeg;
 using VoxClip.Tests.Support;
 using Xunit;
@@ -22,9 +24,7 @@ public sealed class HarnessProjectCliTests : IDisposable
     [Trait("Category", "RequiresFFmpeg")]
     public async Task NewUsesCachedTranscriptAndProbedMedia()
     {
-        var major = FfmpegLoader.LibraryMajors["avformat"];
-        var library = OperatingSystem.IsWindows() ? $"avformat-{major}.dll" : OperatingSystem.IsMacOS() ? $"libavformat.{major}.dylib" : $"libavformat.so.{major}";
-        NativeTest.Require(File.Exists(Path.Combine(Path.GetDirectoryName(Cli)!, library)), "The CLI needs its app-adjacent FFmpeg 9 LGPL shared libraries to probe the fixture.");
+        RequireCliFfmpeg();
         var (key, transcript) = await SeedTranscript();
         var output = Path.Combine(directory, "new.voxclip");
         var result = await Run(["new", "--open", Source, "--out", output]);
@@ -127,6 +127,54 @@ public sealed class HarnessProjectCliTests : IDisposable
         var refusal = Assert.Single(report["refusals"]!.AsArray())!;
         if (priced) Assert.Equal("generateMusic", refusal["kind"]!.GetValue<string>());
         else Assert.Equal("Choose a bundled caption style or off.", refusal["reason"]!.GetValue<string>());
+    }
+
+    [Fact]
+    [Trait("Category", "RequiresFFmpeg")]
+    public async Task ApplySavesTheRecordingGainUsedByKeep()
+    {
+        RequireCliFfmpeg();
+        await NativeTest.RequireAsync();
+        var media = Path.GetDirectoryName(Source)!;
+        var primary = Path.Combine(media, "recording-0007.mp4");
+        var companion = Path.Combine(media, "recording-0010.mp4");
+        var output = Path.Combine(directory, "primary.voxclip");
+        var companionProject = Path.Combine(directory, "companion.voxclip");
+        var cache = Path.Combine(directory, "data", "Cache");
+        var (_, fixture) = await SeedTranscript();
+        var transcript = fixture with
+        {
+            DurationSeconds = 6,
+            Engine = fixture.Engine with { Id = TranscriptEngine.Whispercpp },
+            Words = [fixture.Words[0] with { Id = "w1", Text = "Opening", Start = 0.3, End = 1.7, RawStart = null, RawEnd = null },
+                fixture.Words[0] with { Id = "w2", Text = "Payoff", Start = 2.3, End = 3.7, RawStart = null, RawEnd = null }],
+        };
+        var store = new ProjectStore();
+        foreach (var (source, destination) in new[] { (primary, output), (companion, companionProject) })
+        {
+            RecordingTranscriptCache.Write(await store.ComputeContentKeyAsync(source, null, Token), cache, transcript);
+            var created = await Run(["new", "--open", source, "--out", destination]);
+            Assert.True(created.Exit == 0, created.Stderr);
+        }
+        var project = ContextDemoProject.UpgradeToV4((await store.LoadAsync(output, Token)).Project);
+        var reference = (await store.LoadAsync(companionProject, Token)).Project.Media.Source;
+        project = project with { Media = project.Media with { AdditionalSources = [reference] } };
+        await store.SaveAsync(project, output, Token);
+        var expected = (await RecordingLevelMatch.MatchOnAddAsync(project, new(reference.ContentKey, transcript), store, output, Token)).GainDb;
+        Assert.True(expected > 1);
+
+        var input = $$"""{"newClip":{"kind":"story","title":"Opening and payoff"},"reason":"Use both recordings.","edits":[{"op":"useRecording","key":"{{reference.ContentKey}}"}],"parts":[{"startWord":0,"endWord":1},{"startWord":2,"endWord":3}]}""";
+        var result = await Run(["apply-timeline", "--project", output], input);
+        Assert.True(result.Exit == 0, $"{result.Stderr}\n{result.Stdout}");
+        var saved = (await store.LoadAsync(output, Token)).Project;
+        Assert.Equal(expected, Assert.Single(saved.Media.SpokenSources!, source => source.SourceKey == reference.ContentKey).GainDb);
+    }
+
+    private static void RequireCliFfmpeg()
+    {
+        var major = FfmpegLoader.LibraryMajors["avformat"];
+        var library = OperatingSystem.IsWindows() ? $"avformat-{major}.dll" : OperatingSystem.IsMacOS() ? $"libavformat.{major}.dylib" : $"libavformat.so.{major}";
+        NativeTest.Require(File.Exists(Path.Combine(Path.GetDirectoryName(Cli)!, library)), "The CLI needs its app-adjacent FFmpeg 9 LGPL shared libraries to probe the fixture.");
     }
 
     private async Task<(string Key, Transcript Transcript)> SeedTranscript()

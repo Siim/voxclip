@@ -5,6 +5,7 @@ using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
+using VoxClip.Media.Audio;
 using VoxClip.Media.Frames;
 
 namespace VoxClip.Cli;
@@ -39,6 +40,7 @@ internal sealed class HarnessProject
         path = HarnessInbox.CanonicalLocalPath(path, allowLinks: true);
         var original = await ReadJsonAsync(path, ct).ConfigureAwait(false);
         var project = ProjectSerialization.Deserialize(original);
+        var store = new ProjectStore();
         var timelines = HarnessTimeline.ReadSeries(arguments);
         var shared = SharedResources.ResolveRoot();
         var cache = DataLocations.Resolve().Cache;
@@ -73,12 +75,21 @@ internal sealed class HarnessProject
                     if (review.Pending.Count == 0) refusals.Add(Refusal("The timeline doesn't change the project.", index));
                     continue;
                 }
+                var next = review.Project;
+                if (timeline.RecordingKey is { } recordingKey && transcript is not null && next.Media.SpokenSources is { } spokenSources)
+                {
+                    var matched = await RecordingLevelMatch.MatchOnAddAsync(project, new(recordingKey, transcript), store, path, ct).ConfigureAwait(false);
+                    ct.ThrowIfCancellationRequested();
+                    if (matched.GainDb is { } gain)
+                        next = next with { Media = next.Media with { SpokenSources = spokenSources.Select(source =>
+                            source.SourceKey == recordingKey ? source with { GainDb = gain } : source).ToArray() } };
+                }
                 var changes = review.Operations.Where(operation => !review.Pending.Contains(operation)).Select(DecisionName).ToHashSet(StringComparer.Ordinal);
                 if (timeline.RecordingKey is not null) changes.Add("useRecording");
                 if (timeline.TimelineEditCount > (timeline.RecordingKey is null ? 0 : 1)) changes.Add("timeline");
                 applied.Add(new JsonObject { ["timelineIndex"] = index, ["clipId"] = clipId,
                     ["changes"] = new JsonArray(changes.Order(StringComparer.Ordinal).Select(change => (JsonNode?)JsonValue.Create(change)).ToArray()) });
-                project = review.Project;
+                project = next;
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -89,7 +100,7 @@ internal sealed class HarnessProject
         {
             if (await ReadJsonAsync(path, ct).ConfigureAwait(false) != original)
                 throw new HarnessException("The project changed. Ask for a new timeline proposal.");
-            await new ProjectStore().SaveAsync(project, path, ct).ConfigureAwait(false);
+            await store.SaveAsync(project, path, ct).ConfigureAwait(false);
         }
         return (applied, refusals);
     }

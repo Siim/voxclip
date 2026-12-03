@@ -69,11 +69,24 @@ struct HarnessProject {
                     if review.pending.isEmpty { refusals.append(HarnessApply.refusal("The timeline doesn't change the project.", index: position)) }
                     continue
                 }
+                var next = review.project
+                if let key = timeline.recordingKey, let transcript,
+                   let index = next.media.spokenSources?.firstIndex(where: { $0.sourceKey == key }) {
+                    let source = try HarnessRecording.source(key, in: project)
+                    if let primary = try? await JSONProjectStore().resolveSource(for: project, projectURL: url),
+                       let recording = JSONProjectStore.recordingURL(source, beside: primary, projectURL: url) {
+                        next.media.spokenSources?[index].gainDb = try? await RecordingLoudness.match(
+                            primary: primary, project: project, recording: recording, transcript: transcript)
+                    }
+                    try Task.checkCancellation()
+                }
                 var changes = Set(review.operations.filter { !review.pending.contains($0) }.map(\.decision.rawValue))
                 if timeline.recordingKey != nil { changes.insert("useRecording") }
                 if timeline.timelineEditCount > (timeline.recordingKey == nil ? 0 : 1) { changes.insert("timeline") }
                 applied.append(.object(["timelineIndex": position, "clipId": .string(clipID), "changes": .array(changes.sorted().map(JSONValue.string))]))
-                project = review.project
+                project = next
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 refusals.append(HarnessApply.refusal(HarnessApply.reason(error), index: position))
             }
