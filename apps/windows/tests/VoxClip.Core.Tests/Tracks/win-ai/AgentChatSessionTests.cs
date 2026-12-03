@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
 using VoxClip.Tests.Support;
@@ -71,6 +72,48 @@ public sealed class AgentChatSessionTests
 
         var step = session.Project.AgentThread!.Turns[^1].Steps[0];
         Assert.True(step.Ok, step.Digest);
+    }
+
+    [Fact]
+    public async Task AppliesBothProposalsWhenTheFirstSaveSeatsCutEdges()
+    {
+        var connector = new ScriptedConnector([Reply("Here are two clips.", true,
+            TimelineCall(new()
+            {
+                ["newClip"] = new JsonObject { ["title"] = "First clip", ["kind"] = "stretch" },
+                ["parts"] = new JsonArray(new JsonObject { ["startWord"] = 0, ["endWord"] = 5 }),
+                ["cuts"] = new JsonArray(new JsonObject { ["startWord"] = 1, ["endWord"] = 1, ["kind"] = "other", ["reason"] = "Trim an aside." }),
+                ["reason"] = "Use the opening."
+            }),
+            TimelineCall(new()
+            {
+                ["newClip"] = new JsonObject { ["title"] = "Second clip", ["kind"] = "stretch" },
+                ["parts"] = new JsonArray(new JsonObject { ["startWord"] = 6, ["endWord"] = 9 }),
+                ["reason"] = "Use the next part."
+            }))]);
+        var session = Session(connector);
+        var before = session.Project;
+        var word = before.Transcript!.Words[1];
+        var levels = Enumerable.Repeat(0.5f, (int)Math.Ceiling(before.Transcript.DurationSeconds / 0.01)).ToArray();
+        Array.Fill(levels, 0.01f, levels.Length * 4 / 5, levels.Length - levels.Length * 4 / 5);
+        Array.Fill(levels, 0.01f, (int)Math.Round((word.End + 0.06) / 0.01), 3);
+        var envelopes = new Dictionary<string, AudioEnvelope> { [before.Media.Source.ContentKey] = new(48_000, 0.01, levels) };
+        IReadOnlyDictionary<string, double>? seatedEdges = null;
+        session.SaveProposal = candidate =>
+        {
+            if (seatedEdges is not null) return candidate;
+            var saved = CutEdges.Finalize(before, candidate, envelopes);
+            seatedEdges = saved.Edits.CutEdges;
+            return saved;
+        };
+
+        await session.SendAsync(new("Make two clips", []), Cancellation);
+
+        var firstStep = session.Project.AgentThread!.Turns[^1].Steps[0];
+        Assert.True(firstStep.Ok, firstStep.Digest);
+        Assert.Contains(word.Id, session.Project.Edits.CutWordIds);
+        Assert.NotEmpty(Assert.IsAssignableFrom<IReadOnlyDictionary<string, double>>(seatedEdges));
+        Assert.Contains(session.Project.Edits.Clips, clip => clip.Title == "Second clip");
     }
 
     [Theory]

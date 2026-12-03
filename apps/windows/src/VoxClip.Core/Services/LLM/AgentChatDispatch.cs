@@ -44,7 +44,7 @@ public sealed partial class AgentChatSession
         var candidate = snapshot;
         var turn = run.Turn;
         JsonObject output;
-        ClipProject? appliedProposal = null;
+        var appliedProposal = false;
         var ok = false;
         try
         {
@@ -120,7 +120,7 @@ public sealed partial class AgentChatSession
                 run.RefusedTool = refusal is null ? null : call.Tool;
             }
             ok = refusal is null;
-            if (result.Proposal is not null && candidate != live) appliedProposal = candidate;
+            appliedProposal = result.Proposal is not null && candidate != live;
         }
         catch (Exception error)
         {
@@ -135,9 +135,9 @@ public sealed partial class AgentChatSession
         var digest = string.Concat(AgentChatPrompt.Text(output).EnumerateRunes().Take(240).Select(rune => rune.ToString()));
         turn = turn with { Steps = [.. turn.Steps, new(call.Tool, ok, digest, (int)Math.Min(int.MaxValue, stopwatch.ElapsedMilliseconds))] };
         run.Results.Add((JsonNode)new JsonObject { ["tool"] = call.Tool, ["args"] = call.Args.DeepClone(), ["result"] = output, ["ok"] = ok });
-        Save(turn, candidate);
+        var savedProposal = Save(turn, candidate, appliedProposal);
         run.Turn = turn;
-        return appliedProposal;
+        return savedProposal;
     }
 
     private (ClipProject Project, AgentTurn Turn) Apply(HarnessProposal proposal, HarnessResult result, JsonObject fields, ClipProject basis,

@@ -361,6 +361,10 @@ import VoxClipCore
             let session = try AgentChatSession(project: editor.project, shared: shared, connector: connector,
                 model: model, effort: provider.decisionEffort ?? .high, defaultMode: mode,
                 estimatedUSD: estimate, projectURL: editor.document.fileURL)
+            session.saveProposal = { [weak self, weak session] project in
+                guard let self, let session, self.session === session else { return nil }
+                return self.update(project, name: "Chat proposal")
+            }
             session.onChange = { [weak self, weak session] in
                 guard let self, let session, self.session === session else { return }
                 let previousStatus = self.status
@@ -382,10 +386,10 @@ import VoxClipCore
         } catch { notice = error.localizedDescription; return nil }
     }
 
-    private func update(_ project: Project, name: String) {
-        guard project != editor.project else { return }
+    @discardableResult private func update(_ project: Project, name: String) -> Project? {
+        guard project != editor.project else { return project }
         editor.rememberAgentPreviewScopes(in: project)
-        editor.replace(project, name: name, joinsEarlierUndo: name == "Chat proposal", fromAgentChat: true)
+        return editor.replace(project, name: name, joinsEarlierUndo: name == "Chat proposal", fromAgentChat: true)
     }
 
     private func announceProgress(_ turn: AgentTurn, from previous: AgentChatSession.Status) {

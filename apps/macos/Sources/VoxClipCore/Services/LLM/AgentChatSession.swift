@@ -27,6 +27,7 @@ import Foundation
     public private(set) var next: [String] = []
     public var context: Context
     public var onChange: (() -> Void)?
+    public var saveProposal: ((Project) -> Project?)?
 
     let shared: SharedResources
     let connector: any LLMConnector
@@ -323,7 +324,8 @@ import Foundation
         setStatus(outcome)
     }
 
-    func save(_ turn: AgentTurn, in candidate: Project? = nil) throws {
+    @discardableResult
+    func save(_ turn: AgentTurn, in candidate: Project? = nil, appliedProposal: Bool = false) throws -> Project? {
         var basis = candidate ?? project
         let thread = basis.agentThread ?? AgentThread(id: "agent-\(project.id)", mode: mode)
         var checkpoint = turn
@@ -333,8 +335,14 @@ import Foundation
             checkpoint.offers = turn.offers.map { currentOffers[$0.id] ?? $0 }
         }
         basis.agentThread = thread
-        project = try AgentTurns.record(checkpoint, in: basis, threadId: thread.id)
+        let previous = project
+        let next = try AgentTurns.record(checkpoint, in: basis, threadId: thread.id)
+        project = next
+        let saved: Project?
+        if appliedProposal, let saveProposal { saved = saveProposal(next) } else { saved = next }
+        if project == next { project = saved ?? previous }
         onChange?()
+        return appliedProposal ? saved : nil
     }
 
     var mode: AgentThread.Mode { project.agentThread?.mode ?? defaultMode }

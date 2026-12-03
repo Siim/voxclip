@@ -21,7 +21,7 @@ extension AgentChatSession {
         var candidate = snapshot
         var turn = run.turn
         let output: JSONValue
-        var appliedProposal: Project?
+        var appliedProposal = false
         var ok = false
         do {
             guard let tool = HarnessTool(rawValue: call.tool) else { throw HarnessError.invalid("Unknown tool: \(call.tool)") }
@@ -88,7 +88,7 @@ extension AgentChatSession {
                 run.refusedTool = refusal == nil ? nil : call.tool
             }
             ok = refusal == nil
-            if result.proposal != nil, candidate != live { appliedProposal = candidate }
+            appliedProposal = result.proposal != nil && candidate != live
         } catch {
             guard !stopping, !Task.isCancelled else { return nil }
             candidate = project
@@ -103,9 +103,9 @@ extension AgentChatSession {
         let linkLabel = ok && call.tool == HarnessTool.pointTo.rawValue ? output[ai: "label"].aiString : nil
         turn.steps.append(.init(tool: call.tool, ok: ok, digest: linkLabel ?? String(AgentChatPrompt.text(output).prefix(240)), ms: duration))
         run.results.append(.object(["tool": .string(call.tool), "args": call.args, "result": output, "ok": .bool(ok)]))
-        try save(turn, in: candidate)
+        let savedProposal = try save(turn, in: candidate, appliedProposal: appliedProposal)
         run.turn = turn
-        return appliedProposal
+        return savedProposal
     }
 
     private func apply(_ proposal: HarnessProposal, result: HarnessResult, to live: Project,

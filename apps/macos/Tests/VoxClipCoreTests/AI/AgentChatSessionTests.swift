@@ -146,6 +146,34 @@ import VoxClipTestSupport
         }
     }
 
+    @Test func appliesBothProposalsWhenTheFirstSaveNormalizesEdits() async throws {
+        func proposal(_ title: String, start: Double, end: Double) -> JSONValue {
+            .object(["tool": .string("propose_timeline"), "args": .object([
+                "newClip": .object(["kind": .string("stretch"), "title": .string(title)]),
+                "parts": .array([.object(["startWord": .number(start), "endWord": .number(end)])]),
+                "reason": .string("Use this part.")
+            ])])
+        }
+        let connector = ScriptedConnector(replies: [reply("Here are two clips.", calls: [
+            proposal("First clip", start: 0, end: 2), proposal("Second clip", start: 3, end: 7)
+        ])])
+        let session = try session(connector)
+        let word = try #require(session.project.transcript?.words.last)
+        var normalized = false
+        session.saveProposal = { candidate in
+            guard !normalized else { return candidate }
+            var saved = candidate
+            saved.edits.corrections[word.id] = "Normalized"
+            normalized = true
+            return saved
+        }
+
+        await session.send(.init(text: "Make two clips"))
+
+        #expect(session.project.edits.corrections[word.id] == "Normalized")
+        #expect(session.project.edits.clips.contains(where: { $0.title == "Second clip" }))
+    }
+
     @Test func revisesFivePartOpeningOnTheSamePendingClip() async throws {
         func parts(_ starts: [Int]) -> JSONValue {
             .array(starts.map { .object(["startWord": .number(Double($0)), "endWord": .number(Double($0))]) })

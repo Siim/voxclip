@@ -139,7 +139,7 @@ public sealed class CutEdgesEditorTests
     /// captions or the clip style only. A new commit path fails here until it is listed, and seats if it edits.</summary>
     private static readonly IReadOnlyDictionary<string, bool> HistorySteps = new Dictionary<string, bool>(StringComparer.Ordinal)
     {
-        ["ApplyBatch"] = true, ["ApplyVoiceLabCore"] = true, ["ReplaceProject"] = true,
+        ["ApplyBatch"] = true, ["ApplyVoiceLabCore"] = true, ["CommitProject"] = true,
         ["RecordCaptionLook"] = false, ["RecordCaptions"] = false, ["MoveCaptionSettings"] = false, ["RecordClipStyle"] = false,
     };
 
