@@ -5251,6 +5251,9 @@
           "type": "integer",
           "minimum": -999999,
           "maximum": 999999
+        },
+        "position": {
+          "enum": ["top", "center", "bottom"]
         }
       },
       "allOf": [
@@ -5267,14 +5270,18 @@
               "from",
               "to"
             ],
-            "maxProperties": 3
+            "not": {"required": ["text"]}
           },
           "else": {
             "required": [
               "text"
             ],
-            "maxProperties": 2
+            "not": {"anyOf": [{"required": ["from"]}, {"required": ["to"]}]}
           }
+        },
+        {
+          "if": {"properties": {"name": {"const": "titleCard"}}},
+          "then": {"not": {"required": ["position"]}}
         },
         {
           "if": {

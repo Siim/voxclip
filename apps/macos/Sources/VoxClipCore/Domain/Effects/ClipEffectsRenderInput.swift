@@ -7,9 +7,15 @@ public struct ClipEffectsRenderInput: Sendable, Equatable {
     /// The audio file of each `sound` effect, by effect id: `shared/data/sfx/<id>.wav` or the library clip in the data folder.
     public let soundURLs: [String: URL]
     public let imageURLs: [String: URL]
+    public struct FrameCacheSource: Sendable, Equatable {
+        public let contentKey: String
+        public let dataRoot: URL
+    }
+    public let frameCacheSource: FrameCacheSource?
 
-    public init(effects: [ClipEffect], soundURLs: [String: URL], imageURLs: [String: URL] = [:]) {
+    public init(effects: [ClipEffect], soundURLs: [String: URL], imageURLs: [String: URL] = [:], frameCacheSource: FrameCacheSource? = nil) {
         self.effects = effects; self.soundURLs = soundURLs; self.imageURLs = imageURLs
+        self.frameCacheSource = frameCacheSource
     }
 
     /// `<data folder>/SFX`, holding one folder per project id.
@@ -38,7 +44,8 @@ public struct ClipEffectsRenderInput: Sendable, Equatable {
             }
         }
         let images = effects.compactMap { effect in effect.imageFile.map { (effect.id, imageRoot(dataRoot: dataRoot).appendingPathComponent($0)) } }
-        return ClipEffectsRenderInput(effects: effects, soundURLs: urls, imageURLs: Dictionary(uniqueKeysWithValues: images))
+        return ClipEffectsRenderInput(effects: effects, soundURLs: urls, imageURLs: Dictionary(uniqueKeysWithValues: images),
+                                      frameCacheSource: .init(contentKey: project.media.source.contentKey, dataRoot: dataRoot))
     }
 
     /// Picture effects: everything but bleeps, mutes and sounds.
@@ -70,7 +77,7 @@ public struct ClipEffectsRenderInput: Sendable, Equatable {
     /// probes). Bleeps and mutes stay: they silence the voice itself, so the edited audio is censored like the video.
     public var withoutAudio: ClipEffectsRenderInput? {
         let kept = effects.filter { $0.kind != .sound }
-        return kept.isEmpty ? nil : ClipEffectsRenderInput(effects: kept, soundURLs: [:], imageURLs: imageURLs)
+        return kept.isEmpty ? nil : ClipEffectsRenderInput(effects: kept, soundURLs: [:], imageURLs: imageURLs, frameCacheSource: frameCacheSource)
     }
 
     /// The source time the picture shows at source time `time`: a freeze's start while it holds, else `time`.

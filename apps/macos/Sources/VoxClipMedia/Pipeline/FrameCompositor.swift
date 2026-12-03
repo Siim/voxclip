@@ -239,7 +239,7 @@ public final class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sen
             let timeline = instruction.request.timeline
             // A title, lower third or sticker that can't be drawn is left out of the frame; preview says so.
             image = effects.frame(image, output: size, time: sourceTime, outputTime: editedTime, mapTime: timeline.mapTime,
-                                  mapEndTime: timeline.mapEndTime,
+                                  mapEndTime: timeline.mapEndTime, source: framed.sourceExtent, crop: crop, controls: controls,
                                   overlayFailed: { instruction.previewFailures?.report(.title) })
         }
         return image

@@ -10,6 +10,23 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 
 public sealed class ClipPlanEffectTests
 {
+    [Fact]
+    public void SharedMotionTemplatePlacement()
+    {
+        var vectors = JsonNode.Parse(FixtureLoader.ReadText("fixtures/clip-effects/motion-template-placement.json"))!.AsArray();
+        static ClipEffectRect Rect(JsonNode node) => new((double)node["x"]!, (double)node["y"]!, (double)node["width"]!, (double)node["height"]!);
+        foreach (var vector in vectors)
+        {
+            var entry = Assert.IsType<ClipPlanEffect>(ClipPlanEffect.ProviderEntry(vector!["plan"]));
+            var operation = entry.Operation("test", "clip", new WordSpan(9, 10), word => (word, word + 0.5), _ => false, new HashSet<string>());
+            var overlay = Assert.IsType<ClipAutopilotAction.Effect>(operation?.Action);
+            var template = Assert.IsType<MotionTemplate>(ClipEffect.Parse(overlay.Value).Template);
+            var placement = template.Placement(Rect(vector["crop"]!), vector["face"] is { } face ? Rect(face) : null);
+            Assert.Equal((string)vector["position"]!, placement.Position);
+            Assert.Equal((double)vector["top"]!, placement.TopEdge(placement.Position == "bottom" ? 0.67 : 0.13, 0.1), 5);
+        }
+    }
+
     public static IEnumerable<object[]> MotionTemplates() =>
         JsonNode.Parse(FixtureLoader.ReadText("fixtures/clip-effects/motion-template-cases.json"))!.AsArray()
             .Select(vector => new object[] { (string)vector!["template"]!["name"]!, vector.ToJsonString() });
@@ -53,6 +70,7 @@ public sealed class ClipPlanEffectTests
             var plan = new JsonObject { ["kind"] = "motionTemplate", ["startWord"] = 9, ["endWord"] = 10,
                 ["reason"] = "Try a malformed template.", ["template"] = template!.DeepClone() };
             Assert.Null(ClipPlanEffect.Read(plan));
+            if (template!.AsObject().ContainsKey("position")) Assert.Null(ClipPlanEffect.ProviderEntry(plan));
         }
     }
 

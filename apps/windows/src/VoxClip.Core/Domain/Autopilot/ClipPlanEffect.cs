@@ -142,6 +142,7 @@ public sealed class ClipPlanEffect
         {
             if (AiJson.String(template["name"]) == "counter") template.Remove("text");
             else { template.Remove("from"); template.Remove("to"); }
+            if (AiJson.String(template["position"]) == "") template.Remove("position");
         }
         return Read(projected);
     }

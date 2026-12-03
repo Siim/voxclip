@@ -36,6 +36,9 @@ public sealed class FrameAnalysisCache
         return result;
     }
 
+    internal IReadOnlyList<FrameObservation> PlacementObservations(string contentKey) => AllFrames(contentKey)
+        .OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Value).ToArray();
+
     /// <summary>Adds observations to the cached ones of a pass, keyed by the millisecond each was asked for.</summary>
     public async Task StoreAsync(IReadOnlyList<(double Requested, FrameObservation Observation)> observations, string contentKey, string pass,
         CancellationToken ct)

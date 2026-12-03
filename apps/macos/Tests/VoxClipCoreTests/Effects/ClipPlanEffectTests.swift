@@ -3,12 +3,32 @@ import Testing
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct ClipPlanEffectTests {
+    @Test func sharedMotionTemplatePlacement() throws {
+        let vectors = try FixtureLoader.decode([PlacementCase].self, at: "fixtures/clip-effects/motion-template-placement.json")
+        for vector in vectors {
+            let template = try #require(ClipPlanEffect.providerEntry(vector.plan)?.template)
+            let placement = template.placement(in: vector.crop, face: vector.face)
+            #expect(placement.position.rawValue == vector.position)
+            #expect(abs(placement.topEdge(placement.position == .bottom ? 0.67 : 0.13, height: 0.1) - vector.top) < 0.00001)
+        }
+    }
+
+    private struct PlacementCase: Decodable {
+        let plan: JSONValue
+        let crop: ClipEffect.Rect
+        let face: ClipEffect.Rect?
+        let position: String
+        let top: Double
+    }
+
     @Test func rejectsSharedMalformedMotionTemplates() throws {
         let templates = try JSONDecoder().decode([JSONValue].self,
             from: FixtureLoader.data("fixtures/clip-effects/motion-template-invalid-cases.json"))
         for template in templates {
-            #expect(ClipPlanEffect.read(.object(["kind": .string("motionTemplate"), "startWord": .number(9),
-                "endWord": .number(10), "reason": .string("Try a malformed template."), "template": template])) == nil)
+            let plan = JSONValue.object(["kind": .string("motionTemplate"), "startWord": .number(9),
+                "endWord": .number(10), "reason": .string("Try a malformed template."), "template": template])
+            #expect(ClipPlanEffect.read(plan) == nil)
+            if template.aiObject?["position"] != nil { #expect(ClipPlanEffect.providerEntry(plan) == nil) }
         }
     }
 

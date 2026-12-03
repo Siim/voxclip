@@ -5,6 +5,7 @@ using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Media.Frames;
 
 namespace VoxClip.Media.Pipeline;
 
@@ -17,6 +18,7 @@ internal sealed class EffectFrames : IDisposable
     /// <summary>VoxClip yellow, the accent of pointers and the progress bar: sRGB (1, 0.82, 0.04).</summary>
     internal static readonly SKColor Accent = new(255, 209, 10);
     private readonly string? sharedRoot;
+    private readonly Dictionary<string, ClipEffectRect> templateFaces = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Overlay?> overlays = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, EffectTextFont?> fonts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Lazy<SKImage?>> illustrations = new(StringComparer.Ordinal);
@@ -25,6 +27,16 @@ internal sealed class EffectFrames : IDisposable
     {
         Input = input; this.sharedRoot = sharedRoot;
         Picture = input.Picture;
+        var automatic = Picture.Where(effect => effect.Template?.UsesFaceSafePlacement == true).ToArray();
+        if (automatic.Length == 0 || input.FrameCacheSource is not { } source) return;
+        var cache = new FrameAnalysisCache(Path.Combine(source.DataRoot, "Cache"));
+        var observations = cache.PlacementObservations(source.ContentKey);
+        foreach (var effect in automatic)
+        {
+            var center = (effect.Start + effect.End) / 2;
+            var nearest = observations.MinBy(frame => Math.Abs(frame.Time - center));
+            if (nearest?.Face is { } face && Math.Abs(nearest.Time - center) <= 3) templateFaces[effect.Id] = face.Rect;
+        }
     }
 
     internal ClipEffectsRenderInput Input { get; }
@@ -103,7 +115,7 @@ internal sealed class EffectFrames : IDisposable
     /// and edited output time <paramref name="outputTime"/>; <paramref name="mapTime"/> maps source to edited seconds. A title or lower
     /// third that can't be drawn is left out and <paramref name="overlayFailed"/> runs (a sticker with no bundled emoji is not a failure).</summary>
     internal unsafe void DrawFrame(PixelBuffer frame, double time, double outputTime, Func<double, double> mapTime, CancellationToken ct,
-        Action? overlayFailed = null, Func<double, double>? mapEndTime = null)
+        Action? overlayFailed = null, Func<double, double>? mapEndTime = null, ClipEffectRect? crop = null, ProjectClipControls? controls = null)
     {
         var active = Picture.Where(effect => (effect.UsesPosition || effect.Kind == "motionTemplate") && time >= effect.Start && time < effect.End).ToArray();
         if (active.Length == 0) return;
@@ -118,7 +130,8 @@ internal sealed class EffectFrames : IDisposable
             if (opacity <= 0) continue;
             if (effect.Kind == "motionTemplate")
             {
-                if (!DrawMotionTemplate(canvas, effect, frame.Width, frame.Height, time, opacity)) overlayFailed?.Invoke();
+                ClipEffectRect? face = templateFaces.TryGetValue(effect.Id, out var filmed) ? controls.MapRect(filmed) : null;
+                if (!DrawMotionTemplate(canvas, effect, frame.Width, frame.Height, time, opacity, crop, face)) overlayFailed?.Invoke();
             }
             else if (effect.Kind == "progress")
             {
@@ -142,13 +155,14 @@ internal sealed class EffectFrames : IDisposable
         canvas.Flush();
     }
 
-    private bool DrawMotionTemplate(SKCanvas canvas, ClipEffect effect, int width, int height, double time, double opacity)
+    private bool DrawMotionTemplate(SKCanvas canvas, ClipEffect effect, int width, int height, double time, double opacity,
+        ClipEffectRect? crop, ClipEffectRect? face)
     {
         if (effect.Template is not { } template || effect.End <= effect.Start) return false;
         var progress = (time - effect.Start) / (effect.End - effect.Start);
         var (text, scale, down) = template.Presentation(progress);
         var isCard = template.Name == "titleCard";
-        var position = template.Name == "kineticCaption" ? "bottom" : "center";
+        var placement = template.Placement(crop, face);
         var (ink, paper) = template.Name switch
         {
             "titleCard" => (SKColors.White, SKColors.Transparent),
@@ -156,7 +170,7 @@ internal sealed class EffectFrames : IDisposable
             "counter" => (Accent, new SKColor(0, 0, 0, 209)),
             _ => (SKColors.White, new SKColor(0, 0, 0, 209))
         };
-        Overlay? DrawText() => Title(text, position, width, height, ink, paper, 0.012);
+        Overlay? DrawText() => Title(text, placement.Position, width, height, ink, paper, template.Name);
         var dynamic = template.Name is "kineticCaption" or "counter";
         var overlay = dynamic ? DrawText() : overlays.GetOrAdd($"template|{effect.Id}|{width}x{height}", _ => DrawText());
         if (overlay is null) return false;
@@ -173,7 +187,10 @@ internal sealed class EffectFrames : IDisposable
                     (float)(width * 0.22 * Math.Min(1, progress / 0.65)), barHeight, paint);
             }
             target.Save();
-            target.Translate(0, (float)(height * down));
+            var scaledHeight = overlay.Box.Height * scale / height;
+            var top = ((overlay.Box.Top + overlay.Box.Bottom) / 2d) / height + down - scaledHeight / 2;
+            var safeTop = placement.TopEdge(top, scaledHeight);
+            target.Translate(0, (float)(height * (safeTop - top + down)));
             target.Scale((float)scale, (float)scale, overlay.Box.MidX, overlay.Box.MidY);
             target.DrawImage(overlay.Image, overlay.Box.Left, overlay.Box.Top);
             target.Restore();
@@ -337,16 +354,20 @@ internal sealed class EffectFrames : IDisposable
     }
 
     /// <summary>How <paramref name="text"/> sets as a title (Mac titleLayout); null without the bundled font.</summary>
-    internal EffectTitleLayout? TitleLayout(string text, string position, int width, int height)
-        => TextFont(TitleFontPath) is { } font ? EffectTitleLayout.Make(font, text, position, width, height) : null;
+    internal EffectTitleLayout? TitleLayout(string text, string position, int width, int height, string? templateName = null)
+        => TextFont(TitleFontPath) is { } font
+            ? TitleLayout(font, text, position, width, height, templateName) : null;
+
+    private static EffectTitleLayout TitleLayout(EffectTextFont font, string text, string position, int width, int height, string? templateName)
+        => EffectTitleLayout.Make(font, text, position, width, height, templateName is null or "counter" ? 0.05 : 0.012);
 
     /// <summary>Big centred text on a dark rounded box: top, centre or bottom of the frame, a long one in up to three balanced
     /// lines (<see cref="EffectTitleLayout"/>).</summary>
     internal Overlay? Title(string text, string position, int width, int height, SKColor? textColor = null,
-        SKColor? background = null, double minimumFontFraction = 0.05)
+        SKColor? background = null, string? templateName = null)
     {
         if (TextFont(TitleFontPath) is not { } font) return null;
-        var layout = EffectTitleLayout.Make(font, text, position, width, height, minimumFontFraction);
+        var layout = TitleLayout(font, text, position, width, height, templateName);
         var box = layout.Box;
         var radius = (layout.LineHeight + layout.PadY * 2) * 0.22f;
         return Raster(box, width, height, canvas =>

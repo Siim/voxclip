@@ -181,6 +181,8 @@ public sealed record ClipEffect(string Id, string? ClipId, string Kind, double S
 /// the file each sound effect plays.</summary>
 public sealed record ClipEffectsRenderInput(IReadOnlyList<ClipEffect> Effects, IReadOnlyDictionary<string, string> SoundPaths)
 {
+    /// <summary>The source's existing frame analysis cache, used for automatic template placement.</summary>
+    public (string ContentKey, string DataRoot)? FrameCacheSource { get; init; }
     /// <summary>Resolved generated illustration files, by effect ID.</summary>
     public IReadOnlyDictionary<string, string> Images { get; init; } = new Dictionary<string, string>();
     /// <summary>Library sound credits for the export's metadata.</summary>
@@ -221,8 +223,12 @@ public sealed record ClipEffectsRenderInput(IReadOnlyList<ClipEffect> Effects, I
             else if (sound.Source == "library" && sound.File is { } file)
                 paths[effect.Id] = Path.Combine(SoundRoot(dataRoot), file.Replace('/', Path.DirectorySeparatorChar));
         }
-        return new(effects, paths) { Images = effects.Where(effect => effect.ImageFile is not null).ToDictionary(effect => effect.Id,
-            effect => Path.Combine(ImageRoot(dataRoot), effect.ImageFile!.Replace('/', Path.DirectorySeparatorChar)), StringComparer.Ordinal) };
+        return new(effects, paths)
+        {
+            FrameCacheSource = (project.Media.Source.ContentKey, dataRoot),
+            Images = effects.Where(effect => effect.ImageFile is not null).ToDictionary(effect => effect.Id,
+                effect => Path.Combine(ImageRoot(dataRoot), effect.ImageFile!.Replace('/', Path.DirectorySeparatorChar)), StringComparer.Ordinal)
+        };
     }
 
     /// <summary>Picture effects: everything but bleeps, mutes and sounds.</summary>

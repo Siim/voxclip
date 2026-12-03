@@ -17,8 +17,32 @@ public sealed record MotionTemplate
     /// <summary>The counter's final value.</summary>
     public int To { get; }
 
-    private MotionTemplate(string name, string? text = null, int from = 0, int to = 0) =>
-        (Name, Text, From, To) = (name, text, from, to);
+    /// <summary>An explicit vertical position, or null to use the template default.</summary>
+    public string? Position { get; }
+    /// <summary>Whether the renderer needs a measured face for this template.</summary>
+    public bool UsesFaceSafePlacement => Name != "titleCard" && Position is null;
+
+    private MotionTemplate(string name, string? text = null, int from = 0, int to = 0, string? position = null) =>
+        (Name, Text, From, To, Position) = (name, text, from, to, position);
+
+    /// <summary>A frame anchor and an optional constraint in normalized output coordinates.</summary>
+    public readonly record struct FramePlacement(string Position, double? FaceTop)
+    {
+        /// <summary>Move the graphic up, as space permits, leaving a gap above the face.</summary>
+        public double TopEdge(double top, double height) => FaceTop is { } faceTop
+            ? Math.Max(0, Math.Min(top, faceTop - height - 0.02)) : top;
+    }
+
+    /// <summary>Resolve the anchor against proposed placement or a measured face in the oriented source crop.</summary>
+    public FramePlacement Placement(ClipEffectRect? crop, ClipEffectRect? face)
+    {
+        if (Name == "titleCard") return new("center", null);
+        if (Position is { } position) return new(position, null);
+        if (crop is not { Width: > 0, Height: > 0 } window || face is not { } rect ||
+            rect.X >= window.X + window.Width || rect.X + rect.Width <= window.X ||
+            rect.Y >= window.Y + window.Height || rect.Y + rect.Height <= window.Y) return new("top", null);
+        return new("top", (rect.Y - window.Y) / window.Height);
+    }
 
     internal static MotionTemplate? Read(JsonNode value)
     {
@@ -30,19 +54,26 @@ public sealed record MotionTemplate
     {
         if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("name", out var nameValue) ||
             nameValue.ValueKind != JsonValueKind.String || nameValue.GetString() is not { } name) return null;
-        var keys = value.EnumerateObject().Select(property => property.Name).ToArray();
+        var count = value.EnumerateObject().Count();
+        string? position = null;
+        if (value.TryGetProperty("position", out var rawPosition))
+        {
+            if (name == "titleCard" || rawPosition.ValueKind != JsonValueKind.String ||
+                (position = rawPosition.GetString()) is not ("top" or "center" or "bottom")) return null;
+            count--;
+        }
         if (name == "counter")
         {
-            if (keys.Length != 3 || !value.TryGetProperty("from", out var from) || !value.TryGetProperty("to", out var to) ||
+            if (count != 3 || !value.TryGetProperty("from", out var from) || !value.TryGetProperty("to", out var to) ||
                 CounterValue(from) is not { } start || CounterValue(to) is not { } end) return null;
-            return new(name, from: start, to: end);
+            return new(name, from: start, to: end, position: position);
         }
-        if (name is not ("titleCard" or "kineticCaption" or "logoSting") || keys.Length != 2 ||
+        if (name is not ("titleCard" or "kineticCaption" or "logoSting") || count != 2 ||
             !value.TryGetProperty("text", out var raw) || raw.ValueKind != JsonValueKind.String || raw.GetString() is not { Length: > 0 } text ||
             text != text.Trim() || text.EnumerateRunes().Count() > (name == "logoSting" ? 24 : 80) ||
             text.EnumerateRunes().Any(rune => Rune.GetUnicodeCategory(rune) is
                 UnicodeCategory.Control or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator)) return null;
-        return new(name, text);
+        return new(name, text, position: position);
     }
 
     private static int? CounterValue(JsonElement value) => value.ValueKind == JsonValueKind.Number &&

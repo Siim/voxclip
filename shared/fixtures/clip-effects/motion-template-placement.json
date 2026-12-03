@@ -1,0 +1,5 @@
+[
+  {"plan":{"kind":"motionTemplate","startWord":9,"endWord":10,"reason":"Show the claim.","template":{"name":"counter","from":0,"to":60}},"crop":{"x":0.25,"y":0.2,"width":0.5,"height":0.6},"face":{"x":0.4,"y":0.32,"width":0.2,"height":0.2},"position":"top","top":0.08},
+  {"plan":{"kind":"motionTemplate","startWord":9,"endWord":10,"reason":"Show the claim.","template":{"name":"counter","from":0,"to":60,"position":"bottom"}},"crop":{"x":0.25,"y":0.2,"width":0.5,"height":0.6},"face":{"x":0.4,"y":0.32,"width":0.2,"height":0.2},"position":"bottom","top":0.67},
+  {"plan":{"kind":"motionTemplate","startWord":9,"endWord":10,"reason":"Show the claim.","template":{"name":"counter","from":0,"to":60}},"crop":{"x":0.25,"y":0.2,"width":0.5,"height":0.6},"face":null,"position":"top","top":0.13}
+]
