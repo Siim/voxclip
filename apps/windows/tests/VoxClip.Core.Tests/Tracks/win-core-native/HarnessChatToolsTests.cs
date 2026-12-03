@@ -12,6 +12,22 @@ namespace VoxClip.Core.Tests.Tracks.WinCoreNative;
 public sealed class HarnessChatToolsTests
 {
     [Fact]
+    public async Task EmptyMusicSearchPointsToAPricedOffer()
+    {
+        using var fixture = FixtureLoader.ReadJson("fixtures/agent-chat/tool-cases.json");
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture.RootElement.GetProperty("project").GetString()!));
+        var result = await HarnessTools.Call(HarnessTool.FindMusic, JsonElement.Parse("""{"mood":"mystic","lengthSeconds":15}"""),
+            project, FixtureLoader.SharedRoot, ct: TestContext.Current.CancellationToken);
+        Assert.Empty(Assert.IsType<JsonArray>(result.Fields["tracks"]));
+        var hint = Assert.IsAssignableFrom<JsonValue>(result.Fields["hint"]).GetValue<string>();
+        Assert.Contains("No matching tracks", hint);
+        Assert.Contains("offer", hint);
+        Assert.Contains("generateMusic", hint);
+        Assert.Contains("price", hint);
+        Assert.Contains("only the creator", hint);
+    }
+
+    [Fact]
     public void ProposalDescriptionListsExactlyTheBundledCaptionFonts()
     {
         var shared = FixtureLoader.SharedRoot;

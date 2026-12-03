@@ -185,7 +185,10 @@ public static class HarnessTools
                     !double.IsFinite(field.GetDouble()) || field.GetDouble() <= 0)
                     throw new HarnessException("Give a positive music length in seconds.");
                 var tracks = musicLibrary is null ? [] : await musicLibrary.SearchAsync(mood, field.GetDouble(), ct).ConfigureAwait(false);
-                return new(new() { ["tracks"] = new JsonArray([.. tracks]) });
+                var search = new JsonObject { ["tracks"] = new JsonArray([.. tracks]) };
+                if (tracks.Count == 0)
+                    search["hint"] = "No matching tracks were found. For generated music, call offer with kind generateMusic, the target clip ID and a brief. It quotes a price; only the creator can click to generate.";
+                return new(search);
             case HarnessTool.Offer:
                 HarnessTimeline.RequireObject(arguments, ["kind", "target", "brief", "words"]);
                 return HarnessChatTools.Offer(arguments, project, sharedRoot ?? SharedResources.ResolveRoot(), postableCap);

@@ -3,6 +3,18 @@ import Testing
 @testable import VoxClipCore
 
 @Suite struct HarnessChatToolsTests {
+    @Test func emptyMusicSearchPointsToAPricedOffer() async throws {
+        let (_, project, shared) = try setup()
+        let result = try await HarnessTools.call(.findMusic, arguments: .object([
+            "mood": .string("mystic"), "lengthSeconds": .number(15)
+        ]), project: project, shared: shared)
+        #expect(result.fields["tracks"] == .array([]))
+        let hint = try #require(result.fields["hint"]?.aiString)
+        #expect(hint.contains("No matching tracks"))
+        #expect(hint.contains("offer") && hint.contains("generateMusic"))
+        #expect(hint.contains("price") && hint.contains("only the creator"))
+    }
+
     @Test func proposalDescriptionListsExactlyTheBundledCaptionFonts() throws {
         let (_, _, shared) = try setup()
         let proposal = try #require(HarnessTool.agentDefinitions(shared: shared).first { $0[ai: "name"].aiString == "propose_timeline" })
