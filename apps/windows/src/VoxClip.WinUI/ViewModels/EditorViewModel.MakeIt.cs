@@ -1056,7 +1056,10 @@ public sealed partial class EditorViewModel
                 { PurchaseSaved = run.ChatApproved ? Save : null };
             try { result = await services.Voice(request, run.Cancellation.Token); }
             catch (Exception exception) when (Cancelled(exception)) { result = new(new MakeItRewriteResult.NeedsYou("Stopped before this fix was voiced.")); }
-            if (observed == 0) Save((result.Result as MakeItRewriteResult.Voiced)?.Segments.FirstOrDefault(), result.Spent);
+            // With live charges every accepted request reports itself, so none means nothing was charged; the
+            // driver's estimate is only a fallback when charges aren't reported.
+            if (observed == 0 && request.PurchaseSaved is null)
+                Save((result.Result as MakeItRewriteResult.Voiced)?.Segments.FirstOrDefault(), result.Spent);
             return result;
         }
     }

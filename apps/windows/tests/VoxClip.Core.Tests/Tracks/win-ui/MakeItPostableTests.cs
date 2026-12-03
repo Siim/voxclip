@@ -243,17 +243,39 @@ public sealed class MakeItPostableTests
         Assert.True(run.Rows.First(row => row.Text == "Voiced “far brighter” in your voice").Undoable);
     }
 
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ChatPostableUsesTheOfferCeilingAndSettlesOnlyActualSpend(bool hasReceipt)
+    [Fact]
+    public async Task ChatPostableRecordsNothingWhenTheProviderChargedNothing()
+    {
+        var editor = Editor();
+        // The driver still reports its quoted estimate, but no request was accepted, so nothing was charged.
+        var stub = new Stub { VoiceReady = true, Voice = _ =>
+            new(new MakeItRewriteResult.NeedsYou("ElevenLabs declined the request. Nothing was charged."), 0.02m) };
+        stub.Series = _ => new([Plan() with { Rewrites = [new(20, 21, "much clearer", "a stumble")] }], [], []);
+        editor.MakeIt.Services = stub.Services();
+        var offer = new AgentOffer("offer", AgentOfferKind.MakeItPostable, "Make it postable", "0.03", AgentOfferState.Offered, Target: "c1");
+        var turn = new AgentTurn("turn", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Edit this", []),
+            "claude-code", "fixture", "Offered a run", [], AgentTurnState.Pending, [], [offer], []);
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
+        var video = new MakeItBudget(0.05m);
+        video.Charge(0.02m);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (video.Remaining, video.Cap));
+
+        Assert.False(await chat.PurchaseOfferAsync(offer, 0.03m, token => editor.BuyMakeItPostableAsync("c1", 0.03m, token),
+            TestContext.Current.CancellationToken, video.Charge));
+
+        Assert.Equal(0.03m, video.Remaining);
+        Assert.Equal(0m, AgentOffers.Spent(editor.Project));
+    }
+
+    [Fact]
+    public async Task ChatPostableUsesTheOfferCeilingAndSettlesOnlyActualSpend()
     {
         var editor = Editor();
         var stub = new Stub { VoiceReady = true, Voice = request =>
         {
             if (request.Budget < 0.02m) return new(new MakeItRewriteResult.OverCap(0.02m));
-            if (hasReceipt) request.PurchaseSaved!("stored-take", 0.02m);
-            return new(new MakeItRewriteResult.Voiced(["stored-take"]), hasReceipt ? 0.03m : 0.02m);
+            request.PurchaseSaved!("stored-take", 0.02m);
+            return new(new MakeItRewriteResult.Voiced(["stored-take"]), 0.03m);
         } };
         stub.Series = _ => new([Plan() with { Rewrites = [new(20, 21, "much clearer", "a stumble"), new(30, 31, "far brighter", "a stumble")] }], [], []);
         editor.MakeIt.Services = stub.Services();
