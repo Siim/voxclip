@@ -288,6 +288,7 @@ import VoxClipMedia
     @ObservationIgnored var describeStale: (@MainActor () -> StaleStop?)?
     /// Each failure the plan reports, for the Rewrite's release log line (`RewriteSession.logFailure`).
     @ObservationIgnored var onFailure: (@MainActor (any Error) -> Void)?
+    @ObservationIgnored var onPaidTake: (@MainActor (String, Decimal) -> Void)?
     /// Phrases kept as recorded because their takes can't go into the video (`Failure.unusable`), for the session's line.
     @ObservationIgnored var onUnusable: (@MainActor ([Int]) -> Void)?
     #if DEBUG
@@ -1341,8 +1342,12 @@ import VoxClipMedia
             if takeInputs[row.id] == nil, inputs.indices.contains(phrase) { takeInputs[row.id] = inputs[phrase] }
             if let input = takeInputs[row.id] { wordCheckFailures.record(row, input: input) }
             let newIDs = row.acceptedRequestIDs.subtracting(sent)
+            var price: Decimal?
+            defer { if let price { onPaidTake?(row.id.uuidString, price) } }
             if !newIDs.isEmpty {
-                charges.append(batch.estimate(of: newIDs)); sent.formUnion(newIDs)
+                let charge = batch.estimate(of: newIDs)
+                charges.append(charge); sent.formUnion(newIDs)
+                price = charge.usd
                 for take in batch.windows.flatMap(\.quote.takes) where newIDs.contains(take.synthesis.requestID) {
                     madeRequests.insert(take.synthesis.requestID)
                 }

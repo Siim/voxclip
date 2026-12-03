@@ -1,4 +1,5 @@
 import Testing
+import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct ScriptedConnectorTests {

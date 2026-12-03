@@ -108,6 +108,7 @@ import VoxClipMedia
         defer { model.close() }
         model.setAspect(.landscape)
         let shell = WorkspaceShell(app: app)
+        shell.choosePanelJob(.captions, for: model)
         let controller = NSHostingController(rootView: GeometryReader { geometry in
             PanelHost(model: model, shell: shell, width: geometry.size.width, height: geometry.size.height)
         })
@@ -153,7 +154,6 @@ import VoxClipMedia
         let sizes: [(String, CGFloat, CGFloat)] = [("1440x900", 444, 622), ("1280x800", 404, 522),
             ("1280x700", 404, 422), ("960x600", 324, 322)]
         let boxHeights: [String: CGFloat] = ["1440x900": 250, "1280x800": 227, "1280x700": 227, "960x600": 132]
-        let shell = WorkspaceShell(app: app)
         for (window, width, height) in sizes {
             // Every job's state at the sizes where the body is shortest, as well as at 1280 × 800.
             let extra = window == "1440x900" ? [] : ["rewrite", "rewrite-budget", "rewrite-collision", "fine-tune", "caption-error", "captions-off"] + DebugRewriteGeneration.variants
@@ -161,10 +161,12 @@ import VoxClipMedia
                 try Data("\(window) \(variant)".utf8).write(to: directory.appendingPathComponent("height-progress.txt"), options: .atomic)
                 let model = EditorModel(document: VoxClipDocument(project: fixture, demo: true), app: app, preview: DemoPreviewEngine())
                 defer { model.close() }
+                let shell = WorkspaceShell(app: app)
                 model.setAspect(AspectRatio(rawValue: variant) ?? .source)
                 model.setStyle("vox-highlight")
                 if variant == "captions-off" { model.setCaptionsEnabled(false) }
                 if variant.hasPrefix("rewrite") { try openRewrite(variant, in: model) }
+                else { shell.choosePanelJob(.captions, for: model) }
                 let controller = NSHostingController(rootView: PanelHost(model: model, shell: shell, width: width, height: height, fineTune: variant == "fine-tune"))
                 controller.sizingOptions = []
                 let host = controller.view
@@ -287,6 +289,7 @@ import VoxClipMedia
                 shell.layout.timelineVisible = false
             }
             if variant.hasPrefix("rewrite") { try openRewrite(variant, in: model) }
+            else { shell.choosePanelJob(.captions, for: model) }
             let content = PanelHost(model: model, shell: shell, width: width, height: height, fineTune: variant == "fine-tune", hovering: variant == "ai-rate-hours")
             let controller = NSHostingController(rootView: content)
             controller.sizingOptions = []
@@ -315,10 +318,11 @@ import VoxClipMedia
         var results: [DebugUISuite.Result] = measurements.flatMap { measurement -> [DebugUISuite.Result] in
             let name = "right column \(measurement.variant) at \(measurement.width)"
             let rewriting = measurement.variant.hasPrefix("rewrite")
-            let fullJobs = measurement.variant.hasPrefix("rewrite-takes-") ? ["captions", "music", "picture", "voice", "demo"] : rewriting ? ["captions", "music", "picture", "rewrite", "demo"] : ["captions", "music", "picture", "demo"]
+            var fullJobs = ["chat", "captions", "music", "picture"]
+            if rewriting { fullJobs.append(measurement.variant.hasPrefix("rewrite-takes-") ? "voice" : "rewrite") }
+            fullJobs.append("demo")
             let hasOverflow = measurement.markers["panel.more"] != nil
-            let compactJobs = fullJobs.filter { $0 == "music" || $0 == "picture" || $0 == (measurement.variant.hasPrefix("rewrite-takes-") ? "voice" : rewriting ? "rewrite" : "captions") }
-            let expectedJobs = hasOverflow ? compactJobs : fullJobs
+            let expectedJobs = hasOverflow ? Array(fullJobs.dropLast()) : fullJobs
             let expected = ViewerSection.stageSize(ratio: ratio(measurement.variant, fixture: fixture), in: CGSize(width: measurement.width, height: ViewerSection.boxHeight(forWidth: measurement.width)))
             return [
                 .init(name: "\(name): minimum \(measurement.minimumWidth), proposed \(measurement.proposedWidth)", passed: measurement.minimumWidth <= measurement.width + 0.5 && measurement.proposedWidth <= measurement.width + 0.5),
@@ -377,7 +381,7 @@ import VoxClipMedia
             let model = EditorModel(document: VoxClipDocument(project: fixture, demo: true), app: app, preview: DemoPreviewEngine())
             defer { model.close() }
             model.setStyle("vox-highlight")
-            let controller = NSHostingController(rootView: PanelHost(model: model, shell: WorkspaceShell(app: app), width: width, height: 4096))
+            let controller = NSHostingController(rootView: DebugCaptionGallery.panel(for: model, width: width, height: 4096))
             controller.sizingOptions = []
             let host = controller.view
             host.frame = CGRect(x: 0, y: 0, width: width, height: 4096)

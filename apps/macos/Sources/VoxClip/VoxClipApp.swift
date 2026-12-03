@@ -332,6 +332,24 @@ import VoxClipCore
         }
         let shell = model.shell
         switch item.tag {
+        case 100:
+            if let window = keyShell, let editor = window.editor { window.focusChat(for: editor) }
+            return
+        case 101, 102, 103:
+            keyEditor?.agentChat.steps = AgentChatViewModel.Steps.allCases[item.tag - 101]
+            return
+        case 104:
+            if let window = keyShell, let editor = window.editor {
+                window.focusChat(for: editor, includeSelection: false)
+                editor.agentChat.toggleModeMenu()
+            }
+            return
+        case 105:
+            if let window = keyShell, let editor = window.editor { window.toggleChat(for: editor) }
+            return
+        case 106, 107:
+            keyEditor?.agentChat.stepProposal(item.tag == 106 ? -1 : 1)
+            return
         case 97:
             if let (editor, line) = recordingLineForMenu() { editor.showRecordingLineVersions(line) }
             return
@@ -381,7 +399,7 @@ import VoxClipCore
         case 9: editor.apply(.restoreCuts, name: "Restore cuts")
         case 77: editor.fixCutEdges()
         case 11: editor.showPauses.toggle()
-        case 12: model.shell.toggleViewer()
+        case 12: shell.toggleViewerPane()
         case 21: editor.transport(" ")
         case 22: editor.transport(" ", shift: true)
         case 23: editor.transport("p")
@@ -515,6 +533,16 @@ import VoxClipCore
             return NSApp.keyWindow != nil
         }
         if item.action == #selector(performEditorCommand(_:)) {
+            if item.tag == 100 || item.tag == 104 || item.tag == 105 { return keyEditor != nil }
+            if item.tag == 106 || item.tag == 107 {
+                guard let bar = keyEditor?.agentChat.proposalBar else { return false }
+                return (item.tag == 106 ? bar.previousReason : bar.nextReason) == nil
+            }
+            if (101...103).contains(item.tag) {
+                guard let editor = keyEditor else { return false }
+                item.state = editor.agentChat.steps == AgentChatViewModel.Steps.allCases[item.tag - 101] ? .on : .off
+                return true
+            }
             if let shortcut = TimelineItemShortcut(menuTag: item.tag) {
                 guard let canvas = TimelineItemShortcut.focusedCanvas(NSApp.keyWindow?.firstResponder) else { return false }
                 if shortcut == .snap { item.state = canvas.model.timelineSnapping ? .on : .off }
@@ -543,7 +571,7 @@ import VoxClipCore
                 // While the right column is hidden the timeline carries play and the timecode, so it stays (WorkspaceShell.toggleTimeline).
                 let shell = model.shell
                 item.title = shell.layout.timelineVisible ? "Hide Timeline" : "Show Timeline"
-                return mainWindowIsKey && shell.editor != nil && !shell.showsHome && (shell.layout.rightVisible || !shell.layout.timelineVisible)
+                return mainWindowIsKey && shell.editor != nil && !shell.showsHome && (shell.canHideTimeline || !shell.layout.timelineVisible)
             case 35, 36, 61: return true
             case 50, 51: return keyShell.map { $0.tabsShown && $0.tabs.open.count > 1 } ?? false
             case 20, 63: return keyEditor != nil
@@ -629,7 +657,7 @@ import VoxClipCore
                 return editor.capabilities.edit && editor.activeClip != nil
             case 34: return editor.capabilities.ai && !editor.words.isEmpty
             case 11: item.title = editor.showPauses ? "Hide Pauses" : "Show Pauses"
-            case 12: item.title = model.shell.viewerShown ? "Hide Viewer" : "Show Viewer"
+            case 12: item.title = model.shell.viewerPaneShown ? "Hide Viewer" : "Show Viewer"
             case 52, 53, 54, 55:
                 item.state = editor.project.export.aspect == Self.frameAspects[item.tag - 52] ? .on : .off
                 return editor.capabilities.writable && editor.capabilities.media
@@ -637,9 +665,9 @@ import VoxClipCore
             }
         }
         if item.action == #selector(exportProject(_:)) {
-            item.title = editor?.pendingExportTitle() ?? "Export…"
+            item.title = editor.flatMap { $0.pendingExportTitle($0.exportEntryAspects) } ?? "Export…"
             if let editor, let line = editor.pendingExportLine {
-                item.toolTip = editor.exportBlockers(editor.exportEntryTargets).first?.reason ?? editor.exportUnavailable ?? line
+                item.toolTip = editor.exportEntryBlockers.first?.reason ?? editor.exportUnavailable ?? line
                 return editor.capabilities.writable && !editor.document.demo
             }
             item.toolTip = editor?.exportUnavailable
@@ -750,6 +778,22 @@ import VoxClipCore
         command(view, "Show Cuts", 60, "c", [.command, .option])
         command(view, "Show Pauses", 11)
         command(view, "Hide Viewer", 12, "i", [.command, .option])
+        let chatItem = NSMenuItem(title: "Chat", action: nil, keyEquivalent: "")
+        let chat = NSMenu(title: "Chat")
+        chatItem.submenu = chat
+        view.addItem(chatItem)
+        command(chat, "Focus Composer", 100, "l")
+        command(chat, "Mode Menu", 104, "m", [.command, .shift])
+        command(chat, "Toggle Chat", 105, "c", [.command, .control])
+        command(chat, "Previous Change", 106, "j", [.option])
+        command(chat, "Next Change", 107, "k", [.option])
+        let stepsItem = NSMenuItem(title: "Steps", action: nil, keyEquivalent: "")
+        let steps = NSMenu(title: "Steps")
+        stepsItem.submenu = steps
+        chat.addItem(stepsItem)
+        for (index, option) in AgentChatViewModel.Steps.allCases.enumerated() {
+            command(steps, option.rawValue, 101 + index)
+        }
         command(view, "Browse Music", 63)
         command(view, "Open Picture", 64)
         command(view, "Compare with As Filmed", 78, "\\", [])

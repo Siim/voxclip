@@ -38,10 +38,11 @@ struct TranscriptSpan: Equatable {
     var kind: TranscriptSpanKind = .text
     /// What the span is to a proposed change it belongs to.
     var change: TranscriptChangeMark?
+    var agentMark: TranscriptAgentMark?
     var selectable: Bool { kind == .text }
     /// The same span `offset` characters later.
     func moved(by offset: Int) -> TranscriptSpan {
-        offset == 0 ? self : TranscriptSpan(id: id, range: NSRange(location: range.location + offset, length: range.length), pause: pause, ids: ids, kind: kind, change: change)
+        offset == 0 ? self : TranscriptSpan(id: id, range: NSRange(location: range.location + offset, length: range.length), pause: pause, ids: ids, kind: kind, change: change, agentMark: agentMark)
     }
 }
 
@@ -123,6 +124,7 @@ struct TranscriptParagraphContent: Equatable {
         /// The buttons a spacer makes room for.
         var actions: [TranscriptChangeAction] = []
         var recordingControl: RecordingInlineControl?
+        var agentMark: TranscriptAgentMark?
     }
     var firstWord: Int
     var start: Double
@@ -575,11 +577,15 @@ struct TranscriptAppearance: Equatable {
         let showsCuts = model.showsCuts, openEnds = model.openFoldEnds, scopes = model.scopePartBounds
         let pauses = model.pauseByAfterIndex, showPauses = model.showPauses
         let proposal = model.proposalDisplay, marks = proposal?.marks ?? [:], changesPending = proposal?.pending ?? false
+        let agentMarks = model.transcriptAgentMarks()
         var segments: [String: VoiceLabSegment] = [:]
         for segment in replacements where segments[segment.replace.firstWordId] == nil { segments[segment.replace.firstWordId] = segment }
         func inside(_ position: Int) -> Bool { scopes?.contains { $0.contains(position) } ?? true }
         func removed(_ position: Int) -> Bool {
-            inside(position) && cutWords.contains(words[position].id) && !aiWordIDs.contains(words[position].id) && marks[words[position].id]?.role != .old
+            let id = words[position].id
+            let agent = agentMarks[id]
+            let showForAgent = agent?.cut == true || agent?.parts.isEmpty == false
+            return inside(position) && cutWords.contains(id) && !aiWordIDs.contains(id) && marks[id]?.role != .old && !showForAgent
         }
         /// A proposed change's new words placed before or after a word.
         func runs(before: Bool, _ id: String) -> [TranscriptParagraphContent.Piece] {
@@ -676,6 +682,12 @@ struct TranscriptAppearance: Equatable {
                         // A cut pause starts a run, also at the paragraph's end.
                         pendingPause = pause
                     } else if showPauses { content.pieces.append(pausePiece(pause)) }
+                }
+            }
+            if !agentMarks.isEmpty {
+                for index in content.pieces.indices where content.pieces[index].kind == .word || content.pieces[index].kind == .replacement {
+                    let piece = content.pieces[index]
+                    content.pieces[index].agentMark = agentMarks[piece.id] ?? piece.ids.lazy.compactMap { agentMarks[$0] }.first
                 }
             }
             result.append(content)
@@ -775,6 +787,10 @@ struct TranscriptAppearance: Equatable {
         spans.reserveCapacity(content.pieces.count)
         let pieces = content.pieces
         for (index, piece) in pieces.enumerated() {
+            for part in piece.agentMark?.parts ?? [] {
+                value.append(TranscriptAgentMark.pill(part, font: font))
+                value.append(NSAttributedString(string: "\u{00a0}", attributes: styles.body))
+            }
             let range = NSRange(location: value.length, length: piece.text.utf16.count)
             let next = index + 1 < pieces.count ? pieces[index + 1].kind : nil
             let space = next != .fold && next != .comma && next != .spacer ? " " : ""
@@ -793,7 +809,7 @@ struct TranscriptAppearance: Equatable {
                 spans.append(TranscriptSpan(id: piece.id, range: range, pause: false, kind: .ai))
                 value.append(NSAttributedString(string: piece.text, attributes: styles.marker))
             case .word, .replacement:
-                spans.append(TranscriptSpan(id: piece.id, range: range, pause: false, ids: piece.ids, change: piece.change))
+                spans.append(TranscriptSpan(id: piece.id, range: range, pause: false, ids: piece.ids, change: piece.change, agentMark: piece.agentMark))
                 value.append(NSAttributedString(string: piece.text + space, attributes: styles.body))
             case .inserted:
                 spans.append(TranscriptSpan(id: piece.id, range: range, pause: false, kind: .inserted, change: piece.change))
@@ -994,12 +1010,12 @@ struct TranscriptAppearance: Equatable {
         if span.change?.role == .old { return [.foregroundColor: DesignValues.nsColor("word.gone"), .vcStrike: true] }
         let inside = state.scope.map { scope in wordIndex[span.id].map(scope.contains) ?? true } ?? true
         // While changes wait for review, AI words keep only the gutter glyph (the marker budget).
-        if aiWordIDs.contains(span.id), !state.changesPending {
+        if span.agentMark == nil, aiWordIDs.contains(span.id), !state.changesPending {
             // AI words read in t1 like proposed words (notes.md §5), and in word.outside beyond the clip.
             return [.foregroundColor: DesignValues.nsColor(inside ? "text.primary" : "word.outside"), .vcStrike: false, .vcUnderline: 3, .vcUnderlineColor: NSColor(DesignValues.accentText)]
         }
         if span.pause { return [.foregroundColor: DesignValues.nsColor(state.cutPauses.contains(span.id) ? "word.gone" : "text.tertiary")] }
-        let cut = inside && state.cutWords.contains(span.id)
+        let cut = span.agentMark?.cut == true || (inside && state.cutWords.contains(span.id))
         var result: [NSAttributedString.Key: Any] = [.foregroundColor: DesignValues.nsColor(cut ? "word.gone" : inside ? "word.text" : "word.outside"), .vcStrike: cut]
         let word = wordIndex[span.id].map { transcript[$0] }
         if !cut, state.lowConfidence, let confidence = word?.conf, confidence < 0.6 {
@@ -1007,8 +1023,11 @@ struct TranscriptAppearance: Equatable {
             result[.vcUnderlineColor] = DesignValues.nsColor("word.lowConfidence")
         }
         if !state.query.isEmpty, let word, (corrections[span.id] ?? word.text).localizedCaseInsensitiveContains(state.query) { result[.backgroundColor] = DesignValues.nsColor("pause.background") }
-        // An excluded change keeps its place: a dotted underline, so it can be focused and kept.
-        if span.change?.role == .slot {
+        if !cut, span.agentMark != nil {
+            result[.vcUnderline] = 1
+            result[.vcUnderlineColor] = DesignValues.nsColor("ai.tint")
+        } else if span.agentMark == nil, span.change?.role == .slot {
+            // An excluded change keeps its place: a dotted underline, so it can be focused and kept.
             result[.vcUnderline] = TranscriptChangeMark.slotUnderline
             result[.vcUnderlineColor] = DesignValues.nsColor("text.tertiary")
         }

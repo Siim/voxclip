@@ -143,6 +143,12 @@ struct EditorRenderSnapshot {
     let clipStyleState = ClipStyleState()
     /// ✦ Ask Claude's field, run and Adjust state (design.md §6.8).
     let askClaude = AskClaudeState()
+    @ObservationIgnored lazy var agentChat = AgentChatViewModel(editor: self)
+    var agentPreviewChoice = AgentPreviewMode.proposed
+    var agentPreviewNote: String?
+    @ObservationIgnored private var beforePreviewTimeline: RenderTimeline?
+    private var beforePlaybackPosition: (time: Double, duration: Double)?
+    @ObservationIgnored var agentPreviewScopes: [String: AgentPreviewScope] = [:]
     /// The Rewrite thread's input, request and fold for the focused change (design.md §6.3 "Talk back to Claude").
     let rewriteThread = RewriteThreadState()
     /// What answers the thread; nil asks the open Rewrite's AI (`liveRewriteThreadBackend`). Tests and the smoke stand it in.
@@ -883,7 +889,7 @@ struct EditorRenderSnapshot {
         return "\(durationLabel(source)) source · \(cutWords) cut in \(places) · \(cutPauses) cut"
     }
     /// "Export Video…" for the full take, "Export Clip…" for a clip (design §3.5).
-    var exportTitle: String { pendingExportTitle() ?? (activeClip == nil ? "Export Video…" : "Export Clip…") }
+    var exportTitle: String { pendingExportTitle(exportEntryAspects) ?? (activeClip == nil ? "Export Video…" : "Export Clip…") }
     var activeExportTarget: ExportTarget { activeClip.map { .clip($0.id) } ?? .fullEdit }
     /// The video is there to export: not a demo, found and readable (design §5.4.4).
     var mediaExportable: Bool { !exportBlockedAsDemo && mediaUsable }
@@ -959,7 +965,7 @@ struct EditorRenderSnapshot {
                 guard let self, !Task.isCancelled else { return }
                 switch event {
                 case .time(let edited, let source):
-                    playhead = edited; sourceTime = source
+                    publishPlaybackPosition(edited: edited, source: source, on: preview.installedTimeline)
                     if let stop = recordingAuditionEnd, edited >= stop { stopRecordingAudition() }
                     if let stop = previewStopOnInstalledClock() {
                         if edited < stop { previewStopArmed = true } else if previewStopArmed { preview.pause(); previewStop = nil }
@@ -997,6 +1003,7 @@ struct EditorRenderSnapshot {
         if mediaUsable { await updatePreview(load: true); await transcription.openOnImport() }
     }
     func close() {
+        agentChat.close()
         recordingMediaRevision &+= 1
         recordingMediaCheck = nil
         stopRecordingAudition(restore: false)
@@ -1066,6 +1073,8 @@ struct EditorRenderSnapshot {
     }
     func refresh() {
         let project = project
+        agentChat.syncProject()
+        if (agentPreviewChoice == .before || agentPreviewNote != nil), !hasAgentPreviewComparison { resetAgentPreviewMode() }
         cutEdgeOfferMemo = nil; cutEdgeChoiceMemo = nil; savedPaidRewriteScopesMemo = nil
         if let route = timelineEditor, route.projectID != project.id || route.clipID != project.edits.activeClipId {
             resetTimelineEditor()
@@ -1213,8 +1222,26 @@ struct EditorRenderSnapshot {
         let total = Int64(max(0, duration) * 48_000)
         return EditPlan(sampleRate: 48_000, totalSamples: total, cuts: [], kept: total > 0 ? [MediaInterval(startSample: 0, endSample: total)] : [])
     }
+    private func trimmedPartTarget(_ part: (clipID: String, partID: String), in newProject: Project) -> String? {
+        guard let parts = project.edits.clips.first(where: { $0.id == part.clipID })?.parts,
+              let index = parts.firstIndex(where: { $0.id == part.partID }),
+              let after = newProject.edits.clips.first(where: { $0.id == part.clipID })?.parts?.first(where: { $0.id == part.partID })
+        else { return nil }
+        let before = parts[index]
+        let target = "part \(index + 1)"
+        let changedStart = before.startWordId != after.startWordId
+        let changedEnd = before.endWordId != after.endWordId
+        guard changedStart != changedEnd,
+              let beforeWord = words.first(where: { $0.id == (changedStart ? before.startWordId : before.endWordId) }),
+              let afterWord = words.first(where: { $0.id == (changedStart ? after.startWordId : after.endWordId) })
+        else { return target }
+        let edge = changedStart ? "start" : "end"
+        let duration = abs(changedStart ? afterWord.start - beforeWord.start : afterWord.end - beforeWord.end)
+        return "\(target)'s \(edge) by \(String(format: "%.1f", duration)) s"
+    }
+
     func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false,
-                 joinsEarlierUndo: Bool = false) {
+                 joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, trimmedPart: (clipID: String, partID: String)? = nil) {
         // A Versions-browser version is read-only.
         guard capabilities.writable, capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return }
         // The title follows the document's name, not the edit history (design §2), so
@@ -1226,7 +1253,13 @@ struct EditorRenderSnapshot {
         if restoringSnapshot, !restoresRecordingScope { newProject.edits.activeClipId = scopeKept(in: newProject) }
         // A new cut's edges move into the quiet in this same step (editing §5.10); Undo and Redo restore snapshots as
         // they were.
-        if !restoringSnapshot { newProject = committingCutEdges(from: project, to: newProject) }
+        if !restoringSnapshot, !fromAgentChat { newProject = committingCutEdges(from: project, to: newProject) }
+        if !restoringSnapshot, !fromAgentChat, project.agentThread != nil,
+           newProject.agentThread == project.agentThread, newProject != project {
+            let target = trimmedPart.flatMap { trimmedPartTarget($0, in: newProject) } ?? scopeName(renderedActiveClipID)
+            newProject = (try? AgentTurns.logHandEdit(from: project, to: newProject, undoName: name,
+                target: target, at: Date(), openClipID: renderedActiveClipID)) ?? newProject
+        }
         guard newProject != project else { return }
         preview.pause(); isPlaying = false
         let previous = project
@@ -1790,6 +1823,21 @@ struct EditorRenderSnapshot {
         seekPreview(edited: renderTimeline.mapTime(source), source: source, stop: stop.map(renderTimeline.mapEndTime))
     }
 
+    var viewerPlaybackPosition: (time: Double, duration: Double) {
+        beforePlaybackPosition ?? (timelinePlayhead(on: timelineAxis), timelineLength(on: timelineAxis))
+    }
+
+    private func publishPlaybackPosition(edited: Double, source: Double, on clock: RenderTimeline?) {
+        sourceTime = source
+        if let clock, clock == beforePreviewTimeline || (agentPreviewMode == .before && clock != renderTimeline) {
+            beforePlaybackPosition = (edited, clock.duration)
+            playhead = clock == renderTimeline ? edited : renderTimeline?.mapTime(source) ?? edited
+        } else {
+            beforePlaybackPosition = nil
+            playhead = edited
+        }
+    }
+
     func seekPreview(edited: Double, source: Double, on timeline: RenderTimeline? = nil,
                      stop: Double? = nil, play: Bool = false) {
         guard let origin = timeline ?? renderTimeline else { return }
@@ -1803,11 +1851,11 @@ struct EditorRenderSnapshot {
                 try await preview.seek(to: edited, on: origin, exact: true)
                 guard isCurrentSeek(intent) else { return }
                 let current = preview.installedTimeline ?? installed
-                if current == installed { playhead = origin.seekTime(edited, on: installed) }
-                else { playhead = preview.editedTime }
-                sourceTime = current == origin && current == installed ? source : current.sourceTime(playhead)
+                let viewerTime = current == installed ? origin.seekTime(edited, on: installed) : preview.editedTime
+                let viewerSource = current == origin && current == installed ? source : current.sourceTime(viewerTime)
+                publishPlaybackPosition(edited: viewerTime, source: viewerSource, on: current)
                 if let stop { setPreviewStop(stop, from: origin, on: current) }
-                if play, let previewStop, previewStop > playhead { preview.play(); isPlaying = preview.isPlaying }
+                if play, let previewStop, previewStop > viewerTime { preview.play(); isPlaying = preview.isPlaying }
             } catch is CancellationError {} catch {
                 guard isCurrentSeek(intent) else { return }
                 let message = await app.safeError(error, context: .preview)
@@ -2092,22 +2140,33 @@ struct EditorRenderSnapshot {
         let revision = previewRevision
         pendingPreviewRecordings = []
         defer { if revision == previewRevision { pendingPreviewRecordings = [] } }
-        let snapshot = renderSnapshot()
+        let baseline = project
+        let snapshot: EditorRenderSnapshot
+        if agentPreviewMode == .before {
+            do { snapshot = try agentBeforeSnapshot() }
+            catch { noteAgentPreviewUnavailable(); snapshot = renderSnapshot() }
+        } else { snapshot = renderSnapshot() }
+        let mode = agentPreviewMode
         func isCurrent() -> Bool {
-            revision == previewRevision && snapshot.project == project && !isLeaving && !Task.isCancelled
+            revision == previewRevision && baseline == project && mode == agentPreviewMode && !isLeaving && !Task.isCancelled
         }
         var preparedRequest: RenderRequest?
         while true {
             do {
-                if preparedRequest == nil { preparedRequest = try await renderRequest(snapshot: snapshot) }
+                if preparedRequest == nil { preparedRequest = try await renderRequest(snapshot: snapshot, previewBaseline: baseline) }
                 guard let request = preparedRequest, isCurrent() else { return }
-                captionPages = request.captionLayout?.pages.map(\.page) ?? []
+                if mode == .proposed { captionPages = request.captionLayout?.pages.map(\.page) ?? [] }
                 pendingPreviewRecordings = request.recordings
+                if mode == .before { beforePreviewTimeline = request.timeline }
                 if load { try await preview.load(request) } else { try await preview.update(request) }
                 guard isCurrent() else { return }
                 guard !previewRecordingRebinding || preview.installedRecordings == request.recordings else { return }
-                stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in
-                    (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
+                if mode == .proposed {
+                    beforePreviewTimeline = nil
+                    beforePlaybackPosition = nil
+                    stagedTimelineDucking = nativePreview?.musicDuckingGainsDb.map { gains in
+                        (projectRevision, TimelineDuckingContour(gains: gains, timing: request.speedTiming))
+                    }
                 }
                 previewRecordingRebinding = false
                 previewError = nil

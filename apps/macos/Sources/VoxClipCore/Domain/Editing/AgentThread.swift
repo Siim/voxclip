@@ -50,7 +50,7 @@ public struct AgentTurn: Codable, Sendable, Equatable {
     }
 
     public struct Context: Codable, Sendable, Equatable {
-        public enum Kind: String, Codable, Sendable { case clip, part, recording, words, line, panel }
+        public enum Kind: String, Codable, Sendable { case clip, part, recording, words, line, panel, laneItem, timeRange }
         public var kind: Kind
         public var clipId: String?
         public var part: Int?
@@ -59,11 +59,17 @@ public struct AgentTurn: Codable, Sendable, Equatable {
         public var endWordId: String?
         public var line: Int?
         public var panel: String?
+        public var itemId: String?
+        public var itemKind: String?
+        public var startSeconds: Double?
+        public var endSeconds: Double?
 
         public init(kind: Kind, clipId: String? = nil, part: Int? = nil, sourceKey: String? = nil,
-                    startWordId: String? = nil, endWordId: String? = nil, line: Int? = nil, panel: String? = nil) {
+                    startWordId: String? = nil, endWordId: String? = nil, line: Int? = nil, panel: String? = nil,
+                    itemId: String? = nil, itemKind: String? = nil, startSeconds: Double? = nil, endSeconds: Double? = nil) {
             self.kind = kind; self.clipId = clipId; self.part = part; self.sourceKey = sourceKey
             self.startWordId = startWordId; self.endWordId = endWordId; self.line = line; self.panel = panel
+            self.itemId = itemId; self.itemKind = itemKind; self.startSeconds = startSeconds; self.endSeconds = endSeconds
         }
     }
 

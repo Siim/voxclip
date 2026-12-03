@@ -784,7 +784,7 @@ import Testing
 
     private func holdCompanionRecording(_ url: URL, editor: EditorModel) async throws -> ProjectClock.Region {
         try Data("replacement".utf8).write(to: url, options: .atomic)
-        await editor.refreshRecordingMedia()
+        await editor.refreshRecordingMedia(usingLatest: true)
         let region = try #require(editor.recordingRegions.first { $0.label == "0010" })
         try #require(editor.recordingMissingReason(region) == "0010 changed on disk. Locate the original to use its words.")
         return region

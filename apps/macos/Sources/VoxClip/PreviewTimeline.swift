@@ -182,6 +182,9 @@ enum ViewerTag: Equatable {
         .frame(width: box.width, height: box.height)
         .background(DesignValues.color("stage"))
         .clipped()
+        .overlay(alignment: .topTrailing) {
+            if model.hasAgentPreviewComparison { AgentPreviewComparison(model: model) }
+        }
         .columnLayoutEvidence("viewer.box")
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
@@ -306,10 +309,9 @@ enum ViewerTag: Equatable {
         }
     }
     /// The timeline readout's compact current / length, and the speed when it is not 1×. One accessible element,
-    /// `voxclip.viewer.time`: the time on the timeline's axis over that axis' length, then the speed.
+    /// `voxclip.viewer.time`: the viewer's time and length, then the speed.
     private func playbackTime(rate showsRate: Bool) -> some View {
-        let axis = model.timelineAxis
-        let current = model.timelinePlayhead(on: axis), total = model.timelineLength(on: axis)
+        let (current, total) = model.viewerPlaybackPosition
         return HStack(spacing: 6) {
             TimelineReadout(model: model, includesLength: true)
             if showsRate && model.playbackRate != 1 {

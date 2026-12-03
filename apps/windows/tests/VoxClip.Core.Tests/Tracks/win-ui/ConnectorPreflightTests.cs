@@ -211,7 +211,7 @@ public sealed class ConnectorPreflightTests
         Assert.DoesNotContain("Task.Run", catalog);
         Assert.DoesNotContain("Task.Delay", catalog);
         Assert.Equal(1, home.Split("RefreshAiAsync(true)").Length - 1);
-        Assert.Contains("if (callout?.Action == \"Check again\") await RefreshAiAsync(true)", home);
+        Assert.Contains("if (ViewModel.CurrentAiCallout?.Action == \"Check again\") await RefreshAiAsync(true)", home);
         var callers = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
             .Where(path => !path.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             .Where(path => File.ReadAllText(path).Contains("ProviderCatalog.ProbeAsync", StringComparison.Ordinal))

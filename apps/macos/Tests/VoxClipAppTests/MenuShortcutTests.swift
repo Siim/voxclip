@@ -154,6 +154,18 @@ extension MenuShortcutTests {
         return walk(main)
     }
 
+    @Test func chatShortcutsAreInTheMenu() {
+        let expected: [(String, String, NSEvent.ModifierFlags)] = [
+            ("Focus Composer", "l", .command), ("Mode Menu", "m", [.command, .shift]),
+            ("Toggle Chat", "c", [.command, .control]), ("Previous Change", "j", .option),
+            ("Next Change", "k", .option)
+        ]
+        let items = menuItems()
+        for (title, key, flags) in expected {
+            #expect(items.contains { $0.title == title && Shortcut($0.keyEquivalent, $0.keyEquivalentModifierMask) == Shortcut(key, flags) })
+        }
+    }
+
     @Test func everyShortcutAndTagNamesOneCommand() {
         let items = menuItems()
         #expect(items.count > 60)

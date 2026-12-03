@@ -181,7 +181,11 @@ public enum HarnessTools {
                 throw HarnessError.invalid("Give a positive music length in seconds.")
             }
             let tracks = try await music?.search(mood: mood, seconds: seconds) ?? []
-            return .init(["tracks": .array(tracks)])
+            var result: [String: JSONValue] = ["tracks": .array(tracks)]
+            if tracks.isEmpty {
+                result["hint"] = .string("No matching tracks were found. For generated music, call offer with kind generateMusic, the target clip ID and a brief. It quotes a price; only the creator can click to generate.")
+            }
+            return .init(result)
         case .offer:
             return try HarnessChatTools.offer(fields, project: project, shared: shared ?? SharedResources.locate(), postableCap: postableCap)
         case .pointTo:

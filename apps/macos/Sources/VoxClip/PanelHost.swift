@@ -7,10 +7,11 @@ import VoxClipCore
 
 /// A job of the right column's one panel (notes.md §7).
 enum PanelJob: String, CaseIterable, Sendable {
-    case captions, music, picture, rewrite, voice, takes, director, demo, motion, export, makeIt, askClaude, timelineEdit
+    case chat, captions, music, picture, rewrite, voice, takes, director, demo, motion, export, makeIt, askClaude, timelineEdit
 
     var title: String {
         switch self {
+        case .chat: "Chat"
         case .export: "Export"
         case .captions: "Captions"
         case .music: "Music"
@@ -29,6 +30,7 @@ enum PanelJob: String, CaseIterable, Sendable {
     /// The switcher's glyph, in the mockup's order: captions, pencil, waveform, chat.
     var symbol: String {
         switch self {
+        case .chat: "bubble.left.and.bubble.right"
         case .export: "square.and.arrow.up"
         case .captions: "captions.bubble"
         case .music: "music.note"
@@ -50,7 +52,7 @@ enum PanelJob: String, CaseIterable, Sendable {
     /// tab (Rewrite; Voice and Takes with V16–V18, Director with Phase 1), and Export while
     /// its job is open (VX), which a render keeps open on any tab.
     @MainActor static func available(in model: EditorModel) -> [PanelJob] {
-        var jobs: [PanelJob] = [.captions, .music]
+        var jobs: [PanelJob] = [.chat, .captions, .music]
         if model.project.media.source.video != nil { jobs.append(.picture) }
         if let task = model.panelTask { jobs.append(task.job) }
         if (model.hasVoiceJob || model.currentVoiceFeedback != nil), !jobs.contains(.voice) { jobs.append(.voice) }
@@ -71,6 +73,10 @@ struct PanelJobChoice {
     weak var task: DirectorTask?
     let turn: Int
     var voiceTurn: Int = 0
+    weak var rewrite: RewriteSession?
+    var besideRewrite = false
+    var confirmationRevision: Int?
+    weak var makeItRun: MakeItRun?
 }
 
 extension EditorModel {
@@ -98,6 +104,18 @@ extension EditorModel {
 }
 
 extension WorkspaceShell {
+    func focusChat(for editor: EditorModel, includeSelection: Bool = true) {
+        choosePanelJob(.chat, for: editor)
+        fitColumns()
+        if !viewerShown { toggleViewer() }
+        editor.agentChat.focusComposer(includeSelection: includeSelection)
+    }
+
+    func toggleChat(for editor: EditorModel) {
+        if viewerShown, panelJob(for: editor) == .chat { toggleViewer() }
+        else { focusChat(for: editor, includeSelection: false) }
+    }
+
     func showRewriteFailure() {
         guard let editor, let session = editor.openRewrite, session.failureStatus != nil else { return }
         choose(session.project.edits.activeClipId.map(SidebarItem.clip) ?? .fullTake, byClick: false)
@@ -108,9 +126,8 @@ extension WorkspaceShell {
         _ = chromeFocus?.focus(.panel)
     }
 
-    /// The panel's job for `model` in this window: the open task's job while it asks a
-    /// question (`PanelConfirm`), else the job picked in the switcher while it can act and
-    /// either no task is open (a Rewrite closed under Export leaves Export showing) or the
+    /// The panel's job for `model` in this window: a newly opened question or run, else the
+    /// job picked in the switcher while it can act and either no task is open or the
     /// task and turn it was picked beside are still the open ones, else the open task's job,
     /// else Captions. A job that does not show keeps its own state: an export renders on
     /// behind Captions, Rewrite or its question. In memory only, per window: no undo step and
@@ -118,19 +135,22 @@ extension WorkspaceShell {
     func panelJob(for model: EditorModel) -> PanelJob {
         let jobs = PanelJob.available(in: model)
         let task = model.openRewrite?.task
-        if let asking = model.panelTask, asking.confirm != nil { return asking.job }
-        if model.timelineEditor != nil { return .timelineEdit }
-        // Make it postable drives Rewrite's session itself while it runs: its progress stays in view.
-        if model.makeIt.active != nil, jobs.contains(.makeIt), !model.sendConfirmation.isPresented { return .makeIt }
-        // ✦ Ask Claude just opened (or answered) stays in view until another job is picked.
-        if model.askClaude.inView, jobs.contains(.askClaude) { return .askClaude }
         let flow = model.app.voiceLabSession.flow
         let awaitingSend = model.openRewrite.map { $0.task.state == .running && !$0.sendApproved } == true
-        if let choice = panelChoice, task == nil || choice.task === task && (choice.turn == (task?.turn ?? 0) || awaitingSend),
-           choice.voiceTurn == flow.turn, jobs.contains(choice.job) { return choice.job }
+        let selected: PanelJobChoice?
+        if let choice = panelChoice, !choice.besideRewrite || choice.rewrite?.isOpen == true || choice.job == .export && model.exportJob.isOpen,
+           task == nil || choice.task === task && (choice.turn == (task?.turn ?? 0) || awaitingSend),
+           choice.voiceTurn == flow.turn, jobs.contains(choice.job) { selected = choice } else { selected = nil }
+        if let asking = model.panelTask, asking.confirm != nil,
+           selected?.task !== asking || selected?.confirmationRevision != asking.confirmationRevision { return asking.job }
+        if model.timelineEditor != nil { return .timelineEdit }
+        if let run = model.makeIt.active, jobs.contains(.makeIt), !model.sendConfirmation.isPresented,
+           selected?.makeItRun !== run { return .makeIt }
+        if model.askClaude.inView, jobs.contains(.askClaude) { return .askClaude }
+        if let selected { return selected.job }
         if model.hasVoiceJob, flow.originTask === task, flow.originTurn == (task?.turn ?? 0) { return .voice }
         if task == nil, model.currentVoiceFeedback != nil { return .voice }
-        return model.panelTask?.job ?? .captions
+        return model.panelTask?.job ?? .chat
     }
     /// The timeline can be the only visible pane. Reveal the inspector on the same window.
     func showMusic(for model: EditorModel) {
@@ -156,12 +176,17 @@ extension WorkspaceShell {
         if job == .demo, model.contextDemoSession == nil || model.contextDemoSession?.phase == .closed {
             model.contextDemoSession = ContextDemoSession(model: model)
         }
-        let task = model.openRewrite?.task
-        panelChoice = PanelJobChoice(job: job, task: task, turn: task?.turn ?? 0, voiceTurn: model.app.voiceLabSession.flow.turn)
+        let rewrite = model.openRewrite
+        let task = rewrite?.task
+        panelChoice = PanelJobChoice(job: job, task: task, turn: task?.turn ?? 0,
+                                     voiceTurn: model.app.voiceLabSession.flow.turn,
+                                     rewrite: rewrite, besideRewrite: rewrite != nil,
+                                     confirmationRevision: task.flatMap { $0.confirm == nil ? nil : $0.confirmationRevision },
+                                     makeItRun: model.makeIt.active)
     }
     /// The Export job's Done: back to the job it was opened from while that can act, else Captions.
     func leaveExportJob(for model: EditorModel) {
-        choosePanelJob(PanelJob.available(in: model).contains(exportReturnJob) ? exportReturnJob : .captions, for: model)
+        choosePanelJob(PanelJob.available(in: model).contains(exportReturnJob) ? exportReturnJob : .chat, for: model)
     }
 }
 
@@ -199,8 +224,9 @@ extension WorkspaceShell {
         // A story clip's Voice panel shows its disabled options instead of the task, unless a question is open.
         let storyVoice: ClipRange? = job == .voice && model.voiceChange == nil ? model.storyClip(for: nil) : nil
         VStack(spacing: 0) {
-            viewer
-                .modifier(EditorPaneFocus(model: model, pane: .viewer))
+            if shell.showsViewerPane(for: job) {
+                viewer.modifier(EditorPaneFocus(model: model, pane: .viewer))
+            }
             PanelHeader(model: model, shell: shell, job: job, lookInTitle: job == .picture && !pictureHeaderPinned)
             Group {
                 // One branch for the Director panel, whether a question is open or not: answering the question must not
@@ -214,6 +240,15 @@ extension WorkspaceShell {
                 }
                 else if job == .voice, model.hasVoiceJob { DirectorVoiceSteps(session: model.app.voiceLabSession, model: model) }
                 else if job == .voice, let feedback = model.currentVoiceFeedback { VoiceRewriteDone(model: model, feedback: feedback) }
+                else if job == .chat {
+                    let chat = model.agentChat
+                    AgentChatView(chat: chat, shell: shell)
+                        .modifier(EditorPaneFocus(model: model, pane: .panel, focusNative: {
+                            guard chat.disabledReason == nil else { return false }
+                            chat.focusComposer(includeSelection: false)
+                            return true
+                        }))
+                }
                 else if job == .picture { picture }
                 else if job == .music {
                     ScrollView { MusicSection(model: model).padding(.horizontal, 14).padding(.bottom, 12) }
@@ -359,65 +394,96 @@ extension WorkspaceShell {
     }
 
     private func row(_ context: String) -> some View {
-        HStack(spacing: 7) {
+        let jobs = PanelJob.available(in: model)
+        return Group {
+            if job != .export, model.clipSpeedBadge != nil {
+                ViewThatFits(in: .horizontal) {
+                    rowContent(context) { fullSwitcher(jobs) }
+                    rowContent(context) { compactSwitcher(jobs) }
+                    rowContent(context, showScope: false) { compactSwitcher(jobs) }
+                }
+            } else {
+                rowContent(context) {
+                    ViewThatFits(in: .horizontal) {
+                        fullSwitcher(jobs)
+                        compactSwitcher(jobs)
+                    }
+                }
+            }
+        }
+        .modifier(PanelHeaderChrome())
+    }
+
+    private func rowContent(_ context: String, showScope: Bool = true, @ViewBuilder switcher: () -> some View) -> some View {
+        HStack(spacing: 0) {
+            heading(context, showScope: showScope)
+            Spacer(minLength: 4)
+            switcher()
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("Panel")
+        }
+    }
+
+    private func heading(_ context: String, showScope: Bool) -> some View {
+        HStack(spacing: 0) {
             if job != .music && job != .picture {
                 Text(job.title).font(VCType.body.font(.semibold)).foregroundStyle(DesignValues.color("text.primary"))
                     .fixedSize().accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("voxclip.panel.title")
                     .columnLayoutEvidence("panel.title", text: job.title)
+                if showScope { Spacer(minLength: 0).frame(maxWidth: 7).layoutPriority(-1) }
             }
-            Text(context).font(VCType.callout.font()).foregroundStyle(DesignValues.color("text.tertiary"))
-                .lineLimit(1).truncationMode(.tail)
-                .layoutPriority(job == .music || job == .picture ? 1 : 0)
-                .accessibilityAddTraits(job == .music || job == .picture ? .isHeader : [])
-                .accessibilityIdentifier("voxclip.panel.context")
-                .columnLayoutEvidence("panel.context", text: context)
+            if showScope {
+                Text(context).font(VCType.callout.font()).foregroundStyle(DesignValues.color("text.tertiary"))
+                    .lineLimit(1).truncationMode(.tail)
+                    .layoutPriority(job == .music || job == .picture ? 1 : 0)
+                    .accessibilityAddTraits(job == .music || job == .picture ? .isHeader : [])
+                    .accessibilityIdentifier("voxclip.panel.context")
+                    .columnLayoutEvidence("panel.context", text: context)
+            }
             if job != .export, let speed = model.clipSpeedBadge {
                 // The open clip plays at another speed (design.md §6.9).
                 Text(speed).font(VCType.small.font(.semibold)).monospacedDigit().foregroundStyle(DesignValues.color("text.secondary"))
                     .fixedSize()
-                    .accessibilityLabel("Speed \(speed)")
+                    .padding(.leading, showScope ? 7 : 2)
+                    .accessibilityLabel(showScope ? "Speed \(speed)" : "\(context), speed \(speed)")
                     .accessibilityIdentifier("voxclip.panel.speed")
+                    .columnLayoutEvidence("panel.speed", text: speed)
             }
-            Spacer(minLength: 4)
-            switcher(PanelJob.available(in: model))
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("Panel")
         }
-        .modifier(PanelHeaderChrome())
     }
 
-    @ViewBuilder private func switcher(_ jobs: [PanelJob]) -> some View {
+    private func fullSwitcher(_ jobs: [PanelJob]) -> some View {
+        jobButtons(jobs, labelCaptions: jobs.count > 4 && job == .chat).fixedSize()
+    }
+
+    @ViewBuilder private func compactSwitcher(_ jobs: [PanelJob]) -> some View {
         if jobs.count <= 4 {
-            jobButtons(jobs)
+            jobButtons(jobs, compactChat: true)
         } else {
-            // Reserve two labelled entries and the currently open panel. Captions stays
-            // one click away in More when a task such as Rewrite takes its slot.
-            let third: PanelJob = job == .music || job == .picture ? .captions : job
-            let pinned = jobs.filter { $0 == .music || $0 == .picture || $0 == third }
-            ViewThatFits(in: .horizontal) {
-                jobButtons(jobs).fixedSize()
-                HStack(spacing: 2) {
-                    jobButtons(pinned)
-                    Menu {
-                        ForEach(jobs.filter { !pinned.contains($0) }, id: \.self) { item in
-                            Button { shell.choosePanelJob(item, for: model) } label: {
-                                Label(item.title, systemImage: item == job ? "checkmark" : item.symbol)
-                            }
+            let pinned = jobs.filter { $0 == .chat || $0 == .captions || $0 == .music || $0 == .picture || $0 == job }
+            HStack(spacing: 2) {
+                jobButtons(pinned, compactChat: true)
+                Menu {
+                    ForEach(jobs.filter { !pinned.contains($0) }, id: \.self) { item in
+                        Button { shell.choosePanelJob(item, for: model) } label: {
+                            Label(item.title, systemImage: item == job ? "checkmark" : item.symbol)
                         }
-                    } label: { Image(systemName: "ellipsis.circle").frame(width: 26, height: 22) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .help("More panels").accessibilityLabel("More panels")
-                    .columnLayoutEvidence("panel.more")
-                }
+                    }
+                } label: { Image(systemName: "ellipsis.circle").frame(width: 26, height: 22) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("More panels").accessibilityLabel("More panels")
+                .columnLayoutEvidence("panel.more")
             }
         }
     }
 
-    private func jobButtons(_ jobs: [PanelJob]) -> some View {
-        HStack(spacing: 1) {
+    private func jobButtons(_ jobs: [PanelJob], labelCaptions: Bool = false, compactChat: Bool = false) -> some View {
+        let textOnlyMedia = compactChat && job != .export && model.clipSpeedBadge != nil
+        return HStack(spacing: 1) {
             ForEach(jobs, id: \.self) { item in
-                PanelJobButton(job: item, selected: item == job) { shell.choosePanelJob(item, for: model) }
+                PanelJobButton(job: item, selected: item == job, showsCaptionsTitle: labelCaptions, compactChat: compactChat,
+                               textOnly: textOnlyMedia && (item == .music || item == .picture)) { shell.choosePanelJob(item, for: model) }
             }
         }
     }
@@ -428,16 +494,23 @@ extension WorkspaceShell {
 @MainActor private struct PanelJobButton: View {
     let job: PanelJob
     let selected: Bool
+    var showsCaptionsTitle = false
+    var compactChat = false
+    var textOnly = false
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             HStack(spacing: 3) {
-                Image(systemName: job.symbol).font(.system(size: 13))
-                if job == .music || job == .picture { Text(job.title).font(VCType.callout.font(.medium)) }
+                if !textOnly { Image(systemName: job.symbol).font(.system(size: 13)) }
+                if (job == .chat && !compactChat) || job == .music || job == .picture || (job == .captions && showsCaptionsTitle) {
+                    Text(job.title).font(VCType.callout.font(.medium))
+                }
             }
                 .foregroundStyle(DesignValues.color(selected ? "text.primary" : (job == .music || job == .picture) ? "text.secondary" : "text.tertiary"))
                 .fixedSize()
-                .frame(minWidth: job == .music ? 56 : job == .picture ? 66 : 26, minHeight: 22)
+                .padding(.horizontal, textOnly ? 2 : 0)
+                .frame(minWidth: textOnly ? 26 : job == .music ? 56 : job == .picture ? 66 : 26, minHeight: 22)
+                .fixedSize(horizontal: textOnly, vertical: false)
                 .background(selected ? DesignValues.color("bg.selectedRow") : .clear, in: .rect(cornerRadius: 5))
                 .contentShape(Rectangle())
         }

@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
 using ClipProject = VoxClip.Core.Domain.Shared.Project;
 
@@ -14,6 +15,27 @@ public sealed partial class AgentChatSession
 {
     private static readonly JsonElement EmptyArguments = JsonElement.Parse("{}");
     private static readonly AgentChatJsonContext Wire = AgentChatJsonContext.Default;
+
+    private static bool ProposalInputsMatch(ClipProject snapshot, ClipProject current) =>
+        snapshot.Id == current.Id && SameValue(snapshot.Transcript, current.Transcript) &&
+        SameValue(Unordered(snapshot.Edits with { ActiveClipId = current.Edits.ActiveClipId }), Unordered(current.Edits)) &&
+        SameValue(snapshot.Media, current.Media) && SameValue(snapshot.Captions, current.Captions) &&
+        SameValue(snapshot.ClipStyle, current.ClipStyle) && SameValue(snapshot.ClipControls, current.ClipControls) &&
+        SameValue(snapshot.MotionCues, current.MotionCues) && SameValue(snapshot.ClipEffects, current.ClipEffects) &&
+        SameValue(snapshot.Music, current.Music) && SameValue(snapshot.Share.Captions, current.Share.Captions) &&
+        SameValue(snapshot.VoiceLab, current.VoiceLab);
+
+    /// <summary>The editor rebuilds cuts from sets, so their order carries no meaning.</summary>
+    private static ProjectEdits Unordered(ProjectEdits edits) => edits with
+    {
+        CutWordIds = [.. edits.CutWordIds.Order(StringComparer.Ordinal)],
+        CutPauseIds = [.. edits.CutPauseIds.Order(StringComparer.Ordinal)],
+    };
+
+    private static bool SameValue<T>(T snapshot, T current) =>
+        ReferenceEquals(snapshot, current) || JsonElement.DeepEquals(
+            JsonSerializer.SerializeToElement(snapshot, typeof(T), ProjectJsonContext.Default),
+            JsonSerializer.SerializeToElement(current, typeof(T), ProjectJsonContext.Default));
 
     private async Task PerformAsync(AgentChatReply.Call call, Run run, bool stale, CancellationToken ct)
     {
@@ -54,7 +76,8 @@ public sealed partial class AgentChatSession
             }
             var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct);
             if (stopping || ct.IsCancellationRequested) return;
-            if (tool == HarnessTool.ProposeTimeline && snapshot != Project) throw new HarnessException("stale: the words changed");
+            if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(snapshot, Project))
+                throw new HarnessException("stale: the words changed");
             candidate = Project;
             output = result.Fields;
             var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);

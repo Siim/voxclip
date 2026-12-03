@@ -6,16 +6,27 @@ using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
 namespace VoxClip.App.Pages;
 
+public sealed record HomeStartTool(string Glyph, string Title, string Detail);
+
 /// <summary>Home: drop bar, AI callout and the Recent projects grid; design §7 (ADR-R29), owned by win-ui.</summary>
 public sealed partial class HomePage : Page
 {
+    public IReadOnlyList<HomeStartTool> StartTools { get; } =
+    [
+        new("\uE720", "Voice Lab · Beta", "Rewrite the words in your own voice"),
+        new("\uE7F0", "Captions", "Add video to enable"),
+        new("\uE9E9", "Looks", "Add video to enable"),
+        new("\uE8D6", "Music", "Add video to enable"),
+        new("\uE7B3", "Face-following 9:16", "Add video to enable"),
+        new("\uE8BD", "Timeline agent chat", "Coming · not available yet"),
+    ];
+
     private MainWindow? window;
     private readonly DispatcherTimer cardTimer = new() { Interval = TimeSpan.FromSeconds(2) };
     private string? djiCard;
     private bool checkingCard;
     private CancellationTokenSource loads = new();
     private readonly Dictionary<string, DateTime> loadedAt = new(StringComparer.OrdinalIgnoreCase);
-    private AiCallout? callout;
     private DateTime aiCheckedAt;
     /// <summary>The connector check in flight; a newer check cancels it and only the newest result is shown.</summary>
     private CancellationTokenSource? aiCheck;
@@ -32,7 +43,7 @@ public sealed partial class HomePage : Page
         cardTimer.Tick += async (_, _) => await CheckDjiCardAsync();
         Loaded += async (_, _) => { cardTimer.Start(); await CheckDjiCardAsync(); };
         // Metadata, thumbnail and connector reads stop while Home is hidden; the next Refresh resumes the cancelled ones.
-        Unloaded += (_, _) => { cardTimer.Stop(); if (aiCheck is not null) aiStale = true; loads.Cancel(); loads = new(); };
+        Unloaded += (_, _) => { SetStartDragOver(false); cardTimer.Stop(); if (aiCheck is not null) aiStale = true; loads.Cancel(); loads = new(); };
     }
     internal void Attach(MainWindow owner)
     {
@@ -73,7 +84,7 @@ public sealed partial class HomePage : Page
     }
     /// <summary>Home is cached per window (ADR-R29), so it re-reads the recent list, the open flags and any project file
     /// that changed since its card was made each time it is shown.</summary>
-    internal void Refresh()
+    internal void Refresh(bool activated = false)
     {
         var paths = App.Services.Get<string[]>("general.recentProjects", []);
         foreach (var stale in ViewModel.RecentProjects.Where(row => !paths.Contains(row.Path, StringComparer.OrdinalIgnoreCase)).ToArray())
@@ -94,8 +105,11 @@ public sealed partial class HomePage : Page
             row.Transcription = TranscriptionActivity.Status(row.Path);
             if (!loadedAt.TryGetValue(row.Path, out var stamp) || stamp != Stamp(row.Path)) _ = LoadRecentAsync(row, loads.Token);
         }
-        // A CLI sign-in or a local server can change outside VoxClip; look again at most once a minute.
-        if (HomeViewModel.ConnectorCheckDue(aiStale, aiCheck is { IsCancellationRequested: false }, aiCheckedAt, DateTime.UtcNow)) _ = RefreshAiAsync();
+        RefreshCachedConnector(activated);
+    }
+    internal void RefreshCachedConnector(bool activated)
+    {
+        if (HomeViewModel.ConnectorCheckDue(aiStale, aiCheck is { IsCancellationRequested: false }, aiCheckedAt, DateTime.UtcNow, activated)) _ = RefreshAiAsync();
     }
     private static DateTime Stamp(string path)
     {
@@ -180,19 +194,14 @@ public sealed partial class HomePage : Page
         {
             var next = await CheckAiAsync(selected, detect, check.Token);
             if (aiCheck != check) return;
-            callout = next;
-            AiBar.IsOpen = next is not null;
-            if (next is null) return;
-            AiBar.Title = next.Title;
-            AiBar.Message = next.Message;
-            AiAction.Content = next.Action;
+            ViewModel.UpdateConnector(next.Label, next.Group, next.Status);
         }
         catch (OperationCanceledException) { if (aiCheck == check) aiStale = true; }
         finally { if (aiCheck == check) aiCheck = null; }
     }
     private static string ConnectorSettings(string selected) =>
         HomeViewModel.ConnectorSettings(selected, key => App.Services.Settings.Values.TryGetValue(key, out var value) ? value.GetRawText() : null);
-    private static async Task<AiCallout?> CheckAiAsync(string selected, bool detect, CancellationToken ct)
+    private static async Task<(string? Label, string? Group, ConnectorStatus? Status)> CheckAiAsync(string selected, bool detect, CancellationToken ct)
     {
         try
         {
@@ -203,29 +212,73 @@ public sealed partial class HomePage : Page
                 try { status = detect ? await ProviderCatalog.ProbeAsync(entry, App.Services.Connector(entry.Id), ct) : ProviderCatalog.LastStatus(entry); }
                 catch (Exception exception) when (exception is not OperationCanceledException) { status = new ConnectorStatus.Unavailable(exception.GetType().Name); }
             }
-            return HomeViewModel.Callout(entry?.ShortName, entry?.Group, status);
+            return (entry?.ShortName, entry?.Group, status);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             App.Services.Log.Write(Core.Services.Logging.LogLevel.Warn, "home", $"action=AI callout code={exception.GetType().Name}");
-            return null;
+            return (null, null, null);
         }
     }
     private async void AiActionClicked(object sender, RoutedEventArgs args)
     {
-        if (callout?.Action == "Check again") await RefreshAiAsync(true);
+        if (ViewModel.CurrentAiCallout?.Action == "Check again") await RefreshAiAsync(true);
         else App.OpenSettings("Providers & Keys");
     }
     private void GridSizeChanged(object sender, SizeChangedEventArgs args)
     {
+        var available = args.NewSize.Width - RecentGrid.Padding.Left - RecentGrid.Padding.Right;
+        var narrowStart = available < 660;
+        Grid.SetRow(StartActions, narrowStart ? 1 : 0);
+        Grid.SetColumn(StartActions, narrowStart ? 0 : 1);
+        Grid.SetColumnSpan(SourceCard, narrowStart ? 3 : 1);
+        Grid.SetRow(FlowArrow, narrowStart ? 1 : 0);
+        Grid.SetColumn(FlowArrow, narrowStart ? 0 : 1);
+        Grid.SetColumnSpan(FlowArrow, narrowStart ? 3 : 1);
+        FlowArrow.Glyph = narrowStart ? "\uE74B" : "\uE72A";
+        Grid.SetRow(ClipCard, narrowStart ? 2 : 0);
+        Grid.SetColumn(ClipCard, narrowStart ? 0 : 2);
+        Grid.SetColumnSpan(ClipCard, narrowStart ? 3 : 1);
+        Grid.SetRow(RecentControls, narrowStart ? 1 : 0);
+        Grid.SetColumn(RecentControls, narrowStart ? 0 : 1);
+        RecentControls.Margin = narrowStart ? new Thickness(0, 8, 0, 0) : new Thickness(0);
+        Search.Width = narrowStart ? double.NaN : 260;
         // Adaptive cards (delta §7): 200–280 wide with a 16 gap, 16:9 thumbnails; four 226 × 127 cards at 1280.
         if (RecentGrid.ItemsPanelRoot is not ItemsWrapGrid panel) return;
-        var available = args.NewSize.Width - RecentGrid.Padding.Left - RecentGrid.Padding.Right;
         var columns = Math.Max(1, (int)Math.Floor(available / 216));
         var card = Math.Floor(available / columns) - 16;
         panel.ItemWidth = card + 16;
         panel.ItemHeight = Math.Round(card * 9 / 16) + 64 + 16;
     }
+    private void SourceStageSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (args.NewSize.Width <= 0) return;
+        var stageHeight = args.NewSize.Width * 9 / 16;
+        SourceStage.Height = stageHeight;
+        CropGuide.Width = stageHeight * 9 / 16;
+        PortraitArt.Width = Math.Min(128, CropGuide.Width);
+    }
+    internal void SetStartDragOver(bool targeted)
+    {
+        if (ViewModel.IsFileDragOver == targeted) return;
+        ViewModel.IsFileDragOver = targeted;
+        if (targeted && ViewModel.ShowsStartImportProgress)
+            StartImportProgress.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+        else if (ViewModel.IsSourceDropTarget)
+            SourceCard.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+    }
+    internal void SetStartImporting(bool importing)
+    {
+        if (!importing) SetStartDragOver(false);
+        ViewModel.IsImporting = importing;
+        if (importing)
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (ViewModel.ShowsStartImportProgress)
+                    StartImportProgress.StartBringIntoView(new BringIntoViewOptions { AnimationDesired = false });
+            });
+    }
+    private void CancelStartImportClicked(object sender, RoutedEventArgs args) => window?.CancelStartImport();
     private void SearchChanged(AutoSuggestBox sender, AutoSuggestBoxTextChangedEventArgs args)
     {
         if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput) ViewModel.Query = sender.Text;
@@ -266,6 +319,14 @@ public sealed partial class HomePage : Page
     }
     private async void ImportClicked(object sender, RoutedEventArgs args) { if (window is not null) await window.ChooseAsync(false); }
     private async void ImportFolderClicked(object sender, RoutedEventArgs args) { if (window is not null) await window.ChooseRecordingFolderAsync(); }
+    internal void SetRecordingPicker(UIElement? content)
+    {
+        RecordingPicker.Content = content;
+        RecordingPicker.Visibility = content is null ? Visibility.Collapsed : Visibility.Visible;
+        ViewModel.HasStagedCardImport = content is not null;
+        if (content is not null) RecordingPicker.StartBringIntoView();
+    }
+
     private async void ImportCardClicked(object sender, RoutedEventArgs args)
     {
         if (window is not { } owner || djiCard is not { } card) return;

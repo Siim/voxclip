@@ -231,7 +231,7 @@ public sealed partial class AgentChatSession
                 run.Feedback = null;
                 run.Turn = run.Turn with { Summary = reply.Say };
                 if (!reply.Done) SetStatus(new SessionStatus.Running(reply.Say, index));
-                var stale = snapshot != Project;
+                var stale = !ProposalInputsMatch(snapshot, Project);
                 foreach (var call in reply.Calls)
                 {
                     if (stopping || ct.IsCancellationRequested) break;
