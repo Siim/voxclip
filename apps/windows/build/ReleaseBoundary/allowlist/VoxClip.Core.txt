@@ -452,6 +452,7 @@ attribute VoxClip.Core.Domain.Editing.ClipPart :: property TakeReason @ System.T
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property DisplacedVersions @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property Kind @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property LeadInSeconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.ClipRange :: property PacingPauseCuts @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property Parts @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property PlayParts @ System.Text.Json.Serialization.JsonIgnoreAttribute()
 attribute VoxClip.Core.Domain.Editing.ClipWordRange :: property TakeReason @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
@@ -868,6 +869,7 @@ literal "/notInTake"
 literal "/offsetSeconds"
 literal "/origin"
 literal "/overrides"
+literal "/pacingPauseCuts"
 literal "/parts"
 literal "/payloads"
 literal "/pipelineVersion"
@@ -2049,7 +2051,7 @@ member VoxClip.Core.Domain.Autopilot.ClipAutopilotLimits :: method public get_Mi
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotLimits :: method public op_Equality(VoxClip.Core.Domain.Autopilot.ClipAutopilotLimits,VoxClip.Core.Domain.Autopilot.ClipAutopilotLimits)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotLimits :: method public op_Inequality(VoxClip.Core.Domain.Autopilot.ClipAutopilotLimits,VoxClip.Core.Domain.Autopilot.ClipAutopilotLimits)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotMapping :: field public MaximumZoomScale
-member VoxClip.Core.Domain.Autopilot.ClipAutopilotMapping :: method internal EditedSeconds(VoxClip.Core.Domain.Autopilot.WordSpan,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlySet`1<string>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.Pause>,System.Collections.Generic.IReadOnlySet`1<int>,System.Collections.Generic.IReadOnlySet`1<string>,double)
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotMapping :: method internal EditedSeconds(VoxClip.Core.Domain.Autopilot.WordSpan,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlySet`1<string>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.Pause>,System.Collections.Generic.IReadOnlySet`1<int>,System.Collections.Generic.IReadOnlySet`1<string>,double,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.Pause>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotMapping :: method private ClipIdPattern()
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotMapping :: method private Operations(VoxClip.Core.Domain.Autopilot.ClipProposal,string,VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Autopilot.ClipAutopilotFont,string>,System.Collections.Generic.IReadOnlySet`1<string>,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotMapping :: method public AddingMotionCue(VoxClip.Core.Domain.ContextDemo.MotionCue,VoxClip.Core.Domain.Shared.Project)
@@ -2707,7 +2709,7 @@ member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequestBuilder :: method inter
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequestBuilder :: method internal Names(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,VoxClip.Core.Domain.Autopilot.WordSpan,System.Collections.Generic.IReadOnlyDictionary`2<string,string>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequestBuilder :: method internal PreferenceLine(VoxClip.Core.Domain.Autopilot.ClipAutopilotCaptionPreference,VoxClip.Core.Domain.Autopilot.ClipAutopilotPrompt)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequestBuilder :: method internal Render(VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.Core.Domain.Autopilot.ClipAutopilotPrompt,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Captions.CaptionStyle>,System.Collections.Generic.IReadOnlyDictionary`2<VoxClip.Core.Domain.Autopilot.ClipAutopilotFont,string>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.Pause>,VoxClip.Core.Domain.Autopilot.ClipAutopilotMomentBrief,VoxClip.Core.Domain.Autopilot.ClipAutopilotFrames)
-member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequestBuilder :: method internal SpokenTime(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlyList`1<int>,System.Collections.Generic.IReadOnlyDictionary`2<string,string>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.Pause>,double)
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequestBuilder :: method internal SpokenTime(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlyList`1<int>,System.Collections.Generic.IReadOnlyDictionary`2<string,string>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.Pause>,double,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.Pause>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequestBuilder :: method internal TextElements(string)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequestBuilder :: method internal ToneLine(VoxClip.Core.Domain.Autopilot.ClipAutopilotTone,VoxClip.Core.Domain.Autopilot.ClipAutopilotPrompt)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequestBuilder :: method internal TranscriptBlock(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlyList`1<int>,System.Collections.Generic.IReadOnlyDictionary`2<string,string>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.Pause>,VoxClip.Core.Domain.Autopilot.ClipAutopilotPrompt)
@@ -7104,6 +7106,7 @@ member VoxClip.Core.Domain.Editing.ClipRange :: method public get_Id()
 member VoxClip.Core.Domain.Editing.ClipRange :: method public get_Kind()
 member VoxClip.Core.Domain.Editing.ClipRange :: method public get_LeadInSeconds()
 member VoxClip.Core.Domain.Editing.ClipRange :: method public get_Origin()
+member VoxClip.Core.Domain.Editing.ClipRange :: method public get_PacingPauseCuts()
 member VoxClip.Core.Domain.Editing.ClipRange :: method public get_Parts()
 member VoxClip.Core.Domain.Editing.ClipRange :: method public get_PlayParts()
 member VoxClip.Core.Domain.Editing.ClipRange :: method public get_Selected()
@@ -7119,6 +7122,7 @@ member VoxClip.Core.Domain.Editing.ClipRange :: method public set_Id(string)
 member VoxClip.Core.Domain.Editing.ClipRange :: method public set_Kind(System.Nullable`1<VoxClip.Core.Domain.Editing.StoryClipKind>)
 member VoxClip.Core.Domain.Editing.ClipRange :: method public set_LeadInSeconds(System.Nullable`1<double>)
 member VoxClip.Core.Domain.Editing.ClipRange :: method public set_Origin(VoxClip.Core.Domain.Editing.ClipOrigin)
+member VoxClip.Core.Domain.Editing.ClipRange :: method public set_PacingPauseCuts(System.Collections.Generic.IReadOnlyDictionary`2<string,bool>)
 member VoxClip.Core.Domain.Editing.ClipRange :: method public set_Parts(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipPart>)
 member VoxClip.Core.Domain.Editing.ClipRange :: method public set_Selected(bool)
 member VoxClip.Core.Domain.Editing.ClipRange :: method public set_StartWordId(string)
@@ -7467,6 +7471,22 @@ member VoxClip.Core.Domain.Editing.EditOperation+SetActiveClip :: method public 
 member VoxClip.Core.Domain.Editing.EditOperation+SetActiveClip :: method public op_Equality(VoxClip.Core.Domain.Editing.EditOperation+SetActiveClip,VoxClip.Core.Domain.Editing.EditOperation+SetActiveClip)
 member VoxClip.Core.Domain.Editing.EditOperation+SetActiveClip :: method public op_Inequality(VoxClip.Core.Domain.Editing.EditOperation+SetActiveClip,VoxClip.Core.Domain.Editing.EditOperation+SetActiveClip)
 member VoxClip.Core.Domain.Editing.EditOperation+SetActiveClip :: method public set_Id(string)
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method private .ctor(VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts)
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method protected PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method protected get_EqualityContract()
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method public .ctor(string,System.Collections.Generic.IReadOnlyDictionary`2<string,bool>)
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method public Deconstruct(string&,System.Collections.Generic.IReadOnlyDictionary`2<string,bool>&)
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method public Equals(VoxClip.Core.Domain.Editing.EditOperation)
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method public Equals(VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts)
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method public ToString()
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method public get_Cuts()
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method public get_Id()
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method public op_Equality(VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts,VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts)
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method public op_Inequality(VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts,VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts)
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method public set_Cuts(System.Collections.Generic.IReadOnlyDictionary`2<string,bool>)
+member VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts :: method public set_Id(string)
 member VoxClip.Core.Domain.Editing.EditOperation+SetClipParts :: method private .ctor(VoxClip.Core.Domain.Editing.EditOperation+SetClipParts)
 member VoxClip.Core.Domain.Editing.EditOperation+SetClipParts :: method protected PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.EditOperation+SetClipParts :: method protected get_EqualityContract()
@@ -8409,6 +8429,8 @@ member VoxClip.Core.Domain.Editing.StoryClipKind :: field public Showreel
 member VoxClip.Core.Domain.Editing.StoryClipKind :: field public Story
 member VoxClip.Core.Domain.Editing.StoryClipKind :: field public value__
 member VoxClip.Core.Domain.Editing.StoryClips :: field internal MaxTakeReasonScalars
+member VoxClip.Core.Domain.Editing.StoryClips :: field internal PacingKeepSeconds
+member VoxClip.Core.Domain.Editing.StoryClips :: field internal PacingThreshold
 member VoxClip.Core.Domain.Editing.StoryClips :: field private PartId
 member VoxClip.Core.Domain.Editing.StoryClips :: method internal Clock(double)
 member VoxClip.Core.Domain.Editing.StoryClips :: method internal Contains(VoxClip.Core.Domain.Shared.TimeRange,VoxClip.Core.Domain.Shared.TimeRange)
@@ -8417,6 +8439,7 @@ member VoxClip.Core.Domain.Editing.StoryClips :: method internal Indices(System.
 member VoxClip.Core.Domain.Editing.StoryClips :: method internal LipsyncRefusal(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimeRange>,System.Collections.Generic.IEnumerable`1<VoxClip.Core.Domain.Shared.TimeRange>)
 member VoxClip.Core.Domain.Editing.StoryClips :: method internal LipsyncWindows(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.StoryClips :: method internal Overlaps(VoxClip.Core.Domain.Shared.TimeRange,VoxClip.Core.Domain.Shared.TimeRange)
+member VoxClip.Core.Domain.Editing.StoryClips :: method internal PacingPauses(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,VoxClip.Core.Domain.Editing.ProjectClock)
 member VoxClip.Core.Domain.Editing.StoryClips :: method internal Times(VoxClip.Core.Domain.Editing.ClipRange,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>)
 member VoxClip.Core.Domain.Editing.StoryClips :: method internal Valid(VoxClip.Core.Domain.Editing.ClipRange,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>)
 member VoxClip.Core.Domain.Editing.StoryClips :: method internal Validate(VoxClip.Core.Domain.Shared.Project)
@@ -23673,6 +23696,7 @@ type VoxClip.Core.Domain.Editing.EditOperation+ReplaceTranscript
 type VoxClip.Core.Domain.Editing.EditOperation+RestoreCuts
 type VoxClip.Core.Domain.Editing.EditOperation+RestoreSelection
 type VoxClip.Core.Domain.Editing.EditOperation+SetActiveClip
+type VoxClip.Core.Domain.Editing.EditOperation+SetClipPacingPauseCuts
 type VoxClip.Core.Domain.Editing.EditOperation+SetClipParts
 type VoxClip.Core.Domain.Editing.EditOperation+SetClipSelected
 type VoxClip.Core.Domain.Editing.EditOperation+SetPauseCuts
