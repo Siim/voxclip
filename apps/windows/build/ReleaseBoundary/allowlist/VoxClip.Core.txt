@@ -744,6 +744,8 @@ attribute VoxClip.Core.Services.LLM.LlmJsonContext @ System.Text.Json.Serializat
 attribute VoxClip.Core.Services.Models.ModelsJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Core.Services.Models.InstalledModel[]")
 attribute VoxClip.Core.Services.Models.ModelsJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Core.Services.Models.TranscriptionModel[]")
 attribute VoxClip.Core.Services.Models.ModelsJsonContext @ System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute(NewLine="\n",PropertyNamingPolicy=1,WriteIndented=true)
+attribute VoxClip.Core.Services.Music.GeneratedMusicJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack")
+attribute VoxClip.Core.Services.Music.GeneratedMusicJsonContext @ System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute(PropertyNamingPolicy=1)
 attribute VoxClip.Core.Services.Project.CacheJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("VoxClip.Core.Services.Project.CacheEntry")
 attribute VoxClip.Core.Services.Project.CacheJsonContext @ System.Text.Json.Serialization.JsonSourceGenerationOptionsAttribute(NewLine="\n",PropertyNamingPolicy=1,WriteIndented=true,RespectRequiredConstructorParameters=true,Converters=["VoxClip.Core.Services.Project.CacheTimestampConverter"])
 attribute VoxClip.Core.Services.Project.HarnessJsonContext @ System.Text.Json.Serialization.JsonSerializableAttribute("System.Collections.Generic.IReadOnlyList`1[VoxClip.Core.Domain.Editing.TakeMatch+Beat], System.Runtime")
@@ -2902,6 +2904,7 @@ member VoxClip.Core.Domain.Autopilot.ClipPlanMusicShape :: method internal Write
 member VoxClip.Core.Domain.Autopilot.ClipPlanMusicShape :: method private .cctor()
 member VoxClip.Core.Domain.Autopilot.ClipPlanMusicShape :: method private .ctor(System.Text.Json.Nodes.JsonObject)
 member VoxClip.Core.Domain.Autopilot.ClipPlanMusicShape :: method public Place(VoxClip.Core.Domain.Music.ProjectMusic,VoxClip.Core.Domain.Shared.Project,string)
+member VoxClip.Core.Domain.Autopilot.ClipPlanMusicShape :: method public get_WholeBed()
 member VoxClip.Core.Domain.Autopilot.ClipProposal :: method private .ctor(VoxClip.Core.Domain.Autopilot.ClipProposal)
 member VoxClip.Core.Domain.Autopilot.ClipProposal :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Autopilot.ClipProposal :: method private get_EqualityContract()
@@ -11346,12 +11349,12 @@ member VoxClip.Core.Domain.Music.MusicPricing :: method public Label(VoxClip.Cor
 member VoxClip.Core.Domain.Music.MusicPricing :: method public LengthSeconds(double)
 member VoxClip.Core.Domain.Music.MusicProject :: field private File
 member VoxClip.Core.Domain.Music.MusicProject :: field private Identifier
+member VoxClip.Core.Domain.Music.MusicProject :: method internal Validate(VoxClip.Core.Domain.Music.ProjectMusic,string)
 member VoxClip.Core.Domain.Music.MusicProject :: method internal ValidateWire(System.Text.Json.JsonElement,bool)
 member VoxClip.Core.Domain.Music.MusicProject :: method private Matches(string,string)
 member VoxClip.Core.Domain.Music.MusicProject :: method private Number(System.Text.Json.JsonElement)
 member VoxClip.Core.Domain.Music.MusicProject :: method private Object(System.Text.Json.JsonElement,string,string)
 member VoxClip.Core.Domain.Music.MusicProject :: method private Require(bool)
-member VoxClip.Core.Domain.Music.MusicProject :: method private Validate(VoxClip.Core.Domain.Music.ProjectMusic,string)
 member VoxClip.Core.Domain.Music.MusicProject :: method public Entry(string,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Music.MusicProject :: method public Pruned(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Music.ProjectMusic>,System.Collections.Generic.IEnumerable`1<string>)
 member VoxClip.Core.Domain.Music.MusicProject :: method public Setting(VoxClip.Core.Domain.Music.ProjectMusic,string,VoxClip.Core.Domain.Shared.Project)
@@ -21148,14 +21151,32 @@ member VoxClip.Core.Services.Music.ElevenMusicClient :: method public .ctor(VoxC
 member VoxClip.Core.Services.Music.ElevenMusicClient :: method public ComposeAsync(VoxClip.Core.Services.Music.MusicQuote,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Music.ElevenMusicClient :: method public Quote(string,double)
 member VoxClip.Core.Services.Music.ElevenMusicClient :: method public Request(VoxClip.Core.Services.Music.MusicQuote,string)
+member VoxClip.Core.Services.Music.GeneratedMusicJsonContext :: field private InstanceMemberBindingFlags
 member VoxClip.Core.Services.Music.HttpClientMusicHttp :: field private client
 member VoxClip.Core.Services.Music.HttpClientMusicHttp :: method public .ctor(System.TimeSpan,long)
 member VoxClip.Core.Services.Music.HttpClientMusicHttp :: method public SendAsync(System.Net.Http.HttpRequestMessage,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Music.IMusicHttp :: method public SendAsync(System.Net.Http.HttpRequestMessage,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Music.MusicAssetStore :: method public Entry(VoxClip.Core.Domain.Music.MusicCandidate,System.ValueTuple`3<string,string,string>,double,string)
 member VoxClip.Core.Services.Music.MusicAssetStore :: method public Id(string)
+member VoxClip.Core.Services.Music.MusicAssetStore :: method public RememberGenerated(VoxClip.Core.Domain.Music.ProjectMusic,string,string)
+member VoxClip.Core.Services.Music.MusicAssetStore :: method public ReusableTracksAsync(string,string,System.Func`3<string,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<double>>,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Music.MusicAssetStore :: method public Slug(string)
 member VoxClip.Core.Services.Music.MusicAssetStore :: method public Store(byte[],string,string,string,string)
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method private .ctor(VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack)
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method private get_EqualityContract()
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method public .ctor(VoxClip.Core.Domain.Music.ProjectMusic,string)
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method public Deconstruct(VoxClip.Core.Domain.Music.ProjectMusic&,string&)
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method public Equals(VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack)
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method public Equals(object)
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method public GetHashCode()
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method public ToString()
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method public get_Mood()
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method public get_Track()
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method public op_Equality(VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack,VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack)
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method public op_Inequality(VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack,VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack)
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method public set_Mood(string)
+member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method public set_Track(VoxClip.Core.Domain.Music.ProjectMusic)
 member VoxClip.Core.Services.Music.MusicHttpReply :: method private .ctor(VoxClip.Core.Services.Music.MusicHttpReply)
 member VoxClip.Core.Services.Music.MusicHttpReply :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.Music.MusicHttpReply :: method private get_EqualityContract()
@@ -24540,9 +24561,11 @@ type VoxClip.Core.Services.Models.ModelStore
 type VoxClip.Core.Services.Models.ModelsJsonContext
 type VoxClip.Core.Services.Models.TranscriptionModel
 type VoxClip.Core.Services.Music.ElevenMusicClient
+type VoxClip.Core.Services.Music.GeneratedMusicJsonContext
 type VoxClip.Core.Services.Music.HttpClientMusicHttp
 type VoxClip.Core.Services.Music.IMusicHttp
 type VoxClip.Core.Services.Music.MusicAssetStore
+type VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack
 type VoxClip.Core.Services.Music.MusicHttpReply
 type VoxClip.Core.Services.Music.MusicLibraryFolder
 type VoxClip.Core.Services.Music.MusicQuote
