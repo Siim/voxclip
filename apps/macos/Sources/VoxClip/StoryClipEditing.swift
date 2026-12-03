@@ -163,7 +163,10 @@ extension EditorModel {
         case .success(let outcome):
             guard let step = outcome.undoStep else { return false }
             let copy = step.after.edits.activeClipId != project.edits.activeClipId
-            replace(step.after, name: undoName ?? step.name, restoresRecordingScope: copy)
+            let trimmedPart: (clipID: String, partID: String)?
+            if case let .trimPart(clipID, partID, _, _) = edit { trimmedPart = (clipID, partID) }
+            else { trimmedPart = nil }
+            replace(step.after, name: undoName ?? step.name, restoresRecordingScope: copy, trimmedPart: trimmedPart)
             let custom = feedback?(outcome)
             let announcement: String?
             if copy, case .swapTake = edit, let title = activeClip?.title {

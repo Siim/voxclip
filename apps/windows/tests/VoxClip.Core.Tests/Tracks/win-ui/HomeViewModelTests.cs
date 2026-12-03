@@ -15,6 +15,137 @@ namespace VoxClip.Ui.Tests;
 /// <summary>Home tiles, their media states, search, the AI callout and poster frames: design §7 and §5.4 (ADR-R29).</summary>
 public sealed class HomeViewModelTests
 {
+    [Fact]
+    public void StartScreenKeepsActionsVisibleButDisablesThemWhileImporting()
+    {
+        var home = new HomeViewModel();
+        Assert.True(home.CanChooseStartFile);
+        Assert.False(home.ShowsStartImportProgress);
+        home.IsImporting = true;
+        Assert.True(home.ShowsStartScreen);
+        Assert.False(home.CanChooseStartFile);
+        Assert.True(home.ShowsStartImportProgress);
+        home.IsImporting = false;
+        Assert.True(home.CanChooseStartFile);
+        Assert.False(home.ShowsStartImportProgress);
+    }
+
+    [Fact]
+    public void StartScreenDisablesRecentOpenActionsWhileImporting()
+    {
+        var home = new HomeViewModel();
+        var recent = new RecentProject("Take.voxclip", "Take");
+        home.RecentProjects.Add(recent);
+        Assert.True(recent.CanOpen);
+        var changed = new List<string?>();
+        recent.PropertyChanged += (_, args) => changed.Add(args.PropertyName);
+
+        home.IsImporting = true;
+
+        Assert.Contains(nameof(RecentProject.CanOpen), changed);
+        Assert.False(recent.CanOpen);
+        var addedWhileImporting = new RecentProject("Another.voxclip", "Another");
+        home.RecentProjects.Add(addedWhileImporting);
+        Assert.False(addedWhileImporting.CanOpen);
+
+        home.IsImporting = false;
+        Assert.True(recent.CanOpen);
+        Assert.True(addedWhileImporting.CanOpen);
+    }
+
+    [Fact]
+    public void StartScreenRejectsSourceDropsWhileImporting()
+    {
+        var home = new HomeViewModel { IsFileDragOver = true };
+        Assert.True(home.IsSourceDropTarget);
+
+        home.IsImporting = true;
+
+        Assert.False(home.IsSourceDropTarget);
+        Assert.True(home.ShowsStartImportProgress);
+        Assert.Equal("Importing video… Wait or cancel before dropping another video or folder.", home.StartImportMessage);
+
+        home.IsFileDragOver = false;
+        Assert.Equal("Importing video…", home.StartImportMessage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StartScreenShowsAiSetupAndSignInRegardlessOfRecents(bool hasRecents)
+    {
+        var home = new HomeViewModel();
+        if (hasRecents) home.RecentProjects.Add(new RecentProject("Take.voxclip", "Take"));
+        home.UpdateConnector(null, null, null);
+        Assert.True(home.ShowsAiCallout);
+        Assert.Equal("Set up AI…", home.CurrentAiCallout?.Action);
+        Assert.Equal("Connect to enable", home.ClaudeStatus);
+        home.UpdateConnector("Claude Code", "cli", null);
+        Assert.Equal("Connect to enable", home.ClaudeStatus);
+        Assert.True(home.ShowsAiCallout);
+        home.UpdateConnector("Claude Code", "cli", new ConnectorStatus.CliSignedOut());
+        Assert.Equal("Sign-in help", home.CurrentAiCallout?.Action);
+        home.UpdateConnector("Claude Code", "cli", new ConnectorStatus.Ready());
+        Assert.False(home.ShowsAiCallout);
+        Assert.Equal("Connected", home.ClaudeStatus);
+    }
+
+    [Fact]
+    public void StartScreenUsesTheTakeToClipCopy()
+    {
+        var home = new HomeViewModel();
+        Assert.Equal("Drop a video. Get a postable clip.", home.StartHeadline);
+        Assert.Equal("Claude chooses the format. You keep control of the cut.", home.StartPromise);
+        Assert.Equal("Open Project…", home.StartOpenLabel);
+        Assert.Equal("Import Video…", home.StartImportLabel);
+    }
+
+    [Fact]
+    public void StartScreenRequiresNoOpenProjectOrStagedCard()
+    {
+        var home = new HomeViewModel();
+        Assert.True(home.ShowsStartScreen);
+        home.HasOpenProject = true;
+        Assert.False(home.ShowsStartScreen);
+        home.HasStagedCardImport = true;
+        home.HasOpenProject = false;
+        Assert.False(home.ShowsStartScreen);
+        home.HasStagedCardImport = false;
+        Assert.True(home.ShowsStartScreen);
+    }
+
+    [Fact]
+    public void StagedFolderDisablesCompetingFileActionsUntilItCloses()
+    {
+        var home = new HomeViewModel();
+        var recent = new RecentProject("Take.voxclip", "Take");
+        home.RecentProjects.Add(recent);
+
+        home.HasStagedCardImport = true;
+
+        Assert.False(home.CanChooseStartFile);
+        Assert.False(recent.CanOpen);
+        home.HasStagedCardImport = false;
+        Assert.True(home.CanChooseStartFile);
+        Assert.True(recent.CanOpen);
+    }
+
+    [Fact]
+    public void StartDropPromptChangesOnlyWhenTheSourceIsTargeted()
+    {
+        var home = new HomeViewModel();
+        Assert.False(home.IsSourceDropTarget);
+        Assert.Equal("Drop your video here", home.SourceDropTitle);
+        Assert.Equal("Drop a video or folder · MP4, MOV, M4V, MKV, WEBM", home.SourceDropDetail);
+        home.IsFileDragOver = true;
+        Assert.True(home.IsSourceDropTarget);
+        Assert.Equal("Drop your source video", home.SourceDropTitle);
+        Assert.Equal("Import the take · MP4, MOV, M4V, MKV, WEBM", home.SourceDropDetail);
+        home.HasOpenProject = true;
+        Assert.False(home.IsSourceDropTarget);
+        Assert.Equal("Drop your video here", home.SourceDropTitle);
+    }
+
     private static readonly DateTimeOffset Now = new(2026, 10, 26, 18, 0, 0, TimeSpan.Zero);
 
     internal static Project Fixture(string name)
@@ -230,6 +361,74 @@ public sealed class HomeViewModelTests
         Assert.Equal(expected, RecentProject.When(now.AddDays(-daysAgo), now));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void RecentTitleLoadsRefilterStartScreen(bool sortByName)
+    {
+        var home = new HomeViewModel();
+        foreach (var title in new[] { "Alpha", "Bravo", "Charlie", "Delta" })
+            home.RecentProjects.Add(new RecentProject($"{title}.voxclip", title));
+        var recent = new RecentProject("Zulu.voxclip", "Zulu");
+        home.RecentProjects.Add(recent);
+        if (sortByName) home.Sort = RecentSort.Name;
+        else home.Query = "vark";
+        Assert.DoesNotContain(recent, home.Shown);
+
+        recent.Load(Fixture("interview-take.voxclip") with { Title = "Aardvark" }, false, Now);
+
+        Assert.Equal(sortByName ? ["Aardvark", "Alpha", "Bravo", "Charlie"] : new[] { "Aardvark" }, home.Shown.Select(project => project.Title));
+    }
+
+    [Fact]
+    public void StartScreenCapsRecentsAfterSearchingAndSorting()
+    {
+        var home = new HomeViewModel();
+        foreach (var title in new[] { "Zulu", "Delta", "Echo", "Bravo", "Aardvark" })
+            home.RecentProjects.Add(new RecentProject($"{title}.voxclip", title));
+
+        Assert.Equal(["Zulu", "Delta", "Echo", "Bravo"], home.Shown.Select(project => project.Title));
+        home.Query = " VARK ";
+        Assert.Equal("Aardvark", Assert.Single(home.Shown).Title);
+        home.Query = "";
+        home.Sort = RecentSort.Name;
+        Assert.Equal(["Aardvark", "Bravo", "Delta", "Echo"], home.Shown.Select(project => project.Title));
+        home.HasOpenProject = true;
+        Assert.Equal(5, home.Shown.Count);
+        home.HasOpenProject = false;
+        Assert.Equal(4, home.Shown.Count);
+    }
+
+    [Fact]
+    public void StartScreenCountIncludesRecentsHiddenBySearchOrCap()
+    {
+        var home = new HomeViewModel();
+        Assert.Equal("On this PC", home.RecentProjectCountLabel);
+        home.RecentProjects.Add(new RecentProject("First.voxclip", "First"));
+        Assert.Equal("1 project on this PC", home.RecentProjectCountLabel);
+        for (var index = 2; index <= 5; index++)
+            home.RecentProjects.Add(new RecentProject($"Take {index}.voxclip", $"Take {index}"));
+
+        Assert.Equal("5 projects on this PC", home.RecentProjectCountLabel);
+        home.Query = "absent";
+        Assert.True(home.HasNoMatch);
+        Assert.Equal("5 projects on this PC", home.RecentProjectCountLabel);
+    }
+
+    [Fact]
+    public void StartScreenEmptyRecentsIsDistinctFromNoSearchMatches()
+    {
+        var home = new HomeViewModel();
+        Assert.True(home.ShowsStartEmptyRecents);
+        home.HasStagedCardImport = true;
+        Assert.False(home.ShowsStartEmptyRecents);
+        home.HasStagedCardImport = false;
+        home.RecentProjects.Add(new RecentProject("First.voxclip", "First"));
+        home.Query = "absent";
+        Assert.True(home.HasNoMatch);
+        Assert.False(home.ShowsStartEmptyRecents);
+    }
+
     [Fact]
     public void SearchFiltersByTitleSortsByNameAndExplainsNoMatch()
     {
@@ -287,7 +486,15 @@ public sealed class HomeViewModelTests
             ClipCallouts.NotReady(ConnectorId.Codex, "Codex (installed CLI)", new ConnectorStatus.CliSignedOut(), null, "Open Terminal and run codex login.").Message);
     }
 
-    /// <summary>Home looks at the connector as it is shown at most once a minute, again at once when the connector's own settings
+    [Fact]
+    public void HomeActivationRereadsConnectorCacheWithinAMinute()
+    {
+        var checkedAt = new DateTime(2026, 10, 27, 9, 0, 0, DateTimeKind.Utc);
+        Assert.True(HomeViewModel.ConnectorCheckDue(false, false, checkedAt, checkedAt.AddSeconds(1), activated: true));
+        Assert.False(HomeViewModel.ConnectorCheckDue(false, true, checkedAt, checkedAt.AddSeconds(1), activated: true));
+    }
+
+    /// <summary>Without activation, Home looks at the connector at most once a minute, again at once when the connector's own settings
     /// change or a check was cancelled, and never while one runs.</summary>
     [Fact]
     public void HomeChecksTheConnectorOnlyWhenItMayHaveChanged()

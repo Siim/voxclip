@@ -33,6 +33,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private readonly WindowEffects effects;
     private readonly ShellTextFocus textFocus;
     private readonly SemaphoreSlim navigation = new(1, 1);
+    private CancellationTokenSource? startImportCancellation;
     private bool closingApproved;
     private bool closingInProgress;
     private bool restartPrepared;
@@ -65,7 +66,9 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         InitializeComponent();
         Activated += (_, args) =>
         {
-            if (args.WindowActivationState != WindowActivationState.Deactivated) editor?.RefreshRecordingMedia();
+            if (args.WindowActivationState == WindowActivationState.Deactivated) return;
+            editor?.RefreshRecordingMedia();
+            if (ContentFrame.Content is HomePage) home.RefreshCachedConnector(activated: true);
         };
         if (Content is not FrameworkElement || Root is null || ContentFrame is null || AppTitleBar is null)
             throw new InvalidOperationException("MainWindow XAML root did not load. Check the app PRI and compiled XAML.");
@@ -261,6 +264,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 
     internal async Task ChooseAsync(bool projectOnly)
     {
+        if (!home.ViewModel.CanChooseStartFile) return;
         try
         {
             var picker = new FileOpenPicker();
@@ -271,6 +275,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         }
         catch (Exception exception) { ShowError(exception, "Open video"); }
     }
+
+    internal void CancelStartImport() => startImportCancellation?.Cancel();
 
     /// <summary>Open a video or project in place (design §2): a window that already holds it comes forward instead, and the
     /// open project is saved through the leave boundary first. <paramref name="via"/> names the path for ShellNavigation.</summary>
@@ -286,7 +292,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 #if DEBUG
         DebugOpenError = null;
 #endif
-        if (App.Restart.IsPreparing) return;
+        if (App.Restart.IsPreparing || home.ViewModel.IsImporting) return;
         var fullPath = Path.GetFullPath(path);
         if (Path.GetExtension(fullPath).Equals(".lrf", StringComparison.OrdinalIgnoreCase)) return;
         var newImport = !Path.GetExtension(fullPath).Equals(".voxclip", StringComparison.OrdinalIgnoreCase);
@@ -341,20 +347,40 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             }
             else
             {
-                importClock?.Begin(ClaudeModeStage.Probe);
-                var media = await App.Services.Probe.ProbeAsync(fullPath, lifetime.Token);
-                importClock?.End(ClaudeModeStage.Probe);
-                var contentKey = await App.Services.Projects.ComputeContentKeyAsync(fullPath, null, lifetime.Token);
-                project = ProjectFactory.Create(fullPath, media, contentKey);
-                mediaPath = fullPath;
-                fullPath = ProjectFactory.AvailablePath(Path.ChangeExtension(fullPath, ".voxclip"));
-                try { await App.Services.Projects.SaveAsync(project, fullPath, lifetime.Token); }
-                catch (UnauthorizedAccessException)
+                using var startImport = ShowingHome && home.ViewModel.ShowsStartScreen
+                    ? CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token) : null;
+                var importToken = startImport?.Token ?? lifetime.Token;
+                if (startImport is not null)
                 {
-                    fullPath = Path.Combine(App.Services.Data.Autosave, project.Id + ".voxclip");
-                    await App.Services.Projects.SaveAsync(project, fullPath, lifetime.Token);
-                    WindowNotice.Message = "Saved in VoxClip's folder. Use Save project as… to keep it with the video.";
-                    WindowNotice.IsOpen = true;
+                    startImportCancellation = startImport;
+                    home.SetStartImporting(true);
+                }
+                try
+                {
+                    importClock?.Begin(ClaudeModeStage.Probe);
+                    var media = await App.Services.Probe.ProbeAsync(fullPath, importToken);
+                    importClock?.End(ClaudeModeStage.Probe);
+                    var contentKey = await App.Services.Projects.ComputeContentKeyAsync(fullPath, null, importToken);
+                    project = ProjectFactory.Create(fullPath, media, contentKey);
+                    mediaPath = fullPath;
+                    fullPath = ProjectFactory.AvailablePath(Path.ChangeExtension(fullPath, ".voxclip"));
+                    try { await App.Services.Projects.SaveAsync(project, fullPath, importToken); }
+                    catch (UnauthorizedAccessException)
+                    {
+                        fullPath = Path.Combine(App.Services.Data.Autosave, project.Id + ".voxclip");
+                        await App.Services.Projects.SaveAsync(project, fullPath, importToken);
+                        WindowNotice.Message = "Saved in VoxClip's folder. Use Save project as… to keep it with the video.";
+                        WindowNotice.IsOpen = true;
+                    }
+                }
+                catch (OperationCanceledException) when (startImport?.IsCancellationRequested == true) { return; }
+                finally
+                {
+                    if (startImport is not null)
+                    {
+                        startImportCancellation = null;
+                        home.SetStartImporting(false);
+                    }
                 }
             }
             if (renaming is not null) FinishInlineRename(false, restoreFocus: false);
@@ -510,7 +536,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void ShowContent(Page page)
     {
         if (RenameEditor.Visibility == Visibility.Visible) FinishInlineRename(false, restoreFocus: false);
-        if (page is HomePage) home.Refresh();
+        if (page is HomePage) home.Refresh(activated: true);
         ContentFrame.Content = page;
         UpdateShell();
     }
@@ -520,6 +546,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Shell.Finding = editor?.FindClips.Running;
         Shell.Callout = editor?.FindClips.Callout;
         Shell.NoneFound = editor?.FindClips.NoneFound;
+        home.ViewModel.HasOpenProject = editor is not null;
         Shell.Update(editor?.ViewModel, ShowingHome, home.ViewModel.RecentProjects, ProjectPath);
         if (Shell.Callout is null || ShowingHome) CalloutTip.IsOpen = false;
         SyncSelection();
@@ -976,8 +1003,15 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     {
         if (Palette.Visibility == Visibility.Visible) { args.AcceptedOperation = DataPackageOperation.None; return; }
         if (!args.DataView.Contains(StandardDataFormats.StorageItems)) return;
+        if (RejectBusyFileDrop(args, showDragFeedback: true)) return;
         args.AcceptedOperation = DataPackageOperation.Copy;
         args.DragUIOverride.Caption = editor is null ? "Import video in this window" : "Open in this window after saving";
+        if (ContentFrame.Content is HomePage && home.ViewModel.ShowsStartScreen)
+        {
+            DropOverlay.Visibility = Visibility.Collapsed;
+            home.SetStartDragOver(true);
+            return;
+        }
         DropOverlay.Visibility = Visibility.Visible;
         if (dropName is not null) return;
         dropName = "";
@@ -989,19 +1023,33 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             : Path.GetExtension(dropName).Equals(".voxclip", StringComparison.OrdinalIgnoreCase) ? dropName
             : $"{dropName} · VoxClip makes a new project next to the video";
     }
-    private void FileDragLeave(object sender, DragEventArgs args) { DropOverlay.Visibility = Visibility.Collapsed; dropName = null; }
-    private async void FileDropped(object sender, DragEventArgs args)
+    private void ClearFileDrag()
     {
-        if (Palette.Visibility == Visibility.Visible) return;
+        home.SetStartDragOver(false);
         DropOverlay.Visibility = Visibility.Collapsed;
         dropName = null;
+    }
+    private void FileDragLeave(object sender, DragEventArgs args) => ClearFileDrag();
+    private bool RejectBusyFileDrop(DragEventArgs args, bool showDragFeedback = false)
+    {
+        if (!home.ViewModel.IsImporting && !importingRecordingFolder) return false;
+        args.AcceptedOperation = DataPackageOperation.None;
+        DropOverlay.Visibility = Visibility.Collapsed;
+        if (showDragFeedback && home.ViewModel.IsImporting) home.SetStartDragOver(true);
+        return true;
+    }
+    private async void FileDropped(object sender, DragEventArgs args)
+    {
+        ClearFileDrag();
+        if (Palette.Visibility == Visibility.Visible) return;
+        if (!args.DataView.Contains(StandardDataFormats.StorageItems) || RejectBusyFileDrop(args)) return;
         try
         {
             var deferral = args.GetDeferral();
             try
             {
                 var items = await args.DataView.GetStorageItemsAsync();
-                if (items.FirstOrDefault() is { } file) await OpenDroppedAsync(file.Path);
+                if (!RejectBusyFileDrop(args) && items.FirstOrDefault() is { } file) await OpenDroppedAsync(file.Path);
             }
             finally { deferral.Complete(); }
         }

@@ -21,6 +21,7 @@ import VoxClipCore
                 if exportsSelected { TimelineExportsList(model: model) }
                 else {
                     if model.timelineItemSelection.isEmpty, !compactEdits { TimelineEditBar(model: model) }
+                    AgentProposalBar(chat: model.agentChat, compact: shell.compactChat)
                     TimelineCanvas(model: model, shell: shell, zoom: zoom)
                     if !model.timelineItemSelection.isEmpty {
                         TimelineItemBar(model: model, zoom: zoom)
@@ -108,7 +109,7 @@ import VoxClipCore
             Spacer(minLength: 0)
             // A dragged range: ✦ Ask Claude about it (design.md §6.8). The edit bar has it; a shallow timeline shows it here,
             // only while an exact range or a pause-only drag is set and Claude can act.
-            if compactEdits, model.timelineAskClaudeTimeRange != nil, model.canAskClaude {
+            if compactEdits, model.timelineAskClaudeTimeRange != nil {
                 Button { model.askClaudeOnTimelineRange() } label: {
                     Text("\u{2726} Ask Claude").font(VCType.small.font(.medium)).padding(.horizontal, VCTokens.spacingRowGap).frame(height: 22)
                         .background(DesignValues.color("bg.selectedRow"), in: RoundedRectangle(cornerRadius: 5))
@@ -236,16 +237,16 @@ import VoxClipCore
 /// HH:MM:SS:FF, its leading zero groups dimmed. Only this view follows the playhead.
 @MainActor struct TimelineReadout: View {
     let model: EditorModel
-    /// The viewer uses the same axis with a compact current / length readout.
+    /// The viewer uses a compact current / length readout.
     var includesLength = false
     var body: some View {
         let axis = model.timelineAxis
-        let time = model.timelinePlayhead(on: axis)
+        let (time, duration) = includesLength ? model.viewerPlaybackPosition : (model.timelinePlayhead(on: axis), model.timelineLength(on: axis))
         let parts = SMPTETimecode.format(seconds: time)
         // Two fixed-pitch runs side by side read as one timecode.
         Group {
             if includesLength {
-                let text = "\(durationLabel(floor(time))) / \(durationLabel(model.timelineLength(on: axis)))"
+                let text = "\(durationLabel(floor(time))) / \(durationLabel(duration))"
                 Text(text).foregroundStyle(DesignValues.color("overlay.foreground"))
                     .columnLayoutEvidence("viewer.readout", text: text)
             } else {
@@ -259,7 +260,7 @@ import VoxClipCore
             .font(VCType.body.mono(.medium)).tracking(0.13).fixedSize()
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Playback time")
-            .accessibilityValue("\(timecode(floor(time))) of \(timecode(model.timelineLength(on: axis)))")
+            .accessibilityValue("\(timecode(floor(time))) of \(timecode(duration))")
             .accessibilityIdentifier("voxclip.timeline.time")
     }
 }
@@ -347,7 +348,7 @@ import VoxClipCore
         zoom?.attach(view)
         return view
     }
-    func updateNSView(_ view: TimelineCanvasView, context: Context) {}
+    func updateNSView(_ view: TimelineCanvasView, context: Context) { view.compactChat = shell?.compactChat == true }
     static func dismantleNSView(_ view: TimelineCanvasView, coordinator: ()) { view.tearDown() }
 }
 

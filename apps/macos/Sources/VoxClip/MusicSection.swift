@@ -246,6 +246,7 @@ import VoxClipMedia
             if candidate.needsGeneration, !isUsingThis {
                 Text(sendsLine).font(VCType.small.font()).foregroundStyle(DesignValues.color("text.tertiary"))
                     .fixedSize(horizontal: false, vertical: true).padding(.leading, 28)
+                if let reason = model.agentChat.musicQuoteReason(candidate) { Text(reason).font(.caption) }
             }
             if candidate.source == .library, !isUsingThis {
                 VStack(alignment: .leading, spacing: 2) {
@@ -301,7 +302,7 @@ import VoxClipMedia
             } else {
                 Button(Self.actionTitle(candidate)) { panel.use(candidate, model: model) }
                     .font(VCType.callout.font()).controlSize(.small)
-                    .disabled(!model.capabilities.edit || panel.isBusy || (candidate.needsGeneration
+                    .disabled(!model.capabilities.edit || panel.isBusy || model.agentChat.musicQuoteReason(candidate) != nil || (candidate.needsGeneration
                         ? candidate.estimate.flatMap(MusicPricing.label) == nil : candidate.audioURL == nil))
                     .accessibilityIdentifier("voxclip.music.use")
             }

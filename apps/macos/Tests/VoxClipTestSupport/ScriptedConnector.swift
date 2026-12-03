@@ -1,0 +1,42 @@
+import VoxClipCore
+
+package actor ScriptedConnector: LLMConnector {
+    package struct Exhausted: Error {}
+    package typealias Reply = @Sendable (LLMRequest, String) async throws -> RawCompletion
+
+    package nonisolated let id: ConnectorID
+    package nonisolated let authMethod: String?
+    private var script: [Reply]
+    private let availability: @Sendable () async -> ConnectorStatus
+    package private(set) var requests: [LLMRequest] = []
+
+    package init(id: ConnectorID = .claudeCode, authMethod: String? = "plan", script: [Reply],
+         availability: @escaping @Sendable () async -> ConnectorStatus = { .ready }) {
+        self.id = id
+        self.authMethod = authMethod
+        self.script = script
+        self.availability = availability
+    }
+
+    package init(id: ConnectorID = .claudeCode, authMethod: String? = "plan", replies: [JSONValue]) {
+        self.init(id: id, authMethod: authMethod, script: replies.map { reply in
+            { _, model in RawCompletion(object: reply, model: model, stop: .complete) }
+        })
+    }
+
+    package func append(_ reply: JSONValue) {
+        script.append { _, model in RawCompletion(object: reply, model: model, stop: .complete) }
+    }
+
+    package func status() async -> ConnectorStatus { await availability() }
+    package func knownCLIAuthMethod() -> String? { authMethod }
+    package func models(refresh: Bool) -> [LLMModel] { [] }
+    package func contextTokens(model: String) -> Int? { nil }
+
+    package func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
+        let index = requests.count
+        requests.append(request)
+        guard script.indices.contains(index) else { throw Exhausted() }
+        return try await script[index](request, model)
+    }
+}

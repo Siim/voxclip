@@ -10,6 +10,7 @@ CLI="voxclip-cli"
 BUNDLE_ID="com.voxconvo.voxclip"
 INFO_PLIST="Sources/VoxClip/Info.plist"
 ASSET_CATALOG="Resources/Assets.xcassets"
+HOME_ART_CATALOG="Resources/HomeArt.xcassets"
 ENTITLEMENTS="VoxClip.entitlements"
 # VOXCLIP_DIST_DIR builds elsewhere, so a running copy in dist/ is never replaced under it.
 DIST="${VOXCLIP_DIST_DIR:-$PWD/dist}"

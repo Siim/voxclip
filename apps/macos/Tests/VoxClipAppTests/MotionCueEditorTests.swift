@@ -259,6 +259,7 @@ private actor MotionCueTestSettings: SettingsStore {
     @Test func fxButtonOpensTheMotionJobInTheExistingHostWithoutEditing() async throws {
         let model = try editor(); defer { model.close() }
         let shell = WorkspaceShell(app: model.app)
+        shell.choosePanelJob(.captions, for: model)
         let before = model.project, steps = model.undoSteps
         let canvas = TimelineCanvasView(model: model, shell: shell)
         defer { canvas.tearDown() }
@@ -297,6 +298,7 @@ private actor MotionCueTestSettings: SettingsStore {
         #expect(model.applyMotionCue(value))
         let before = model.project
         let shell = WorkspaceShell(app: model.app)
+        shell.choosePanelJob(.captions, for: model)
         let undo = UndoManager(); undo.groupsByEvent = false
         model.undoManager = undo
         let steps = model.undoSteps
@@ -595,7 +597,7 @@ private actor MotionCueTestSettings: SettingsStore {
         #expect(model.project == before && model.undoSteps == steps)
         #expect(model.openMotionCueJob(in: shell))
         #expect(model.setScope("other-clip"))
-        #expect(model.motionCueEditing == nil && shell.panelJob(for: model) == .captions)
+        #expect(model.motionCueEditing == nil && shell.panelJob(for: model) == .chat)
         #expect(model.openMotionCueJob(in: shell))
         #expect(model.motionCueEditing?.draft.clipID == "other-clip")
         #expect(model.setScope(nil))

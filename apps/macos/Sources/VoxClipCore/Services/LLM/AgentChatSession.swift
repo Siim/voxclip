@@ -7,7 +7,7 @@ import Foundation
     }
 
     public enum Status: Sendable, Equatable {
-        case idle, running(String), finished, stopped, budget(Int), question(Question)
+        case idle, running(String, step: Int), finished, stopped, budget(Int), question(Question)
         case unavailable(ConnectorStatus), failed(String), modelUnavailable(String), approvalRequired(AgentChatApproval)
     }
 
@@ -183,7 +183,8 @@ import Foundation
                 }
                 run.steering += steering.map(AgentChatPrompt.json)
                 steering.removeAll()
-                setStatus(.running(run.turn.summary))
+                let activeStep = index + 1
+                setStatus(.running(run.turn.summary, step: activeStep))
                 let requestSnapshot = project
                 let request = await makeRequest(run)
                 guard !stopping, !Task.isCancelled else { break }
@@ -203,8 +204,8 @@ import Foundation
                 index += 1
                 run.feedback = nil
                 run.turn.summary = reply.say
-                if !reply.done { setStatus(.running(reply.say)) }
-                let stale = requestSnapshot != project
+                if !reply.done { setStatus(.running(reply.say, step: activeStep)) }
+                let stale = !Self.proposalInputsMatch(requestSnapshot, project)
                 for call in reply.calls {
                     if stopping || Task.isCancelled { break }
                     try await perform(call, run: &run, stale: stale)

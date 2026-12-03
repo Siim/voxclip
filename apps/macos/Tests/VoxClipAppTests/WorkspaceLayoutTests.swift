@@ -3,23 +3,27 @@ import Testing
 @testable import VoxClipCore
 @testable import VoxClip
 
-#if DEBUG
-/// Settings for a launch in a temporary data folder: the stored values, and every save.
-private actor LaunchSettings: SettingsStore {
-    let values: [String: JSONValue]
-    private(set) var saved: [SettingsDocument] = []
-    init(values: [String: JSONValue]) { self.values = values }
-    func load() async throws -> SettingsDocument { SettingsDocument(values: values) }
-    func save(_ settings: SettingsDocument) async throws { saved.append(settings) }
-    func flush() async throws {}
-}
-#endif
-
 /// The v2 shell's layout (ux/v2 notes.md §1, impl-plan V1a, V1b, item 18 and §3.5). Settings stay in
 /// memory, except for the launch, which uses a temporary data folder and a settings store
 /// that keeps its saves in memory.
 @Suite("v2 shell layout", .offlineFixtures)
 @MainActor struct WorkspaceLayoutTests {
+    @Test func chatKeepsTheRightColumnAtNarrowWidths() {
+        let shell = WorkspaceShell(app: AppModel(settingsStore: InMemoryTestSettings()))
+        shell.layout.prefersChatWidth = { true }
+        shell.windowWidth = 1280
+        #expect(shell.layout.rightWidth == 380 && shell.layout.explorerVisible)
+        for width in [1199.0, 1039, 960] {
+            shell.windowWidth = width
+            #expect(!shell.layout.explorerVisible && shell.layout.rightVisible)
+            #expect(shell.layout.rightWidth == 360)
+        }
+        shell.toggleSidebar()
+        #expect(shell.sidebarOverlay && shell.layout.rightVisible)
+        shell.windowWidth = 1200
+        #expect(shell.layout.explorerVisible && !shell.sidebarOverlay)
+    }
+
     @Test func theRightColumnFollowsTheV2Formula() {
         #expect(VCTokens.sizeSidebarIdeal == 224 && VCTokens.sizeRightColumnIdeal == 404)
         #expect(WorkspaceLayout.rightColumnWidth(windowWidth: 1280) == 404)
@@ -55,7 +59,7 @@ private actor LaunchSettings: SettingsStore {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-shell-launch-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = LaunchSettings(values: [
+        let store = InMemoryTestSettings(values: [
             "update.autoCheck": .bool(false), "export.folder": .string(root.appendingPathComponent("Exports").path),
             WorkspaceLayout.retiredRightWidthKey: .number(500), WorkspaceLayout.rightWidthKey: .number(420)
         ])

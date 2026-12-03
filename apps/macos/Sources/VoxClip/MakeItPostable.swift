@@ -451,9 +451,9 @@ extension EditorModel {
 
     /// Starts a run. `beginsGroup` false continues the undo group the caller opened (the tone row's "Change tone", which
     /// took the clip's decisions back first), so the whole change is one step.
-    func launchMakeIt(_ clipID: String, beginsGroup: Bool) {
+    func launchMakeIt(_ clipID: String, beginsGroup: Bool, approvedCap: Decimal? = nil, completion: (@MainActor (MakeItRun) -> Void)? = nil) {
         guard canMakeItPostable(clipID) else { if !beginsGroup { endUndoGroup() }; return }
-        let cap = makeItCap(clipID: clipID)
+        let cap = approvedCap ?? makeItCap(clipID: clipID)
         let run = MakeItRun(clipID: clipID, cap: cap)
         makeIt.insert(run)
         if beginsGroup { beginUndoGroup("Make it postable") }
@@ -461,7 +461,11 @@ extension EditorModel {
         undoGroup?.ownsEdits = false
         _ = setScope(clipID)
         onShowMakeIt?()
-        run.task = Task { [weak self] in await self?.perform(run) }
+        run.task = Task { [weak self] in
+            guard let self else { return }
+            await perform(run)
+            completion?(run)
+        }
     }
 
     /// "✦ Make top 3 postable": the best three suggestions by score. One request plans them at once (`.clips`, at most

@@ -92,7 +92,11 @@ import VoxClipCore
         app.settings.values["llm.connector"] = nil
         app.settings.values["general.showPlaceholderWords"] = nil
         let firstRun = WorkspaceShell(app: app)
-        try await capture(WorkspaceView(shell: firstRun), "home-first-run")
+        let startSize = NSSize(width: 1440, height: 900)
+        try await capture(WorkspaceView(shell: firstRun), "home-start-v4", size: startSize)
+        firstRun.dropTargeted = true
+        try await capture(WorkspaceView(shell: firstRun), "home-start-v4-drop", size: startSize)
+        firstRun.dropTargeted = false
 
         let folder = directory.appendingPathComponent("recent", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

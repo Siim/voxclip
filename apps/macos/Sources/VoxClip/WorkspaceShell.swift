@@ -19,6 +19,7 @@ enum SidebarItem: Hashable {
 /// showing, hiding and window resizes never store one. None of it is an undo step or a
 /// document change.
 @MainActor @Observable final class WorkspaceLayout {
+    @ObservationIgnored var prefersChatWidth: () -> Bool = { false }
     @ObservationIgnored private let app: AppModel
     var explorerVisible = true
     var rightVisible = true
@@ -45,6 +46,7 @@ enum SidebarItem: Hashable {
     }
     static let explorerRange = Double(VCTokens.sizeSidebarMin)...Double(VCTokens.sizeSidebarMax)
     static let rightRange = Double(VCTokens.sizeRightColumnMin)...Double(VCTokens.sizeRightColumnMax)
+    static let chatWideBreakpoint = 1200.0
     static let timelineDefault = 346.0
     static let timelineCompactDefault = 300.0
     static let timelineRange = Double(ShellMetrics.timelineMinimum)...640.0
@@ -72,12 +74,21 @@ enum SidebarItem: Hashable {
     }
     /// The Explorer pane's width: where the user last dragged its divider, else 224.
     var explorerWidth: Double { app.number(Self.explorerWidthKey, fallback: Double(VCTokens.sizeSidebarIdeal)).clamped(to: Self.explorerRange) }
+    private var narrowChatWidth: Double? { windowWidth < Self.chatWideBreakpoint && prefersChatWidth() ? 360 : nil }
+    var rightMinimumWidth: Double { narrowChatWidth ?? Self.rightRange.lowerBound }
+
     /// The right column's width: where the user last dragged its divider, else its starting
     /// width for this window. Either is narrowed so the editor keeps its minimum beside the
     /// Explorer while it shows; a wider window gives a dragged width back.
     var rightWidth: Double {
+        if let narrowChatWidth { return narrowChatWidth }
         let explorer = explorerVisible ? explorerWidth : 0
-        return Self.fitted(app.number(Self.rightWidthKey, fallback: Self.rightColumnWidth(windowWidth: windowWidth, explorer: explorer)), windowWidth: windowWidth, explorer: explorer)
+        if prefersChatWidth() {
+            let width = app.number(Self.rightWidthKey, fallback: 380).clamped(to: Self.rightRange)
+            return min(width, max(380, windowWidth - explorer - 600))
+        }
+        let startingWidth = Self.rightColumnWidth(windowWidth: windowWidth, explorer: explorer)
+        return Self.fitted(app.number(Self.rightWidthKey, fallback: startingWidth), windowWidth: windowWidth, explorer: explorer)
     }
     /// The timeline panel's height below its top edge: where the user last dragged that
     /// edge, else enough for the eight lanes within 40% of the work area.
@@ -122,7 +133,7 @@ enum SidebarItem: Hashable {
     var panelChoice: PanelJobChoice?
     /// The job the Export job was opened from, where its Done goes back to (VX); with
     /// `panelChoice`, the right panel's whole host state.
-    var exportReturnJob = PanelJob.captions
+    var exportReturnJob = PanelJob.chat
     /// Below `explorerCollapseWidth` (1,128) the Explorer shows over the editor on request
     /// (impl-plan §3.5): the Explorer toggle, View > Show Sidebar and Find Clips. Escape or
     /// a click on a row hides it again.
@@ -130,6 +141,7 @@ enum SidebarItem: Hashable {
     /// Below 904 the right column shows over the editor's trailing edge on request: Show
     /// Viewer (⌥⌘I) and the right-column toggle. Escape or Hide Viewer hides it again.
     var rightOverlay = false
+    private var chatViewerHidden = false
     /// The clip whose title is being typed in the sidebar, and the typed title. Leaving
     /// the project and Quit keep it before edits freeze (design §6.2).
     var renaming: String?
@@ -168,7 +180,9 @@ enum SidebarItem: Hashable {
     static let rightCollapseWidth = minimumTranscriptPane + WorkspaceLayout.rightRange.lowerBound
     /// Below this window width the Explorer collapses to its overlay: the Explorer's width
     /// beside both minimums, 1,128 with a 224 Explorer.
-    var explorerCollapseWidth: Double { layout.explorerWidth + Self.rightCollapseWidth }
+    var explorerCollapseWidth: Double { layout.prefersChatWidth() ? WorkspaceLayout.chatWideBreakpoint : layout.explorerWidth + Self.rightCollapseWidth }
+    var rightColumnCollapseWidth: Double { layout.prefersChatWidth() ? 0 : Self.rightCollapseWidth }
+    var compactChat: Bool { layout.rightVisible && layout.prefersChatWidth() && windowWidth < 1040 }
     /// The widest the Explorer's divider can be dragged in this window: the room left beside
     /// the editor's and the right column's minimums (296 at 1200), within 220–320. So a drag
     /// never moves `explorerCollapseWidth` past the window's width, and the docked Explorer
@@ -197,6 +211,10 @@ enum SidebarItem: Hashable {
         self.app = app
         self.cardImport = cardImport
         layout = WorkspaceLayout(app: app)
+        layout.prefersChatWidth = { [weak self] in
+            guard let self, let editor else { return false }
+            return panelJob(for: editor) == .chat
+        }
         tabs.hasWork = { [weak self] tab in
             guard let self else { return false }
             return dirtyTabs.contains(tab) || (editor?.openRewrite.map { $0.isOpen && $0.project.edits.activeClipId == tab.clipID } ?? false)
@@ -205,6 +223,7 @@ enum SidebarItem: Hashable {
 
     /// No project is open.
     var isHome: Bool { document == nil }
+    var showsStartScreen: Bool { isHome && cardImport.folder == nil }
     /// The detail area shows Home: no project is open, or the Home row or a Recent row
     /// is selected.
     var showsHome: Bool { document == nil || selection.showsHome }
@@ -481,8 +500,14 @@ enum SidebarItem: Hashable {
     var sidebarShown: Bool { layout.explorerVisible || sidebarOverlay }
     /// The right column shows, in its column or over the editor.
     var viewerShown: Bool { layout.rightVisible || rightOverlay }
+    func showsViewerPane(for job: PanelJob) -> Bool { job != .chat || !chatViewerHidden }
+    var viewerPaneShown: Bool { viewerShown && (editor.map { showsViewerPane(for: panelJob(for: $0)) } ?? true) }
+    var canHideTimeline: Bool { layout.rightVisible && viewerPaneShown }
     /// This window's F6 stops (impl-plan §3.2): a hidden Explorer, right column or timeline is none.
-    var paneOrder: [EditorPane] { EditorPane.order(explorerVisible: sidebarShown, viewerVisible: viewerShown, timelineVisible: layout.timelineVisible) }
+    var paneOrder: [EditorPane] {
+        EditorPane.order(explorerVisible: sidebarShown, viewerVisible: viewerShown, timelineVisible: layout.timelineVisible)
+            .filter { $0 != .viewer || viewerPaneShown }
+    }
     /// A row the user chose in the sidebar list. A click on a row also hides the overlay
     /// sidebar (design §3.7); the arrow keys leave it open.
     func choose(_ row: SidebarItem, byClick: Bool = NSApp.currentEvent.map { $0.type == .leftMouseDown || $0.type == .leftMouseUp } ?? false) {
@@ -493,11 +518,22 @@ enum SidebarItem: Hashable {
         selection = row
         if byClick { sidebarOverlay = false }
     }
-    /// Show Viewer / Hide Viewer (⌥⌘I) and the right-column toggle. Below 904 the right
+    func toggleViewerPane() {
+        if let editor, panelJob(for: editor) == .chat {
+            if viewerShown {
+                chatViewerHidden.toggle()
+                if chatViewerHidden { layout.timelineVisible = true }
+                return
+            }
+            chatViewerHidden = false
+        }
+        toggleViewer()
+    }
+    /// The right-column toggle. Below 904 the right
     /// column shows over the editor instead (impl-plan §3.5). From 1,128 up both columns fit
     /// beside the Explorer, because the right column narrows toward 300 first.
     func toggleViewer() {
-        if windowWidth < Self.rightCollapseWidth {
+        if windowWidth < rightColumnCollapseWidth {
             if rightOverlay, let editor { app.voiceLabSession.leaveVoiceControls(owner: editor) }
             rightOverlay.toggle(); return
         }
@@ -509,7 +545,7 @@ enum SidebarItem: Hashable {
     /// and while it is hidden the viewer's hover transport does (impl-plan V4). With the right
     /// column hidden too nothing would, so the panel does not hide then.
     func toggleTimeline() {
-        guard layout.rightVisible || !layout.timelineVisible else { return }
+        guard canHideTimeline || !layout.timelineVisible else { return }
         layout.timelineVisible.toggle()
     }
     /// Hides the right column, and with it the viewer's hover transport, so the timeline
@@ -524,7 +560,7 @@ enum SidebarItem: Hashable {
     /// does the same. Each comes back as the window widens, unless the user hid it. An
     /// overlay shown on request stays until Escape, a row choice or a hide; when its column
     /// fits again it docks there, because showing it was the user's last request.
-    private func fitColumns() {
+    func fitColumns() {
         if windowWidth < explorerCollapseWidth {
             if layout.explorerVisible { layout.explorerVisible = false; explorerHiddenByWidth = true }
         } else if sidebarOverlay || explorerHiddenByWidth {
@@ -532,7 +568,7 @@ enum SidebarItem: Hashable {
             explorerHiddenByWidth = false
             layout.explorerVisible = true
         }
-        if windowWidth < Self.rightCollapseWidth {
+        if windowWidth < rightColumnCollapseWidth {
             if layout.rightVisible { hideRightColumn(); rightHiddenByWidth = true }
         } else if rightOverlay || rightHiddenByWidth {
             rightOverlay = false

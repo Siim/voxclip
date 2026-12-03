@@ -330,6 +330,7 @@ struct MusicPanelServices: Sendable {
         let scope = QuoteScope(model)
         let importer: MusicPanelServices
         if candidate.source == .generated {
+            if let reason = model.agentChat.musicQuoteReason(candidate) { generationNote = reason; return }
             guard let choice = pricedChoice, choice.scope == scope, choice.candidate == candidate else {
                 phase = .failed("Get a new price for this clip and brief."); return
             }
@@ -361,6 +362,7 @@ struct MusicPanelServices: Sendable {
                 }
                 if let timelineShape, let shaped = try? timelineShape.placing(entry, in: model.project, clipID: clipId) { entry = shaped }
                 try self.apply(entry, clipId: clipId, model: model, name: "Add music")
+                model.agentChat.recordMusicPurchase(candidate, asset: entry)
                 self.phase = .idle
             } catch is CancellationError {
                 guard !Task.isCancelled else { return }

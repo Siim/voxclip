@@ -18,6 +18,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Content Include="Assets\VoxClip.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\HomeSource.png;Assets\HomePortrait.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="$(MSBuildThisFileDirectory)..\..\..\..\THIRD_PARTY_NOTICES.md" Link="THIRD_PARTY_NOTICES.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <ProjectReference Include="../VoxClip.Core/VoxClip.Core.csproj" />
     <ProjectReference Include="../VoxClip.Media/VoxClip.Media.csproj" />

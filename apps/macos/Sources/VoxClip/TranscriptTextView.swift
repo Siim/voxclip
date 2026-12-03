@@ -122,6 +122,7 @@ import VoxClipCore
             var layout: Int, showsCuts: Bool, showsSurroundingContext: Bool, showPauses: Bool, textSize: Double, pauseThreshold: Double
             var scope: ClosedRange<Int>?, openEnds: [String], cutWords: Set<String>, cutPauses: Set<String>
             var proposal: TranscriptProposalDisplay?
+            var agentProposalRevision: Int?
             var recordingScope: RecordingTranscriptChoice?
             var recordingOpenLineID: String?
             /// The focused change's Rewrite thread and the room it needs under its paragraph.
@@ -132,6 +133,7 @@ import VoxClipCore
                 pauseThreshold = model.project.edits.pauseThresholdSeconds; scope = model.scopeBounds; openEnds = model.openFoldEnds
                 cutWords = model.cutWordIDs; cutPauses = model.cutPauseIDs
                 proposal = model.proposalDisplay
+                agentProposalRevision = model.agentChat.pendingCount > 0 ? model.projectRevision : nil
                 recordingScope = model.hasSeveralRecordings ? model.transcriptRecordingScope : nil
                 recordingOpenLineID = model.recordingOpenLineID
                 thread = model.rewriteThreadSlot(proposal)
@@ -273,7 +275,7 @@ private struct TranscriptDrawingFragment: @unchecked Sendable { let value: Trans
                     context.setStrokeColor(color.cgColor); context.setLineWidth(1)
                     context.setLineCap(.butt)
                     // An excluded change's place is dotted; low confidence and AI words are dashed.
-                    context.setLineDash(phase: 0, lengths: underline == TranscriptChangeMark.slotUnderline ? [1, 2] : [4, 3])
+                    context.setLineDash(phase: 0, lengths: underline == 1 ? [] : underline == TranscriptChangeMark.slotUnderline ? [1, 2] : [4, 3])
                     context.move(to: CGPoint(x: lower, y: row)); context.addLine(to: CGPoint(x: upper, y: row)); context.strokePath()
                 }
                 if renderer.hasCorrection(span.id), intersection.location == span.range.location {
@@ -1245,6 +1247,7 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
         }
         let modified = aiModified(span)
         var states: [String] = []
+        if let mark = span.agentMark { states += mark.accessibilityStates }
         if span.change?.role == .old { states.append("proposed removal") }
         // An accepted replacement never inherits the dormant source words' cut state.
         if !modified && model.cutWordIDs.contains(span.id) { states.append("cut") }

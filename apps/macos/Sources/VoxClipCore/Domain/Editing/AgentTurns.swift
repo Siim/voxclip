@@ -67,17 +67,67 @@ public enum AgentTurns {
         return project
     }
 
-    public static func logHandEdit(from before: Project, to after: Project, undoName: String, target: String, at: Date) throws -> Project {
+    public static func logHandEdit(from before: Project, to after: Project, undoName: String, target: String, at: Date,
+                                   openClipID: String? = nil) throws -> Project {
         guard var thread = before.agentThread, let last = thread.turns.indices.last else { return after }
         let watched = thread.turns.flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
-        let patch = try diff(before, after).filter { item in watched.contains { AgentPatchPath.overlaps($0, item) } }
+        let openClip = openClipID.flatMap { id in
+            thread.turns.contains(where: \.isPending) ? before.edits.clips.first { $0.id == id } : nil
+        }
+        let words = before.transcript?.words ?? []
+        let openWordIDs = Set((openClip?.playPartIndices(in: words) ?? []).flatMap { words[$0].map(\.id) })
+        let patch = try diff(before, after).filter { item in
+            watched.contains { AgentPatchPath.overlaps($0, item) }
+                || openClip.map { isOpenClipPatch(item, clipID: $0.id, wordIDs: openWordIDs) } == true
+        }
         guard !patch.isEmpty else { return after }
         thread.turns[last].events.append(.init(kind: .hand, undoName: undoName, target: target, at: at, patch: patch))
         return try finish(after, thread)
     }
 
+    private static func isOpenClipPatch(_ patch: AgentPatch, clipID: String, wordIDs: Set<String>) -> Bool {
+        guard let tokens = AgentPatchPath.tokens(patch.path) else { return false }
+        if tokens.starts(with: [.key("edits"), .key("clips"), .member(clipID)])
+            || tokens.starts(with: [.key("clipControls"), .member(clipID)]) { return true }
+        if tokens.count == 3, tokens[0] == .key("edits"),
+           tokens[1] == .key("corrections") || tokens[1] == .key("cutEdges"), case .key(let id) = tokens[2] {
+            return wordIDs.contains(id)
+        }
+        if tokens == [.key("edits"), .key("cutWordIds")],
+           case .array(let before) = patch.before, case .array(let after) = patch.after {
+            return Set(before).symmetricDifference(after).allSatisfy { value in
+                if case .string(let id) = value { return wordIDs.contains(id) }
+                return false
+            }
+        }
+        return false
+    }
+
     public static func planUndo(_ project: Project, turnId: String, changeId: String? = nil) throws -> UndoPlan {
         try prepareUndo(project, turnId: turnId, changeId: changeId).plan
+    }
+
+    public static func undoHandEdit(_ project: Project, turnId: String, at eventIndex: Int, event: AgentTurn.Event) throws -> Project {
+        var thread = try thread(in: project)
+        let turnIndex = try index(of: turnId, in: thread)
+        let events = thread.turns[turnIndex].events
+        guard events.indices.contains(eventIndex), events[eventIndex] == event, event.kind == .hand else {
+            throw Refusal.unavailable("This hand edit is no longer available to undo.")
+        }
+        guard let patch = event.patch, !patch.isEmpty else { throw Refusal.unavailable(prunedReason) }
+        let laterTurns = thread.turns.dropFirst(turnIndex + 1)
+        let laterEvents = Array(events.dropFirst(eventIndex + 1)) + laterTurns.flatMap(\.events)
+        let laterPatches = laterEvents.filter { $0.kind == .hand }.flatMap { $0.patch ?? [] }
+            + laterTurns.flatMap(\.changes).filter { $0.state == .applied }.flatMap(\.patch)
+        let conflict = Refusal.unavailable("A later change touched this edit. Undo it first or edit the item by hand.")
+        guard !laterPatches.contains(where: { later in patch.contains { AgentPatchPath.overlaps($0, later) } }) else { throw conflict }
+        var wire = try document(project)
+        for item in patch.reversed() {
+            do { try AgentPatchPath.apply(item, to: &wire, reverse: true) }
+            catch Refusal.conflict { throw conflict }
+        }
+        thread.turns[turnIndex].events.remove(at: eventIndex)
+        return try finish(Self.project(from: wire, basedOn: project), thread)
     }
 
     public static func undo(_ project: Project, plan: UndoPlan, confirmed: Bool = false) throws -> Project {

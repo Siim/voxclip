@@ -11,7 +11,7 @@ public enum AgentTurnKind { Agent, Run, Outside }
 [JsonConverter(typeof(AgentEnumConverter<AgentTurnState>))]
 public enum AgentTurnState { Running, Pending, Kept, Undone, Partial, Stopped, Failed }
 [JsonConverter(typeof(AgentEnumConverter<AgentContextKind>))]
-public enum AgentContextKind { Clip, Part, Recording, Words, Line, Panel }
+public enum AgentContextKind { Clip, Part, Recording, Words, Line, Panel, LaneItem, TimeRange }
 [JsonConverter(typeof(AgentEnumConverter<AgentChangeState>))]
 public enum AgentChangeState { Applied, Undone }
 [JsonConverter(typeof(AgentEnumConverter<AgentOfferKind>))]
@@ -45,7 +45,11 @@ public sealed record AgentContext(AgentContextKind Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? StartWordId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EndWordId = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Line = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Panel = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Panel = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ItemId = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ItemKind = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? StartSeconds = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? EndSeconds = null);
 public sealed record AgentStep(string Tool, bool Ok, string Digest, int Ms);
 public sealed record AgentLink(string Panel, string Label,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Target = null);

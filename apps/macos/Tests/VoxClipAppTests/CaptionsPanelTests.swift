@@ -32,6 +32,7 @@ import Testing
         let editor = try #require(shell.editor)
         editor.mediaResolved = true
         editor.refresh()
+        shell.choosePanelJob(.captions, for: editor)
         #expect(app.styles.count == 26)
         return (shell, editor)
     }

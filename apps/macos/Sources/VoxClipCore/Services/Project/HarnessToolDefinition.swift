@@ -7,7 +7,12 @@ extension HarnessTool {
         return try allCases.map { tool in
             let name = tool.rawValue
             guard let schema = definitions[ai: name].aiObject else { return try tool.definition(shared: shared) }
-            return .object(["name": .string(name), "inputSchema": .object(schema)])
+            var definition: [String: JSONValue] = ["name": .string(name), "inputSchema": .object(schema)]
+            if tool == .proposeTimeline {
+                let fonts = try ClipAutopilotFonts.load(shared: shared).keys.map { "\($0.family) (\($0.weight))" }.sorted()
+                definition["description"] = .string("Supported bundled caption fonts (family and weight): " + fonts.joined(separator: ", "))
+            }
+            return .object(definition)
         }
     }
 

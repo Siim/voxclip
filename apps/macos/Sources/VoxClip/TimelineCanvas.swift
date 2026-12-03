@@ -27,10 +27,10 @@ enum TimelineMetrics {
     static let overview = Row(y: 0, height: 24)
     static let ruler = Row(y: 24, height: 22)
     static let tracks = rows(.medium)
-    static func rows(_ height: TrackHeight, counts: [TimelineItemLane: Int] = [:]) -> [Row] {
+    static func rows(_ height: TrackHeight, counts: [TimelineItemLane: Int] = [:], slivers: Set<TimelineItemLane> = []) -> [Row] {
         var y: CGFloat = 47
         return TimelineItemLane.allCases.map { lane in
-            let value = height.heights[lane.index] * CGFloat(counts[lane] ?? 1)
+            let value = slivers.contains(lane) ? 10 : height.heights[lane.index] * CGFloat(counts[lane] ?? 1)
             defer { y += value + 1 }
             return Row(y: y, height: value)
         }
@@ -107,6 +107,7 @@ struct TimelineContent: Equatable {
     var selection: ClosedRange<Double>?
     /// The proposal's pending changes on the axis (V14, V15).
     var changes: [ClosedRange<Double>] = []
+    var agentGhosts: [AgentProposalGhost] = []
     var cues: [TimelineCue] = []
     var itemLayout: TimelineItemLayout?
     var items: [TimelineItemDisplay] = []
@@ -162,9 +163,22 @@ struct TimelineContent: Equatable {
     private var overviewExtraHeight: CGFloat { CGFloat(content.recordingRegions.count) * TimelineOverviewLane.recordingRowHeight }
     var rulerRow: TimelineMetrics.Row { .init(y: TimelineMetrics.ruler.y + overviewExtraHeight, height: TimelineMetrics.ruler.height) }
     var trackRows: [TimelineMetrics.Row] {
-        let counts = content.itemLayout?.rowCounts ?? [:]
-        return TimelineMetrics.rows(trackHeight, counts: counts.filter { $0.key != .video && $0.key != .voice })
+        var counts = content.itemLayout?.rowCounts.filter { $0.key != .video && $0.key != .voice } ?? [:]
+        for ghost in content.agentGhosts where ghost.row > 0 {
+            counts[ghost.lane] = max(counts[ghost.lane, default: 1], ghost.row + 1)
+        }
+        var slivers: Set<TimelineItemLane> = []
+        if compactChat {
+            var occupied = Set(content.items.map(\.item.lane) + content.agentGhosts.map(\.lane))
+            if !content.cues.isEmpty { occupied.insert(.captions) }
+            if !content.pieces.pieces.isEmpty { occupied.formUnion([.video, .voice]) }
+            slivers = Set(TimelineItemLane.allCases).subtracting(occupied)
+        }
+        return TimelineMetrics.rows(trackHeight, counts: counts, slivers: slivers)
             .map { .init(y: $0.y + overviewExtraHeight, height: $0.height) }
+    }
+    var compactChat = false {
+        didSet { if compactChat != oldValue { needsLayout = true } }
     }
     let horizontalScroller = TimelineScroller()
     let verticalScroller = TimelineScroller()
@@ -180,7 +194,7 @@ struct TimelineContent: Equatable {
     let itemOverlay = TimelineItemOverlay()
     var itemFragments: [TimelineItemFragment] = []
     private(set) var itemPlan: EditPlan?
-    private var itemLayoutRevision: Int?
+    private var itemLayoutRevision: (project: Int, effects: Int)?
     private(set) var viewport = TimelineViewport(axis: .edited, ptPerSecond: 20, origin: -TimelineViewport.margin, width: 944)
     private(set) var content = TimelineContent()
     /// The viewport fits the scope's Edited length and follows it; a pan that moves the
@@ -192,6 +206,7 @@ struct TimelineContent: Equatable {
     private let inElement = TimelineSliderElement()
     private let outElement = TimelineSliderElement()
     private let selectionElement = TimelineSelectionElement()
+    private var lastProposalFocus: UUID?
     var itemAXGroups: [TimelineItemLane: NSAccessibilityElement] = [:]
     var itemAXKeyframes: [TimelineItemID: [Int: TimelineSliderElement]] = [:]
     var itemAXElements: [TimelineItemID: TimelineSliderElement] = [:]
@@ -242,6 +257,7 @@ struct TimelineContent: Equatable {
         observations = [
             ShellObservation { [weak self] in self?.renderContent() },
             ShellObservation { [weak self] in self?.followPlayhead() },
+            ShellObservation { [weak self] in self?.followProposalFocus() },
             ShellObservation { [weak self] in
                 guard let self else { return }
                 let next = model.timelineZoomStep
@@ -296,6 +312,7 @@ struct TimelineContent: Equatable {
             let row = rows[index]
             lane.frame = NSRect(x: 0, y: row.y - rulerRow.maxY - verticalOffset, width: width, height: row.height)
             headers[index].frame = NSRect(x: 0, y: lane.frame.minY, width: headerWidth - 1, height: row.height)
+            headers[index].toolTip = row.height == 10 ? headers[index].name : nil
         }
         for lane in [overview, ruler, bed] + trackLanes { lane.headerWidth = headerWidth }
         overlay.headerWidth = headerWidth
@@ -321,6 +338,7 @@ struct TimelineContent: Equatable {
     func renderContent(keepingZoom: Bool = false) {
         _ = model.transcriptRevision
         let revision = model.projectRevision
+        let effectsRevision = model.timelineEffectsRevision
         interaction.reconcile()
         let axis = model.timelineAxis
         var next = TimelineContent()
@@ -348,12 +366,13 @@ struct TimelineContent: Equatable {
         next.removed = axis == .source ? model.timelineRemovedRanges(next.pieces) : []
         next.words = next.waveform == nil ? model.timelineKeptWords : []
         next.cues = model.timelineCaptionCues(on: axis, removed: next.removed)
-        let sameItems = itemLayoutRevision == revision && axis == content.axis && next.scope == content.scope
+        let sameItems = itemLayoutRevision?.project == revision && itemLayoutRevision?.effects == effectsRevision
+            && axis == content.axis && next.scope == content.scope
         if sameItems {
             next.itemLayout = content.itemLayout
             next.items = content.items
         } else if let plan = model.itemEditPlan {
-            itemLayoutRevision = revision
+            itemLayoutRevision = (project: revision, effects: effectsRevision)
             itemPlan = plan
             let layout = TimelineItems.layout(project: model.project, plan: plan, scope: model.itemEditScope, axis: axis)
             next.itemLayout = layout
@@ -375,9 +394,11 @@ struct TimelineContent: Equatable {
             }
         }
         if axis == .source, let story = next.story, !story.usesRecordingClock { next.useStorySource(story) }
+        next.agentGhosts = model.timelineAgentGhosts(in: next)
         video.setSource(model.timelineFilmstripSource)
         video.mediaName = model.timelineMediaName
         let previous = content
+        let previousRows = trackRows
         if previous.scope != next.scope && rendered {
             model.selectTimelineItems([])
         } else if !model.timelineItemSelection.isEmpty {
@@ -398,7 +419,7 @@ struct TimelineContent: Equatable {
         } else if next.displayRange != previous.displayRange, !next.showsSurroundingContext {
             viewport = fitted ? fittedViewport(for: next) : viewport.panned(by: 0, within: next.displayRange)
         }
-        if next.itemLayout?.rowCounts != previous.itemLayout?.rowCounts || next.recordingRegions.count != previous.recordingRegions.count {
+        if trackRows != previousRows {
             layoutLanes()
         } else { apply() }
     }
@@ -491,6 +512,11 @@ struct TimelineContent: Equatable {
                                       recordings: content.recordingRegions, recordingGaps: content.recordingGaps, recordingRate: content.recordingRate)
         video.requestFrames()
         captions.state = CaptionLane.State(viewport: viewport, cues: content.cues, inOut: content.axis == .source ? shownInOut : nil)
+        for (index, lane) in trackLanes.enumerated() {
+            let kind = TimelineItemLane.allCases[index]
+            lane.agentGhosts = TimelineAgentGhostDrawing(viewport: viewport, rowHeight: trackHeight.heights[index],
+                                                         ghosts: content.agentGhosts.filter { $0.lane == kind })
+        }
         updateTimelineItems()
         updateScrollers()
         updateEdgeCursors()
@@ -561,6 +587,19 @@ struct TimelineContent: Equatable {
         let upper = bottom - rulerRow.maxY - available
         verticalOffset = min(lower, max(upper, verticalOffset)).clamped(to: 0...verticalMaximum)
         layoutLanes()
+    }
+
+    private func followProposalFocus() {
+        guard let focus = model.agentChat.proposalFocus, focus.token != lastProposalFocus else { return }
+        lastProposalFocus = focus.token
+        renderContent()
+        if let item = focus.item, model.timelineItemSelection != [item], content.items.contains(where: { $0.item.id == item }) {
+            model.selectTimelineItems([item])
+        }
+        let row = trackRows[focus.lane.index]
+        let height = trackHeight.heights[focus.lane.index]
+        let top = row.y + CGFloat(focus.row) * height
+        revealItem(time: focus.time, top: top, bottom: min(row.maxY, top + height))
     }
     var zoomMinimum: Double {
         fittedViewport(for: content).ptPerSecond
@@ -691,7 +730,20 @@ struct TimelineContent: Equatable {
         let times: [Any] = content.inOut == nil || model.activeClip == nil || content.story != nil
             ? [playheadElement] : [playheadElement, inElement, outElement]
         let lanes = TimelineItemLane.allCases.flatMap { lane -> [Any] in
-            [header(lane)] + (itemAXGroups[lane].map { [$0] } ?? [])
+            let view = trackLanes[lane.index]
+            let ghosts = view.agentGhosts.ghosts.compactMap { ghost -> NSAccessibilityElement? in
+                guard let rect = ghost.rects(viewport: viewport, header: headerWidth,
+                    height: view.agentGhosts.rowHeight, width: bounds.width).first else { return nil }
+                let frame = convert(rect, from: view).intersection(trackClip.frame)
+                guard !frame.isEmpty else { return nil }
+                let element = NSAccessibilityElement()
+                element.setAccessibilityParent(self)
+                element.setAccessibilityRole(.staticText)
+                element.setAccessibilityLabel(ghost.accessibilityLabel)
+                element.setAccessibilityFrameInParentSpace(frame)
+                return element
+            }
+            return [header(lane)] + (itemAXGroups[lane].map { [$0] } ?? []) + ghosts
         }
         return times + [selectionElement] + lanes + [horizontalScroller, verticalScroller].filter { !$0.isHidden }
     }
@@ -740,6 +792,9 @@ final class TimelineSliderElement: NSAccessibilityElement {
 /// takes the pointer (the canvas does). `invalidations` and `draws` count for the
 /// playhead-without-redraw checks.
 @MainActor class TimelineLane: NSView {
+    var agentGhosts = TimelineAgentGhostDrawing() {
+        didSet { if agentGhosts != oldValue && (!agentGhosts.ghosts.isEmpty || !oldValue.ghosts.isEmpty) { invalidate() } }
+    }
     var headerWidth = TimelineMetrics.header { didSet { if oldValue != headerWidth { invalidate() } } }
     private(set) var invalidations = 0
     private(set) var draws = 0
@@ -772,6 +827,7 @@ final class TimelineSliderElement: NSAccessibilityElement {
         context.saveGState()
         context.clip(to: bounds)
         drawLane(in: context)
+        agentGhosts.draw(in: context, header: headerWidth, width: bounds.width)
         context.restoreGState()
         // The headers' hairline (notes.md §6: 1 pt line.default beside the 112 pt headers).
         DesignValues.nsColor("line.default").setFill()
