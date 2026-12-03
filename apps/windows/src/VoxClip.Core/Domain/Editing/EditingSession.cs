@@ -42,7 +42,7 @@ internal static class EditingSession
             if (!segments[index].Cut && segments[index - 1].Cut) segments[index - 1] = segments[index - 1] with { CutEnd = clock };
         }
         segments.AddRange(state.Pauses.Where(pause => state.CutPauseIds.Contains(pause.Id)).Select(pause => new EditSegment(pause.Id, EditSegmentKind.Pause, null, null, pause.Start, pause.End, true)));
-        if (state.Clips.FirstOrDefault(clip => clip.Id == state.ActiveClipId)?.PacingPauseCuts is { } pacing)
+        if (state.Clips.FirstOrDefault(clip => clip.Id == state.ActiveClipId)?.PlaybackPacingPauseCuts is { } pacing)
             segments.AddRange(StoryClips.PacingPauses(words, state.ProjectClock)
                 .Where(pause => !state.CutPauseIds.Contains(pause.Id) && !state.KeptPauseIds.Contains(pause.Id) && pacing.GetValueOrDefault(pause.Id) && PauseInScope(pause, scope))
                 .Select(pause => new EditSegment(pause.Id, EditSegmentKind.Pause, null, null, pause.Start, pause.End, true)
@@ -240,7 +240,7 @@ internal static class EditingSession
         return PreserveNoOp(state, state with { CutWordIds = cutWords, CutPauseIds = cutPauses, Corrections = corrections, Clips = clips.ToArray(), ActiveClipId = active,
             Pauses = pauses, KeptPauseIds = keptPauses, PauseKeepSeconds = keep, PauseThresholdSeconds = threshold });
 
-        bool IsCut(string id) => cutPauses.Contains(id) || (!keptPauses.Contains(id) && clips.FirstOrDefault(clip => clip.Id == active)?.PacingPauseCuts?.GetValueOrDefault(id) == true) || cutWords.Contains(id);
+        bool IsCut(string id) => cutPauses.Contains(id) || (!keptPauses.Contains(id) && clips.FirstOrDefault(clip => clip.Id == active)?.PlaybackPacingPauseCuts?.GetValueOrDefault(id) == true) || cutWords.Contains(id);
         static string? NormalizeTitle(string? title)
         {
             var normalized = title is null ? "" : EditingAlgorithms.JsTrim(title);

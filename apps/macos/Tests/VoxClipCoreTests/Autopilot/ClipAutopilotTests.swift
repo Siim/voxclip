@@ -483,9 +483,12 @@ import Testing
                                      captions: .init(styleId: "off", font: .init(family: "Roboto", weight: 900), textCase: .asSaid,
                                                      wordsPerCaption: 3), postText: "", score: 8, verdict: .postFirst)
         let words = try #require(project.transcript).words
-        func gaps(_ plan: ClipAutopilotPlan, project: Project) throws -> [Int] {
+        func gaps(_ plan: ClipAutopilotPlan, project: Project, convertToStretch: Bool = false) throws -> [Int] {
             let operations = try ClipAutopilotMapping.operations(for: plan, clipID: "pacing", project: project, fonts: fonts)
-            let applied = try ClipAutopilotMapping.apply(operations.filter { if case .edit = $0.action { return true }; return false }, to: project).project
+            var applied = try ClipAutopilotMapping.apply(operations.filter { if case .edit = $0.action { return true }; return false }, to: project).project
+            if convertToStretch {
+                try applied.applyEditing(.setClipParts(id: "pacing", parts: [.init(id: "opening", startWordId: "w0", endWordId: "w3")]))
+            }
             let reloaded = try JSONProjectStore.decode(JSONProjectStore.encode(applied))
             let prepared = try EditState(project: reloaded)
             let state = try #require(prepared)
@@ -501,6 +504,7 @@ import Testing
         #expect(try gaps(plan, project: project) == fixture[ai: "stretchGaps"].aiArray.compactMap { $0.aiDouble.map(Int.init) })
         plan.orderedParts = [.init(startWord: 0, endWord: 3), .init(startWord: 4, endWord: 4)]
         #expect(try gaps(plan, project: project) == fixture[ai: "storyGaps"].aiArray.compactMap { $0.aiDouble.map(Int.init) })
+        #expect(try gaps(plan, project: project, convertToStretch: true) == [300, 500, 900])
         let expected = try #require(fixture[ai: "editedSeconds"].aiDouble)
         let prepared = try EditState(project: project)
         let state = try #require(prepared)

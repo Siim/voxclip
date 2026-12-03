@@ -28,6 +28,7 @@ internal static class EditingPlanner
     internal static IEnumerable<ClipRange> SinglePartClips(ClipRange clip) => clip.PlayParts.Select((part, index) => clip with
     {
         StartWordId = part.StartWordId, EndWordId = part.EndWordId, Parts = null, Kind = null,
+        PacingPauseCuts = null, StoryPartPacingPauseCuts = clip.PlaybackPacingPauseCuts,
         LeadInSeconds = index == 0 ? clip.LeadInSeconds : null
     });
 

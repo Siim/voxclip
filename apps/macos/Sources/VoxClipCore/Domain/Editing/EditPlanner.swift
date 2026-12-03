@@ -20,11 +20,15 @@ func sourceMapEntry(_ entries: [SourceMapEntry], at sample: Int64) -> SourceMapE
 }
 
 extension ClipRange {
+    var playbackPacingPauseCuts: [String: Bool]? {
+        storyPartPacingPauseCuts ?? (playParts.count > 1 ? pacingPauseCuts : nil)
+    }
+
     func singlePartClips() -> [ClipRange] {
         playParts.enumerated().map { index, part in
             var clip = ClipRange(id: id, startWordId: part.startWordId, endWordId: part.endWordId,
                                  leadInSeconds: index == 0 ? leadInSeconds : nil)
-            clip.pacingPauseCuts = pacingPauseCuts
+            clip.storyPartPacingPauseCuts = playbackPacingPauseCuts
             return clip
         }
     }
@@ -237,7 +241,7 @@ public func buildSegments(_ state: EditState, activeClip: ClipRange?) throws -> 
     segments += state.pauses.filter { state.cutPauseIds.contains($0.id) }.map {
         EditSegment(id: $0.id, kind: .pause, start: $0.start, end: $0.end, cut: true)
     }
-    if let pacing = activeClip?.pacingPauseCuts {
+    if let pacing = activeClip?.playbackPacingPauseCuts {
         segments += StoryClips.pacingPauses(words, clock: state.projectClock).filter {
             !state.cutPauseIds.contains($0.id) && !state.keptPauseIds.contains($0.id) && pacing[$0.id] == true && pauseInScope($0, bounds: ranges)
         }.map { pause in

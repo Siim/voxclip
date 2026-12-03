@@ -549,10 +549,12 @@ public sealed class ClipAutopilotTests
             StartWord = 0, EndWord = 4, Cuts = [], PauseCuts = [], Corrections = [], Rewrites = [], Zooms = [], MusicChoices = [], MusicPick = null
         };
         var words = project.Transcript!.Words;
-        int[] Gaps(ClipAutopilotPlan candidate, Project source)
+        int[] Gaps(ClipAutopilotPlan candidate, Project source, bool convertToStretch = false)
         {
             var operations = ClipAutopilotMapping.Operations(candidate, "pacing", source, fonts);
-            var applied = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(ClipAutopilotMapping.Apply(operations.Where(operation => operation.Action is ClipAutopilotAction.Edit).ToArray(), source).Project));
+            var applied = ClipAutopilotMapping.Apply(operations.Where(operation => operation.Action is ClipAutopilotAction.Edit).ToArray(), source).Project;
+            if (convertToStretch) applied = EditingEngine.ApplyEditing(applied, new EditOperation.SetClipParts("pacing", [new("opening", "w0", "w3")]));
+            applied = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(applied));
             var state = EditingEngine.FromProject(applied)! with { ActiveClipId = "pacing" };
             var output = EditingEngine.BuildPlan(state, 12, 1_000);
             return Enumerable.Range(0, 3).Select(index =>
@@ -566,6 +568,7 @@ public sealed class ClipAutopilotTests
         Assert.Equal(Expected("stretchGaps"), Gaps(plan, project));
         plan = plan with { OrderedParts = [new(0, 3), new(4, 4)] };
         Assert.Equal(Expected("storyGaps"), Gaps(plan, project));
+        Assert.Equal([300, 500, 900], Gaps(plan, project, convertToStretch: true));
         Assert.Equal(fixture["editedSeconds"]!.GetValue<double>(), ClipAutopilotMapping.EditedSeconds(plan, EditingEngine.FromProject(project)!), 3);
         var manual = project with { Edits = project.Edits with { CutPauseIds = ["pause-after-w2"] } };
         Assert.Equal([300, 120, 300], Gaps(plan, manual));

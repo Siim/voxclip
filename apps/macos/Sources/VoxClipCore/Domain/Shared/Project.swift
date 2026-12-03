@@ -326,6 +326,7 @@ public struct ClipWordRange: Codable, Sendable, Equatable {
 
 public struct ClipRange: Codable, Sendable, Equatable {
     public var pacingPauseCuts: [String: Bool]?
+    var storyPartPacingPauseCuts: [String: Bool]? = nil
     /// id; doc/architecture.md §3; shared/schemas/project.schema.json
     public var id: String
     /// startWordId; doc/architecture.md §3; shared/schemas/project.schema.json
