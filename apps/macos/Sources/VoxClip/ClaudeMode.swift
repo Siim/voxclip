@@ -151,7 +151,6 @@ extension EditorModel {
     /// A newly opened video (the transcription starts on its own): Claude mode may run on it.
     func armClaudeMode() {
         guard claudeMode.phase == .idle, !document.isVersion else { return }
-        if document.importClock != nil { awaitsImportedRetakes = true }
         claudeMode.armed = true
         claudeMode.clock = document.importClock ?? ClaudeModeClock()
         claudeMode.clock?.end(.ingest)

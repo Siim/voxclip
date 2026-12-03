@@ -1,9 +1,12 @@
 #if WIN_UI_TESTS
 using VoxClip.App.Services;
+using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.ContextDemo;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.Project;
+using VoxClip.Core.Tests.Tracks.WinUi;
 using VoxClip.Media.Pipeline;
 using Xunit;
 
@@ -86,6 +89,96 @@ public sealed class RecordingImportRowTests : IDisposable
         Assert.Equal(fingerprint, (await projects.LoadAsync(path, Ct)).Project.Media.Source.RecordingHash);
     }
 
+    [Fact]
+    public async Task UnopenedSecondImportAlreadyHasRetakeCutsAfterRestart()
+    {
+        await SaveRetakeImportAsync("first");
+        var saved = await SaveRetakeImportAsync("second");
+
+        var reopened = await new ProjectStore().LoadAsync(saved.Path, Ct);
+        var editor = new EditorViewModel(reopened.Project);
+
+        Assert.Equal(["word1", "word2", "word3", "word4", "word5"], editor.Project.Edits.CutWordIds);
+        Assert.False(editor.ShowsSpokenRetakeReview);
+        Assert.False(editor.CanUndo);
+    }
+
+    [Theory]
+    [InlineData("project")]
+    [InlineData("source")]
+    [InlineData("transcript")]
+    [InlineData("wordsSameRawKey")]
+    [InlineData("editSameRawKey")]
+    public async Task FileAtSamePathMustMatchSavedRevisionForReviewAndAutoStart(string replacementKind)
+    {
+        var saved = await SaveRetakeImportAsync("replaced");
+        var savedOpen = await projects.LoadAsync(saved.Path, Ct);
+        var original = savedOpen.Project;
+        Assert.Same(saved, saved.ForOpen(savedOpen));
+        var replacement = replacementKind switch
+        {
+            "project" => original with { Id = Guid.NewGuid().ToString() },
+            "source" => original with { Media = original.Media with { Source = original.Media.Source with { ContentKey = new string('a', 64) } } },
+            "transcript" => original with { Transcript = original.Transcript! with { RawKey = new string('b', 64) } },
+            "wordsSameRawKey" => original with { Transcript = original.Transcript! with { Words = original.Transcript.Words.Select(word => word.Id == "word0" ? word with { Text = "Different" } : word).ToArray() } },
+            "editSameRawKey" => original with { Title = "Another revision" },
+            _ => throw new ArgumentOutOfRangeException(nameof(replacementKind))
+        };
+        await File.WriteAllTextAsync(saved.Path, ProjectSerialization.Serialize(replacement), Ct);
+
+        var reopened = await projects.LoadAsync(saved.Path, Ct);
+        var folderImport = saved.ForOpen(reopened);
+        var editor = new EditorViewModel(reopened.Project);
+        editor.RestoreFolderImportRetakeReview(folderImport?.Retakes);
+
+        Assert.Null(folderImport);
+        Assert.False(editor.ShowsSpokenRetakeReview);
+        Assert.False(editor.CanUndo);
+        Assert.Same(reopened.Project, editor.Project);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SameSessionFolderOpenSeedsOneUndoStepWithoutRescanning(bool claudeMode)
+    {
+        var saved = await SaveRetakeImportAsync("opened");
+        var opened = await projects.LoadAsync(saved.Path, Ct);
+        var loaded = opened.Project;
+        var editor = new EditorViewModel(loaded);
+        if (claudeMode) editor.ClaudeMode.Services = new ClaudeModeTests.Claude().Services(editor);
+
+        editor.RestoreFolderImportRetakeReview(saved.ForOpen(opened)?.Retakes);
+        editor.RestoreFolderImportRetakeReview(saved.ForOpen(opened)?.Retakes);
+
+        Assert.Same(loaded, editor.Project);
+        Assert.False(editor.IsDirty);
+        Assert.Equal(!claudeMode, editor.ShowsSpokenRetakeReview);
+        Assert.Equal("Cut spoken retakes", editor.UndoActionName);
+        editor.Undo();
+        Assert.Empty(editor.Project.Edits.CutWordIds);
+        Assert.False(editor.CanUndo);
+        Assert.True(editor.IsDirty);
+        Assert.Equal(!claudeMode, editor.ShowsSpokenRetakeUndoReason);
+        editor.Redo();
+        Assert.Equal(loaded.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
+        Assert.False(editor.IsDirty);
+        if (claudeMode) return;
+
+        Assert.True(editor.Apply(new EditOperation.SetWordCuts(["word0"], true)));
+        Assert.True(editor.Apply(new EditOperation.Correct("word8", "better ending.")));
+        editor.UndoSpokenRetakes();
+        Assert.Equal(["word0"], editor.Project.Edits.CutWordIds);
+        Assert.Equal("better ending.", editor.Project.Edits.Corrections["word8"]);
+        Assert.False(editor.ShowsSpokenRetakeReview);
+
+        await projects.SaveAsync(editor.Project, saved.Path, Ct);
+        var reopened = new EditorViewModel((await new ProjectStore().LoadAsync(saved.Path, Ct)).Project);
+        Assert.Equal(["word0"], reopened.Project.Edits.CutWordIds);
+        Assert.False(reopened.ShowsSpokenRetakeReview);
+        Assert.False(reopened.CanUndo);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -122,6 +215,20 @@ public sealed class RecordingImportRowTests : IDisposable
         var file = new FileInfo(path);
         var original = new MediaInfo(path, 1, null, null, default, null, null, false, -1, -1, 0);
         return new(original, file.Length, file.LastWriteTimeUtc, original with { Path = Path.ChangeExtension(path, ".LRF") });
+    }
+
+    private async Task<RecordingImportRow.SavedImport> SaveRetakeImportAsync(string name)
+    {
+        var sourcePath = Path.Combine(root, name + ".mp4");
+        await File.WriteAllTextAsync(sourcePath, name, Ct);
+        var contentKey = await projects.ComputeContentKeyAsync(sourcePath, null, Ct);
+        var template = await LoadTemplateAsync();
+        var source = new MediaReference(sourcePath, Path.GetFileName(sourcePath), new FileInfo(sourcePath).Length, 30, contentKey, null, new(48000, 1));
+        var project = template with { Id = Guid.NewGuid().ToString(), Transcript = null, Media = new(source) };
+        string[] text = ["Intro.", "discarded", "cobalt", "lanterns", "Cut", "this.", "cobalt", "lanterns", "kept."];
+        var transcript = template.Transcript! with { Words = text.Select((word, index) => new TimedWord($"word{index}", word, WordKind.Word,
+            index + 1, index + 1.4, null, null, null, null, TimingSource.Native)).ToArray(), DurationSeconds = 30 };
+        return await RecordingImportRow.SaveNewAsync(project, transcript, null, Path.ChangeExtension(sourcePath, ".voxclip"), root, projects, Ct);
     }
 
     private async Task SaveProjectAsync(string path, MediaReference source)

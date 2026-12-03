@@ -1,3 +1,4 @@
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.Project;
@@ -8,6 +9,38 @@ namespace VoxClip.App.Services;
 internal static class RecordingImportRow
 {
     internal sealed record Prepared(MediaReference? Source, Transcript? Transcript, string? ExistingProject);
+    internal sealed record SavedImport(string Path, string SourceKey, string FileRevision, MediaInfo? Preview,
+        SpokenEditCommands.Proposal? Retakes)
+    {
+        internal SavedImport? ForOpen(ProjectOpenResult opened) => FileRevision == opened.FileRevision ? this : null;
+    }
+
+    internal static async Task<SavedImport> SaveNewAsync(Project project, Transcript? transcript, MediaInfo? preview, string path,
+        string autosave, ProjectStore projects, CancellationToken ct)
+    {
+        SpokenEditCommands.Proposal? retakes = null;
+        if (transcript is not null)
+        {
+            project = ProjectStore.ReplaceTranscript(project, transcript);
+            var proposal = SpokenEditCommands.Propose(transcript.Words);
+            if (proposal.CutWordIds.Count > 0)
+            {
+                retakes = proposal;
+                project = project with { Edits = project.Edits with
+                {
+                    CutWordIds = transcript.Words.Select(word => word.Id).Where(proposal.CutWordIds.Contains).ToArray()
+                } };
+            }
+        }
+        string revision;
+        try { revision = await projects.SaveWithRevisionAsync(project, path, ct).ConfigureAwait(false); }
+        catch (UnauthorizedAccessException)
+        {
+            path = Path.Combine(autosave, project.Id + ".voxclip");
+            revision = await projects.SaveWithRevisionAsync(project, path, ct).ConfigureAwait(false);
+        }
+        return new(path, project.Media.Source.ContentKey, revision, preview, retakes);
+    }
 
     internal static async Task<Prepared?> PrepareAsync(FolderRecording recording, string? destination, string autosave,
         IReadOnlyList<string> recentProjects, HashSet<string> seen, IProjectStore projects,

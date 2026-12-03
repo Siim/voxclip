@@ -108,7 +108,7 @@ enum SidebarItem: Hashable {
 /// controller while it is open and detached before it closes.
 @MainActor @Observable final class WorkspaceShell {
     let app: AppModel
-    let cardImport = CardImport()
+    let cardImport: CardImport
     private(set) var document: VoxClipDocument?
     private(set) var editor: EditorModel?
     var selection: SidebarItem = .home { didSet { if selection != oldValue { followSelection() } } }
@@ -193,8 +193,9 @@ enum SidebarItem: Hashable {
     @ObservationIgnored var injectSaveFailure = false
     #endif
 
-    init(app: AppModel) {
+    init(app: AppModel, cardImport: CardImport = CardImport()) {
         self.app = app
+        self.cardImport = cardImport
         layout = WorkspaceLayout(app: app)
         tabs.hasWork = { [weak self] tab in
             guard let self else { return false }
@@ -348,10 +349,16 @@ enum SidebarItem: Hashable {
     }
     func cancelImport() { importTask?.cancel() }
 
+    private func canOpenCardProject(at url: URL?) -> Bool {
+        guard let url, cardImport.owns(url) else { return true }
+        notice = "This recording is still being worked on. Open it once the card finishes."
+        return false
+    }
+
     /// Opens a project file without a window of its own and replaces the open project
     /// with it. Opening the project that is already open selects Full take.
     @discardableResult func openProject(at url: URL) async -> Bool {
-        guard !cardImport.owns(url) else { notice = "This recording is still being worked on. Open it once the card finishes."; return false }
+        guard canOpenCardProject(at: url) else { return false }
         windowController?.window?.makeKeyAndOrderFront(nil)
         if let open = document?.fileURL, open.standardizedFileURL == url.standardizedFileURL {
             selection = .fullTake
@@ -402,7 +409,11 @@ enum SidebarItem: Hashable {
                                            attached: (@MainActor () async -> Void)? = nil,
                                            refused: (@MainActor () -> Void)? = nil) async -> Bool {
         if next === document { selection = .fullTake; return true }
-        guard !next.isVersion else { return false }
+        guard !next.isVersion, canOpenCardProject(at: next.fileURL) else { return false }
+        guard await cardImport.snapshotIsCurrent(next) else {
+            notice = "The project changed before it opened. Open it again to load the saved version."
+            return false
+        }
         let refuse: @MainActor () -> Void = refused ?? { [weak self] in self?.retainRecovery(next) }
         let waiting = PaidWorkWaiting(document: next, refused: refuse) { [weak self] in
             guard let self else { return }
@@ -624,6 +635,7 @@ enum SidebarItem: Hashable {
         #endif
         let model = EditorModel(document: next, app: app, preview: preview, exporter: exporter)
         model.undoManager = next.undoManager
+        if !next.isVersion { cardImport.restoreRetakes(in: model) }
         model.window = windowController?.window
         model.onActiveClipChange = { [weak self] id in self?.followScope(id) }
         model.onClipsChange = { [weak self] in self?.syncTabs() }

@@ -301,17 +301,20 @@ extension EditorModel {
         if !preserveFind { findTask?.cancel(); sendConfirmation.cancel() }
         fallbackNote = nil; focusedSuggestion = nil; proposal = nil
         selectedWordIDs = []; selectedPauseIDs = []; correctionID = nil; correctionText = ""
-        var next = project
-        next.replaceTranscript(transcript)
-        replace(next, name: "Transcribe video")
-        if project.transcript == transcript {
-            spokenRetakeReview = nil
-            if awaitsImportedRetakes {
-                awaitsImportedRetakes = false
-                if previous == nil { applyImportedSpokenRetakes() }
-            }
-        }
+        commitConfirmedTranscript(transcript, name: "Transcribe video")
         // The whole video's frames are looked at now, while Find Clips runs (ADR-R48); nothing waits for them.
         startFramePass()
+    }
+
+    func commitConfirmedTranscript(_ transcript: Transcript, name: String) {
+        var next = project
+        let previous = next.transcript
+        next.replaceTranscript(transcript)
+        replace(next, name: name)
+        guard project.transcript == transcript else { return }
+        spokenRetakeReview = nil
+        guard awaitsImportedRetakes else { return }
+        awaitsImportedRetakes = false
+        if previous == nil { applyImportedSpokenRetakes() }
     }
 }

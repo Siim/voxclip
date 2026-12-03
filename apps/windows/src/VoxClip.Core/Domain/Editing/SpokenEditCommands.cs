@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 
@@ -92,8 +93,8 @@ public static class SpokenEditCommands
                 if (endsSentence) break;
             }
 
-            var repeated = ContentWords(tokensByWord, attemptStart, commandStart);
-            repeated.IntersectWith(ContentWords(tokensByWord, restartFirst, restartEnd));
+            var repeated = ContentWords(visible, attemptStart, commandStart);
+            repeated.IntersectWith(ContentWords(visible, restartFirst, restartEnd));
             if (repeated.Count >= 2)
                 for (var wordIndex = attemptStart; wordIndex < commandStart; wordIndex++) cuts.Add(visible[wordIndex].Id);
         }
@@ -150,12 +151,17 @@ public static class SpokenEditCommands
         return last.Length == 1 && TranscriptParagraphs.EndsSentence(last.ToString());
     }
 
-    private static HashSet<string> ContentWords(string[][] tokensByWord, int start, int end)
+    private static HashSet<string> ContentWords(TimedWord[] words, int start, int end)
     {
         var result = new HashSet<string>(StringComparer.Ordinal);
         for (var wordIndex = start; wordIndex < end; wordIndex++)
-            foreach (var token in tokensByWord[wordIndex])
+        {
+            var text = words[wordIndex].Text;
+            if (text.Contains('\'') || text.Contains('’'))
+                text = Regex.Replace(text.ToLowerInvariant(), @"\b[a-z]+n['’]t\b|(?<=\p{L})['’](?:re|ve|ll|[dms])\b", "");
+            foreach (var token in Tokenize(text))
                 if (!FunctionWords.Contains(token) && IsContentWord(token)) result.Add(token);
+        }
         return result;
     }
 

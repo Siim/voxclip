@@ -76,6 +76,28 @@
     "cutWordIds": []
   },
   {
+    "name": "contracted function words do not turn a command into a restart",
+    "words": [
+      { "id": "a", "text": "We’re" }, { "id": "b", "text": "ready" }, { "id": "c", "text": "and" },
+      { "id": "d", "text": "don’t" }, { "id": "e", "text": "panic." },
+      { "id": "f", "text": "Cut" }, { "id": "g", "text": "this." },
+      { "id": "h", "text": "We're" }, { "id": "i", "text": "leaving" }, { "id": "j", "text": "and" },
+      { "id": "k", "text": "don't" }, { "id": "l", "text": "wait." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["f", "g"]
+  },
+  {
+    "name": "possessives and a standalone name remain content next to a contracted negative",
+    "words": [
+      { "id": "a", "text": "Don’s" }, { "id": "b", "text": "lantern" }, { "id": "c", "text": "won’t" }, { "id": "d", "text": "light." },
+      { "id": "e", "text": "Cut-this." },
+      { "id": "f", "text": "Don" }, { "id": "g", "text": "lit" }, { "id": "h", "text": "the" }, { "id": "i", "text": "lantern." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["a", "b", "c", "d", "e"]
+  },
+  {
     "name": "already cut content cannot complete a restart or command",
     "words": [
       { "id": "a", "text": "Paper" }, { "id": "b", "text": "kites." },

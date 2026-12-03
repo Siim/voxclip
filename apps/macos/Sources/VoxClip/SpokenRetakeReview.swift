@@ -7,8 +7,21 @@ extension EditorModel {
         let cutWordIds = Set(next.edits.cutWordIds)
         let proposal = SpokenEditCommands.propose(words: next.transcript?.words ?? [], alreadyCut: cutWordIds)
         guard !proposal.cutWordIds.isEmpty else { return }
+        onImportedRetakes?(proposal)
         next.edits.cutWordIds = cutWordIds.union(proposal.cutWordIds).sorted()
         replace(next, name: "Cut spoken retakes")
+        if !claudeModeOn { spokenRetakeReview = proposal }
+    }
+
+    func restoreImportedRetakes(_ proposal: SpokenEditCommands.Proposal) {
+        guard let undoManager, !undoManager.canUndo, !undoManager.canRedo,
+              proposal.cutWordIds.isSubset(of: project.edits.cutWordIds) else { return }
+        var before = project
+        before.edits.cutWordIds.removeAll { proposal.cutWordIds.contains($0) }
+        let normalized = committingCutEdges(from: project, to: before)
+        undoManager.beginUndoGrouping()
+        registerUndo(EditorUndoSnapshot(project: normalized, history: nil), name: "Cut spoken retakes")
+        undoManager.endUndoGrouping()
         if !claudeModeOn { spokenRetakeReview = proposal }
     }
 

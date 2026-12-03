@@ -195,7 +195,8 @@ struct EditorRenderSnapshot {
     }
     /// A Rewrite proposal shown in the transcript as tracked changes (`TranscriptProposal`).
     var proposal: TranscriptProposal?
-    @ObservationIgnored var awaitsImportedRetakes = false
+    @ObservationIgnored var awaitsImportedRetakes: Bool
+    @ObservationIgnored var onImportedRetakes: ((SpokenEditCommands.Proposal) -> Void)?
     var spokenRetakeReview: SpokenEditCommands.Proposal?
     var focusedPane = EditorPane.transcript
     var paneFocusRequest = 0
@@ -813,6 +814,7 @@ struct EditorRenderSnapshot {
         document.beginVoiceLabActivity(paidRoot: app.locations.root.appendingPathComponent("VoiceLab"))
         self.document = document
         self.app = app
+        awaitsImportedRetakes = document.importClock != nil && document.project.transcript == nil && !document.isVersion
         self.exporter = exporter ?? ExportQueue(exporter: AVExporter(cleanupRegistry: app.locations.root.appendingPathComponent("Scratch", isDirectory: true)))
         mediaResolved = document.demo
         if let preview { self.preview = preview; nativePreview = preview as? PreviewPlayerController }

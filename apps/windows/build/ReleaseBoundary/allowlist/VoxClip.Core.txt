@@ -8363,7 +8363,7 @@ member VoxClip.Core.Domain.Editing.SourceMapEntry :: method public set_Source(Vo
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: field private FunctionWords
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: field private Phrases
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private .cctor()
-member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private ContentWords(string[][],int,int)
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private ContentWords(VoxClip.Core.Domain.Shared.TimedWord[],int,int)
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private EndsSentence(string)
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private IsContentWord(string)
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private IsLetter(System.Text.Rune)
@@ -21693,12 +21693,14 @@ member VoxClip.Core.Services.Project.ProjectOpenResult :: method public Equals(V
 member VoxClip.Core.Services.Project.ProjectOpenResult :: method public Equals(object)
 member VoxClip.Core.Services.Project.ProjectOpenResult :: method public GetHashCode()
 member VoxClip.Core.Services.Project.ProjectOpenResult :: method public ToString()
+member VoxClip.Core.Services.Project.ProjectOpenResult :: method public get_FileRevision()
 member VoxClip.Core.Services.Project.ProjectOpenResult :: method public get_IsReadOnly()
 member VoxClip.Core.Services.Project.ProjectOpenResult :: method public get_Project()
 member VoxClip.Core.Services.Project.ProjectOpenResult :: method public get_ResolvedMediaPath()
 member VoxClip.Core.Services.Project.ProjectOpenResult :: method public get_Warnings()
 member VoxClip.Core.Services.Project.ProjectOpenResult :: method public op_Equality(VoxClip.Core.Services.Project.ProjectOpenResult,VoxClip.Core.Services.Project.ProjectOpenResult)
 member VoxClip.Core.Services.Project.ProjectOpenResult :: method public op_Inequality(VoxClip.Core.Services.Project.ProjectOpenResult,VoxClip.Core.Services.Project.ProjectOpenResult)
+member VoxClip.Core.Services.Project.ProjectOpenResult :: method public set_FileRevision(string)
 member VoxClip.Core.Services.Project.ProjectOpenResult :: method public set_IsReadOnly(bool)
 member VoxClip.Core.Services.Project.ProjectOpenResult :: method public set_Project(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.Project.ProjectOpenResult :: method public set_ResolvedMediaPath(string)
@@ -21721,8 +21723,10 @@ member VoxClip.Core.Services.Project.ProjectRelinkResult :: method public set_Pr
 member VoxClip.Core.Services.Project.ProjectStore :: field private appVersion
 member VoxClip.Core.Services.Project.ProjectStore :: field private writer
 member VoxClip.Core.Services.Project.ProjectStore :: method internal CanAutoProbeMediaPath(string,string)
+member VoxClip.Core.Services.Project.ProjectStore :: method private FileRevision(string)
 member VoxClip.Core.Services.Project.ProjectStore :: method private RelativeCandidate(string,string)
 member VoxClip.Core.Services.Project.ProjectStore :: method private RelativePath(string,string)
+member VoxClip.Core.Services.Project.ProjectStore :: method private SaveJsonAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectStore :: method private SaveSnapshotAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectStore :: method private WindowsAutoProbeRoot(string)
 member VoxClip.Core.Services.Project.ProjectStore :: method public .ctor()
@@ -21735,6 +21739,7 @@ member VoxClip.Core.Services.Project.ProjectStore :: method public ReplaceTransc
 member VoxClip.Core.Services.Project.ProjectStore :: method public ResolveMediaAsync(VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectStore :: method public ResolveRecordingAsync(VoxClip.Core.Domain.Shared.MediaReference,string,string,System.Threading.CancellationToken,System.Func`4<VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Services.Project.RecordingMediaResolution>>)
 member VoxClip.Core.Services.Project.ProjectStore :: method public SaveAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
+member VoxClip.Core.Services.Project.ProjectStore :: method public SaveWithRevisionAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectValidation :: field private Hash
 member VoxClip.Core.Services.Project.ProjectValidation :: field private Id
 member VoxClip.Core.Services.Project.ProjectValidation :: field private PathKey

@@ -1,14 +1,19 @@
+import Foundation
+
 public enum SpokenEditCommands {
     public struct Proposal: Equatable, Sendable {
         public let commandCount: Int
         public let cutWordIds: Set<String>
+
+        public init(commandCount: Int, cutWordIds: Set<String>) {
+            self.commandCount = commandCount
+            self.cutWordIds = cutWordIds
+        }
     }
 
     public static func propose(words: [TimedWord], alreadyCut: Set<String> = []) -> Proposal {
         let visible = words.filter { $0.kind == .word && !alreadyCut.contains($0.id) }
-        let tokensByWord = visible.map { word in
-            word.text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
-        }
+        let tokensByWord = visible.map { wordTokens(in: $0.text) }
         let tokens = tokensByWord.enumerated().flatMap { wordIndex, parts in
             parts.indices.map { Token(text: parts[$0], wordIndex: wordIndex, first: $0 == 0, last: $0 == parts.count - 1) }
         }
@@ -40,7 +45,7 @@ public enum SpokenEditCommands {
                 .map { $0 + 1 } ?? nextStart
             let attempt = attemptStart..<command.lowerBound
             let restart = restartFirst..<restartEnd
-            let repeated = contentWords(tokensByWord[attempt]).intersection(contentWords(tokensByWord[restart]))
+            let repeated = contentWords(visible[attempt]).intersection(contentWords(visible[restart]))
             if repeated.count >= 2 { cuts.formUnion(visible[attempt].map(\.id)) }
         }
         return Proposal(commandCount: commands.count, cutWordIds: cuts)
@@ -62,8 +67,17 @@ public enum SpokenEditCommands {
         TranscriptParagraphs.endsSentence(String(text.reversed().drop(while: { "\"'”’»)]}".contains($0) || $0.isWhitespace }).reversed()))
     }
 
-    private static func contentWords(_ words: ArraySlice<[String]>) -> Set<String> {
-        Set(words.joined().filter { $0.count > 1 && $0.contains(where: \.isLetter) && !functionWords.contains($0) })
+    private static func wordTokens(in text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    }
+
+    private static func contentWords(_ words: ArraySlice<TimedWord>) -> Set<String> {
+        Set(words.flatMap { word in
+            let text = word.text
+            guard text.contains("'") || text.contains("’") else { return wordTokens(in: text) }
+            return wordTokens(in: text.lowercased().replacingOccurrences(
+                of: #"\b[a-z]+n['’]t\b|(?<=\p{L})['’](?:re|ve|ll|[dms])\b"#, with: "", options: .regularExpression))
+        }.filter { $0.count > 1 && $0.contains(where: \.isLetter) && !functionWords.contains($0) })
     }
 
     private static let functionWords: Set<String> = Set("""

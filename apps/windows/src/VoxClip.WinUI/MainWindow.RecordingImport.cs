@@ -5,7 +5,6 @@ using VoxClip.App.Controls;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Shared;
-using VoxClip.Core.Services.Project;
 using VoxClip.Media.Pipeline;
 using VoxClip.Media.Thumbnails;
 using Windows.Storage.Pickers;
@@ -14,8 +13,7 @@ namespace VoxClip.App;
 
 public sealed partial class MainWindow
 {
-    private sealed record ImportedRecording(string OriginalContentKey, MediaInfo? Preview);
-    private readonly Dictionary<string, ImportedRecording> folderImports = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RecordingImportRow.SavedImport> folderImports = new(StringComparer.OrdinalIgnoreCase);
     private bool importingRecordingFolder;
 
     internal static string? FindDjiCard(CancellationToken ct)
@@ -173,19 +171,13 @@ public sealed partial class MainWindow
                         App.Services.Get<string[]>("general.recentProjects", []), seen, App.Services.Projects, RecordingImportSpeech.TryTranscribeAsync, ct);
                     if (prepared?.ExistingProject is { } existing) { first ??= existing; continue; }
                     if (prepared?.Source is not { } source) continue;
-                    var target = Path.ChangeExtension(source.AbsolutePath, ".voxclip");
                     var project = ProjectFactory.Create(source, Path.GetFileNameWithoutExtension(recording.Original.Path));
-                    if (prepared.Transcript is { } transcript) project = ProjectStore.ReplaceTranscript(project, transcript);
-                    target = ProjectFactory.AvailablePath(target);
-                    try { await App.Services.Projects.SaveAsync(project, target, ct); }
-                    catch (UnauthorizedAccessException)
-                    {
-                        target = Path.Combine(App.Services.Data.Autosave, project.Id + ".voxclip");
-                        await App.Services.Projects.SaveAsync(project, target, ct);
-                    }
-                    folderImports[target] = new(source.ContentKey, recording.Preview);
-                    await App.Services.RememberAsync(target, ct);
-                    first ??= target;
+                    var target = ProjectFactory.AvailablePath(Path.ChangeExtension(source.AbsolutePath, ".voxclip"));
+                    var saved = await RecordingImportRow.SaveNewAsync(project, prepared.Transcript, recording.Preview, target,
+                        App.Services.Data.Autosave, App.Services.Projects, ct);
+                    folderImports[saved.Path] = saved;
+                    await App.Services.RememberAsync(saved.Path, ct);
+                    first ??= saved.Path;
                 }
                 catch (Exception error) when (error is not OperationCanceledException and not OutOfMemoryException)
                 {
