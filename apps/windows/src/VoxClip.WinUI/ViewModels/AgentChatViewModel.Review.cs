@@ -47,7 +47,6 @@ internal sealed partial class AgentChatViewModel
     {
         if (play && PlaybackReason() is not null) return;
         cursor = (entry.Turn.Id, entry.Change.Id);
-        ComparingBefore = false;
         ReviewRequested?.Invoke(entry, play);
         Changed?.Invoke(this, EventArgs.Empty);
     }
@@ -64,6 +63,10 @@ internal sealed partial class AgentChatViewModel
     }
 
     internal void UndoReviewed(AgentTurns.UndoPlan plan) => Edit("Undo turn", current => AgentTurns.Undo(current, plan, confirmed: true));
+
+    internal bool IsSelectedPreview(Project? loaded) => loaded is not null && (ComparingBefore
+        ? ReferenceEquals(loaded, beforeProject) && ReferenceEquals(project(), beforeSource)
+        : ReferenceEquals(loaded, project()));
 
     internal Project PreviewProject()
     {

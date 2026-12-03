@@ -354,6 +354,8 @@ public sealed class AgentChatTests
         Assert.Equal(["style", "title"], jumps);
         var pending = editor.Project;
         chat.SetBefore(true);
+        chat.StepReview(-1);
+        Assert.True(chat.ComparingBefore);
         Assert.Equal(basis.Captions.StyleId, chat.PreviewProject().Captions.StyleId);
         Assert.Equal(basis.Edits.Clips[0].Title, chat.PreviewProject().Edits.Clips[0].Title);
         Assert.Same(pending, editor.Project);
@@ -412,6 +414,24 @@ public sealed class AgentChatTests
         Assert.Equal(second.Id, attached.ClipId);
         Assert.Equal(parts[1].StartWordId, attached.StartWordId);
         Assert.Null(chat.ContextFor(selection, null));
+    }
+
+    [Fact]
+    public void ProposalRevealValidatesTheSelectedComparisonAndSeeksItsTimeline()
+    {
+        var source = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.ProposalReview.cs"));
+        Assert.Contains("if (!ReviewPreviewIsLoaded()) await UpdatePreviewAsync();", source);
+        Assert.Contains("|| !ReviewPreviewIsLoaded() ||", source);
+        Assert.Contains("ProposalGhost.SeekTime(ghost, source, loadedSnapshot.Timeline, play)", source);
+        var basis = TimelineBasis("full");
+        var (editor, chat) = OpenReview(basis, basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } });
+        Assert.True(chat.IsSelectedPreview(editor.Project));
+        chat.SetBefore(true);
+        var before = chat.PreviewProject();
+        Assert.True(chat.IsSelectedPreview(before));
+        Assert.False(chat.IsSelectedPreview(editor.Project));
+        chat.SetBefore(false);
+        Assert.False(chat.IsSelectedPreview(before));
     }
 
     private static Project TimelineBasis(string name) => ProjectSerialization.Deserialize(JsonNode.Parse(

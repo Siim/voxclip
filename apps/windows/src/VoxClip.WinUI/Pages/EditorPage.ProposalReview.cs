@@ -78,15 +78,17 @@ public sealed partial class EditorPage
         }
         Transcript.Announce(entry.Hint);
         if (media is null || RecordingPlaybackHold is not null) return;
-        if (!ReferenceEquals(previewProject, ViewModel.Project)) await UpdatePreviewAsync();
+        if (!ReviewPreviewIsLoaded()) await UpdatePreviewAsync();
         await SourceTransportAsync(async token =>
         {
-            if (request != reviewRequest || preview is null || loadedSnapshot is null || !ReferenceEquals(previewProject, ViewModel.Project) || RecordingPlaybackHold is not null) return;
+            if (request != reviewRequest || preview is null || loadedSnapshot is null || !ReviewPreviewIsLoaded() || RecordingPlaybackHold is not null) return;
             previewStop = null;
             await preview.SeekAsync(ProposalGhost.SeekTime(ghost, source, loadedSnapshot.Timeline, play), true, token);
             if (play && request == reviewRequest) await preview.PlayAsync(token);
         });
     }
+
+    private bool ReviewPreviewIsLoaded() => agentChat?.IsSelectedPreview(previewProject) ?? ReferenceEquals(previewProject, ViewModel.Project);
 
     private void ProposalComparisonChanged(object sender, SelectionChangedEventArgs args)
     {
