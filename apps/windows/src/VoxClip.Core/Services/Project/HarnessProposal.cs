@@ -37,6 +37,8 @@ public sealed class HarnessTimeline
     internal IReadOnlyList<TimelineEditRequest> Edits { get; private init; } = [];
     /// <summary>The companion this timeline adds before applying its other edits.</summary>
     public string? RecordingKey { get; private init; }
+    /// <summary>The number of timeline placements to edit or recordings to attach.</summary>
+    public int TimelineEditCount => Edits.Count + (RecordingKey is null ? 0 : 1);
     internal string? RecordingRevision { get; private init; }
     internal bool UsesFootage => Proposal.Effects?.Any(effect => effect.Kind is "bRoll" or "screenshot" or "videoStack") == true;
 

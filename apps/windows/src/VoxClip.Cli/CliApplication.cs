@@ -128,6 +128,8 @@ internal static class CliApplication
     /// <summary>The command line parsed as the CLI parses it, so one command can run another's path (autopilot's export).</summary>
     internal static ParseResult Parse(string[] args) => BuildCommand(null, null, null).Parse(ExportArguments(args));
 
+    internal static string RedactDiagnostic(string message) => DiagnosticRedactor.Value.Redact(message);
+
     private static string[] ExportArguments(string[] args) => args is ["export", ..] &&
         (args.Length == 1 || args[1].StartsWith('-')) ? args[1..] : args;
 
