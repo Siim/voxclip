@@ -371,6 +371,7 @@ public actor ClipAutopilotService {
             pauseKeepSeconds: input.edits.pauseKeepSeconds, scope: rendered.scope, styleIDs: Set(resources.styles.map(\.id)),
             fonts: resources.fonts, preference: input.captionPreference, prompt: prompt, tone: moments ? nil : input.tone, frames: shown, footageSources: sources)
         context.recordings = input.recordings
+        context.pacingKeepIDs = input.pacingKeepIDs
         if !moments {
             context.offeredParts = moment?.moment.parts ?? input.selectedParts ?? [.init(startWord: rendered.scope.lowerBound, endWord: rendered.scope.upperBound)]
             context.kind = moment?.moment.kind ?? input.selectedKind

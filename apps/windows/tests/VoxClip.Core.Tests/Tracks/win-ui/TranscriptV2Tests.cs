@@ -16,10 +16,10 @@ public sealed class TranscriptV2Tests
     private static IReadOnlyList<TranscriptPiece> Present(TimedWord[] words, IReadOnlySet<string>? cuts = null,
         bool showCuts = false, IReadOnlyDictionary<int, Pause>? pauses = null, IReadOnlySet<string>? cutPauses = null,
         int clipFirst = 0, int clipLast = int.MaxValue, IReadOnlySet<string>? expanded = null,
-        TranscriptProposalPresentation? proposal = null, int selectedFirst = -1, int selectedLast = -1) =>
+        TranscriptProposalPresentation? proposal = null, int selectedFirst = -1, int selectedLast = -1, bool showPauses = true) =>
         TranscriptParagraphPresentation.Build(words, 0, words.Length,
             index => new(words[index].Text, false, false, true, index), cuts ?? new HashSet<string>(), cutPauses ?? new HashSet<string>(),
-            pauses ?? new Dictionary<int, Pause>(), clipFirst, clipLast, showCuts, true, expanded ?? new HashSet<string>(),
+            pauses ?? new Dictionary<int, Pause>(), clipFirst, clipLast, showCuts, showPauses, expanded ?? new HashSet<string>(),
             proposal ?? TranscriptProposalPresentation.Empty, selectedFirst, selectedLast);
 
     [Fact]
@@ -64,6 +64,22 @@ public sealed class TranscriptV2Tests
         Assert.Equal(", ", Assert.Single(pieces, piece => piece.Kind == TranscriptPieceKind.Comma).Text);
         Assert.Equal("1.4\u00a0s ", Assert.Single(pieces, piece => piece.Kind == TranscriptPieceKind.Pause).Text);
         Assert.DoesNotContain(pieces, piece => piece.Text.Contains('‖') || piece.Text.Contains("⋯", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void HidingPausesKeepsThePacedCutRestorable(bool showCuts)
+    {
+        var words = Words("open", "middle", "close");
+        words[1] = words[1] with { Start = .8, End = 1.1 };
+        words[2] = words[2] with { Start = 2, End = 2.3 };
+        var pauses = EditingAlgorithms.DetectPauses(words, .4).ToDictionary(pause => pause.AfterIndex);
+        var cutId = pauses[0].Id;
+        var pieces = Present(words, showCuts: showCuts, pauses: pauses, cutPauses: new HashSet<string> { cutId }, showPauses: false);
+
+        var marker = showCuts ? TranscriptPieceKind.Pause : TranscriptPieceKind.Fold;
+        Assert.Equal(new[] { (marker, cutId) }, pieces.SelectMany(piece => (piece.PauseIds ?? []).Select(id => (piece.Kind, id))));
     }
 
     [Fact]

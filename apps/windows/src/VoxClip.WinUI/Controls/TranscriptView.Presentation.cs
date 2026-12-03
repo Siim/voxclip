@@ -17,6 +17,7 @@ public sealed partial class TranscriptView
     private EditState? presentationState;
     private Project? presentationProject;
     private IReadOnlyDictionary<int, Pause> pausesByIndex = new Dictionary<int, Pause>();
+    private IReadOnlySet<string> transcriptCutPauseIds = new HashSet<string>();
     private readonly HashSet<string> expandedCuts = new(StringComparer.Ordinal);
     private readonly Canvas overview = new() { IsHitTestVisible = false };
     private TranscriptProposalPresentation proposal = TranscriptProposalPresentation.Empty;
@@ -142,7 +143,7 @@ public sealed partial class TranscriptView
         var extent = ClipExtent();
         var parts = model.IsStoryClip ? model.ClipParts : null;
         var pieces = TranscriptParagraphPresentation.Build(model.Words, item.StartIndex, item.Count, model.PresentedWord,
-            state.CutWordIds, state.CutPauseIds, pausesByIndex, extent.First, extent.Last, showCuts, showPauses, expandedCuts, proposal,
+            state.CutWordIds, transcriptCutPauseIds, pausesByIndex, extent.First, extent.Last, showCuts, showPauses, expandedCuts, proposal,
             model.HasSelection ? model.SelectionStart : -1, model.HasSelection ? model.SelectionEnd : -1, parts);
         var actionsAfter = pieces.LastOrDefault(piece => piece.Change?.Ordinal == focusedChange);
         var partLabels = new HashSet<int>();

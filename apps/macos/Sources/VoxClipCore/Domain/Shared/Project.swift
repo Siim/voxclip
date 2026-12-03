@@ -325,6 +325,9 @@ public struct ClipWordRange: Codable, Sendable, Equatable {
 }
 
 public struct ClipRange: Codable, Sendable, Equatable {
+    public var pacingPauseCuts: [String: Bool]?
+    var manualPacingRecutIds: Set<String> = []
+    var storyPartPacingPauseCuts: [String: Bool]? = nil
     /// id; doc/architecture.md §3; shared/schemas/project.schema.json
     public var id: String
     /// startWordId; doc/architecture.md §3; shared/schemas/project.schema.json
@@ -381,6 +384,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
         case parts
         case kind
         case displacedVersions
+        case pacingPauseCuts
     }
 
     public init(from decoder: any Decoder) throws {
@@ -389,6 +393,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
         self.parts = try values.decodeIfPresent([ClipPart].self, forKey: .parts)
         self.kind = try values.decodeIfPresent(StoryClipKind.self, forKey: .kind)
         self.displacedVersions = try values.decodeIfPresent([ClipWordRange].self, forKey: .displacedVersions)
+        self.pacingPauseCuts = try values.decodeIfPresent([String: Bool].self, forKey: .pacingPauseCuts)
         self.id = try values.decode(String.self, forKey: .id)
         self.startWordId = try values.decode(String.self, forKey: .startWordId)
         self.endWordId = try values.decode(String.self, forKey: .endWordId)
@@ -413,6 +418,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
         try values.encodeIfPresent(self.parts, forKey: .parts)
         try values.encodeIfPresent(self.kind, forKey: .kind)
         try values.encodeIfPresent(self.displacedVersions, forKey: .displacedVersions)
+        try values.encodeIfPresent(self.pacingPauseCuts, forKey: .pacingPauseCuts)
     }
 
 }
@@ -427,6 +433,7 @@ public struct ProjectEdits: Codable, Sendable, Equatable {
     public var cutWordIds: [String]
     /// cutPauseIds; doc/architecture.md §3; shared/schemas/project.schema.json
     public var cutPauseIds: [String]
+    public var keptPauseIds: [String] = []
     /// corrections; doc/architecture.md §3; shared/schemas/project.schema.json
     public var corrections: [String: String]
     /// clips; doc/architecture.md §3; shared/schemas/project.schema.json
@@ -454,6 +461,7 @@ public struct ProjectEdits: Codable, Sendable, Equatable {
         case pauseKeepSeconds
         case cutWordIds
         case cutPauseIds
+        case keptPauseIds
         case corrections
         case clips
         case activeClipId
@@ -466,6 +474,7 @@ public struct ProjectEdits: Codable, Sendable, Equatable {
         self.pauseKeepSeconds = try values.decode(Double.self, forKey: .pauseKeepSeconds)
         self.cutWordIds = try values.decode([String].self, forKey: .cutWordIds)
         self.cutPauseIds = try values.decode([String].self, forKey: .cutPauseIds)
+        self.keptPauseIds = try values.decodeIfPresent([String].self, forKey: .keptPauseIds) ?? []
         self.corrections = try values.decode([String: String].self, forKey: .corrections)
         self.clips = try values.decode([ClipRange].self, forKey: .clips)
         self.activeClipId = try values.decode(Optional<String>.self, forKey: .activeClipId)
@@ -478,6 +487,7 @@ public struct ProjectEdits: Codable, Sendable, Equatable {
         try values.encode(self.pauseKeepSeconds, forKey: .pauseKeepSeconds)
         try values.encode(self.cutWordIds, forKey: .cutWordIds)
         try values.encode(self.cutPauseIds, forKey: .cutPauseIds)
+        if !self.keptPauseIds.isEmpty { try values.encode(self.keptPauseIds, forKey: .keptPauseIds) }
         try values.encode(self.corrections, forKey: .corrections)
         try values.encode(self.clips, forKey: .clips)
         try values.encode(self.activeClipId, forKey: .activeClipId)

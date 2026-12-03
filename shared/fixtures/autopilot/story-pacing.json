@@ -1,0 +1,8 @@
+{
+  "starts": [0, 0.5, 1.2, 2.3, 4],
+  "wordDuration": 0.2,
+  "storyGaps": [300, 120, 120],
+  "stretchGaps": [300, 500, 900],
+  "editedSeconds": 1.54,
+  "wordsPerMinute": 195
+}

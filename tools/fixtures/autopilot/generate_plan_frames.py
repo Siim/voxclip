@@ -145,6 +145,7 @@ def parts_vectors():
 
     story = [[36, 43], [0, 7], [24, 31]]
     showreel = [[48, 55], [12, 19], [32, 39], [0, 7]]
+    paced_showreel = [[52, 59], *showreel[1:]]
     opener = effect('motionTemplate', 48, 49, template={'name': 'logoSting', 'text': 'Vox', 'from': 0, 'to': 0})
     valid_showreel = {'parts': ranges(showreel), 'effects': [opener], 'musicTrackId': 'saved-bed'}
     music_shape = {'fadeIn': 0.5, 'fadeOut': 1, 'duckDb': -8,
@@ -162,6 +163,9 @@ def parts_vectors():
              'expect': [{'kind': 'story', 'parts': story}, {'kind': 'stretch', 'parts': [[8, 23]]}]},
             {'reply': {'clips': [{'kind': 'showreel', 'parts': ranges(showreel)}]},
              'expect': [{'kind': 'showreel', 'parts': showreel}]},
+            {'wordTiming': {'index': 59, 'start': 30.2, 'end': 31.3},
+             'reply': {'clips': [{'kind': 'showreel', 'parts': ranges(paced_showreel)}]},
+             'expect': [{'kind': 'showreel', 'parts': paced_showreel}]},
         ],
         'plans': [
             {'id': 'effect-seam-and-footage', 'offered': ranges(story),

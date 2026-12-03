@@ -217,6 +217,8 @@ public sealed partial class EditorViewModel : ObservableObject
         VoiceLabProject.RequireLegacyRendering(scoped, scoped.Edits.ActiveClipId is { } id ? VoiceLabOutputScope.Clip(id) : VoiceLabOutputScope.Full);
     }
     public EditState? State => state;
+    internal (IReadOnlyList<Pause> Pauses, IReadOnlySet<string> CutIds) TranscriptPauseMarkers =>
+        state?.TranscriptPauseMarkers() ?? ([], System.Collections.Immutable.ImmutableHashSet<string>.Empty);
     public string Title => project.Title ?? "Untitled take";
     public IReadOnlyList<TimedWord> Words => state?.Transcript.Words ?? [];
     public int RewriteStart { get; private set; } = -1;
@@ -530,7 +532,7 @@ public sealed partial class EditorViewModel : ObservableObject
         if (exactRange is not null) { Announce(TimelineCutRangeReason); return; }
         if (!HasSelection) return;
         var ids = Words.Skip(SelectionStart).Take(SelectionEnd - SelectionStart + 1).Select(word => word.Id).ToList();
-        ids.AddRange(state!.Pauses.Where(pause => pause.AfterIndex >= SelectionStart && pause.AfterIndex < SelectionEnd).Select(pause => pause.Id));
+        ids.AddRange(TranscriptPauseMarkers.Pauses.Where(pause => pause.AfterIndex >= SelectionStart && pause.AfterIndex < SelectionEnd).Select(pause => pause.Id));
         Apply(restore ? new EditOperation.RestoreSelection(ids) : new EditOperation.CutSelection(ids));
     }
 
