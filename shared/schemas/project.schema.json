@@ -5253,7 +5253,11 @@
           "maximum": 999999
         },
         "position": {
-          "enum": ["top", "center", "bottom"]
+          "enum": [
+            "top",
+            "center",
+            "bottom"
+          ]
         }
       },
       "allOf": [
@@ -5270,18 +5274,47 @@
               "from",
               "to"
             ],
-            "not": {"required": ["text"]}
+            "not": {
+              "required": [
+                "text"
+              ]
+            }
           },
           "else": {
             "required": [
               "text"
             ],
-            "not": {"anyOf": [{"required": ["from"]}, {"required": ["to"]}]}
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "from"
+                  ]
+                },
+                {
+                  "required": [
+                    "to"
+                  ]
+                }
+              ]
+            }
           }
         },
         {
-          "if": {"properties": {"name": {"const": "titleCard"}}},
-          "then": {"not": {"required": ["position"]}}
+          "if": {
+            "properties": {
+              "name": {
+                "const": "titleCard"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "position"
+              ]
+            }
+          }
         },
         {
           "if": {
