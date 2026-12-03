@@ -871,7 +871,7 @@ public sealed partial class EditorPage : Page
         }
         session.ConfigureGenerationFactory(index => CreateRewriteGeneration(session, index));
         ConfigureRewriteMicrophone(session);
-        ConfigureWholeClip(session);
+        if (!session.HasChatOffer) ConfigureWholeClip(session);
     }
     /// <summary>Say it myself (design.md §6.3.8): the WASAPI microphone, a lead-in through headphones or a count-in, and on-device
     /// recognition from the installed Whisper models. Its takes are written to the project's Voice Lab folders; nothing is sent.</summary>
@@ -915,6 +915,11 @@ public sealed partial class EditorPage : Page
         var backend = new RewriteGenerationBackend(App.Services.Data, App.Services.Keys, App.Services.Log,
             VoiceLabPrices.Load(), region, session.Project.Id, Current, OnUi, App.Services.LocalTiming);
         backend.Runner.PaidAudioSaved = (request, record, usd) => OnUi(() => session.PaidTakeSaved(request, record, usd));
+        if (session.HasChatOffer)
+        {
+            backend.Runner.CanStartPaidRun = () => session.ChatOfferApproved;
+            backend.Runner.PurchaseSaved = (asset, amount) => OnUi(() => session.RecordChatVoiceCharge(asset, amount));
+        }
         IVoiceLabTakeRunner runner = backend.Runner;
         Func<CancellationToken, Task<RewriteGenerationChoices>> discover = ct => backend.DiscoverAsync(session.Project.Transcript?.Language ?? "en", ct);
         var readSource = RewriteSourceRequest.Reader(() => media?.Path ?? "", VoiceLabSourceAudio.RewriteSourceAsync);

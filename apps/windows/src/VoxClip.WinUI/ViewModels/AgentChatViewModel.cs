@@ -193,6 +193,20 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private AgentOffer? FindOffer(string id) => project().AgentThread?.Turns.SelectMany(turn => turn.Offers)
         .FirstOrDefault(candidate => candidate.Id == id);
 
+    internal static (int First, int Last, string Text)? VoiceOfferSelection(Project project, AgentOffer offer)
+    {
+        if (offer.Kind is not (AgentOfferKind.Revoice or AgentOfferKind.LipSync) || offer.Words is not { Count: > 0 } ids ||
+            project.Transcript?.Words is not { } words || project.Edits.Clips.FirstOrDefault(clip => clip.Id == offer.Target) is not { } clip)
+            return null;
+        var wanted = ids.ToHashSet(StringComparer.Ordinal);
+        var positions = Enumerable.Range(0, words.Count).Where(index => wanted.Contains(words[index].Id)).ToArray();
+        if (positions.Length != wanted.Count || clip.PlayPartIndices(words)?.Any(part => part.Start <= positions[0] && part.End >= positions[^1]) != true)
+            return null;
+        var passage = words.Skip(positions[0]).Take(positions[^1] - positions[0] + 1).Where(word => word.Kind == WordKind.Word).ToArray();
+        if (!wanted.SetEquals(passage.Select(word => word.Id))) return null;
+        return (positions[0], positions[^1], offer.Brief ?? string.Join(" ", passage.Select(word => word.Text)));
+    }
+
     internal async Task BuyAsync(AgentOffer offer, CancellationToken ct = default)
     {
         var current = FindOffer(offer.Id);

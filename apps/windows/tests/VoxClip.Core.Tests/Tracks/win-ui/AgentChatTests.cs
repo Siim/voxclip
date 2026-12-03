@@ -216,6 +216,25 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void VoiceOffersUseOnlyTheirContinuousWordsAndOpenOnTheOfferedReply()
+    {
+        var editor = new EditorViewModel(Basis());
+        var clip = editor.Project.Edits.Clips[0];
+        var part = Assert.Single(clip.PlayPartIndices(editor.Words)!);
+        var words = editor.Words.Skip(part.Start).Take(part.End - part.Start + 1).Where(word => word.Kind == WordKind.Word).Take(4).ToArray();
+        var offer = new AgentOffer("offer", AgentOfferKind.Revoice, "Revoice", "0.40", AgentOfferState.Offered,
+            Target: clip.Id, Brief: "Here is the revised passage.", Words: [words[1].Id, words[2].Id]);
+
+        var selection = AgentChatViewModel.VoiceOfferSelection(editor.Project, offer);
+        Assert.NotNull(selection);
+        Assert.Equal((editor.Index(words[1].Id), editor.Index(words[2].Id), offer.Brief),
+            (selection.Value.First, selection.Value.Last, selection.Value.Text));
+        Assert.Equal(selection, AgentChatViewModel.VoiceOfferSelection(editor.Project, offer with { Kind = AgentOfferKind.LipSync }));
+        Assert.Null(AgentChatViewModel.VoiceOfferSelection(editor.Project, offer with { Words = [words[0].Id, words[2].Id] }));
+        Assert.Null(AgentChatViewModel.VoiceOfferSelection(editor.Project, offer with { Words = [words[0].Id, "missing"] }));
+    }
+
+    [Fact]
     public async Task DisplayingAnOfferDoesNotCallItsApprovalFlow()
     {
         var basis = Basis();

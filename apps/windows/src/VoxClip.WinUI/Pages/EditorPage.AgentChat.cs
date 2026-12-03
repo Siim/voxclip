@@ -6,6 +6,7 @@ using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.VoiceLab;
 using Windows.System;
 using Status = VoxClip.Core.Services.LLM.AgentChatSession.SessionStatus;
 
@@ -295,16 +296,17 @@ public sealed partial class EditorPage
     private async Task OpenChatOfferAsync(AgentOffer offer, CancellationToken ct)
     {
         if (offer.Target is not { } clip) return;
+        if (offer.Kind is AgentOfferKind.Revoice or AgentOfferKind.LipSync)
+        {
+            await OpenChatVoiceOfferAsync(offer, clip, ct);
+            return;
+        }
         SelectScope(clip);
         switch (offer.Kind)
         {
             case AgentOfferKind.GenerateMusic when timelineMusicSection is { } music && agentChat is { } chat:
                 ShowChatMusic();
                 await music.ReviewChatOfferAsync(offer, chat);
-                break;
-            case AgentOfferKind.Revoice:
-            case AgentOfferKind.LipSync:
-                await OpenRewriteAsync(false, wholeClipIntent: offer.Kind == AgentOfferKind.Revoice ? WholeClipIntent.Revoice : WholeClipIntent.RedoLipSync);
                 break;
             case AgentOfferKind.MakeItPostable:
                 MakeItPostable(clip);
@@ -313,6 +315,36 @@ public sealed partial class EditorPage
                 await ApplyChatIllustrationAsync(offer, clip, ct);
                 break;
         }
+    }
+
+    private async Task OpenChatVoiceOfferAsync(AgentOffer offer, string clip, CancellationToken ct)
+    {
+        if (agentChat is not { } chat || rightContent is null || ViewModel.Busy || ViewModel.IsLeaving || ViewModel.IsReadOnly) return;
+        if (AgentChatViewModel.VoiceOfferSelection(ViewModel.Project, offer) is not { } passage)
+        {
+            chat.SetNotice("Choose a continuous selection of words in the clip to open Rewrite.");
+            return;
+        }
+        if (rewrite is { IsOpen: true, HoldsPaidWork: true })
+        {
+            chat.SetNotice("Finish the current Rewrite before opening this offer.");
+            return;
+        }
+        var project = ViewModel.Project;
+        var envelope = !demo && media is not null ? await App.Services.Waveform.GetEnvelopeAsync(media, project.Media.Source.ContentKey, ct) : null;
+        if (ct.IsCancellationRequested || disposed || ViewModel.IsLeaving || !ReferenceEquals(project, ViewModel.Project) ||
+            rewrite is { IsOpen: true, HoldsPaidWork: true }) return;
+        SelectScope(clip, keepSelection: true);
+        ViewModel.Select(passage.First);
+        ViewModel.Select(passage.Last, extend: true);
+        Transcript.RevealWord(passage.First);
+        var session = new RewriteSession(ViewModel, passage.First, passage.Last, envelope, null, prices: VoiceLabPrices.Load(), forClipId: clip);
+        session.ConfigureChatOffer(offer, chat);
+        if (!demo) session.ConfigureSavedProposal(Path.Combine(App.Services.Data.Root, "VoiceLab"), restore: false);
+        ConfigureRewriteGeneration(session);
+        session.Edit(passage.Text);
+        SetViewerVisible(true);
+        ShowRewriteSession(session, null);
     }
 
     private async Task ApplyChatIllustrationAsync(AgentOffer offer, string clipId, CancellationToken ct)
