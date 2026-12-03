@@ -10,7 +10,11 @@ using TranscriptModel = VoxClip.Core.Domain.Transcript.Transcript;
 namespace VoxClip.Core.Services.Project;
 
 /// <summary>Project load plus cleaned-reference warnings; editing §10.4.</summary>
-public sealed record ProjectOpenResult(ProjectModel Project, string? ResolvedMediaPath, bool IsReadOnly, IReadOnlyList<string> Warnings);
+public sealed record ProjectOpenResult(ProjectModel Project, string? ResolvedMediaPath, bool IsReadOnly, IReadOnlyList<string> Warnings)
+{
+    /// <summary>Digest of the saved JSON before in-memory cleanup and media relinking.</summary>
+    public string? FileRevision { get; init; }
+}
 /// <summary>A relink decision and its accepted document, without saving it.</summary>
 public sealed record ProjectRelinkResult(RelinkDecision Decision, ProjectModel? Project);
 /// <summary>The verified recording path, or why none of the candidates matched.</summary>
@@ -81,7 +85,7 @@ public sealed class ProjectStore : IProjectStore
             project = EditingProject.Clean(project, warnings);
             var resolved = await ResolveMediaAsync(project.Media.Source, path, ct).ConfigureAwait(false);
             if (resolved is not null) project = project with { Media = project.Media with { Source = project.Media.Source with { AbsolutePath = resolved } } };
-            return new(project, resolved, resolved is null, warnings);
+            return new(project, resolved, resolved is null, warnings) { FileRevision = FileRevision(json) };
         }
         catch (OperationCanceledException) { throw; }
         catch (VoxClipException) { throw; }
@@ -92,14 +96,22 @@ public sealed class ProjectStore : IProjectStore
         }
     }
     /// <inheritdoc />
-    public async Task SaveAsync(ProjectModel project, string path, CancellationToken ct)
+    public Task SaveAsync(ProjectModel project, string path, CancellationToken ct) => SaveJsonAsync(project, path, ct);
+
+    /// <summary>Saves atomically and identifies that exact revision for the first folder-import open.</summary>
+    public async Task<string> SaveWithRevisionAsync(ProjectModel project, string path, CancellationToken ct) =>
+        FileRevision(await SaveJsonAsync(project, path, ct).ConfigureAwait(false));
+
+    private static string FileRevision(string json) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
+
+    private async Task<string> SaveJsonAsync(ProjectModel project, string path, CancellationToken ct)
     {
         await writer.WaitAsync(ct).ConfigureAwait(false);
-        try { await SaveSnapshotAsync(project, path, ct).ConfigureAwait(false); }
+        try { return await SaveSnapshotAsync(project, path, ct).ConfigureAwait(false); }
         finally { writer.Release(); }
     }
 
-    private async Task SaveSnapshotAsync(ProjectModel project, string path, CancellationToken ct)
+    private async Task<string> SaveSnapshotAsync(ProjectModel project, string path, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
@@ -115,6 +127,7 @@ public sealed class ProjectStore : IProjectStore
         var json = ProjectSerialization.Serialize(project);
         ProjectValidation.Validate(json);
         await AtomicFile.WriteAsync(path, json, ct).ConfigureAwait(false);
+        return json;
     }
     /// <inheritdoc />
     public async Task<string?> ResolveMediaAsync(MediaReference source, string projectPath, CancellationToken ct) =>

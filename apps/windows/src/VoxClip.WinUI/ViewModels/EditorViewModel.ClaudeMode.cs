@@ -34,7 +34,11 @@ public sealed partial class EditorViewModel
         await services.Save(ClipsAutopilot with { Mode = mode });
         ClipStyleReopened = false;
         Announcement?.Invoke(this, mode == ClipsMode.Claude ? "Claude does it all, for every new video." : "You pick the clips. Claude suggests them.");
-        if (mode == ClipsMode.Claude) await ClaudeModeContinueAsync();
+        if (mode == ClipsMode.Claude)
+        {
+            KeepSpokenRetakes();
+            await ClaudeModeContinueAsync();
+        }
         else if (ClaudeMode.Phase == ClaudeModePhase.Blocked) { ClaudeMode.Phase = ClaudeModePhase.Idle; ClaudeMode.Blocker = null; }
         MakeItNotify();
     }

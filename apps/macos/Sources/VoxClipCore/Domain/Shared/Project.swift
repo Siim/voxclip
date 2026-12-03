@@ -1013,6 +1013,34 @@ public struct Project: Codable, Sendable, Equatable {
     /// empty (ai.md §18.2).
     public var captionTranslations: [CaptionTranslation]
     public var agentThread: AgentThread?
+    public var pendingSpokenRetakes: SpokenEditCommands.Proposal? {
+        get {
+            guard case .object(let receipt) = extensions?["voxclip.spoken-retakes"],
+                  case .number(let count) = receipt["commandCount"], let commandCount = Int(exactly: count), commandCount > 0,
+                  case .array(let ids) = receipt["cutWordIds"] else { return nil }
+            let cutWordIds = ids.compactMap { value -> String? in if case .string(let id) = value { id } else { nil } }
+            guard cutWordIds.count == ids.count else { return nil }
+            return .init(commandCount: commandCount, cutWordIds: Set(cutWordIds))
+        }
+        set {
+            setExtension("voxclip.spoken-retakes", to: newValue.map {
+                .object(["commandCount": .number(Double($0.commandCount)),
+                         "cutWordIds": .array($0.cutWordIds.sorted().map(JSONValue.string))])
+            })
+        }
+    }
+
+    public var needsFirstTranscription: Bool {
+        get { extensions?["voxclip.first-transcription"] == .bool(true) }
+        set { setExtension("voxclip.first-transcription", to: newValue ? .bool(true) : nil) }
+    }
+
+    private mutating func setExtension(_ key: String, to value: JSONValue?) {
+        if let value {
+            if extensions == nil { extensions = [:] }
+            extensions?[key] = value
+        } else if extensions?.removeValue(forKey: key) != nil, extensions?.isEmpty == true { extensions = nil }
+    }
 
     /// Creates an explicit value without I/O or generated identifiers.
     public init(format: String = "voxclip-project", schemaVersion: Int = 1, id: String, title: String? = nil, createdAt: Date, modifiedAt: Date, savedBy: ProjectWriter, media: ProjectMedia, transcript: Transcript? = nil, edits: ProjectEdits = ProjectEdits(), captions: CaptionSettings = CaptionSettings(), export: ProjectExport = ProjectExport(), share: ProjectShare = ProjectShare(), ai: ProjectAI = ProjectAI(), voiceLab: ProjectVoiceLab = ProjectVoiceLab(), extensions: [String: JSONValue]? = nil, contextDemo: ContextDemoDocument? = nil, motionCues: [MotionCue] = [], music: [ProjectMusic] = [], clipEffects: [ClipEffect] = [], clipControls: [ProjectClipControls] = [], captionTranslations: [CaptionTranslation] = []) {

@@ -1,0 +1,237 @@
+[
+  {
+    "name": "cut this and repeat an attempt after a complete sentence",
+    "words": [
+      { "id": "w0", "text": "Welcome." },
+      { "id": "w1", "text": "Copper" }, { "id": "w2", "text": "lanterns" }, { "id": "w3", "text": "faded.”" },
+      { "id": "w4", "text": "CUT," }, { "id": "w5", "text": "this!" },
+      { "id": "w6", "text": "Copper" }, { "id": "w7", "text": "lanterns" }, { "id": "w8", "text": "gleamed." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["w1", "w2", "w3", "w4", "w5"]
+  },
+  {
+    "name": "cut that with no match in the very next sentence",
+    "words": [
+      { "id": "a", "text": "Copper" }, { "id": "b", "text": "lanterns." },
+      { "id": "c", "text": "Cut" }, { "id": "d", "text": "that." },
+      { "id": "e", "text": "Anyway." }, { "id": "f", "text": "Copper" }, { "id": "g", "text": "lanterns." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["c", "d"]
+  },
+  {
+    "name": "cut this again is one longest match at transcript start",
+    "words": [
+      { "id": "a", "text": "“Cut" }, { "id": "b", "text": "this," }, { "id": "c", "text": "again.”" },
+      { "id": "d", "text": "Ready." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["a", "b", "c"]
+  },
+  {
+    "name": "scratch that counts one repeated content word only once",
+    "words": [
+      { "id": "a", "text": "Marble" }, { "id": "b", "text": "marble." }, { "id": "c", "text": "Scratch" },
+      { "id": "d", "text": "that." }, { "id": "e", "text": "Marble" }, { "id": "f", "text": "marble." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["c", "d"]
+  },
+  {
+    "name": "let me redo that includes all four words",
+    "words": [
+      { "id": "a", "text": "Let" }, { "id": "b", "text": "me" }, { "id": "c", "text": "redo" },
+      { "id": "d", "text": "that." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["a", "b", "c", "d"]
+  },
+  {
+    "name": "start again and scratch that in a row do not cross a command",
+    "words": [
+      { "id": "a", "text": "Paper" }, { "id": "b", "text": "kites." }, { "id": "c", "text": "Start" },
+      { "id": "d", "text": "again." }, { "id": "e", "text": "Scratch" }, { "id": "f", "text": "that." },
+      { "id": "g", "text": "Paper" }, { "id": "h", "text": "kites" }, { "id": "i", "text": "flew." }
+    ],
+    "commandCount": 2,
+    "cutWordIds": ["c", "d", "e", "f"]
+  },
+  {
+    "name": "Estonian phrase and single word ignoring case and punctuation",
+    "words": [
+      { "id": "a", "text": "LÕIKA" }, { "id": "b", "text": "see" }, { "id": "c", "text": "välja!" },
+      { "id": "d", "text": "Uuesti…" }
+    ],
+    "commandCount": 2,
+    "cutWordIds": ["a", "b", "c", "d"]
+  },
+  {
+    "name": "ordinary cut is not a command and substrings do not match",
+    "words": [
+      { "id": "a", "text": "We" }, { "id": "b", "text": "cut" }, { "id": "c", "text": "costs." },
+      { "id": "d", "text": "Don't" }, { "id": "e", "text": "shortcut" }, { "id": "f", "text": "this." }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "contracted function words do not turn a command into a restart",
+    "words": [
+      { "id": "a", "text": "We’re" }, { "id": "b", "text": "ready" }, { "id": "c", "text": "and" },
+      { "id": "d", "text": "don’t" }, { "id": "e", "text": "panic." },
+      { "id": "f", "text": "Cut" }, { "id": "g", "text": "this." },
+      { "id": "h", "text": "We're" }, { "id": "i", "text": "leaving" }, { "id": "j", "text": "and" },
+      { "id": "k", "text": "don't" }, { "id": "l", "text": "wait." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["f", "g"]
+  },
+  {
+    "name": "possessives and a standalone name remain content next to a contracted negative",
+    "words": [
+      { "id": "a", "text": "Don’s" }, { "id": "b", "text": "lantern" }, { "id": "c", "text": "won’t" }, { "id": "d", "text": "light." },
+      { "id": "e", "text": "Cut-this." },
+      { "id": "f", "text": "Don" }, { "id": "g", "text": "lit" }, { "id": "h", "text": "the" }, { "id": "i", "text": "lantern." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["a", "b", "c", "d", "e"]
+  },
+  {
+    "name": "already cut content cannot complete a restart or command",
+    "words": [
+      { "id": "a", "text": "Paper" }, { "id": "b", "text": "kites." },
+      { "id": "c", "text": "Cut" }, { "id": "d", "text": "this." },
+      { "id": "e", "text": "Paper" }, { "id": "f", "text": "kites." },
+      { "id": "g", "text": "Start" }, { "id": "h", "text": "again." }
+    ],
+    "alreadyCut": ["e", "h"],
+    "commandCount": 1,
+    "cutWordIds": ["c", "d"]
+  },
+  {
+    "name": "utterance ending in uuesti is ordinary speech even before a restart match",
+    "words": [
+      { "id": "a", "text": "Proovime" }, { "id": "b", "text": "homme" }, { "id": "c", "text": "uuesti." },
+      { "id": "d", "text": "Proovime" }, { "id": "e", "text": "homme." }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "cut this inside ordinary English speech is not a command",
+    "words": [
+      { "id": "a", "text": "We" }, { "id": "b", "text": "need" }, { "id": "c", "text": "to" },
+      { "id": "d", "text": "cut" }, { "id": "e", "text": "this" }, { "id": "f", "text": "budget." }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "the transcript start alone does not isolate a command",
+    "words": [
+      { "id": "a", "text": "Cut" }, { "id": "b", "text": "this" }, { "id": "c", "text": "ribbon." }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "pauses on both sides isolate an unpunctuated command",
+    "words": [
+      { "id": "a", "text": "Ready" }, { "id": "b", "text": "Scratch", "start": 3 },
+      { "id": "c", "text": "that", "start": 4 }, { "id": "d", "text": "Next.", "start": 7 }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["b", "c"]
+  },
+  {
+    "name": "an immediate restart supplies the right boundary after a marked break",
+    "words": [
+      { "id": "a", "text": "Copper" }, { "id": "b", "text": "lanterns" }, { "id": "c", "text": "dimmed—" },
+      { "id": "d", "text": "cut" }, { "id": "e", "text": "this" },
+      { "id": "f", "text": "copper" }, { "id": "g", "text": "lanterns" }, { "id": "h", "text": "glowed." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["a", "b", "c", "d", "e"]
+  },
+  {
+    "name": "a sentence boundary cannot fall inside a command phrase",
+    "words": [{ "id": "a", "text": "Cut." }, { "id": "b", "text": "This." }],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "ordinary cut this speech survives repeated content words",
+    "words": [
+      { "id": "a", "text": "Studio" }, { "id": "b", "text": "editors" },
+      { "id": "c", "text": "cut" }, { "id": "d", "text": "this" },
+      { "id": "e", "text": "footage" }, { "id": "f", "text": "for" },
+      { "id": "g", "text": "studio" }, { "id": "h", "text": "editors" }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "marked break admits an Estonian retake with a short pause",
+    "words": [
+      { "id": "a", "text": "Me" }, { "id": "b", "text": "teeme—" },
+      { "id": "c", "text": "uuesti.", "start": 2.2 }, { "id": "d", "text": "Me", "start": 3.2 },
+      { "id": "e", "text": "teeme", "start": 4.2 }, { "id": "f", "text": "plaani.", "start": 5.2 }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["c"]
+  },
+  {
+    "name": "a right sentence boundary and an immediate repeat cannot isolate mid-sentence cut this",
+    "words": [
+      { "id": "a", "text": "Copper" }, { "id": "b", "text": "lanterns" },
+      { "id": "c", "text": "cut" }, { "id": "d", "text": "this." },
+      { "id": "e", "text": "Copper" }, { "id": "f", "text": "lanterns" }, { "id": "g", "text": "glowed." }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "a short unpunctuated pause admits cut this when the next sentence repeats the attempt",
+    "words": [
+      { "id": "a", "text": "Copper", "start": 0 }, { "id": "b", "text": "lanterns", "start": 1 },
+      { "id": "c", "text": "faded", "start": 2 }, { "id": "d", "text": "cut", "start": 3.4 },
+      { "id": "e", "text": "this", "start": 4.4 }, { "id": "f", "text": "Copper", "start": 5.4 },
+      { "id": "g", "text": "lanterns", "start": 6.4 }, { "id": "h", "text": "gleamed.", "start": 7.4 }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["a", "b", "c", "d", "e"]
+  },
+  {
+    "name": "a short unpunctuated pause admits scratch that when the next sentence repeats the attempt",
+    "words": [
+      { "id": "a", "text": "We", "start": 0 }, { "id": "b", "text": "planted", "start": 1 },
+      { "id": "c", "text": "tomatoes", "start": 2 }, { "id": "d", "text": "scratch", "start": 3.5 },
+      { "id": "e", "text": "that", "start": 4.5 }, { "id": "f", "text": "We", "start": 5.5 },
+      { "id": "g", "text": "planted", "start": 6.5 }, { "id": "h", "text": "peppers", "start": 7.5 },
+      { "id": "i", "text": "and", "start": 8.5 }, { "id": "j", "text": "tomatoes.", "start": 9.5 }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["a", "b", "c", "d", "e"]
+  },
+  {
+    "name": "a short pause and a sentence end without a repeated attempt keep cut this as speech",
+    "words": [
+      { "id": "a", "text": "Editors", "start": 0 }, { "id": "b", "text": "paused", "start": 1 },
+      { "id": "c", "text": "cut", "start": 2.4 }, { "id": "d", "text": "this.", "start": 3.4 },
+      { "id": "e", "text": "Footage", "start": 4.4 }, { "id": "f", "text": "rolled.", "start": 5.4 }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "bare uuesti opening a clause after a marked break stays ordinary speech",
+    "words": [
+      { "id": "a", "text": "Me" }, { "id": "b", "text": "teeme" }, { "id": "c", "text": "plaani—" },
+      { "id": "d", "text": "uuesti" }, { "id": "e", "text": "teeme" }, { "id": "f", "text": "plaani" },
+      { "id": "g", "text": "valmis." }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  }
+]

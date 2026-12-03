@@ -119,6 +119,19 @@
                         <Button x:Name="CutMatches" Content="Cut all matches" VerticalAlignment="Bottom" Click="CutMatchesClicked"/>
                         <Button Content="Close" VerticalAlignment="Bottom" Click="CloseFindClicked"/>
                     </StackPanel>
+                    <StackPanel Margin="12,4" Spacing="{StaticResource VcSpacing2}" AutomationProperties.AutomationId="Transcript.SpokenRetakes"
+                                Visibility="{x:Bind ViewModel.ShowsSpokenRetakeReview, Mode=OneWay}">
+                        <Grid ColumnSpacing="{StaticResource VcSpacing3}">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="{x:Bind ViewModel.SpokenRetakeReviewTitle, Mode=OneWay}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                            <Button Grid.Column="1" Content="Keep" Style="{StaticResource AccentButtonStyle}" Click="KeepSpokenRetakesClicked"
+                                    AutomationProperties.AutomationId="Transcript.SpokenRetakes.Keep"/>
+                            <Button Grid.Column="2" Content="Undo" Click="UndoSpokenRetakesClicked" IsEnabled="{x:Bind ViewModel.CanUndoSpokenRetakes, Mode=OneWay}"
+                                    AutomationProperties.AutomationId="Transcript.SpokenRetakes.Undo" AutomationProperties.HelpText="{x:Bind ViewModel.SpokenRetakeUndoReason, Mode=OneWay}"/>
+                        </Grid>
+                        <TextBlock Text="{x:Bind ViewModel.SpokenRetakeUndoReason, Mode=OneWay}" TextWrapping="Wrap" Foreground="{ThemeResource VcTextSecondaryBrush}"
+                                   Visibility="{x:Bind ViewModel.ShowsSpokenRetakeUndoReason, Mode=OneWay}"/>
+                    </StackPanel>
                     <Border x:Name="HarnessReviewCard" Visibility="Collapsed" Padding="12" Background="{ThemeResource VcBgMutedBrush}"
                             AutomationProperties.AutomationId="voxclip.harness.review">
                         <StackPanel Spacing="6">

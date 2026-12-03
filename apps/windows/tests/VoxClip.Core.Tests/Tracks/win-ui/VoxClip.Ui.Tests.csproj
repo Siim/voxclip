@@ -46,6 +46,7 @@
     <Compile Include="MakeItFramesTests.cs" />
     <Compile Include="ClaudeModeTests.cs" />
     <Compile Include="ClaudeModeStreamingTests.cs" />
+    <Compile Include="SpokenRetakeReviewTests.cs" />
     <Compile Include="RewriteToneEntryTests.cs" />
     <Compile Include="AskClaudeAppTests.cs" />
     <Compile Include="AskClaudeSmokeTests.cs" />

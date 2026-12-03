@@ -109,6 +109,191 @@ private final class ClaudeCalls: Sendable {
 /// the keychain.
 @Suite("Claude does it all", .serialized, .offlineFixtures)
 @MainActor struct ClaudeModeTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil))
+    func switchingToClaudeKeepsThePendingSpokenRetakeCuts() throws {
+        _ = NSApplication.shared
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        #expect(app.set(ClipsMode.key, .string(ClipsMode.pick.rawValue)))
+        let shared = try SharedResources.locate()
+        var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        var transcript = try #require(project.transcript)
+        transcript.words = spokenRetakeWords()
+        project.transcript = nil; project.edits = ProjectEdits(); project.ai = ProjectAI()
+        let document = VoxClipDocument(project: project, demo: true)
+        document.importClock = ClaudeModeClock()
+        let editor = EditorModel(document: document, app: app, preview: DemoPreviewEngine())
+        defer { editor.close() }
+        editor.armClaudeMode()
+        editor.replaceTranscript(transcript)
+        try #require(editor.spokenRetakeReview != nil)
+        let cuts = editor.project.edits.cutWordIds
+
+        editor.chooseClipsMode(.claude)
+
+        #expect(editor.spokenRetakeReview == nil)
+        #expect(editor.project.pendingSpokenRetakes == nil)
+        #expect(editor.project.edits.cutWordIds == cuts)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [false, true])
+    func settingsKeepPendingSpokenRetakes(_ reopenedInClaudeMode: Bool) async throws {
+        _ = NSApplication.shared
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        let initialMode: ClipsMode = reopenedInClaudeMode ? .claude : .pick
+        #expect(app.set(ClipsMode.key, .string(initialMode.rawValue)))
+        let shared = try SharedResources.locate()
+        var saved = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        var transcript = try #require(saved.transcript)
+        transcript.words = spokenRetakeWords()
+        let cuts = ["w0", "w1", "w2", "w3", "w4"]
+        saved.transcript = transcript
+        saved.edits = ProjectEdits()
+        saved.edits.cutWordIds = cuts
+        saved.pendingSpokenRetakes = .init(commandCount: 1, cutWordIds: Set(cuts))
+
+        await app.shell.attachForTesting(VoxClipDocument(project: saved, demo: true), preview: DemoPreviewEngine())
+        let editor = try #require(app.activeEditor)
+        defer { editor.close() }
+        if !reopenedInClaudeMode {
+            try #require(editor.spokenRetakeReview != nil)
+            #expect(app.set(ClipsMode.key, .string(ClipsMode.claude.rawValue)))
+        }
+
+        #expect(editor.spokenRetakeReview == nil)
+        #expect(editor.project.pendingSpokenRetakes == nil)
+        #expect(editor.project.edits.cutWordIds == cuts)
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false])
+    func spokenRetakesApplyOnImportAndReviewUndoPreservesManualRecuts(_ imported: Bool) throws {
+        _ = NSApplication.shared
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        #expect(app.set(ClipsMode.key, .string(ClipsMode.pick.rawValue)))
+        let shared = try SharedResources.locate()
+        var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        var transcript = try #require(project.transcript)
+        transcript.words = spokenRetakeWords()
+        project.transcript = nil; project.edits = ProjectEdits(); project.ai = ProjectAI()
+        let document = VoxClipDocument(project: project, demo: true)
+        if imported { document.importClock = ClaudeModeClock() }
+        let editor = EditorModel(document: document, app: app, preview: DemoPreviewEngine())
+        defer { editor.close() }
+        editor.mediaResolved = true; editor.refresh()
+        editor.armClaudeMode()
+        editor.replaceTranscript(transcript)
+        #expect(Set(editor.project.edits.cutWordIds) == (imported ? Set(["w0", "w1", "w2", "w3", "w4"]) : []))
+        #expect(editor.undoSteps == (imported ? 2 : 1))
+        #expect(editor.spokenRetakeReview?.commandCount == (imported ? 1 : nil))
+        if imported {
+            editor.apply(.toggle(id: "w4"), name: "Restore word")
+            #expect(!editor.project.edits.cutWordIds.contains("w4"))
+            editor.apply(.toggle(id: "w4"), name: "Cut word")
+            editor.apply(.toggle(id: "w7"), name: "Cut word")
+            editor.undoSpokenRetakes()
+            #expect(editor.project.edits.cutWordIds == ["w4", "w7"])
+            #expect(editor.spokenRetakeReview == nil)
+            editor.replaceTranscript(transcript)
+            #expect(editor.project.edits.cutWordIds.isEmpty)
+            #expect(editor.spokenRetakeReview == nil)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil))
+    func standardUndoOfImportedSpokenRetakesKeepsTranscript() throws {
+        _ = NSApplication.shared
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        #expect(app.set(ClipsMode.key, .string(ClipsMode.pick.rawValue)))
+        let shared = try SharedResources.locate()
+        var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        var transcript = try #require(project.transcript)
+        transcript.words = spokenRetakeWords()
+        project.transcript = nil; project.edits = ProjectEdits(); project.ai = ProjectAI()
+        let document = VoxClipDocument(project: project, demo: true)
+        document.importClock = ClaudeModeClock()
+        let editor = EditorModel(document: document, app: app, preview: DemoPreviewEngine())
+        defer { editor.close() }
+        let undo = try #require(document.undoManager)
+        editor.undoManager = undo
+        #expect(undo.groupsByEvent)
+        editor.mediaResolved = true; editor.refresh()
+        editor.armClaudeMode()
+        editor.replaceTranscript(transcript)
+        try #require(!editor.project.edits.cutWordIds.isEmpty)
+
+        undo.undo()
+        #expect(editor.project.edits.cutWordIds.isEmpty)
+        #expect(editor.project.transcript == transcript)
+        try #require(undo.canUndo)
+        undo.undo()
+        #expect(editor.project.transcript == nil)
+    }
+
+    private func spokenRetakeWords() -> [TimedWord] {
+        "Copper lanterns sputtered. Cut this. Copper lanterns glowed.".split(separator: " ").enumerated().map { index, text in
+            let start = Double(index) * 0.3
+            return TimedWord(id: "w\(index)", text: String(text), start: start, end: start + 0.28)
+        }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [false, true])
+    func spokenRetakesStayOutOfClaudeMomentsAndPlans(_ withDraft: Bool) async throws {
+        _ = NSApplication.shared
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        app.loadCatalogue()
+        #expect(app.set(ClipsMode.key, .string(ClipsMode.claude.rawValue)))
+        #expect(app.set("llm.connector", .string("claude-code")))
+        #expect(app.set("llm.cloudConsent.claude-code", .bool(true)))
+        let stub = StoryDropConnector()
+        app.connectorOverride = { _ in stub }
+        app.connectorConsentOverride = { _, _, _ in true }
+        let provider = try #require(app.providers.first { $0.id == "claude-code" })
+        _ = await app.connectorStatus(provider, using: stub)
+        let shared = try SharedResources.locate()
+        var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        var transcript = try #require(project.transcript)
+        transcript.language = "en"
+        transcript.durationSeconds = 42
+        transcript.words = spokenRetakeWords() + (8..<140).map { index in
+            let start = Double(index) * 0.3
+            return TimedWord(id: "w\(index)", text: "Pebble\(index)", start: start, end: start + 0.28)
+        }
+        var draft = transcript
+        for index in draft.words.indices { draft.words[index].id = "draft-\(index)" }
+        draft.words[7].text = "shimmered."
+        project.transcript = nil; project.edits = ProjectEdits(); project.ai = ProjectAI()
+        let document = VoxClipDocument(project: project, demo: true)
+        document.importClock = ClaudeModeClock()
+        let editor = EditorModel(document: document, app: app, preview: DemoPreviewEngine())
+        defer { editor.close() }
+        editor.mediaResolved = true; editor.refresh()
+        var plannedCuts: [[String]] = []
+        editor.makeIt.services = MakeItServices(plan: { request, _, _, _ in
+            plannedCuts.append(request.edits.cutWordIds)
+            return ClipAutopilotSeries(plans: [])
+        }, voice: { _, _ in MakeItRewriteOutcome(result: .voiced(segments: []), spent: 0) }, voiceAvailable: { _ in false })
+        editor.transcription.phase = .choosing
+        editor.transcription.engine = "local"
+        editor.transcription.language = withDraft ? "en" : "auto"
+        editor.transcription.readinessOverride = { _ in .ready }
+        editor.transcription.runOverride = { $0.engine == .appleSpeech ? draft : transcript }
+        editor.armClaudeMode()
+        editor.transcription.startApprovedRun()
+        await editor.workTask?.value
+        await editor.findTask?.value
+        await editor.claudeMode.afterFind?.value
+        await editor.makeIt.waitForQueue()
+        let requests = await stub.requests
+        let moments = try #require(requests.first { $0.schemaName == "clip_autopilot_moments" }?.cachedBlock)
+        #expect(moments.contains(withDraft ? "shimmered." : "glowed."))
+        #expect(!moments.contains("sputtered.") && !moments.contains("Cut") && !moments.contains("this."))
+        let cutIDs = ["w0", "w1", "w2", "w3", "w4"]
+        #expect(!plannedCuts.isEmpty && plannedCuts.allSatisfy { $0 == cutIDs })
+        #expect(editor.spokenRetakeReview == nil)
+        let read = try await HarnessTools.call(.readTranscript, arguments: .object([:]), project: editor.project, shared: shared)
+        let words = try #require(read.fields["words"]?.aiArray)
+        #expect(words.filter { $0[ai: "cut"] == .bool(true) }.map { $0[ai: "id"] } == cutIDs.map(JSONValue.string))
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false], [false, true])
     func storyFirstDropPlansTheFourPartsInPlayOrder(_ automatic: Bool, rateLimited: Bool) async throws {
         try await checkStoryFirst(automatic: automatic, rateLimited: rateLimited)

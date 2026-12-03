@@ -206,6 +206,7 @@ import VoxClipCore
                 if model.transcribed { InlineTranscriptionView(transcription: model.transcription) }
                 else { ScrollView { InlineTranscriptionView(transcription: model.transcription) } }
             }
+            if let review = model.spokenRetakeReview { SpokenRetakeReviewRow(model: model, review: review) }
             if let progress = model.progress, !model.transcription.isRunning {
                 VStack(alignment: .leading, spacing: VCTokens.spacing5) {
                     ForEach(0..<6) { line in RoundedRectangle(cornerRadius: 4).fill(DesignValues.color("bg.muted")).frame(width: line.isMultiple(of: 2) ? 300 : 240, height: 12) }

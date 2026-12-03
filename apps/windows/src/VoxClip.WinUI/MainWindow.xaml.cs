@@ -297,7 +297,6 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (App.Restart.IsPreparing || home.ViewModel.IsImporting) return;
         var fullPath = Path.GetFullPath(path);
         if (Path.GetExtension(fullPath).Equals(".lrf", StringComparison.OrdinalIgnoreCase)) return;
-        folderImports.TryGetValue(fullPath, out var folderImport);
         var newImport = !Path.GetExtension(fullPath).Equals(".voxclip", StringComparison.OrdinalIgnoreCase);
         var importClock = newImport && !demo ? new ClaudeModeClock() : null;
         importClock?.Begin(ClaudeModeStage.Ingest);
@@ -323,6 +322,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             }
             Core.Domain.Shared.Project project;
             string? mediaPath;
+            RecordingImportRow.SavedImport? folderImport = null;
 #if DEBUG
             if (demo)
             {
@@ -341,6 +341,11 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
                 var opened = await App.Services.Projects.LoadAsync(fullPath, lifetime.Token);
                 project = opened.Project;
                 mediaPath = opened.ResolvedMediaPath;
+                if (folderImports.TryGetValue(fullPath, out var savedImport))
+                {
+                    folderImport = savedImport.ForOpen(opened);
+                    if (folderImport is null) folderImports.Remove(fullPath);
+                }
             }
             else
             {
@@ -387,15 +392,20 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 #endif
             ProjectPath = fullPath;
             ContentFrame.Content = incoming;
-            await incoming.OpenAsync(this, project, mediaPath, demo,
-                folderImport is { Preview: { } preview } ? (folderImport.OriginalContentKey, preview) : null, lifetime.Token);
+            var newVideoImport = !demo && (newImport || folderImport is not null);
+            await incoming.OpenAsync(this, project, mediaPath, demo, newVideoImport && project.Transcript is null,
+                folderImport is { Preview: { } preview } ? (folderImport.SourceKey, preview) : null, lifetime.Token);
 #if DEBUG
         OpenStage("opened");
 #endif
             Watch(previous, incoming);
             editor = incoming;
             installed = true;
-            if (folderImport is not null) folderImports.Remove(fullPath);
+            if (folderImport is not null)
+            {
+                folderImports.Remove(fullPath);
+                incoming.ViewModel.RestoreFolderImportRetakeReview(folderImport.Retakes);
+            }
             UpdateShell();
             _ = RefreshTakeAsync();
             if (previous is not null)
@@ -407,7 +417,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             {
                 try { await App.Services.RememberAsync(fullPath, lifetime.Token); }
                 catch (Exception exception) { ShowError(exception, "Recent projects"); }
-                if (newImport || folderImport is not null)
+                if (newVideoImport)
                 {
                     // Keep the cache under its limit after each import, once the new project's editor holds its lease (architecture §8.2).
                     App.Services.CacheUpkeep.Imported();

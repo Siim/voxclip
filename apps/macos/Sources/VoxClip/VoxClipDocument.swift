@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import SwiftUI
 import UniformTypeIdentifiers
 import Synchronization
@@ -14,6 +15,7 @@ extension UTType {
     private struct State {
         var project: Project
         var revision = 0
+        var openedDigest: SHA256.Digest?
         var mediaResolved = false
         var warnings: [String] = []
         /// A duplicate's source file name, which its title may still be (design §2).
@@ -75,6 +77,7 @@ extension UTType {
     let demo: Bool
     @MainActor weak var editorModel: EditorModel?
     public var project: Project { state.withLock { $0.project } }
+    var openedDigest: SHA256.Digest? { state.withLock { $0.openedDigest } }
 
     public override init() {
         demo = false
@@ -86,7 +89,7 @@ extension UTType {
     init(data: Data) throws {
         demo = false
         let (project, warnings) = try JSONProjectStore.decodeReportingWarnings(data)
-        state = Mutex(State(project: project, warnings: warnings))
+        state = Mutex(State(project: project, openedDigest: SHA256.hash(data: data), warnings: warnings))
         super.init()
     }
     public init(project: Project, demo: Bool = false) {
@@ -154,13 +157,15 @@ extension UTType {
         retainedVoiceLabFiles.formUnion(VoiceLabAssetRetention.references(in: self.project))
         retainedVoiceLabFiles.formUnion(VoiceLabAssetRetention.references(in: project))
         objectWillChange.send()
-        state.withLock { $0.project = project; $0.revision += 1 }
+        state.withLock { $0.project = project; $0.revision += 1; $0.openedDigest = nil }
     }
     override public func read(from data: Data, ofType typeName: String) throws {
         let (project, warnings) = try JSONProjectStore.decodeReportingWarnings(data)
+        let digest = SHA256.hash(data: data)
         let previousID = state.withLock { current -> String in
             let oldID = current.project.id
             current.project = project; current.revision += 1; current.warnings = warnings; current.mediaResolved = false
+            current.openedDigest = digest
             return oldID
         }
         Task { @MainActor [weak self] in

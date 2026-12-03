@@ -411,6 +411,22 @@ Each step calls `analyze` with its own input items, so `threshold` is recomputed
 
 Decoders differ slightly between AVFoundation and FFmpeg, so a fresh import of the same file can refine differently by one frame (10 ms) on the two platforms. Stored projects are unaffected.
 
+### 5.1a Spoken edit commands
+
+The local pass recognizes whole-word commands without regard to case: `cut this`, `cut that`, `cut this again`, `scratch that`, `let me redo that`, `start again`, `lõika see välja`, and `uuesti`. It ignores already cut words. A command needs a boundary on both sides. On the left, a sentence end, a pause of at least one second, a marked break such as `—` or `…` on the preceding word, or the start of the transcript qualifies. On the right, a sentence end, a pause of at least one second, the end of the transcript, or an immediate matching restart qualifies. A restart is a next sentence or fragment before another command that repeats at least two distinct content words from the preceding sentence or fragment, bounded by the previous sentence or command. Function words do not count. The pass proposes cutting the command and any matching abandoned attempt, returning source word IDs without modifying their timing or text.
+
+On Mac and Windows, the first confirmed transcript of a newly imported video adds the proposed IDs to `edits.cutWordIds` in one undoable edit, before the automatic Find Clips step. Standard Undo of that step leaves the new transcript in place. The inline row is "Cut 1 spoken “cut this” retake" or "Cut {n} spoken “cut this” retakes". **Keep** dismisses the review; **Undo** restores only cuts still tracked by the review and stays visible with a reason if it is unavailable. Once a word is restored, the review no longer tracks it, even if it is cut again. Claude does it all keeps the cuts without a row. There's no edit or row if no commands matched. Opening an existing project or replacing its transcript doesn't run the pass again.
+
+Choosing Claude does it all after transcription, including from Settings, keeps any pending retake cuts and dismisses the review before any Find Clips run. Opening a saved project with a pending review while Claude does it all is already selected does the same, without detecting retakes again.
+
+Folder imports saved without a transcript carry `extensions["voxclip.first-transcription"]`. The first successfully committed transcript clears that marker and runs the same retake pass, including after opening a Copy Only project. A cancelled or failed attempt does not consume it.
+
+Folder imports save the cuts and the pending review with each confirmed transcript, even if the recording is never opened. Reopening restores Keep/Undo from `extensions["voxclip.spoken-retakes"]` (`commandCount` and `cutWordIds`) without scanning again. The first editor to open that exact saved revision in the import session also offers the grouped standard Undo; that history does not survive reopening. Keep or review Undo clears the saved receipt. On Mac, a combined project uses each recording's final word IDs even when the primary recording changes.
+
+On Mac, Finder cannot open a recording or combined project while the folder importer is writing it. If Finder read an earlier revision before the combined project was finalized, VoxClip keeps the current editor open and asks to open the saved version again. The stale open does not consume the grouped Undo.
+
+The moments and planner prompts omit active cut words on both platforms, including the text used to rank moments across a folder on Mac. Harness `read_transcript` keeps the source words and their positions and reports them as `cut: true`. If the Mac sends an Apple Speech draft to Find Clips before confirmation, it uses the cuts detected on that draft without writing an edit. It maps the picked moments to the confirmed transcript and validates them with the confirmed cut IDs; a retry uses those IDs too. Windows waits for the confirmed transcript before sending to Find Clips.
+
 ### 5.2 cleanWords
 
 ```text

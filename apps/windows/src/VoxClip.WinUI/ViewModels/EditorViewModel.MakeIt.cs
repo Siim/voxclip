@@ -283,7 +283,7 @@ public sealed partial class EditorViewModel
     }
 
     internal ClipAutopilotRequest MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript transcript) =>
-        new(transcript, project.Edits, new ClipAutopilotMode.Series(null))
+        new(transcript, EditsForStoryTranscript(transcript), new ClipAutopilotMode.Series(null))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(),
             FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks()

@@ -45,6 +45,10 @@ public actor JSONProjectStore: ProjectStore {
     }
 
     public func save(_ project: Project, to url: URL) async throws {
+        _ = try await saveSnapshot(project, to: url)
+    }
+
+    public func saveSnapshot(_ project: Project, to url: URL) async throws -> Data {
         var snapshot = Self.cleanReferences(project).project
         if let resolved = try? await resolveSource(for: snapshot, projectURL: url) { snapshot.media.source.absolutePath = resolved.path }
         snapshot.modifiedAt = Date()
@@ -53,6 +57,7 @@ public actor JSONProjectStore: ProjectStore {
         let data = try Self.encode(snapshot)
         do { try AtomicJSON.write(data, to: url) }
         catch { throw VoxClipError.projectUnreadable("Could not save project; existing edits are safe") }
+        return data
     }
 
     public static func decode(_ data: Data) throws -> Project {
