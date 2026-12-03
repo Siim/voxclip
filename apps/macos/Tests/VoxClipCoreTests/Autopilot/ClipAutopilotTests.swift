@@ -77,7 +77,7 @@ import Testing
 
     @Test func promptFileFillsItsLimitsAndKeepsBothStagesInStep() throws {
         let prompt = try ClipAutopilotPrompt(shared: Self.shared())
-        #expect(prompt.promptVersion == 15)
+        #expect(prompt.promptVersion == 16)
         for system in [prompt.system, prompt.momentsSystem] {
             #expect(!system.contains("{") && !system.contains("}"))
             #expect(system.contains("Length: 20 to 45 seconds after cuts. Up to 60 s only when the idea cannot land in less"))
@@ -323,7 +323,7 @@ import Testing
                                                                  mode: .clip(0...29)), connector: stub, model: "fixture")
         let plan = try #require(result.plan)
         #expect(plan.rewrites.count == 1 && plan.cuts.count == 2)
-        #expect(result.promptVersion == 15 && result.promptSHA256.count == 64)
+        #expect(result.promptVersion == 16 && result.promptSHA256.count == 64)
         let sent = await stub.requests
         #expect(sent.count == 2)
         #expect(sent.allSatisfy { $0.effort == .xhigh && $0.feature == .clipAutopilot })
@@ -434,10 +434,12 @@ import Testing
         let url = root.appendingPathComponent(ClipAutopilotPrompt.path)
         let current = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "\r\n", with: "\n")
         let storyFirstRules = "\n- When the take has one through-line spread over minutes, the first clip is a story of its strongest beats, in the order that lands best. Bookend when the opening tension pays off later.\n- Prefer one strong story to five single stretches that each hold a fragment of it."
+        let pacingRule = "\n- For a story or showreel, the app tightens pauses of 0.4 s or longer inside each part, keeping 0.12 s. Honor the creator’s pause edits. Estimate the expected edited length from the kept words and the Pace line after tightening, not the recorded span."
         let version12 = current.components(separatedBy: "\n").filter { line in
             !line.hasPrefix("    \"takes\":") && !line.hasPrefix("  \"takeReason\":")
-        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 15", with: "\"promptVersion\": 12")
+        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 16", with: "\"promptVersion\": 12")
             .replacingOccurrences(of: storyFirstRules.replacingOccurrences(of: "\n", with: "\\n"), with: "")
+            .replacingOccurrences(of: pacingRule.replacingOccurrences(of: "\n", with: "\\n"), with: "")
         try version12.write(to: url, atomically: true, encoding: .utf8)
         let legacy = SharedResources(root: root)
         #expect(try ClipAutopilotPrompt(shared: legacy).sha256 == "e4389159e11d5b47d5d3dd553dea12bc85637f8a493248d904641c89ec3b8ab3")
@@ -450,6 +452,7 @@ import Testing
             let before = try await old.request(input, connector: .claudeCode)
             var after = try await new.request(input, connector: .claudeCode)
             after.system = after.system.replacingOccurrences(of: storyFirstRules, with: "")
+                .replacingOccurrences(of: pacingRule, with: "")
             #expect(before == after)
             #expect(try before.schema.aiEncoded() == after.schema.aiEncoded())
         }

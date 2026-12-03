@@ -19,6 +19,16 @@ import Testing
         return (fixture, project)
     }
 
+    @Test func storyPaceUsesTightenedSpeechTime() async throws {
+        let (fixture, project) = try Self.pacingFixture()
+        var input = ClipAutopilotRequest(transcript: try #require(project.transcript), edits: project.edits, mode: .clip(0...4))
+        input.selectedParts = [.init(startWord: 0, endWord: 3), .init(startWord: 4, endWord: 4)]
+        let service = ClipAutopilotService(runner: try ClipAutopilotTests.runner(), shared: try ClipAutopilotTests.shared())
+        let request = try await service.request(input, connector: .claudeCode)
+        let pace = try #require(fixture[ai: "wordsPerMinute"].aiDouble)
+        #expect(request.cachedBlock?.contains("Pace: about \(Int(pace)) words a minute") == true)
+    }
+
     static func fixture() throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/plan-v2-cases.json"))
     }
@@ -56,7 +66,11 @@ import Testing
     @Test func plannerOffersOrderedMomentParts() throws {
         let prompt = try ClipAutopilotPrompt(shared: ClipAutopilotTests.shared())
         let fields = prompt.momentsSchema[ai: "properties"][ai: "clips"][ai: "items"][ai: "properties"]
-        #expect(prompt.promptVersion == 15)
+        #expect(prompt.promptVersion == 16)
+        for system in [prompt.system, prompt.momentsSystem] {
+            #expect(system.contains("pauses of 0.4 s or longer inside each part, keeping 0.12 s"))
+            #expect(system.contains("the Pace line after tightening, not the recorded span"))
+        }
         #expect(fields[ai: "parts"][ai: "maxItems"].aiInt == 10)
         #expect(prompt.momentsSystem.contains("showreel"))
         #expect(prompt.momentsSystem.contains("Bookend when the opening tension pays off later."))

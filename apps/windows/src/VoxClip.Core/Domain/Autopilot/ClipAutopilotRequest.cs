@@ -198,7 +198,12 @@ public static partial class ClipAutopilotRequestBuilder
         var last = words[listed[^1]];
         var recorded = ranges.Sum(range => words[range.End].End - words[range.Start].Start);
         var seconds = request.IsSeries ? request.Transcript.DurationSeconds : ranges.Length == 1 ? last.End - first.Start : recorded;
-        var spoken = ranges.Select(range => SpokenTime(words, listed.Where(range.Contains).ToArray(), request.Edits.Corrections, uncutPauses, request.Edits.PauseKeepSeconds))
+        var overrides = request.Edits.Clips.FirstOrDefault(clip => clip.Id == request.Edits.ActiveClipId)?.PacingPauseCuts;
+        var pacing = ranges.Length > 1 ? StoryClips.PacingPauses(words).Where(pause => !request.Edits.CutPauseIds.Contains(pause.Id) &&
+            overrides?.GetValueOrDefault(pause.Id, true) != false).ToArray() : [];
+        var ratePauses = ranges.Length > 1 ? pauses.Where(pause => request.Edits.CutPauseIds.Contains(pause.Id)).ToArray() : uncutPauses;
+        var keepSeconds = ranges.Length > 1 ? request.Edits.PauseKeepSeconds * 2 : request.Edits.PauseKeepSeconds;
+        var spoken = ranges.Select(range => SpokenTime(words, listed.Where(range.Contains).ToArray(), request.Edits.Corrections, ratePauses, keepSeconds, pacing))
             .Aggregate((Words: 0, Seconds: 0.0), (total, part) => (total.Words + part.Words, total.Seconds + part.Seconds));
         var rate = spoken.Seconds > 0 ? spoken.Words / spoken.Seconds : 0;
         var limits = prompt.Limits;
@@ -330,7 +335,7 @@ public static partial class ClipAutopilotRequestBuilder
 
     /// <summary>The listed words that are not fillers, and the time they take once fillers and pauses are cut (ai.md §16.3).</summary>
     internal static (int Words, double Seconds) SpokenTime(IReadOnlyList<TimedWord> words, IReadOnlyList<int> listed, IReadOnlyDictionary<string, string> corrections,
-        IReadOnlyList<Pause> pauses, double keepSeconds)
+        IReadOnlyList<Pause> pauses, double keepSeconds, IReadOnlyList<Pause>? pacing = null)
     {
         if (listed.Count == 0) return (0, 0);
         var spoken = 0;
@@ -343,6 +348,8 @@ public static partial class ClipAutopilotRequestBuilder
         }
         foreach (var pause in pauses.Where(pause => pause.AfterIndex >= listed[0] && pause.AfterIndex < listed[^1]))
             seconds -= Math.Max(0, pause.End - pause.Start - keepSeconds);
+        foreach (var pause in (pacing ?? []).Where(pause => pause.AfterIndex >= listed[0] && pause.AfterIndex < listed[^1]))
+            seconds -= Math.Max(0, pause.Duration - StoryClips.PacingKeepSeconds);
         return (spoken, seconds);
     }
 
