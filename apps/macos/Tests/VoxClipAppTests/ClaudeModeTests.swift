@@ -135,6 +135,35 @@ private final class ClaudeCalls: Sendable {
         #expect(editor.project.edits.cutWordIds == cuts)
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [false, true])
+    func settingsKeepPendingSpokenRetakes(_ reopenedInClaudeMode: Bool) async throws {
+        _ = NSApplication.shared
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        let initialMode: ClipsMode = reopenedInClaudeMode ? .claude : .pick
+        #expect(app.set(ClipsMode.key, .string(initialMode.rawValue)))
+        let shared = try SharedResources.locate()
+        var saved = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        var transcript = try #require(saved.transcript)
+        transcript.words = spokenRetakeWords()
+        let cuts = ["w0", "w1", "w2", "w3", "w4"]
+        saved.transcript = transcript
+        saved.edits = ProjectEdits()
+        saved.edits.cutWordIds = cuts
+        saved.pendingSpokenRetakes = .init(commandCount: 1, cutWordIds: Set(cuts))
+
+        await app.shell.attachForTesting(VoxClipDocument(project: saved, demo: true), preview: DemoPreviewEngine())
+        let editor = try #require(app.activeEditor)
+        defer { editor.close() }
+        if !reopenedInClaudeMode {
+            try #require(editor.spokenRetakeReview != nil)
+            #expect(app.set(ClipsMode.key, .string(ClipsMode.claude.rawValue)))
+        }
+
+        #expect(editor.spokenRetakeReview == nil)
+        #expect(editor.project.pendingSpokenRetakes == nil)
+        #expect(editor.project.edits.cutWordIds == cuts)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false])
     func spokenRetakesApplyOnImportAndReviewUndoPreservesManualRecuts(_ imported: Bool) throws {
         _ = NSApplication.shared

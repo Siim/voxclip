@@ -712,6 +712,7 @@ enum SidebarItem: Hashable {
         outlineHasPendingHunk = { [weak model] words in model?.hasUnreviewedChange(inWords: words) ?? false }
         document = next
         editor = model
+        if model.claudeModeOn { model.keepSpokenRetakes() }
         selection = next.project.edits.activeClipId.map(SidebarItem.clip) ?? .fullTake
         syncTabs()
         if let windowController {

@@ -4614,6 +4614,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal KeepHarnessProp
 member VoxClip.App.ViewModels.EditorViewModel :: method internal KeepHarnessProposal(VoxClip.Core.Services.Project.HarnessProposal,string,string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset>&)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal KeepHarnessTimeline(VoxClip.Core.Services.Project.HarnessProposal,string,string,int,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset>&,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation>&,VoxClip.Core.Domain.Transcript.Transcript,System.Nullable`1<double>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal KeepSpokenRetakes()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal KeepSpokenRetakesInClaudeMode()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal LocateRecordingAsync(VoxClip.Core.Services.Project.IProjectStore,VoxClip.Core.Domain.Shared.MediaReference,string,string,string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal LocateSpokenRecording(VoxClip.Core.Domain.Shared.MediaReference,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeClipsOfParts(string)

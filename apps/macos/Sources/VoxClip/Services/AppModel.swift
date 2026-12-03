@@ -456,6 +456,7 @@ extension ProviderChoice {
         // A lower cache limit is enforced at once, in the background (architecture §8.2).
         let lowersCacheLimit = if key == "cache.limitGB", case .number(let limit) = value { limit < number(key, fallback: 5) } else { false }
         settings.values[key] = value
+        if key == ClipsMode.key, settings.clipsAutopilot.mode == .claude { activeEditor?.keepSpokenRetakes() }
         if key == "llm.cliPath.codex" {
             codexConnector = nil
             detectedConnectorStatus["codex"] = nil

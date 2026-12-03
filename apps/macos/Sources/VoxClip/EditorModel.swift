@@ -1036,6 +1036,7 @@ struct EditorRenderSnapshot {
     }
     func reloadFromDocument(previousProjectID: String) {
         spokenRetakeReview = document.isVersion ? nil : project.pendingSpokenRetakes
+        if claudeModeOn { keepSpokenRetakes() }
         resetTimelineEditor()
         motionCueEditing = nil
         musicPanel.reset()

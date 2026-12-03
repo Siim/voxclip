@@ -44,6 +44,35 @@ public sealed class SpokenRetakeReviewTests
         Assert.Equal(RetakeIds, editor.Project.Edits.CutWordIds);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SettingsKeepPendingSpokenRetakes(bool reopenedInClaudeMode)
+    {
+        var (project, transcript) = Take();
+        var saved = project with
+        {
+            Transcript = transcript,
+            Edits = project.Edits with { CutWordIds = RetakeIds },
+            PendingSpokenRetakes = new(1, RetakeIds)
+        };
+        var claude = new ClaudeModeTests.Claude { Settings = new(Mode: reopenedInClaudeMode ? ClipsMode.Claude : ClipsMode.Pick) };
+        var editor = new EditorViewModel(saved);
+        editor.ClaudeMode.Services = claude.Services(editor);
+        editor.KeepSpokenRetakesInClaudeMode();
+        if (!reopenedInClaudeMode)
+        {
+            Assert.True(editor.ShowsSpokenRetakeReview);
+            claude.Settings = claude.Settings with { Mode = ClipsMode.Claude };
+            editor.KeepSpokenRetakesInClaudeMode();
+        }
+
+        Assert.True(editor.ClaudeModeOn);
+        Assert.False(editor.ShowsSpokenRetakeReview);
+        Assert.Null(editor.Project.PendingSpokenRetakes);
+        Assert.Equal(RetakeIds, editor.Project.Edits.CutWordIds);
+    }
+
     [Fact]
     public void FirstTranscriptAppliesOnceAndKeepLeavesOneNormalUndoStep()
     {

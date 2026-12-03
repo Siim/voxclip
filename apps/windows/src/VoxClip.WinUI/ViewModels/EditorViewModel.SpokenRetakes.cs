@@ -72,6 +72,11 @@ public sealed partial class EditorViewModel
         Refresh();
     }
 
+    internal void KeepSpokenRetakesInClaudeMode()
+    {
+        if (ClaudeModeOn) KeepSpokenRetakes();
+    }
+
     internal void UndoSpokenRetakes()
     {
         if (spokenRetakeReview is { } review && CanUndoSpokenRetakes &&

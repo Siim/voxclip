@@ -227,6 +227,7 @@ public sealed partial class EditorPage : Page
         StartHarnessReview();
         InitializeShell();
         projectWrites.Mark(ViewModel.Project);
+        ViewModel.KeepSpokenRetakesInClaudeMode();
         UpdateAiTag();
         UpdateExport();
         ShowViewer(true);
@@ -529,6 +530,7 @@ public sealed partial class EditorPage : Page
     private void EditorSettingsChanged(object? sender, EventArgs args)
     {
         if (disposed || ViewModel.IsLeaving) return;
+        ViewModel.KeepSpokenRetakesInClaudeMode();
         if (ViewModel.SetVoiceLabLabelPosition(VoiceLabSettingsState.LabelPosition(App.Services.Settings.GetString("voiceLab.labelPosition"))))
             _ = RunAsync(UpdatePreviewAsync, "Preview label position");
         rewriteOpenRevision++;

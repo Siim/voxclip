@@ -417,7 +417,7 @@ The local pass recognizes whole-word commands without regard to case: `cut this`
 
 On Mac and Windows, the first confirmed transcript of a newly imported video adds the proposed IDs to `edits.cutWordIds` in one undoable edit, before the automatic Find Clips step. Standard Undo of that step leaves the new transcript in place. The inline row is "Cut 1 spoken “cut this” retake" or "Cut {n} spoken “cut this” retakes". **Keep** dismisses the review; **Undo** restores only cuts still tracked by the review and stays visible with a reason if it is unavailable. Once a word is restored, the review no longer tracks it, even if it is cut again. Claude does it all keeps the cuts without a row. There's no edit or row if no commands matched. Opening an existing project or replacing its transcript doesn't run the pass again.
 
-Choosing Claude does it all after transcription also accepts any pending retake review before starting Find Clips.
+Choosing Claude does it all after transcription, including from Settings, keeps any pending retake cuts and dismisses the review before any Find Clips run. Opening a saved project with a pending review while Claude does it all is already selected does the same, without detecting retakes again.
 
 Folder imports saved without a transcript carry `extensions["voxclip.first-transcription"]`. The first successfully committed transcript clears that marker and runs the same retake pass, including after opening a Copy Only project. A cancelled or failed attempt does not consume it.
 
