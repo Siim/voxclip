@@ -50,7 +50,7 @@ internal sealed partial class RewriteSession
         if (CanUndoTextFixes) Editor.Undo();
     }
 
-    private bool ApplyMixedTextFixes(RewriteReview review, SavedRewritePhraseWording[] typedWording)
+    private bool ApplyMixedTextFixes(RewriteReview review, SavedRewritePhraseWording[] typedWording, bool announce = true)
     {
         var beforeProject = Project;
         var count = TextFixCount;
@@ -72,7 +72,7 @@ internal sealed partial class RewriteSession
             }
             textFixApplication = new(beforeProject, before, after, count, ProposalRevision, Applied: true);
             Changed?.Invoke(this, EventArgs.Empty);
-            if (TextFixesHeadline is { } headline) Editor.Announce(headline);
+            if (announce && TextFixesHeadline is { } headline) Editor.Announce(headline);
             return true;
         }
         finally { applyingMixedTextFixes = false; }

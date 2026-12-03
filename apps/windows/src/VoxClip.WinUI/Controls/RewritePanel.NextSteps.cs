@@ -1,5 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Input;
@@ -125,15 +126,60 @@ internal sealed partial class RewritePanel
     private TextBlock disclosureText = new();
     private readonly TextBlock textFixesHeadline = Ui.Text("", "BodyStrongTextBlockStyle");
     private readonly HyperlinkButton undoTextFixes = new() { Content = "Undo" };
+    private readonly HyperlinkButton leaveNewWordsLink = new() { Content = "Leave Claude's new words out…" };
+    private readonly StackPanel leaveNewWordsQuestion = Ui.Stack(8);
+    private readonly TextBlock leaveNewWordsTitle = Ui.Text("", "BodyStrongTextBlockStyle");
+    private readonly TextBlock leaveNewWordsDetail = Ui.Text("");
+    private readonly Button keepWorkingOnNewWords;
+    private readonly Button confirmLeaveNewWords;
+
+    private void BuildLeaveNewWordsControls(StackPanel footer)
+    {
+        AutomationProperties.SetAutomationId(leaveNewWordsLink, "Rewrite.LeaveNewWords");
+        AutomationProperties.SetAutomationId(leaveNewWordsTitle, "Rewrite.LeaveNewWordsQuestion");
+        AutomationProperties.SetAutomationId(keepWorkingOnNewWords, "Rewrite.KeepWorkingOnNewWords");
+        AutomationProperties.SetAutomationId(confirmLeaveNewWords, "Rewrite.ConfirmLeaveNewWords");
+        leaveNewWordsTitle.TextWrapping = leaveNewWordsDetail.TextWrapping = TextWrapping.Wrap;
+        leaveNewWordsLink.Click += (_, _) =>
+        {
+            session.AskToLeaveNewWords();
+            if (session.LeaveNewWordsChoice is not { } choice) return;
+            keepWorkingOnNewWords.Focus(FocusState.Programmatic);
+            Ui.Announce(this, $"{choice.Title} {choice.Detail}", "rewrite", AutomationNotificationProcessing.ImportantMostRecent);
+        };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        actions.Children.Add(keepWorkingOnNewWords);
+        actions.Children.Add(confirmLeaveNewWords);
+        leaveNewWordsQuestion.Children.Add(leaveNewWordsTitle);
+        leaveNewWordsQuestion.Children.Add(leaveNewWordsDetail);
+        leaveNewWordsQuestion.Children.Add(actions);
+        footer.Children.Add(leaveNewWordsLink);
+        footer.Children.Add(leaveNewWordsQuestion);
+    }
+
+    private void DismissLeaveNewWords()
+    {
+        session.DismissLeaveNewWords();
+        leaveNewWordsLink.Focus(FocusState.Programmatic);
+    }
+
     private void RenderFooter()
     {
         var step = session.FooterStep;
+        var choice = session.LeaveNewWordsChoice;
+        leaveNewWordsLink.Visibility = session.CanLeaveNewWords ? Visibility.Visible : Visibility.Collapsed;
+        leaveNewWordsLink.IsEnabled = choice is null;
+        leaveNewWordsQuestion.Visibility = choice is null ? Visibility.Collapsed : Visibility.Visible;
+        leaveNewWordsTitle.Text = choice?.Title ?? "";
+        leaveNewWordsDetail.Text = choice?.Detail ?? "";
+        confirmLeaveNewWords.IsEnabled = session.CanConfirmLeaveNewWords;
+        ToolTipService.SetToolTip(confirmLeaveNewWords, confirmLeaveNewWords.IsEnabled ? null : "Text fixes can't be applied right now.");
         disclosureText.Text = session.DisclosureLine;
         var headline = session.TextFixesHeadline;
         textFixesHeadline.Text = headline ?? "";
         textFixesHeadline.Visibility = undoTextFixes.Visibility = headline is null ? Visibility.Collapsed : Visibility.Visible;
-        undoTextFixes.IsEnabled = session.CanUndoTextFixes;
-        ToolTipService.SetToolTip(undoTextFixes, undoTextFixes.IsEnabled ? null : "Undo the more recent edits first.");
+        undoTextFixes.IsEnabled = choice is null && session.CanUndoTextFixes;
+        ToolTipService.SetToolTip(undoTextFixes, undoTextFixes.IsEnabled ? null : "Finish the current step before undoing these text fixes.");
         if (proposalFooter.Child is StackPanel footer)
         {
             var noteIndex = footer.Children.IndexOf(acceptBlocker);
@@ -166,7 +212,7 @@ internal sealed partial class RewritePanel
         });
         apply.Style = step.Action is RewriteFooterAction.StopReask or RewriteFooterAction.StopAutoFix
             ? (Style)Application.Current.Resources["DefaultButtonStyle"] : (Style)Application.Current.Resources["AccentButtonStyle"];
-        apply.IsEnabled = step.Action switch
+        apply.IsEnabled = choice is null && step.Action switch
         {
             RewriteFooterAction.ApplyLocal or RewriteFooterAction.ApplyTextFixes => !session.Editor.Busy && !session.Editor.IsReadOnly && !session.Editor.IsLeaving,
             RewriteFooterAction.UseTakes => session.CanAcceptAll,

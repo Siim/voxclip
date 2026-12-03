@@ -272,6 +272,71 @@ public sealed class RewritePanelTests
         Assert.Equal("1 text fix applied. 1 phrase left: it needs your voice.", session.TextFixesHeadline);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LeavingNewWordsOutSavesTheClipDraftWithoutAnotherRequest(bool applyTextFixesFirst)
+    {
+        const string reply = "WORD10 word11 hit word13 word14 word15 packed word17 WORD18";
+        using var draft = new DraftFixture(reply);
+        draft.Editor.Select(10);
+        draft.Editor.Select(18, extend: true);
+        var scope = RewriteScope.Clip(draft.Editor.MakeClip()!);
+        var line = ScopeRewritePlan.Make(draft.Editor.Project, scope, "Fix mistakes", "en", Envelope()).Lines[0];
+        draft.Connector.Edits = new(new JsonObject { ["line"] = line.Label, ["text"] = reply, ["reason"] = "Clearer" });
+        var announcements = new List<string>();
+        draft.Editor.Announcement += (_, text) => announcements.Add(text);
+
+        using (var session = draft.Open(scope))
+        {
+            Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+            session.StopWordingFit();
+            if (applyTextFixesFirst) Assert.True(session.ApplyTextFixesOnly());
+
+            Assert.True(session.CanLeaveNewWords);
+            session.AskToLeaveNewWords();
+            var choice = Assert.IsType<RewriteLeaveNewWordsChoice>(session.LeaveNewWordsChoice);
+            Assert.Equal("Leave “hit” and “packed” out?", choice.Title);
+            Assert.Equal("You can bring them back from Rewrite on clip 1.", choice.Detail);
+            session.DismissLeaveNewWords();
+            Assert.Null(session.LeaveNewWordsChoice);
+            Assert.True(session.IsOpen);
+            Assert.Equal(applyTextFixesFirst ? 0 : 2, session.TextFixCount);
+            Assert.Equal(applyTextFixesFirst ? "WORD10" : "word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+
+            session.AskToLeaveNewWords();
+            Assert.True(session.ConfirmLeaveNewWords());
+            Assert.False(session.IsOpen);
+        }
+
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal("WORD18", draft.Editor.DisplayText(draft.Editor.Words[18]));
+        Assert.Equal("Left Claude's new words out. Bring them back from Rewrite on clip 1.", announcements.Last());
+        using var reopened = draft.Open(scope);
+        Assert.True(reopened.HasRestoredProposal);
+        Assert.Equal(0, reopened.TextFixCount);
+        Assert.Contains("hit", reopened.NewWords);
+        Assert.Contains("packed", reopened.NewWords);
+        Assert.Single(draft.Connector.Requests);
+        draft.Editor.Undo();
+        Assert.Equal("word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal("word18", draft.Editor.DisplayText(draft.Editor.Words[18]));
+    }
+
+    [Fact]
+    public async Task LeavingThreePhrasesOutNamesEachOneAndTheSelectionScope()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14 word15 packed word17 word18 word19 lifted word21 word22");
+        using var session = draft.Open(last: 22);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+
+        session.AskToLeaveNewWords();
+        var choice = Assert.IsType<RewriteLeaveNewWordsChoice>(session.LeaveNewWordsChoice);
+        Assert.Equal("Leave “hit”, “packed” and “lifted” out?", choice.Title);
+        Assert.Equal("You can bring them back from Rewrite on these words.", choice.Detail);
+    }
+
     private sealed class DraftFixture(string reply = "WORD10 word11 clearer words word14", TaskCompletionSource<RawCompletion>? pending = null) : IDisposable
     {
         private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("voxclip-rewrite-");

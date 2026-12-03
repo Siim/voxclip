@@ -22,6 +22,7 @@ internal enum RewriteFooterAction { None, ApplyLocal, UseTakes, ApplyTextFixes, 
 /// <summary>The footer always names the next step: a line, and the one primary action when there is one. <see cref="Phrase"/> is the
 /// phrase a per-phrase action acts on.</summary>
 internal sealed record RewriteFooterStep(string Line, string? Title, RewriteFooterAction Action, int Phrase = -1, bool KeepsPendingVoice = false);
+internal sealed record RewriteLeaveNewWordsChoice(string Title, string Detail);
 
 internal sealed partial class RewriteSession
 {
@@ -241,6 +242,46 @@ internal sealed partial class RewriteSession
         .Where((hunk, index) => hunk.Kind == VoiceLabDiffHunkKind.Voice && hunk.NewTokens.Count > 0
             && changeStates.GetValueOrDefault(index + 1) == TranscriptChangeState.Pending)
         .Select(hunk => ShortNewWords(hunk.NewTokens)).ToArray() ?? [];
+
+    private (RewriteLeaveNewWordsChoice Copy, string Review, int Revision)? leaveNewWordsQuestion;
+    private string LeaveNewWordsScope => requestedScope is { ClipId: null } ? "the full take" : ScopeDisplayName.ToLowerInvariant();
+
+    internal bool CanLeaveNewWords => IsOpen && !CloseAsked && !HoldsPaidWork && !AutoFix.Armed && !IsProposing && !IsGeneratingBatch
+        && !WordingIsLocked && !ScreeningVoice && ReaskingLine is null && (FooterStep.KeepsPendingVoice || TextFixesHeadline is not null);
+
+    internal RewriteLeaveNewWordsChoice? LeaveNewWordsChoice => leaveNewWordsQuestion is { } question
+        && question.Revision == ProposalRevision && CanLeaveNewWords && question.Review == ReviewIdentity ? question.Copy : null;
+
+    internal bool CanConfirmLeaveNewWords => LeaveNewWordsChoice is not null
+        && (TextFixCount == 0 || !Editor.Busy && !Editor.IsReadOnly && !Editor.IsLeaving);
+
+    internal void AskToLeaveNewWords()
+    {
+        if (!CanLeaveNewWords || PendingNewWords is not { Length: > 0 } phrases) return;
+        var names = phrases.Select(phrase => $"“{phrase}”").ToArray();
+        var list = names.Length == 1 ? names[0] : string.Join(", ", names[..^1]) + " and " + names[^1];
+        leaveNewWordsQuestion = (new($"Leave {list} out?", $"You can bring them back from Rewrite on {LeaveNewWordsScope}."), ReviewIdentity, ProposalRevision);
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal void DismissLeaveNewWords()
+    {
+        if (leaveNewWordsQuestion is null) return;
+        leaveNewWordsQuestion = null;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal bool ConfirmLeaveNewWords()
+    {
+        if (!CanConfirmLeaveNewWords) return false;
+        var scope = LeaveNewWordsScope;
+        if (TextFixCount > 0 && (takePlanReview is not { } review || !ApplyMixedTextFixes(review, DraftOwnWords(), announce: false))) return false;
+        leaveNewWordsQuestion = null;
+        PersistSavedProposal();
+        Dispose();
+        Editor.Announce($"Left Claude's new words out. Bring them back from Rewrite on {scope}.");
+        return true;
+    }
 
     private static string ShortNewWords(IReadOnlyList<string> tokens)
     {

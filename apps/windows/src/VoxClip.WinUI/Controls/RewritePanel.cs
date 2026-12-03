@@ -244,6 +244,13 @@ internal sealed partial class RewritePanel : Grid
         footerContent.Children.Add(acceptBlocker);
         footerContent.Children.Add(apply);
         apply.Click += async (_, _) => await ApplyFooterAsync();
+        keepWorkingOnNewWords = Ui.Button("Keep working", DismissLeaveNewWords, accent: true);
+        confirmLeaveNewWords = Ui.Button("Leave them out", () =>
+        {
+            ReturnFocusOnClose = true;
+            if (!session.ConfirmLeaveNewWords()) ReturnFocusOnClose = false;
+        });
+        BuildLeaveNewWordsControls(footerContent);
         proposalFooter.Child = footerContent;
         Themed(proposalFooter, Border.BorderBrushProperty, "VcLineDefaultBrush");
         Grid.SetRow(proposalFooter, 1); Children.Add(proposalFooter);
@@ -598,6 +605,14 @@ internal sealed partial class RewritePanel : Grid
     private async void Escape(object sender, KeyRoutedEventArgs args)
     {
         if (args.Handled || textFocus?.OwnsComposition == true) return;
+        if (session.LeaveNewWordsChoice is not null && (args.Key == VirtualKey.Escape ||
+            args.Key == VirtualKey.Enter && !InputState.Down(VirtualKey.Control) && !InputState.Down(VirtualKey.Menu) &&
+            !InputState.Down(VirtualKey.Shift) && !NativeReturnTarget(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject)))
+        {
+            args.Handled = true;
+            DismissLeaveNewWords();
+            return;
+        }
         if (args.Key == VirtualKey.Enter && !InputState.Down(VirtualKey.Control) && !InputState.Down(VirtualKey.Menu) &&
             !InputState.Down(VirtualKey.Shift) && apply.IsEnabled && apply.Visibility == Visibility.Visible &&
             session.FooterStep.Action is RewriteFooterAction.ApplyLocal or RewriteFooterAction.UseTakes or RewriteFooterAction.ApplyTextFixes or RewriteFooterAction.Done &&
