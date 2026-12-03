@@ -894,6 +894,7 @@ member VoxClip.App.Controls.RewritePanel :: field private changeSummary
 member VoxClip.App.Controls.RewritePanel :: field private changeVideo
 member VoxClip.App.Controls.RewritePanel :: field private chooseAnew
 member VoxClip.App.Controls.RewritePanel :: field private closeQuestion
+member VoxClip.App.Controls.RewritePanel :: field private confirmLeaveNewWords
 member VoxClip.App.Controls.RewritePanel :: field private confirmation
 member VoxClip.App.Controls.RewritePanel :: field private correctionOpen
 member VoxClip.App.Controls.RewritePanel :: field private discardPaidProposal
@@ -908,7 +909,12 @@ member VoxClip.App.Controls.RewritePanel :: field private generationBusy
 member VoxClip.App.Controls.RewritePanel :: field private generationError
 member VoxClip.App.Controls.RewritePanel :: field private generationProgress
 member VoxClip.App.Controls.RewritePanel :: field private instruction
+member VoxClip.App.Controls.RewritePanel :: field private keepWorkingOnNewWords
 member VoxClip.App.Controls.RewritePanel :: field private languageUnavailable
+member VoxClip.App.Controls.RewritePanel :: field private leaveNewWordsDetail
+member VoxClip.App.Controls.RewritePanel :: field private leaveNewWordsLink
+member VoxClip.App.Controls.RewritePanel :: field private leaveNewWordsQuestion
+member VoxClip.App.Controls.RewritePanel :: field private leaveNewWordsTitle
 member VoxClip.App.Controls.RewritePanel :: field private lengthBody
 member VoxClip.App.Controls.RewritePanel :: field private lengthCopy
 member VoxClip.App.Controls.RewritePanel :: field private localServer
@@ -968,7 +974,9 @@ member VoxClip.App.Controls.RewritePanel :: field private taskStatus
 member VoxClip.App.Controls.RewritePanel :: field private tellTheAi
 member VoxClip.App.Controls.RewritePanel :: field private tellTheAiRow
 member VoxClip.App.Controls.RewritePanel :: field private tellTheAiSend
+member VoxClip.App.Controls.RewritePanel :: field private textFixesHeadline
 member VoxClip.App.Controls.RewritePanel :: field private textFocus
+member VoxClip.App.Controls.RewritePanel :: field private undoTextFixes
 member VoxClip.App.Controls.RewritePanel :: field private updating
 member VoxClip.App.Controls.RewritePanel :: field private videoChoices
 member VoxClip.App.Controls.RewritePanel :: field private videoDetails
@@ -1020,6 +1028,7 @@ member VoxClip.App.Controls.RewritePanel :: method private AskForShorterAsync(in
 member VoxClip.App.Controls.RewritePanel :: method private AuthorizeVoiceAsync(System.Threading.CancellationToken)
 member VoxClip.App.Controls.RewritePanel :: method private BuildAutoFix()
 member VoxClip.App.Controls.RewritePanel :: method private BuildGeneration()
+member VoxClip.App.Controls.RewritePanel :: method private BuildLeaveNewWordsControls(Microsoft.UI.Xaml.Controls.StackPanel)
 member VoxClip.App.Controls.RewritePanel :: method private BuildMicrophone()
 member VoxClip.App.Controls.RewritePanel :: method private BuildNextSteps()
 member VoxClip.App.Controls.RewritePanel :: method private BuildOwnWords()
@@ -1031,6 +1040,7 @@ member VoxClip.App.Controls.RewritePanel :: method private Changed(object,System
 member VoxClip.App.Controls.RewritePanel :: method private Close()
 member VoxClip.App.Controls.RewritePanel :: method private ConfirmReaskAsync(string)
 member VoxClip.App.Controls.RewritePanel :: method private ConfirmVoiceActionAsync(object,string,System.Func`1<bool>,System.Threading.CancellationToken)
+member VoxClip.App.Controls.RewritePanel :: method private DismissLeaveNewWords()
 member VoxClip.App.Controls.RewritePanel :: method private EffectsChanged(object,System.EventArgs)
 member VoxClip.App.Controls.RewritePanel :: method private Escape(object,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
 member VoxClip.App.Controls.RewritePanel :: method private ExpressionButton(string,string)
@@ -4571,6 +4581,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal AskClaudeOnTime
 member VoxClip.App.ViewModels.EditorViewModel :: method internal BeginLeaving()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal BeginTimelineSeek(VoxClip.App.ViewModels.TimelineSeek)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal BeginUndoGroup(string)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal CanUndoTo(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal CancelShowCutsSeek()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal CaptureScrubRange()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal CaptureTimelineDrag(VoxClip.App.ViewModels.TimelineStory)
@@ -7416,19 +7427,21 @@ member VoxClip.App.ViewModels.RewriteFooterAction :: field public value__
 member VoxClip.App.ViewModels.RewriteFooterStep :: method private .ctor(VoxClip.App.ViewModels.RewriteFooterStep)
 member VoxClip.App.ViewModels.RewriteFooterStep :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.ViewModels.RewriteFooterStep :: method private get_EqualityContract()
-member VoxClip.App.ViewModels.RewriteFooterStep :: method public .ctor(string,string,VoxClip.App.ViewModels.RewriteFooterAction,int)
-member VoxClip.App.ViewModels.RewriteFooterStep :: method public Deconstruct(string&,string&,VoxClip.App.ViewModels.RewriteFooterAction&,int&)
+member VoxClip.App.ViewModels.RewriteFooterStep :: method public .ctor(string,string,VoxClip.App.ViewModels.RewriteFooterAction,int,bool)
+member VoxClip.App.ViewModels.RewriteFooterStep :: method public Deconstruct(string&,string&,VoxClip.App.ViewModels.RewriteFooterAction&,int&,bool&)
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public Equals(VoxClip.App.ViewModels.RewriteFooterStep)
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public Equals(object)
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public GetHashCode()
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public ToString()
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public get_Action()
+member VoxClip.App.ViewModels.RewriteFooterStep :: method public get_KeepsPendingVoice()
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public get_Line()
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public get_Phrase()
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public get_Title()
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public op_Equality(VoxClip.App.ViewModels.RewriteFooterStep,VoxClip.App.ViewModels.RewriteFooterStep)
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public op_Inequality(VoxClip.App.ViewModels.RewriteFooterStep,VoxClip.App.ViewModels.RewriteFooterStep)
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public set_Action(VoxClip.App.ViewModels.RewriteFooterAction)
+member VoxClip.App.ViewModels.RewriteFooterStep :: method public set_KeepsPendingVoice(bool)
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public set_Line(string)
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public set_Phrase(int)
 member VoxClip.App.ViewModels.RewriteFooterStep :: method public set_Title(string)
@@ -7729,6 +7742,21 @@ member VoxClip.App.ViewModels.RewriteHunkReview :: method public set_Ordinals(Sy
 member VoxClip.App.ViewModels.RewriteHunkReview :: method public set_PatchText(string)
 member VoxClip.App.ViewModels.RewriteHunkReview :: method public set_Refusal(string)
 member VoxClip.App.ViewModels.RewriteHunkReview :: method public set_Window(VoxClip.Core.Domain.VoiceLab.VoiceLabWindow)
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method private .ctor(VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice)
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method private get_EqualityContract()
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method public .ctor(string,string)
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method public Deconstruct(string&,string&)
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method public Equals(VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice)
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method public Equals(object)
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method public GetHashCode()
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method public ToString()
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method public get_Detail()
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method public get_Title()
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method public op_Equality(VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice,VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice)
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method public op_Inequality(VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice,VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice)
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method public set_Detail(string)
+member VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice :: method public set_Title(string)
 member VoxClip.App.ViewModels.RewriteMeasuredWording :: method internal get_AwaitingApproval()
 member VoxClip.App.ViewModels.RewriteMeasuredWording :: method internal get_Heading()
 member VoxClip.App.ViewModels.RewriteMeasuredWording :: method internal get_KeepOriginal()
@@ -8021,6 +8049,7 @@ member VoxClip.App.ViewModels.RewriteSession :: field private Changed
 member VoxClip.App.ViewModels.RewriteSession :: field private MaximumAskedPhrases
 member VoxClip.App.ViewModels.RewriteSession :: field private answeredInstruction
 member VoxClip.App.ViewModels.RewriteSession :: field private applyingBatch
+member VoxClip.App.ViewModels.RewriteSession :: field private applyingMixedTextFixes
 member VoxClip.App.ViewModels.RewriteSession :: field private audioTags
 member VoxClip.App.ViewModels.RewriteSession :: field private calibratedTakes
 member VoxClip.App.ViewModels.RewriteSession :: field private changeStates
@@ -8055,6 +8084,7 @@ member VoxClip.App.ViewModels.RewriteSession :: field private identityScope
 member VoxClip.App.ViewModels.RewriteSession :: field private journaledTakes
 member VoxClip.App.ViewModels.RewriteSession :: field private keyedIdentity
 member VoxClip.App.ViewModels.RewriteSession :: field private keyedProject
+member VoxClip.App.ViewModels.RewriteSession :: field private leaveNewWordsQuestion
 member VoxClip.App.ViewModels.RewriteSession :: field private lifetime
 member VoxClip.App.ViewModels.RewriteSession :: field private manualStep
 member VoxClip.App.ViewModels.RewriteSession :: field private measuredLease
@@ -8099,6 +8129,7 @@ member VoxClip.App.ViewModels.RewriteSession :: field private suppressProposalWr
 member VoxClip.App.ViewModels.RewriteSession :: field private synthesisModel
 member VoxClip.App.ViewModels.RewriteSession :: field private takePlanReview
 member VoxClip.App.ViewModels.RewriteSession :: field private takeWindowsMovedLine
+member VoxClip.App.ViewModels.RewriteSession :: field private textFixApplication
 member VoxClip.App.ViewModels.RewriteSession :: field private threads
 member VoxClip.App.ViewModels.RewriteSession :: field private videoMedia
 member VoxClip.App.ViewModels.RewriteSession :: field private videoVoiceLab
@@ -8128,6 +8159,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method internal ApplyWholeClip(b
 member VoxClip.App.ViewModels.RewriteSession :: method internal ApplyWordingFit(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.VoiceLab.VoiceLabFitUpdate>)
 member VoxClip.App.ViewModels.RewriteSession :: method internal ApproveMeasuredFitAsync()
 member VoxClip.App.ViewModels.RewriteSession :: method internal AskForLongerAsync()
+member VoxClip.App.ViewModels.RewriteSession :: method internal AskToLeaveNewWords()
 member VoxClip.App.ViewModels.RewriteSession :: method internal AutoFixAllowance(System.Nullable`1<System.Decimal>)
 member VoxClip.App.ViewModels.RewriteSession :: method internal AutoFixHistoryLine(int)
 member VoxClip.App.ViewModels.RewriteSession :: method internal BackToMyRecording()
@@ -8160,10 +8192,12 @@ member VoxClip.App.ViewModels.RewriteSession :: method internal ConfigureSavedPr
 member VoxClip.App.ViewModels.RewriteSession :: method internal ConfigureVideoVoice(VoxClip.App.ViewModels.VoiceLabSession,System.Func`1<string>)
 member VoxClip.App.ViewModels.RewriteSession :: method internal ConfigureWholeClip(System.Func`4<VoxClip.App.ViewModels.WholeClipSelection,VoxClip.Core.Domain.VoiceLab.WholeClipLipsync,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.App.ViewModels.WholeClipOffer>>,System.Func`3<string,string,System.Collections.Generic.IEnumerable`1<VoxClip.Media.VoiceLab.SavedWholeClipVoice>>,System.Action`1<string>,System.Func`5<VoxClip.Core.Domain.Shared.Project,string,bool,System.Threading.CancellationToken,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.RewriteSession :: method internal ConfirmCostAsync(VoxClip.Core.Domain.VoiceLab.VoiceLabPreparedAction,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<bool>>)
+member VoxClip.App.ViewModels.RewriteSession :: method internal ConfirmLeaveNewWords()
 member VoxClip.App.ViewModels.RewriteSession :: method internal ConfirmPaidReviewChangeAsync(VoxClip.App.ViewModels.RewritePaidReviewChange)
 member VoxClip.App.ViewModels.RewriteSession :: method internal CurrentWording(int)
 member VoxClip.App.ViewModels.RewriteSession :: method internal DiscardForAnotherProposal()
 member VoxClip.App.ViewModels.RewriteSession :: method internal DiscoverWindowsAsync()
+member VoxClip.App.ViewModels.RewriteSession :: method internal DismissLeaveNewWords()
 member VoxClip.App.ViewModels.RewriteSession :: method internal Dollars(System.Decimal)
 member VoxClip.App.ViewModels.RewriteSession :: method internal DroppedBridgeProblem(string,VoxClip.Core.Domain.VoiceLab.VoiceLabFitBridge,int)
 member VoxClip.App.ViewModels.RewriteSession :: method internal DurationTitle(VoxClip.Core.Domain.VoiceLab.VoiceLabVideoMode,int)
@@ -8285,6 +8319,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method internal TooManyPhrasesCo
 member VoxClip.App.ViewModels.RewriteSession :: method internal TriedWordings(int)
 member VoxClip.App.ViewModels.RewriteSession :: method internal UndoChange(int)
 member VoxClip.App.ViewModels.RewriteSession :: method internal UndoKeepOriginal(int)
+member VoxClip.App.ViewModels.RewriteSession :: method internal UndoTextFixes()
 member VoxClip.App.ViewModels.RewriteSession :: method internal UndoThreadChange()
 member VoxClip.App.ViewModels.RewriteSession :: method internal UnplaceableReason(VoxClip.Core.Domain.VoiceLab.VoiceLabGeometryException)
 member VoxClip.App.ViewModels.RewriteSession :: method internal UnusableNote(int)
@@ -8305,10 +8340,13 @@ member VoxClip.App.ViewModels.RewriteSession :: method internal get_AutoFixWork(
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_BlockedUseLine()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_BlockedVoiceHunks()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_CanAcceptAll()
+member VoxClip.App.ViewModels.RewriteSession :: method internal get_CanConfirmLeaveNewWords()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_CanDiscardPaidProposal()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_CanGenerateAll()
+member VoxClip.App.ViewModels.RewriteSession :: method internal get_CanLeaveNewWords()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_CanPropose()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_CanRestoreWholeClip()
+member VoxClip.App.ViewModels.RewriteSession :: method internal get_CanUndoTextFixes()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_ChangeStates()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_CloseAsked()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_Collision()
@@ -8357,6 +8395,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method internal get_KeepFixingTi
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_KeptWholeClip()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_LastReask()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_LearnedFromThisVideo()
+member VoxClip.App.ViewModels.RewriteSession :: method internal get_LeaveNewWordsChoice()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_LeftOutPhrases()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_LocalAction()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_Log()
@@ -8415,6 +8454,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method internal get_StuckOrdinal
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_TakeSendLine()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_TakeWindowsMoved()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_TextFixCount()
+member VoxClip.App.ViewModels.RewriteSession :: method internal get_TextFixesHeadline()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_Thread()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_ThreadBackend()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_ThreadDisplay()
@@ -8467,6 +8507,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method private AdvanceFocus(int)
 member VoxClip.App.ViewModels.RewriteSession :: method private AiChips()
 member VoxClip.App.ViewModels.RewriteSession :: method private AiChips(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.VoiceLab.VoiceLabFitTried>)
 member VoxClip.App.ViewModels.RewriteSession :: method private Announce(string)
+member VoxClip.App.ViewModels.RewriteSession :: method private ApplyMixedTextFixes(VoxClip.App.ViewModels.RewriteReview,VoxClip.Core.Services.VoiceLab.SavedRewritePhraseWording[],bool)
 member VoxClip.App.ViewModels.RewriteSession :: method private ApplyPendingExpressions()
 member VoxClip.App.ViewModels.RewriteSession :: method private ApplyRememberedBlock(VoxClip.App.ViewModels.RewriteGeneration,VoxClip.App.ViewModels.RewriteHunkReview)
 member VoxClip.App.ViewModels.RewriteSession :: method private ApplyReviewedWindowsAsync()
@@ -8499,6 +8540,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method private EndsSentence(stri
 member VoxClip.App.ViewModels.RewriteSession :: method private ExpressionBlocker()
 member VoxClip.App.ViewModels.RewriteSession :: method private FinishApplyingDraft(VoxClip.Core.Services.VoiceLab.SavedRewritePhraseWording[],System.Collections.Generic.IReadOnlySet`1<int>)
 member VoxClip.App.ViewModels.RewriteSession :: method private FitCandidates()
+member VoxClip.App.ViewModels.RewriteSession :: method private FollowMixedTextFixHistory(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.RewriteSession :: method private FollowTakeWindows(bool)
 member VoxClip.App.ViewModels.RewriteSession :: method private ForgetDraft()
 member VoxClip.App.ViewModels.RewriteSession :: method private ForgetThread(int)
@@ -8525,18 +8567,21 @@ member VoxClip.App.ViewModels.RewriteSession :: method private PreferVideoVoice(
 member VoxClip.App.ViewModels.RewriteSession :: method private PrepareShorterFeedbackAsync(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.VoiceLab.VoiceRewriteTimingFeedback>)
 member VoxClip.App.ViewModels.RewriteSession :: method private PriceTakeTitle(int)
 member VoxClip.App.ViewModels.RewriteSession :: method private ProjectRateSamples(string)
+member VoxClip.App.ViewModels.RewriteSession :: method private RebaseRemainingVoiceDraft(VoxClip.Core.Domain.Shared.Project,System.ValueTuple`2<VoxClip.Core.Services.VoiceLab.SavedRewriteChange,int>[],VoxClip.Core.Services.VoiceLab.SavedRewritePhraseWording[],System.Guid)
 member VoxClip.App.ViewModels.RewriteSession :: method private ReceiveThread(VoxClip.Core.Domain.VoiceLab.RewriteFollowupReply,string,VoxClip.Core.Domain.VoiceLab.RewriteFollowupKind,VoxClip.App.ViewModels.RewriteThreadKey,bool)
 member VoxClip.App.ViewModels.RewriteSession :: method private ReconcileGenerationWindows(bool)
 member VoxClip.App.ViewModels.RewriteSession :: method private RecordCalibration()
 member VoxClip.App.ViewModels.RewriteSession :: method private RefreshReview(bool)
 member VoxClip.App.ViewModels.RewriteSession :: method private Refuse(int,VoxClip.Core.Domain.VoiceLab.VoiceLabFitTried)
+member VoxClip.App.ViewModels.RewriteSession :: method private RemainingVoiceChanges(VoxClip.App.ViewModels.RewriteReview,System.Collections.Generic.IReadOnlySet`1<int>)
 member VoxClip.App.ViewModels.RewriteSession :: method private RememberBlocked()
 member VoxClip.App.ViewModels.RewriteSession :: method private ResetScopeInputs(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.RewriteSession :: method private ResetThreads()
 member VoxClip.App.ViewModels.RewriteSession :: method private ResetWordingFit()
 member VoxClip.App.ViewModels.RewriteSession :: method private ResetWordings()
 member VoxClip.App.ViewModels.RewriteSession :: method private ResolverOwns(int)
-member VoxClip.App.ViewModels.RewriteSession :: method private RestoreProposal(VoxClip.Core.Services.VoiceLab.SavedRewriteProposal)
+member VoxClip.App.ViewModels.RewriteSession :: method private RestoreMixedDraft(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Services.VoiceLab.SavedRewriteProposal)
+member VoxClip.App.ViewModels.RewriteSession :: method private RestoreProposal(VoxClip.Core.Services.VoiceLab.SavedRewriteProposal,bool)
 member VoxClip.App.ViewModels.RewriteSession :: method private RetireGenerationWindows(bool)
 member VoxClip.App.ViewModels.RewriteSession :: method private ReviewAudioTags()
 member VoxClip.App.ViewModels.RewriteSession :: method private RewordClearerAsync(int)
@@ -8558,6 +8603,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method private SentenceRecoveryC
 member VoxClip.App.ViewModels.RewriteSession :: method private SetExpressions(int,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.VoiceLab.VoiceLabAudioTag>)
 member VoxClip.App.ViewModels.RewriteSession :: method private SetPhraseExpressions(int,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.VoiceLab.VoiceLabAudioTag>)
 member VoxClip.App.ViewModels.RewriteSession :: method private SettleUnusable(int,System.Collections.Generic.HashSet`1<int>)
+member VoxClip.App.ViewModels.RewriteSession :: method private ShortNewWords(System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.App.ViewModels.RewriteSession :: method private Span(VoxClip.Core.Domain.VoiceLab.VoiceLabDiffHunk)
 member VoxClip.App.ViewModels.RewriteSession :: method private SpeakingRate()
 member VoxClip.App.ViewModels.RewriteSession :: method private StartVideoVoiceAsync()
@@ -8575,10 +8621,13 @@ member VoxClip.App.ViewModels.RewriteSession :: method private WholeClipRawEdgeB
 member VoxClip.App.ViewModels.RewriteSession :: method private WidenToSentenceAsync(int)
 member VoxClip.App.ViewModels.RewriteSession :: method private WorkWholeClipAsync(System.Func`3<System.IProgress`1<string>,System.Threading.CancellationToken,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.RewriteSession :: method private get_BillingCurrent()
+member VoxClip.App.ViewModels.RewriteSession :: method private get_CurrentTextFixApplication()
 member VoxClip.App.ViewModels.RewriteSession :: method private get_HasSessionTakes()
 member VoxClip.App.ViewModels.RewriteSession :: method private get_IncludedWindows()
 member VoxClip.App.ViewModels.RewriteSession :: method private get_Language()
+member VoxClip.App.ViewModels.RewriteSession :: method private get_LeaveNewWordsScope()
 member VoxClip.App.ViewModels.RewriteSession :: method private get_OffersVideoVoiceHere()
+member VoxClip.App.ViewModels.RewriteSession :: method private get_PendingNewWords()
 member VoxClip.App.ViewModels.RewriteSession :: method private get_ProposalTitle()
 member VoxClip.App.ViewModels.RewriteSession :: method private get_RestoredTakesPending()
 member VoxClip.App.ViewModels.RewriteSession :: method private get_ScopeDisplayName()
@@ -8632,6 +8681,29 @@ member VoxClip.App.ViewModels.RewriteSession :: method private set_WordingFitRun
 member VoxClip.App.ViewModels.RewriteSession :: method private set_WordingFitStopped(bool)
 member VoxClip.App.ViewModels.RewriteSession :: method private set_WordingFitWork(System.Threading.Tasks.Task)
 member VoxClip.App.ViewModels.RewriteSession :: method public Dispose()
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method private .ctor(VoxClip.App.ViewModels.RewriteSession+TextFixApplication)
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method private get_EqualityContract()
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public .ctor(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Services.VoiceLab.SavedRewriteProposal,VoxClip.Core.Services.VoiceLab.SavedRewriteProposal,int,int,bool)
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public Deconstruct(VoxClip.Core.Domain.Shared.Project&,VoxClip.Core.Services.VoiceLab.SavedRewriteProposal&,VoxClip.Core.Services.VoiceLab.SavedRewriteProposal&,int&,int&,bool&)
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public Equals(VoxClip.App.ViewModels.RewriteSession+TextFixApplication)
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public Equals(object)
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public GetHashCode()
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public ToString()
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public get_After()
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public get_Applied()
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public get_Before()
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public get_BeforeProject()
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public get_Count()
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public get_Revision()
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public op_Equality(VoxClip.App.ViewModels.RewriteSession+TextFixApplication,VoxClip.App.ViewModels.RewriteSession+TextFixApplication)
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public op_Inequality(VoxClip.App.ViewModels.RewriteSession+TextFixApplication,VoxClip.App.ViewModels.RewriteSession+TextFixApplication)
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public set_After(VoxClip.Core.Services.VoiceLab.SavedRewriteProposal)
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public set_Applied(bool)
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public set_Before(VoxClip.Core.Services.VoiceLab.SavedRewriteProposal)
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public set_BeforeProject(VoxClip.Core.Domain.Shared.Project)
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public set_Count(int)
+member VoxClip.App.ViewModels.RewriteSession+TextFixApplication :: method public set_Revision(int)
 member VoxClip.App.ViewModels.RewriteSourceDecoder :: method public .ctor(object,nint)
 member VoxClip.App.ViewModels.RewriteSourceDecoder :: method public BeginInvoke(string,long,int,VoxClip.Core.Domain.VoiceLab.VoiceLabWindow,System.Nullable`1<double>,System.Nullable`1<double>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Threading.CancellationToken,System.AsyncCallback,object)
 member VoxClip.App.ViewModels.RewriteSourceDecoder :: method public EndInvoke(System.IAsyncResult)
@@ -11470,6 +11542,7 @@ type VoxClip.App.ViewModels.RewriteGenerationChoices
 type VoxClip.App.ViewModels.RewriteGenerationException
 type VoxClip.App.ViewModels.RewriteGenerationPhase
 type VoxClip.App.ViewModels.RewriteHunkReview
+type VoxClip.App.ViewModels.RewriteLeaveNewWordsChoice
 type VoxClip.App.ViewModels.RewriteMeasuredWording
 type VoxClip.App.ViewModels.RewriteNextStepCard
 type VoxClip.App.ViewModels.RewriteOpening
@@ -11485,6 +11558,7 @@ type VoxClip.App.ViewModels.RewriteReaskReply
 type VoxClip.App.ViewModels.RewriteReview
 type VoxClip.App.ViewModels.RewriteSentenceReview
 type VoxClip.App.ViewModels.RewriteSession
+type VoxClip.App.ViewModels.RewriteSession+TextFixApplication
 type VoxClip.App.ViewModels.RewriteSourceDecoder
 type VoxClip.App.ViewModels.RewriteSourceReader
 type VoxClip.App.ViewModels.RewriteSourceRequest
