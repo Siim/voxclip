@@ -148,7 +148,9 @@ internal sealed partial class AgentChatViewModel
     {
         if (item.Type == TimelineItemType.Clip) return new(AgentContextKind.Clip, item.Value);
         if (item.Type == TimelineItemType.Part)
-            return project().Edits.Clips.SelectMany(clip => Parts(clip.Id, clip.Parts)).FirstOrDefault(part => part.Id == item.Value).Context;
+            return project().Edits.Clips.FirstOrDefault(clip => clip.Id == clipId) is { } owner
+                ? Parts(owner.Id, owner.Parts).FirstOrDefault(part => part.Id == item.Value).Context
+                : null;
         return new(AgentContextKind.LaneItem, clipId, ItemId: item.Value,
             ItemKind: item.Type == TimelineItemType.ContextDemo ? "context demo" : item.Type.ToString().ToLowerInvariant());
     }

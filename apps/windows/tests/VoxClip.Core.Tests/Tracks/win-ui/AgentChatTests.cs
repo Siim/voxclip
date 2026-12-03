@@ -396,6 +396,24 @@ public sealed class AgentChatTests
         }
     }
 
+    [Fact]
+    public void ChatPartAttachmentUsesTheOwningClip()
+    {
+        var basis = TimelineBasis("story");
+        var first = Assert.Single(basis.Edits.Clips);
+        var parts = first.Parts!;
+        first = first with { Parts = [parts[0] with { Id = "part-1" }, parts[1] with { Id = "part-2" }] };
+        var second = first with { Id = "second-clip", Parts = [parts[1] with { Id = "part-1" }, parts[0] with { Id = "part-2" }] };
+        var project = basis with { Edits = basis.Edits with { Clips = [first, second], ActiveClipId = second.Id } };
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+
+        var selection = new TimelineItemId(TimelineItemType.Part, "part-1");
+        var attached = Assert.IsType<AgentContext>(chat.ContextFor(selection, second.Id));
+        Assert.Equal(second.Id, attached.ClipId);
+        Assert.Equal(parts[1].StartWordId, attached.StartWordId);
+        Assert.Null(chat.ContextFor(selection, null));
+    }
+
     private static Project TimelineBasis(string name) => ProjectSerialization.Deserialize(JsonNode.Parse(
         FixtureLoader.ReadText("fixtures/timeline-edits/edit-cases.json"))!["bases"]![name]!.ToJsonString());
 
