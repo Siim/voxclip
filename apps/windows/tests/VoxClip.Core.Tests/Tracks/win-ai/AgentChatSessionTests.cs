@@ -3,6 +3,7 @@ using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Project;
 using VoxClip.Tests.Support;
 using Xunit;
 
@@ -117,6 +118,55 @@ public sealed class AgentChatSessionTests
         {
             Assert.False(step.Ok);
             Assert.Contains("stale: the words changed", step.Digest);
+        }
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(3)]
+    [InlineData(8)]
+    public async Task GuardsLaterProposalAfterReadingFrames(int? editedWord)
+    {
+        JsonObject ProposalFor(string title, int start, int end) => TimelineCall(new()
+        {
+            ["newClip"] = new JsonObject { ["title"] = title, ["kind"] = "stretch" },
+            ["parts"] = new JsonArray(new JsonObject { ["startWord"] = start, ["endWord"] = end }),
+            ["reason"] = "Use this part."
+        });
+        var frames = new JsonObject { ["tool"] = "read_frames", ["args"] = new JsonObject { ["times"] = new JsonArray(0.2) } };
+        var connector = new ScriptedConnector([Reply("Here are the cuts.", true,
+            ProposalFor("First cut", 0, 2), frames, ProposalFor("Second cut", 3, 7))]);
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/story-clips/story-project.voxclip"));
+        var source = new FileInfo(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "media", "counter-1080p.mp4"));
+        var key = await new ProjectStore().ComputeContentKeyAsync(source.FullName, null, Cancellation);
+        project = project with { Media = project.Media with { Source = project.Media.Source with
+            { AbsolutePath = source.FullName, SizeBytes = source.Length, ContentKey = key } } };
+        AgentChatSession session = null!;
+        session = new(project, FixtureLoader.SharedRoot, connector, "fixture", decodeFrames: (_, _, _) =>
+        {
+            if (editedWord is int index)
+            {
+                var updated = session.Project;
+                var transcript = updated.Transcript!;
+                var words = transcript.Words.ToArray();
+                words[index] = words[index] with { Text = "edited outside chat" };
+                session.UpdateProject(updated with { Transcript = transcript with { Words = words } });
+            }
+            return [];
+        });
+        await session.SendAsync(new("Make two cuts", []), Cancellation);
+
+        var steps = session.Project.AgentThread!.Turns.Last().Steps;
+        Assert.Equal(3, steps.Count);
+        Assert.True(steps[0].Ok, steps[0].Digest);
+        Assert.True(steps[1].Ok, steps[1].Digest);
+        Assert.Contains(session.Project.Edits.Clips, clip => clip.Title == "First cut");
+        Assert.True(steps[2].Ok == (editedWord is null), steps[2].Digest);
+        Assert.Equal(editedWord is null, session.Project.Edits.Clips.Any(clip => clip.Title == "Second cut"));
+        if (editedWord is int changed)
+        {
+            Assert.Contains("stale: the words changed", steps[2].Digest);
+            Assert.Equal("edited outside chat", session.Project.Transcript!.Words[changed].Text);
         }
     }
 

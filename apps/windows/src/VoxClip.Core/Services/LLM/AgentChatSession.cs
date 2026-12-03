@@ -208,7 +208,7 @@ public sealed partial class AgentChatSession
                 foreach (var addition in steering) run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
                 steering.Clear();
                 SetStatus(new SessionStatus.Running(run.Turn.Summary, index + 1));
-                var snapshot = Project;
+                var expectedProposalInputs = Project;
                 var request = await MakeRequestAsync(run, ct);
                 if (stopping || ct.IsCancellationRequested) break;
                 AgentChatReply reply;
@@ -230,11 +230,10 @@ public sealed partial class AgentChatSession
                 run.Feedback = null;
                 run.Turn = run.Turn with { Summary = reply.Say };
                 if (!reply.Done) SetStatus(new SessionStatus.Running(reply.Say, index));
-                var stale = !ProposalInputsMatch(snapshot, Project);
                 foreach (var call in reply.Calls)
                 {
                     if (stopping || ct.IsCancellationRequested) break;
-                    await PerformAsync(call, run, stale, ct);
+                    expectedProposalInputs = await PerformAsync(call, run, expectedProposalInputs, ct) ?? expectedProposalInputs;
                 }
                 if (stopping || ct.IsCancellationRequested) break;
                 if (reply.Question is { } question && !run.Asked && Mode != AgentMode.Claude)

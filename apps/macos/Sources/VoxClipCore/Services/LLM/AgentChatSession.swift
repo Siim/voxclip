@@ -188,7 +188,7 @@ import Foundation
                 steering.removeAll()
                 let activeStep = index + 1
                 setStatus(.running(run.turn.summary, step: activeStep))
-                let requestSnapshot = project
+                var expectedProposalInputs = project
                 let request = await makeRequest(run)
                 guard !stopping, !Task.isCancelled else { break }
                 let reply: AgentChatReply
@@ -208,10 +208,11 @@ import Foundation
                 run.feedback = nil
                 run.turn.summary = reply.say
                 if !reply.done { setStatus(.running(reply.say, step: activeStep)) }
-                let stale = !Self.proposalInputsMatch(requestSnapshot, project)
                 for call in reply.calls {
                     if stopping || Task.isCancelled { break }
-                    try await perform(call, run: &run, stale: stale)
+                    if let applied = try await perform(call, run: &run, expectedProposalInputs: expectedProposalInputs) {
+                        expectedProposalInputs = applied
+                    }
                 }
                 if stopping || Task.isCancelled { break }
                 if let question = reply.question, !run.asked, mode != .claude {
