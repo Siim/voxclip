@@ -308,8 +308,14 @@ public sealed partial class EditorPage
                 ShowChatMusic();
                 await music.ReviewChatOfferAsync(offer, chat);
                 break;
-            case AgentOfferKind.MakeItPostable:
-                MakeItPostable(clip);
+            case AgentOfferKind.MakeItPostable when ShellReady && agentChat is { } postable &&
+                decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var approved):
+                var ledger = ViewModel.ClaudeMode.Budget;
+                await postable.PurchaseOfferAsync(offer, approved, token =>
+                {
+                    Tabs.PinActive();
+                    return ViewModel.BuyMakeItPostableAsync(clip, approved, token);
+                }, ct, ledger is null ? null : ledger.Charge);
                 break;
             case AgentOfferKind.Illustration:
                 await ApplyChatIllustrationAsync(offer, clip, ct);

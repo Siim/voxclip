@@ -167,6 +167,7 @@ public sealed partial class EditorViewModel
         if (!ClaudeMode.Armed || MakeIt.Active is not null) return;
         var settings = ClipsAutopilot;
         var budget = new MakeItBudget(settings.CapUsd);
+        budget.Charge(AgentOffers.Spent(project));
         // The card follows the pool from the first ask: a plan that is ready at once may reach the cap before the run returns.
         budget.Changed += (_, _) => MakeItNotify();
         ClaudeMode.Found = fallbackClipIds?.Count ?? story?.Count ?? SuggestedClips.Count;

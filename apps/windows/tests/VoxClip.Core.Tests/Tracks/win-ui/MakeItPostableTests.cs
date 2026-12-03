@@ -244,6 +244,32 @@ public sealed class MakeItPostableTests
     }
 
     [Fact]
+    public async Task ChatPostableUsesTheOfferCeilingAndSettlesOnlyActualSpend()
+    {
+        var editor = Editor();
+        var stub = new Stub { VoiceReady = true, Voice = request => request.Budget < 0.02m
+            ? new(new MakeItRewriteResult.OverCap(0.02m)) : new(new MakeItRewriteResult.Voiced(["stored-take"]), 0.02m) };
+        stub.Series = _ => new([Plan() with { Rewrites = [new(20, 21, "much clearer", "a stumble"), new(30, 31, "far brighter", "a stumble")] }], [], []);
+        editor.MakeIt.Services = stub.Services();
+        var offer = new AgentOffer("offer", AgentOfferKind.MakeItPostable, "Make it postable", "0.03", AgentOfferState.Offered, Target: "c1");
+        var turn = new AgentTurn("turn", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Edit this", []),
+            "claude-code", "fixture", "Offered a run", [], AgentTurnState.Pending, [], [offer], []);
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
+        var video = new MakeItBudget(0.05m);
+        video.Charge(0.02m);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (video.Remaining, video.Cap));
+
+        Assert.True(await chat.PurchaseOfferAsync(offer, 0.03m, token => editor.BuyMakeItPostableAsync("c1", 0.03m, token),
+            TestContext.Current.CancellationToken, video.Charge));
+
+        Assert.Equal([0.03m, 0.01m], stub.Voiced.Select(request => request.Budget).ToArray());
+        Assert.Equal(0.01m, video.Remaining);
+        Assert.Null(video.Needed);
+        Assert.Equal(0.02m, AgentOffers.Spent(editor.Project));
+        Assert.Equal("stored-take", Assert.Single(Assert.Single(editor.Project.AgentThread!.Turns).Offers).AssetId);
+    }
+
+    [Fact]
     public async Task AVoiceStepPastTheCapKeepsTheWordsAndSaysWhy()
     {
         var editor = Editor();

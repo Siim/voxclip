@@ -11,6 +11,7 @@ internal sealed partial class RewriteSession
     private decimal chatVoiceSpend;
     internal bool HasChatOffer => chatOffer is not null;
     internal bool ChatOfferApproved { get; private set; }
+    internal Action<string?, decimal>? PostablePurchaseSaved { get; set; }
     internal void ConfigureChatOffer(AgentOffer offer, AgentChatViewModel chat) => chatOffer = (offer, chat);
 
     internal void RecordChatVoiceCharge(string? asset, decimal amount)

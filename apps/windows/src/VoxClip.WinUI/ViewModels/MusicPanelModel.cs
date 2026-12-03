@@ -155,7 +155,8 @@ public sealed class MusicPanelModel(EditorViewModel editor)
 
     /// <summary>Use: stores the track in the project's music folder and sets it under the open clip (or the full video) as one undo
     /// step. A generated candidate is made first; its priced button is the approval and a failure is never retried.</summary>
-    public Task UseAsync(MusicCandidate candidate, double? gainDb = null, string? forClipId = null, ClipPlanMusicShape? timelineShape = null)
+    public Task UseAsync(MusicCandidate candidate, double? gainDb = null, string? forClipId = null, ClipPlanMusicShape? timelineShape = null,
+        Action<AgentOffers.Receipt>? purchaseSaved = null)
     {
         if (editor.IsReadOnly || Services is not { } services || (Phase == MusicPanelPhase.Using && UsingId == candidate.Id)) return Task.CompletedTask;
         StopAudition();
@@ -191,6 +192,8 @@ public sealed class MusicPanelModel(EditorViewModel editor)
                 var data = candidate.Source == MusicSource.File && candidate.Audio is { } path
                     ? await File.ReadAllBytesAsync(path, token) : await services.Fetch(candidate, token);
                 stored = MusicAssetStore.Store(data, candidate.Title, candidate.FileExtension, projectId, services.DataRoot);
+                if (candidate.NeedsGeneration && candidate.Estimate?.Usd is { } amount && purchaseSaved is not null)
+                    purchaseSaved(new(MusicAssetStore.Id(stored.Value.Sha256), amount));
             }
             if (stored is not { } saved) return;
             var seconds = await services.Duration(saved.Path, token);

@@ -345,8 +345,15 @@ public sealed partial class EditorPage
             return new(new MakeItRewriteResult.NeedsYou("Allow ElevenLabs in Rewrite to voice this fix. Nothing was sent."));
         if (rewrite is { IsOpen: true, HoldsPaidWork: true })
             return new(new MakeItRewriteResult.NeedsYou("Finish the open Rewrite first; its paid takes are kept."));
-        var driver = new MakeItRewriteDriver(ViewModel, request, OpenMakeItRewriteAsync, ReadMakeItVoiceCapAsync, session => makeItSessions[(request.First, request.Last)] = session);
-        return await driver.RunAsync(ct);
+        RewriteSession? open = null;
+        var driver = new MakeItRewriteDriver(ViewModel, request, async plan => open = await OpenMakeItRewriteAsync(plan),
+            ReadMakeItVoiceCapAsync, session => makeItSessions[(request.First, request.Last)] = session);
+        try
+        {
+            var outcome = await driver.RunAsync(ct);
+            return request.PurchaseSaved is null ? outcome : outcome with { Spent = 0 };
+        }
+        finally { if (open is not null) open.PostablePurchaseSaved = null; }
     }
 
     /// <summary>Rewrite's own session on the planned words, with the page's take windows and no AI connector: the planner's words are
@@ -359,6 +366,7 @@ public sealed partial class EditorPage
         var envelope = !demo && media is not null ? await App.Services.Waveform.GetEnvelopeAsync(media, project.Media.Source.ContentKey, lifetime.Token) : null;
         if (disposed || ViewModel.IsLeaving) return null;
         var session = new RewriteSession(ViewModel, request.First, request.Last, envelope, null, prices: VoiceLabPrices.Load(), forClipId: request.ClipId);
+        session.PostablePurchaseSaved = request.PurchaseSaved;
         if (!demo) session.ConfigureSavedProposal(Path.Combine(App.Services.Data.Root, "VoiceLab"), restore: false);
         ConfigureRewriteGeneration(session);
         return session;

@@ -920,6 +920,8 @@ public sealed partial class EditorPage : Page
             backend.Runner.CanStartPaidRun = () => session.ChatOfferApproved;
             backend.Runner.PurchaseSaved = (asset, amount) => OnUi(() => session.RecordChatVoiceCharge(asset, amount));
         }
+        else if (session.PostablePurchaseSaved is not null)
+            backend.Runner.PurchaseSaved = (asset, amount) => OnUi(() => session.PostablePurchaseSaved?.Invoke(asset, amount));
         IVoiceLabTakeRunner runner = backend.Runner;
         Func<CancellationToken, Task<RewriteGenerationChoices>> discover = ct => backend.DiscoverAsync(session.Project.Transcript?.Language ?? "en", ct);
         var readSource = RewriteSourceRequest.Reader(() => media?.Path ?? "", VoiceLabSourceAudio.RewriteSourceAsync);
