@@ -12,7 +12,7 @@ import VoxClipCore
     private let review: Review
     private weak var reopened: RewriteSession?
     private var reopenedRevision: Int?
-    private var reopenedProposalID: UUID?
+    private var reopenedProposal: TranscriptProposal?
     private var draftData: Data?
     private var finishedDraftData: Data?
     private(set) var isFinished: Bool
@@ -67,14 +67,15 @@ import VoxClipCore
         guard let session = editor.openRewrite else { return }
         reopened = session
         reopenedRevision = session.revision
-        reopenedProposalID = session.ownProposal?.id
+        reopenedProposal = session.ownProposal
         editor.announce("Rewrite is back on \(session.task.words.name). Nothing was sent.")
     }
 
     func reapply(in editor: EditorModel) {
         guard isFinished, editor.project.id == record.projectId else { return }
         if let session = editor.openRewrite, session.savedProposalScope == record.scope,
-           isRestoredProposal(session) {
+           session === reopened || (draftData != nil && session.draftProposalData == draftData) {
+            guard isRestoredProposal(session) else { return }
             if session === retainedReview {
                 session.forgetSavedProposal()
                 editor.suspendFinishedReview(session)
@@ -98,7 +99,9 @@ import VoxClipCore
 
     private func isRestoredProposal(_ session: RewriteSession) -> Bool {
         if session === reopened {
-            return reopenedRevision == session.revision && reopenedProposalID == session.ownProposal?.id
+            let current = session.ownProposal
+            return reopenedRevision == session.revision && reopenedProposal?.id == current?.id
+                && reopenedProposal?.changes == current?.changes && reopenedProposal?.threads == current?.threads
         }
         guard let draftData, session.draftProposalData == draftData, var current = session.finishProposalSnapshot() else { return false }
         current.savedAt = record.savedAt

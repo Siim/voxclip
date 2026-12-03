@@ -711,6 +711,30 @@ private final class WorkThreads: Sendable {
         #expect(RewriteSavedProposalStore.load(session.draftProposalURL) == draft)
     }
 
+    @Test func redoRewriteKeepsTheReopenedReviewAfterANewDecision() async throws {
+        let stub = claudeMixedProposalStub(includeCut: true)
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        try #require(session.task.footer.detailLink).perform()
+        let finish = try #require(session.task.confirm).confirm
+        step(undo) { finish.perform() }
+        let after = editor.project.edits
+
+        undo.undo()
+        await editor.rewriteOpenTask?.value
+        let reopened = try #require(editor.openRewrite)
+        let ordinal = try #require(reopened.ownProposal?.changes.first(where: { $0.state == .pending })?.ordinal)
+        let review = try #require(reopened.task.review)
+        review(ordinal, .undo)
+        try #require(undo.canRedo && reopened.ownProposal?[ordinal]?.state == .excluded)
+
+        undo.redo()
+        #expect(editor.project.edits == after)
+        #expect(editor.openRewrite === reopened && reopened.ownProposal?[ordinal]?.state == .excluded)
+    }
+
     @Test func undoingAnOlderRewriteKeepsTheNewerDraftClosed() async throws {
         let stub = claudeMixedProposalStub(includeCut: true)
         let (app, _) = app("claude-code", stub: stub)
