@@ -83,6 +83,7 @@ public sealed partial class EditorViewModel : ObservableObject
         IsReadOnly = unavailable;
         OnPropertyChanged(nameof(IsReadOnly));
         OnPropertyChanged(nameof(CanExport));
+        NotifySpokenRetakeUndo();
     }
 
     public async Task<bool> RelinkAsync(IProjectStore store, string projectPath, Func<Task<string?>> choose,
@@ -145,9 +146,12 @@ public sealed partial class EditorViewModel : ObservableObject
     }
 
     public EditorViewModel(Project project, Func<EditState, EditOperation, EditState>? reduce = null,
-        Func<EditState, EditSummary>? summarize = null, Func<DateTimeOffset>? now = null)
+        Func<EditState, EditSummary>? summarize = null, Func<DateTimeOffset>? now = null, bool newVideoImport = false)
     {
         this.project = project;
+        if (project.PendingSpokenRetakes is { } receipt)
+            spokenRetakeReview = (receipt.CommandCount, receipt.CutWordIds.ToHashSet(StringComparer.Ordinal));
+        awaitsImportedRetakes = (newVideoImport || project.NeedsFirstTranscription) && project.Transcript is null;
         savedProject = project;
         savedJson = DirtyIdentity(project);
         this.reduce = reduce ?? EditingEngine.Reduce;
@@ -193,6 +197,7 @@ public sealed partial class EditorViewModel : ObservableObject
         EndCorrection();
         isLeaving = true;
         OnPropertyChanged(nameof(CanFindClips));
+        NotifySpokenRetakeUndo();
         Notice = "Saving this project before leaving. Editing is paused.";
         OnPropertyChanged(nameof(CanExport));
     }
@@ -200,6 +205,7 @@ public sealed partial class EditorViewModel : ObservableObject
     {
         isLeaving = false;
         OnPropertyChanged(nameof(CanFindClips));
+        NotifySpokenRetakeUndo();
         OnPropertyChanged(nameof(CanExport));
     }
     internal Project ScopedProject(EditState? renderState)
@@ -844,6 +850,7 @@ public sealed partial class EditorViewModel : ObservableObject
     public void SetTranscript(Core.Domain.Transcript.Transcript value)
     {
         if (isLeaving) return;
+        var firstTranscript = project.Transcript is null;
         CaptionDrag.Cancel();
         // A new transcript replaces the word an open correction was typed for, so its draft is dropped.
         EndCorrection(keep: false);
@@ -853,8 +860,12 @@ public sealed partial class EditorViewModel : ObservableObject
             project = EditingEngine.ApplyToProject(project, state);
         }
         else project = ProjectStore.ReplaceTranscript(project, value);
+        if (project.NeedsFirstTranscription) project = project with { NeedsFirstTranscription = false };
         undo.Clear(); redo.Clear(); seriesLookHistory = null; selectionAnchor = -1; selectionEnd = -1; DropExactRange();
-        InitializeState(); Refresh();
+        InitializeState();
+        SetSpokenRetakeReview(null);
+        if (!firstTranscript) awaitsImportedRetakes = false;
+        if (!ApplyImportedSpokenRetakes()) Refresh();
         Transcribed?.Invoke(this, EventArgs.Empty);
     }
     /// <summary>A transcript arrived: Claude mode goes on with Find Clips (design §6.7).</summary>
@@ -979,6 +990,15 @@ public sealed partial class EditorViewModel : ObservableObject
 
     private void Refresh()
     {
+        if (spokenRetakeReview is { } review && state is { } current)
+            review.CutWordIds.RemoveWhere(id => !current.CutWordIds.Contains(id));
+        if (spokenRetakeReview is { } pending)
+        {
+            if (project.PendingSpokenRetakes is not { } receipt || receipt.CommandCount != pending.CommandCount ||
+                !pending.CutWordIds.SetEquals(receipt.CutWordIds))
+                project = project with { PendingSpokenRetakes = new(pending.CommandCount, pending.CutWordIds.Order(StringComparer.Ordinal).ToArray()) };
+        }
+        else if (project.PendingSpokenRetakes is not null) project = project with { PendingSpokenRetakes = null };
         // Another scope, or another transcript, leaves the exact range behind (issue #41).
         if (exactRange is not null && (state is null || state.ActiveClipId != exactRangeScope)) DropExactRange();
         RefreshClipParts();
@@ -1017,6 +1037,7 @@ public sealed partial class EditorViewModel : ObservableObject
         else { FullTakeDuration = project.Media.Source.DurationSeconds; SummaryLine = ""; SummaryTooltip = ""; }
         RefreshExportRows();
         foreach (var name in new[] { nameof(Project), nameof(State), nameof(IsDirty), nameof(Summary), nameof(SummaryLine), nameof(SummaryTooltip), nameof(KeptClips), nameof(SuggestedClips), nameof(FillerLabel), nameof(CanExport), nameof(CanFindClips), nameof(CanUndo), nameof(CanRedo), nameof(UndoActionName), nameof(RedoActionName), nameof(HasTranscript), nameof(FullTakeDuration) }) OnPropertyChanged(name);
+        NotifySpokenRetakeUndo();
         Changed?.Invoke(this, EventArgs.Empty);
     }
 }

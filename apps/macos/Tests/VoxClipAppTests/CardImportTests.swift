@@ -52,7 +52,8 @@ private actor CardPreviewTranscriber: Transcriber {
         #expect(request.audio.sampleCount > 16_000)
         #expect(try Data(contentsOf: request.audio.wav16k).starts(with: Data("RIFF".utf8)))
         return .init(engine: .init(id: engine, engineVersion: "fixture"), grouping: .init(end: .lastToken, conf: .single, bracketEvents: false),
-                     tokens: [.init(text: "Proxy", start: 0.2, end: 0.5)], language: "en", verbatim: true, timing: .native)
+                     tokens: [.init(text: "Proxy.", start: 0.2, end: 0.5), .init(text: "Cut", start: 0.6, end: 0.8),
+                              .init(text: "this.", start: 0.9, end: 1.1)], language: "en", verbatim: true, timing: .native)
     }
 }
 
@@ -98,7 +99,10 @@ private actor CardPreviewTranscriber: Transcriber {
         let model = try #require(row.model)
         let original = fixture.appendingPathComponent("DJI_0001.MP4")
         #expect(project.media.source.video?.width == 640)
-        #expect(project.transcript?.words.filter { $0.kind == .word }.map(\.text) == ["Proxy"])
+        let words = try #require(project.transcript).words.filter { $0.kind == .word }
+        #expect(words.map(\.text) == ["Proxy.", "Cut", "this."])
+        #expect(Set(project.edits.cutWordIds) == Set(words.suffix(2).map(\.id)))
+        #expect(model.spokenRetakeReview?.commandCount == 1)
         let sidecar = card.appendingPathComponent("DJI_0001.LRF")
         let previewKey = try JSONProjectStore.contentKey(for: sidecar)
         #expect(await transcriber.sourceKey == previewKey)
@@ -234,7 +238,209 @@ private actor CardPreviewTranscriber: Transcriber {
         #expect(await spy.requests == 0)
     }
 
-    private func openThreeRecordings(connector: Bool) async throws -> (AppModel, CardImport, CardConnectorSpy) {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func firstSaveReservesCardPathsAndReleasesFailures(failCombined: Bool) async throws {
+        let (app, importer, _) = try await openThreeRecordings(connector: false)
+        defer { cleanUp(app, importer) }
+        let files = FileManager.default
+        let aliasFolder = app.locations.root.deletingLastPathComponent().appendingPathComponent("finder-folder")
+        var attempts: [URL] = []
+        importer.writeFirstSnapshot = { [unowned importer] project, url in
+            if let failed = attempts.first { #expect(!importer.owns(failed)) }
+            else { try files.createSymbolicLink(at: aliasFolder, withDestinationURL: url.deletingLastPathComponent()) }
+            attempts.append(url)
+            let alias = aliasFolder.appendingPathComponent(url.lastPathComponent)
+            let link = url.appendingPathExtension("link")
+            try files.createSymbolicLink(atPath: link.path, withDestinationPath: url.lastPathComponent)
+            #expect(!files.fileExists(atPath: url.path))
+            #expect(importer.owns(url))
+            #expect(importer.owns(alias))
+            #expect(importer.owns(link))
+            let volume = try url.deletingLastPathComponent().resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+            let caseSensitive = try #require(volume.volumeSupportsCaseSensitiveNames as Bool?)
+            let alternate = url.deletingPathExtension().appendingPathExtension("VOXCLIP")
+            #expect(importer.owns(alternate) == !caseSensitive)
+            if attempts.count == 1 || (failCombined && !project.media.additionalSources.isEmpty) {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            let bytes = try await JSONProjectStore().saveSnapshot(project, to: url)
+            #expect(importer.owns(link))
+            return bytes
+        }
+        importer.start(app, mode: .combinedProject)
+        await waitFor { importer.stage == .done }
+        try #require(attempts.count == 4)
+        #expect(importer.rows.count(where: { $0.url != nil }) == 2)
+        #expect(importer.combinedURL == (failCombined ? nil : attempts.last))
+        #expect(attempts.allSatisfy { !importer.owns($0) })
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [ClipsMode.pick, .claude])
+    func cachedFolderRetakesFollowEachRecordingAcrossPrimaryChange(_ mode: ClipsMode) async throws {
+        let (app, importer, spy) = try await openThreeRecordings(connector: true, withRetakes: true)
+        defer { cleanUp(app, importer) }
+        #expect(app.set(ClipsMode.key, .string(mode.rawValue)))
+        importer.start(app, mode: .bestVersions)
+        await waitFor { importer.combinedEditor?.sendConfirmation.isPresented == true || importer.stage == .done }
+        let editor = try #require(importer.combinedEditor)
+        try #require(editor.sendConfirmation.isPresented)
+        let nativeURL = try #require(importer.combinedURL)
+        let alias = nativeURL.deletingLastPathComponent().appendingPathComponent("finder-link.voxclip")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: nativeURL)
+        let nativeShell = WorkspaceShell(app: app, cardImport: importer)
+        let previous = VoxClipDocument(project: try #require(importer.rows.first?.model?.project), demo: true)
+        await nativeShell.attachForTesting(previous, selection: .home)
+        let previousEditor = try #require(nativeShell.editor)
+        let volume = try nativeURL.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+        let caseSensitive = try #require(volume.volumeSupportsCaseSensitiveNames as Bool?)
+        let finderURL = caseSensitive ? nativeURL : nativeURL.deletingPathExtension().appendingPathExtension("VOXCLIP")
+        let pending = try nativeDocument(at: finderURL)
+        let anotherPending = try nativeDocument(at: alias)
+        let openedBeforeApproval = await nativeShell.replaceProject(with: try nativeDocument(at: alias))
+        defer { nativeShell.editor?.close() }
+        #expect(!openedBeforeApproval)
+        #expect(nativeShell.editor === previousEditor)
+        #expect(nativeShell.notice == "This recording is still being worked on. Open it once the card finishes.")
+        for row in importer.rows {
+            let model = try #require(row.model)
+            let label = ProjectClock.label(model.project.media.source)
+            let ids = label == "0010" ? ["w22", "w23"] : label == "0006" ? ["w28", "w29"] : []
+            #expect(model.project.edits.cutWordIds == ids)
+            #expect(model.spokenRetakeReview?.commandCount == (mode == .pick && !ids.isEmpty ? 1 : nil))
+        }
+        #expect(Set(editor.project.edits.cutWordIds) == ["w22", "w23", "r3.w28", "r3.w29"])
+        editor.sendConfirmation.approve()
+        await waitFor { importer.stage == .done }
+        #expect(await spy.requests == 1)
+        let saved = try await JSONProjectStore().load(from: #require(importer.combinedURL))
+        #expect(ProjectClock.label(saved.media.source) == "0007")
+        #expect(Set(saved.edits.cutWordIds) == ["r2.w22", "r2.w23", "r3.w28", "r3.w29"])
+        let combinedURL = try #require(importer.combinedURL)
+        let row = try #require(importer.rows.first { $0.model?.project.edits.cutWordIds.isEmpty == false })
+        let rowURL = try #require(row.url)
+        let replacedURL = try #require(importer.rows.last { $0 !== row && $0.model?.project.edits.cutWordIds.isEmpty == false }?.url)
+        importer.dismiss()
+        #expect(!(await nativeShell.replaceProject(with: pending)))
+        #expect(nativeShell.document === previous && nativeShell.editor === previousEditor && nativeShell.selection == .home)
+        #expect(nativeShell.notice == "The project changed before it opened. Open it again to load the saved version.")
+        let replacementShell = WorkspaceShell(app: app, cardImport: importer)
+        let original = try Data(contentsOf: replacedURL)
+        var changed = try JSONProjectStore.decode(original)
+        changed.title = "Replacement with the same transcript"
+        try JSONProjectStore.encode(changed).write(to: replacedURL, options: .atomic)
+        let replacement = try nativeDocument(at: replacedURL)
+        try #require(await replacementShell.replaceProject(with: replacement))
+        await replacementShell.started?.value
+        #expect(replacementShell.editor?.spokenRetakeReview?.commandCount == (mode == .pick ? 1 : nil))
+        #expect(replacement.undoManager?.canUndo == false)
+        replacementShell.editor?.close()
+        try original.write(to: replacedURL, options: .atomic)
+        for (url, count) in [(combinedURL, 2), (rowURL, 1), (replacedURL, 1)] {
+            let shell = url == combinedURL ? nativeShell : WorkspaceShell(app: app, cardImport: importer)
+            let data = try Data(contentsOf: url)
+            let document = try nativeDocument(at: url == combinedURL ? finderURL : url)
+            document.undoManager?.groupsByEvent = false
+            try #require(await shell.replaceProject(with: document))
+            await shell.started?.value
+            let visible = try #require(shell.editor)
+            defer { visible.close() }
+            #expect(visible.spokenRetakeReview?.commandCount == (mode == .pick ? count : nil))
+            try #require(document.undoManager?.undoActionName == "Cut spoken retakes")
+            #expect(!document.isDocumentEdited)
+            if url == combinedURL {
+                #expect(!(await shell.replaceProject(with: anotherPending)))
+                #expect(shell.editor === visible)
+            }
+            let cuts = visible.project.edits.cutWordIds
+            document.undoManager?.undo()
+            #expect(visible.project.edits.cutWordIds.isEmpty)
+            #expect(document.isDocumentEdited)
+            #expect(document.undoManager?.canUndo == false)
+            document.undoManager?.redo()
+            #expect(visible.project.edits.cutWordIds == cuts)
+            #expect(!document.isDocumentEdited)
+            if mode == .pick {
+                document.undoManager?.beginUndoGrouping()
+                var change = visible.project
+                change.edits.cutWordIds.append("w1")
+                visible.replace(change, name: "Cut another word")
+                visible.undoSpokenRetakes()
+                document.undoManager?.endUndoGrouping()
+                #expect(Set(visible.project.edits.cutWordIds) == Set(cuts).union(["w1"]))
+                #expect(visible.spokenRetakeUndoReason == "These cuts have already been undone.")
+            }
+            let reopened = try VoxClipDocument(data: data)
+            reopened.fileURL = url
+            await shell.attachForTesting(reopened)
+            #expect(shell.editor?.spokenRetakeReview?.commandCount == (mode == .pick ? count : nil))
+            #expect(reopened.undoManager?.canUndo == false)
+            if mode == .pick {
+                let reopenedEditor = try #require(shell.editor)
+                #expect(reopenedEditor.spokenRetakeUndoReason == nil)
+                reopenedEditor.undoSpokenRetakes()
+                #expect(reopenedEditor.project.edits.cutWordIds.isEmpty)
+                #expect(reopenedEditor.project.pendingSpokenRetakes == nil)
+            }
+            shell.editor?.close()
+        }
+    }
+
+    @Test func rankingTextExcludesInteriorCutWords() async throws {
+        let (app, importer, _) = try await openThreeRecordings(connector: false)
+        defer { cleanUp(app, importer) }
+        importer.start(app, mode: .combinedProject)
+        try await waitUntil { !importer.running }
+        let row = try #require(importer.rows.first)
+        let model = try #require(row.model)
+        var project = model.project
+        let words = Array(try #require(project.transcript).words.filter { $0.kind == .word }.prefix(3))
+        try #require(words.count == 3)
+        project.edits.cutWordIds = [words[1].id]
+        model.document.replaceProject(project)
+        let clip = ClipRange(id: "ranking", startWordId: words[0].id, endWordId: words[2].id)
+        #expect(importer.moment(clip, recording: row, model: model)?.text == "\(words[0].text) \(words[2].text)")
+    }
+
+    @Test(arguments: [false, true])
+    func localFolderRetakesWaitForConfirmationAndDoNotRepeat(_ openInWorkspace: Bool) async throws {
+        let (app, importer, _) = try await openThreeRecordings(connector: false, withRetakes: true)
+        defer { cleanUp(app, importer) }
+        #expect(app.set(ClipsMode.key, .string(ClipsMode.pick.rawValue)))
+        importer.start(app, copyOnly: true)
+        try await waitUntil { !importer.running }
+        let row = try #require(importer.rows.first { $0.model.map { ProjectClock.label($0.project.media.source) == "0010" } == true })
+        let shell = WorkspaceShell(app: app, cardImport: importer)
+        defer { shell.editor?.close() }
+        if openInWorkspace {
+            let url = try #require(row.url)
+            importer.dismiss()
+            await shell.attachForTesting(try nativeDocument(at: url), preview: DemoPreviewEngine())
+        }
+        let model = try #require(openInWorkspace ? shell.editor : row.model)
+        let transcript = try #require(RecordingTranscriptCache.read(model.project.media.source.contentKey, cache: app.locations.cache))
+        let local = model.transcription
+        local.readinessOverride = { _ in .ready }
+        local.runOverride = { _ in throw CancellationError() }
+        try #require(await local.startLocalForRecordingFolder())
+        await model.workTask?.value
+        #expect(model.project.transcript == nil && model.project.edits.cutWordIds.isEmpty)
+        #expect(model.project.needsFirstTranscription)
+        local.runOverride = { _ in transcript }
+        try #require(await local.startLocalForRecordingFolder())
+        await model.workTask?.value
+        #expect(model.project.transcript == transcript)
+        #expect(!model.project.needsFirstTranscription)
+        #expect(model.project.edits.cutWordIds == ["w22", "w23"])
+        #expect(model.spokenRetakeReview?.commandCount == 1)
+        model.undoSpokenRetakes()
+        var repeatTranscript = transcript
+        repeatTranscript.words[0].text = "Second take."
+        model.replaceTranscript(repeatTranscript)
+        #expect(model.project.transcript == repeatTranscript)
+        #expect(model.project.edits.cutWordIds.isEmpty && model.spokenRetakeReview == nil)
+    }
+
+    private func openThreeRecordings(connector: Bool, withRetakes: Bool = false) async throws -> (AppModel, CardImport, CardConnectorSpy) {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-card-\(UUID())", isDirectory: true)
         let folder = root.appendingPathComponent("Card")
@@ -246,7 +452,20 @@ private actor CardPreviewTranscriber: Transcriber {
         let locations = DataLocations(environment: ["VOXCLIP_DATA_DIR": root.appendingPathComponent("Data").path])
         let takes = [("0010", "0010", other), ("0007", "0007", primary), ("0006", "0007", primary)]
         for (index, take) in takes.enumerated() {
-            let (label, fixture, transcript) = take
+            let (label, fixture, original) = take
+            var transcript = original
+            if withRetakes && label != "0007" {
+                let count = transcript.words.count, start = transcript.durationSeconds
+                let timingScale = (start - 1.1) / start
+                for index in transcript.words.indices {
+                    transcript.words[index].start *= timingScale
+                    transcript.words[index].end *= timingScale
+                }
+                transcript.words[count - 1].text.removeLast()
+                transcript.words += [TimedWord(id: "w\(count + 1)", text: "Cut", start: start, end: start + 0.2),
+                                     TimedWord(id: "w\(count + 2)", text: "this.", start: start + 0.2, end: start + 0.4)]
+                transcript.durationSeconds = start + 0.4
+            }
             let url = folder.appendingPathComponent("recording-\(label).mp4")
             var media = try Data(contentsOf: shared.root.appendingPathComponent("fixtures/media/recording-\(fixture).mp4"))
             if label != fixture { media.append(contentsOf: [0, 0, 0, 8, 102, 114, 101, 101]) }
@@ -266,7 +485,7 @@ private actor CardPreviewTranscriber: Transcriber {
         await app.start()
         let importer = CardImport(library: root.appendingPathComponent("Library"))
         importer.offer(folder)
-        try await waitUntil { !importer.scanRunning }
+        await waitFor { !importer.scanRunning }
         try #require(importer.selected.count == 3)
         return (app, importer, spy)
     }
@@ -288,6 +507,17 @@ private actor CardPreviewTranscriber: Transcriber {
         importer.combinedEditor?.close()
         for row in importer.rows { row.model?.close() }
         try? FileManager.default.removeItem(at: app.locations.root.deletingLastPathComponent())
+    }
+
+    private func nativeDocument(at url: URL) throws -> VoxClipDocument {
+        let document = VoxClipDocument()
+        try document.read(from: url, ofType: "com.voxconvo.voxclip.project")
+        document.fileURL = url
+        return document
+    }
+
+    private func waitFor(_ condition: @escaping @MainActor () -> Bool) async {
+        for await ready in Observations({ condition() }) where ready { return }
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {

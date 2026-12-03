@@ -1,10 +1,50 @@
 import AppKit
+import CryptoKit
 import Foundation
 import Observation
 import VoxClipCore
 import VoxClipMedia
 
+private extension URL {
+    var cardFileKey: URL {
+        var file = self
+        for _ in 0..<MAXSYMLINKS {
+            let parent = file.deletingLastPathComponent().resolvingSymlinksInPath()
+            let key = parent.appendingPathComponent(file.lastPathComponent, isDirectory: false).standardizedFileURL
+            if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: key.path) {
+                file = URL(fileURLWithPath: target, relativeTo: parent)
+                continue
+            }
+            let volume = try? parent.resourceValues(forKeys: [.volumeSupportsCaseSensitiveNamesKey])
+            guard volume?.volumeSupportsCaseSensitiveNames == false else { return key }
+            let name = key.lastPathComponent.folding(options: .caseInsensitive, locale: Locale(identifier: "en_US_POSIX"))
+            return key.deletingLastPathComponent().appendingPathComponent(name.precomposedStringWithCanonicalMapping, isDirectory: false)
+        }
+        return resolvingSymlinksInPath().standardizedFileURL
+    }
+}
+
 @MainActor @Observable final class CardImport {
+    @MainActor final class RetakeReceipt {
+        var sources: [String: SpokenEditCommands.Proposal] = [:]
+        var digest: SHA256.Digest?
+
+        func didSave(_ bytes: Data) {
+            if !sources.isEmpty { digest = SHA256.hash(data: bytes) }
+        }
+
+        func mapped(to project: Project) -> SpokenEditCommands.Proposal? {
+            let prefixes = [(project.media.source.contentKey, "")] + (project.media.spokenSources ?? []).map { ($0.sourceKey, $0.wordIdPrefix) }
+            var ids: Set<String> = [], count = 0
+            for (key, prefix) in prefixes {
+                guard let proposal = sources[key] else { continue }
+                ids.formUnion(proposal.cutWordIds.map { prefix + $0 })
+                count += proposal.commandCount
+            }
+            return ids.isEmpty ? nil : .init(commandCount: count, cutWordIds: ids)
+        }
+    }
+
     @MainActor @Observable final class Recording: Identifiable {
         let file: FolderRecording
         let recordedAt: Date
@@ -15,6 +55,7 @@ import VoxClipMedia
         var url: URL?
         var localMedia: URL?
         var model: EditorModel?
+        let retakeReceipt = RetakeReceipt()
         init(_ file: FolderRecording) {
             self.file = file
             recordedAt = (try? file.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
@@ -68,10 +109,19 @@ import VoxClipMedia
     private(set) var elapsed: TimeInterval?
     private let library: URL
     private let previewTranscriber: (any Transcriber)?
+    @ObservationIgnored var writeFirstSnapshot: @MainActor (Project, URL) async throws -> Data = {
+        try await JSONProjectStore().saveSnapshot($0, to: $1)
+    }
     private var importName: String?
     @ObservationIgnored private var scan: Task<Void, Never>?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var mountedSelection = false
+    private struct ImportedFile {
+        let batch: UUID
+        var retakes: RetakeReceipt?
+    }
+    @ObservationIgnored private var batch = UUID()
+    @ObservationIgnored private var importedFiles: [URL: ImportedFile] = [:]
     var picking = false
 
     var running: Bool { task != nil || [.copying, .finding, .ranking, .making].contains(stage) }
@@ -89,8 +139,30 @@ import VoxClipMedia
     }
 
     func owns(_ url: URL) -> Bool {
-        (running || exporting) && (combinedURL?.standardizedFileURL == url.standardizedFileURL ||
-            rows.contains { $0.url?.standardizedFileURL == url.standardizedFileURL })
+        (running || exporting) && importedFiles[url.cardFileKey]?.batch == batch
+    }
+
+    private func saveFirstSnapshot(_ project: Project, to url: URL) async throws -> Data {
+        let key = url.cardFileKey
+        let previous = importedFiles.updateValue(ImportedFile(batch: batch), forKey: key)
+        do { return try await writeFirstSnapshot(project, url) }
+        catch { importedFiles[key] = previous; throw error }
+    }
+
+    func snapshotIsCurrent(_ document: VoxClipDocument) async -> Bool {
+        guard !importedFiles.isEmpty, let url = document.fileURL, importedFiles[url.cardFileKey] != nil else { return true }
+        let savedDigest = await Task.detached(priority: .userInitiated) {
+            try? SHA256.hash(data: Data(contentsOf: url, options: .mappedIfSafe))
+        }.value
+        return savedDigest != nil && savedDigest == document.openedDigest
+    }
+
+    func restoreRetakes(in editor: EditorModel) {
+        guard let url = editor.document.fileURL?.cardFileKey, let receipt = importedFiles[url]?.retakes,
+              let digest = receipt.digest, digest == editor.document.openedDigest,
+              let proposal = receipt.mapped(to: editor.project) else { return }
+        editor.restoreImportedRetakes(proposal)
+        importedFiles[url]?.retakes = nil
     }
 
     nonisolated static var movies: URL {
@@ -201,6 +273,7 @@ import VoxClipMedia
               blocked(app, copyOnly: mode != .batch) == nil,
               !combined || combinedBlock(app, findClip: mode == .bestVersions) == nil else { return }
         self.mode = mode
+        batch = UUID()
         importName = destinationName
         let destination = library.appendingPathComponent(destinationName, isDirectory: true)
         let provider = mode == .batch || mode == .bestVersions ? provider(app) : nil
@@ -314,6 +387,7 @@ import VoxClipMedia
                 recording.localMedia = local
                 let document = try await importedDocument(local, app: app)
                 var project = try ContextDemoProject.upgradeToV4(document.project)
+                project.needsFirstTranscription = project.transcript == nil
                 project.title = VoxClipDocument.defaultTitle(file.url.deletingPathExtension().lastPathComponent)
                 project.media.source.durationSeconds = file.originalMedia.durationSeconds
                 project.media.source.video = file.originalMedia.video
@@ -322,12 +396,17 @@ import VoxClipMedia
                 project.media.source.recordingHash = fingerprint
                 document.replaceProject(project)
                 let url = local.deletingPathExtension().appendingPathExtension("voxclip")
-                try await JSONProjectStore().save(project, to: url)
+                _ = try await saveFirstSnapshot(project, to: url)
                 recording.url = url
                 app.noteRecent(url)
                 copied += 1; recording.status = "Copied"; recording.detail = "Saved on this Mac"
                 document.fileURL = url
                 let model = EditorModel(document: document, app: app)
+                let receipt = recording.retakeReceipt, key = project.media.source.contentKey
+                model.onImportedRetakes = { [weak self] proposal in
+                    receipt.sources[key] = proposal
+                    self?.importedFiles[url.cardFileKey]?.retakes = receipt
+                }
                 if let sidecar = file.sidecar { model.cardFramePreviews[local] = sidecar }
                 if let provider, let route {
                     model.cardPlanConnector = CardPlanConnector(app: app, provider: provider, route: route, confirmation: model.sendConfirmation)
@@ -338,7 +417,12 @@ import VoxClipMedia
                 model.onCardProjectChange = { [weak recording] project in
                     var snapshot = project
                     snapshot.modifiedAt = Date()
-                    do { try JSONProjectStore.encode(snapshot).write(to: url, options: .atomic); recording?.saveFailed = false }
+                    do {
+                        let bytes = try JSONProjectStore.encode(snapshot)
+                        try bytes.write(to: url, options: .atomic)
+                        receipt.didSave(bytes)
+                        recording?.saveFailed = false
+                    }
                     catch { recording?.saveFailed = true }
                 }
                 document.editorModel = model
@@ -380,9 +464,7 @@ import VoxClipMedia
         let transcript = if let cached { cached } else { await preview?.value }
         guard !Task.isCancelled else { return }
         if let transcript {
-            var project = model.project
-            project.transcript = transcript
-            model.replace(project, name: "Transcribe recording")
+            model.commitConfirmedTranscript(transcript, name: "Transcribe recording")
             if cached == nil { RecordingTranscriptCache.write(transcript, key: key, cache: app.locations.cache) }
         } else if await model.transcription.startLocalForRecordingFolder() {
             await model.workTask?.value
@@ -409,22 +491,28 @@ import VoxClipMedia
         }
         recording.status = "Finding"; recording.detail = "Finding moments…"
         await model.findTask?.value
-        let found = model.suggestedClips.compactMap { clip -> Moment? in
-            guard let start = model.index(clip.startWordId), let end = model.index(clip.endWordId), start <= end,
-                  let words = model.project.transcript?.words, words.indices.contains(start), words.indices.contains(end) else { return nil }
-            return Moment(clip: clip, recording: recording, score: model.suggestionScore(clip) ?? 0,
-                          start: words[start].start, seconds: words[end].end - words[start].start,
-                          text: words[start...end].filter { $0.kind == .word }.map(\.text).joined(separator: " "))
-        }
+        let found = model.suggestedClips.compactMap { moment($0, recording: recording, model: model) }
         moments.append(contentsOf: found)
         recording.status = found.isEmpty ? "No clips" : "Found"
         recording.detail = model.clipError ?? "\(found.count) moments found"
         await save(recording)
     }
 
+    func moment(_ clip: ClipRange, recording: Recording, model: EditorModel) -> Moment? {
+        guard let start = model.index(clip.startWordId), let end = model.index(clip.endWordId), start <= end,
+              let words = model.project.transcript?.words, words.indices.contains(start), words.indices.contains(end) else { return nil }
+        let cut = Set(model.project.edits.cutWordIds)
+        let text = words[start...end].filter { $0.kind == .word && !cut.contains($0.id) }.map(\.text).joined(separator: " ")
+        return Moment(clip: clip, recording: recording, score: model.suggestionScore(clip) ?? 0,
+                      start: words[start].start, seconds: words[end].end - words[start].start, text: text)
+    }
+
     private func save(_ recording: Recording) async {
         guard let url = recording.url, let project = recording.model?.project else { return }
-        do { try await JSONProjectStore().save(project, to: url); recording.saveFailed = false }
+        do {
+            recording.retakeReceipt.didSave(try await JSONProjectStore().saveSnapshot(project, to: url))
+            recording.saveFailed = false
+        }
         catch { recording.saveFailed = true }
     }
 
@@ -444,6 +532,8 @@ import VoxClipMedia
         var combined = project
         combined.media = ProjectMedia(source: primary.media.source, additionalSources: others.map(\.media.source))
         combined.transcript = primary.transcript
+        combined.edits.cutWordIds = primary.edits.cutWordIds
+        combined.edits.cutEdges = primary.edits.cutEdges
         if primary.transcript != nil {
             for other in others {
                 guard let transcript = other.transcript else { continue }
@@ -452,9 +542,13 @@ import VoxClipMedia
                 try Task.checkCancellation()
                 combined = try RecordingEdits.apply(.addSpokenSource(key: other.media.source.contentKey, transcript: transcript, gainDb: gain),
                                                     project: combined).get().project
+                if let prefix = combined.media.spokenSources?.last?.wordIdPrefix {
+                    combined.edits.cutWordIds += other.edits.cutWordIds.map { prefix + $0 }
+                    for (wordId, edge) in other.edits.cutEdges { combined.edits.cutEdges[prefix + wordId] = edge }
+                }
             }
         }
-        return combined
+        return try CutEdges.normalize(combined)
     }
 
     private func makeCombined(in destination: URL, app: AppModel, provider: ProviderChoice?, route: CardPlanConnector.Route?) async {
@@ -470,17 +564,23 @@ import VoxClipMedia
             let seed = try ContextDemoProject.upgradeToV4(Project(id: UUID().uuidString.lowercased(), title: title,
                 createdAt: date, modifiedAt: date, savedBy: first.savedBy, media: ProjectMedia(source: first.media.source),
                 captions: first.captions, export: first.export))
-            let project = try await combinedProject(seed, from: recordings, primary: first)
+            var project = try await combinedProject(seed, from: recordings, primary: first)
             var url = destination.appendingPathComponent(title).appendingPathExtension("voxclip")
             var suffix = 2
             while FileManager.default.fileExists(atPath: url.path) {
                 url = destination.appendingPathComponent("\(title) \(suffix)").appendingPathExtension("voxclip")
                 suffix += 1
             }
-            try await JSONProjectStore().save(project, to: url)
+            let receipt = RetakeReceipt()
+            for recording in recordings { receipt.sources.merge(recording.retakeReceipt.sources) { first, _ in first } }
+            if recordings.contains(where: { $0.model?.spokenRetakeReview != nil }) {
+                project.pendingSpokenRetakes = receipt.mapped(to: project)
+            }
+            receipt.didSave(try await saveFirstSnapshot(project, to: url))
+            if !receipt.sources.isEmpty { importedFiles[url.cardFileKey]?.retakes = receipt }
             combinedURL = url
             app.noteRecent(url)
-            let editor = try await openCombined(project, at: url, app: app)
+            let editor = try await openCombined(project, at: url, app: app, receipt: receipt)
             combinedEditor = editor
             guard recordings.count == rows.count(where: { $0.status != "Skipped" }),
                   editor.recordingRegions.count == recordings.count else {
@@ -496,9 +596,12 @@ import VoxClipMedia
             editor.findClips(preset: .bestTakes, instruction: "One clip from the best take of each line.")
             await editor.findTask?.value
             if let clip = editor.suggestedClips.first {
-                let final = try await rebasedProposal(editor.project, clip: clip, recordings: recordings)
+                var final = try await rebasedProposal(editor.project, clip: clip, recordings: recordings)
+                if editor.project.pendingSpokenRetakes != nil {
+                    final.pendingSpokenRetakes = receipt.mapped(to: final)
+                }
                 if final != editor.project {
-                    try await JSONProjectStore().save(final, to: url)
+                    receipt.didSave(try await JSONProjectStore().saveSnapshot(final, to: url))
                     editor.document.replaceProject(final)
                     editor.reloadFromDocument(previousProjectID: final.id)
                 }
@@ -511,12 +614,16 @@ import VoxClipMedia
         }
     }
 
-    private func openCombined(_ project: Project, at url: URL, app: AppModel) async throws -> EditorModel {
+    private func openCombined(_ project: Project, at url: URL, app: AppModel, receipt: RetakeReceipt) async throws -> EditorModel {
         let document = VoxClipDocument(project: project)
         document.fileURL = url
         let editor = EditorModel(document: document, app: app)
         editor.onCardProjectChange = { [weak self] project in
-            do { try JSONProjectStore.encode(project).write(to: url, options: .atomic) }
+            do {
+                let bytes = try JSONProjectStore.encode(project)
+                try bytes.write(to: url, options: .atomic)
+                receipt.didSave(bytes)
+            }
             catch { self?.notice = "Couldn't save the combined project." }
         }
         document.editorModel = editor
@@ -565,6 +672,8 @@ import VoxClipMedia
             return (first, last)
         }
         result.edits = edits
+        result.edits.cutWordIds = edits.cutWordIds.map(remap)
+        result.edits.cutEdges = Dictionary(uniqueKeysWithValues: edits.cutEdges.map { (remap($0.key), $0.value) })
         for index in result.edits.clips.indices {
             var range = result.edits.clips[index]
             range.parts = range.parts?.map { ClipPart(id: $0.id, startWordId: remap($0.startWordId), endWordId: remap($0.endWordId), takeReason: $0.takeReason) }

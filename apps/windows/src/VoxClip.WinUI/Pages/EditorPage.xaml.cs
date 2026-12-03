@@ -92,7 +92,7 @@ public sealed partial class EditorPage : Page
     /// <summary>Find clips in this take: its flyout, and the "Finding clips…" row and callout it puts in the pane.</summary>
     internal FindClipsJob FindClips { get; private set; } = null!;
 
-    internal async Task OpenAsync(MainWindow window, Project project, string? mediaPath, bool demoMode,
+    internal async Task OpenAsync(MainWindow window, Project project, string? mediaPath, bool demoMode, bool newVideoImport,
         (string OriginalContentKey, MediaInfo Media)? importPreview, CancellationToken ct)
     {
         owner = window;
@@ -100,10 +100,10 @@ public sealed partial class EditorPage : Page
         mediaState = demo ? EditorMediaState.Demo : mediaPath is null ? EditorMediaState.Missing : project.Media.Source.Video is null ? EditorMediaState.AudioOnly : EditorMediaState.Ready;
         MediaPath = demoMode ? null : mediaPath;
 #if DEBUG
-        ViewModel = demo ? new(project, DemoProject.Reduce, DemoProject.Summarize) : new(project);
+        ViewModel = demo ? new(project, DemoProject.Reduce, DemoProject.Summarize) : new(project, newVideoImport: newVideoImport);
         preview = demo ? new DemoPreviewEngine() : new PreviewEngine();
 #else
-        ViewModel = new(project);
+        ViewModel = new(project, newVideoImport: newVideoImport);
         preview = new PreviewEngine();
 #endif
         if (importPreview is { } binding) ViewModel.SetImportPreview(binding.OriginalContentKey, binding.Media);
@@ -227,6 +227,7 @@ public sealed partial class EditorPage : Page
         StartHarnessReview();
         InitializeShell();
         projectWrites.Mark(ViewModel.Project);
+        ViewModel.KeepSpokenRetakesInClaudeMode();
         UpdateAiTag();
         UpdateExport();
         ShowViewer(true);
@@ -529,6 +530,7 @@ public sealed partial class EditorPage : Page
     private void EditorSettingsChanged(object? sender, EventArgs args)
     {
         if (disposed || ViewModel.IsLeaving) return;
+        ViewModel.KeepSpokenRetakesInClaudeMode();
         if (ViewModel.SetVoiceLabLabelPosition(VoiceLabSettingsState.LabelPosition(App.Services.Settings.GetString("voiceLab.labelPosition"))))
             _ = RunAsync(UpdatePreviewAsync, "Preview label position");
         rewriteOpenRevision++;
@@ -1169,6 +1171,8 @@ public sealed partial class EditorPage : Page
         await new TranscriptionDialog(owner, ViewModel, importPreview: preview) { XamlRoot = XamlRoot }.ShowAsync();
     }, "Transcription");
     private async void TranscribeClicked(object sender, RoutedEventArgs args) => await PromptTranscriptionAsync();
+    private void KeepSpokenRetakesClicked(object sender, RoutedEventArgs args) => ViewModel.KeepSpokenRetakes();
+    private void UndoSpokenRetakesClicked(object sender, RoutedEventArgs args) => ViewModel.UndoSpokenRetakes();
     private async void TranscribeAgainClicked(object sender, RoutedEventArgs args)
     {
         await PromptTranscriptionAsync();

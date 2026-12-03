@@ -2,7 +2,7 @@
 
 These are the golden test vectors for the word-editing engine specified in [`doc/spec/editing.md`](../../../doc/spec/editing.md). The Swift core (`VoxClipCore`) and the C# core (`VoxClip.Core`) MUST both pass every file here.
 
-The files are generated. Do not edit them by hand. To change behaviour, change the generator in [`tools/fixtures/editing`](../../../tools/fixtures/editing), run `npm run generate`, and review the diff as a behaviour change. `npm run check` fails when a committed file is not exactly what the generator produces.
+The files are generated. Do not edit them by hand. To change behaviour, change the generator in [`tools/fixtures/editing`](../../../tools/fixtures/editing), run `npm run generate`, and review the diff as a behaviour change. `npm run check` fails when a committed generated file is not exactly what the generator produces.
 
 ## Layout
 

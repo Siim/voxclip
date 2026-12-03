@@ -16,6 +16,40 @@ public sealed record Project(string Format, int SchemaVersion, string Id, DateTi
     /// <summary>Optional persistent agent thread; only written in schema v8.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentThread? AgentThread { get; init; }
+    /// <summary>The unreviewed spoken retake cuts, if any.</summary>
+    [JsonIgnore]
+    public SpokenRetakeReceipt? PendingSpokenRetakes
+    {
+        get
+        {
+            if (Extensions?.TryGetValue("voxclip.spoken-retakes", out var value) != true) return null;
+            try
+            {
+                var receipt = value.Deserialize(ProjectJsonContext.Default.SpokenRetakeReceipt);
+                return receipt is { CommandCount: > 0, CutWordIds: not null } && receipt.CutWordIds.All(id => id is not null) ? receipt : null;
+            }
+            catch (JsonException) { return null; }
+        }
+        init => Extensions = WithProjectExtension("voxclip.spoken-retakes", value is null ? null :
+            JsonSerializer.SerializeToElement(value, ProjectJsonContext.Default.SpokenRetakeReceipt));
+    }
+
+    /// <summary>A copied recording still eligible for retake detection on its first transcript.</summary>
+    [JsonIgnore]
+    public bool NeedsFirstTranscription
+    {
+        get => Extensions?.TryGetValue("voxclip.first-transcription", out var value) == true && value.ValueKind == JsonValueKind.True;
+        init => Extensions = WithProjectExtension("voxclip.first-transcription", value ? JsonElement.Parse("true") : null);
+    }
+
+    private IReadOnlyDictionary<string, JsonElement>? WithProjectExtension(string key, JsonElement? value)
+    {
+        if (value is null && Extensions?.ContainsKey(key) != true) return Extensions;
+        Dictionary<string, JsonElement> extensions = Extensions is null ? new(StringComparer.Ordinal) : new(Extensions, StringComparer.Ordinal);
+        if (value is { } entry) extensions[key] = entry;
+        else extensions.Remove(key);
+        return extensions.Count == 0 ? null : extensions;
+    }
     /// <summary>Optional project title, absent rather than null; project schema.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Title { get; init; }
@@ -189,6 +223,11 @@ public sealed record ProjectExport(ExportAspect Aspect, ExportQuality Quality, b
 
 /// <summary>Share text keyed by full or an existing clip id; project schema $defs/share and editing §10.</summary>
 public sealed record ProjectShare(IReadOnlyDictionary<string, string> Captions);
+
+/// <summary>Restores Keep/Undo without detecting spoken commands again.</summary>
+/// <param name="CommandCount">The number of detected commands.</param>
+/// <param name="CutWordIds">The word cuts still eligible for review Undo.</param>
+public sealed record SpokenRetakeReceipt(int CommandCount, IReadOnlyList<string> CutWordIds);
 
 /// <summary>Cached clip-finding runs; editing §10.6.</summary>
 public sealed record ProjectAi(IReadOnlyList<AiResult> Results);
