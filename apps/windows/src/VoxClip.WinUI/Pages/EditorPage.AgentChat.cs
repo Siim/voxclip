@@ -298,9 +298,9 @@ public sealed partial class EditorPage
         SelectScope(clip);
         switch (offer.Kind)
         {
-            case AgentOfferKind.GenerateMusic when timelineMusicSection is { } music:
+            case AgentOfferKind.GenerateMusic when timelineMusicSection is { } music && agentChat is { } chat:
                 ShowChatMusic();
-                await music.ReviewChatOfferAsync(offer.Brief ?? offer.Label);
+                await music.ReviewChatOfferAsync(offer, chat);
                 break;
             case AgentOfferKind.Revoice:
             case AgentOfferKind.LipSync:

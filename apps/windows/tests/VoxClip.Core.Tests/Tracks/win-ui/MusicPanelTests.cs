@@ -1,9 +1,11 @@
 #if WIN_UI_TESTS
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Autopilot;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Music;
+using VoxClip.Core.Services.LLM;
 using Xunit;
 
 namespace VoxClip.Core.Tests.Tracks.WinUi;
@@ -105,6 +107,46 @@ public sealed class MusicPanelTests : IDisposable
         editor.Music.ToggleAudition(Generated(0.1m));
         Assert.Single(audition.Played);
         Assert.Null(editor.Music.Playing);
+    }
+
+    [Fact]
+    public async Task ChatMusicRechecksTheQuoteAndCapAndRecordsBeforePlacement()
+    {
+        var (editor, sources, _) = Open(suggested: true);
+        var target = Assert.Single(editor.Project.Edits.Clips).Id;
+        var offer = new AgentOffer("offer", AgentOfferKind.GenerateMusic, "Generate a track", "0.40", AgentOfferState.Offered,
+            Target: target, Brief: "Quiet percussion");
+        var turn = new AgentTurn("turn", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Edit this", []),
+            "claude-code", "fixture", "Offered music", [], AgentTurnState.Pending, [], [offer], []);
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
+        var remaining = 0.20m;
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (remaining, 0.40m));
+        var candidate = Generated(0.35m);
+        var quote = new MusicQuote(Guid.NewGuid(), "Quiet percussion", 95, candidate.Estimate!, DateTimeOffset.UnixEpoch);
+        var compositions = 0;
+        sources.Result = _ => new([candidate], new Dictionary<MusicSource, string>());
+        editor.Music.Services = editor.Music.Services! with
+        {
+            Quote = _ => quote,
+            Compose = (_, _) => { compositions++; return Task.FromResult<byte[]>([1, 2, 3]); },
+            Duration = (_, _) => throw new InvalidOperationException("Placement failed")
+        };
+
+        await editor.Music.ReviewChatOfferAsync(offer, chat);
+        await editor.Music.UseAsync(candidate);
+        Assert.Equal(0, compositions);
+        Assert.Empty(sources.Fetched);
+        Assert.Equal(0, AgentOffers.Spent(editor.Project));
+
+        remaining = 0.40m;
+        await editor.Music.UseAsync(candidate);
+        Assert.Equal(1, compositions);
+        Assert.Empty(sources.Fetched);
+        var bought = Assert.Single(Assert.Single(editor.Project.AgentThread!.Turns).Offers);
+        Assert.Equal(AgentOfferState.Bought, bought.State);
+        Assert.NotNull(bought.AssetId);
+        Assert.Equal(0.35m, AgentOffers.Spent(editor.Project));
+        Assert.Null(editor.Music.Current);
     }
 
     [Fact]
