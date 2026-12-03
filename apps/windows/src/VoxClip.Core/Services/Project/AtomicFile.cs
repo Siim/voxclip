@@ -24,7 +24,7 @@ internal static class AtomicFile
 
     /// <summary><paramref name="unixCreateMode"/> sets the temporary file's mode where the platform has modes; the rename keeps it.</summary>
     internal static async Task WriteAsync(string path, string content, CancellationToken ct, AtomicFileOperations? operations = null,
-        UnixFileMode? unixCreateMode = null)
+        UnixFileMode? unixCreateMode = null, bool overwrite = true)
     {
         operations ??= new AtomicFileOperations();
         ct.ThrowIfCancellationRequested();
@@ -34,7 +34,7 @@ internal static class AtomicFile
         Directory.CreateDirectory(directory);
         var temporary = Path.Combine(directory, "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N") + ".tmp");
         var backup = temporary + ".bak";
-        var existed = operations.Exists(path);
+        var existed = overwrite && operations.Exists(path);
         var staged = false;
         var committed = false;
         try
@@ -51,6 +51,13 @@ internal static class AtomicFile
                 stream.Flush(true);
             }
             staged = true;
+            if (!overwrite)
+            {
+                ct.ThrowIfCancellationRequested();
+                operations.Move(temporary, path, false);
+                committed = true;
+                return;
+            }
             for (var attempt = 0; ; attempt++)
             {
                 ct.ThrowIfCancellationRequested();

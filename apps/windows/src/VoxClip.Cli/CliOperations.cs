@@ -373,6 +373,7 @@ internal static class CliOperations
         var media = await ProbeInputAsync(source, ct).ConfigureAwait(false);
         var project = await TranscribeMediaAsync(media, arguments, ct).ConfigureAwait(false);
         await ServicesMergeAdapter.Projects().SaveAsync(project, output, ct).ConfigureAwait(false);
+        RecordingTranscriptCache.Write(project.Media.Source.ContentKey, DataLocations.Resolve().Cache, project.Transcript!);
         if (arguments.GetValue<string?>("--raw-out") is { } rawPath)
         {
             var cache = Path.Combine(DataLocations.Resolve().Cache, project.Media.Source.ContentKey, "transcripts");
