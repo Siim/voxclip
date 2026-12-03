@@ -17,6 +17,7 @@ internal static class EditingProject
             edits.Clips.ToArray(), edits.ActiveClipId)
         {
             ProjectClock = clock.Regions.Count > 1 ? clock : null,
+            KeptPauseIds = (edits.KeptPauseIds ?? []).ToHashSet(StringComparer.Ordinal),
             CutEdges = edits.CutEdges is { Count: > 0 } edges ? edges : System.Collections.ObjectModel.ReadOnlyDictionary<string, double>.Empty,
         };
     }
@@ -28,7 +29,10 @@ internal static class EditingProject
             state.Transcript.Words.Where(word => state.CutWordIds.Contains(word.Id)).Select(word => word.Id).ToArray(),
             state.Pauses.Where(pause => state.CutPauseIds.Contains(pause.Id)).Select(pause => pause.Id).ToArray(),
             new Dictionary<string, string>(state.Corrections, StringComparer.Ordinal), state.Clips.ToArray(), state.ActiveClipId)
-            { CutEdges = state.CutEdges.Count > 0 ? new Dictionary<string, double>(state.CutEdges, StringComparer.Ordinal) : null };
+            {
+                KeptPauseIds = state.KeptPauseIds.Count > 0 ? state.KeptPauseIds.Order(StringComparer.Ordinal).ToArray() : null,
+                CutEdges = state.CutEdges.Count > 0 ? new Dictionary<string, double>(state.CutEdges, StringComparer.Ordinal) : null,
+            };
         return StoryClips.ForWriting(Clean(project with { Transcript = replaced ? state.Transcript : project.Transcript, Edits = edits,
             Ai = replaced ? new([]) : project.Ai,
             Share = replaced ? new(new Dictionary<string, string>(StringComparer.Ordinal)) : project.Share,

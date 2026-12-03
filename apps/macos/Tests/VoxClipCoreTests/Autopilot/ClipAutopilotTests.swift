@@ -513,6 +513,12 @@ import Testing
         manual.edits.activeClipId = "pacing"
         try manual.applyEditing(.restoreSelection(ids: ["pause-after-w2"]))
         #expect(try gaps(plan, project: manual) == [300, 120, 900])
+
+        var fullTake = project
+        fullTake.edits.cutPauseIds = ["pause-after-w2"]
+        try fullTake.applyEditing(.restoreSelection(ids: ["pause-after-w2"]))
+        fullTake = try JSONProjectStore.decode(JSONProjectStore.encode(fullTake))
+        #expect(try gaps(plan, project: fullTake) == [300, 120, 900])
     }
 
     @Test func planMapsToTheEditorsCommandsAndAppliesWhatItCan() throws {

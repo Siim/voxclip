@@ -239,7 +239,7 @@ public func buildSegments(_ state: EditState, activeClip: ClipRange?) throws -> 
     }
     if let pacing = activeClip?.pacingPauseCuts {
         segments += StoryClips.pacingPauses(words, clock: state.projectClock).filter {
-            !state.cutPauseIds.contains($0.id) && pacing[$0.id] == true && pauseInScope($0, bounds: ranges)
+            !state.cutPauseIds.contains($0.id) && !state.keptPauseIds.contains($0.id) && pacing[$0.id] == true && pauseInScope($0, bounds: ranges)
         }.map { pause in
             var segment = EditSegment(id: pause.id, kind: .pause, start: pause.start, end: pause.end, cut: true)
             segment.cutStart = pause.start + StoryClips.pacingKeepSeconds / 2

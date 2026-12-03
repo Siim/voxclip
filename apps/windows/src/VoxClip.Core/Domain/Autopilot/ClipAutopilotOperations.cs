@@ -197,9 +197,10 @@ public static partial class ClipAutopilotMapping
         if (plan is null && !spans.SelectMany(span => span.Indices).Any(index => words[index].Kind == WordKind.Word && !cutIds.Contains(words[index].Id)))
             throw new HarnessException("Keep at least one spoken word in the clip.");
         var tightened = state.Pauses.Where(pause => state.CutPauseIds.Contains(pause.Id)).Select(pause => pause.AfterIndex).ToHashSet();
+        bool KeepsPause(string id) => state.KeptPauseIds.Contains(id) || existing?.PacingPauseCuts?.GetValueOrDefault(id, true) == false;
         var pacing = plan is not null && spans.Length > 1
             ? StoryClips.PacingPauses(words, state.ProjectClock).Where(pause => !state.CutPauseIds.Contains(pause.Id) &&
-                existing?.PacingPauseCuts?.GetValueOrDefault(pause.Id, true) != false &&
+                !KeepsPause(pause.Id) &&
                 Scope(pause.AfterIndex, pause.AfterIndex + 1) is not null).ToArray() : [];
         if (pacing.Any(pause => existing?.PacingPauseCuts?.GetValueOrDefault(pause.Id) != true))
         {
@@ -218,7 +219,7 @@ public static partial class ClipAutopilotMapping
                 if (plan is null) throw new HarnessException("Choose a detected pause inside a clip part.");
                 continue;
             }
-            if ((plan is not null && spans.Length > 1 && existing?.PacingPauseCuts?.GetValueOrDefault(found.Id, true) == false) ||
+            if ((plan is not null && spans.Length > 1 && KeepsPause(found.Id)) ||
                 !tightened.Add(pause.AfterWord)) continue;
             Add("pause-" + index, ClipAutopilotDecision.PauseCut, new ClipAutopilotAction.Edit(new EditOperation.SetPauseCuts([found.Id], true)), pause.Reason);
         }

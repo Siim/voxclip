@@ -191,8 +191,9 @@ public enum ClipAutopilotMapping {
             throw HarnessError.invalid("Keep at least one spoken word in the clip.")
         }
         var tightened = Set(state.pauses.filter { state.cutPauseIds.contains($0.id) }.map(\.afterIndex))
+        func keepsPause(_ id: String) -> Bool { state.keptPauseIds.contains(id) || existing?.pacingPauseCuts?[id] == false }
         let pacing = plan != nil && parts.count > 1 ? StoryClips.pacingPauses(words, clock: state.projectClock).filter {
-            !state.cutPauseIds.contains($0.id) && existing?.pacingPauseCuts?[$0.id] != false && scope($0.afterIndex, $0.afterIndex + 1) != nil
+            !state.cutPauseIds.contains($0.id) && !keepsPause($0.id) && scope($0.afterIndex, $0.afterIndex + 1) != nil
         } : []
         if pacing.contains(where: { existing?.pacingPauseCuts?[$0.id] != true }) {
             var cutsByPause = existing?.pacingPauseCuts ?? [:]
@@ -206,7 +207,7 @@ public enum ClipAutopilotMapping {
                 if plan == nil { throw HarnessError.invalid("Choose a detected pause inside a clip part.") }
                 continue
             }
-            guard !(plan != nil && parts.count > 1 && existing?.pacingPauseCuts?[found.id] == false),
+            guard !(plan != nil && parts.count > 1 && keepsPause(found.id)),
                   tightened.insert(pause.afterWord).inserted else { continue }
             add("pause-\(index)", .pauseCut, .edit(.cutSelection(ids: [found.id])), pause.reason)
         }

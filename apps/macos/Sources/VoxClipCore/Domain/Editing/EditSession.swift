@@ -9,6 +9,7 @@ extension EditState {
                   pauseThresholdSeconds: edits.pauseThresholdSeconds, pauseKeepSeconds: edits.pauseKeepSeconds,
                   cutWordIds: Set(edits.cutWordIds), cutPauseIds: Set(edits.cutPauseIds), corrections: edits.corrections,
                   clips: edits.clips, activeClipId: edits.activeClipId, cutEdges: edits.cutEdges)
+        keptPauseIds = Set(edits.keptPauseIds)
         if clock.regions.count > 1 { projectClock = clock }
     }
 
@@ -17,15 +18,18 @@ extension EditState {
                   pauseThresholdSeconds: edits.pauseThresholdSeconds, pauseKeepSeconds: edits.pauseKeepSeconds,
                   cutWordIds: Set(edits.cutWordIds), cutPauseIds: Set(edits.cutPauseIds), corrections: edits.corrections, clips: edits.clips, activeClipId: edits.activeClipId,
                   cutEdges: edits.cutEdges)
+        keptPauseIds = Set(edits.keptPauseIds)
     }
 
     public var activeClip: ClipRange? { clips.first { $0.id == activeClipId } }
     public func textOf(_ word: TimedWord) -> String { corrections[word.id] ?? word.text }
     public var transcriptText: String { transcript.words.filter { $0.kind == .word }.map(textOf).joined(separator: " ") }
     public var projectEdits: ProjectEdits {
-        ProjectEdits(pauseThresholdSeconds: pauseThresholdSeconds, pauseKeepSeconds: pauseKeepSeconds,
+        var edits = ProjectEdits(pauseThresholdSeconds: pauseThresholdSeconds, pauseKeepSeconds: pauseKeepSeconds,
                      cutWordIds: transcript.words.map(\.id).filter { cutWordIds.contains($0) }, cutPauseIds: pauses.map(\.id).filter { cutPauseIds.contains($0) },
                      corrections: corrections, clips: clips, activeClipId: activeClipId, cutEdges: cutEdges)
+        edits.keptPauseIds = keptPauseIds.sorted()
+        return edits
     }
     func filler(_ word: TimedWord) -> Bool { word.kind == .unlabeledSpeech || (word.kind == .word && EditingPrimitives.filler(textOf(word))) }
 
@@ -55,7 +59,7 @@ func reduceEditingState(_ state: EditState, command: EditCommand, aiResults: [Pr
     let wordIDs = Set(words.map(\.id)), pauseIDs = Set(state.pauses.map(\.id))
     let activeStoryIndex = result.clips.firstIndex { $0.id == state.activeClipId && $0.playParts.count > 1 }
     func isCut(_ id: String) -> Bool {
-        result.cutPauseIds.contains(id) || activeStoryIndex.flatMap { result.clips[$0].pacingPauseCuts?[id] } == true || result.cutWordIds.contains(id)
+        result.cutPauseIds.contains(id) || (!result.keptPauseIds.contains(id) && activeStoryIndex.flatMap { result.clips[$0].pacingPauseCuts?[id] } == true) || result.cutWordIds.contains(id)
     }
     func setCut(_ id: String, _ cut: Bool) {
         if !cut, let index = activeStoryIndex,
@@ -63,6 +67,8 @@ func reduceEditingState(_ state: EditState, command: EditCommand, aiResults: [Pr
             var overrides = result.clips[index].pacingPauseCuts ?? [:]
             overrides[id] = false
             result.clips[index].pacingPauseCuts = overrides
+        } else if !cut, activeStoryIndex == nil, result.cutPauseIds.contains(id) {
+            result.keptPauseIds.insert(id)
         }
         if pauseIDs.contains(id) {
             if cut { result.cutPauseIds.insert(id) } else { result.cutPauseIds.remove(id) }

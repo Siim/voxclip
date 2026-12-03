@@ -63,6 +63,7 @@ public sealed record EditState(TranscriptModel Transcript, IReadOnlyList<Pause> 
     double PauseKeepSeconds, IReadOnlySet<string> CutWordIds, IReadOnlySet<string> CutPauseIds,
     IReadOnlyDictionary<string, string> Corrections, IReadOnlyList<ClipRange> Clips, string? ActiveClipId)
 {
+    internal IReadOnlySet<string> KeptPauseIds { get; init; } = new HashSet<string>(StringComparer.Ordinal);
     /// <summary>Present when the editor snapshot uses the joined recording clock.</summary>
     [JsonIgnore] public ProjectClock? ProjectClock { get; internal init; }
     /// <summary>Stored cut edges (editing §5.10): later word id to that recording's local seconds; the planner reads them.</summary>

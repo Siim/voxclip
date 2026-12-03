@@ -431,6 +431,7 @@ public struct ProjectEdits: Codable, Sendable, Equatable {
     public var cutWordIds: [String]
     /// cutPauseIds; doc/architecture.md §3; shared/schemas/project.schema.json
     public var cutPauseIds: [String]
+    public var keptPauseIds: [String] = []
     /// corrections; doc/architecture.md §3; shared/schemas/project.schema.json
     public var corrections: [String: String]
     /// clips; doc/architecture.md §3; shared/schemas/project.schema.json
@@ -458,6 +459,7 @@ public struct ProjectEdits: Codable, Sendable, Equatable {
         case pauseKeepSeconds
         case cutWordIds
         case cutPauseIds
+        case keptPauseIds
         case corrections
         case clips
         case activeClipId
@@ -470,6 +472,7 @@ public struct ProjectEdits: Codable, Sendable, Equatable {
         self.pauseKeepSeconds = try values.decode(Double.self, forKey: .pauseKeepSeconds)
         self.cutWordIds = try values.decode([String].self, forKey: .cutWordIds)
         self.cutPauseIds = try values.decode([String].self, forKey: .cutPauseIds)
+        self.keptPauseIds = try values.decodeIfPresent([String].self, forKey: .keptPauseIds) ?? []
         self.corrections = try values.decode([String: String].self, forKey: .corrections)
         self.clips = try values.decode([ClipRange].self, forKey: .clips)
         self.activeClipId = try values.decode(Optional<String>.self, forKey: .activeClipId)
@@ -482,6 +485,7 @@ public struct ProjectEdits: Codable, Sendable, Equatable {
         try values.encode(self.pauseKeepSeconds, forKey: .pauseKeepSeconds)
         try values.encode(self.cutWordIds, forKey: .cutWordIds)
         try values.encode(self.cutPauseIds, forKey: .cutPauseIds)
+        if !self.keptPauseIds.isEmpty { try values.encode(self.keptPauseIds, forKey: .keptPauseIds) }
         try values.encode(self.corrections, forKey: .corrections)
         try values.encode(self.clips, forKey: .clips)
         try values.encode(self.activeClipId, forKey: .activeClipId)

@@ -1619,6 +1619,14 @@
             "$ref": "#/$defs/pauseId"
           }
         },
+        "keptPauseIds": {
+          "description": "Pauses explicitly restored in the full take or a single stretch; exempt from story pacing.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/pauseId"
+          }
+        },
         "corrections": {
           "description": "Corrected caption text per word id. Values are JS-trimmed, non-empty and differ from the transcribed text. Timings never move.",
           "type": "object",

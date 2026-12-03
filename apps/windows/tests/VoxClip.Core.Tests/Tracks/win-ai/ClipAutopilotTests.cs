@@ -573,6 +573,11 @@ public sealed class ClipAutopilotTests
         manual = ClipAutopilotMapping.Apply(edits, manual).Project;
         manual = EditingEngine.ApplyEditing(manual with { Edits = manual.Edits with { ActiveClipId = "pacing" } }, new EditOperation.RestoreSelection(["pause-after-w2"]));
         Assert.Equal([300, 120, 900], Gaps(plan, manual));
+
+        var fullTake = project with { Edits = project.Edits with { CutPauseIds = ["pause-after-w2"] } };
+        fullTake = EditingEngine.ApplyEditing(fullTake, new EditOperation.RestoreSelection(["pause-after-w2"]));
+        fullTake = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(fullTake));
+        Assert.Equal([300, 120, 900], Gaps(plan, fullTake));
     }
 
     [Fact]

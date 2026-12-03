@@ -108,7 +108,8 @@ enum ProjectValidation {
                 try transcriptWire(fields["transcript"], at: "\(path)/transcript")
             }
         }
-        let edits = try object(root["edits"], required: "pauseThresholdSeconds pauseKeepSeconds cutWordIds cutPauseIds corrections clips activeClipId", optional: isV8 ? "cutEdges" : "", at: "edits")
+        let edits = try object(root["edits"], required: "pauseThresholdSeconds pauseKeepSeconds cutWordIds cutPauseIds corrections clips activeClipId", optional: isV8 ? "cutEdges keptPauseIds" : "keptPauseIds", at: "edits")
+        if let keeps = edits["keptPauseIds"] { _ = try array(keeps, at: "edits/keptPauseIds") }
         if let cutEdges = edits["cutEdges"] {
             for (id, seconds) in try map(cutEdges, at: "edits/cutEdges") {
                 guard case .number(let value) = seconds, value.isFinite, value >= 0 else { try fail("expected seconds", at: "edits/cutEdges") }
@@ -426,6 +427,8 @@ enum ProjectValidation {
         try require(Set(edits.cutWordIds).count == edits.cutWordIds.count && Set(edits.cutPauseIds).count == edits.cutPauseIds.count, "Duplicate cut ids")
         for (index, id) in edits.cutWordIds.enumerated() { try text(id, pattern: idPattern, at: "edits/cutWordIds/\(index)") }
         for (index, id) in edits.cutPauseIds.enumerated() { try text(id, pattern: "pause-after-" + idPattern, at: "edits/cutPauseIds/\(index)") }
+        try require(Set(edits.keptPauseIds).count == edits.keptPauseIds.count, "Duplicate pause keep ids")
+        for (index, id) in edits.keptPauseIds.enumerated() { try text(id, pattern: "pause-after-" + idPattern, at: "edits/keptPauseIds/\(index)") }
         for id in edits.cutEdges.keys { try text(id, pattern: idPattern, at: "edits/cutEdges") }
         for (id, correction) in edits.corrections {
             try text(id, pattern: idPattern, at: "edits/corrections")

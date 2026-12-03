@@ -135,7 +135,8 @@ internal static class ProjectValidation
             });
         }
         Nullable(root.GetProperty("transcript"), value => Transcript(value, normalizeWordText, "transcript"));
-        var edits = root.GetProperty("edits"); Object(edits, "pauseThresholdSeconds pauseKeepSeconds cutWordIds cutPauseIds corrections clips activeClipId", supportsFrame ? "cutEdges" : "", path: "edits");
+        var edits = root.GetProperty("edits"); Object(edits, "pauseThresholdSeconds pauseKeepSeconds cutWordIds cutPauseIds corrections clips activeClipId", supportsFrame ? "cutEdges keptPauseIds" : "keptPauseIds", path: "edits");
+        if (edits.TryGetProperty("keptPauseIds", out var keeps)) UniqueStrings(keeps, "pause-after-" + Id, "edits/keptPauseIds");
         if (edits.TryGetProperty("cutEdges", out var cutEdges)) Dictionary(cutEdges, "edits/cutEdges", (_, value, path) => Number(value, path, 0), Id);
         Number(edits.GetProperty("pauseThresholdSeconds"), "edits/pauseThresholdSeconds", double.Epsilon, 10); Number(edits.GetProperty("pauseKeepSeconds"), "edits/pauseKeepSeconds", 0, 1);
         UniqueStrings(edits.GetProperty("cutWordIds"), Id, "edits/cutWordIds"); UniqueStrings(edits.GetProperty("cutPauseIds"), "pause-after-" + Id, "edits/cutPauseIds");

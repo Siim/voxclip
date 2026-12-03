@@ -188,6 +188,7 @@ public struct EditState: Codable, Sendable, Equatable {
     public var cutWordIds: Set<String>
     /// cutPauseIds; Reducer state; editing §2.5. ProjectEdits is the serialized subset.
     public var cutPauseIds: Set<String>
+    public var keptPauseIds: Set<String> = []
     /// corrections; Reducer state; editing §2.5. ProjectEdits is the serialized subset.
     public var corrections: [String: String]
     /// clips; Reducer state; editing §2.5. ProjectEdits is the serialized subset.
@@ -218,6 +219,7 @@ public struct EditState: Codable, Sendable, Equatable {
         case pauseKeepSeconds
         case cutWordIds
         case cutPauseIds
+        case keptPauseIds
         case corrections
         case clips
         case activeClipId
@@ -236,6 +238,7 @@ public struct EditState: Codable, Sendable, Equatable {
         self.clips = try values.decodeIfPresent([ClipRange].self, forKey: .clips) ?? []
         self.activeClipId = try values.decodeIfPresent(String.self, forKey: .activeClipId) ?? nil
         self.cutEdges = try values.decodeIfPresent([String: Double].self, forKey: .cutEdges) ?? [:]
+        self.keptPauseIds = try values.decodeIfPresent(Set<String>.self, forKey: .keptPauseIds) ?? []
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -250,6 +253,7 @@ public struct EditState: Codable, Sendable, Equatable {
         try values.encode(self.clips, forKey: .clips)
         try values.encode(self.activeClipId, forKey: .activeClipId)
         if !self.cutEdges.isEmpty { try values.encode(self.cutEdges, forKey: .cutEdges) }
+        if !self.keptPauseIds.isEmpty { try values.encode(self.keptPauseIds.sorted(), forKey: .keptPauseIds) }
     }
 
 }
