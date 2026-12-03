@@ -14,6 +14,145 @@ public sealed class AgentChatSessionTests
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
 
     [Fact]
+    public async Task RetriesARefusedProposalAfterAProjectRoundTrip()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = Session(new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            (_, model, _) => Task.FromResult(Completion(Reply("First try", false, Proposal("Unbundled Test Font")), model)),
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Retried", true, Proposal()), model);
+            }
+        }));
+
+        var sending = session.SendAsync(new("Make a cut with captions", []), Cancellation);
+        await entered.Task.WaitAsync(Cancellation);
+        var saved = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(session.Project));
+        session.UpdateProject(saved with { ModifiedAt = saved.ModifiedAt.AddMinutes(1) });
+        release.SetResult();
+        await sending;
+
+        var turn = session.Project.AgentThread!.Turns[^1];
+        Assert.Collection(turn.Steps,
+            step => { Assert.False(step.Ok); Assert.Contains("Choose a bundled caption font.", step.Digest); },
+            step => Assert.True(step.Ok, step.Digest));
+        Assert.True(turn.IsPending);
+    }
+
+    /// <summary>The editor rebuilds cuts from sets, so a round trip can reorder them without changing what is cut.</summary>
+    [Fact]
+    public async Task ReorderedCutsDoNotMakeAProposalStale()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = Session(new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Here is the cut", true, Proposal()), model);
+            }
+        }));
+        var words = session.Project.Transcript!.Words;
+        session.UpdateProject(session.Project with { Edits = session.Project.Edits with { CutWordIds = [words[0].Id, words[1].Id] } });
+
+        var sending = session.SendAsync(new("Make a cut", []), Cancellation);
+        await entered.Task.WaitAsync(Cancellation);
+        var edits = session.Project.Edits;
+        session.UpdateProject(session.Project with { Edits = edits with { CutWordIds = [.. edits.CutWordIds.Reverse()] } });
+        release.SetResult();
+        await sending;
+
+        var step = session.Project.AgentThread!.Turns[^1].Steps[0];
+        Assert.True(step.Ok, step.Digest);
+    }
+
+    [Theory]
+    [InlineData("bookkeeping")]
+    [InlineData("word")]
+    [InlineData("cut")]
+    [InlineData("clip")]
+    public async Task GuardsProposalInputsWhileTheConnectorIsRunning(string change)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var session = Session(new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellationToken) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellationToken);
+                return Completion(Reply("Here is the cut", true, Proposal()), model);
+            }
+        }));
+
+        var sending = session.SendAsync(new("Make a cut", []), Cancellation);
+        await entered.Task.WaitAsync(Cancellation);
+        var updated = session.Project;
+        var transcript = updated.Transcript!;
+        var edits = updated.Edits;
+        session.UpdateProject(change switch
+        {
+            "word" => updated with { Transcript = transcript with { Words = [transcript.Words[0] with { Text = "changed" }, .. transcript.Words.Skip(1)] } },
+            "cut" => updated with { Edits = edits with { CutWordIds = [.. edits.CutWordIds, transcript.Words[0].Id] } },
+            "clip" => updated with { Edits = edits with { Clips = [edits.Clips[0] with { Title = "Renamed clip" }, .. edits.Clips.Skip(1)] } },
+            _ => updated with { ModifiedAt = updated.ModifiedAt.AddMinutes(1), AgentThread = new("updated-thread", AgentMode.Propose, []) }
+        });
+        release.SetResult();
+        await sending;
+
+        var turn = session.Project.AgentThread!.Turns[^1];
+        var step = Assert.Single(turn.Steps);
+        if (change == "bookkeeping")
+        {
+            Assert.True(step.Ok, step.Digest);
+            Assert.True(turn.IsPending);
+        }
+        else
+        {
+            Assert.False(step.Ok);
+            Assert.Contains("stale: the words changed", step.Digest);
+        }
+    }
+
+    [Fact]
+    public async Task PersistsMacLaneAndExactTimeAttachmentsWithoutRequiringNewFields()
+    {
+        AgentContext[] contexts = [new(AgentContextKind.Recording, SourceKey: "source"),
+            new(AgentContextKind.LaneItem, ClipId: "clip", ItemId: "music-1", ItemKind: "music"),
+            new(AgentContextKind.TimeRange, SourceKey: "source", StartSeconds: 3.125, EndSeconds: 8.875)];
+        var session = Session(new ScriptedConnector([Reply("Ready")]));
+        await session.SendAsync(new("Check these attachments", contexts), Cancellation);
+
+        var serialized = ProjectSerialization.Serialize(session.Project);
+        var reopened = ProjectSerialization.Deserialize(serialized);
+        Assert.Equal(contexts, Assert.Single(reopened.AgentThread!.Turns).Request.Context);
+        var saved = JsonNode.Parse(serialized)!["agentThread"]!["turns"]![0]!["request"]!["context"]!.AsArray();
+        Assert.True(JsonNode.DeepEquals(saved, JsonNode.Parse("""
+            [{"kind":"recording","sourceKey":"source"},{"kind":"laneItem","clipId":"clip","itemId":"music-1","itemKind":"music"},
+             {"kind":"timeRange","sourceKey":"source","startSeconds":3.125,"endSeconds":8.875}]
+            """)));
+
+        var schema = JsonNode.Parse(FixtureLoader.ReadText("schemas/project.schema.json"))!["$defs"]!["agentContext"]!;
+        Assert.Equal("kind", Assert.Single(schema["required"]!.AsArray())!.GetValue<string>());
+        var properties = schema["properties"]!.AsObject();
+        foreach (var context in saved)
+        {
+            Assert.Contains(properties["kind"]!["enum"]!.AsArray(), kind => JsonNode.DeepEquals(kind, context!["kind"]));
+            foreach (var (key, _) in context!.AsObject()) Assert.True(properties.ContainsKey(key), key);
+        }
+        Assert.Equal("string", properties["itemId"]!["anyOf"]![0]!["type"]!.GetValue<string>());
+        Assert.Equal("string", properties["itemKind"]!["anyOf"]![0]!["type"]!.GetValue<string>());
+        Assert.Equal("number", properties["startSeconds"]!["anyOf"]![0]!["type"]!.GetValue<string>());
+        Assert.Equal("number", properties["endSeconds"]!["anyOf"]![0]!["type"]!.GetValue<string>());
+    }
+
+    [Fact]
     public async Task PersistsPointToLinksBeyondTheTruncatedStepDigest()
     {
         var target = new string('p', 200);
@@ -387,6 +526,18 @@ public sealed class AgentChatSessionTests
 
     private static JsonObject Reply(string say, bool done = true, params JsonNode[] calls) =>
         new() { ["say"] = say, ["calls"] = new JsonArray(calls), ["done"] = done };
+
+    private static JsonObject Proposal(string? font = null)
+    {
+        var args = new JsonObject
+        {
+            ["newClip"] = new JsonObject { ["kind"] = "stretch", ["title"] = "Updated cut" },
+            ["parts"] = new JsonArray(new JsonObject { ["startWord"] = 14, ["endWord"] = 15 }),
+            ["reason"] = "Use the opening."
+        };
+        if (font is not null) args["font"] = new JsonObject { ["family"] = font, ["weight"] = 400 };
+        return new() { ["tool"] = "propose_timeline", ["args"] = args };
+    }
 
     private static JsonObject ExportCall() => new() { ["tool"] = "export", ["args"] = new JsonObject() };
 

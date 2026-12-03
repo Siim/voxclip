@@ -34,8 +34,9 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v6)],
             linkerSettings: [.unsafeFlags(["-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist", "-Xlinker", "Sources/VoxClip/Info.plist"])]
         ),
-        .testTarget(name: "VoxClipCoreTests", dependencies: ["VoxClipCore", "VoxClipMedia"], swiftSettings: [.swiftLanguageMode(.v6)]),
-        .testTarget(name: "VoxClipAppTests", dependencies: ["VoxClip", "VoxClipCore", "VoxClipMedia"], swiftSettings: [.swiftLanguageMode(.v6)]),
+        .target(name: "VoxClipTestSupport", dependencies: ["VoxClipCore"], path: "Tests/VoxClipTestSupport", swiftSettings: [.swiftLanguageMode(.v6)]),
+        .testTarget(name: "VoxClipCoreTests", dependencies: ["VoxClipCore", "VoxClipMedia", "VoxClipTestSupport"], swiftSettings: [.swiftLanguageMode(.v6)]),
+        .testTarget(name: "VoxClipAppTests", dependencies: ["VoxClip", "VoxClipCore", "VoxClipMedia", "VoxClipTestSupport"], swiftSettings: [.swiftLanguageMode(.v6)]),
         .testTarget(name: "VoxClipMediaTests", dependencies: ["VoxClipMedia", "voxclip-cli"], swiftSettings: [.swiftLanguageMode(.v6)]),
     ]
 )

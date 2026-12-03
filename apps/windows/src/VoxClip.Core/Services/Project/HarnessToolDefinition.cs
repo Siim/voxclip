@@ -1,4 +1,6 @@
 using System.Text.Json.Nodes;
+using System.Globalization;
+using VoxClip.Core.Domain.Autopilot;
 
 namespace VoxClip.Core.Services.Project;
 
@@ -17,8 +19,18 @@ public static class HarnessToolDefinition
     internal static JsonArray AgentDefinitions(string sharedRoot)
     {
         var definitions = JsonNode.Parse(File.ReadAllText(Path.Combine(sharedRoot, "schemas", "agent-tools.schema.json")))!["$defs"]!;
-        return new([.. AgentTools.Select(tool => definitions[tool.Key] is JsonObject schema
-            ? new JsonObject { ["name"] = tool.Key, ["inputSchema"] = schema.DeepClone() } : Create(tool.Key, tool.Value, sharedRoot))]);
+        return new([.. AgentTools.Select(tool =>
+        {
+            if (definitions[tool.Key] is not JsonObject schema) return Create(tool.Key, tool.Value, sharedRoot);
+            var definition = new JsonObject { ["name"] = tool.Key, ["inputSchema"] = schema.DeepClone() };
+            if (tool.Value == HarnessTool.ProposeTimeline)
+            {
+                var fonts = ClipAutopilotFonts.Load(sharedRoot).Keys
+                    .Select(font => $"{font.Family} ({font.Weight.ToString(CultureInfo.InvariantCulture)})").Order(StringComparer.Ordinal);
+                definition["description"] = "Supported bundled caption fonts (family and weight): " + string.Join(", ", fonts);
+            }
+            return definition;
+        })]);
     }
 
     /// <summary>Builds the definition for a harness tool.</summary>

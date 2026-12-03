@@ -19,6 +19,60 @@ private final class FullScreenStandIn: NSWindow {
 /// shown, and settings are never loaded, so nothing is written.
 @Suite("v2 shell controllers", .serialized, .offlineFixtures)
 @MainActor struct EditorShellTests {
+    @Test func viewerControlHidesOnlyTheViewerWhileChatIsOpen() async throws {
+        let (shell, controller, _) = try await openShell()
+        defer { controller.tearDown(); shell.editor?.close() }
+        let model = try #require(shell.editor)
+        let work = try #require(controller.editorWork)
+        shell.focusChat(for: model)
+        #expect(shell.paneOrder.contains(.viewer))
+        shell.toggleTimeline()
+        #expect(!shell.layout.timelineVisible)
+        work.rightToggle.performClick(nil)
+        #expect(shell.layout.rightVisible)
+        #expect(shell.panelJob(for: model) == .chat)
+        #expect(!shell.paneOrder.contains(.viewer))
+        #expect(shell.paneOrder.contains(.panel))
+        #expect(shell.layout.timelineVisible)
+        shell.toggleTimeline()
+        #expect(shell.layout.timelineVisible)
+        shell.toggleChat(for: model)
+        #expect(!shell.layout.rightVisible)
+        shell.toggleChat(for: model)
+        #expect(shell.layout.rightVisible && !shell.paneOrder.contains(.viewer))
+        work.rightToggle.performClick(nil)
+        #expect(shell.layout.rightVisible && shell.paneOrder.contains(.viewer))
+    }
+
+    @Test func chatToolbarShowsCapAndBadgesPendingTurnsOnlyWhenHidden() async throws {
+        let (shell, controller, _) = try await openShell()
+        defer { controller.tearDown(); shell.editor?.close() }
+        let model = try #require(shell.editor)
+        let work = try #require(controller.editorWork)
+        var fixture = model.project
+        fixture.agentThread = AgentThread(id: "toolbar", mode: .claude, turns: [
+            AgentTurn(id: "pending", createdAt: Date(timeIntervalSince1970: 0), request: .init(text: "Make a clip"),
+                      connector: "fixture", model: "fixture", state: .pending),
+        ])
+        model.document.replaceProject(fixture)
+        #expect(model.app.set(ClipsMode.capKey, .number(2)))
+        work.apply(rightVisible: true, timelineVisible: true)
+        let row = try #require(work.export.superview as? ShellBand)
+        let button = try #require(row.trailing.compactMap { $0 as? NSButton }.first { $0.identifier?.rawValue == "voxclip.shell.toggleChat" })
+        #expect(row.trailing.firstIndex(of: button)! < row.trailing.firstIndex(of: work.export)!)
+        #expect(button.title == "Chat")
+        #expect(row.trailing.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "$2.00 left" })
+        button.performClick(nil)
+        #expect(!shell.viewerShown)
+        work.apply(rightVisible: false, timelineVisible: true)
+        #expect(button.title == "Chat  1")
+        #expect(work.tabRow.trailing.contains(button))
+        button.performClick(nil)
+        #expect(shell.viewerShown)
+        work.apply(rightVisible: true, timelineVisible: true)
+        #expect(button.title == "Chat")
+    }
+
     private func project() throws -> Project {
         let shared = try SharedResources.locate()
         return try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/voice-lab/passage-render-v3.voxclip")))
@@ -168,6 +222,36 @@ private final class FullScreenStandIn: NSWindow {
         #expect(titleRow.leadingInset == ShellMetrics.windowButtons)
     }
 
+    @Test func wideChatColumnHonorsTheFullDraggedWidthRange() async throws {
+        let (shell, controller, window) = try await openShell(width: 1600)
+        defer { controller.tearDown(); shell.editor?.close(); _ = window }
+        let work = try #require(controller.editorWork)
+        #expect(shell.layout.rightWidth == 380)
+        #expect(work.rightItem.minimumThickness == 300)
+        #expect(work.rightItem.maximumThickness == 560)
+        for width in [300.0, 330, 359, 560] {
+            shell.layout.rememberRightWidth(width)
+            let fitted = shell.layout.rightWidth
+            #expect(fitted == width)
+        }
+        shell.layout.rememberRightWidth(330)
+        shell.windowWidth = 1199
+        #expect(shell.layout.rightWidth == 360)
+        shell.windowWidth = 1600
+        #expect(shell.layout.rightWidth == 330)
+    }
+
+    @Test func chatColumnAndTranscriptFitTheNarrowestWindow() async throws {
+        let (shell, controller, window) = try await openShell(width: 960)
+        defer { controller.tearDown(); shell.editor?.close(); _ = window }
+        let work = try #require(controller.editorWork)
+        let transcript = try #require(work.columns.splitViewItems.first)
+        #expect(!shell.layout.explorerVisible)
+        #expect(!work.rightItem.isCollapsed)
+        #expect(work.rightItem.minimumThickness == 360)
+        #expect(transcript.minimumThickness + work.columns.divider.dividerThickness + work.rightItem.minimumThickness <= 960)
+    }
+
     /// At 1024 a drag of the right column's divider is Show Viewer or Hide Viewer, and
     /// nothing stores a width. Below 904 the collapsed column's divider cannot be dragged:
     /// Show Viewer shows the column over the editor instead (impl-plan §3.5).
@@ -289,6 +373,8 @@ private final class FullScreenStandIn: NSWindow {
     @Test func escapeOutsideTheOverlayHidesIt() async throws {
         let (shell, controller, window, holder) = try await openMainWindowShell(width: 800)
         defer { controller.tearDown(); shell.editor?.close(); _ = holder }
+        shell.choosePanelJob(.captions, for: try #require(shell.editor))
+        shell.fitColumns()
         let work = try #require(controller.editorWork)
         shell.toggleViewer()
         controller.apply(EditorShellState(shell: shell))
@@ -432,6 +518,7 @@ private final class FullScreenStandIn: NSWindow {
     @Test func fullScreenAtASplitViewWidthAndBack() async throws {
         let (shell, controller, window) = try await openShell()
         defer { controller.tearDown(); shell.editor?.close() }
+        shell.choosePanelJob(.captions, for: try #require(shell.editor))
         let work = try #require(controller.editorWork)
         window.reportsFullScreen = true
         NotificationCenter.default.post(name: NSWindow.didEnterFullScreenNotification, object: window)

@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Services.Project;
@@ -10,6 +11,34 @@ namespace VoxClip.Core.Tests.Tracks.WinCoreNative;
 
 public sealed class HarnessChatToolsTests
 {
+    [Fact]
+    public async Task EmptyMusicSearchPointsToAPricedOffer()
+    {
+        using var fixture = FixtureLoader.ReadJson("fixtures/agent-chat/tool-cases.json");
+        var project = ProjectSerialization.Deserialize(FixtureLoader.ReadText(fixture.RootElement.GetProperty("project").GetString()!));
+        var result = await HarnessTools.Call(HarnessTool.FindMusic, JsonElement.Parse("""{"mood":"mystic","lengthSeconds":15}"""),
+            project, FixtureLoader.SharedRoot, ct: TestContext.Current.CancellationToken);
+        Assert.Empty(Assert.IsType<JsonArray>(result.Fields["tracks"]));
+        var hint = Assert.IsAssignableFrom<JsonValue>(result.Fields["hint"]).GetValue<string>();
+        Assert.Contains("No matching tracks", hint);
+        Assert.Contains("offer", hint);
+        Assert.Contains("generateMusic", hint);
+        Assert.Contains("price", hint);
+        Assert.Contains("only the creator", hint);
+    }
+
+    [Fact]
+    public void ProposalDescriptionListsExactlyTheBundledCaptionFonts()
+    {
+        var shared = FixtureLoader.SharedRoot;
+        var proposal = HarnessToolDefinition.AgentDefinitions(shared).Single(tool => tool?["name"]?.GetValue<string>() == "propose_timeline")!;
+        var description = Assert.IsAssignableFrom<JsonValue>(proposal["description"]).GetValue<string>();
+        var advertised = description.Split(": ")[^1].Split(", ").Order(StringComparer.Ordinal);
+        var expected = ClipAutopilotFonts.Load(shared).Keys.Select(font => $"{font.Family} ({font.Weight})").Order(StringComparer.Ordinal).ToArray();
+        Assert.NotEmpty(expected);
+        Assert.Equal(expected, advertised);
+    }
+
     [Fact]
     public async Task OffersQuoteTheSameLocalPricesAsProposals()
     {

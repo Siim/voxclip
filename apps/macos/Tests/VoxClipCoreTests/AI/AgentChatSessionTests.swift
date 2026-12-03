@@ -1,6 +1,7 @@
 import Foundation
 import Synchronization
 import Testing
+import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) @MainActor struct AgentChatSessionTests {
@@ -12,6 +13,82 @@ import Testing
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         return try AgentChatSession(project: project, shared: SharedResources.locate(), connector: connector,
                                     model: "fixture", stepBudget: budget)
+    }
+
+    /// The editor rebuilds cuts from sets, so a round trip can reorder them without changing what is cut.
+    @Test func reorderedCutsDoNotMakeAProposalStale() async throws {
+        let (entered, start) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let proposal = JSONValue.object(["tool": .string("propose_timeline"), "args": .object([
+            "newClip": .object(["kind": .string("stretch"), "title": .string("Updated cut")]),
+            "parts": .array([.object(["startWord": .number(14), "endWord": .number(15)])]),
+            "reason": .string("Use the opening.")
+        ])])
+        let response = reply("Here is the cut.", calls: [proposal])
+        let connector = ScriptedConnector(script: [{ _, model in
+            start.yield(())
+            for await _ in released { break }
+            return .init(object: response, model: model, stop: .complete)
+        }])
+        let session = try session(connector)
+        var base = session.project
+        let words = try #require(base.transcript?.words)
+        base.edits.cutWordIds = [words[0].id, words[1].id]
+        session.updateProject(base)
+        let sending = Task { await session.send(.init(text: "Make a cut")) }
+        for await _ in entered { break }
+        var reordered = session.project
+        reordered.edits.cutWordIds.reverse()
+        session.updateProject(reordered)
+        release.yield(())
+        await sending.value
+
+        let step = try #require(session.project.agentThread?.turns.last?.steps.first)
+        #expect(step.ok, "\(step.digest)")
+    }
+
+    enum InFlightChange: CaseIterable { case bookkeeping, word, cut, clip }
+
+    @Test(arguments: InFlightChange.allCases)
+    func guardsProposalInputsWhileTheConnectorIsRunning(_ change: InFlightChange) async throws {
+        let (entered, start) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let proposal = JSONValue.object(["tool": .string("propose_timeline"), "args": .object([
+            "newClip": .object(["kind": .string("stretch"), "title": .string("Updated cut")]),
+            "parts": .array([.object(["startWord": .number(14), "endWord": .number(15)])]),
+            "reason": .string("Use the opening.")
+        ])])
+        let response = reply("Here is the cut.", calls: [proposal])
+        let connector = ScriptedConnector(script: [{ _, model in
+            start.yield(())
+            for await _ in released { break }
+            return .init(object: response, model: model, stop: .complete)
+        }])
+        let session = try session(connector)
+        let sending = Task { await session.send(.init(text: "Make a cut")) }
+        for await _ in entered { break }
+        var updated = session.project
+        switch change {
+        case .bookkeeping:
+            updated.modifiedAt = updated.modifiedAt.addingTimeInterval(60)
+            updated.agentThread = .init(id: "updated-thread")
+        case .word: updated.transcript?.words[0].text = "changed"
+        case .cut: updated.edits.cutWordIds.append(updated.transcript!.words[0].id)
+        case .clip: updated.edits.clips[0].title = "Renamed clip"
+        }
+        session.updateProject(updated)
+        release.yield(())
+        await sending.value
+
+        let turn = try #require(session.project.agentThread?.turns.last)
+        let step = try #require(turn.steps.first)
+        if change == .bookkeeping {
+            #expect(step.ok, "\(step.digest)")
+            #expect(turn.state == .pending)
+        } else {
+            #expect(!step.ok)
+            #expect(step.digest.contains("stale: the words changed"))
+        }
     }
 
     @Test func revisesFivePartOpeningOnTheSamePendingClip() async throws {
