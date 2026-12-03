@@ -208,6 +208,20 @@ public sealed class RewritePanelTests
         Assert.Single(draft.Connector.Requests);
     }
 
+    [Theory]
+    [InlineData("WORD10 word11 hit word13 word14", 14, "Apply 1 text fix", "\"hit\"")]
+    [InlineData("WORD10 word11 hit word13 word14 word15 packed word17 WORD18", 18, "Apply 2 text fixes", "\"hit\", \"packed\"")]
+    [InlineData("WORD10 word11 abcdefghijklmnopqrstuvwxyzabcdefghijklmnop word13 word14", 14, "Apply 1 text fix", "\"abcdefghijklmnopqrstuvwxyzabcdefghijklm…\"")]
+    public async Task MixedProposalNamesTheTextFixesAndTheNewWords(string reply, int last, string title, string words)
+    {
+        using var draft = new DraftFixture(reply);
+        using var session = draft.Open(last: last);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        Assert.Equal($"Claude's new words ({words}) need your voice and aren't applied yet.", session.FooterStep.Line);
+        Assert.Equal(title, session.FooterStep.Title);
+    }
+
     private sealed class DraftFixture(string reply = "WORD10 word11 clearer words word14", TaskCompletionSource<RawCompletion>? pending = null) : IDisposable
     {
         private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("voxclip-rewrite-");
@@ -216,9 +230,9 @@ public sealed class RewritePanelTests
         internal RecordingConnector Connector { get; } = new() { Rewrite = reply, Pending = pending, IgnoreCancellation = true };
         internal bool ConnectorCurrent { get; set; } = true;
 
-        internal RewriteSession Open(RewriteScope? scope = null)
+        internal RewriteSession Open(RewriteScope? scope = null, int last = 14)
         {
-            var session = new RewriteSession(Editor, 10, 14, Envelope(), new(Connector, "chosen", "Claude", "local", ""),
+            var session = new RewriteSession(Editor, 10, last, Envelope(), new(Connector, "chosen", "Claude", "local", ""),
                 connectorIsCurrent: () => ConnectorCurrent, scope: scope);
             session.ConfigureSavedProposal(root.FullName);
             return session;

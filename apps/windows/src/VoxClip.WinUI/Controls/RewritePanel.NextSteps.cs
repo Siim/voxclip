@@ -127,6 +127,16 @@ internal sealed partial class RewritePanel
     {
         var step = session.FooterStep;
         disclosureText.Text = session.DisclosureLine;
+        if (proposalFooter.Child is StackPanel footer)
+        {
+            var noteIndex = footer.Children.IndexOf(acceptBlocker);
+            var actionIndex = footer.Children.IndexOf(apply);
+            if ((noteIndex > actionIndex) != step.NoteBelowAction)
+            {
+                footer.Children.RemoveAt(noteIndex);
+                footer.Children.Insert(actionIndex, acceptBlocker);
+            }
+        }
         acceptBlocker.Text = step.Line;
         acceptBlocker.Visibility = step.Line.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         apply.Visibility = step.Title is null ? Visibility.Collapsed : Visibility.Visible;
