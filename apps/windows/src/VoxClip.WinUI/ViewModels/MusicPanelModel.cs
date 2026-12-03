@@ -1,7 +1,9 @@
+using System.Runtime.CompilerServices;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Music;
 using VoxClip.Core.Services.Project;
 
@@ -27,7 +29,11 @@ public sealed record MusicPanelServices(
     Func<MusicCandidate, CancellationToken, Task<byte[]>> Fetch,
     Func<string?> Folder,
     Func<string, CancellationToken, Task<double>> Duration,
-    string DataRoot);
+    string DataRoot)
+{
+    public Func<MusicCandidate, MusicQuote?>? Quote { get; init; }
+    public Func<MusicQuote, CancellationToken, Task<byte[]>>? Compose { get; init; }
+}
 
 /// <summary>What the Music section is doing.</summary>
 public enum MusicPanelPhase { Idle, Searching, Using, Failed }
@@ -36,6 +42,8 @@ public enum MusicPanelPhase { Idle, Searching, Using, Failed }
 /// the track in use and the one candidate playing. Every change to the project goes through the editor's undoable replace.</summary>
 public sealed class MusicPanelModel(EditorViewModel editor)
 {
+    private sealed record ChatReview(AgentOffer Offer, AgentChatViewModel Chat);
+    private readonly ConditionalWeakTable<MusicCandidate, ChatReview> chatReviews = new();
     private CancellationTokenSource? work;
     private Task current = Task.CompletedTask;
     private string? loadedFolder;
@@ -82,7 +90,15 @@ public sealed class MusicPanelModel(EditorViewModel editor)
     }
 
     /// <summary>Claude's (or the plan's) suggestion: fetches the best three across sources.</summary>
-    public Task SuggestAsync(MusicBrief brief, string? forClipId = null)
+    public Task SuggestAsync(MusicBrief brief, string? forClipId = null) => SuggestAsync(brief, forClipId, null);
+
+    internal Task ReviewChatOfferAsync(AgentOffer offer, AgentChatViewModel chat)
+    {
+        var prompt = offer.Brief ?? offer.Label;
+        return SuggestAsync(new(prompt, prompt), offer.Target, new(offer, chat));
+    }
+
+    private Task SuggestAsync(MusicBrief brief, string? forClipId, ChatReview? review)
     {
         if (Services is not { } services) return Task.CompletedTask;
         Brief = brief;
@@ -95,6 +111,9 @@ public sealed class MusicPanelModel(EditorViewModel editor)
         {
             var result = await services.Suggest(brief, seconds, token);
             if (token.IsCancellationRequested) return;
+            if (review is not null)
+                foreach (var candidate in result.Candidates)
+                    chatReviews.AddOrUpdate(candidate, review);
             Candidates = result.Candidates;
             Notes = new[] { MusicSource.Library, MusicSource.Generated, MusicSource.File }.Select(source => result.Notes.GetValueOrDefault(source)).OfType<string>().ToArray();
             if (Phase == MusicPanelPhase.Searching) Phase = MusicPanelPhase.Idle;
@@ -136,7 +155,8 @@ public sealed class MusicPanelModel(EditorViewModel editor)
 
     /// <summary>Use: stores the track in the project's music folder and sets it under the open clip (or the full video) as one undo
     /// step. A generated candidate is made first; its priced button is the approval and a failure is never retried.</summary>
-    public Task UseAsync(MusicCandidate candidate, double? gainDb = null, string? forClipId = null, ClipPlanMusicShape? timelineShape = null)
+    public Task UseAsync(MusicCandidate candidate, double? gainDb = null, string? forClipId = null, ClipPlanMusicShape? timelineShape = null,
+        Action<AgentOffers.Receipt>? purchaseSaved = null)
     {
         if (editor.IsReadOnly || Services is not { } services || (Phase == MusicPanelPhase.Using && UsingId == candidate.Id)) return Task.CompletedTask;
         StopAudition();
@@ -144,14 +164,40 @@ public sealed class MusicPanelModel(EditorViewModel editor)
         Notify();
         var token = Restart();
         var projectId = editor.Project.Id;
-        var clipId = forClipId ?? editor.Project.Edits.ActiveClipId;
+        chatReviews.TryGetValue(candidate, out var review);
+        var clipId = review?.Offer.Target ?? forClipId ?? editor.Project.Edits.ActiveClipId;
         return current = Run(async () =>
         {
-            var data = candidate.Source == MusicSource.File && candidate.Audio is { } path
-                ? await File.ReadAllBytesAsync(path, token) : await services.Fetch(candidate, token);
-            var stored = MusicAssetStore.Store(data, candidate.Title, candidate.FileExtension, projectId, services.DataRoot);
-            var seconds = await services.Duration(stored.Path, token);
-            var entry = MusicAssetStore.Entry(candidate, stored, seconds, clipId);
+            (string File, string Sha256, string Path)? stored = null;
+            if (review is not null && candidate.NeedsGeneration)
+            {
+                if (services.Quote?.Invoke(candidate) is not { Estimate.Usd: { } amount } quote ||
+                    candidate.Estimate?.Usd != amount || services.Compose is not { } compose)
+                    throw new VoxClipException(VoxClipErrorCode.ProviderError, "This price is out of date. Review the offer again.");
+                var ledger = editor.ClaudeMode.Budget;
+                if (!await review.Chat.PurchaseOfferAsync(review.Offer, amount, async approved =>
+                {
+                    var audio = await compose(quote, approved);
+                    var asset = MusicAssetStore.Store(audio, candidate.Title, candidate.FileExtension, projectId, services.DataRoot);
+                    stored = asset;
+                    return new(MusicAssetStore.Id(asset.Sha256), amount);
+                }, token, ledger is null ? null : ledger.Charge))
+                {
+                    Phase = MusicPanelPhase.Idle; UsingId = null;
+                    return;
+                }
+            }
+            else
+            {
+                var data = candidate.Source == MusicSource.File && candidate.Audio is { } path
+                    ? await File.ReadAllBytesAsync(path, token) : await services.Fetch(candidate, token);
+                stored = MusicAssetStore.Store(data, candidate.Title, candidate.FileExtension, projectId, services.DataRoot);
+                if (candidate.NeedsGeneration && candidate.Estimate?.Usd is { } amount && purchaseSaved is not null)
+                    purchaseSaved(new(MusicAssetStore.Id(stored.Value.Sha256), amount));
+            }
+            if (stored is not { } saved) return;
+            var seconds = await services.Duration(saved.Path, token);
+            var entry = MusicAssetStore.Entry(candidate, saved, seconds, clipId);
             if (gainDb is { } gain) entry = entry with { GainDb = Math.Round(Math.Clamp(gain, -40, 0) * 2) / 2 };
             if (timelineShape is not null)
             {

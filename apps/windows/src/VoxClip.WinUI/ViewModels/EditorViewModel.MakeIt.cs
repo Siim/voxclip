@@ -84,11 +84,11 @@ public sealed partial class EditorViewModel
     internal string? UndoGroupName => undoGroup?.Name;
 
     /// <summary>Every recorded change goes through here: inside an owning group it joins the group's step while that step is on top.</summary>
-    private void PushHistory(string? actionName = null)
+    private void PushHistory(string? actionName = null, AgentThread? replacedThread = null)
     {
         foreach (var entry in redo) entry.RewriteFinish?.ReleaseTakes();
         redo.Clear();
-        if (undoGroup is { OwnsEdits: true } group)
+        if (replacedThread is null && undoGroup is { OwnsEdits: true } group)
         {
             if (group.Top is not null && undo.TryPeek(out var top) && ReferenceEquals(top, group.Top)) return;
             var entry = CaptureHistory(group.Name);
@@ -101,19 +101,59 @@ public sealed partial class EditorViewModel
             }
             return;
         }
-        undo.Push(CaptureHistory(actionName));
+        undo.Push(CaptureHistory(actionName, replacedThread));
     }
 
+    private static void RebaseHistory(Stack<History> history, Func<Project, Project> rebase)
+    {
+        var entries = history.ToArray();
+        history.Clear();
+        foreach (var entry in entries.Reverse())
+        {
+            var rebased = rebase(entry.Project);
+            history.Push(ReferenceEquals(rebased, entry.Project) ? entry : entry with
+            {
+                Project = rebased,
+                State = ReferenceEquals(rebased.Edits, entry.Project.Edits) ? entry.State : EditingEngine.FromProject(rebased),
+            });
+        }
+    }
+
+    internal bool ReplaceChatProject(Project next, string name)
+    {
+        if (name != "Chat purchase") return ReplaceProject(next, name, joinsEarlierUndo: name == "Chat update",
+            allowsUntranscribed: true, rebasesHistory: name == "Chat proposal");
+        if (IsReadOnly || next.Id != project.Id || !ReferenceEquals(next.Edits, project.Edits)) return false;
+        var modifiedAt = now();
+        project = project with { AgentThread = next.AgentThread, ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
+        Refresh();
+        return true;
+    }
+
+    private Project LogHandEdit(Project next, string name, DateTimeOffset at) => next.AgentThread is not null && ReferenceEquals(project.AgentThread, next.AgentThread)
+        ? AgentTurns.LogHandEdit(project, next, name, next.Edits.Clips.FirstOrDefault(clip => clip.Id == next.Edits.ActiveClipId)?.Title ?? "Full Take", at) : next;
+
     /// <summary>Replaces the project as one step named <paramref name="name"/> (or the open group's), rebuilding the edit state.</summary>
-    internal bool ReplaceProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false)
+    internal bool ReplaceProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool rebasesHistory = false)
     {
         if (isLeaving || IsReadOnly || (state is null && !allowsUntranscribed) || ReferenceEquals(next, project)) return false;
         next = CommittingCutEdges(project, next);
         var nextState = EditingEngine.FromProject(next);
         if (nextState is null && (!allowsUntranscribed || state is not null)) return false;
-        CaptionDrag.Cancel();
-        if (!joinsEarlierUndo) PushHistory(name);
         var modifiedAt = now();
+        next = LogHandEdit(next, name, modifiedAt);
+        CaptionDrag.Cancel();
+        if (rebasesHistory)
+        {
+            if (undo.Count > 0 || redo.Count > 0)
+            {
+                var rebase = AgentTurns.HistoryRebase(project, next);
+                RebaseHistory(undo, rebase);
+                RebaseHistory(redo, rebase);
+            }
+            if (undoGroup is not null) undoGroup.Interrupted = true;
+        }
+        else if (!joinsEarlierUndo) PushHistory(name, ReferenceEquals(next.AgentThread, project.AgentThread) ? null : next.AgentThread);
         state = nextState;
         project = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
         Refresh();
@@ -188,10 +228,21 @@ public sealed partial class EditorViewModel
 
     /// <summary>Starts a run. <paramref name="beginsGroup"/> false continues the undo group the caller opened (the tone row's Change,
     /// which took the clip's decisions back first), so the whole change is one step.</summary>
-    internal bool MakeItPostable(string clipId, bool beginsGroup)
+    internal bool MakeItPostable(string clipId, bool beginsGroup) => StartMakeIt(clipId, beginsGroup) is not null;
+
+    internal async Task<AgentOffers.Receipt?> BuyMakeItPostableAsync(string clipId, decimal approved, CancellationToken ct)
     {
-        if (!CanMakeItPostable(clipId) || MakeIt.Services is not { } services) return false;
-        var run = new MakeItRun(clipId, MakeItCap(clipId));
+        if (ct.IsCancellationRequested || StartMakeIt(clipId, true, new(approved, allowsTopUp: false)) is not { } run) return null;
+        using var stop = ct.Register(run.Cancellation.Cancel);
+        try { if (run.Task is { } task) await task; }
+        catch (Exception error) when (error is not OutOfMemoryException && run.Spent > 0) { }
+        return run.Spent > 0 ? new(run.PurchasedAssetId ?? run.ClipId, run.Spent) : null;
+    }
+
+    private MakeItRun? StartMakeIt(string clipId, bool beginsGroup, MakeItBudget? approved = null)
+    {
+        if (!CanMakeItPostable(clipId) || MakeIt.Services is not { } services) return null;
+        var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved) { ChatApproved = approved is not null };
         MakeIt.Insert(run);
         if (beginsGroup || undoGroup is null) BeginUndoGroup("Make it postable");
         if (Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested == true) KeepForRowAction(clipId);
@@ -200,7 +251,7 @@ public sealed partial class EditorViewModel
         MakeItShown?.Invoke(this, EventArgs.Empty);
         MakeItNotify();
         run.Task = PerformAsync(run, services);
-        return true;
+        return run;
     }
 
     /// <summary>The suggestions "✦ Make top 3" takes, best first: the planner's score, else Find Clips' score, then their order.</summary>
@@ -233,7 +284,7 @@ public sealed partial class EditorViewModel
     }
 
     internal ClipAutopilotRequest MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript transcript) =>
-        new(transcript, project.Edits, new ClipAutopilotMode.Series(null))
+        new(transcript, EditsForStoryTranscript(transcript), new ClipAutopilotMode.Series(null))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(),
             FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks()
@@ -914,14 +965,14 @@ public sealed partial class EditorViewModel
         if (candidate is null || MakeItStopped(run))
             return row with { Kind = MakeItRowKind.Note, Text = $"No free track fit “{cue.Picked.Mood}”",
                 Detail = panel.Notes.Count > 0 ? panel.Notes[0] + " Change to pick one." : "A generated track would pass this clip's cap. Change to pick one." };
-        await panel.UseAsync(candidate, -cue.Picked.UnderVoiceDb, run.ClipId, cue.Picked.TimelineShape);
+        await panel.UseAsync(candidate, -cue.Picked.UnderVoiceDb, run.ClipId, cue.Picked.TimelineShape,
+            receipt => run.Charge(receipt.ChargeUSD, receipt.AssetId));
         if (Core.Domain.Music.MusicProject.Entry(run.ClipId, project) is not { } entry || entry == previous)
         {
             var reason = panel.Failure ?? "";
             panel.DismissFailure();
             return row with { Kind = MakeItRowKind.Note, Detail = (reason.Length == 0 ? "The track couldn't be added." : reason) + " Change to try another." };
         }
-        if (candidate.Source == Core.Domain.Music.MusicSource.Generated) run.Charge(candidate.Estimate?.Usd ?? 0);
         run.Inverses["music"] = new MakeItInverse.Music(run.ClipId, previous);
         return row with
         {
@@ -995,10 +1046,21 @@ public sealed partial class EditorViewModel
         async Task<MakeItRewriteOutcome> VoiceAsync()
         {
             MakeItRewriteOutcome result;
-            try { result = await services.Voice(new(rewrite.Words.Start, rewrite.Words.End, text, run.ClipId, run.Remaining), run.Cancellation.Token); }
+            var observed = 0m;
+            void Save(string? assetId, decimal amount)
+            {
+                observed += amount;
+                run.Charge(amount, assetId);
+                run.VoiceSpent += amount;
+            }
+            var request = new MakeItRewriteRequest(rewrite.Words.Start, rewrite.Words.End, text, run.ClipId, run.Remaining)
+                { PurchaseSaved = run.ChatApproved ? Save : null };
+            try { result = await services.Voice(request, run.Cancellation.Token); }
             catch (Exception exception) when (Cancelled(exception)) { result = new(new MakeItRewriteResult.NeedsYou("Stopped before this fix was voiced.")); }
-            run.Charge(result.Spent);
-            run.VoiceSpent += result.Spent;
+            // With live charges every accepted request reports itself, so none means nothing was charged; the
+            // driver's estimate is only a fallback when charges aren't reported.
+            if (observed == 0 && request.PurchaseSaved is null)
+                Save((result.Result as MakeItRewriteResult.Voiced)?.Segments.FirstOrDefault(), result.Spent);
             return result;
         }
     }

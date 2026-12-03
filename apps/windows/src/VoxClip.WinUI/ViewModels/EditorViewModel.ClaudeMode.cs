@@ -34,7 +34,11 @@ public sealed partial class EditorViewModel
         await services.Save(ClipsAutopilot with { Mode = mode });
         ClipStyleReopened = false;
         Announcement?.Invoke(this, mode == ClipsMode.Claude ? "Claude does it all, for every new video." : "You pick the clips. Claude suggests them.");
-        if (mode == ClipsMode.Claude) await ClaudeModeContinueAsync();
+        if (mode == ClipsMode.Claude)
+        {
+            KeepSpokenRetakes();
+            await ClaudeModeContinueAsync();
+        }
         else if (ClaudeMode.Phase == ClaudeModePhase.Blocked) { ClaudeMode.Phase = ClaudeModePhase.Idle; ClaudeMode.Blocker = null; }
         MakeItNotify();
     }
@@ -167,6 +171,7 @@ public sealed partial class EditorViewModel
         if (!ClaudeMode.Armed || MakeIt.Active is not null) return;
         var settings = ClipsAutopilot;
         var budget = new MakeItBudget(settings.CapUsd);
+        budget.Charge(AgentOffers.Spent(project));
         // The card follows the pool from the first ask: a plan that is ready at once may reach the cap before the run returns.
         budget.Changed += (_, _) => MakeItNotify();
         ClaudeMode.Found = fallbackClipIds?.Count ?? story?.Count ?? SuggestedClips.Count;

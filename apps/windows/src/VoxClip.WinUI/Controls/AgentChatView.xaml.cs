@@ -1,0 +1,322 @@
+using System.Collections.ObjectModel;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Services.LLM;
+
+namespace VoxClip.App.Controls;
+
+public sealed partial class AgentChatView : UserControl
+{
+    private sealed record Starter(string Text);
+
+    private readonly AgentChatViewModel model;
+    private readonly CancellationToken lifetime;
+    private readonly Action<AgentLink> follow;
+    private readonly Func<AgentRequest, bool, Task> send;
+    private readonly Func<string, Task> act;
+    private readonly Func<AgentChatApproval, bool, Task> respond;
+    private readonly HashSet<string> expanded = [];
+    private readonly HashSet<string> expandedSteps = [];
+    internal ObservableCollection<object> ThreadItems { get; } = [];
+
+    internal AgentChatView(AgentChatViewModel model, CancellationToken lifetime, Action<AgentLink> follow,
+        Func<AgentRequest, bool, Task> send, Func<string, Task> act, Func<AgentChatApproval, bool, Task> respond,
+        Func<IReadOnlyList<(string Label, Func<Task> Action)>> fixes, Action<AgentMode> chooseMode, Func<ConnectorId, Task> chooseAgent)
+    {
+        this.model = model;
+        this.lifetime = lifetime;
+        this.follow = follow;
+        this.send = send;
+        this.act = act;
+        this.respond = respond;
+        InitializeComponent();
+        InitializeComposer(fixes, chooseMode, chooseAgent);
+        Loaded += (_, _) => { model.Changed += ModelChanged; ModelChanged(this, EventArgs.Empty); };
+        Unloaded += (_, _) => model.Changed -= ModelChanged;
+    }
+
+    private void ModelChanged(object? sender, EventArgs args)
+    {
+        RefreshComposer();
+        var stickToBottom = ThreadScroll.ScrollableHeight - ThreadScroll.VerticalOffset < 24;
+        ShowStepsItem.IsChecked = model.Steps == AgentChatSteps.Show;
+        FoldStepsItem.IsChecked = model.Steps == AgentChatSteps.HideSuccessful;
+        HideStepsItem.IsChecked = model.Steps == AgentChatSteps.Hide;
+        List<object> next = [.. model.Turns];
+        if (next.Count == 0 && model.Notice is null)
+            next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
+        if (model.Question is { } question) next.Add(question);
+        if (model.Notice is { } notice) next.Add(notice);
+        if (model.Chips.Count > 0 && model.Question is null && model.Approval is null) next.Add(model.Chips);
+        var root = ThreadRows.XamlRoot;
+        var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;
+        while (ThreadItems.Count > next.Count) ThreadItems.RemoveAt(ThreadItems.Count - 1);
+        for (var index = 0; index < next.Count; index++)
+        {
+            if (index >= ThreadItems.Count) ThreadItems.Add(next[index]);
+            else if (!Equals(ThreadItems[index], next[index]))
+            {
+                var actionId = focused is not null && ThreadRows.TryGetElement(index) is { } element && ContainsElement(element, focused)
+                    ? AutomationProperties.GetAutomationId(focused) : null;
+                var focusState = focused?.FocusState ?? FocusState.Unfocused;
+                var matchingRow = next[index] is AgentChatTurnRow row && actionId?.StartsWith($"Chat.{row.Turn.Id}.", StringComparison.Ordinal) == true ? row : null;
+                if (matchingRow is { Collapsed: true }) expanded.Add(matchingRow.Turn.Id);
+                ThreadItems[index] = next[index];
+                if (matchingRow is not null) RestoreActionFocus(index, matchingRow, actionId!, focusState);
+            }
+        }
+        if (stickToBottom && Visibility == Visibility.Visible)
+            DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => ThreadScroll.ChangeView(null, ThreadScroll.ScrollableHeight, null, true));
+    }
+
+    private async void StepsClicked(object sender, RoutedEventArgs args)
+    {
+        model.Steps = ReferenceEquals(sender, ShowStepsItem) ? AgentChatSteps.Show
+            : ReferenceEquals(sender, HideStepsItem) ? AgentChatSteps.Hide : AgentChatSteps.HideSuccessful;
+        try { await App.Services.SetAsync("ui.chat.steps", model.Steps.ToString(), lifetime); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+    }
+
+    private void ThreadItemChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        if (sender is not StackPanel panel) return;
+        panel.Children.Clear();
+        switch (args.NewValue)
+        {
+            case Starter starter:
+                panel.Children.Add(Line(starter.Text, strong: true));
+                break;
+            case AgentChatTurnRow row:
+                RenderTurn(panel, row);
+                break;
+            case AgentChatSession.Question question:
+                panel.Children.Add(Line(question.Text, strong: true));
+                for (var index = 0; index < question.Answers.Count; index++)
+                {
+                    var answer = question.Answers[index];
+                    panel.Children.Add(ActionRow($"{(char)('A' + index)} · {answer}", model.SendReason, () => _ = send(new(answer, []), false)));
+                }
+                break;
+            case AgentChatNotice notice:
+                panel.Children.Add(Line(notice.Text));
+                if (notice.Action is { } action) panel.Children.Add(ActionRow(action, null, () => _ = act(action)));
+                break;
+            case IReadOnlyList<AgentSuggestions.Chip> chips:
+                var chipHost = panel;
+                if (model.Compact)
+                {
+                    chipHost = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
+                    panel.Children.Add(new ScrollViewer { Content = chipHost, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled });
+                }
+                foreach (var chip in chips)
+                    chipHost.Children.Add(ActionRow(chip.Label, chip.Enabled ? model.SendReason : chip.Reason ?? "This step isn't available yet.", () => _ = send(new(chip.Prompt, []), false)));
+                break;
+        }
+    }
+
+    private static bool ContainsElement(DependencyObject container, DependencyObject element)
+    {
+        for (DependencyObject? parent = element; parent is not null; parent = VisualTreeHelper.GetParent(parent))
+            if (ReferenceEquals(parent, container)) return true;
+        return false;
+    }
+
+    private void RestoreActionFocus(int index, AgentChatTurnRow row, string actionId, FocusState state)
+    {
+        if (ThreadRows.XamlRoot is not { } root) return;
+        var fallbackFocus = FocusManager.GetFocusedElement(root);
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (!ReferenceEquals(ThreadRows.XamlRoot, root) || ThreadRows.TryGetElement(index) is not FrameworkElement panel ||
+                !ReferenceEquals(panel.DataContext, row) ||
+                !ReferenceEquals(FocusManager.GetFocusedElement(root), fallbackFocus)) return;
+            Find(panel)?.Focus(state == FocusState.Unfocused ? FocusState.Programmatic : state);
+        });
+
+        Button? Find(DependencyObject element)
+        {
+            if (element is Button { IsEnabled: true } button && AutomationProperties.GetAutomationId(button) == actionId) return button;
+            for (var index = 0; index < VisualTreeHelper.GetChildrenCount(element); index++)
+                if (Find(VisualTreeHelper.GetChild(element, index)) is { } child) return child;
+            return null;
+        }
+    }
+
+    private void RenderTurn(StackPanel panel, AgentChatTurnRow row)
+    {
+        var turn = row.Turn;
+        if (row.Collapsed)
+        {
+            panel.Children.Add(Fold($"{row.Title} · {row.State}", turn.Id, expanded, () => TurnBody(row)));
+            return;
+        }
+        panel.Children.Add(TurnBody(row));
+    }
+
+    private StackPanel TurnBody(AgentChatTurnRow row)
+    {
+        var turn = row.Turn;
+        var body = Ui.Stack(6);
+        if (turn.Request.Text.Length > 0)
+        {
+            var user = Ui.Stack(3);
+            user.Children.Add(Line(turn.Request.Text));
+            foreach (var item in turn.Request.Context) user.Children.Add(Line(model.AttachmentLabel(item), small: true));
+            body.Children.Add(new Border { Child = user, Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush"),
+                CornerRadius = new(8), Padding = new(10, 6, 10, 6), Margin = new(24, 0, 0, 0), HorizontalAlignment = HorizontalAlignment.Right });
+        }
+        if (turn.Summary.Length > 0)
+        {
+            body.Children.Add(Line($"✦ {row.Agent}", strong: true));
+            body.Children.Add(Line(turn.Summary));
+        }
+        foreach (var link in turn.Links ?? [])
+        {
+            var button = new HyperlinkButton { Content = link.Label, Padding = new(0) };
+            button.Click += (_, _) => follow(link);
+            body.Children.Add(button);
+        }
+        if (row.FoldedStepsLabel is { } stepsLabel) body.Children.Add(Fold(stepsLabel, turn.Id, expandedSteps, () => StepLines(row.FoldedSteps)));
+        if (row.VisibleSteps.Count > 0) body.Children.Add(StepLines(row.VisibleSteps));
+        if (turn.Changes.Count > 0 || turn.IsPending || turn.Check is not null || row.Offers.Count > 0) body.Children.Add(TurnCard(row));
+        foreach (var (index, item) in turn.Events.Index())
+        {
+            var label = item.Kind switch
+            {
+                AgentEventKind.Hand => $"You edited {item.Target} · {item.UndoName}",
+                AgentEventKind.Keep => $"You kept {item.UndoName}",
+                AgentEventKind.Undo => $"You undid {item.UndoName}",
+                AgentEventKind.Redo => $"You redid {item.UndoName}",
+                _ => item.UndoName,
+            };
+            var line = Line(label, small: true);
+            UIElement content = line;
+            if (item.Kind == AgentEventKind.Hand)
+            {
+                var reason = row.HandUndoReasons[index];
+                var eventRow = new Grid { ColumnSpacing = 6 };
+                eventRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                eventRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                line.VerticalAlignment = VerticalAlignment.Center;
+                var undo = ActionButton("Undo", reason, () => model.UndoHandEdit(turn.Id, index, item), $"Undo {item.UndoName}", $"Chat.{turn.Id}.hand-undo.{index}");
+                Grid.SetColumn(undo, 1);
+                eventRow.Children.Add(line);
+                eventRow.Children.Add(undo);
+                var eventContent = Ui.Stack(2);
+                eventContent.Children.Add(eventRow);
+                if (reason is not null) eventContent.Children.Add(Line(reason, small: true));
+                content = eventContent;
+            }
+            body.Children.Add(new Border { Child = content, BorderBrush = Ui.ThemeBrush(this, "VcBgSurfaceBrush"),
+                BorderThickness = new(2, 0, 0, 0), Padding = new(8, 2, 0, 2) });
+        }
+        return body;
+    }
+
+    private Border TurnCard(AgentChatTurnRow row)
+    {
+        var turn = row.Turn;
+        string IdFor(string action, string? target = null) => $"Chat.{turn.Id}.{action}.{target}";
+        var card = Ui.Stack(6);
+        card.Children.Add(Line($"{row.Title} · {row.State}", strong: true));
+        foreach (var (index, change) in turn.Changes.Index())
+        {
+            var undone = change.State == AgentChangeState.Undone;
+            var label = Line(undone ? $"– {change.Label}" : $"✓ {change.Label}", small: true);
+            if (undone) label.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough;
+            var action = row.UndoActions[index + 1];
+            var button = undone ? ActionButton("Redo", action.Reason, () => model.Redo(turn.Id, change.Id), $"Redo {change.Label}", IdFor("change-edit", change.Id))
+                : ActionButton(action.Label, action.Reason, () => { if (action.Plan is { } plan) model.UndoReviewed(plan); }, $"{(action.Confirmed ? "Undo Both" : "Undo")} {change.Label}", IdFor("change-edit", change.Id));
+            var changeRow = new Grid { ColumnSpacing = 6 };
+            changeRow.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
+            changeRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            changeRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            changeRow.Children.Add(label);
+            var play = ActionButton("▶", row.PlaybackReason, () => model.Review(new(turn, change), true), $"Play {change.Label}", IdFor("change-play", change.Id));
+            Grid.SetColumn(play, 1); changeRow.Children.Add(play);
+            Grid.SetColumn(button, 2);
+            changeRow.Children.Add(button);
+            card.Children.Add(changeRow);
+            if ((action.Reason ?? action.Explanation) is { } reason)
+                card.Children.Add(Line(reason, small: true));
+        }
+        if (turn.Check is { } check)
+            foreach (var line in check.Lines) card.Children.Add(DetailLine($"{(check.Ok ? "✓ Checked" : "Check")} · {line}", warning: !check.Ok));
+        foreach (var offer in row.Offers)
+        {
+            card.Children.Add(ActionRow(offer.Label, offer.Reason, () => _ = model.BuyAsync(offer.Offer, lifetime), actionId: IdFor("offer", offer.Offer.Id)));
+            if (offer.TopUpUSD is { } amount && offer.TopUpLabel is { } topUp)
+                card.Children.Add(ActionRow(topUp, null, () => _ = model.ContinueOfferAsync(offer.Offer, amount, lifetime), actionId: IdFor("offer-top-up", offer.Offer.Id)));
+        }
+        if (row.Offers.Count > 0)
+            card.Children.Add(DetailLine($"{row.Agent} offered this. It runs only if you click it."));
+        var actions = Ui.Stack(4);
+        if (turn.Changes.Count > 0) actions.Children.Add(ActionRow("▶ Play", row.TurnPlaybackReason, () => model.PlayTurn(turn), actionId: IdFor("play")));
+        actions.Children.Add(ActionRow("Keep", row.EditReason ?? (turn.IsPending ? null : "This turn isn't pending."), () => model.Keep(turn.Id), actionId: IdFor("keep")));
+        var undo = row.UndoActions[0];
+        actions.Children.Add(ActionRow(undo.Label, undo.Reason, () => { if (undo.Plan is { } plan) model.UndoReviewed(plan); }, undo.Explanation, IdFor("undo")));
+        card.Children.Add(actions);
+        if (row.ShowBulkActions)
+        {
+            card.Children.Add(ActionRow("Keep All", row.EditReason, model.KeepAll, actionId: IdFor("keep-all")));
+            card.Children.Add(ActionRow("Undo All", row.EditReason, model.UndoAll, actionId: IdFor("undo-all")));
+        }
+        return new Border { Child = card, Padding = new(10), CornerRadius = new(8), Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush") };
+    }
+
+    private static FrameworkElement Fold(string label, string id, HashSet<string> state, Func<UIElement> content)
+    {
+        var expander = new Expander { Header = label, IsExpanded = state.Contains(id), HorizontalAlignment = HorizontalAlignment.Stretch };
+        if (expander.IsExpanded) expander.Content = content();
+        expander.Expanding += (_, _) => { state.Add(id); expander.Content ??= content(); };
+        expander.Collapsed += (_, _) => state.Remove(id);
+        return expander;
+    }
+
+    private StackPanel StepLines(IEnumerable<AgentStep> steps)
+    {
+        var lines = Ui.Stack(3);
+        foreach (var step in steps) lines.Children.Add(DetailLine($"{(step.Ok ? "✓" : "✗")} {step.Tool} · {step.Digest}", warning: !step.Ok));
+        return lines;
+    }
+
+    private TextBlock DetailLine(string text, bool warning = false)
+    {
+        var line = Line(text, small: true);
+        line.Foreground = Ui.ThemeBrush(this, warning ? "VcStatusWarningBrush" : "VcTextSecondaryBrush");
+        return line;
+    }
+
+    private static Button ActionButton(string label, string? reason, Action action, string? accessibleName = null, string? actionId = null)
+    {
+        var button = Ui.Button(label, action);
+        button.Content = Line(label);
+        button.IsEnabled = reason is null;
+        if (accessibleName is not null) AutomationProperties.SetName(button, accessibleName);
+        if (actionId is not null) AutomationProperties.SetAutomationId(button, actionId);
+        if (reason is not null) AutomationProperties.SetHelpText(button, reason);
+        return button;
+    }
+
+    private static StackPanel ActionRow(string label, string? reason, Action action, string? explanation = null, string? actionId = null)
+    {
+        var row = Ui.Stack(2);
+        row.Children.Add(ActionButton(label, reason, action, actionId: actionId));
+        if ((reason ?? explanation) is { } line) row.Children.Add(Line(line, small: true));
+        return row;
+    }
+
+    private static TextBlock Line(string text, bool strong = false, bool small = false)
+    {
+        var line = strong ? Ui.Text(text, "BodyStrongTextBlockStyle") : Ui.Text(text);
+        line.TextWrapping = TextWrapping.Wrap;
+        if (small) line.FontSize = 12;
+        return line;
+    }
+}

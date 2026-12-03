@@ -520,6 +520,8 @@ Chat shows the project's messages, replies and changes in order. New changes are
 
 When Chat can't send, the composer shows the reason and any available fix inline. A key-billed connector asks once per thread before sending. Clicking a music offer gets the Music panel's quote without making audio; the panel still requires a separate priced approval. A price increase leaves the existing track in place.
 
+On Windows, a tab strip below the viewer opens on **Chat**, with **Captions** and **Music** beside it. Open editor jobs get their own tabs; switching tabs leaves their work running. Chat scrolls independently and shows project-specific starter suggestions before the first turn. Its **Steps** menu defaults to **Hide successful** (folds successful steps) and also offers **Show** and **Hide**. Failed steps remain visible. Turn cards keep review actions and their disabled reasons inline; a priced offer does not run until clicked.
+
 The column background is the page (`bg.surface` on Windows). On macOS it is the window background behind the split, with no card and no inset. Pane padding is 16.
 
 **Fit.** The column lays its content out at exactly its own width, anywhere from 300 to 560. Nothing in it may run past the column or the window edge, and nothing is clipped to make it fit. A row that doesn't fit switches to its stacked form: the viewer bar and the Frame row (§5.1), the Captions header and the Fine Tune rows (§6.1), and the Rewrite panel's rows (§6.3.4). The switch is chosen from the content's measured width, not from a fixed breakpoint.
@@ -2205,6 +2207,8 @@ A suggestion is kept first, in the same undo step as everything the run applies.
 
 **Clip style** (§6.6). The run reads `project.clipStyle`, else the style a new project starts with (`catalog.initial(saved:)`). A fixed caption style is the planner's `captionPreference.styleId`, and Auto leaves it to Claude. Off keeps the project's captions and adds no captions decision. Music Auto allows a generated track when no free one fits; Off adds no music. Length and Rewording go to Claude in the request's note, and the review flags a clip longer than Length. Rewording Off keeps the speaker's words: rewrites show as "Claude suggests …" and nothing is voiced. Shape is Export's shapes.
 
+**Spoken retakes (Mac and Windows).** After a newly imported video's first transcription, VoxClip applies detected spoken retake cuts as one undoable edit, before automatic Find Clips. The transcript editor shows one inline row: "Cut 1 spoken “cut this” retake" or "Cut {n} spoken “cut this” retakes". **Keep** dismisses the row and leaves the cuts. **Undo** restores those words without undoing other edits; when it is unavailable, the button stays visible with a reason. Claude does it all keeps the cuts automatically, with no row. No commands means no row, and reopening a project never repeats the pass. See [Editing §5.1a](spec/editing.md#51a-spoken-edit-commands).
+
 **Claude does it all** (User, 2026-11-05; approved mockup "Claude does it all", frames A–D). In Claude mode (§6.6) a newly opened video runs the whole loop with no clicks:
 
 1. **Transcription and moments.** Claude reads the transcript and picks the strongest moments for a series, even after a paid transcription if the AI send itself is free. When one story runs across the take, Claude starts with its strongest beats. Manual Find Clips is still available.
@@ -2280,13 +2284,15 @@ wires; part 2 (track/v2-eyes-2) shows them in Make it postable and Claude mode a
 
 The user points at part of the video and says what they want in plain words ("blur the invoice on screen and bleep the amount"). Claude answers with edits from a shared toolbox, the editor applies the free ones at once, and the user checks them in a change list. The request, its prompt and the reply contract are AI spec §18; the effects are stored as the project's `clipEffects` (project schema v4) and render the same in the preview and the export.
 
-**Where it opens.** Every entry opens the same inline field in the right panel (a panel job, "Ask Claude", sparkles). It is never a sheet, an alert or a pop-over, and it is offered only when the project can change and an AI is chosen.
+**Where it opens.** On Windows, when the chosen agent supports Chat and is ready, these entries open the Chat tab and focus its composer with the selected words, exact time range, or clip attached. Shift-click adds to the selection attachments; an ordinary click replaces them and leaves manually attached context alone. Unsupported or unavailable chat connectors can still use the inline Ask Claude job where supported. Neither entry opens a sheet or a pop-over, and both are offered only when the project can change and an AI is chosen.
 
 - **Selection bar.** "✦ Ask Claude" is the second item of the word selection bar, after ✦ Rewrite as (§4.3) and before Make Clip and the rest, with a divider after it.
 - **Timeline range.** Dragging across empty timeline time marks a range; the timeline toolbar then shows "✦ Ask Claude" for "0:12–0:15". A click anywhere clears the range. macOS: the exact range (§5.2, Snapping off or ⌥) is the range, and so is a drag with Snapping on that selects only a pause; a drag over words asks about the words. **✦ Ask Claude** sits in the timeline's edit bar (the toolbar in a shallow timeline). Windows: Ctrl+Shift+drag in FX time still marks this range; an exact range (§5.2) is the range too, and its **✦ Ask Claude** is in the edit bar, so the toolbar button hides while it is set.
 - **Clip row.** The clip row's ⋯ menu has "Ask Claude…", which asks about the whole clip ("Clip 2").
 
-**The field.** The heading reads "✦ Ask Claude about {label}": the first eight selected words in quotes (with "…" past eight), "Clip {n}", or the time range. Below it:
+**Windows Chat composer.** The field grows up to six lines. It reads “Tell VoxClip what to make…” before the first turn and “Tell VoxClip what to change…” afterwards. While a turn runs, it reads “Queue a follow-up…”. Use `@` to attach a recording, clip, part or panel. Remove an attachment without clearing the draft. The mode, agent and cap stay visible under the field, and a disabled control shows its reason inline and to Narrator. The first billed send asks “Use your API key for this thread?” with **Allow for This Thread** and **Not Now**. The chat never buys an offer on its own, in either mode. Switching tabs leaves the draft and the active job alone. Narrator announces mode changes, attached context, turn progress, pending proposals and priced offers.
+
+**The legacy Ask Claude field.** The heading reads "✦ Ask Claude about {label}": the first eight selected words in quotes (with "…" past eight), "Clip {n}", or the time range. Below it:
 
 - **Field.** A multi-line text field (1 to 4 lines, field chrome), placeholder "Say what to change: reword it, bleep it, blur, add a title…". It takes both kinds of request and Claude decides: a reply that asks for rewording returns a rewrite, which hands the words to Rewrite. Return sends; nothing is sent before Return or the Ask Claude button.
 - **Chips,** in two labelled groups (11, `text.tertiary` labels), so it is plain what each does:
@@ -2797,6 +2803,9 @@ On Mac, **⌥⌘0** chooses All Recordings in the transcript and **⌥⌘1–6**
 | Back to Full take | Esc (transcript, nothing else open) | Esc | Replaces "Preview clip / back to full take" |
 | Home / Full take | ⌘1 / ⌘2 | Ctrl+1 / Ctrl+2 (Alt+Left also selects Home) | Replaces "Inspector tabs" |
 | Show / hide viewer | ⌥⌘I | Ctrl+Shift+I | Replaces "Toggle inspector" |
+| Focus Chat | ⌘L | Ctrl+L | From anywhere in the editor; includes the current selection |
+| Open Chat mode choices | ⇧⌘M | Ctrl+Shift+M | From anywhere in the editor |
+| Send or queue; steer; newline | Return; ⌘Return; ⇧Return | Enter; Ctrl+Enter; Shift+Enter | In the Chat composer; Esc on an empty field requests Stop at the next safe point |
 | Show / hide sidebar | ⌃⌘S | — (TitleBar pane toggle) | |
 | Show / hide timeline | ⌘J | Ctrl+J (planned) | The v2 bottom panel. It stays while the right column is hidden, until the viewer has its hover transport |
 | Selection bar focus | Tab or ⌃F6 | Shift+F10 or Menu key | |

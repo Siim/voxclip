@@ -71,7 +71,6 @@ internal sealed class CaptionsPanel : UserControl
     internal event EventHandler? FitChanged;
 
     /// <summary>Adds the Music section under the panel's rows (doc/spec/music.md §6).</summary>
-    internal void AddMusic(UIElement section) => details.Children.Add(section);
     internal Control FocusTarget
     {
         get

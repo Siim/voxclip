@@ -1,0 +1,893 @@
+#if WIN_UI_TESTS
+using System.Text.Json.Nodes;
+using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.VoiceLab;
+using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Tests.Tracks.WinAi;
+using VoxClip.Core.Tests.Tracks.WinUi;
+using VoxClip.Tests.Support;
+using Xunit;
+
+namespace VoxClip.Core.Tests;
+
+public sealed class AgentChatTests
+{
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RewriteOfferChecksTheBatchAgainstTheRemainingCap(bool fitsCap)
+    {
+        var basis = Basis();
+        var offer = new AgentOffer("voice", AgentOfferKind.Revoice, "Revoice in Rewrite", "0.01", AgentOfferState.Offered,
+            Target: basis.Edits.Clips[0].Id);
+        var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
+        RewriteSession? rewrite = null;
+        var runner = new RewriteAutoFixTests.Runner((_, _) =>
+        {
+            rewrite!.RecordChatVoiceCharge("paid-take", 0.02m);
+            return (0, RewriteAutoFixTests.Passed);
+        }) { Price = _ => 0.05m };
+        var connector = new RewriteAutoFixTests.Connector(RewriteAutoFixTests.Reply, (_, _) => new JsonArray());
+        using var session = rewrite = RewriteAutoFixTests.Session(connector);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session));
+        RewriteAutoFixTests.Configure(session, runner);
+        await session.DiscoverWindowsAsync();
+        var batch = session.PreparedBatch!;
+        session.MarkBatchEstimateShown(batch);
+        var exactPrice = batch.Estimate.Usd!.Value;
+        Assert.True(exactPrice > 0.01m);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
+            cap: () => (fitsCap ? exactPrice : exactPrice - 0.01m, exactPrice), openOffer: (_, _) => Task.CompletedTask);
+        session.ConfigureChatOffer(offer, chat);
+        var confirmations = 0;
+
+        await session.GenerateWindowsAsync((review, _, _, _) =>
+        {
+            Assert.Equal(exactPrice, Assert.IsType<VoiceLabTakeRunParts>(review).Estimate.Usd);
+            confirmations++;
+            return Task.FromResult(true);
+        }, _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+
+        Assert.Equal(fitsCap ? 1 : 0, confirmations);
+        Assert.Equal(fitsCap ? 1 : 0, runner.Sends);
+        Assert.Equal(fitsCap ? 0.02m : 0m, AgentOffers.Spent(project));
+        if (!fitsCap) Assert.Equal("The price or remaining cap changed. Nothing was bought.", chat.Notice?.Text);
+    }
+
+    [Fact]
+    public async Task ComposerQueuesAndSteersTheSameSessionWhileAnotherTabIsSelected()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = Basis();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(new ScriptedConnector.Reply[]
+        {
+            async (_, model, cancellation) =>
+            {
+                entered.SetResult();
+                await release.Task.WaitAsync(cancellation);
+                return Completion(model, done: false);
+            },
+            (_, model, _) => Task.FromResult(Completion(model)),
+            (_, model, _) => Task.FromResult(Completion(model)),
+        });
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        var progress = new List<string>();
+        chat.Announced += (_, line) => { if (line.Activity == "chat.progress") progress.Add(line.Text); };
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        chat.AttachSession(session);
+        var tabs = new RightColumnTabs();
+        Assert.Equal("Tell VoxClip what to make…", chat.Placeholder);
+        chat.Draft = "Start";
+        var sending = chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            tabs.Open("Rewrite");
+            Assert.Equal("Queue a follow-up…", chat.Placeholder);
+            Assert.True(chat.IsRunning);
+            Assert.Null(chat.SendReason);
+            Assert.False(chat.SetMode(AgentMode.Claude));
+            chat.Draft = "Queue this";
+            var context = new AgentContext(AgentContextKind.Panel, Panel: "music");
+            chat.Attach(context);
+            await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), ct: ct);
+            chat.Draft = "Steer this";
+            await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), steer: true, ct: ct);
+            Assert.Empty(chat.Attachments);
+            Assert.Equal("", chat.Draft);
+            Assert.True(tabs.Select(RightColumnTabs.Chat));
+            Assert.Contains("Rewrite", tabs.Available);
+            Assert.Same(session, chat.Session);
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Assert.Contains("Steer this", connector.Requests[1].Instruction);
+        Assert.DoesNotContain("Queue this", connector.Requests[1].Instruction);
+        Assert.Equal(["Start", "Queue this"], chat.Turns.Select(row => row.Turn.Request.Text));
+        Assert.Equal("music", Assert.Single(chat.Turns[1].Turn.Request.Context).Panel);
+        Assert.Equal("Tell VoxClip what to change…", chat.Placeholder);
+        Assert.Equal(["Claude is working, step 1.", "Claude is working, step 2.", "Claude finished.", "Claude is working, step 1.", "Claude finished."], progress);
+    }
+
+    [Fact]
+    public async Task ComposerStopWaitsForTheSafePointAndDoesNotSaveTheReply()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = Basis();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, cancellation) =>
+        {
+            entered.SetResult();
+            await release.Task.WaitAsync(cancellation);
+            return Completion(model);
+        });
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
+        var announcements = new List<string>();
+        chat.Announced += (_, line) => announcements.Add(line.Text);
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        var sending = chat.SendAsync("Start", ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.True(chat.CanStop);
+            chat.Stop();
+            Assert.False(chat.CanStop);
+            Assert.False(sending.IsCompleted);
+        }
+        finally { release.SetResult(); }
+        await sending.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        Assert.Equal("Stopped. What Claude proposed is pending.", chat.Notice?.Text);
+        Assert.Empty(Assert.Single(chat.Turns).Turn.Summary);
+        Assert.Equal(["Claude is working, step 1.", "Claude stopped."], announcements);
+    }
+
+    [Fact]
+    public void AskClaudeAttachesWordsExactTimeOrClipWithoutOpeningTheLegacyPanel()
+    {
+        var (editor, _) = AskClaudeAppTests.Open();
+        var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false);
+        var focusCalls = 0;
+        var adding = false;
+        editor.OpenAskClaudeInChat = selection =>
+        {
+            chat.AttachSelection([Assert.IsType<AgentContext>(chat.ContextFor(selection))], adding);
+            focusCalls++;
+            return true;
+        };
+        var manual = new AgentContext(AgentContextKind.Panel, Panel: "music");
+        chat.Attach(manual);
+        editor.Select(10);
+        editor.Select(13, extend: true);
+        Assert.True(editor.OpenAskClaudeOnSelection());
+        Assert.Equal(editor.Words[10].Id, chat.Attachments[1].StartWordId);
+        Assert.Equal(editor.Words[13].Id, chat.Attachments[1].EndWordId);
+
+        editor.SetAskClaudeTimeRange((3.125, 3.875));
+        Assert.True(editor.OpenAskClaudeOnTimeRange());
+        Assert.Equal(AgentContextKind.TimeRange, chat.Attachments[1].Kind);
+        Assert.Equal(3.125, chat.Attachments[1].StartSeconds);
+        Assert.Equal(3.875, chat.Attachments[1].EndSeconds);
+        adding = true;
+        Assert.True(editor.OpenAskClaudeOnClip("c1"));
+        Assert.Equal([AgentContextKind.Panel, AgentContextKind.TimeRange, AgentContextKind.Clip], chat.Attachments.Select(item => item.Kind));
+        Assert.Equal(3, focusCalls);
+        Assert.Null(editor.AskClaude.Selection);
+        Assert.Null(editor.AskClaude.Run);
+        Assert.Empty(chat.Turns);
+    }
+
+    [Fact]
+    public void ChatStartsSelectedAndSelectingAnotherTabLeavesJobsOpen()
+    {
+        var tabs = new RightColumnTabs();
+        Assert.Equal(RightColumnTabs.Chat, tabs.Selected);
+        Assert.Equal(["Chat", "Captions", "Music"], tabs.Available);
+
+        tabs.Open("Rewrite");
+        tabs.Open("Make it postable");
+        Assert.Equal("Make it postable", tabs.Selected);
+        Assert.True(tabs.Select(RightColumnTabs.Captions));
+        Assert.Contains("Rewrite", tabs.Available);
+        Assert.Contains("Make it postable", tabs.Available);
+        Assert.True(tabs.Select("Rewrite"));
+
+        tabs.Close("Make it postable");
+        Assert.Equal("Rewrite", tabs.Selected);
+        tabs.Close("Rewrite");
+        Assert.Equal(RightColumnTabs.Chat, tabs.Selected);
+        Assert.False(tabs.Select("Rewrite"));
+    }
+
+    [Fact]
+    public void TurnCardKeepsAndUndoesThroughTheProjectReducer()
+    {
+        var basis = Basis();
+        var next = basis with { Captions = basis.Captions with { StyleId = "off" } };
+        var change = Assert.IsType<AgentChange>(AgentTurns.Change(basis, next, "style", "Captions", "Caption style"));
+        var project = AgentTurns.Record(Turn() with { Changes = [change] }, next, "thread");
+        var chat = new AgentChatViewModel(() => project, (after, _) => { project = after; return true; });
+
+        chat.Keep("turn");
+        Assert.Equal(AgentTurnState.Kept, Assert.Single(chat.Turns).Turn.State);
+        chat.Undo("turn", "style");
+        Assert.Equal(basis.Captions.StyleId, project.Captions.StyleId);
+        Assert.Equal(AgentChangeState.Undone, Assert.Single(Assert.Single(chat.Turns).Turn.Changes).State);
+        chat.Redo("turn", "style");
+        Assert.Equal("off", project.Captions.StyleId);
+        chat.Undo("turn");
+        Assert.Equal(basis.Captions.StyleId, project.Captions.StyleId);
+    }
+
+    [Fact]
+    public async Task CompletedOfferChargesActualCostOnceAndBlocksAnUnaffordableSecondOffer()
+    {
+        var basis = Basis();
+        var first = new AgentOffer("first", AgentOfferKind.GenerateMusic, "Generate a track", "0.40", AgentOfferState.Offered,
+            Target: basis.Edits.Clips[0].Id);
+        var second = first with { Id = "second" };
+        var project = AgentTurns.Record(Turn() with { Offers = [first, second] }, basis, "thread");
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
+            cap: () => (0.65m - AgentOffers.Spent(project), 0.65m), openOffer: (_, _) => Task.CompletedTask);
+        var calls = 0;
+        Task<AgentOffers.Receipt?> Purchase(CancellationToken _)
+        {
+            calls++;
+            return Task.FromResult<AgentOffers.Receipt?>(new("stored-track", 0.30m));
+        }
+
+        var ct = TestContext.Current.CancellationToken;
+        await chat.BuyAsync(first, ct);
+        Assert.Empty(Assert.Single(project.AgentThread!.Turns).Events);
+        await chat.PurchaseOfferAsync(first, 0.35m, Purchase, ct);
+        await chat.PurchaseOfferAsync(first, 0.35m, Purchase, ct);
+        await chat.PurchaseOfferAsync(second, 0.40m, Purchase, ct);
+
+        var turn = Assert.Single(project.AgentThread.Turns);
+        Assert.Equal(1, calls);
+        Assert.Equal(0.30m, AgentOffers.Spent(project));
+        Assert.Equal("stored-track", turn.Offers[0].AssetId);
+        Assert.Equal(AgentOfferState.Bought, turn.Offers[0].State);
+        Assert.Equal(AgentOfferState.Offered, turn.Offers[1].State);
+        Assert.Equal(AgentEventKind.Bought, Assert.Single(turn.Events).Kind);
+    }
+
+    [Fact]
+    public void VoiceOffersUseOnlyTheirContinuousWordsAndOpenOnTheOfferedReply()
+    {
+        var editor = new EditorViewModel(Basis());
+        var clip = editor.Project.Edits.Clips[0];
+        var part = Assert.Single(clip.PlayPartIndices(editor.Words)!);
+        var words = editor.Words.Skip(part.Start).Take(part.End - part.Start + 1).Where(word => word.Kind == WordKind.Word).Take(4).ToArray();
+        var offer = new AgentOffer("offer", AgentOfferKind.Revoice, "Revoice", "0.40", AgentOfferState.Offered,
+            Target: clip.Id, Brief: "Here is the revised passage.", Words: [words[1].Id, words[2].Id]);
+
+        var selection = AgentChatViewModel.VoiceOfferSelection(editor.Project, offer);
+        Assert.NotNull(selection);
+        Assert.Equal((editor.Index(words[1].Id), editor.Index(words[2].Id), offer.Brief),
+            (selection.Value.First, selection.Value.Last, selection.Value.Text));
+        Assert.Equal(selection, AgentChatViewModel.VoiceOfferSelection(editor.Project, offer with { Kind = AgentOfferKind.LipSync }));
+        Assert.Null(AgentChatViewModel.VoiceOfferSelection(editor.Project, offer with { Words = [words[0].Id, words[2].Id] }));
+        Assert.Null(AgentChatViewModel.VoiceOfferSelection(editor.Project, offer with { Words = [words[0].Id, "missing"] }));
+    }
+
+    [Fact]
+    public async Task DisplayingAnOfferDoesNotCallItsApprovalFlow()
+    {
+        var basis = Basis();
+        var offer = new AgentOffer("offer", AgentOfferKind.GenerateMusic, "Generate a track", "0.40", AgentOfferState.Offered,
+            Target: basis.Edits.Clips[0].Id);
+        var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
+        var clicks = new List<string>();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false, openOffer: (item, _) =>
+        {
+            clicks.Add(item.Id);
+            return Task.CompletedTask;
+        });
+
+        Assert.Contains("$0.40", Assert.Single(Assert.Single(chat.Turns).Offers).Label);
+        chat.Refresh();
+        Assert.Empty(clicks);
+        await chat.BuyAsync(offer, TestContext.Current.CancellationToken);
+        Assert.Equal(["offer"], clicks);
+    }
+
+    [Fact]
+    public async Task OutOfRangeQuoteCannotOpenThePurchaseFlow()
+    {
+        var basis = Basis();
+        var offer = new AgentOffer("offer", AgentOfferKind.GenerateMusic, "Generate a track", "100000000000000000000000000000.00", AgentOfferState.Offered,
+            Target: basis.Edits.Clips[0].Id);
+        var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
+        var clicks = new List<string>();
+        var chat = new AgentChatViewModel(() => project, (_, _) => false, openOffer: (item, _) =>
+        {
+            clicks.Add(item.Id);
+            return Task.CompletedTask;
+        }, cap: () => (1m, 2m));
+
+        await chat.BuyAsync(offer, TestContext.Current.CancellationToken);
+
+        Assert.Empty(clicks);
+        var row = Assert.Single(Assert.Single(chat.Turns).Offers);
+        Assert.Equal(offer.Label, row.Label);
+        Assert.Equal("The price couldn't be read. Ask Chat for a new offer.", row.Reason);
+        Assert.Null(row.TopUpLabel);
+    }
+
+    [Fact]
+    public async Task ASecondSendDoesNotQueueWhileKeyApprovalIsVisible()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var project = Basis();
+        var done = new System.Text.Json.Nodes.JsonObject { ["say"] = "Ready", ["done"] = true, ["calls"] = new System.Text.Json.Nodes.JsonArray() };
+        var connector = new ScriptedConnector(new System.Text.Json.Nodes.JsonNode?[] { done, done }, ConnectorId.OpenAI, authMethod: "api_key");
+        var chat = new AgentChatViewModel(() => project, (after, _) => { project = after; return true; });
+        chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture"));
+
+        await chat.SendAsync("Look at this clip", ct);
+        var approval = Assert.IsType<AgentChatApproval>(chat.Approval);
+        var reason = chat.SendReason;
+        chat.Draft = "Do not queue this behind approval";
+        Assert.Null(chat.TakeDraft());
+        Assert.Equal("Do not queue this behind approval", chat.Draft);
+        await chat.SendAsync("A stale suggestion", ct);
+        Assert.Empty(connector.Requests);
+        await chat.RespondAsync(approval, allow: true, ct);
+
+        Assert.Single(connector.Requests);
+        Assert.Equal("Approve this key for the thread to send.", reason);
+    }
+
+    [Fact]
+    public void OnlySuccessfulStepsFoldAndFailuresStayVisible()
+    {
+        var project = AgentTurns.Record(Turn() with { Steps = [new("read", true, "14 lines", 2000), new("edit", false, "stale", 100)] }, Basis(), "thread");
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+
+        var folded = Assert.Single(chat.Turns);
+        Assert.Equal("1 step · 2 s", folded.FoldedStepsLabel);
+        Assert.Single(folded.FoldedSteps);
+        Assert.False(Assert.Single(folded.VisibleSteps).Ok);
+        chat.Steps = AgentChatSteps.Show;
+        Assert.Equal(2, Assert.Single(chat.Turns).VisibleSteps.Count);
+        chat.Steps = AgentChatSteps.Hide;
+        Assert.False(Assert.Single(Assert.Single(chat.Turns).VisibleSteps).Ok);
+    }
+
+    [Fact]
+    public async Task InvalidReplyLeavesAnInlineRetryAndPreservesTheProject()
+    {
+        var project = Basis();
+        var before = project.Edits;
+        var connector = new ScriptedConnector(new System.Text.Json.Nodes.JsonNode?[] { null, null });
+        var session = new AgentChatSession(project, FixtureLoader.SharedRoot, connector, "fixture");
+        var chat = new AgentChatViewModel(() => project, (after, _) => { project = after; return true; });
+        chat.AttachSession(session);
+
+        await chat.SendAsync("Fix the clip", TestContext.Current.CancellationToken);
+        Assert.Contains("couldn't be read", chat.Notice?.Text ?? "");
+        Assert.Equal("Try Again", chat.Notice?.Action);
+        Assert.Equal(before, project.Edits);
+    }
+
+    [Fact]
+    public void ReviewCursorStaysInBoundsAndHistoryRestoresProposalState()
+    {
+        var basis = Basis();
+        var next = basis with { Captions = basis.Captions with { StyleId = "off" } };
+        var first = AgentTurns.Change(basis, next, "style", "Captions", "Caption style")!;
+        var one = AgentTurns.Record(Turn() with { Changes = [first] }, next, "thread");
+        var renamed = one.Edits.Clips[0] with { Title = "Reference cut" };
+        var two = one with { Edits = one.Edits with { Clips = [renamed, .. one.Edits.Clips.Skip(1)] } };
+        var second = AgentTurns.Change(one, two, "title", "Title", "Clip title")!;
+        var editor = new EditorViewModel(AgentTurns.Record(Turn() with { Id = "followup", Changes = [second] }, two, "thread"));
+        var chat = new AgentChatViewModel(() => editor.Project, (after, name) => editor.ReplaceProject(after, name));
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var jumps = new List<string>();
+        chat.ReviewRequested += (entry, play) => { Assert.False(play); jumps.Add(entry.Change.Id); };
+        Assert.Equal(1, chat.ReviewIndex);
+        chat.StepReview(1); chat.StepReview(-1); chat.StepReview(-1); chat.StepReview(1);
+        Assert.Equal(["style", "title"], jumps);
+        var pending = editor.Project;
+        chat.SetBefore(true);
+        chat.StepReview(-1);
+        Assert.True(chat.ComparingBefore);
+        Assert.Equal(basis.Captions.StyleId, chat.PreviewProject().Captions.StyleId);
+        Assert.Equal(basis.Edits.Clips[0].Title, chat.PreviewProject().Edits.Clips[0].Title);
+        Assert.Same(pending, editor.Project);
+        chat.KeepPending();
+        Assert.Equal(0, chat.PendingCount); Assert.False(chat.ComparingBefore);
+        editor.Undo(); Assert.Equal(2, chat.PendingCount);
+        editor.Redo(); Assert.Equal(0, chat.PendingCount);
+        editor.Undo(); chat.UndoReviewed(AgentTurns.PlanUndo(editor.Project, "followup"));
+        Assert.Equal(basis.Edits.Clips[0].Title, editor.Project.Edits.Clips[0].Title);
+        editor.Undo(); Assert.Equal(renamed.Title, editor.Project.Edits.Clips[0].Title); Assert.Equal(2, chat.PendingCount);
+    }
+
+    [Fact]
+    public void ChatProposalPreservesHandUndoAndRedo()
+    {
+        var basis = TimelineBasis("full");
+        foreach (var undoneBeforeProposal in new[] { false, true })
+        {
+            var editor = new EditorViewModel(basis);
+            Assert.True(editor.Apply(new EditOperation.Correct("w3", "mine")));
+            if (undoneBeforeProposal) editor.Undo();
+            var before = editor.Project;
+            var renamed = before.Edits.Clips[0] with { Title = "Agent title" };
+            var after = before with { Edits = before.Edits with { Clips = [renamed, .. before.Edits.Clips.Skip(1)] } };
+            var change = AgentTurns.Change(before, after, "rename", "Rename clip", "Rename clip")!;
+            Assert.True(editor.ReplaceChatProject(AgentTurns.Record(Turn() with { Changes = [change] }, after, "thread"), "Chat proposal"));
+
+            if (!undoneBeforeProposal)
+            {
+                Assert.True(editor.CanUndo);
+                editor.Undo();
+                Assert.False(editor.Project.Edits.Corrections.ContainsKey("w3"));
+                Assert.Equal("Agent title", editor.Project.Edits.Clips[0].Title);
+            }
+            Assert.True(editor.CanRedo);
+            editor.Redo();
+            Assert.Equal("mine", editor.Project.Edits.Corrections["w3"]);
+            Assert.Equal("Agent title", editor.Project.Edits.Clips[0].Title);
+            Assert.Equal("turn", Assert.Single(editor.Project.AgentThread!.Turns).Id);
+        }
+    }
+
+    [Fact]
+    public void ChatPartAttachmentUsesTheOwningClip()
+    {
+        var basis = TimelineBasis("story");
+        var first = Assert.Single(basis.Edits.Clips);
+        var parts = first.Parts!;
+        first = first with { Parts = [parts[0] with { Id = "part-1" }, parts[1] with { Id = "part-2" }] };
+        var second = first with { Id = "second-clip", Parts = [parts[1] with { Id = "part-1" }, parts[0] with { Id = "part-2" }] };
+        var project = basis with { Edits = basis.Edits with { Clips = [first, second], ActiveClipId = second.Id } };
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+
+        var selection = new TimelineItemId(TimelineItemType.Part, "part-1");
+        var attached = Assert.IsType<AgentContext>(chat.ContextFor(selection, second.Id));
+        Assert.Equal(second.Id, attached.ClipId);
+        Assert.Equal(parts[1].StartWordId, attached.StartWordId);
+        Assert.Null(chat.ContextFor(selection, null));
+    }
+
+    [Fact]
+    public void ProposalRevealValidatesTheSelectedComparisonAndSeeksItsTimeline()
+    {
+        var source = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Pages/EditorPage.ProposalReview.cs"));
+        Assert.Contains("if (!ReviewPreviewIsLoaded()) await UpdatePreviewAsync();", source);
+        Assert.Contains("|| !ReviewPreviewIsLoaded() ||", source);
+        Assert.Contains("ProposalGhost.SeekTime(ghost, source, loadedSnapshot.Timeline, play)", source);
+        var basis = TimelineBasis("full");
+        var (editor, chat) = OpenReview(basis, basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } });
+        Assert.True(chat.IsSelectedPreview(editor.Project));
+        chat.SetBefore(true);
+        var before = chat.PreviewProject();
+        Assert.True(chat.IsSelectedPreview(before));
+        Assert.False(chat.IsSelectedPreview(editor.Project));
+        chat.SetBefore(false);
+        Assert.False(chat.IsSelectedPreview(before));
+    }
+
+    [Fact]
+    public void BackgroundRefreshRetainsUnchangedTurnRows()
+    {
+        var basis = TimelineBasis("full");
+        var (_, chat) = OpenReview(basis, basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } });
+        var original = Assert.Single(chat.Turns);
+        chat.Refresh();
+        Assert.Same(original, Assert.Single(chat.Turns));
+
+        chat.PlaybackReason = () => "Playback is unavailable.";
+        chat.Refresh();
+        var updated = Assert.Single(chat.Turns);
+        Assert.NotSame(original, updated);
+        chat.Refresh();
+        Assert.Same(updated, Assert.Single(chat.Turns));
+    }
+
+    [Fact]
+    public void TurnPlaybackSkipsUndoneChangesAndKeepsBeforeSelected()
+    {
+        var basis = TimelineBasis("full");
+        var after = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
+        var applied = AgentTurns.Change(basis, after, "applied", "Spelling", "Spelling")!;
+        var undone = applied with { Id = "undone", State = AgentChangeState.Undone };
+        var turn = Turn() with { Changes = [undone, applied] };
+        var project = AgentTurns.Record(turn, after, "thread");
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var played = new List<string>();
+        chat.ReviewRequested += (entry, play) => { Assert.True(play); played.Add(entry.Change.Id); };
+
+        chat.SetBefore(true);
+        chat.PlayTurn(turn);
+        Assert.Equal(["applied"], played);
+        Assert.True(chat.ComparingBefore);
+        var noAppliedChanges = turn with { Changes = [undone] };
+        Assert.Null(Assert.Single(chat.Turns).TurnPlaybackReason);
+        Assert.Equal("No applied changes remain.", (Assert.Single(chat.Turns) with { Turn = noAppliedChanges }).TurnPlaybackReason);
+        chat.PlayTurn(noAppliedChanges);
+        Assert.Single(played);
+    }
+
+    private static Project TimelineBasis(string name) => ProjectSerialization.Deserialize(JsonNode.Parse(
+        FixtureLoader.ReadText("fixtures/timeline-edits/edit-cases.json"))!["bases"]![name]!.ToJsonString());
+
+    private static (EditorViewModel Editor, AgentChatViewModel Chat) OpenReview(Project before, Project after)
+    {
+        var editor = new EditorViewModel(before);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var change = AgentTurns.Change(before, after, "change", "Timeline edit", "Timeline edit")!;
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(Turn() with { Changes = [change] }, after, "thread"), "Chat proposal"));
+        return (editor, chat);
+    }
+
+    [Fact]
+    public void ProposalUndoRestoresOnlyAgentWordAndRetainsManualCutEdge()
+    {
+        var basis = TimelineBasis("full");
+        var (editor, chat) = OpenReview(basis, basis with { Edits = basis.Edits with { CutWordIds = ["w2"], CutEdges = new Dictionary<string, double> { ["w2"] = .49 } } });
+        editor.Select(editor.Index("w6")); editor.CutSelection();
+        var edges = new Dictionary<string, double>(editor.Project.Edits.CutEdges!) { ["w6"] = 2.49 };
+        Assert.True(editor.ReplaceProject(editor.Project with { Edits = editor.Project.Edits with { CutEdges = edges } }, "Use word edge"));
+        var action = chat.UndoAction("turn");
+        chat.UndoReviewed(AgentTurns.PlanUndo(editor.Project, "turn"));
+        Assert.Equal(["w6"], editor.Project.Edits.CutWordIds);
+        Assert.Equal(new KeyValuePair<string, double>("w6", 2.49), Assert.Single(editor.Project.Edits.CutEdges!));
+        Assert.Equal("Undo", action.Label); Assert.False(action.Confirmed);
+        chat.Redo("turn", "change");
+        Assert.True(editor.State!.CutWordIds.SetEquals(["w2", "w6"]));
+        Assert.Equal(2.49, editor.Project.Edits.CutEdges!["w6"]);
+    }
+
+    [Fact]
+    public void HandEditEventRowHasItsOwnUndoAction()
+    {
+        var source = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Controls/AgentChatView.xaml.cs"));
+        Assert.Contains("row.HandUndoReasons[index]", source);
+        Assert.Contains("model.UndoHandEdit(turn.Id, index, item)", source);
+        Assert.Contains("ActionButton(\"Undo\", reason", source);
+    }
+
+    [Fact]
+    public void HandUndoCardRefreshesWhenALaterTurnAddsAndClearsOverlap()
+    {
+        var basis = TimelineBasis("full");
+        var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
+        var (editor, chat) = OpenReview(basis, proposed);
+        var handTurn = Turn() with { Id = "hand-turn" };
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(handTurn, editor.Project, editor.Project.AgentThread!.Id), "Next turn"));
+        Assert.True(editor.Apply(new EditOperation.Correct("w3", "hand edit")));
+        var available = chat.Turns[1];
+        Assert.Equal(AgentEventKind.Hand, Assert.Single(available.Turn.Events).Kind);
+        Assert.Null(Assert.Single(available.HandUndoReasons));
+
+        var before = editor.Project;
+        var corrections = new Dictionary<string, string>(before.Edits.Corrections) { ["w3"] = "later turn" };
+        var after = before with { Edits = before.Edits with { Corrections = corrections } };
+        var overlap = AgentTurns.Change(before, after, "overlap", "Word edit", "Word edit")!;
+        var later = Turn() with { Id = "later", State = AgentTurnState.Kept, Changes = [overlap] };
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(later, after, before.AgentThread!.Id), "Later proposal"));
+
+        var blocked = chat.Turns[1];
+        Assert.NotSame(available, blocked);
+        Assert.Contains("A later edit", Assert.Single(blocked.HandUndoReasons));
+
+        chat.Undo("later", "overlap");
+        Assert.Equal("hand edit", editor.Project.Edits.Corrections["w3"]);
+        var restored = chat.Turns[1];
+        Assert.NotSame(blocked, restored);
+        Assert.Null(Assert.Single(restored.HandUndoReasons));
+    }
+
+    [Fact]
+    public void HandEditUndoExplainsOverlapAndRestoresOnlyThatEvent()
+    {
+        var basis = TimelineBasis("full");
+        var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent", ["w5"] = "other" } } };
+        var (editor, chat) = OpenReview(basis, proposed);
+        Assert.True(editor.Apply(new EditOperation.Correct("w3", "first hand edit")));
+        Assert.True(editor.Apply(new EditOperation.Correct("w3", "second hand edit")));
+        Assert.True(editor.Apply(new EditOperation.Correct("w5", "unrelated hand edit")));
+        var events = Assert.Single(chat.Turns).Turn.Events;
+
+        Assert.Contains("A later edit", chat.HandUndoReason("turn", 0, events[0]));
+        Assert.Null(chat.HandUndoReason("turn", 1, events[1]));
+        chat.UndoHandEdit("turn", 0, events[0]);
+        Assert.Equal("second hand edit", editor.Project.Edits.Corrections["w3"]);
+        chat.UndoHandEdit("turn", 1, events[1]);
+        Assert.Equal("first hand edit", editor.Project.Edits.Corrections["w3"]);
+        Assert.Equal("unrelated hand edit", editor.Project.Edits.Corrections["w5"]);
+        Assert.Equal([events[0], events[2]], Assert.Single(chat.Turns).Turn.Events);
+        Assert.NotNull(chat.HandUndoReason("turn", 1, events[1]));
+        Assert.Null(chat.HandUndoReason("turn", 0, events[0]));
+        chat.UndoHandEdit("turn", 0, events[0]);
+        Assert.Equal("agent", editor.Project.Edits.Corrections["w3"]);
+        Assert.Equal(AgentChangeState.Applied, Assert.Single(Assert.Single(chat.Turns).Turn.Changes).State);
+    }
+
+    [Fact]
+    public void ProposalOverlapIdentifiesTheActualLaterTranscriptEdit()
+    {
+        var basis = TimelineBasis("full");
+        var (editor, chat) = OpenReview(basis, basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } });
+        Assert.True(editor.Apply(new EditOperation.Correct("w3", "mine")));
+        var plan = AgentTurns.PlanUndo(editor.Project, "turn");
+        Assert.Equal("Correct spelling", Assert.Single(plan.Dependants).UndoName);
+        Assert.Empty(plan.ConflictingPaths);
+        Assert.True(chat.UndoAction("turn").Confirmed);
+        Assert.Contains("Correct spelling · Synthetic clip", chat.UndoAction("turn").Explanation);
+        editor.Undo(); Assert.False(AgentTurns.PlanUndo(editor.Project, "turn").RequiresConfirmation);
+        editor.Redo(); Assert.Single(AgentTurns.PlanUndo(editor.Project, "turn").Dependants);
+    }
+
+    [Fact]
+    public void ProposalUndoNamesUnloggedConflictsInsteadOfShowingAnEmptyConfirmation()
+    {
+        var basis = TimelineBasis("full");
+        var (editor, _) = OpenReview(basis, basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } });
+        var reopened = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project with
+        { Edits = editor.Project.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "mine" } } }));
+        var chat = new AgentChatViewModel(() => reopened, (_, _) => false);
+        var action = chat.UndoAction("turn");
+        Assert.True(action.Confirmed); Assert.Empty(action.Plan!.Dependants);
+        Assert.Contains("corrections › w3", action.Explanation);
+    }
+
+    [Fact]
+    public void ProposalUndoDoesNotUndoUnrelatedWordsInAnOverlappingManualRestore()
+    {
+        var basis = TimelineBasis("full");
+        basis = basis with { Edits = basis.Edits with { CutWordIds = ["w3"] } };
+        var (editor, chat) = OpenReview(basis, basis with { Edits = basis.Edits with { CutWordIds = ["w2", "w3"] } });
+        editor.Select(editor.Index("w2")); editor.Select(editor.Index("w3"), extend: true); editor.CutSelection(restore: true);
+        var action = chat.UndoAction("turn"); Assert.Contains("Restore selection", action.Explanation);
+        chat.UndoReviewed(action.Plan!); Assert.Empty(editor.Project.Edits.CutWordIds);
+        chat.Redo("turn", "change"); Assert.Equal(["w2"], editor.Project.Edits.CutWordIds);
+    }
+
+    [Fact]
+    public async Task ProposalArrivalCannotBeRewoundByAnEarlierKeepOrRedo()
+    {
+        var editor = new EditorViewModel(Basis());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var title = "Proposal A";
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(new RawCompletion(null,
+            new JsonObject { ["say"] = title, ["done"] = true, ["calls"] = new JsonArray(new JsonObject { ["tool"] = "propose_timeline",
+                ["args"] = new JsonObject { ["clipId"] = "clip-2f1c", ["title"] = title, ["reason"] = "Name the clip" } }) }, model, new StopKind.Complete(), null, null)));
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        await chat.SendAsync(title, TestContext.Current.CancellationToken); chat.KeepPending();
+        Assert.Equal(AgentTurnState.Kept, Assert.Single(chat.Turns).Turn.State);
+        title = "Proposal B"; await chat.SendAsync(title, TestContext.Current.CancellationToken);
+        Assert.Equal(title, editor.Project.Edits.Clips[0].Title);
+        editor.Undo();
+        Assert.Equal(title, editor.Project.Edits.Clips[0].Title);
+        Assert.Equal([AgentTurnState.Pending, AgentTurnState.Pending], chat.Turns.Select(row => row.Turn.State));
+        editor.Redo();
+        Assert.Equal([AgentTurnState.Kept, AgentTurnState.Pending], chat.Turns.Select(row => row.Turn.State));
+        chat.KeepPending(); editor.Undo(); Assert.Equal(1, chat.PendingCount);
+        editor.Redo(); Assert.Equal(0, chat.PendingCount);
+        editor.Undo(); title = "Proposal C"; await chat.SendAsync(title, TestContext.Current.CancellationToken);
+        Assert.True(editor.CanRedo); editor.Redo(); Assert.Equal(title, editor.Project.Edits.Clips[0].Title);
+        Assert.Equal([AgentTurnState.Kept, AgentTurnState.Kept, AgentTurnState.Pending], chat.Turns.Select(row => row.Turn.State));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TextReplyPreservesManualHistoryAndTheNewTurn(bool review)
+    {
+        var basis = TimelineBasis("full");
+        var editor = new EditorViewModel(basis);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject);
+        editor.Changed += (_, _) => chat.UpdateProject();
+        if (review)
+        {
+            var after = basis with { Edits = basis.Edits with { CutWordIds = ["w2"] } };
+            var change = AgentTurns.Change(basis, after, "change", "Cut word", "Cut word")!;
+            Assert.True(editor.ReplaceChatProject(AgentTurns.Record(Turn() with { Changes = [change] }, after, "thread"), "Chat proposal"));
+            chat.KeepPending();
+        }
+        else { editor.Select(editor.Index("w2")); editor.CutSelection(); }
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, cancellation) =>
+        {
+            entered.SetResult(); await release.Task.WaitAsync(cancellation); return Completion(model);
+        });
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var ct = TestContext.Current.CancellationToken;
+        var send = chat.SendAsync("What is in this clip?", ct);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+            Assert.True(editor.CanUndo); editor.Undo(); Assert.True(editor.CanRedo);
+            Assert.Equal(AgentTurnState.Running, chat.Turns[^1].Turn.State);
+            if (review) Assert.Equal(AgentTurnState.Pending, chat.Turns[0].Turn.State);
+            else Assert.DoesNotContain("w2", editor.Project.Edits.CutWordIds);
+        }
+        finally { release.SetResult(); await send.WaitAsync(TimeSpan.FromSeconds(5), ct); }
+        Assert.True(editor.CanRedo); editor.Redo(); Assert.Contains("w2", editor.Project.Edits.CutWordIds);
+        var reply = chat.Turns[^1].Turn;
+        Assert.Equal("Ready", reply.Summary); Assert.Equal(AgentTurnState.Kept, reply.State);
+        if (review) Assert.Equal(AgentTurnState.Kept, chat.Turns[0].Turn.State);
+        editor.Undo(); Assert.Equal(review ? 2 : 1, chat.Turns.Count);
+        Assert.Equal(reply, chat.Turns[^1].Turn); ProjectSerialization.Validate(editor.Project);
+    }
+
+    [Fact]
+    public async Task UndoKeepRestoresThePendingCheckpointAfterKeptRetentionPrunesIt()
+    {
+        var basis = TimelineBasis("full");
+        var (editor, chat) = OpenReview(basis, basis with { Edits = basis.Edits with { CutWordIds = ["w2"] } });
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(Completion(model)));
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var ct = TestContext.Current.CancellationToken;
+        for (var index = 1; index < 30; index++) await chat.SendAsync($"Question {index}", ct);
+        chat.KeepPending(); await chat.SendAsync("Final question", ct);
+        var replies = chat.Turns.Skip(1).Select(row => row.Turn.Id).ToArray();
+        Assert.Equal(30, replies.Length);
+        Assert.Empty(Assert.Single(chat.Turns[0].Turn.Changes).Patch);
+        editor.Undo(); Assert.True(chat.Turns[0].Turn.IsPending);
+        Assert.Null(chat.UndoAction("turn").Reason);
+        chat.SetBefore(true); Assert.True(chat.ComparingBefore); Assert.Empty(chat.PreviewProject().Edits.CutWordIds);
+        chat.SetBefore(false); editor.Redo(); Assert.False(chat.Turns[0].Turn.IsPending);
+        Assert.Empty(Assert.Single(chat.Turns[0].Turn.Changes).Patch);
+        editor.Undo(); chat.UndoReviewed(Assert.IsType<AgentTurns.UndoPlan>(chat.UndoAction("turn").Plan));
+        Assert.Empty(editor.Project.Edits.CutWordIds);
+        Assert.Equal(replies, chat.Turns.Skip(1).Select(row => row.Turn.Id));
+        ProjectSerialization.Validate(editor.Project);
+    }
+
+    [Theory]
+    [InlineData("single")]
+    [InlineData("selective")]
+    [InlineData("all")]
+    public void UndoKeepCannotEvictALaterReplyToReopenAMissingProposal(string keep)
+    {
+        var basis = TimelineBasis("full");
+        var (editor, chat) = OpenReview(basis, basis with { Edits = basis.Edits with { CutWordIds = ["w2"] } });
+        var seeded = editor.Project;
+        if (keep != "single")
+        {
+            var second = seeded with { Captions = seeded.Captions with { StyleId = "off" } };
+            var change = AgentTurns.Change(seeded, second, "style", "Captions", "Caption style")!;
+            seeded = AgentTurns.Record(Turn() with { Id = "second", Changes = [change] }, second, "thread");
+        }
+        var reply = Turn() with { State = AgentTurnState.Kept, Summary = "Text only" };
+        for (var index = seeded.AgentThread!.Turns.Count; index < 200; index++)
+            seeded = AgentTurns.Record(reply with { Id = $"reply-{index}" }, seeded, "thread");
+        Assert.True(editor.ReplaceChatProject(seeded, "Chat update"));
+        if (keep == "selective") chat.Keep("turn"); else chat.KeepPending();
+        var keepAction = keep == "all" ? "Keep all turns" : "Keep turn";
+        Assert.Equal(keepAction, editor.UndoActionName);
+        Assert.True(editor.ReplaceProject(editor.Project with { Captions = editor.Project.Captions with { StyleId = "karaoke" } }, "Manual captions"));
+        editor.Undo();
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(reply with { Id = "last-reply" }, editor.Project, "thread"), "Chat update"));
+        var full = editor.Project;
+        Assert.Equal(seeded.AgentThread!.Turns.Skip(1).Select(turn => turn.Id).Append("last-reply"), full.AgentThread!.Turns.Select(turn => turn.Id));
+
+        editor.Undo();
+
+        Assert.Equal("There isn’t room to restore this proposal’s undo history. Your chat and edits are unchanged.", editor.Notice);
+        Assert.Same(full, editor.Project);
+        Assert.Equal(keepAction, editor.UndoActionName);
+        Assert.Equal("Manual captions", editor.RedoActionName);
+        editor.Redo(); Assert.Equal("karaoke", editor.Project.Captions.StyleId);
+        Assert.Equal(keep == "selective" ? 1 : 0, chat.PendingCount);
+        ProjectSerialization.Validate(editor.Project);
+    }
+
+    [Fact]
+    public void UndoKeepCanReinsertAMissingCheckpointInOrderWhenTheLiveThreadHasRoom()
+    {
+        var reply = Turn() with { State = AgentTurnState.Kept, Summary = "Text only" };
+        var basis = AgentTurns.Record(reply with { Id = "older" }, TimelineBasis("full"), "thread");
+        var (editor, chat) = OpenReview(basis, basis with { Edits = basis.Edits with { CutWordIds = ["w2"] } });
+        var pending = editor.Project.AgentThread!.Turns[^1];
+        chat.KeepPending();
+        var withoutProposal = editor.Project with { AgentThread = basis.AgentThread };
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(reply with { Id = "later" }, withoutProposal, "thread"), "Chat update"));
+
+        editor.Undo();
+        Assert.Equal(["older", "turn", "later"], chat.Turns.Select(row => row.Turn.Id));
+        Assert.Equal(pending, chat.Turns[1].Turn);
+        Assert.Null(chat.UndoAction("turn").Reason);
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(reply with { Id = "latest" }, editor.Project, "thread"), "Chat update"));
+        editor.Redo();
+        Assert.Equal(["older", "later", "latest"], chat.Turns.Select(row => row.Turn.Id));
+        Assert.Equal(0, chat.PendingCount);
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(reply with { Id = "another" }, editor.Project, "thread"), "Chat update"));
+        editor.Undo(); Assert.Equal(pending, chat.Turns[1].Turn);
+        Assert.Equal(["older", "turn", "later", "latest", "another"], chat.Turns.Select(row => row.Turn.Id));
+        ProjectSerialization.Validate(editor.Project);
+    }
+
+    [Theory]
+    [InlineData("sound", TimelineItemType.Effect, TimelineLane.S1)]
+    [InlineData("music", TimelineItemType.Music, TimelineLane.M1)]
+    public void ProposalPlayLocatesRemovedTimelineItemInItsOwnScope(string fixture, TimelineItemType type, TimelineLane lane)
+    {
+        var basis = TimelineBasis(fixture);
+        var (editor, chat) = OpenReview(basis, basis with { ClipEffects = [], Music = [] });
+        editor.SetScope(null);
+        var entry = Assert.Single(chat.ReviewChanges);
+        var requested = false;
+        chat.ReviewRequested += (change, play) =>
+        {
+            requested = true; Assert.True(play);
+            var (scope, focus) = change.Focus(editor.Project);
+            Assert.Equal("clip-main", scope); Assert.Equal(2, focus!.Source);
+            editor.SetScope(scope);
+            var plan = RenderCallerInputs.PlacementPlan(editor.Project, scope);
+            var timeline = RenderCallerInputs.Timeline(editor.Project, scope);
+            Assert.Equal(2, ProposalGhost.SeekTime(focus, focus.Source, timeline, false));
+            Assert.Equal(.75, ProposalGhost.SeekTime(focus, focus.Source, timeline, true));
+            foreach (var axis in new[] { TimelineAxis.Edited, TimelineAxis.Source })
+            {
+                var layout = TimelineItems.Layout(editor.Project, plan, scope, axis);
+                var ghost = Assert.Single(change.Ghosts(editor.Project, scope, axis, plan, layout));
+                Assert.Equal(new(type, fixture), ghost.Item); Assert.Equal(lane, ghost.Lane); Assert.Equal(new TimeRange(2, 3), ghost.Range);
+            }
+        };
+        chat.Review(entry, true); Assert.True(requested);
+    }
+
+    [Fact]
+    public void ProposalRemovingLastStoryPartCanPlayItsFormerSourceOnFullTake()
+    {
+        var basis = TimelineBasis("story");
+        var clip = Assert.Single(basis.Edits.Clips);
+        var removal = Assert.IsType<RecordingEditResult.Applied>(RecordingEdits.Apply(new RecordingEdit.RemovePart(clip.Id, "second"), basis));
+        var (editor, chat) = OpenReview(basis, removal.Project);
+        var (scope, focus) = Assert.Single(chat.ReviewChanges).Focus(editor.Project);
+        Assert.Null(scope); Assert.True(focus!.Historical);
+        Assert.Equal(new(TimelineItemType.Part, "second"), focus.Item); Assert.Equal(4, focus.Source);
+        Assert.Equal(2.75, ProposalGhost.SeekTime(focus, focus.Source, RenderCallerInputs.Timeline(editor.Project, scope), true));
+    }
+
+    [Fact]
+    public void ProposalHideRestoresProposedPlaybackEvenFromAnAlreadyWideLayout()
+    {
+        var basis = TimelineBasis("full");
+        var (editor, chat) = OpenReview(basis, basis with { Edits = basis.Edits with { CutWordIds = ["w2"] } });
+        Assert.False(chat.SetLayout(true, false, true)); chat.SetBefore(true);
+        Assert.Empty(chat.PreviewProject().Edits.CutWordIds);
+        Assert.True(chat.SetLayout(false, false, false));
+        Assert.False(chat.ComparingBefore); Assert.Same(editor.Project, chat.PreviewProject());
+        Assert.False(chat.SetLayout(false, false, false)); Assert.False(chat.SetLayout(true, true, true));
+        Assert.True(chat.Compact); Assert.False(chat.ComparingBefore);
+    }
+
+    [Fact]
+    public void HidingOnlyTheViewerRestoresProposedWithoutChangingCompactChat()
+    {
+        var basis = TimelineBasis("full");
+        var (editor, chat) = OpenReview(basis, basis with { Edits = basis.Edits with { CutWordIds = ["w2"] } });
+        chat.SetLayout(true, true, true); chat.SetBefore(true);
+        Assert.True(chat.SetLayout(true, true, viewerVisible: false));
+        Assert.True(chat.Compact); Assert.False(chat.ComparingBefore); Assert.Same(editor.Project, chat.PreviewProject());
+        Assert.False(chat.SetLayout(true, true, true)); Assert.False(chat.ComparingBefore);
+        chat.SetLayout(false, false, true); chat.SetBefore(true);
+        Assert.False(chat.SetLayout(false, true, true)); Assert.True(chat.ComparingBefore);
+    }
+
+    private static Project Basis() => ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
+
+    private static RawCompletion Completion(string model, bool done = true) => new(null,
+        new JsonObject { ["say"] = "Ready", ["done"] = done, ["calls"] = new JsonArray() }, model, new StopKind.Complete(), null, null);
+
+    private static AgentTurn Turn() => new("turn", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Edit this", []),
+        "claude-code", "fixture", "Changed the edit", [], AgentTurnState.Pending, [], [], []);
+}
+#endif

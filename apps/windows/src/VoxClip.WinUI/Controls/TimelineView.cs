@@ -85,7 +85,7 @@ public sealed partial class TimelineView : UserControl
     private double frameWidth;
     private string transportLength = "";
     private bool? transportPlaying;
-    private readonly Canvas headers = new() { Width = TimelineLayout.HeaderWidth, IsHitTestVisible = false };
+    private readonly Canvas headers = new() { Width = TimelineLayout.HeaderWidth };
     private readonly Canvas filmstrip = new() { IsHitTestVisible = false };
     private readonly Canvas captions = new() { IsHitTestVisible = false };
     private readonly Canvas rulerLabels = new() { IsHitTestVisible = false };
@@ -850,13 +850,28 @@ public sealed partial class TimelineView : UserControl
         startHandle.ReleasePointerCaptures(); endHandle.ReleasePointerCaptures();
     }
 
+    private bool compactChat;
+    internal void SetCompactChat(bool compact)
+    {
+        if (compactChat == compact) return;
+        compactChat = compact;
+        Draw();
+    }
+
     private void Draw()
     {
         var width = track.ActualWidth;
         if (model is null || width <= 0 || plan is null) return;
         RefreshItemProjection();
         RefreshItemAudio();
-        metrics = TimelineLayout.Tracks(heightPicker.SelectedIndex, itemLayout?.RowCounts);
+        HashSet<TimelineLane>? occupied = null;
+        if (compactChat)
+        {
+            occupied = [TimelineLane.V1, .. (itemLayout?.Items ?? []).Select(item => item.Lane), .. proposalGhosts.Select(ghost => ghost.Lane)];
+            if (model.Project.Media.Source.Audio is not null) occupied.Add(TimelineLane.A1);
+            if (captionCues.Count > 0) occupied.Add(TimelineLane.CC);
+        }
+        metrics = TimelineLayout.Tracks(heightPicker.SelectedIndex, itemLayout?.RowCounts, occupied);
         RefreshItemBar();
         track.Height = canvas.Height = handles.Height = metrics.Height;
         // WinUI geometry is single-owner, including identical clips on separate layers.
@@ -950,9 +965,17 @@ public sealed partial class TimelineView : UserControl
         foreach (var lane in Enum.GetValues<TimelineLane>())
         {
             var index = (int)lane;
-            headerIds[index].Text = lane.ToString(); headerNames[index].Text = names[index];
-            ToolTipService.SetToolTip(headerNames[index], names[index]);
-            Canvas.SetTop(headerIds[index], metrics.Top(lane) + 4); Canvas.SetTop(headerNames[index], metrics.Top(lane) + 4);
+            headerIds[index].Text = lane.ToString();
+            if (headerNames[index].Text != names[index])
+            {
+                headerNames[index].Text = names[index];
+                ToolTipService.SetToolTip(headerNames[index], names[index]);
+                ToolTipService.SetToolTip(headerIds[index], names[index]);
+            }
+            var sliver = metrics.RowHeight(lane) == 10;
+            headerIds[index].FontSize = sliver ? 8 : 10;
+            headerNames[index].FontSize = sliver ? 8 : 11;
+            Canvas.SetTop(headerIds[index], metrics.Top(lane) + (sliver ? -1 : 4)); Canvas.SetTop(headerNames[index], metrics.Top(lane) + (sliver ? -1 : 4));
             headerIds[index].Foreground = Brush("VcTextSecondaryBrush"); headerNames[index].Foreground = Brush("VcTextTertiaryBrush");
         }
     }

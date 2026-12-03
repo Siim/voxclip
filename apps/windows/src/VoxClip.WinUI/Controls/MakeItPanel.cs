@@ -40,6 +40,8 @@ internal sealed class MakeItPanel : InlineEditorJob
         Render();
     }
 
+    internal void RefreshReview() => Render();
+
     private void EditorMakeItChanged(object? sender, EventArgs args)
     {
         if (queued) return;

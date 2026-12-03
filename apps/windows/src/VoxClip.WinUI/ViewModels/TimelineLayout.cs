@@ -17,7 +17,7 @@ internal static class TimelineLayout
     internal const double ToolbarHeight = 32;
     internal const double OverviewHeight = 24;
     internal const double RulerHeight = 22;
-    internal static TimelineTrackGeometry Tracks(int size, IReadOnlyDictionary<TimelineLane, int>? rows = null) => new(size, rows);
+    internal static TimelineTrackGeometry Tracks(int size, IReadOnlyDictionary<TimelineLane, int>? rows = null, IReadOnlySet<TimelineLane>? occupied = null) => new(size, rows, occupied);
     internal static TimelineWindow Clamp(TimelineWindow window, double duration)
     {
         duration = double.IsFinite(duration) ? Math.Max(.001, duration) : .001;
@@ -139,7 +139,7 @@ internal readonly record struct TimelineTrackGeometry
     internal double EffectsHeight => LaneHeight(TimelineLane.FX);
     internal double MusicHeight => LaneHeight(TimelineLane.M1);
     internal double Height { get; }
-    internal TimelineTrackGeometry(int size, IReadOnlyDictionary<TimelineLane, int>? rows)
+    internal TimelineTrackGeometry(int size, IReadOnlyDictionary<TimelineLane, int>? rows, IReadOnlySet<TimelineLane>? occupied = null)
     {
         size = Math.Clamp(size, 0, 2);
         var ordered = Enum.GetValues<TimelineLane>();
@@ -155,6 +155,7 @@ internal readonly record struct TimelineTrackGeometry
                 TimelineLane.S1 or TimelineLane.M1 => size switch { 0 => 22, 2 => 44, _ => 30 },
                 _ => size switch { 0 => 20, 2 => 28, _ => 24 }
             };
+            if (occupied is not null && !occupied.Contains(lane)) row = 10;
             var height = row * count;
             lanes[(int)lane] = (top, height, row);
             top += height + 1;

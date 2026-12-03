@@ -467,7 +467,8 @@ public sealed partial class TimelineView
         }
         var name = TimelineItemEditing.Name(hit.Item.Kind);
         var full = TimelineItemEditing.Label(hit.Item, hit.Details, hit.Item.AxisIntervals.FirstOrDefault().Start, hit.Item.AxisIntervals.LastOrDefault().End, selected);
-        AutomationProperties.SetName(nodes.Item, full);
+        var proposal = proposalGhosts.FirstOrDefault(ghost => ghost.Item == id && !ghost.Entry.Undone);
+        AutomationProperties.SetName(nodes.Item, proposal is null ? full : $"{full}, {proposal.Entry.Hint}");
         AutomationProperties.SetName(nodes.Start, name + " start"); AutomationProperties.SetName(nodes.End, name + " end");
         AutomationProperties.SetHelpText(nodes.Item, TimelineItemEditing.Help + (hit.Details.Points is { Count: > 0 }
             ? " Tab selects a volume keyframe. Comma and period move it one frame. Ctrl+Shift+Equals and Ctrl+Shift+Minus adjust its level." : ""));

@@ -21,6 +21,9 @@
     <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <Compile Include="ViewModelTests.cs" />
+    <Compile Include="AgentChatTests.cs" />
+    <Compile Include="AgentChatReferenceTaskTests.cs" />
+    <Compile Include="../win-ai/ScriptedConnector.cs" Link="Support/ScriptedConnector.cs" />
     <Compile Include="HarnessReviewTests.cs" />
     <Compile Include="../../../Support/FixtureLoader.cs" Link="Support/FixtureLoader.cs" />
     <Compile Include="../../../Support/RecordingStoryFixture.cs" Link="Support/RecordingStoryFixture.cs" />
@@ -43,6 +46,7 @@
     <Compile Include="MakeItFramesTests.cs" />
     <Compile Include="ClaudeModeTests.cs" />
     <Compile Include="ClaudeModeStreamingTests.cs" />
+    <Compile Include="SpokenRetakeReviewTests.cs" />
     <Compile Include="RewriteToneEntryTests.cs" />
     <Compile Include="AskClaudeAppTests.cs" />
     <Compile Include="AskClaudeSmokeTests.cs" />

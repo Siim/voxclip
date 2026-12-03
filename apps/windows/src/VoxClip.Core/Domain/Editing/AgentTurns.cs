@@ -37,7 +37,8 @@ public static class AgentTurns
             Checkpoint = checkpoint;
         }
 
-        internal bool Matches(UndoPlan other) => ProjectId == other.ProjectId && Dependants.SequenceEqual(other.Dependants) &&
+        public bool Matches(UndoPlan other) => ProjectId == other.ProjectId && TurnId == other.TurnId && ChangeId == other.ChangeId &&
+            Dependants.SequenceEqual(other.Dependants) &&
             ConflictingPaths.SequenceEqual(other.ConflictingPaths) && Checkpoint.Count == other.Checkpoint.Count &&
             Checkpoint.Zip(other.Checkpoint).All(pair =>
                 (pair.First with { Before = default, After = default }) == (pair.Second with { Before = default, After = default }) &&
@@ -47,6 +48,8 @@ public static class AgentTurns
     public static AgentChange? Change(Project before, Project after, string id, string label, string undoName)
     {
         var patch = Diff(before, after);
+        if (before.AgentThread?.Turns.LastOrDefault() is { State: AgentTurnState.Running } turn && LatestHandOrder(turn) is { } order)
+            id += HandOrderMarker + UtcTimestamp.Format(order);
         return patch.Count == 0 ? null : new(id, label, undoName, AgentChangeState.Applied, patch);
     }
 
@@ -87,9 +90,12 @@ public static class AgentTurns
     {
         if (before.AgentThread is not { Turns.Count: > 0 } thread) return after;
         var watched = thread.Turns.SelectMany(turn => turn.Changes).Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch).ToArray();
-        var patch = Diff(before, after).Where(item => watched.Any(other => AgentPatchPath.Overlaps(item, other))).ToArray();
+        if (watched.Length == 0) return after;
+        var patch = Diff(before, after).Select(item => AgentPatchPath.HandFields(item, watched)).OfType<AgentPatch>().ToArray();
         if (patch.Length == 0) return after;
         var turns = thread.Turns.ToArray();
+        if (UtcTimestamp.TryRound(at, out var rounded))
+            at = LatestHandOrder(turns[^1]) is { } order && rounded <= order ? order.AddMilliseconds(1) : rounded;
         turns[^1] = turns[^1] with { Events = [.. turns[^1].Events, new(AgentEventKind.Hand, undoName, target, at, patch)] };
         return Finish(after, thread with { Turns = turns });
     }
@@ -102,6 +108,36 @@ public static class AgentTurns
         if (!prepared.Plan.Matches(plan)) throw new AgentTurnException(AgentTurnError.StalePlan);
         if (plan.RequiresConfirmation && !confirmed) throw new AgentTurnException(AgentTurnError.ConfirmationRequired);
         return Finish(ProjectFrom(prepared.Document), prepared.Thread);
+    }
+
+    public static Project UndoHandEdit(Project project, string turnId, int eventIndex, AgentEvent expected)
+    {
+        var thread = Thread(project);
+        var turnIndex = Index(thread, turnId);
+        var turns = thread.Turns.ToArray();
+        var turn = turns[turnIndex];
+        if (eventIndex < 0 || eventIndex >= turn.Events.Count || turn.Events[eventIndex] != expected || expected.Kind != AgentEventKind.Hand)
+            throw new AgentTurnException(AgentTurnError.UnknownChange);
+        if (expected.Patch is not { Count: > 0 } patch) throw new AgentTurnException(AgentTurnError.Unavailable, PrunedReason);
+
+        for (var index = turnIndex; index < turns.Length; index++)
+        {
+            var laterTurn = turns[index];
+            var order = EditOrder(laterTurn);
+            if (index == turnIndex) order = order.SkipWhile(item => item.Change || item.Index != eventIndex).Skip(1);
+            foreach (var (isChange, itemIndex) in order)
+            {
+                var later = !isChange ? laterTurn.Events[itemIndex].Patch
+                    : laterTurn.Changes[itemIndex] is { State: AgentChangeState.Applied } change ? change.Patch : null;
+                if (later is not null && later.Any(item => patch.Any(other => AgentPatchPath.Overlaps(item, other))))
+                    throw new AgentTurnException(AgentTurnError.Conflict);
+            }
+        }
+
+        var wire = Document(project);
+        foreach (var item in patch.Reverse()) AgentPatchPath.Apply(item, wire, reverse: true);
+        turns[turnIndex] = turn with { Events = turn.Events.Where((_, index) => index != eventIndex).ToArray() };
+        return Finish(ProjectFrom(wire), thread with { Turns = turns });
     }
 
     public static Project Redo(Project project, string turnId, string changeId)
@@ -140,6 +176,23 @@ public static class AgentTurns
 
     private sealed record UndoAction(int Turn, int Index, bool Change, IReadOnlyList<AgentPatch> Patch, Dependency? Dependency);
 
+    private const string HandOrderMarker = "~hand@";
+
+    private static DateTimeOffset? HandOrder(string changeId)
+    {
+        var marker = changeId.LastIndexOf(HandOrderMarker, StringComparison.Ordinal);
+        return marker >= 0 && UtcTimestamp.TryParse(changeId[(marker + HandOrderMarker.Length)..], out var order) ? order : null;
+    }
+
+    private static DateTimeOffset? LatestHandOrder(AgentTurn turn) => turn.Changes.Select(change => HandOrder(change.Id))
+        .Concat(turn.Events.Where(item => item.Kind == AgentEventKind.Hand).Select(item => (DateTimeOffset?)item.At)).Max();
+
+    private static IEnumerable<(bool Change, int Index)> EditOrder(AgentTurn turn) => turn.Changes.Index()
+        .Select(item => (Change: true, item.Index, Order: HandOrder(item.Item.Id)))
+        .Concat(turn.Events.Index().Where(item => item.Item.Kind == AgentEventKind.Hand)
+            .Select(item => (Change: false, item.Index, Order: (DateTimeOffset?)item.Item.At)))
+        .OrderBy(item => item.Order).ThenBy(item => item.Change).Select(item => (item.Change, item.Index));
+
     private static (UndoPlan Plan, JsonObject Document, AgentThread Thread) PrepareUndo(Project project, string turnId, string? changeId)
     {
         var thread = Thread(project);
@@ -153,18 +206,22 @@ public static class AgentTurns
         for (var turnIndex = start; turnIndex < thread.Turns.Count; turnIndex++)
         {
             var turn = thread.Turns[turnIndex];
-            foreach (var (index, change) in turn.Changes.Index())
+            var started = turnIndex != start;
+            foreach (var (isChange, index) in EditOrder(turn))
             {
-                if (change.State != AgentChangeState.Applied || (turnIndex == start && index < selected[0].Index)) continue;
-                var own = turnIndex == start && selected.Any(item => item.Index == index);
-                if (!own && !change.Patch.Any(item => paths.Any(other => AgentPatchPath.Overlaps(item, other)))) continue;
-                actions.Add(new(turnIndex, index, true, change.Patch, own ? null : new(turn.Id, change.Id, change.UndoName, null)));
-                if (!own) paths.AddRange(change.Patch);
-            }
-            foreach (var (index, item) in turn.Events.Index())
-            {
-                if (item.Kind != AgentEventKind.Hand || item.Patch is null) continue;
-                var relevant = item.Patch.Where(patch => paths.Any(other => AgentPatchPath.Overlaps(patch, other))).ToArray();
+                if (isChange)
+                {
+                    var change = turn.Changes[index];
+                    var own = turnIndex == start && selected.Any(item => item.Index == index);
+                    started |= own;
+                    if (!started || change.State != AgentChangeState.Applied || (!own && !change.Patch.Any(item => paths.Any(other => AgentPatchPath.Overlaps(item, other))))) continue;
+                    actions.Add(new(turnIndex, index, true, change.Patch, own ? null : new(turn.Id, change.Id, change.UndoName, null)));
+                    if (!own) paths.AddRange(change.Patch);
+                    continue;
+                }
+                var item = turn.Events[index];
+                if (!started || item.Patch is null) continue;
+                var relevant = item.Patch.Select(patch => AgentPatchPath.HandFields(patch, paths)).OfType<AgentPatch>().ToArray();
                 if (relevant.Length == 0) continue;
                 actions.Add(new(turnIndex, index, false, relevant, new(turn.Id, null, item.UndoName, item.Target)));
                 paths.AddRange(relevant);
@@ -194,7 +251,7 @@ public static class AgentTurns
             else
             {
                 var events = turn.Events.ToList();
-                var remaining = events[action.Index].Patch!.Except(action.Patch).ToArray();
+                var remaining = events[action.Index].Patch!.Select(patch => AgentPatchPath.HandFields(patch, action.Patch, remainder: true)).OfType<AgentPatch>().ToArray();
                 if (remaining.Length == 0) events.RemoveAt(action.Index);
                 else events[action.Index] = events[action.Index] with { Patch = remaining };
                 turns[action.Turn] = turn with { Events = events };
@@ -224,6 +281,13 @@ public static class AgentTurns
 
     private static Project Finish(Project project, AgentThread source)
     {
+        var result = ProjectSerialization.ForWriting(project with { AgentThread = RetainCheckpoints(source) });
+        _ = ProjectSerialization.Serialize(result);
+        return result;
+    }
+
+    public static AgentThread RetainCheckpoints(AgentThread source)
+    {
         var turns = source.Turns.ToList();
         while (turns.Count > AgentThreadWire.MaxTurns)
         {
@@ -240,13 +304,42 @@ public static class AgentTurns
             turns[index] = !turn.IsPending && turn.State != AgentTurnState.Running ? Prune(turn) : turn;
         }
         if (AgentThreadWire.Size(thread) > AgentThreadWire.MaxBytes) throw new AgentTurnException(AgentTurnError.ThreadFull);
-        var result = ProjectSerialization.ForWriting(project with { AgentThread = thread with { Turns = turns.AsReadOnly() } });
-        _ = ProjectSerialization.Serialize(result);
-        return result;
+        return thread with { Turns = turns.AsReadOnly() };
     }
 
     private static AgentTurn Prune(AgentTurn turn) => turn with { Changes = turn.Changes.Select(change => change with { Patch = [] }).ToArray(),
         Events = turn.Events.Select(item => item with { Patch = null }).ToArray() };
+
+    public static Func<Project, Project> HistoryRebase(Project before, Project after)
+    {
+        var patches = Diff(before, after);
+        return snapshot =>
+        {
+            if (patches.Count == 0) return snapshot;
+            var wire = Document(snapshot);
+            var roots = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var patch in patches)
+            {
+                try { AgentPatchPath.Apply(patch, wire, reverse: false, force: true, rebaseOrder: true); }
+                catch (AgentTurnException error) when (error.Error == AgentTurnError.Conflict) { continue; }
+                roots.Add(patch.Path.Split('/')[1]);
+            }
+            if (roots.Count == 0) return snapshot;
+            var rebased = ProjectFrom(wire);
+            return snapshot with
+            {
+                Edits = roots.Contains("edits") ? rebased.Edits : snapshot.Edits,
+                Captions = roots.Contains("captions") ? rebased.Captions : snapshot.Captions,
+                ClipStyle = roots.Contains("clipStyle") ? rebased.ClipStyle : snapshot.ClipStyle,
+                ClipControls = roots.Contains("clipControls") ? rebased.ClipControls : snapshot.ClipControls,
+                ClipEffects = roots.Contains("clipEffects") ? rebased.ClipEffects : snapshot.ClipEffects,
+                Music = roots.Contains("music") ? rebased.Music : snapshot.Music,
+                MotionCues = roots.Contains("motionCues") ? rebased.MotionCues : snapshot.MotionCues,
+                CaptionTranslations = roots.Contains("captionTranslations") ? rebased.CaptionTranslations : snapshot.CaptionTranslations,
+                VoiceLab = roots.Contains("voiceLab") ? rebased.VoiceLab : snapshot.VoiceLab,
+            };
+        };
+    }
 
     private static IReadOnlyList<AgentPatch> Diff(Project before, Project after)
     {

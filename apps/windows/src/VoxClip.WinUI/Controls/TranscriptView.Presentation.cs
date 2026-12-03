@@ -155,7 +155,8 @@ public sealed partial class TranscriptView
             .Where(run => run.Key == recordingView.Key).ToDictionary(run => model.Index(run.StartWordId)) : null;
         foreach (var piece in pieces)
         {
-            if (piece.Part > 0 && parts is not null && parts[piece.Part - 1].First >= item.StartIndex && partLabels.Add(piece.Part))
+            if (piece.Part > 0 && parts is not null && parts[piece.Part - 1].First >= item.StartIndex && partLabels.Add(piece.Part) &&
+                !(piece.Kind == TranscriptPieceKind.Source && pendingWords.GetValueOrDefault(model.Words[piece.First].Id)?.Parts.Contains(piece.Part) == true))
             {
                 var label = new TextBlock { Text = $"{piece.Part}", FontSize = 12, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                     Margin = new(3, 0, 4, 0), Foreground = Brush("VcTextPrimaryBrush") };
@@ -196,6 +197,12 @@ public sealed partial class TranscriptView
             }
             if (piece.Kind == TranscriptPieceKind.Source)
             {
+                if (pendingWords.GetValueOrDefault(model.Words[piece.First].Id) is { Parts.Count: > 0 } mark)
+                {
+                    var pill = new TextBlock { Text = string.Join(", ", mark.Parts.Select(number => $"Part {number}")) + " · pending", FontSize = 11, Foreground = Brush("VcAiTintBrush") };
+                    AutomationProperties.SetName(pill, $"{pill.Text}, from {mark.Agent}");
+                    paragraph.Inlines.Add(new InlineUIContainer { Child = new Border { Child = pill, Padding = new(4, 0, 4, 0), Margin = new(0, 0, 3, 0), CornerRadius = new(4), BorderThickness = new(1), BorderBrush = Brush("VcAiTintBrush") } });
+                }
                 if (recordingLines?.GetValueOrDefault(piece.First) is { } line) AddRecordingLineMarker(paragraph, line);
                 if (soloLines?.GetValueOrDefault(piece.First) is { } solo)
                 {
@@ -240,7 +247,8 @@ public sealed partial class TranscriptView
         rich.RightTapped -= WordContextRequested; rich.RightTapped += WordContextRequested;
         var partNames = partLabels.Count == 0 ? "" : string.Join(", ", partLabels.Select(number => $"Part {number}")) + ". ";
         AutomationProperties.SetName(rich, partNames + string.Join(" ", pieces.Select(piece => piece.Kind == TranscriptPieceKind.Fold ? piece.FoldName :
-            piece.Change is { } hunk ? $"Proposed change {hunk.Ordinal} of {proposal.TotalCount}{hunk.Reviewed}: {piece.Text}" : piece.Text)));
+            piece.Change is { } hunk ? $"Proposed change {hunk.Ordinal} of {proposal.TotalCount}{hunk.Reviewed}: {piece.Text}" :
+            piece.Kind == TranscriptPieceKind.Source && pendingWords.TryGetValue(model.Words[piece.First].Id, out var mark) ? $"{piece.Text}, pending, from {mark.Agent}" : piece.Text)));
         // Narrator's form of the Mac's custom actions on the focused change: WinUI has none, so the keys are in the paragraph's help. A
         // kept or left-out change has no thread to talk in.
         AutomationProperties.SetHelpText(rich, actionsAfter?.Change is { State: TranscriptChangeState.Pending } talked
@@ -296,7 +304,7 @@ public sealed partial class TranscriptView
                     var word = model.Words[piece.First];
                     visual.Overlay.Word(run, piece.Removed, false, !piece.Outside && !piece.Ai && !piece.Removed && piece.Change is null && !selected && lowConfidence && word.Conf is < 0.6,
                         !piece.Outside && !piece.Ai && !piece.Removed && piece.Change is null && !selected && state.Corrections.ContainsKey(word.Id),
-                        !piece.Outside && piece.Ai && proposal.Hunks.Count == 0, selected, false, false);
+                        !piece.Outside && piece.Ai && proposal.Hunks.Count == 0, selected, false, false, pendingWords.ContainsKey(word.Id));
                     if (model.SourceTime >= word.Start && model.SourceTime < model.Words[piece.Last].End)
                     {
                         caret = visual.Runs.FirstOrDefault(item => ReferenceEquals(item.Run, run));

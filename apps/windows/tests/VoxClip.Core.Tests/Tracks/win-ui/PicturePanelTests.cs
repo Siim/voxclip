@@ -544,11 +544,27 @@ public sealed class PicturePanelTests
     }
 
     [Fact]
+    public void BeforeComparisonCancelsAndSuppressesPicturePreview()
+    {
+        var pages = Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.WinUI", "Pages");
+        var comparison = File.ReadAllText(Path.Combine(pages, "EditorPage.ProposalReview.cs"));
+        var picture = File.ReadAllText(Path.Combine(pages, "EditorPage.Picture.cs"));
+        Assert.Contains("if (chat.ComparingBefore) HidePicturePreview();", comparison);
+        var hide = picture.Split("private void HidePicturePreview()")[1].Split('}')[0];
+        Assert.Contains("picturePreviewWork?.Cancel();", hide);
+        Assert.Contains("PicturePreviewImage.Source = null;", hide);
+        Assert.Contains("PicturePreviewBadge.Visibility = Visibility.Collapsed;", hide);
+        Assert.Contains("if (disposed || agentChat?.ComparingBefore == true ||", picture);
+        Assert.Contains("if (work.IsCancellationRequested || agentChat?.ComparingBefore == true ||", picture);
+    }
+
+    [Fact]
     public void TheWindowsAppWiresThePictureTabCommandsAndMakeItsChip()
     {
         static string App(string path) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.WinUI", path));
         var column = App("Controls/RightColumn.cs");
-        Assert.Contains("Compact(pictureTab, \"Picture\", \"\\uE790\")", column);
+        Assert.Contains("tabs.SetAvailable(\"Picture\", captions.Editor.Picture.IsAvailable)", column);
+        Assert.Contains("ShowPicture() => captions.Editor.Picture.IsAvailable && Select(\"Picture\")", column);
         Assert.Contains("PictureTab = true", App("Pages/EditorPage.MakeIt.cs"));
         var page = App("Pages/EditorPage.Picture.cs");
         Assert.Contains("MakeItShowPictureRequested", page);

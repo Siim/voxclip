@@ -203,6 +203,9 @@ struct EditorRenderSnapshot {
     }
     /// A Rewrite proposal shown in the transcript as tracked changes (`TranscriptProposal`).
     var proposal: TranscriptProposal?
+    @ObservationIgnored var awaitsImportedRetakes: Bool
+    @ObservationIgnored var onImportedRetakes: ((SpokenEditCommands.Proposal) -> Void)?
+    var spokenRetakeReview: SpokenEditCommands.Proposal?
     var focusedPane = EditorPane.transcript
     var paneFocusRequest = 0
     var scopeScrollRevision = 0
@@ -832,6 +835,9 @@ struct EditorRenderSnapshot {
         document.beginVoiceLabActivity(paidRoot: app.locations.root.appendingPathComponent("VoiceLab"))
         self.document = document
         self.app = app
+        awaitsImportedRetakes = (document.importClock != nil || document.project.needsFirstTranscription)
+            && document.project.transcript == nil && !document.isVersion
+        spokenRetakeReview = document.isVersion ? nil : document.project.pendingSpokenRetakes
         self.exporter = exporter ?? ExportQueue(exporter: AVExporter(cleanupRegistry: app.locations.root.appendingPathComponent("Scratch", isDirectory: true)))
         mediaResolved = document.demo
         if let preview { self.preview = preview; nativePreview = preview as? PreviewPlayerController }
@@ -1045,6 +1051,8 @@ struct EditorRenderSnapshot {
         cacheLease?.release(); cacheLease = nil
     }
     func reloadFromDocument(previousProjectID: String) {
+        spokenRetakeReview = document.isVersion ? nil : project.pendingSpokenRetakes
+        if claudeModeOn { keepSpokenRetakes() }
         resetTimelineEditor()
         motionCueEditing = nil
         musicPanel.reset()
@@ -1089,6 +1097,7 @@ struct EditorRenderSnapshot {
     }
     func refresh() {
         let project = project
+        dropRestoredSpokenRetakeCuts(keeping: project.edits.cutWordIds)
         agentChat.syncProject()
         if (agentPreviewChoice == .before || agentPreviewNote != nil), !hasAgentPreviewComparison { resetAgentPreviewMode() }
         cutEdgeOfferMemo = nil; cutEdgeChoiceMemo = nil; savedPaidRewriteScopesMemo = nil
@@ -1303,6 +1312,9 @@ struct EditorRenderSnapshot {
             }
         }
         var changed = newProject
+        if restoringSnapshot { changed.needsFirstTranscription = project.needsFirstTranscription }
+        dropRestoredSpokenRetakeCuts(keeping: changed.edits.cutWordIds)
+        changed.pendingSpokenRetakes = spokenRetakeReview
         if !restoringSnapshot {
         #if DEBUG
         changed.modifiedAt = editTimestampForTests ?? Date()
@@ -1342,7 +1354,7 @@ struct EditorRenderSnapshot {
     func waitForPendingPreviewForAudit() async { await updateTask?.value }
     func markMediaCheckedForAudit() { mediaChecked = true }
     #endif
-    private func recordDocumentChange() {
+    func recordDocumentChange() {
         document.updateChangeCount(undoManager?.isUndoing == true ? .changeUndone : undoManager?.isRedoing == true ? .changeRedone : .changeDone)
     }
     private func onlyCaptionPositionChanged(_ candidate: Project) -> Bool {
@@ -2287,8 +2299,12 @@ extension EditorModel {
         }
         let canStart = draft == nil ? capabilities.ai : capabilities.writable && capabilities.media && !llmRuns.isBusy
         guard canStart, let shared = app.shared, let transcript = draft?.transcript ?? project.transcript, let provider = findConnector else { return }
-        let corrections = project.edits.corrections
-        let cuts = Set(project.edits.cutWordIds)
+        let edits = project.edits
+        let corrections = edits.corrections
+        let cuts = Set(edits.cutWordIds)
+        let requestCuts = draft != nil && awaitsImportedRetakes
+            ? cuts.union(SpokenEditCommands.propose(words: transcript.words, alreadyCut: cuts).cutWordIds)
+            : cuts
         let selectedModel = app.string("llm.model.\(provider.id)", fallback: provider.defaultModel ?? "")
         let selectedSignature = rewriteConnectorSignature
         let selectedPreset: ClipPresetID = storyCount == nil ? requestedPreset ?? preset : .best
@@ -2351,6 +2367,8 @@ extension EditorModel {
                         do {
                             let service = ClipAutopilotService(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
                             var input = makeStoryRequest(transcript)
+                            input.edits = edits
+                            input.edits.cutWordIds = requestCuts.sorted()
                             let selection = try await service.pickMoments(input, connector: connector, model: selectedModel)
                             var moments = selection.result.series.moments
                             var answeredModel = selection.result.model, usedFallback = selection.result.usedFallback
@@ -2360,10 +2378,12 @@ extension EditorModel {
                                 await draft.work.value
                                 try Task.checkCancellation()
                                 guard claudeModeWaitsForTranscript, let confirmed = draft.request.confirmedTranscript, project.transcript == confirmed,
-                                      project.edits.corrections == corrections, Set(project.edits.cutWordIds) == cuts,
+                                      let confirmedCuts = draft.request.confirmedCutWordIds,
+                                      project.edits.corrections == corrections, Set(project.edits.cutWordIds) == confirmedCuts,
                                       rewriteConnectorSignature == selectedSignature else { return }
                                 input.transcript = confirmed
-                                let remapped = Self.remapStoryMoments(moments, from: transcript, to: confirmed)
+                                input.edits.cutWordIds = confirmedCuts.sorted()
+                                let remapped = Self.remapStoryMoments(moments, from: transcript, to: confirmed, cutWordIds: confirmedCuts)
                                 let object = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(["clips": remapped]))
                                 moments = try await ClipAutopilotValidator.moments(object, context: service.context(input)).moments
                                 if moments.isEmpty {
@@ -2376,7 +2396,7 @@ extension EditorModel {
                             }
                             try Task.checkCancellation()
                             guard project.transcript == input.transcript, project.edits.corrections == corrections,
-                                  Set(project.edits.cutWordIds) == cuts, rewriteConnectorSignature == selectedSignature else { return }
+                                  Set(project.edits.cutWordIds) == Set(input.edits.cutWordIds), rewriteConnectorSignature == selectedSignature else { return }
                             outcome = .finished
                             picked = installStoryMoments(Array(moments.prefix(storyCount)), transcript: input.transcript, provider: provider,
                                                          model: answeredModel, selectedModel: selectedModel, digest: digest, usedFallback: usedFallback)
@@ -2390,20 +2410,22 @@ extension EditorModel {
                     let finder = ClipFinder(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
                     let presets = try await finder.presets()
                     guard let preset = presets.first(where: { $0.id == selectedPreset }) else { throw ClipFinderGateError.needInstructions(message: "Choose a clip preset.") }
-                    var result = try await finder.find(ClipFinderRequest(transcript: comparisonClock?.transcript ?? transcript, corrections: corrections, cutWordIds: cuts, preset: preset, instruction: instructions, recordings: comparison), connector: connector, model: selectedModel)
+                    var result = try await finder.find(ClipFinderRequest(transcript: comparisonClock?.transcript ?? transcript, corrections: corrections, cutWordIds: requestCuts, preset: preset, instruction: instructions, recordings: comparison), connector: connector, model: selectedModel)
                     if let draft {
                         claudeMode.clock?.end(.find)
                         await draft.work.value
                         try Task.checkCancellation()
                         guard claudeModeWaitsForTranscript, let confirmed = draft.request.confirmedTranscript, project.transcript == confirmed,
-                              project.edits.corrections == corrections, Set(project.edits.cutWordIds) == cuts,
+                              let confirmedCuts = draft.request.confirmedCutWordIds,
+                              project.edits.corrections == corrections, Set(project.edits.cutWordIds) == confirmedCuts,
                               rewriteConnectorSignature == selectedSignature else { return }
-                        result = try Self.confirmDraftRanges(result, from: transcript, with: confirmed, preset: preset)
+                        result = try Self.confirmDraftRanges(result, from: transcript, with: confirmed, preset: preset, cutWordIds: confirmedCuts)
                         if result.clips.isEmpty {
                             guard canSearchClaudeDraft(provider) else { outcome = .needsApproval; return }
                             claudeMode.clock?.begin(.find)
-                            result = try await finder.find(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: cuts, preset: preset, instruction: instructions), connector: connector, model: selectedModel)
-                            guard project.transcript == confirmed, rewriteConnectorSignature == selectedSignature else { return }
+                            result = try await finder.find(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts, preset: preset, instruction: instructions), connector: connector, model: selectedModel)
+                            guard project.transcript == confirmed, project.edits.corrections == corrections,
+                                  Set(project.edits.cutWordIds) == confirmedCuts, rewriteConnectorSignature == selectedSignature else { return }
                         }
                     }
                     try Task.checkCancellation()
@@ -2509,7 +2531,8 @@ extension EditorModel {
         return picked
     }
 
-    private nonisolated static func remapStoryMoments(_ moments: [ClipAutopilotMoment], from draft: Transcript, to confirmed: Transcript) -> [ClipAutopilotMoment] {
+    private nonisolated static func remapStoryMoments(_ moments: [ClipAutopilotMoment], from draft: Transcript, to confirmed: Transcript,
+                                                     cutWordIds: Set<String>) -> [ClipAutopilotMoment] {
         if let first = draft.language, let final = confirmed.language, SpeechText.primaryLanguage(first) != SpeechText.primaryLanguage(final) { return [] }
         return moments.compactMap { moment in
             let parts = moment.parts.compactMap { part -> ClipProposal.Part? in
@@ -2520,7 +2543,8 @@ extension EditorModel {
             guard parts.count == moment.parts.count, let start = parts.map(\.startWord).min(), let end = parts.map(\.endWord).max() else { return nil }
             var mapped = moment
             mapped.startWord = start; mapped.endWord = end; mapped.shape = moment.kind; mapped.orderedParts = parts
-            if let title = EditingAlgorithms.clipTitle(parts.flatMap { confirmed.words[$0.startWord...$0.endWord].filter { $0.kind == .word }.map(\.text) }) {
+            let visible = parts.flatMap { confirmed.words[$0.startWord...$0.endWord].filter { $0.kind == .word && !cutWordIds.contains($0.id) } }
+            if let title = EditingAlgorithms.clipTitle(visible.map(\.text)) {
                 mapped.title = title
             }
             return mapped
@@ -2536,7 +2560,7 @@ extension EditorModel {
     }
 
     private nonisolated static func confirmDraftRanges(_ result: ProjectAIResult, from draft: Transcript, with confirmed: Transcript,
-                                                       preset: ClipPreset) throws -> ProjectAIResult {
+                                                       preset: ClipPreset, cutWordIds: Set<String>) throws -> ProjectAIResult {
         var updated = result
         updated.language = confirmed.language
         if let firstLanguage = draft.language, let finalLanguage = confirmed.language,
@@ -2553,10 +2577,11 @@ extension EditorModel {
                 return .init(startWord: Double(start), endWord: Double(end))
             }
             guard let first = parts.first else { return nil }
-            let title = confirmed.words[Int(first.startWord)...Int(first.endWord)].lazy.filter { $0.kind == .word }.prefix(6).map(\.text).joined(separator: " ")
+            let title = confirmed.words[Int(first.startWord)...Int(first.endWord)].lazy
+                .filter { $0.kind == .word && !cutWordIds.contains($0.id) }.prefix(6).map(\.text).joined(separator: " ")
             return ClipCandidate(title: title, reason: "Suggested moment", score: Double(clip.score), parts: parts, notInTake: clip.notInTake)
         }
-        let validated = try finalizeClips(candidates, words: confirmed.words, preset: preset, lines: [], options: FinalizeClipsOptions(snap: false))
+        let validated = try finalizeClips(candidates, words: confirmed.words, preset: preset, lines: [], options: FinalizeClipsOptions(snap: false, cutWordIds: cutWordIds))
         updated.clips = validated.map { ProjectAIClip(title: $0.title, reason: $0.reason, score: $0.score,
                                                        startWordId: confirmed.words[$0.startWord].id, endWordId: confirmed.words[$0.endWord].id,
                                                        parts: $0.parts?.map { .init(startWordId: confirmed.words[$0.lowerBound].id, endWordId: confirmed.words[$0.upperBound].id) }, notInTake: $0.notInTake) }

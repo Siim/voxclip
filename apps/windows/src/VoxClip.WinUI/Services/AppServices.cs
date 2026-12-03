@@ -30,7 +30,7 @@ internal sealed class AppServices : IAsyncDisposable
     internal ILog Log { get; }
     internal SecretStore Keys { get; }
     internal FalCleanupNotice FalCleanup { get; } = new();
-    internal IProjectStore Projects { get; } = new ProjectStore();
+    internal ProjectStore Projects { get; } = new();
     /// <summary>The user's settings file. A development build outside the harness reads an unset Voice Lab switch and beta notice as
     /// on and never saves that overlay; an explicit value wins (doc/spec/voice-lab.md §5).</summary>
     internal ISettingsStore SettingsStore { get; } = new SettingsStore { UnsetDefaults = VoiceLabBeta.DevelopmentDefaults(RewriteEntryPolicy.DevelopmentDefaults(Program.Arguments)) };

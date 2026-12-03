@@ -23,6 +23,7 @@ public sealed partial class EditorViewModel
     public AskClaudeState AskClaude { get; } = new();
     /// <summary>The page's live services; null hides every ✦ Ask Claude entry.</summary>
     public AskClaudeServices? AskClaudeServices { get; set; }
+    internal Func<AskClaudeSelection, bool>? OpenAskClaudeInChat { get; set; }
     /// <summary>The field or the change list changed: the panel redraws.</summary>
     public event EventHandler? AskClaudeChanged;
     /// <summary>An entry opened the field: the page shows the panel and the viewer.</summary>
@@ -48,7 +49,9 @@ public sealed partial class EditorViewModel
     /// <summary>Opens the inline field on <paramref name="selection"/> in the right column (no pop-up). Nothing is sent until Return.</summary>
     public bool OpenAskClaude(AskClaudeSelection selection)
     {
-        if (!CanAskClaude || AskClaude.Asking) return false;
+        if (!CanAskClaude) return false;
+        if (OpenAskClaudeInChat?.Invoke(selection) == true) return true;
+        if (AskClaude.Asking) return false;
         AskClaudeScope scope;
         try { scope = AskClaudeScope.Resolve(selection, project); }
         catch (VoiceLabException) { return false; }

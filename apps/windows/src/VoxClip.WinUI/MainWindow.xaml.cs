@@ -68,6 +68,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated) return;
             editor?.RefreshRecordingMedia();
+            editor?.RefreshChatAvailability();
             if (ContentFrame.Content is HomePage) home.RefreshCachedConnector(activated: true);
         };
         if (Content is not FrameworkElement || Root is null || ContentFrame is null || AppTitleBar is null)
@@ -216,8 +217,9 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         };
         accelerator.Invoked += (_, args) =>
         {
-            if (textFocus.OwnsComposition) return;
-            if (editor is { } page && !ShowingHome && FocusInPane() && !InputState.IsTextFocus(FocusManager.GetFocusedElement(Root.XamlRoot))
+            if (textFocus.OwnsComposition || FocusInDialog()) return;
+            var fromAnywhere = ShortcutPolicy.ChatFromAnywhere(gesture);
+            if (editor is { } page && !ShowingHome && (fromAnywhere || FocusInPane() && !InputState.IsTextFocus(FocusManager.GetFocusedElement(Root.XamlRoot)))
                 && page.InvokeFromPane(gesture)) args.Handled = true;
         };
         return accelerator;
@@ -295,7 +297,6 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (App.Restart.IsPreparing || home.ViewModel.IsImporting) return;
         var fullPath = Path.GetFullPath(path);
         if (Path.GetExtension(fullPath).Equals(".lrf", StringComparison.OrdinalIgnoreCase)) return;
-        folderImports.TryGetValue(fullPath, out var folderImport);
         var newImport = !Path.GetExtension(fullPath).Equals(".voxclip", StringComparison.OrdinalIgnoreCase);
         var importClock = newImport && !demo ? new ClaudeModeClock() : null;
         importClock?.Begin(ClaudeModeStage.Ingest);
@@ -321,6 +322,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             }
             Core.Domain.Shared.Project project;
             string? mediaPath;
+            RecordingImportRow.SavedImport? folderImport = null;
 #if DEBUG
             if (demo)
             {
@@ -339,6 +341,11 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
                 var opened = await App.Services.Projects.LoadAsync(fullPath, lifetime.Token);
                 project = opened.Project;
                 mediaPath = opened.ResolvedMediaPath;
+                if (folderImports.TryGetValue(fullPath, out var savedImport))
+                {
+                    folderImport = savedImport.ForOpen(opened);
+                    if (folderImport is null) folderImports.Remove(fullPath);
+                }
             }
             else
             {
@@ -385,15 +392,20 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 #endif
             ProjectPath = fullPath;
             ContentFrame.Content = incoming;
-            await incoming.OpenAsync(this, project, mediaPath, demo,
-                folderImport is { Preview: { } preview } ? (folderImport.OriginalContentKey, preview) : null, lifetime.Token);
+            var newVideoImport = !demo && (newImport || folderImport is not null);
+            await incoming.OpenAsync(this, project, mediaPath, demo, newVideoImport && project.Transcript is null,
+                folderImport is { Preview: { } preview } ? (folderImport.SourceKey, preview) : null, lifetime.Token);
 #if DEBUG
         OpenStage("opened");
 #endif
             Watch(previous, incoming);
             editor = incoming;
             installed = true;
-            if (folderImport is not null) folderImports.Remove(fullPath);
+            if (folderImport is not null)
+            {
+                folderImports.Remove(fullPath);
+                incoming.ViewModel.RestoreFolderImportRetakeReview(folderImport.Retakes);
+            }
             UpdateShell();
             _ = RefreshTakeAsync();
             if (previous is not null)
@@ -405,7 +417,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             {
                 try { await App.Services.RememberAsync(fullPath, lifetime.Token); }
                 catch (Exception exception) { ShowError(exception, "Recent projects"); }
-                if (newImport || folderImport is not null)
+                if (newVideoImport)
                 {
                     // Keep the cache under its limit after each import, once the new project's editor holds its lease (architecture §8.2).
                     App.Services.CacheUpkeep.Imported();
@@ -982,7 +994,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void PaneToggleRequested(TitleBar sender, object args) => ToggleExplorer();
     private void RootSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        if (args.NewSize.Width < 1000 && args.PreviousSize.Width >= 1000) Nav.IsPaneOpen = false;
+        if (!chatOverlay && args.NewSize.Width < 1000 && args.PreviousSize.Width >= 1000) Nav.IsPaneOpen = false;
         if (Workspace.ActualHeight > 0) Palette.MaxHeight = Math.Max(120, Workspace.ActualHeight - 32);
     }
     private void SettingsClicked(object sender, RoutedEventArgs args) => App.OpenSettings();

@@ -236,17 +236,6 @@ public sealed partial class EditorViewModel
         catch (Exception exception) when (exception is not OutOfMemoryException) { return after; }
     }
 
-    /// <summary><see cref="ApplyBatch(IEnumerable{EditOperation}, string?)"/>'s hook: the project synced from the reduced state is seated
-    /// against <paramref name="before"/>, and the state takes the edges the plan reads.</summary>
-    private void SeatCutEdges(Project before)
-    {
-        if (state is null) return;
-        var seated = CommittingCutEdges(before, project);
-        if (ReferenceEquals(seated, project)) return;
-        project = seated;
-        state = state with { CutEdges = seated.Edits.CutEdges ?? System.Collections.ObjectModel.ReadOnlyDictionary<string, double>.Empty };
-    }
-
     // MARK: Old cuts: the offer and Fix cut edges
 
     /// <summary>What Fix cut edges would do now (editing §5.10 "Existing projects"): N edges that would move, K kept beside voice

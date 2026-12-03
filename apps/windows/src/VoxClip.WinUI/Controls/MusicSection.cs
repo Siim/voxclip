@@ -31,6 +31,13 @@ internal sealed class MusicSection : UserControl
         search.Focus(FocusState.Programmatic);
     }
 
+    internal Task ReviewChatOfferAsync(VoxClip.Core.Domain.Editing.AgentOffer offer, AgentChatViewModel chat)
+    {
+        search.Text = model.Query = offer.Brief ?? offer.Label;
+        FocusSearch();
+        return model.ReviewChatOfferAsync(offer, chat);
+    }
+
     internal MusicSection(EditorViewModel editor, Func<nint> window)
     {
         this.editor = editor;

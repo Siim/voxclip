@@ -1505,7 +1505,7 @@ public sealed class RewritePanelTests
         var footer = File.ReadAllText(Path.Combine(app, "Controls", "RewritePanel.NextSteps.cs"));
         Assert.Contains("ReturnFocusOnClose = true", footer);
         Assert.Contains("ReturnFocusOnClose = session.ApplyLocalChanges()", footer);
-        Assert.Contains("ReferenceEquals(surface.Child, director) ? director.FocusTarget : null", column);
+        Assert.Contains("\"Rewrite\" => director.FocusTarget ?? selector", column);
         Assert.Contains("FocusManager.FindFirstFocusableElement(this)", AppSource("Controls", "DirectorPanel.cs"));
         Assert.Contains("EditorFocusRegion.Captions: if (rightContent", page);
         Assert.Contains("panel.ReturnFocusOnClose", page);

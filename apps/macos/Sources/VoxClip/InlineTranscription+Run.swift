@@ -10,6 +10,7 @@ extension InlineTranscription {
         let cost: Double?
         let alignmentRetry: TranscriptionAlignmentRetry?
         var confirmedTranscript: Transcript?
+        var confirmedCutWordIds: Set<String>?
         var suspendedRewrite: (session: RewriteSession, proposal: TranscriptProposal?)?
         let approvedAt = Date()
         let evidence = TranscriptionEvidence()
@@ -78,6 +79,7 @@ extension InlineTranscription {
             try validate(request)
             let foundOnDraft = draftFind != nil && draftFind == model.findTask
             model.replaceTranscript(transcript, preserveFind: foundOnDraft)
+            if model.project.transcript == transcript { request.confirmedCutWordIds = Set(model.project.edits.cutWordIds) }
             // A video of the owner teaches their voice's guard, on this Mac and free (ADR-R41).
             if model.recordingTranscriptRecipient == nil {
                 model.app.voiceLabSession.learnFromTranscribed(model.project, media: model.sourceURL)
@@ -299,10 +301,31 @@ extension EditorModel {
         if !preserveFind { findTask?.cancel(); sendConfirmation.cancel() }
         fallbackNote = nil; focusedSuggestion = nil; proposal = nil
         selectedWordIDs = []; selectedPauseIDs = []; correctionID = nil; correctionText = ""
-        var next = project
-        next.replaceTranscript(transcript)
-        replace(next, name: "Transcribe video")
+        commitConfirmedTranscript(transcript, name: "Transcribe video")
         // The whole video's frames are looked at now, while Find Clips runs (ADR-R48); nothing waits for them.
         startFramePass()
+    }
+
+    func commitConfirmedTranscript(_ transcript: Transcript, name: String) {
+        var next = project
+        let previous = next.transcript
+        next.replaceTranscript(transcript)
+        next.needsFirstTranscription = false
+        let manager = awaitsImportedRetakes && previous == nil && undoManager?.groupingLevel == 0 ? undoManager : nil
+        let groupsByEvent = manager?.groupsByEvent ?? false
+        manager?.groupsByEvent = false
+        defer { manager?.groupsByEvent = groupsByEvent }
+        manager?.beginUndoGrouping()
+        replace(next, name: name)
+        manager?.endUndoGrouping()
+        guard project.transcript == transcript else { return }
+        keepSpokenRetakes()
+        guard awaitsImportedRetakes else { return }
+        awaitsImportedRetakes = false
+        if previous == nil {
+            manager?.beginUndoGrouping()
+            applyImportedSpokenRetakes()
+            manager?.endUndoGrouping()
+        }
     }
 }

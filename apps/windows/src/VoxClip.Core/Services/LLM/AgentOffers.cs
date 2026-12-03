@@ -1,4 +1,5 @@
 #pragma warning disable CS1591
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Editing;
@@ -13,6 +14,29 @@ public sealed class AgentOffers(Func<ClipProject> project, Action<ClipProject> u
     Action<AgentOffer>? openRewrite = null, Func<DateTimeOffset>? now = null)
 {
     private int buying;
+
+    public sealed record Receipt(string AssetId, decimal ChargeUSD);
+
+    public static decimal Spent(ClipProject project) => (project.AgentThread?.Turns ?? [])
+        .SelectMany(turn => turn.Events).Where(entry => entry.Kind == AgentEventKind.Bought)
+        .Sum(entry => entry.UndoName.LastIndexOf('$') is var dollar && dollar >= 0 &&
+            AgentOfferCatalog.Amount(entry.UndoName[(dollar + 1)..]) is { } amount ? amount : 0m);
+
+    public static ClipProject RecordPurchase(ClipProject project, AgentOffer offer, Receipt receipt, DateTimeOffset at)
+    {
+        if (project.AgentThread is not { } thread || receipt.ChargeUSD < 0 || string.IsNullOrWhiteSpace(receipt.AssetId)) return project;
+        var turns = thread.Turns.ToList();
+        var index = turns.FindLastIndex(turn => turn.Offers.Contains(offer));
+        if (index < 0 || offer.State != AgentOfferState.Offered) return project;
+        var turn = turns[index];
+        var charge = receipt.ChargeUSD.ToString("0.00##########################", CultureInfo.InvariantCulture);
+        turns[index] = turn with
+        {
+            Offers = turn.Offers.Select(item => item == offer ? item with { State = AgentOfferState.Bought, AssetId = receipt.AssetId } : item).ToArray(),
+            Events = [.. turn.Events, new(AgentEventKind.Bought, $"Bought: {offer.Label} · ${charge}", offer.Id, at)]
+        };
+        return project with { AgentThread = thread with { Turns = turns } };
+    }
 
     public abstract record Result
     {
@@ -59,8 +83,9 @@ public sealed class AgentOffers(Func<ClipProject> project, Action<ClipProject> u
                     return new Result.OpenedRewrite();
                 }
                 if (await purchase(current, approved, ct) is not { } assetId) return new Result.Cancelled();
-                UpdateOffer(snapshot, thread.Id, turn.Id, current with { State = AgentOfferState.Bought, AssetId = assetId },
-                    new(AgentEventKind.Bought, $"Bought: {current.Label} · ${current.QuoteUSD}", offerId, now?.Invoke() ?? DateTimeOffset.UtcNow));
+                var live = project();
+                if (live.Id == snapshot.Id && live.AgentThread?.Id == thread.Id)
+                    update(RecordPurchase(live, offer, new(assetId, approved), now?.Invoke() ?? DateTimeOffset.UtcNow));
                 return new Result.Bought(assetId);
             }
             catch (OperationCanceledException) { return new Result.Cancelled(); }
@@ -73,7 +98,7 @@ public sealed class AgentOffers(Func<ClipProject> project, Action<ClipProject> u
         finally { Volatile.Write(ref buying, 0); }
     }
 
-    private void UpdateOffer(ClipProject snapshot, string threadId, string turnId, AgentOffer offer, AgentEvent? item = null)
+    private void UpdateOffer(ClipProject snapshot, string threadId, string turnId, AgentOffer offer)
     {
         var live = project();
         if (live.Id != snapshot.Id || live.AgentThread is not { } thread || thread.Id != threadId) return;
@@ -85,7 +110,7 @@ public sealed class AgentOffers(Func<ClipProject> project, Action<ClipProject> u
         var offerIndex = offers.FindIndex(existing => existing.Id == offer.Id);
         if (offerIndex < 0) return;
         offers[offerIndex] = offer;
-        turns[index] = turn with { Offers = offers, Events = item is null ? turn.Events : [.. turn.Events, item] };
+        turns[index] = turn with { Offers = offers };
         update(live with { AgentThread = thread with { Turns = turns } });
     }
 }

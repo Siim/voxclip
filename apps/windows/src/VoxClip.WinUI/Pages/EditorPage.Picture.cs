@@ -109,19 +109,17 @@ public sealed partial class EditorPage
     /// <summary>The viewer shows the preview's still over the player (the same rect), with its badge; nothing reloads.</summary>
     private async Task ShowPicturePreviewAsync()
     {
-        picturePreviewWork?.Cancel();
-        if (disposed || ViewModel.Picture.Preview is not { } shown || preview is not { } engine || engine.Position.IsPlaying)
+        if (disposed || agentChat?.ComparingBefore == true || ViewModel.Picture.Preview is not { } shown || preview is not { } engine || engine.Position.IsPlaying)
         {
-            PicturePreviewImage.Visibility = Visibility.Collapsed;
-            PicturePreviewImage.Source = null;
-            PicturePreviewBadge.Visibility = Visibility.Collapsed;
+            HidePicturePreview();
             return;
         }
+        picturePreviewWork?.Cancel();
         var work = picturePreviewWork = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         try
         {
             var still = await engine.StillAsync(shown.Colour, work.Token);
-            if (work.IsCancellationRequested || !ReferenceEquals(ViewModel.Picture.Preview, shown)) return;
+            if (work.IsCancellationRequested || agentChat?.ComparingBefore == true || !ReferenceEquals(ViewModel.Picture.Preview, shown)) return;
             PicturePreviewImage.Source = PicturePanel.Bitmap(still);
             PicturePreviewImage.Visibility = Visibility.Visible;
             PicturePreviewBadgeText.Text = shown.Badge ?? "";
@@ -132,9 +130,16 @@ public sealed partial class EditorPage
         {
             // A still that can't be drawn leaves the player's own frame; Compare and hover are previews only.
             UiError.WriteFailure(exception, "Picture preview");
-            PicturePreviewImage.Visibility = Visibility.Collapsed;
-            PicturePreviewBadge.Visibility = Visibility.Collapsed;
+            if (!work.IsCancellationRequested) HidePicturePreview();
         }
+    }
+
+    private void HidePicturePreview()
+    {
+        picturePreviewWork?.Cancel();
+        PicturePreviewImage.Visibility = Visibility.Collapsed;
+        PicturePreviewImage.Source = null;
+        PicturePreviewBadge.Visibility = Visibility.Collapsed;
     }
 
     /// <summary>shared/looks/test-card.png as the tiles' sample picture (looks spec §7.7); null when it can't be read.</summary>

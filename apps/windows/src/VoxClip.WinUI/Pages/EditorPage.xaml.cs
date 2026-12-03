@@ -92,7 +92,7 @@ public sealed partial class EditorPage : Page
     /// <summary>Find clips in this take: its flyout, and the "Finding clips…" row and callout it puts in the pane.</summary>
     internal FindClipsJob FindClips { get; private set; } = null!;
 
-    internal async Task OpenAsync(MainWindow window, Project project, string? mediaPath, bool demoMode,
+    internal async Task OpenAsync(MainWindow window, Project project, string? mediaPath, bool demoMode, bool newVideoImport,
         (string OriginalContentKey, MediaInfo Media)? importPreview, CancellationToken ct)
     {
         owner = window;
@@ -100,10 +100,10 @@ public sealed partial class EditorPage : Page
         mediaState = demo ? EditorMediaState.Demo : mediaPath is null ? EditorMediaState.Missing : project.Media.Source.Video is null ? EditorMediaState.AudioOnly : EditorMediaState.Ready;
         MediaPath = demoMode ? null : mediaPath;
 #if DEBUG
-        ViewModel = demo ? new(project, DemoProject.Reduce, DemoProject.Summarize) : new(project);
+        ViewModel = demo ? new(project, DemoProject.Reduce, DemoProject.Summarize) : new(project, newVideoImport: newVideoImport);
         preview = demo ? new DemoPreviewEngine() : new PreviewEngine();
 #else
-        ViewModel = new(project);
+        ViewModel = new(project, newVideoImport: newVideoImport);
         preview = new PreviewEngine();
 #endif
         if (importPreview is { } binding) ViewModel.SetImportPreview(binding.OriginalContentKey, binding.Media);
@@ -154,7 +154,7 @@ public sealed partial class EditorPage : Page
         ViewModel.TimelineRangePlayRequested += (_, range) => _ = RunAsync(() => PlayTimelineRangeAsync(range), "Preview");
         Timeline.OpenMusicRequested += (_, _) =>
         {
-            ShowCaptions();
+            ShowChatMusic();
             timelineMusicSection?.FocusSearch();
         };
         ViewModel.PropertyChanged += (_, args) =>
@@ -200,10 +200,10 @@ public sealed partial class EditorPage : Page
         if (!demo)
         {
             timelineMusicSection = new(ViewModel, () => WinRT.Interop.WindowNative.GetWindowHandle(owner));
-            captions.AddMusic(timelineMusicSection);
         }
         captions.FitChanged += (_, _) => SizeStage();
-        rightContent = new(captions);
+        rightContent = new(captions, timelineMusicSection);
+        InitializeAgentChat(rightContent);
         CaptionsHost.Children.Add(rightContent);
         InitializeIntegratedEditor();
         InitializeMakeIt();
@@ -230,6 +230,7 @@ public sealed partial class EditorPage : Page
         StartHarnessReview();
         InitializeShell();
         projectWrites.Mark(ViewModel.Project);
+        ViewModel.KeepSpokenRetakesInClaudeMode();
         UpdateAiTag();
         UpdateExport();
         ShowViewer(true);
@@ -341,6 +342,11 @@ public sealed partial class EditorPage : Page
         => ExportRenderInput.Media(project);
     private async Task<ComposeSnapshot> SnapshotAsync(CancellationToken ct, EditState? stateOverride = null, Project? projectOverride = null)
     {
+        if (projectOverride is null && stateOverride is null && agentChat is { ComparingBefore: true } chat)
+        {
+            projectOverride = chat.PreviewProject();
+            stateOverride = EditingEngine.FromProject(projectOverride);
+        }
         var source = media ?? MediaFromProject(projectOverride ?? ViewModel.Project);
         var state = projectOverride is null ? stateOverride ?? ViewModel.State : stateOverride;
         var project = projectOverride ?? ViewModel.ScopedProject(state);
@@ -388,7 +394,7 @@ public sealed partial class EditorPage : Page
         var sourceTime = position.SourceTime;
         if (position.EditedTime >= previewDuration && previewStoryEnd is { } storyEnd)
             sourceTime = storyEnd;
-        else if (ViewModel.State?.ActiveClipId is { } clipId && position.EditedTime >= previewDuration &&
+        else if (agentChat?.ComparingBefore != true && ViewModel.State?.ActiveClipId is { } clipId && position.EditedTime >= previewDuration &&
             ViewModel.Clips.FirstOrDefault(clip => clip.Id == clipId) is { } active &&
             ViewModel.Words.FirstOrDefault(word => word.Id == active.Clip.EndWordId) is { } endWord)
             sourceTime = endWord.End;
@@ -507,6 +513,7 @@ public sealed partial class EditorPage : Page
     private void ModelChanged(object? sender, EventArgs args)
     {
         if (!ready || disposed) return;
+        agentChat?.UpdateProject();
         RefreshSelectorBar();
         UpdateRecordingPlayback();
         UpdateExport();
@@ -532,6 +539,9 @@ public sealed partial class EditorPage : Page
     private void EditorSettingsChanged(object? sender, EventArgs args)
     {
         if (disposed || ViewModel.IsLeaving) return;
+        ViewModel.KeepSpokenRetakesInClaudeMode();
+        agentChat?.Refresh();
+        _ = RefreshChatAgentsAsync();
         if (ViewModel.SetVoiceLabLabelPosition(VoiceLabSettingsState.LabelPosition(App.Services.Settings.GetString("voiceLab.labelPosition"))))
             _ = RunAsync(UpdatePreviewAsync, "Preview label position");
         rewriteOpenRevision++;
@@ -626,13 +636,23 @@ public sealed partial class EditorPage : Page
         {
             if (ViewModel.IsRelinking) return;
             var capturedProject = ViewModel.Project;
-            var state = ViewModel.State;
-            var snapshot = await SnapshotAsync(lifetime.Token, state);
-            if (ViewModel.IsRelinking || !ReferenceEquals(capturedProject, ViewModel.Project)) return;
-            var clipChanged = previewClipId != state?.ActiveClipId;
-            previewClipId = state?.ActiveClipId;
+            var comparing = agentChat?.ComparingBefore == true;
+            Project render;
+            try { render = agentChat?.PreviewProject() ?? capturedProject; }
+            catch (Exception) when (comparing)
+            {
+                agentChat!.SetBefore(false);
+                agentChat.SetNotice("The earlier preview is no longer available.");
+                comparing = false; render = capturedProject;
+            }
+            var state = comparing ? EditingEngine.FromProject(render) : ViewModel.State;
+            var snapshot = await SnapshotAsync(lifetime.Token, state, comparing ? render : ViewModel.ScopedProject(state));
+            if (ViewModel.IsRelinking || !ReferenceEquals(capturedProject, ViewModel.Project) || comparing != (agentChat?.ComparingBefore == true)) return;
+            var clipChanged = previewClipId != render.Edits.ActiveClipId;
+            previewClipId = render.Edits.ActiveClipId;
             previewDuration = snapshot.Timeline.Duration;
-            RememberStoryEnd(snapshot.Timeline);
+            RefreshProposalBar();
+            previewStoryEnd = render.Edits.Clips.FirstOrDefault(clip => clip.Id == previewClipId)?.Parts is null ? null : new TimelinePieces(snapshot.Timeline).Pieces.LastOrDefault().Source.End;
             if (clipChanged) previewStop = null;
             previewProject = null;
             previewSpeed = snapshot.Speed;
@@ -648,10 +668,11 @@ public sealed partial class EditorPage : Page
                 presenter.Start(); PreviewStandIn.Visibility = Visibility.Collapsed;
             }
             else { await preview.UpdateSnapshotAsync(snapshot, lifetime.Token); presenter?.Attach(snapshot); }
-            previewProject = capturedProject;
+            previewProject = render;
             loadedSnapshot = snapshot;
+            CaptionDrag.IsHitTestVisible = !comparing;
             CaptionDrag.Update(snapshot.Captions, preview.Position.EditedTime);
-            Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
+            if (!comparing) Timeline.SetCaptionTrack(snapshot.Captions, snapshot.Timeline, capturedProject);
             if (clipChanged && previewClipId is not null) await SourceTransportAsync(token => preview.SeekAsync(0, true, token));
             previewStage.ClearRecordingRetry();
         }
@@ -870,7 +891,7 @@ public sealed partial class EditorPage : Page
         }
         session.ConfigureGenerationFactory(index => CreateRewriteGeneration(session, index));
         ConfigureRewriteMicrophone(session);
-        ConfigureWholeClip(session);
+        if (!session.HasChatOffer) ConfigureWholeClip(session);
     }
     /// <summary>Say it myself (design.md §6.3.8): the WASAPI microphone, a lead-in through headphones or a count-in, and on-device
     /// recognition from the installed Whisper models. Its takes are written to the project's Voice Lab folders; nothing is sent.</summary>
@@ -914,6 +935,13 @@ public sealed partial class EditorPage : Page
         var backend = new RewriteGenerationBackend(App.Services.Data, App.Services.Keys, App.Services.Log,
             VoiceLabPrices.Load(), region, session.Project.Id, Current, OnUi, App.Services.LocalTiming);
         backend.Runner.PaidAudioSaved = (request, record, usd) => OnUi(() => session.PaidTakeSaved(request, record, usd));
+        if (session.HasChatOffer)
+        {
+            backend.Runner.CanStartPaidRun = () => session.ChatOfferApproved;
+            backend.Runner.PurchaseSaved = (asset, amount) => OnUi(() => session.RecordChatVoiceCharge(asset, amount));
+        }
+        else if (session.PostablePurchaseSaved is not null)
+            backend.Runner.PurchaseSaved = (asset, amount) => OnUi(() => session.PostablePurchaseSaved?.Invoke(asset, amount));
         IVoiceLabTakeRunner runner = backend.Runner;
         Func<CancellationToken, Task<RewriteGenerationChoices>> discover = ct => backend.DiscoverAsync(session.Project.Transcript?.Language ?? "en", ct);
         var readSource = RewriteSourceRequest.Reader(() => media?.Path ?? "", VoiceLabSourceAudio.RewriteSourceAsync);
@@ -1135,7 +1163,9 @@ public sealed partial class EditorPage : Page
     private IReadOnlyList<string> Matches() => string.IsNullOrWhiteSpace(SearchText.Text) ? [] : ViewModel.Words.Where(word => ViewModel.DisplayText(word).Contains(SearchText.Text, StringComparison.OrdinalIgnoreCase)).Select(word => word.Id).ToArray();
     private void SearchChanged(object sender, TextChangedEventArgs args) { if (ready) CutMatches.Content = $"Cut all {Matches().Count}"; }
     private void CutMatchesClicked(object sender, RoutedEventArgs args) => ViewModel.Apply(new EditOperation.SetWordCuts(Matches(), true));
-    private async void SaveAsClicked(object sender, RoutedEventArgs args) => await RunAsync(async () =>
+    private async void SaveAsClicked(object sender, RoutedEventArgs args) => await SaveAsAsync();
+
+    private Task SaveAsAsync() => RunAsync(async () =>
     {
         if (demo) { ViewModel.Notice = "Demo fixtures are read-only. Open a real project to save changes."; return; }
         var picker = new Windows.Storage.Pickers.FileSavePicker { SuggestedFileName = ViewModel.Title };
@@ -1187,6 +1217,8 @@ public sealed partial class EditorPage : Page
         await new TranscriptionDialog(owner, ViewModel, importPreview: preview) { XamlRoot = XamlRoot }.ShowAsync();
     }, "Transcription");
     private async void TranscribeClicked(object sender, RoutedEventArgs args) => await PromptTranscriptionAsync();
+    private void KeepSpokenRetakesClicked(object sender, RoutedEventArgs args) => ViewModel.KeepSpokenRetakes();
+    private void UndoSpokenRetakesClicked(object sender, RoutedEventArgs args) => ViewModel.UndoSpokenRetakes();
     private async void TranscribeAgainClicked(object sender, RoutedEventArgs args)
     {
         await PromptTranscriptionAsync();
@@ -1205,6 +1237,7 @@ public sealed partial class EditorPage : Page
     internal bool InvokeFromPane(string gesture)
     {
         if (!ready || !ShortcutPolicy.PaneForwards(gesture) || !shortcuts.TryGetValue(gesture, out var action)) return false;
+        if (ShortcutPolicy.ProposalGesture(gesture) && agentChat?.ReviewChanges.Length is not > 0) return false;
         action();
         return true;
     }
@@ -1212,6 +1245,9 @@ public sealed partial class EditorPage : Page
 
     private void InstallAccelerators()
     {
+        shortcuts[ShortcutPolicy.ChatFocusGesture] = FocusChatFromShortcut;
+        shortcuts[ShortcutPolicy.ChatModeGesture] = () => RevealChat(mode: true);
+        shortcuts[ShortcutPolicy.ChatToggleGesture] = () => ShowChatColumn(!ChatOn);
         void Add(VirtualKey key, VirtualKeyModifiers modifiers, Action action)
         {
             var accelerator = new KeyboardAccelerator { Key = key, Modifiers = modifiers, ScopeOwner = EditorRoot };
@@ -1227,13 +1263,16 @@ public sealed partial class EditorPage : Page
                         args.Handled = Transcript.ShowOtherRecordingVersions(TimelineHasFocus);
                     return;
                 }
-                var unboundAlt = InputState.Down(VirtualKey.Menu) && !ShortcutPolicy.RecordingGestures.Contains(gesture);
+                if (ShortcutPolicy.ProposalGesture(gesture) && agentChat?.ReviewChanges.Length is not > 0) return;
+                var unboundAlt = InputState.Down(VirtualKey.Menu) && !ShortcutPolicy.RecordingGestures.Contains(gesture) && !ShortcutPolicy.ProposalGesture(gesture);
                 if (!ShortcutPolicy.EditorMayHandle(textFocus, Transcript.CorrectionOpen, InputState.Down(VirtualKey.Control), unboundAlt, true)) return;
                 action(); args.Handled = true;
             };
             EditorRoot.KeyboardAccelerators.Add(accelerator);
             shortcuts[gesture] = action;
         }
+        Add(VirtualKey.J, VirtualKeyModifiers.Menu, () => agentChat?.StepReview(-1));
+        Add(VirtualKey.K, VirtualKeyModifiers.Menu, () => agentChat?.StepReview(1));
         Add(VirtualKey.Z, VirtualKeyModifiers.Control, ViewModel.Undo);
         Add(VirtualKey.Y, VirtualKeyModifiers.Control, ViewModel.Redo);
         Add(VirtualKey.Y, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => Transcript.ShowOtherRecordingVersions(TimelineHasFocus));
@@ -1329,10 +1368,17 @@ public sealed partial class EditorPage : Page
         AutomationProperties.SetName(ExportButton, VoiceLabDisclosure.AccessibleName(label, ViewModel.ContainsAiSpeech(ViewModel.State?.ActiveClipId)));
         AutomationProperties.SetHelpText(ExportButton, reason ?? ViewModel.PendingExportLine ?? "");
     }
-    private void ViewerClicked(object sender, RoutedEventArgs args)
-        => SetViewerVisible(Viewer.IsChecked == true);
+    private void ViewerClicked(object sender, RoutedEventArgs args) => SetViewerVisible(Viewer.IsChecked == true);
     private void SetViewerVisible(bool visible)
     {
+        if (ChatOn)
+        {
+            PreviewPane.Visibility = FrameRow.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            ShowViewer(true);
+            Viewer.IsChecked = visible;
+            return;
+        }
+        PreviewPane.Visibility = FrameRow.Visibility = Visibility.Visible;
         viewerSqueezed = false;
         viewerForced = visible && !TranscriptFits(ActualWidth);
         ShowViewer(visible);
@@ -1343,22 +1389,42 @@ public sealed partial class EditorPage : Page
     private void ShowViewer(bool visible)
     {
         Viewer.IsChecked = visible;
-        TranscriptColumn.MinWidth = viewerForced ? 0 : Token("VcLayoutTranscriptMinWidth");
+        TranscriptColumn.MinWidth = viewerForced || ChatOn ? 0 : Token("VcLayoutTranscriptMinWidth");
         RightPane.Visibility = ViewerSplitter.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         RightColumn.MinWidth = visible ? Token("VcSizeRightColumnMin") : 0;
         RightColumn.Width = new(visible ? StoredRightWidth() ?? DefaultRightWidth() : 0);
+        SyncChatLayout(EditorLayout.ChatLayout(XamlRoot?.Size.Width ?? 1280).Compact);
         Timeline.ShowsTransport = true;
         if (previewStage is not null) ShowPreviewStage();
     }
     private static double Token(string key) => (double)Application.Current.Resources[key];
-    private double DefaultRightWidth() => EditorLayout.RightColumnWidth(XamlRoot?.Size.Width ?? 1280, Token("VcSizeRightColumnMin"), Token("VcSizeRightColumnMax"));
+    private double DefaultRightWidth() => ChatOn ? EditorLayout.ChatLayout(XamlRoot?.Size.Width ?? 1280).Width : EditorLayout.RightColumnWidth(XamlRoot?.Size.Width ?? 1280, Token("VcSizeRightColumnMin"), Token("VcSizeRightColumnMax"));
     private double? StoredRightWidth() => owner.RightColumnWidth(Token("VcSizeRightColumnMin"), Token("VcSizeRightColumnMax"));
     private bool TranscriptFits(double pageWidth) =>
         EditorLayout.TranscriptFits(pageWidth, ViewerSplitter.Width, StoredRightWidth() ?? DefaultRightWidth(), Token("VcLayoutTranscriptMinWidth"));
     private void EditorSizeChanged(object sender, SizeChangedEventArgs args) { if (ready) FitViewer(args.NewSize.Width); }
+    private void SyncChatLayout(bool compact)
+    {
+        var viewerVisible = RightPane.Visibility == Visibility.Visible && PreviewPane.Visibility == Visibility.Visible;
+        if (agentChat?.SetLayout(ChatOn, compact, viewerVisible) == true) RefreshComparisonPreview(stopEarlier: true);
+    }
     /// <summary>The right column collapses first when the transcript would drop below 588 and returns when there is room.</summary>
     private void FitViewer(double pageWidth)
     {
+        if (owner is null) return;
+        Grid.SetRowSpan(RightPane, ChatOn ? 2 : 1);
+        Grid.SetRowSpan(ViewerSplitter, ChatOn ? 2 : 1);
+        Grid.SetColumnSpan(TimelineHost, ChatOn ? 1 : 3);
+        var layout = EditorLayout.ChatLayout(XamlRoot?.Size.Width ?? 1280);
+        owner.SetChatOverlay(ChatOn && layout.Overlay);
+        SyncChatLayout(layout.Compact);
+        Timeline.SetCompactChat(ChatOn && layout.Compact);
+        if (ChatOn)
+        {
+            viewerSqueezed = viewerForced = false;
+            RightColumn.Width = new(StoredRightWidth() ?? layout.Width);
+            return;
+        }
         var fits = TranscriptFits(pageWidth);
         if (fits && viewerForced) { viewerForced = false; ShowViewer(true); }
         else if (Viewer.IsChecked == true && !fits && !viewerForced) { viewerSqueezed = true; ShowViewer(false); }
@@ -1371,7 +1437,7 @@ public sealed partial class EditorPage : Page
         if (args.Key != VirtualKey.Enter) return;
         args.Handled = true;
         viewerSqueezed = viewerForced = false;
-        ShowViewer(false);
+        if (ChatOn) ShowChatColumn(false); else ShowViewer(false);
         Transcript.Focus(FocusState.Keyboard);
     }
     private void SplitterKeyUp(object sender, KeyRoutedEventArgs args) { if (args.Key is VirtualKey.Left or VirtualKey.Right) RememberRightWidth(); }

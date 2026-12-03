@@ -10,6 +10,35 @@ namespace VoxClip.Media.Tests.VoiceLab;
 public sealed partial class VoiceLabTakeRunTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UndecodableQaIsChargedOnceOnlyWhenAccepted(bool accepted)
+    {
+        await using var fixture = new Fixture();
+        fixture.Remote.MalformedQa = true;
+        if (!accepted) fixture.Remote.QaStatus = 401;
+        List<decimal> charges = [];
+        fixture.Run.PurchaseSaved = (_, amount) => { charges.Add(amount); return Task.CompletedTask; };
+        var quote = await fixture.Prepare();
+        var take = quote.Takes[0];
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var result = await fixture.Run.ExecuteAsync(quote, true, rows =>
+        {
+            if (rows.Count > 0) cancellation.Cancel();
+            return Task.CompletedTask;
+        }, cancellation.Token);
+
+        var row = Assert.Single(result.Rows);
+        Assert.Null(row.QaReceipt);
+        Assert.Equal(accepted, row.AcceptedRequestIds.Contains(take.Qa.Review.RequestId));
+        Assert.Equal(1, fixture.Remote.Qa);
+        var expected = accepted ? new[] { take.Synthesis.Estimate.Usd!.Value, take.Qa.Estimate.Usd!.Value }
+            : [take.Synthesis.Estimate.Usd!.Value];
+        Assert.Equal(expected, charges);
+        Assert.Equal(charges.Sum(), (await fixture.Ledger.TotalAsync("elevenlabs", DateTimeOffset.UnixEpoch, Token))!.Usd);
+    }
+
+    [Theory]
     [InlineData("eleven_v4", "both_alignments_null", VoiceLabErrorKind.InvalidAlignment, true)]
     [InlineData("eleven_v4", "segments_wrong_voice", VoiceLabErrorKind.InvalidAlignment, true)]
     [InlineData("eleven_v3", "alignment_null", VoiceLabErrorKind.InvalidAlignment, true)]

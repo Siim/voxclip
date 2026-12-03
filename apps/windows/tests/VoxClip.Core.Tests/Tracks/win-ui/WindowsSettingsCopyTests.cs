@@ -75,6 +75,10 @@ public sealed class WindowsSettingsCopyTests
         var settings = System.Xml.Linq.XDocument.Load(Path.Combine(AppRoot, "SettingsWindow.xaml"));
         Assert.Contains(settings.Descendants().Select(element => (string?)element.Attribute("Tag")), tag => tag == SettingsSections.ProvidersAndKeys);
         Assert.DoesNotContain(settings.Descendants().Select(element => (string?)element.Attribute("Tag")), tag => tag == "AI");
+        Assert.Equal("Add your Claude API key in Settings › Providers & Keys, or switch agents.",
+            AgentChatViewModel.ConnectorReason(new ConnectorStatus.NeedsKey(), new(ConnectorId.Anthropic, "Claude key", "API")));
+        Assert.Equal("Open Settings › Providers & Keys.",
+            AgentChatViewModel.ConnectorReason(new ConnectorStatus.Unavailable("Open Settings › AI."), null));
         Assert.Equal("Add your Anthropic API key in Settings › Providers & Keys. Your edits are saved.",
             ClipCallouts.NotReady(ConnectorId.Anthropic, "Anthropic", new ConnectorStatus.NeedsKey(), null, null).Message);
         // Core's shared AI errors name the Mac pane; the Windows boundary renames it.
