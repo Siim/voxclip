@@ -39,6 +39,10 @@ import VoxClipCore
         draft.savedAt = Date()
         let url = draftURL(in: editor)
         draftData = nil
+        reopened = nil
+        if let url, FileManager.default.fileExists(atPath: url.path) {
+            guard let finishedDraftData, (try? Data(contentsOf: url)) == finishedDraftData else { return }
+        }
         if let url, let data = try? RewriteSavedProposalStore.encode(draft) {
             do {
                 try RewriteSavedProposalStore.write(data, to: url)

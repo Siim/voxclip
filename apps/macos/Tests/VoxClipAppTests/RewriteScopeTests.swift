@@ -706,6 +706,37 @@ private final class WorkThreads: Sendable {
         #expect(RewriteSavedProposalStore.load(session.draftProposalURL) == draft)
     }
 
+    @Test func undoingAnOlderRewriteKeepsTheNewerDraftClosed() async throws {
+        let stub = claudeMixedProposalStub(includeCut: true)
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let first = try await rewrite(editor)
+        let before = editor.project.edits
+        try #require(first.task.footer.detailLink).perform()
+        let finish = try #require(first.task.confirm).confirm
+        step(undo) { finish.perform() }
+        let after = editor.project.edits
+        let oldDraft = try #require(RewriteSavedProposalStore.load(first.draftProposalURL))
+
+        let newer = try await rewrite(editor)
+        editor.rewriteInstruction = "Try a different rewrite"
+        try #require(newer.task.contextAction).perform()
+        await editor.rewriteOpenTask?.value
+        let current = try #require(editor.openRewrite)
+        await current.actionTask?.value
+        current.task.close.perform()
+        let newDraft = try #require(RewriteSavedProposalStore.load(first.draftProposalURL))
+        try #require(newDraft.instruction != oldDraft.instruction && editor.openRewrite == nil && after != before)
+
+        undo.undo()
+        await editor.rewriteOpenTask?.value
+        #expect(editor.project.edits == before && editor.openRewrite == nil)
+        #expect(RewriteSavedProposalStore.load(first.draftProposalURL) == newDraft)
+        undo.redo()
+        #expect(editor.project.edits == after && RewriteSavedProposalStore.load(first.draftProposalURL) == newDraft)
+    }
+
     @Test(arguments: [false, true]) func undoRewriteApplyChangesRespectsAnOpenPanel(onAnotherClip: Bool) async throws {
         let stub = ScopeStub(id: .claudeCode, authMethod: "claude.ai")
         let (app, _) = app("claude-code", stub: stub)
