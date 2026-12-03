@@ -137,6 +137,8 @@ was added. Missing music in the plan never authorizes generation. With an explic
 and spend-cap rules still apply when there are no free suggestions. If generation is unavailable, the review shows
 the source's key or price note; otherwise it explains why generation wasn't attempted or why the track failed.
 
+On both platforms, each series clip plan can pick a saved track or a generated track indexed in `Music/<projectId>/` by ID, mood and duration; a short bed loops with the existing crossfade instead of costing another generation.
+
 ## 4. Mix
 
 The composition builder renders the bed (`MusicBedRenderer`) and adds it as a second audio track, so preview and export
