@@ -28,6 +28,7 @@ internal sealed partial class RewriteSession
     internal string? RestoredVoice => RestoredTakesPending > 0 ? restoredProposal?.VoiceRecordId : null;
     internal bool HasRestoredProposal => restoredProposal is not null || restoredDraft;
     private bool restoredDraft;
+    private int? partialUseRemainingPhrases;
     private bool HasSessionTakes => generationWindows.Any(window => window.HasPaidTakes);
 
     private sealed record TextFixApplication(Project BeforeProject, SavedRewriteProposal Before, SavedRewriteProposal After,
@@ -217,6 +218,7 @@ internal sealed partial class RewriteSession
         WordingFitCompleted = true;
         proposalInputs = saved.Inputs;
         draftId = saved.DraftId;
+        partialUseRemainingPhrases = saved.PartialUseRemainingPhrases;
         editedProposal = saved.Edited == true || ownWords.Count > 0;
         RestoreThreadHistory(saved.PhraseThreads);
         if (saved.PatchTakes > 0) { restoredProposal = saved; ownsSavedProposal = true; }
@@ -269,7 +271,8 @@ internal sealed partial class RewriteSession
             priceOverrides.Order().ToArray(), paid ? paidVoice ?? restoredProposal?.VoiceRecordId ?? Generation?.VoiceId : null,
             Math.Max(requests.Length, Math.Max(restoredProposal?.PatchTakes ?? 0, paidRows.Length)),
             (restoredProposal?.PatchUsd ?? 0) + journaledTakes.Values.Sum() + rowsUsd, requests, reviewedWords, SavedOwnWords())
-            { DraftId = draftId, Edited = editedProposal ? true : null, PhraseThreads = SaveThreadHistory() };
+            { DraftId = draftId, Edited = editedProposal ? true : null, PhraseThreads = SaveThreadHistory(),
+                PartialUseRemainingPhrases = partialUseRemainingPhrases };
     }
 
     private string DraftInputs(Project project) => draftStore?.Inputs(project) ??
@@ -306,6 +309,18 @@ internal sealed partial class RewriteSession
         var remaining = RemainingVoiceChanges(review, finishedVoiceOrdinals);
         if (remaining.Length == 0) { ForgetDraft(); return null; }
         if (RebaseRemainingVoiceDraft(Editor.Project, remaining, typedWording, Guid.NewGuid()) is not { } draft) return null;
+        if (unusedWindows is not null)
+        {
+            var ordinals = remaining.Select(item => item.Ordinal).ToHashSet();
+            var phrases = 0;
+            foreach (var hunk in generatedVoiceHunks)
+            {
+                if (!ordinals.Overlaps(hunk.Ordinals)) continue;
+                phrases++;
+                ordinals.ExceptWith(hunk.Ordinals);
+            }
+            draft = draft with { PartialUseRemainingPhrases = phrases + ordinals.Count };
+        }
         var unusedRows = unusedWindows?.SelectMany(window => window.Rows).Where(row => row.Receipt is not null).ToArray() ?? [];
         if (unusedRows.Length > 0)
         {
@@ -383,7 +398,8 @@ internal sealed partial class RewriteSession
                 return phrase with { Ordinal = ordinal, SourceSpan = Span(changes[ordinal - 1].Hunk) };
             }).ToArray();
             return new(DraftInputs(next), answeredInstruction ?? Instruction, changes, kept, priced, null, 0, 0, [], string.Join(" ", wording))
-                { DraftId = id, Edited = editedProposal ? true : null, OwnWordsByPhrase = typed.Length > 0 ? typed : null, PhraseThreads = replies };
+                { DraftId = id, Edited = editedProposal ? true : null, OwnWordsByPhrase = typed.Length > 0 ? typed : null,
+                    PhraseThreads = replies, PartialUseRemainingPhrases = partialUseRemainingPhrases };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException or ScopeRewritePlanException)
         { UiError.WriteFailure(error, "Rewrite draft rebase"); return null; }
@@ -405,6 +421,7 @@ internal sealed partial class RewriteSession
         { UiError.WriteFailure(error, "Rewrite draft discard"); }
         draftId = null;
         restoredDraft = false;
+        partialUseRemainingPhrases = null;
         setAsideDraft = null;
     }
 

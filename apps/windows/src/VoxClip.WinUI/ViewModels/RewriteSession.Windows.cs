@@ -544,6 +544,11 @@ internal sealed partial class RewriteSession
                     ForgetSavedProposal(forgetDraft: false);
                     paidFinish.RetainTakes(this, unusedWindows);
                 }
+                if (remainder?.PartialUseRemainingPhrases is > 0 and var remainingPhrases)
+                {
+                    var other = remainingPhrases == 1 ? "phrase" : remainingPhrases.ToString();
+                    Editor.Announce($"Used {prepared.Count}. Bring back the other {other} from the transcript.");
+                }
                 return true;
             }
             Log?.Write(VoxClip.Core.Services.Logging.LogLevel.Warn, "rewrite", "rewrite failure stage=use type=EditorViewModel case=applyVoiceLabRefused");

@@ -266,7 +266,7 @@ public sealed class IntegratedRewriteTests
         Assert.False(test.Session.IsOpen);
         Assert.Single(test.Editor.Project.VoiceLab!.Segments);
         var notice = Assert.Single(test.Editor.UnappliedRewrites);
-        Assert.Equal("Claude's rewrite of these words wasn't applied.", notice.Text);
+        Assert.Equal("1 phrase of Claude's rewrite of these words wasn't applied.", notice.Text);
         Assert.True(test.Editor.BringBackRewrite(notice));
         using var reopened = test.OpenSavedProposal();
         test.ConfigureGeneration(reopened);
@@ -275,6 +275,24 @@ public sealed class IntegratedRewriteTests
         Assert.Equal(requests, test.ReadSavedDraft()!.PatchRequests);
         Assert.Equal(paidCalls, test.Runners.Sum(runner => runner.PaidRequests));
         Assert.Equal(1, test.ProposalCalls);
+    }
+
+    [Theory]
+    [InlineData(1, "1 phrase of Claude's rewrite of clip 1 wasn't applied.", "Used 1. Bring back the other phrase from the transcript.")]
+    [InlineData(2, "2 phrases of Claude's rewrite of clip 1 weren't applied.", "Used 1. Bring back the other 2 from the transcript.")]
+    public async Task PartialUseNamesTheUnappliedClipPhrasesAndAnnouncesBringBack(int remaining, string notice, string narration)
+    {
+        await using var test = new Harness(scope: "clip", scriptedProposal: true, extraPhrase: remaining == 2);
+        var announcements = new List<string>();
+        test.Editor.Announcement += (_, text) => announcements.Add(text);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(test.Session), test.Session.Problem);
+        await test.PrepareAsync();
+        await test.Session.GenerateWindowsAsync((_, _, current, _) => Task.FromResult(current()), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+        Assert.Equal(remaining + 1, test.Session.GenerationWindows.Count);
+        for (var index = 1; index <= remaining; index++) Assert.True(test.Session.KeepOriginal(index));
+        Assert.True(await test.Session.ApplyTakeAsync());
+
+        Assert.Equal((notice, true), (Assert.Single(test.Editor.UnappliedRewrites).Text, announcements.Contains(narration)));
     }
 
     [Fact]
@@ -479,7 +497,7 @@ public sealed class IntegratedRewriteTests
         /// <param name="unusable">Phrases whose take the recipe refuses at Use (Mac S-render-recipe): publishing it throws.</param>
         /// <param name="blocked">Phrases the use-time guard refuses before anything is sent (ADR-R40).</param>
         internal Harness(string scope = "passage", Func<int, bool>? unusable = null, Func<int, bool>? blocked = null, bool scriptedProposal = false,
-            string takeState = "three-ready", bool paidRecovery = false)
+            string takeState = "three-ready", bool paidRecovery = false, bool extraPhrase = false)
         {
             var fixture = HomeViewModelTests.Fixture("clip-from-long-take.voxclip");
             var words = Enumerable.Range(0, 100).Select(index => new TimedWord("w" + index, "word" + index, WordKind.Word,
@@ -489,18 +507,30 @@ public sealed class IntegratedRewriteTests
                 Media = fixture.Media with { Source = fixture.Media.Source with { DurationSeconds = 105, Audio = new(48_000, 1) } },
                 Edits = fixture.Edits with { ActiveClipId = null, Clips = [], CutWordIds = [], CutPauseIds = [], Corrections = new Dictionary<string, string>() },
                 Share = new(new Dictionary<string, string>()) });
+            var first = scope == "full" ? 0 : 8;
+            var last = scope == "full" ? 99 : extraPhrase ? 42 : 26;
             if (scope == "clip")
             {
-                Editor.Select(8); Editor.Select(26, true); Assert.NotNull(Editor.MakeClip());
+                Editor.Select(first); Editor.Select(last, true); Assert.NotNull(Editor.MakeClip());
                 Editor = new(Editor.Project);
             }
-            var first = scope == "full" ? 0 : 8;
-            var last = scope == "full" ? 99 : 26;
-            var wording = string.Join(" ", words.Skip(first).Take(last - first + 1).Where(word => word.Id != "w18").Select(word => word.Id switch
-            { "w9" => "clearer", "w15" => "WORD15", "w23" => "better", _ => word.Text }));
-            if (scriptedProposal) connector = new(new RewritePanelTests.RecordingConnector { Rewrite = wording }, "chosen", "Claude", "local", "");
-            Session = new(Editor, first, last, new(48_000, .01, Enumerable.Repeat(.01f, 10_500).ToArray()), connector,
-                scope: scope == "full" ? RewriteScope.FullTake : scope == "clip" ? RewriteScope.Clip(Editor.Project.Edits.ActiveClipId!) : null);
+            string RewriteWords(IEnumerable<TimedWord> source) => string.Join(" ", source.Where(word => word.Id != "w18").Select(word => word.Id switch
+                { "w9" => "clearer", "w15" => "WORD15", "w23" => "better", "w37" when extraPhrase => "different", _ => word.Text }));
+            var wording = RewriteWords(words.Skip(first).Take(last - first + 1));
+            var envelope = new AudioEnvelope(48_000, .01, Enumerable.Repeat(.01f, 10_500).ToArray());
+            var rewriteScope = scope == "full" ? RewriteScope.FullTake : scope == "clip" ? RewriteScope.Clip(Editor.Project.Edits.ActiveClipId!) : null;
+            if (scriptedProposal)
+            {
+                var fake = new RewritePanelTests.RecordingConnector { Rewrite = wording };
+                if (scope == "clip")
+                {
+                    var lines = ScopeRewritePlan.Make(Editor.Project, rewriteScope!, "Fix mistakes", "en", envelope).Lines;
+                    fake.Edits = new(lines.Select(line => new JsonObject
+                        { ["line"] = line.Label, ["text"] = RewriteWords(line.Items), ["reason"] = "Clearer" }).ToArray());
+                }
+                connector = new(fake, "chosen", "Claude", "local", "");
+            }
+            Session = new(Editor, first, last, envelope, connector, scope: rewriteScope);
             if (scriptedProposal)
             {
                 Editor.SetCutEdgePaidRoot(root);
