@@ -97,7 +97,7 @@ public sealed class RewriteTakeReviewTests
         Assert.Contains("InputState.IsTextFocus(FocusManager.GetFocusedElement(XamlRoot)), correctionOpen()", panel);
         Assert.Contains("!NativeReturnTarget(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject)", panel);
         Assert.Contains("Controls.Primitives.ButtonBase or ComboBox", panel);
-        Assert.Contains("ReturnFocusOnClose = await session.ApplyTakeAsync()", footer);
+        Assert.Contains("ReturnFocusOnClose = await session.ApplyTakeAsync() && !session.IsOpen", footer);
         Assert.Contains("if (applyingTake) return", panel);
         Assert.Contains("private void Close() { session.Dispose(); }", panel);
         Assert.DoesNotContain("KeyboardAccelerator", takes);

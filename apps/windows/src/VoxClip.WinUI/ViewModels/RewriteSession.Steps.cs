@@ -247,7 +247,8 @@ internal sealed partial class RewriteSession
     private string LeaveNewWordsScope => requestedScope is { ClipId: null } ? "the full take" : ScopeDisplayName.ToLowerInvariant();
 
     internal bool CanLeaveNewWords => IsOpen && !CloseAsked && !HoldsPaidWork && !AutoFix.Armed && !IsProposing && !IsGeneratingBatch
-        && !WordingIsLocked && !ScreeningVoice && ReaskingLine is null && (FooterStep.KeepsPendingVoice || TextFixesHeadline is not null);
+        && !WordingIsLocked && !ScreeningVoice && ReaskingLine is null &&
+        (FooterStep.KeepsPendingVoice || TextFixesHeadline is not null || AppliedTakesHeadline is not null);
 
     internal RewriteLeaveNewWordsChoice? LeaveNewWordsChoice => leaveNewWordsQuestion is { } question
         && question.Revision == ProposalRevision && CanLeaveNewWords && question.Review == ReviewIdentity ? question.Copy : null;

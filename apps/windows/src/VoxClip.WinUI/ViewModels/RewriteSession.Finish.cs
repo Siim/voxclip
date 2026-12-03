@@ -17,6 +17,22 @@ internal sealed partial class RewriteSession
         private readonly SavedRewriteProposalStore? snapshotStore = review is { PatchTakes: > 0 } ? paid : drafts;
         private SavedRewriteProposal? undoSnapshot;
         private RewriteSession? retainedTakes;
+        private WeakReference<RewriteSession>? continuation;
+        private Func<RewriteSession, bool>? matchesContinuation;
+
+        internal void TrackContinuation(RewriteSession session, SavedRewriteProposal remainder)
+        {
+            continuation = new(session);
+            matchesContinuation = session.CaptureReviewMatch();
+            RememberPostFinishDraft(session.Project, remainder);
+        }
+
+        private void CloseUnchangedContinuation()
+        {
+            if (continuation is null || !continuation.TryGetTarget(out var session) || !session.IsOpen || matchesContinuation?.Invoke(session) != true) return;
+            session.suppressProposalWrite = true;
+            session.Dispose();
+        }
 
         internal bool HasChangedOpenReview => reopened?.TryGetTarget(out var session) == true && session.IsOpen &&
             matchesReview?.Invoke(session) == false;
@@ -60,6 +76,7 @@ internal sealed partial class RewriteSession
                         !SavedRewriteProposalStore.IsSameSnapshot(postFinishDraft, current)) return;
                     if (paid?.Load(editor.Project, now, includeSetAside: true) is { Changes.Count: > 0 } paidReview &&
                         (review is null || paidReview.DraftId != review.DraftId)) return;
+                    CloseUnchangedContinuation();
                     if (review is not null)
                     {
                         snapshotStore.Save(review, now);
@@ -70,6 +87,7 @@ internal sealed partial class RewriteSession
                 { UiError.WriteFailure(error, "Rewrite finish undo"); }
                 editor.RewriteFinishDraftChanged();
             }
+            else CloseUnchangedContinuation();
             if (!TryReopen(editor) && wholeClip) editor.DeferWholeClipFinish(scopeKey, this);
         }
 
@@ -172,7 +190,7 @@ internal sealed partial class RewriteSession
     private Func<RewriteSession, bool> CaptureReviewMatch()
     {
         var version = ProposalRevision;
-        var wording = NewWords;
+        var wording = reviewedWords;
         var changes = changeStates.ToArray();
         var kept = fitKept.ToHashSet();
         var overrides = priceOverrides.ToHashSet();
@@ -180,7 +198,7 @@ internal sealed partial class RewriteSession
         var typed = ownWords.ToArray();
         var replies = threads.ToArray();
         var whole = (SelectedWholeClipIntent, WholeClipVoice, WholeClipReview);
-        return session => session.ProposalRevision == version && session.NewWords == wording &&
+        return session => session.ProposalRevision == version && session.reviewedWords == wording &&
             changes.SequenceEqual(session.changeStates) && kept.SetEquals(session.fitKept) && overrides.SetEquals(session.priceOverrides) &&
             phrases.SequenceEqual(session.wordings) && typed.SequenceEqual(session.ownWords) && replies.SequenceEqual(session.threads) &&
             whole == (session.SelectedWholeClipIntent, session.WholeClipVoice, session.WholeClipReview);

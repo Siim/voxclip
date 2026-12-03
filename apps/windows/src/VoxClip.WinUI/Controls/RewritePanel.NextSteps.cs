@@ -175,11 +175,13 @@ internal sealed partial class RewritePanel
         confirmLeaveNewWords.IsEnabled = session.CanConfirmLeaveNewWords;
         ToolTipService.SetToolTip(confirmLeaveNewWords, confirmLeaveNewWords.IsEnabled ? null : "Text fixes can't be applied right now.");
         disclosureText.Text = session.DisclosureLine;
-        var headline = session.TextFixesHeadline;
+        var takesHeadline = session.AppliedTakesHeadline;
+        var headline = session.TextFixesHeadline ?? takesHeadline;
         textFixesHeadline.Text = headline ?? "";
         textFixesHeadline.Visibility = undoTextFixes.Visibility = headline is null ? Visibility.Collapsed : Visibility.Visible;
-        undoTextFixes.IsEnabled = choice is null && session.CanUndoTextFixes;
-        ToolTipService.SetToolTip(undoTextFixes, undoTextFixes.IsEnabled ? null : "Finish the current step before undoing these text fixes.");
+        undoTextFixes.IsEnabled = choice is null && (takesHeadline is null ? session.CanUndoTextFixes : session.CanUndoAppliedTakes);
+        ToolTipService.SetToolTip(undoTextFixes, undoTextFixes.IsEnabled ? null : takesHeadline is null
+            ? "Finish the current step before undoing these text fixes." : "Finish the current step before undoing the use of these takes.");
         if (proposalFooter.Child is StackPanel footer)
         {
             var noteIndex = footer.Children.IndexOf(acceptBlocker);
@@ -231,7 +233,7 @@ internal sealed partial class RewritePanel
             case RewriteFooterAction.UseTakes:
                 if (!session.CanAcceptAll) return;
                 applyingTake = true;
-                try { ReturnFocusOnClose = await session.ApplyTakeAsync(); }
+                try { ReturnFocusOnClose = await session.ApplyTakeAsync() && !session.IsOpen; }
                 finally { applyingTake = false; }
                 if (ReturnFocusOnClose || !session.IsOpen) Closed?.Invoke(this, EventArgs.Empty);
                 break;

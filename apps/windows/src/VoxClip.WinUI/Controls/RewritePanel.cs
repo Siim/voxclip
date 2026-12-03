@@ -236,7 +236,11 @@ internal sealed partial class RewritePanel : Grid
         textFixesHeadline.TextWrapping = TextWrapping.Wrap;
         AutomationProperties.SetAutomationId(textFixesHeadline, "Rewrite.TextFixesHeadline");
         AutomationProperties.SetAutomationId(undoTextFixes, "Rewrite.UndoTextFixes");
-        undoTextFixes.Click += (_, _) => session.UndoTextFixes();
+        undoTextFixes.Click += (_, _) =>
+        {
+            if (session.AppliedTakesHeadline is not null) session.UndoAppliedTakes();
+            else session.UndoTextFixes();
+        };
         footerContent.Children.Add(textFixesHeadline);
         footerContent.Children.Add(undoTextFixes);
         acceptBlocker.TextWrapping = TextWrapping.Wrap;
