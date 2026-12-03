@@ -301,6 +301,32 @@ public sealed class IntegratedRewriteTests
         Assert.Equal(1, test.ProposalCalls);
     }
 
+    [Fact]
+    public async Task RedoPartialUseKeepsTheReopenedReviewWhenOnlyTheTakeChanges()
+    {
+        await using var test = new Harness(scriptedProposal: true);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(test.Session), test.Session.Problem);
+        await test.PrepareAsync();
+        await test.Session.GenerateWindowsAsync((_, _, current, _) => Task.FromResult(current()), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+        Assert.True(test.Session.KeepOriginal(1));
+        var paidCalls = test.Runners.Sum(runner => runner.PaidRequests);
+        Assert.True(await test.Session.ApplyTakeAsync());
+        var applied = ProjectSerialization.Serialize(test.Editor.Project);
+        test.Editor.Undo();
+        Assert.True(test.Session.IsOpen);
+        var window = test.Session.GenerationWindows[0];
+        var other = window.Rows.First(row => row.Selectable && row.Id != window.Selected?.Id);
+        Assert.True(await window.SelectTakeAsync(other.Id));
+
+        test.Editor.Redo();
+
+        Assert.True(test.Session.IsOpen);
+        Assert.Equal(other.Id, window.Selected?.Id);
+        Assert.Equal(applied, ProjectSerialization.Serialize(test.Editor.Project));
+        Assert.Equal(paidCalls, test.Runners.Sum(runner => runner.PaidRequests));
+        Assert.Equal(1, test.ProposalCalls);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -206,10 +206,12 @@ internal sealed partial class RewriteSession
         var phrases = wordings.ToArray();
         var typed = ownWords.ToArray();
         var replies = threads.ToArray();
+        var takeSelections = generationWindows.Select(window => window.ReviewedSelection).ToArray();
         var whole = (SelectedWholeClipIntent, WholeClipVoice, WholeClipReview);
         return session => session.ProposalRevision == version && session.NewWords == wording &&
             changes.SequenceEqual(session.changeStates) && kept.SetEquals(session.fitKept) && overrides.SetEquals(session.priceOverrides) &&
             phrases.SequenceEqual(session.wordings) && typed.SequenceEqual(session.ownWords) && replies.SequenceEqual(session.threads) &&
+            takeSelections.SequenceEqual(session.generationWindows.Select(window => window.ReviewedSelection)) &&
             whole == (session.SelectedWholeClipIntent, session.WholeClipVoice, session.WholeClipReview);
     }
 
