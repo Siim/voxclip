@@ -80,7 +80,7 @@ extension EditorModel {
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            Picker("Preview comparison", selection: Binding(get: { model.agentPreviewMode }, set: model.setAgentPreviewMode)) {
+            Picker("Preview comparison", selection: Binding(get: { model.agentPreviewMode }, set: { model.setAgentPreviewMode($0) })) {
                 ForEach(AgentPreviewMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
             }
             .labelsHidden()
