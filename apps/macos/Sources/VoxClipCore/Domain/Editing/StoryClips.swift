@@ -8,6 +8,13 @@ extension ClipRange {
 }
 
 enum StoryClips {
+    static let pacingThreshold = 0.4
+    static let pacingKeepSeconds = 0.12
+
+    static func pacingPauses(_ words: [TimedWord], clock: ProjectClock? = nil) -> [Pause] {
+        (try? clock?.pauses(thresholdSeconds: pacingThreshold) ?? detectPauses(words, thresholdSeconds: pacingThreshold)) ?? []
+    }
+
     static let maxTakeReasonScalars = 160
     static func indices(_ ranges: [(String, String)], words: [TimedWord]) -> [ClosedRange<Int>]? {
         let ids = Dictionary(words.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })

@@ -22,8 +22,10 @@ func sourceMapEntry(_ entries: [SourceMapEntry], at sample: Int64) -> SourceMapE
 extension ClipRange {
     func singlePartClips() -> [ClipRange] {
         playParts.enumerated().map { index, part in
-            ClipRange(id: id, startWordId: part.startWordId, endWordId: part.endWordId,
-                      leadInSeconds: index == 0 ? leadInSeconds : nil)
+            var clip = ClipRange(id: id, startWordId: part.startWordId, endWordId: part.endWordId,
+                                 leadInSeconds: index == 0 ? leadInSeconds : nil)
+            clip.pacingPauseCuts = pacingPauseCuts
+            return clip
         }
     }
 }
@@ -235,6 +237,16 @@ public func buildSegments(_ state: EditState, activeClip: ClipRange?) throws -> 
     segments += state.pauses.filter { state.cutPauseIds.contains($0.id) }.map {
         EditSegment(id: $0.id, kind: .pause, start: $0.start, end: $0.end, cut: true)
     }
+    if let pacing = activeClip?.pacingPauseCuts {
+        segments += StoryClips.pacingPauses(words, clock: state.projectClock).filter {
+            !state.cutPauseIds.contains($0.id) && pacing[$0.id] == true && pauseInScope($0, bounds: ranges)
+        }.map { pause in
+            var segment = EditSegment(id: pause.id, kind: .pause, start: pause.start, end: pause.end, cut: true)
+            segment.cutStart = pause.start + StoryClips.pacingKeepSeconds / 2
+            segment.cutEnd = pause.end - StoryClips.pacingKeepSeconds / 2
+            return segment
+        }
+    }
     if let ranges, ranges.count == 1, let bounds = ranges.first {
         let times = try scopedClipTimes(state, bounds: bounds, leadIn: activeClip?.leadInSeconds)
         if times.start > 0 { segments.append(EditSegment(id: "clip-head", kind: .range, start: 0, end: times.start, cut: true)) }
@@ -307,8 +319,8 @@ func rawCutRange(at position: Int, segments: [EditSegment], index: CutRangeIndex
         let afterRank = index.lowerBound(index.starts, segment.end - 1e-6, inclusive: false)
         let before = beforeRank >= 0 ? segments[index.byEnd[beforeRank]] : nil
         let after = afterRank < index.speech.count ? segments[index.speech[afterRank]] : nil
-        return TimeRange(start: segment.start + (before.map { !$0.cut } == true ? pauseKeep : 0),
-                         end: segment.end - (after.map { !$0.cut } == true ? pauseKeep : 0))
+        return TimeRange(start: segment.cutStart ?? (segment.start + (before.map { !$0.cut } == true ? pauseKeep : 0)),
+                         end: segment.cutEnd ?? (segment.end - (after.map { !$0.cut } == true ? pauseKeep : 0)))
     }
     let rank = index.ranks[position]
     guard rank >= 0 else { return TimeRange(start: segment.start, end: segment.end) }

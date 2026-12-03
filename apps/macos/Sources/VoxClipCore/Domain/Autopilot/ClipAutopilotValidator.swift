@@ -39,9 +39,10 @@ public enum ClipAutopilotValidator {
         let tightened = Set(pauseCuts.map(\.afterWord))
         let tightenedAfter = tightened.union(context.pauses.filter { context.cutPauseIDs.contains($0.id) }.map(\.afterIndex))
         let effects = effects(checkedValue[ai: "effects"], span: span, context: context, cut: cutIDs, tightenedAfter: tightenedAfter, log: &log)
+        let pacing = parts.count > 1 ? StoryClips.pacingPauses(context.words).filter { !context.cutPauseIDs.contains($0.id) } : []
         let durations = parts.map { part in
             ClipAutopilotMapping.editedSeconds(span: part, words: context.words, cut: cutIDs, pauses: context.pauses,
-                tightened: tightened, cutPauseIDs: context.cutPauseIDs, keepSeconds: context.pauseKeepSeconds) / (speed?.rate ?? 1)
+                tightened: tightened, cutPauseIDs: context.cutPauseIDs, keepSeconds: context.pauseKeepSeconds, pacing: pacing) / (speed?.rate ?? 1)
         }
         let seconds = durations.reduce(0, +)
         let trackID = value[ai: "musicTrackId"].aiString.flatMap { context.musicTrackIDs.contains($0) ? $0 : nil }

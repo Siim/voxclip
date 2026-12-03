@@ -53,8 +53,17 @@ func reduceEditingState(_ state: EditState, command: EditCommand, aiResults: [Pr
     let words = state.transcript.words
     let bounds = state.activeClip?.playPartIndices(in: words)
     let wordIDs = Set(words.map(\.id)), pauseIDs = Set(state.pauses.map(\.id))
-    func isCut(_ id: String) -> Bool { pauseIDs.contains(id) ? result.cutPauseIds.contains(id) : wordIDs.contains(id) && result.cutWordIds.contains(id) }
+    let activeStoryIndex = result.clips.firstIndex { $0.id == state.activeClipId && $0.playParts.count > 1 }
+    func isCut(_ id: String) -> Bool {
+        result.cutPauseIds.contains(id) || activeStoryIndex.flatMap { result.clips[$0].pacingPauseCuts?[id] } == true || result.cutWordIds.contains(id)
+    }
     func setCut(_ id: String, _ cut: Bool) {
+        if !cut, let index = activeStoryIndex,
+           result.cutPauseIds.contains(id) || result.clips[index].pacingPauseCuts?[id] == true {
+            var overrides = result.clips[index].pacingPauseCuts ?? [:]
+            overrides[id] = false
+            result.clips[index].pacingPauseCuts = overrides
+        }
         if pauseIDs.contains(id) {
             if cut { result.cutPauseIds.insert(id) } else { result.cutPauseIds.remove(id) }
         } else if wordIDs.contains(id) {
@@ -85,7 +94,11 @@ func reduceEditingState(_ state: EditState, command: EditCommand, aiResults: [Pr
         for pause in state.pauses where pauseInScope(pause, bounds: bounds) { result.cutPauseIds.insert(pause.id) }
     case .restoreCuts:
         for (index, word) in words.enumerated() where inScope(index, bounds: bounds) { result.cutWordIds.remove(word.id) }
-        for pause in state.pauses where pauseInScope(pause, bounds: bounds) { result.cutPauseIds.remove(pause.id) }
+        let paced = activeStoryIndex == nil ? [] : StoryClips.pacingPauses(words, clock: state.projectClock)
+        for pause in state.pauses + paced where pauseInScope(pause, bounds: bounds) { setCut(pause.id, false) }
+    case .setClipPacingPauseCuts(let id, let cuts):
+        guard let index = result.clips.firstIndex(where: { $0.id == id }) else { return state }
+        result.clips[index].pacingPauseCuts = cuts
     case .correct(let id, let text):
         let corrected = EditingPrimitives.jsTrim(EditingPrimitives.nfc(text))
         guard corrected.unicodeScalars.count <= EditingLimits.maxCorrectionScalars else { return state }

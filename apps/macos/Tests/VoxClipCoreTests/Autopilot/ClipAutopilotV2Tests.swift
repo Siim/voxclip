@@ -7,6 +7,18 @@ import Testing
 /// its flags, the moments stage, ranking, and the two-stage service with parallel clip plans. Shared vectors:
 /// shared/fixtures/autopilot/plan-v2-cases.json. Every connector is a stub; nothing waits on a clock.
 @Suite struct ClipAutopilotV2Tests {
+    static func pacingFixture() throws -> (JSONValue, Project) {
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/story-pacing.json"))
+        let duration = try #require(fixture[ai: "wordDuration"].aiDouble)
+        var project = try ClipAutopilotTests.project(clips: [])
+        project.transcript?.words = try fixture[ai: "starts"].aiArray.enumerated().map { index, value in
+            let start = try #require(value.aiDouble)
+            return TimedWord(id: "w\(index)", text: "synthetic", start: start, end: start + duration)
+        }
+        project.edits.pauseThresholdSeconds = 0.8
+        return (fixture, project)
+    }
+
     static func fixture() throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/plan-v2-cases.json"))
     }

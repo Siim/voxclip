@@ -75,13 +75,27 @@ private struct RefusingAssetHTTP: MusicHTTP {
     private func fixture(plan: ClipAutopilotPlan = Self.plan(), candidates: [MusicCandidate]? = nil,
                          notes: [MusicSource: String] = [:],
                          voice: MakeItRewriteOutcome = MakeItRewriteOutcome(result: .voiced(segments: []), spent: Decimal(string: "0.01")!),
-                         suggestion: Bool = false, projectFixture: String = "passage-render-v3") throws -> Fixture {
+                         suggestion: Bool = false, projectFixture: String = "passage-render-v3", storyPacing: Bool = false) throws -> Fixture {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxclip-make-it-" + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let app = AppModel(settingsStore: RegressionSettingsStore(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": root.path]))
         let shared = try SharedResources.locate()
         var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/voice-lab/\(projectFixture).voxclip")))
+        if storyPacing {
+            let pacing = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.root.appendingPathComponent("fixtures/autopilot/story-pacing.json")))
+            let duration = try #require(pacing[ai: "wordDuration"].aiDouble)
+            project.transcript?.words = try pacing[ai: "starts"].aiArray.enumerated().map { index, value in
+                let start = try #require(value.aiDouble)
+                return TimedWord(id: "w\(index)", text: "synthetic", start: start, end: start + duration)
+            }
+            let parts = [ClipPart(id: "a", startWordId: "w0", endWordId: "w3"), ClipPart(id: "b", startWordId: "w4", endWordId: "w4")]
+            let edits = ProjectEdits(pauseThresholdSeconds: 0.8,
+                clips: [ClipRange(id: "clip-main", startWordId: "w0", endWordId: "w4", parts: parts, kind: .story)], activeClipId: "clip-main")
+            project = Project(id: project.id, createdAt: project.createdAt, modifiedAt: project.modifiedAt, savedBy: project.savedBy,
+                              media: ProjectMedia(source: project.media.source), transcript: project.transcript, edits: edits)
+            project = try JSONProjectStore.decode(JSONProjectStore.encode(project))
+        }
         if suggestion {
             let result = ProjectAIResult(id: "result-1", createdAt: Date(timeIntervalSince1970: 0), provider: "claude-code", model: "fixture",
                 preset: .best, inputSha256: String(repeating: "0", count: 64),
@@ -234,6 +248,29 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(run.phase == .failed("This clip changed. Nothing was changed."))
         #expect(run.rows.isEmpty && fixture.editor.project.motionCues.isEmpty)
         #expect(fixture.editor.project.edits.cutWordIds == fixture.original.edits.cutWordIds)
+    }
+
+    @Test func storyPacingPersistsAndUndoesWithTheWholePlan() async throws {
+        var plan = Self.plan(music: false, rewrite: false)
+        plan.startWord = 0; plan.endWord = 4; plan.cuts = []; plan.pauseCuts = []; plan.zooms = []; plan.hook = ""
+        plan.orderedParts = [.init(startWord: 0, endWord: 3), .init(startWord: 4, endWord: 4)]
+        let fixture = try fixture(plan: plan, storyPacing: true)
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let before = fixture.editor.project.edits, steps = fixture.editor.undoSteps
+        let run = try await run(fixture)
+        #expect(run.rows.contains { $0.id == "story-pacing" }, "\(run.phase)")
+        let project = fixture.editor.project
+        let clip = try #require(project.edits.clips.first { $0.id == project.edits.activeClipId })
+        let cuts = try #require(clip.pacingPauseCuts)
+        #expect(cuts.count == 2 && cuts.values.allSatisfy { $0 })
+        let store = JSONProjectStore()
+        let url = fixture.root.appendingPathComponent("story-pacing.voxclip")
+        try await store.save(project, to: url)
+        let reopened = try await store.load(from: url)
+        #expect(reopened.edits.clips.first { $0.id == clip.id }?.pacingPauseCuts == cuts)
+        #expect(fixture.editor.undoSteps == steps + 1)
+        fixture.undo.undo()
+        #expect(fixture.editor.project.edits == before)
     }
 
     @Test func theWholeRunIsOneUndoStepAndEachDecisionUndoesOnItsOwn() async throws {

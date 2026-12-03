@@ -473,6 +473,45 @@ import Testing
                 transcript: try transcript(), edits: ProjectEdits(pauseThresholdSeconds: 1, cutWordIds: cut, clips: clips))
     }
 
+    @Test func storyPlanTightensOnlyItsOwnLongPauses() throws {
+        let (fixture, project) = try ClipAutopilotV2Tests.pacingFixture()
+        let fonts = try ClipAutopilotFonts.load(shared: Self.shared())
+        var plan = ClipAutopilotPlan(startWord: 0, endWord: 4, title: "Synthetic", hook: "Synthetic",
+                                     captions: .init(styleId: "off", font: .init(family: "Roboto", weight: 900), textCase: .asSaid,
+                                                     wordsPerCaption: 3), postText: "", score: 8, verdict: .postFirst)
+        let words = try #require(project.transcript).words
+        func gaps(_ plan: ClipAutopilotPlan, project: Project) throws -> [Int] {
+            let operations = try ClipAutopilotMapping.operations(for: plan, clipID: "pacing", project: project, fonts: fonts)
+            let applied = try ClipAutopilotMapping.apply(operations.filter { if case .edit = $0.action { return true }; return false }, to: project).project
+            let reloaded = try JSONProjectStore.decode(JSONProjectStore.encode(applied))
+            let prepared = try EditState(project: reloaded)
+            let state = try #require(prepared)
+            let clip = try #require(state.clips.first { $0.id == "pacing" })
+            let output = try clip.parts == nil
+                ? EditPlan.build(transcript: state.transcript, editState: state, activeClip: clip, duration: 12, sampleRate: 1_000)
+                : buildStoryPlan(state, clip: clip, duration: 12, sampleRate: 1_000)
+            return (0..<3).map { index in
+                let start = Int64((words[index].end * 1_000).rounded()), end = Int64((words[index + 1].start * 1_000).rounded())
+                return output.kept.reduce(0) { $0 + Int(max(0, min(end, $1.endSample) - max(start, $1.startSample))) }
+            }
+        }
+        #expect(try gaps(plan, project: project) == fixture[ai: "stretchGaps"].aiArray.compactMap { $0.aiDouble.map(Int.init) })
+        plan.orderedParts = [.init(startWord: 0, endWord: 3), .init(startWord: 4, endWord: 4)]
+        #expect(try gaps(plan, project: project) == fixture[ai: "storyGaps"].aiArray.compactMap { $0.aiDouble.map(Int.init) })
+        let expected = try #require(fixture[ai: "editedSeconds"].aiDouble)
+        let prepared = try EditState(project: project)
+        let state = try #require(prepared)
+        #expect(abs(ClipAutopilotMapping.editedSeconds(plan, state: state) - expected) < 0.001)
+        var manual = project
+        manual.edits.cutPauseIds = ["pause-after-w2"]
+        #expect(try gaps(plan, project: manual) == [300, 120, 300])
+        let operations = try ClipAutopilotMapping.operations(for: plan, clipID: "pacing", project: manual, fonts: fonts)
+        manual = try ClipAutopilotMapping.apply(operations.filter { if case .edit = $0.action { return true }; return false }, to: manual).project
+        manual.edits.activeClipId = "pacing"
+        try manual.applyEditing(.restoreSelection(ids: ["pause-after-w2"]))
+        #expect(try gaps(plan, project: manual) == [300, 120, 900])
+    }
+
     @Test func planMapsToTheEditorsCommandsAndAppliesWhatItCan() throws {
         let shared = try Self.shared()
         let fonts = try ClipAutopilotFonts.load(shared: shared)

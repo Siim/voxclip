@@ -325,6 +325,7 @@ public struct ClipWordRange: Codable, Sendable, Equatable {
 }
 
 public struct ClipRange: Codable, Sendable, Equatable {
+    public var pacingPauseCuts: [String: Bool]?
     /// id; doc/architecture.md §3; shared/schemas/project.schema.json
     public var id: String
     /// startWordId; doc/architecture.md §3; shared/schemas/project.schema.json
@@ -381,6 +382,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
         case parts
         case kind
         case displacedVersions
+        case pacingPauseCuts
     }
 
     public init(from decoder: any Decoder) throws {
@@ -389,6 +391,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
         self.parts = try values.decodeIfPresent([ClipPart].self, forKey: .parts)
         self.kind = try values.decodeIfPresent(StoryClipKind.self, forKey: .kind)
         self.displacedVersions = try values.decodeIfPresent([ClipWordRange].self, forKey: .displacedVersions)
+        self.pacingPauseCuts = try values.decodeIfPresent([String: Bool].self, forKey: .pacingPauseCuts)
         self.id = try values.decode(String.self, forKey: .id)
         self.startWordId = try values.decode(String.self, forKey: .startWordId)
         self.endWordId = try values.decode(String.self, forKey: .endWordId)
@@ -413,6 +416,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
         try values.encodeIfPresent(self.parts, forKey: .parts)
         try values.encodeIfPresent(self.kind, forKey: .kind)
         try values.encodeIfPresent(self.displacedVersions, forKey: .displacedVersions)
+        try values.encodeIfPresent(self.pacingPauseCuts, forKey: .pacingPauseCuts)
     }
 
 }

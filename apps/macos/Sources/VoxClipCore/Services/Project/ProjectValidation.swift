@@ -121,7 +121,13 @@ enum ProjectValidation {
                 try fail("story clip needs schemaVersion 5", at: path)
             }
             let fields = try object(clip, required: "id startWordId endWordId title origin aiResultId aiClipIndex selected",
-                                    optional: "leadInSeconds" + (isV5 ? " parts kind" : "") + (hasSpokenSources ? " displacedVersions" : ""), at: path)
+                                    optional: "leadInSeconds pacingPauseCuts" + (isV5 ? " parts kind" : "") + (hasSpokenSources ? " displacedVersions" : ""), at: path)
+            if let pacing = fields["pacingPauseCuts"] {
+                for (id, value) in try map(pacing, at: "\(path)/pacingPauseCuts") {
+                    try text(id, pattern: "pause-after-" + idPattern, at: "\(path)/pacingPauseCuts")
+                    guard case .bool = value else { try fail("expected a boolean", at: "\(path)/pacingPauseCuts/\(id)") }
+                }
+            }
             if let saved = fields["displacedVersions"] {
                 for (index, range) in try array(saved, at: "\(path)/displacedVersions").enumerated() {
                     let rangePath = "\(path)/displacedVersions/\(index)"

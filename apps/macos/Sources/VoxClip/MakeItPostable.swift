@@ -1099,6 +1099,10 @@ extension EditorModel {
                 guard let old = before.edits.clips.first(where: { $0.id == id }) else { return (nil, nil) }
                 return (.edits([.setClipParts(id: id, parts: old.playParts, kind: old.kind)]),
                         MakeItRow(id: operation.id, text: "Updated the clip parts", play: clipPlay(id, in: project), undoable: true))
+            case .setClipPacingPauseCuts(let id, _):
+                let previous = before.edits.clips.first { $0.id == id }?.pacingPauseCuts
+                return (.edits([.setClipPacingPauseCuts(id: id, cuts: previous)]),
+                        MakeItRow(id: operation.id, text: "Tightened pauses in the clip", undoable: true))
             case .renameClip(let id, let title):
                 let old = before.edits.clips.first { $0.id == id }?.title
                 return (.edits([.renameClip(id: id, title: old)]), MakeItRow(id: operation.id, kind: .choice, text: "Claude chose the title “\(title ?? "")”", undoable: true, change: .rename))

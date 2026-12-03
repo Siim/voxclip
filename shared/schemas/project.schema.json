@@ -1547,6 +1547,12 @@
             "$ref": "#/$defs/clipPart"
           }
         },
+        "pacingPauseCuts": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/pauseId" },
+          "additionalProperties": { "type": "boolean" },
+          "description": "Clip-local pacing: true tightens this pause; false records the creator's restoration."
+        },
         "kind": {
           "enum": [
             "story",
