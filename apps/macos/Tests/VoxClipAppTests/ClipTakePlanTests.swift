@@ -1037,15 +1037,24 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
     /// Review. VoxClip quits there; reopened with the same voice chosen, the card is a stop whose Try Again costs only the
     /// parts' word checks. It adopts the paid take from the journal (no synthesis), re-imports the paid lip sync (it may not
     /// pay), and reaches Review again with every dollar from before still counted.
-    @Test func aRelaunchOffersThePaidWholeClipBackForItsWordChecks() async throws {
+    @Test(arguments: [false, true]) func aRelaunchOffersThePaidWholeClipBackForItsWordChecks(discardDraft: Bool) async throws {
         let (fixture, script, spent) = try await paidWholeClipThenQuit()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let relaunched = try await self.fixture(indices: [10], root: fixture.root, projectID: fixture.source.id)
         let (reopened, again) = session(relaunched)
         defer { reopened.close() }
+        if discardDraft {
+            reopened.rewrite = nil
+            reopened.refreshSavedRewriteDrafts()
+            let notice = try #require(reopened.unappliedRewriteNotices.first)
+            notice.discard.perform()
+            #expect(reopened.unappliedRewriteNotices.isEmpty)
+            reopened.rewrite = again
+        }
         again.takePlan = nil
         again.start()
-        try #require(again.ownProposal != nil && again.wholeClip?.restoredVoiceKey != nil, "the proposal and its whole clip are back")
+        try #require(again.wholeClip?.restoredVoiceKey != nil, "the paid whole clip is back")
+        #expect((again.ownProposal == nil) == discardDraft)
         var restoredMayPay: [Bool] = []
         var adopted: [Int?] = []
         let back = try wholeClipRelaunchRevoice(relaunched, again, script: script, restoring: true, voiceRecord: relaunched.record.id,

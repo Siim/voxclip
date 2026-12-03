@@ -847,6 +847,7 @@ private final class WorkThreads: Sendable {
         defer { editor.close() }
         let session = try await rewrite(editor)
         var paidFile: URL?
+        var paidRequests: [String] = []
         if paid {
             let paidRoot = app.locations.root.appendingPathComponent("VoiceLab", isDirectory: true)
             let asset = try VoiceLabAssetStore.write(pcm16: Data(repeating: 0, count: 48_000), sampleRate: 24_000,
@@ -855,7 +856,8 @@ private final class WorkThreads: Sendable {
             var record = try #require(RewriteSavedProposalStore.load(session.draftProposalURL))
             record.patchTakes = 1
             record.patchUSD = 0.04
-            record.patchRequests = [asset.file]
+            paidRequests = [asset.file]
+            record.patchRequests = paidRequests
             try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(record), to: try #require(session.savedProposalURL))
         }
         session.task.close.perform()
@@ -866,7 +868,13 @@ private final class WorkThreads: Sendable {
         #expect(editor.unappliedRewriteNotices.isEmpty)
         #expect(editor.bringBackRewriteMenuItem(for: .clip("c1")) == nil)
         #expect(RewriteSavedProposalStore.load(session.draftProposalURL) == nil)
-        #expect(RewriteSavedProposalStore.load(session.savedProposalURL) == nil)
+        let recovery = RewriteSavedProposalStore.load(session.savedProposalURL)
+        if paid {
+            #expect(recovery?.patchRequests == paidRequests)
+            #expect(recovery?.changes.isEmpty == true)
+        } else {
+            #expect(recovery == nil)
+        }
         if let paidFile { #expect(try Data(contentsOf: paidFile) == paidAudio) }
         _ = try await rewrite(editor)
         #expect(await stub.requests.count == 2)

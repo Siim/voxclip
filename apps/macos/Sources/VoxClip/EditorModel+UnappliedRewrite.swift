@@ -28,8 +28,19 @@ extension EditorModel {
                     runRewrite(scope: scope, instruction: "", restoringDraft: key)
                 }, discard: PanelAction(id: "discard", title: "Discard") { [weak self] in
                     guard let self, project.id == projectID, unappliedRewriteNotices.contains(where: { $0.id == key }) else { return }
+                    let recoveryURL = RewriteSavedProposalStore.url(paidRoot: rewritePaidRoot, projectId: projectID, scope: key)
+                    if let recoveryURL, var recovery = RewriteSavedProposalStore.load(recoveryURL) {
+                        recovery.changes = []
+                        recovery.kept = []
+                        recovery.pricedAnyway = []
+                        do {
+                            try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(recovery), to: recoveryURL)
+                        } catch {
+                            Task { [log = app.log] in await log.write(LogEntry(level: .warn, category: "voice-lab", message: "rewrite draft discard failed")) }
+                            return
+                        }
+                    }
                     RewriteSavedProposalStore.forgetDraft(paidRoot: rewritePaidRoot, projectId: projectID, scope: key)
-                    RewriteSavedProposalStore.remove(RewriteSavedProposalStore.url(paidRoot: rewritePaidRoot, projectId: projectID, scope: key))
                     refreshSavedRewriteDrafts()
                 })
         }
