@@ -22,7 +22,7 @@ private struct NoProviderKeys: ProviderKeyStore {
 
 @Suite("Production duration hooks", .serialized, .enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), .offlineFixtures)
 @MainActor struct DurationHookIntegrationTests {
-    @MainActor private final class Backend {
+    @MainActor final class Backend {
         let record: VoiceConsentRecord
         let root: URL
         var changedFirst = true

@@ -185,6 +185,7 @@ struct EditorRenderSnapshot {
     /// One undo step over several project changes (Make it postable's run): `replace` registers nothing while a group
     /// owns the edits, and the group registers one step back to where it began.
     @ObservationIgnored var undoGroup: EditorUndoGroup?
+    @ObservationIgnored var pendingRewriteFinish: RewriteFinishUndo?
     @ObservationIgnored var seriesLookHistory: MakeItSeriesLookHistory?
     var voiceChange: VoiceChangeSession?
     var correctionID: String?
@@ -400,7 +401,7 @@ struct EditorRenderSnapshot {
         }
     }
     /// Opens a Rewrite session on `scope` with the AI chosen now, which runs at once; with none, its panel asks which (R0).
-    private func openRewriteSession(scope: RewriteScope, instruction: String, restoringDraft: String? = nil) {
+    func openRewriteSession(scope: RewriteScope, instruction: String, restoringDraft: String? = nil, finish: RewriteSavedProposal? = nil) {
         let signature = rewriteConnectorSignature
         let provider = app.providers.first { $0.id == app.string("llm.connector") }
         let connector: RewriteConnector? = provider.map { (provider: ProviderChoice) -> RewriteConnector in
@@ -415,11 +416,17 @@ struct EditorRenderSnapshot {
             }, connectorIsCurrent: { [weak self] in self?.rewriteConnectorSignature == signature })
         session.restoringDraftScope = restoringDraft
         openRewrite = session
-        if let restoringDraft {
+        if let finish {
+            guard session.restoreDraft(finish, announce: false) else { discardRewrite(returnFocus: false); return }
+        } else if let restoringDraft {
             guard session.restoreSavedProposal(draftScope: restoringDraft) else { discardRewrite(returnFocus: false); return }
         } else {
             session.start()
         }
+        revealRewritePanel()
+    }
+
+    func revealRewritePanel() {
         if app.shell.editor === self, !app.shell.viewerShown { app.shell.toggleViewer() }
         transcriptRevision += 1
     }
@@ -1280,7 +1287,7 @@ struct EditorRenderSnapshot {
         if !joinsEarlierUndo {
             if !restoringSnapshot, let group = undoGroup, group.ownsEdits {
                 if group.base == nil {
-                    group.base = EditorUndoSnapshot(project: previous, history: seriesLookHistory)
+                    group.base = EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish)
                     if let look = group.deferredLook, !look.hasUndoStep {
                         look.hasUndoStep = true
                         seriesLookHistory?.active.append(look)
@@ -1288,7 +1295,8 @@ struct EditorRenderSnapshot {
                 }
             } else {
                 if !restoringSnapshot, let group = undoGroup { flush(group) }
-                registerUndo(EditorUndoSnapshot(project: previous, history: seriesLookHistory), name: name, restoresRecordingScope: restoresRecordingScope)
+                registerUndo(EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish),
+                             name: name, restoresRecordingScope: restoresRecordingScope)
                 #if DEBUG
                 undoSteps += 1
                 #endif

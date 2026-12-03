@@ -1303,6 +1303,25 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
     /// lip sync again. Now the Undo is the card's own: it is back on Review, its paid work unused again (closing asks) and
     /// saved again; Redo puts it back in and the record goes. The close keeps the journal entries the project as it closes
     /// doesn't use, so after the relaunch Try Again puts the voice back for its word check and re-imports the lip sync.
+    @Test func undoingAClosedWholeClipFinishReopensItsReview() async throws {
+        let (fixture, editor, rewrite, whole, _, undoManager) = try await wholeClipAtReview()
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        undoManager.beginUndoGrouping()
+        await rewrite.useWholeClip().value
+        undoManager.endUndoGrouping()
+        try #require(whole.phase == .used && !editor.project.voiceLab.segments.isEmpty)
+        try #require(editor.closeRewrite())
+
+        undoManager.undo()
+        #expect(editor.project.voiceLab.segments.isEmpty)
+        #expect(editor.openRewrite?.wholeClip === whole && whole.phase == .review)
+        #expect(editor.openRewrite?.asksBeforeClosing == true)
+
+        undoManager.redo()
+        #expect(editor.openRewrite == nil && !editor.project.voiceLab.segments.isEmpty)
+        #expect(editor.unappliedRewriteNotices.isEmpty)
+    }
+
     @Test func anUndoneWholeClipComesBackAfterARelaunchForItsWordCheck() async throws {
         let (fixture, editor, rewrite, whole, script, undoManager) = try await wholeClipAtReview()
         let root = fixture.root
@@ -1369,7 +1388,7 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         let (reopened, again) = session(relaunched)
         defer { reopened.close() }
         again.takePlan = nil
-        #expect(RewriteSavedProposalStore.load(again.savedProposalURL) == nil, "Use removed the record: nothing is offered back")
+        #expect(RewriteSavedProposalStore.load(again.savedProposalURL)?.wholeClip != nil, "Undo saved the restored whole-clip review")
         // The same whole clip asked for again: the AI's same changes, then Revoice Whole Clip.
         again.receive(hunks([10]).map { RewriteChange(hunk: $0) })
         again.finishRun(seconds: 1)

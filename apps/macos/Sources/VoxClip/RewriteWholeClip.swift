@@ -117,7 +117,7 @@ extension RewriteSession {
     func backToMyRecording() {
         guard let record = usedWholeClip, backToMyRecordingUnavailable == nil else { return }
         let before = editor.project
-        try? commitOwnEdit {
+        try? commitOwnEdit(restoringFinish: false) {
             let next = editor.removingWholeClip(record, from: before)
             try VoiceLabProject.validate(next)
             editor.replace(next, name: "Back to My Recording")

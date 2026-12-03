@@ -1,0 +1,106 @@
+import Foundation
+import VoxClipCore
+
+@MainActor final class RewriteFinishUndo {
+    enum Review { case text, takes, wholeClip }
+
+    private let record: RewriteSavedProposal
+    private let scope: RewriteScope
+    private let tabClipID: String?
+    private let retainedReview: RewriteSession?
+    private let transcript: TranscriptProposal?
+    private let review: Review
+    private weak var reopened: RewriteSession?
+    private var reopenedRevision: Int?
+    private var reopenedProposalID: UUID?
+    private var draftData: Data?
+
+    init?(_ session: RewriteSession, review: Review) {
+        guard session.editor.undoManager != nil, let record = session.finishProposalSnapshot() else { return nil }
+        self.record = record
+        scope = session.rewriteScope
+        tabClipID = session.project.edits.activeClipId
+        self.review = review
+        retainedReview = review == .text ? nil : session
+        transcript = review == .text ? nil : session.ownProposal
+    }
+
+    func restore(in editor: EditorModel) {
+        guard editor.project.id == record.projectId else { return }
+        if review == .wholeClip, editor.openRewrite === retainedReview, retainedReview != nil { return }
+        var draft = record
+        draft.savedAt = Date()
+        let url = draftURL(in: editor)
+        draftData = nil
+        if let url, let data = try? RewriteSavedProposalStore.encode(draft) {
+            do {
+                try RewriteSavedProposalStore.write(data, to: url)
+                draftData = data
+            } catch {
+                Task { [log = editor.app.log] in await log.write(LogEntry(level: .warn, category: "voice-lab", message: "rewrite finish draft save failed")) }
+            }
+        }
+        editor.refreshSavedRewriteDrafts()
+        guard editor.openRewrite == nil, !editor.transcription.isRunning, editor.setScope(tabClipID) else { return }
+        editor.cancelRewriteOpen()
+        if let retainedReview, retainedReview.canResumeFinishedReview(on: editor.project) {
+            retainedReview.resumeFinishedReview(proposal: transcript, draftData: draftData)
+            editor.openRewrite = retainedReview
+            editor.revealRewritePanel()
+        } else {
+            editor.openRewriteSession(scope: scope, instruction: draft.instruction, restoringDraft: draft.scope, finish: draft)
+        }
+        guard let session = editor.openRewrite else { return }
+        reopened = session
+        reopenedRevision = session.revision
+        reopenedProposalID = session.ownProposal?.id
+        editor.announce("Rewrite is back on \(session.task.words.name). Nothing was sent.")
+    }
+
+    func reapply(in editor: EditorModel) {
+        guard editor.project.id == record.projectId else { return }
+        if let session = editor.openRewrite, session.savedProposalScope == record.scope,
+           isRestoredProposal(session) {
+            if session === retainedReview {
+                session.forgetSavedProposal()
+                editor.suspendFinishedReview(session)
+            } else {
+                session.closeReappliedFinish(paid: record.wholeClip != nil || record.patchTakes > 0)
+            }
+        }
+        if let url = draftURL(in: editor), let draftData, (try? Data(contentsOf: url)) == draftData {
+            RewriteSavedProposalStore.remove(url)
+        }
+        editor.refreshSavedRewriteDrafts()
+    }
+
+    private func isRestoredProposal(_ session: RewriteSession) -> Bool {
+        if session === reopened {
+            return reopenedRevision == session.revision && reopenedProposalID == session.ownProposal?.id
+        }
+        guard let draftData, session.draftProposalData == draftData, var current = session.finishProposalSnapshot() else { return false }
+        current.savedAt = record.savedAt
+        return current == record
+    }
+
+    private func draftURL(in editor: EditorModel) -> URL? {
+        RewriteSavedProposalStore.url(paidRoot: editor.rewritePaidRoot, projectId: record.projectId, scope: record.scope, draft: true)
+    }
+}
+
+extension EditorModel {
+    func withRewriteFinish<Result>(_ finish: RewriteFinishUndo?, _ edit: () throws -> Result) rethrows -> Result {
+        let previous = pendingRewriteFinish
+        pendingRewriteFinish = finish
+        defer { pendingRewriteFinish = previous }
+        return try edit()
+    }
+
+    func suspendFinishedReview(_ session: RewriteSession) {
+        guard openRewrite === session else { return }
+        cancelRewriteOpen()
+        session.suspendFinishedReview()
+        openRewrite = nil
+        transcriptRevision += 1
+    }
+}

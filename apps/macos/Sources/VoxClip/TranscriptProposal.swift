@@ -535,7 +535,7 @@ extension EditorModel {
         // Its undo step also takes every change it kept back to pending.
         if !free.isEmpty {
             guard apply(free, name: proposal.title) else { return false }
-            registerProposalUndo(id: id, focused: focused, reviews: reviews)
+            if pendingRewriteFinish == nil { registerProposalUndo(id: id, focused: focused, reviews: reviews) }
         }
         self.proposal = proposal
         if !textOnly { announce(kept.count == 1 ? "Applied 1 change" : "Applied \(kept.count) changes") }
