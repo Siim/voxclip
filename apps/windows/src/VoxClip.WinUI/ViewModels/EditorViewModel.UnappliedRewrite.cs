@@ -30,6 +30,11 @@ public sealed partial class EditorViewModel
         if (!HasDifferentWholeClipFinish(key, finish) && deferredWholeClipFinishes.Remove(key)) RewriteFinishDraftChanged();
     }
 
+    internal void ReleaseFinishedTakeReviews()
+    {
+        foreach (var entry in undo.Concat(redo)) entry.RewriteFinish?.ReleaseTakes();
+    }
+
     internal bool ApplyRewriteFinish(RewriteSession.Finish? finish, Func<bool> apply)
     {
         undo.TryPeek(out var before);

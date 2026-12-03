@@ -6,6 +6,8 @@ namespace VoxClip.App.ViewModels;
 
 internal sealed partial class RewriteSession
 {
+    private (int First, int Last) takeReviewRange;
+
     internal sealed class Finish(SavedRewriteProposalStore? drafts, SavedRewriteProposalStore? paid, SavedRewriteProposal? review,
         string? clip, string scope, string scopeKey, Func<RewriteSession?> reopen, bool isFinished, bool wholeClip)
     {
@@ -14,6 +16,7 @@ internal sealed partial class RewriteSession
         private SavedRewriteProposal? postFinishDraft;
         private readonly SavedRewriteProposalStore? snapshotStore = review is { PatchTakes: > 0 } ? paid : drafts;
         private SavedRewriteProposal? undoSnapshot;
+        private RewriteSession? retainedTakes;
 
         internal bool HasChangedOpenReview => reopened?.TryGetTarget(out var session) == true && session.IsOpen &&
             matchesReview?.Invoke(session) == false;
@@ -22,6 +25,18 @@ internal sealed partial class RewriteSession
         {
             isFinished = true;
             RememberPostFinishDraft(project);
+        }
+
+        internal void RetainTakes(RewriteSession session)
+        {
+            retainedTakes = session;
+            session.SuspendTakeReview();
+        }
+
+        internal void ReleaseTakes()
+        {
+            if (retainedTakes is { IsOpen: false, Generation: not null } session) session.DisposeCore();
+            retainedTakes = null;
         }
 
         private void RememberPostFinishDraft(Project project)
@@ -60,12 +75,27 @@ internal sealed partial class RewriteSession
         internal bool TryReopen(EditorViewModel editor)
         {
             if (editor.HasOpenRewrite || editor.Busy || editor.IsLeaving || editor.IsReadOnly ||
-                editor.Project.Edits.ActiveClipId != clip && !editor.SetScope(clip) || reopen() is not { } session) return false;
+                editor.Project.Edits.ActiveClipId != clip && !editor.SetScope(clip) ||
+                (ResumeTakes(editor.Project) ?? reopen()) is not { } session) return false;
             editor.ForgetDeferredWholeClipFinish(scopeKey, this);
             reopened = new(session);
             editor.RevealRewriteFromUndo(session, scope);
             matchesReview = session.CaptureReviewMatch();
             return true;
+        }
+
+        private RewriteSession? ResumeTakes(Project project)
+        {
+            if (retainedTakes is not { IsOpen: false, Generation: not null } session ||
+                ProjectVoiceTakeIdentity.IdentityKey(project, session.identityScope, session.identityClipId) != session.voiceIdentity) return null;
+            session.ResumeTakeReview(project, undoSnapshot);
+            return session;
+        }
+
+        internal void SuspendRetainedTakesForRedo()
+        {
+            if (retainedTakes is { IsOpen: true } session && reopened?.TryGetTarget(out var target) == true &&
+                ReferenceEquals(target, session)) session.SuspendTakeReview();
         }
 
         internal void Reapply(EditorViewModel editor)
@@ -97,6 +127,36 @@ internal sealed partial class RewriteSession
             { UiError.WriteFailure(error, "Rewrite finish redo"); }
             editor.RewriteFinishDraftChanged();
         }
+    }
+
+    private void SuspendTakeReview()
+    {
+        takeReviewRange = (Editor.RewriteStart, Editor.RewriteEnd);
+        IsOpen = false;
+        suppressProposalWrite = true;
+        Changed -= SaveOnChanged;
+        Editor.SelectionChanged -= GenerationSelectionChanged;
+        Editor.Changed -= EditorChanged;
+        Editor.PropertyChanged -= EditorPropertyChanged;
+        _ = StopCandidatesAsync();
+        Editor.SetRewriteRange(-1, -1);
+        Editor.RewriteClosed(this);
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ResumeTakeReview(Project project, SavedRewriteProposal? saved)
+    {
+        Project = project;
+        IsOpen = true;
+        suppressProposalWrite = false;
+        restoredProposal = saved is { PatchTakes: > 0 } ? saved : null;
+        ownsSavedProposal = restoredProposal is not null;
+        Changed += SaveOnChanged;
+        Editor.SetRewriteRange(takeReviewRange.First, takeReviewRange.Last);
+        Editor.SelectionChanged += GenerationSelectionChanged;
+        Editor.Changed += EditorChanged;
+        Editor.PropertyChanged += EditorPropertyChanged;
+        Editor.RewriteOpened(this);
     }
 
     private Func<RewriteSession, bool> CaptureReviewMatch()

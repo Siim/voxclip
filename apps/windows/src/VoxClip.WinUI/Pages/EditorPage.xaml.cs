@@ -749,7 +749,7 @@ public sealed partial class EditorPage : Page
     private void ShowRewriteRestoredByUndo(RewriteSession session)
     {
         rewriteOpenRevision++;
-        if (App.Services.VoiceLabEnabled) ConfigureRewriteGeneration(session);
+        if (App.Services.VoiceLabEnabled && session.Generation is null) ConfigureRewriteGeneration(session);
         ShowRewriteSession(session, session.Instruction);
     }
 
@@ -1496,6 +1496,7 @@ public sealed partial class EditorPage : Page
             ViewModel.RewriteRestoredByUndo -= ShowRewriteRestoredByUndo;
             ViewModel.SelectionChanged -= SelectionChanged;
             ViewModel.SaveRequested -= SaveRequested;
+            ViewModel.ReleaseFinishedTakeReviews();
             DetachCutEdges();
         }
         Transcript.Detach(); Timeline.Detach(); captions?.Detach();

@@ -532,7 +532,7 @@ internal sealed partial class RewriteSession : IDisposable
     internal async Task<bool> ApplyTakeAsync()
     {
         var applied = await ApplyReviewedWindowsAsync();
-        if (applied) { ForgetSavedProposal(forgetDraft: false); Dispose(); }
+        if (applied && IsOpen) { ForgetSavedProposal(forgetDraft: false); Dispose(); }
         return applied;
     }
 
@@ -552,7 +552,7 @@ internal sealed partial class RewriteSession : IDisposable
     }
     private void EditorChanged(object? sender, EventArgs args)
     {
-        if (!IsOpen || applyingMixedTextFixes) return;
+        if (!IsOpen || applyingMixedTextFixes || committingReviewedTakes) return;
         var next = Editor.Project;
         if (ReferenceEquals(next, Project)) return;
         var holdsPaidWork = HoldsPaidWork;
@@ -735,6 +735,14 @@ internal sealed partial class RewriteSession : IDisposable
         PersistSavedProposal();
         Changed -= SaveOnChanged;
         IsOpen = false;
+        DisposeCore();
+        Editor.SetRewriteRange(-1, -1);
+        Editor.RewriteClosed(this);
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void DisposeCore()
+    {
         ResetThreads();
         StopReask();
         StopWordingFit();
@@ -749,9 +757,6 @@ internal sealed partial class RewriteSession : IDisposable
         lifetime.Dispose();
         Editor.Changed -= EditorChanged;
         Editor.PropertyChanged -= EditorPropertyChanged;
-        Editor.SetRewriteRange(-1, -1);
-        Editor.RewriteClosed(this);
-        Changed?.Invoke(this, EventArgs.Empty);
     }
 }
 

@@ -730,6 +730,7 @@ public sealed partial class EditorViewModel : ObservableObject
         if (undoGroup is not null) undoGroup.Interrupted = true;
         var next = from.Pop();
         var keepRewrite = ReferenceEquals(from, redo) && next.RewriteFinish?.HasChangedOpenReview == true;
+        if (ReferenceEquals(from, redo) && !keepRewrite) next.RewriteFinish?.SuspendRetainedTakesForRedo();
         to.Push(CaptureHistory(next.ActionName) with { RewriteFinish = next.RewriteFinish });
         var restored = next.Project;
         foreach (var (look, pending) in next.DeferredLooks ?? [])
@@ -858,6 +859,7 @@ public sealed partial class EditorViewModel : ObservableObject
             project = EditingEngine.ApplyToProject(project, state);
         }
         else project = ProjectStore.ReplaceTranscript(project, value);
+        ReleaseFinishedTakeReviews();
         undo.Clear(); redo.Clear(); deferredWholeClipFinishes.Clear(); seriesLookHistory = null; selectionAnchor = -1; selectionEnd = -1; DropExactRange();
         InitializeState(); Refresh();
         Transcribed?.Invoke(this, EventArgs.Empty);

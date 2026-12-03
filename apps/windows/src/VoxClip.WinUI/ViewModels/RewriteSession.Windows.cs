@@ -12,6 +12,7 @@ internal sealed partial class RewriteSession
     private RewriteReview? generatedReview;
     private RewriteHunkReview[] generatedVoiceHunks = [];
     private bool applyingBatch;
+    private bool committingReviewedTakes;
     internal IReadOnlyList<RewriteGeneration> GenerationWindows => generationWindows;
     internal int ActiveWindow { get; private set; }
     internal bool IsGeneratingBatch { get; private set; }
@@ -483,11 +484,23 @@ internal sealed partial class RewriteSession
             if (assets.GroupBy(asset => asset.Id).Any(group => group.Distinct().Count() != 1)) return false;
             var wording = DraftOwnWords();
             var paidFinish = CaptureFinish();
-            if (Editor.ApplyRewriteFinish(paidFinish, () => Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(),
-                assets.DistinctBy(asset => asset.Id).ToArray(), voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates())))
+            committingReviewedTakes = true;
+            bool applied;
+            try
+            {
+                applied = Editor.ApplyRewriteFinish(paidFinish, () => Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(),
+                    assets.DistinctBy(asset => asset.Id).ToArray(), voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates()));
+            }
+            finally { committingReviewedTakes = false; }
+            if (applied)
             {
                 FinishApplyingDraft(wording, finished);
                 paidFinish?.Complete(Editor.Project);
+                if (paidFinish is not null)
+                {
+                    ForgetSavedProposal(forgetDraft: false);
+                    paidFinish.RetainTakes(this);
+                }
                 return true;
             }
             Log?.Write(VoxClip.Core.Services.Logging.LogLevel.Warn, "rewrite", "rewrite failure stage=use type=EditorViewModel case=applyVoiceLabRefused");
