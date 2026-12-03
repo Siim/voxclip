@@ -109,6 +109,32 @@ private final class ClaudeCalls: Sendable {
 /// the keychain.
 @Suite("Claude does it all", .serialized, .offlineFixtures)
 @MainActor struct ClaudeModeTests {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil))
+    func switchingToClaudeKeepsThePendingSpokenRetakeCuts() throws {
+        _ = NSApplication.shared
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        #expect(app.set(ClipsMode.key, .string(ClipsMode.pick.rawValue)))
+        let shared = try SharedResources.locate()
+        var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        var transcript = try #require(project.transcript)
+        transcript.words = spokenRetakeWords()
+        project.transcript = nil; project.edits = ProjectEdits(); project.ai = ProjectAI()
+        let document = VoxClipDocument(project: project, demo: true)
+        document.importClock = ClaudeModeClock()
+        let editor = EditorModel(document: document, app: app, preview: DemoPreviewEngine())
+        defer { editor.close() }
+        editor.armClaudeMode()
+        editor.replaceTranscript(transcript)
+        try #require(editor.spokenRetakeReview != nil)
+        let cuts = editor.project.edits.cutWordIds
+
+        editor.chooseClipsMode(.claude)
+
+        #expect(editor.spokenRetakeReview == nil)
+        #expect(editor.project.pendingSpokenRetakes == nil)
+        #expect(editor.project.edits.cutWordIds == cuts)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false])
     func spokenRetakesApplyOnImportAndReviewUndoPreservesManualRecuts(_ imported: Bool) throws {
         _ = NSApplication.shared

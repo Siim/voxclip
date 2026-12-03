@@ -7,6 +7,7 @@ using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
+using VoxClip.Core.Services.Settings;
 using VoxClip.Tests.Support;
 using Xunit;
 
@@ -16,6 +17,32 @@ public sealed class SpokenRetakeReviewTests
 {
     private static readonly string[] RetakeWords = ["Intro.", "discardedmarker", "cobalt", "lanterns", "Cut", "this.", "cobalt", "lanterns", "keptmarker."];
     private static readonly string[] RetakeIds = ["word1", "word2", "word3", "word4", "word5"];
+
+    [Fact]
+    public async Task SwitchingToClaudeKeepsPendingRetakeCutsBeforeFindStarts()
+    {
+        var (project, transcript) = Take();
+        var editor = new EditorViewModel(project, newVideoImport: true);
+        var claude = new ClaudeModeTests.Claude { Settings = new(Mode: ClipsMode.Pick) };
+        bool? reviewAtFind = null;
+        editor.ClaudeMode.Services = claude.Services(editor) with
+        {
+            FindIfFree = () =>
+            {
+                reviewAtFind = editor.ShowsSpokenRetakeReview;
+                return Task.FromResult<ClaudeModeBlocker?>(new ClaudeModeBlocker.FindAgain("Synthetic test"));
+            }
+        };
+        editor.ArmClaudeMode();
+        editor.SetTranscript(transcript);
+        Assert.True(editor.ShowsSpokenRetakeReview);
+
+        await editor.ChooseClipsModeAsync(ClipsMode.Claude);
+
+        Assert.Equal(false, reviewAtFind);
+        Assert.Null(editor.Project.PendingSpokenRetakes);
+        Assert.Equal(RetakeIds, editor.Project.Edits.CutWordIds);
+    }
 
     [Fact]
     public void FirstTranscriptAppliesOnceAndKeepLeavesOneNormalUndoStep()

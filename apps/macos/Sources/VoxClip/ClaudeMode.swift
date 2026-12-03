@@ -104,6 +104,7 @@ extension EditorModel {
         clipStyleState.reopened = false
         announce(mode == .claude ? "Claude does it all, for every new video." : "You pick the clips. Claude suggests them.")
         if mode == .claude {
+            keepSpokenRetakes()
             if claudeMode.armed, project.transcript?.engine.id == .appleSpeech {
                 claudeMode.armed = false
                 claudeMode.phase = .idle
