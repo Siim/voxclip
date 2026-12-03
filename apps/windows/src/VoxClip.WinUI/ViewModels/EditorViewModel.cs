@@ -751,6 +751,7 @@ public sealed partial class EditorViewModel : ObservableObject
         from.Pop();
         var keepRewrite = ReferenceEquals(from, redo) && next.RewriteFinish?.HasChangedOpenReview == true;
         if (ReferenceEquals(from, redo) && !keepRewrite) next.RewriteFinish?.PrepareRedo();
+        if (ReferenceEquals(from, undo)) next.RewriteFinish?.PrepareUndo(this, next.Project);
         to.Push(CaptureHistory(next.ActionName, ReferenceEquals(thread, project.AgentThread) ? null : thread) with { RewriteFinish = next.RewriteFinish });
         var restored = next.Project;
         foreach (var (look, pending) in next.DeferredLooks ?? [])

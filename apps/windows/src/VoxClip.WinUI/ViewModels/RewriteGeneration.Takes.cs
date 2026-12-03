@@ -126,6 +126,24 @@ internal sealed partial class RewriteGeneration
     /// every take stays listed (Mac <c>ClipTakePlan.leaveOut</c>). <see cref="Restore"/> undoes it.</summary>
     internal bool LeftOut { get; private set; }
     private bool automaticallyLeftOut;
+    internal readonly record struct FinishSelection(Guid? TakeId, Guid? ExplicitTakeId, Guid? BestTakeId,
+        bool LeftOut, bool AutomaticallyLeftOut, VoiceLabVideoMode? VideoChoice);
+
+    internal FinishSelection ReviewedSelection => new(SelectedTakeId, explicitSelection, BestTakeId, LeftOut, automaticallyLeftOut, VideoChoice);
+
+    internal void RestoreFinishSelection(FinishSelection selection)
+    {
+        if (selection == ReviewedSelection || selection.TakeId is { } id && Rows.All(row => row.Id != id)) return;
+        selectionRevision++;
+        Select(selection.TakeId);
+        explicitSelection = selection.ExplicitTakeId;
+        BestTakeId = selection.BestTakeId;
+        LeftOut = selection.LeftOut;
+        automaticallyLeftOut = selection.AutomaticallyLeftOut;
+        VideoChoice = selection.VideoChoice;
+        Phase = ReviewPhase();
+    }
+
     internal bool ExplicitlyLeftOut => LeftOut && !automaticallyLeftOut;
     /// <summary>The use-time guard settled this phrase for the Rewrite (ADR-R40, voice-lab.md §6.9; Mac <c>Phrase.blocked</c>): its stop,
     /// said once. Nothing was sent for it and no priced control is offered for it again; Keep as recorded or Say it myself settles it.</summary>

@@ -39,6 +39,8 @@ public sealed partial class EditorViewModel
     {
         foreach (var entry in redo)
             if (entry.RewriteFinish?.AssociateRestoredReview(session, saved) == true) return;
+        foreach (var entry in undo)
+            if (entry.RewriteFinish?.AssociateFinishedRemainder(session, saved) == true) return;
     }
 
     internal bool ApplyRewriteFinish(RewriteSession.Finish? finish, Func<bool> apply)

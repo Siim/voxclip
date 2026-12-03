@@ -272,6 +272,35 @@ public sealed class IntegratedRewriteTests
         Assert.Equal(1, test.ProposalCalls);
     }
 
+    [Fact]
+    public async Task UndoPartialUseReplacesAnUnchangedRemainderWithTheOriginalTakeReview()
+    {
+        await using var test = new Harness(scriptedProposal: true, takeState: "length-changed");
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(test.Session), test.Session.Problem);
+        await test.PrepareAsync();
+        await test.Session.GenerateWindowsAsync((_, _, current, _) => Task.FromResult(current()), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+        Assert.NotNull(test.Session.GenerationWindows[0].VideoChoice);
+        Assert.True(test.Session.KeepOriginal(1));
+        var reviewed = test.Session.GenerationWindows.Select(window =>
+            (Rows: string.Join(",", window.Rows.Select(row => row.Id)), Selected: window.Selected?.Id, window.LeftOut, window.VideoChoice)).ToArray();
+        var paidCalls = test.Runners.Sum(runner => runner.PaidRequests);
+        Assert.True(await test.Session.ApplyTakeAsync());
+        Assert.True(test.Editor.BringBackRewrite(Assert.Single(test.Editor.UnappliedRewrites)));
+        using var remainder = test.OpenSavedProposal();
+        Assert.Single(remainder.IncludedHunks);
+        RewriteSession? restored = null;
+        test.Editor.RewriteRestoredByUndo += session => restored = session;
+
+        test.Editor.Undo();
+
+        Assert.False(remainder.IsOpen);
+        Assert.Same(test.Session, restored);
+        Assert.Equal(reviewed, restored!.GenerationWindows.Select(window =>
+            (Rows: string.Join(",", window.Rows.Select(row => row.Id)), Selected: window.Selected?.Id, window.LeftOut, window.VideoChoice)).ToArray());
+        Assert.Equal(paidCalls, test.Runners.Sum(runner => runner.PaidRequests));
+        Assert.Equal(1, test.ProposalCalls);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

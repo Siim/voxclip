@@ -17,6 +17,9 @@ internal sealed partial class RewriteSession
         private readonly SavedRewriteProposalStore? snapshotStore = review is { PatchTakes: > 0 } ? paid : drafts;
         private SavedRewriteProposal? undoSnapshot;
         private RewriteSession? retainedTakes;
+        private (RewriteGeneration Window, RewriteGeneration.FinishSelection Selection)[]? retainedSelections;
+        private WeakReference<RewriteSession>? openedRemainder;
+        private Func<RewriteSession, bool>? matchesRemainder;
 
         internal bool HasChangedOpenReview => reopened?.TryGetTarget(out var session) == true && session.IsOpen &&
             matchesReview?.Invoke(session) == false;
@@ -31,6 +34,7 @@ internal sealed partial class RewriteSession
         internal void RetainTakes(RewriteSession session)
         {
             retainedTakes = session;
+            retainedSelections = session.generationWindows.Select(window => (window, window.ReviewedSelection)).ToArray();
             session.SuspendTakeReview();
         }
 
@@ -38,6 +42,25 @@ internal sealed partial class RewriteSession
         {
             if (retainedTakes is { IsOpen: false, Generation: not null } session) session.DisposeCore();
             retainedTakes = null;
+            retainedSelections = null;
+        }
+
+        internal bool AssociateFinishedRemainder(RewriteSession session, SavedRewriteProposal saved)
+        {
+            if (retainedTakes is null || !SavedRewriteProposalStore.IsSameSnapshot(postFinishDraft, saved)) return false;
+            openedRemainder = new(session);
+            matchesRemainder = session.CaptureReviewMatch();
+            return true;
+        }
+
+        internal void PrepareUndo(EditorViewModel editor, Project project)
+        {
+            if (!isFinished || editor.HasDifferentWholeClipFinish(scopeKey, this) || !CanResumeTakes(project) ||
+                openedRemainder is null || !openedRemainder.TryGetTarget(out var session) || !session.IsOpen || session.Generation is not null ||
+                session.IsProposing || session.Reasking is not null || session.threads.Count != 0 || matchesRemainder?.Invoke(session) != true ||
+                !SavedRewriteProposalStore.IsSameSnapshot(postFinishDraft, drafts?.Load(editor.Project, DateTimeOffset.UtcNow, includeSetAside: true))) return;
+            session.suppressProposalWrite = true;
+            session.Dispose();
         }
 
         private void RememberPostFinishDraft(Project project, SavedRewriteProposal? expected)
@@ -97,10 +120,14 @@ internal sealed partial class RewriteSession
             matchesReview = session.CaptureReviewMatch();
         }
 
+        private bool CanResumeTakes(Project project) => retainedTakes is { IsOpen: false, Generation: not null } session &&
+            ProjectVoiceTakeIdentity.IdentityKey(project, session.identityScope, session.identityClipId) == session.voiceIdentity;
+
         private RewriteSession? ResumeTakes(Project project)
         {
-            if (retainedTakes is not { IsOpen: false, Generation: not null } session ||
-                ProjectVoiceTakeIdentity.IdentityKey(project, session.identityScope, session.identityClipId) != session.voiceIdentity) return null;
+            if (!CanResumeTakes(project) || retainedTakes is not { } session) return null;
+            if (retainedSelections is { } selections && selections.Select(item => item.Window).SequenceEqual(session.generationWindows))
+                foreach (var (window, selection) in selections) window.RestoreFinishSelection(selection);
             session.ResumeTakeReview(project, undoSnapshot);
             return session;
         }
