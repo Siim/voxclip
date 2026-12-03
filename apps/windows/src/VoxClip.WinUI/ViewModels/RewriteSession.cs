@@ -622,9 +622,10 @@ internal sealed partial class RewriteSession : IDisposable
         if (setAsideDraft is null && ProposalRevision != 0 && takePlanReview is { Diff.Hunks.Count: > 0 } review)
             setAsideDraft = new(proposalInputs ?? DraftInputs(Project), instruction, SavedChanges(review), fitKept.Order().ToArray(),
                 priceOverrides.Order().ToArray(), null, 0, 0, [], reviewedWords, SavedOwnWords())
-                { DraftId = draftId, Edited = editedProposal ? true : null };
+                { DraftId = draftId, Edited = editedProposal ? true : null, PartialUseRemainingPhrases = partialUseRemainingPhrases };
         draftId = null;
         restoredDraft = false;
+        partialUseRemainingPhrases = null;
         editedProposal = false;
         proposalInputs = null;
         ProposalRevision = 0;

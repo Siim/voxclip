@@ -30,6 +30,8 @@ public sealed record SavedRewriteProposal(string Inputs, string Instruction, IRe
     public bool? Edited { get; init; }
     /// <summary>Typed wording anchored to surviving changes after a partial finish.</summary>
     public IReadOnlyList<SavedRewritePhraseWording>? OwnWordsByPhrase { get; init; }
+    /// <summary>The number of unapplied phrases when this draft came from a partial Use.</summary>
+    public int? PartialUseRemainingPhrases { get; init; }
     /// <summary>Conversations and selected alternate wordings for the proposal's phrases.</summary>
     public IReadOnlyList<SavedRewritePhraseThread>? PhraseThreads { get; init; }
     /// <summary>When the creator last changed the saved review or its paid work.</summary>
@@ -187,25 +189,30 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
     }
 
     /// <summary>Lists saved unpaid drafts and paid reviews without removing or changing any files.</summary>
-    public static IReadOnlyList<string> UnappliedScopes(string paidRoot, string projectId, DateTimeOffset now)
+    public static IReadOnlyList<string> UnappliedScopes(string paidRoot, string projectId, DateTimeOffset now) =>
+        UnappliedDrafts(paidRoot, projectId, now).Keys.ToArray();
+
+    /// <summary>Lists unapplied scopes and their partial Use counts without changing any files.</summary>
+    public static IReadOnlyDictionary<string, int?> UnappliedDrafts(string paidRoot, string projectId, DateTimeOffset now)
     {
-        var scopes = new SortedSet<string>(StringComparer.Ordinal);
-        if (!ValidId(projectId)) return [];
+        var scopes = new SortedDictionary<string, int?>(StringComparer.Ordinal);
+        if (!ValidId(projectId)) return scopes;
         var folder = Path.Combine(paidRoot, projectId, Folder);
         try
         {
-            if (!Directory.Exists(folder) || Links(folder)) return [];
+            if (!Directory.Exists(folder) || Links(folder)) return scopes;
             foreach (var path in Directory.EnumerateFiles(folder))
             {
                 var name = Path.GetFileName(path);
                 var suffix = Path.GetExtension(name);
                 if (suffix is not (DraftSuffix or ".json") || name.StartsWith('.')) continue;
                 if (Read(path, now, removeInvalid: false) is { Scope.Length: > 0, Changes.Count: > 0 } saved && saved.ProjectId == projectId &&
-                    name == Hash(saved.Scope) + suffix) scopes.Add(saved.Scope);
+                    name == Hash(saved.Scope) + suffix && (suffix == DraftSuffix || !scopes.ContainsKey(saved.Scope)))
+                    scopes[saved.Scope] = saved.PartialUseRemainingPhrases;
             }
         }
         catch (Exception error) when (IoFailure(error)) { }
-        return scopes.ToArray();
+        return scopes;
     }
 
     private static SavedRewriteProposal? Read(string path, DateTimeOffset now, bool removeInvalid = true)

@@ -85,6 +85,11 @@ internal sealed partial class RewriteGeneration : IDisposable
     internal bool HasStartedDiscovery { get; private set; }
     internal bool IsRequestingConsent { get; private set; }
     internal VoiceLabTakeRunQuote? Quote => core.PendingQuote;
+    internal void ReleaseJournalClaims()
+    {
+        if (takeRunner is VoxClip.Media.VoiceLab.VoiceLabTakeRun run) run.ReleaseJournalClaims();
+    }
+
     internal VoiceLabTakeBatch.Window? PreparedWindow => Quote is { } quote && pendingInput is { } input ? new(input, quote) : null;
     /// <summary>The guard's free verdict on these phrases before any price (ADR-R41), through this phrase's take runner.</summary>
     internal Task<IReadOnlyList<VoxClip.Core.Services.VoiceLab.VoiceGuardVerdict>> ScreenGuardAsync(IReadOnlyList<VoiceLabTakeInput> inputs, CancellationToken ct) =>

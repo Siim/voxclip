@@ -65,12 +65,17 @@ public sealed partial class EditorViewModel
 
     internal void RewriteFinishDraftChanged() => OnPropertyChanged(nameof(UnappliedRewrites));
 
-    internal IReadOnlyList<UnappliedRewriteNotice> UnappliedRewrites =>
-        (cutEdgePaidRoot is { } root ? SavedRewriteProposalStore.UnappliedScopes(root, Project.Id, DateTimeOffset.UtcNow) : [])
-            .Union(deferredWholeClipFinishes.Keys, StringComparer.Ordinal)
-            .Except(openRewrites.Where(session => session.IsOpen).Select(session =>
-                SavedRewriteProposalStore.ScopeKey(session.IdentityScope, session.IdentityClipId)), StringComparer.Ordinal)
-            .Select(UnappliedRewrite).OfType<UnappliedRewriteNotice>().ToArray();
+    internal IReadOnlyList<UnappliedRewriteNotice> UnappliedRewrites
+    {
+        get
+        {
+            var drafts = cutEdgePaidRoot is { } root ? SavedRewriteProposalStore.UnappliedDrafts(root, Project.Id, DateTimeOffset.UtcNow) : null;
+            return (drafts?.Keys ?? []).Union(deferredWholeClipFinishes.Keys, StringComparer.Ordinal)
+                .Except(openRewrites.Where(session => session.IsOpen).Select(session =>
+                    SavedRewriteProposalStore.ScopeKey(session.IdentityScope, session.IdentityClipId)), StringComparer.Ordinal)
+                .Select(key => UnappliedRewrite(key, drafts?.GetValueOrDefault(key))).OfType<UnappliedRewriteNotice>().ToArray();
+        }
+    }
 
     internal UnappliedRewriteNotice? UnappliedClipRewrite(string clipId) =>
         UnappliedRewrites.FirstOrDefault(notice => notice.Scope.ClipId == clipId);
@@ -113,16 +118,16 @@ public sealed partial class EditorViewModel
         return true;
     }
 
-    private UnappliedRewriteNotice? UnappliedRewrite(string key)
+    private UnappliedRewriteNotice? UnappliedRewrite(string key, int? remainingPhrases)
     {
         const string clipPrefix = "clip:";
         const string selectionPrefix = "selection:";
-        if (key == "full") return new(key, RewriteScope.FullTake, null, "Claude's rewrite of the full take wasn't applied.");
+        if (key == "full") return new(key, RewriteScope.FullTake, null, Text("the full take"));
         if (key.StartsWith(clipPrefix, StringComparison.Ordinal))
         {
             var clipId = key[clipPrefix.Length..];
             return Clips.FirstOrDefault(clip => clip.Id == clipId) is { } clip
-                ? new(key, RewriteScope.Clip(clipId), clipId, $"Claude's rewrite of clip {clip.Number} wasn't applied.") : null;
+                ? new(key, RewriteScope.Clip(clipId), clipId, Text($"clip {clip.Number}")) : null;
         }
         if (!key.StartsWith(selectionPrefix, StringComparison.Ordinal)) return null;
         var selection = key[selectionPrefix.Length..].Split(':', 2);
@@ -131,6 +136,13 @@ public sealed partial class EditorViewModel
             !int.TryParse(bounds[1], NumberStyles.None, CultureInfo.InvariantCulture, out var last) || last < first || last >= Words.Count) return null;
         var enclosingClip = selection[1].Length > 0 ? selection[1] : null;
         if (enclosingClip is not null && !Clips.Any(clip => clip.Id == enclosingClip)) return null;
-        return new(key, RewriteScope.Selection(first, last), enclosingClip, "Claude's rewrite of these words wasn't applied.");
+        return new(key, RewriteScope.Selection(first, last), enclosingClip, Text("these words"));
+
+        string Text(string scope) => remainingPhrases switch
+        {
+            1 => $"1 phrase of Claude's rewrite of {scope} wasn't applied.",
+            > 1 => $"{remainingPhrases} phrases of Claude's rewrite of {scope} weren't applied.",
+            _ => $"Claude's rewrite of {scope} wasn't applied."
+        };
     }
 }

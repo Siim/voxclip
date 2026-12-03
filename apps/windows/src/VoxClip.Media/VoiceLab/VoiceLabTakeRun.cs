@@ -106,6 +106,8 @@ public sealed class VoiceLabTakeRun : IVoiceLabTakeRunner
     internal Guid? PreparedSetId { get { lock (sync) return pending?.Quote.Id; } }
     public VoiceLabTakeScratch? Scratch(Guid id) { lock (sync) return scratches.GetValueOrDefault(id); }
     public VoiceLabAsset? PaidAsset(Guid id) { lock (sync) return paidAssets.GetValueOrDefault(id); }
+    internal void ReleaseJournalClaims() => VoiceLabTakeJournalClaims.ReleaseAll(claimOwner);
+
     public async Task<VoiceLabTakeRunQuote> PrepareAsync(VoiceLabTakeInput input, CancellationToken ct = default)
     {
         long version;
