@@ -394,24 +394,31 @@ extension WorkspaceShell {
     }
 
     private func row(_ context: String) -> some View {
-        Group {
+        let jobs = PanelJob.available(in: model)
+        return Group {
             if job != .export, model.clipSpeedBadge != nil {
                 ViewThatFits(in: .horizontal) {
-                    rowContent(context)
-                    rowContent(context, showScope: false)
+                    rowContent(context) { fullSwitcher(jobs) }
+                    rowContent(context) { compactSwitcher(jobs) }
+                    rowContent(context, showScope: false) { compactSwitcher(jobs) }
                 }
             } else {
-                rowContent(context)
+                rowContent(context) {
+                    ViewThatFits(in: .horizontal) {
+                        fullSwitcher(jobs)
+                        compactSwitcher(jobs)
+                    }
+                }
             }
         }
         .modifier(PanelHeaderChrome())
     }
 
-    private func rowContent(_ context: String, showScope: Bool = true) -> some View {
+    private func rowContent(_ context: String, showScope: Bool = true, @ViewBuilder switcher: () -> some View) -> some View {
         HStack(spacing: 0) {
             heading(context, showScope: showScope)
             Spacer(minLength: 4)
-            switcher(PanelJob.available(in: model))
+            switcher()
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Panel")
         }
@@ -446,29 +453,27 @@ extension WorkspaceShell {
         }
     }
 
-    @ViewBuilder private func switcher(_ jobs: [PanelJob]) -> some View {
+    private func fullSwitcher(_ jobs: [PanelJob]) -> some View {
+        jobButtons(jobs, labelCaptions: jobs.count > 4 && job == .chat).fixedSize()
+    }
+
+    @ViewBuilder private func compactSwitcher(_ jobs: [PanelJob]) -> some View {
         if jobs.count <= 4 {
-            ViewThatFits(in: .horizontal) {
-                jobButtons(jobs).fixedSize()
-                jobButtons(jobs, compactChat: true)
-            }
+            jobButtons(jobs, compactChat: true)
         } else {
             let pinned = jobs.filter { $0 == .chat || $0 == .captions || $0 == .music || $0 == .picture || $0 == job }
-            ViewThatFits(in: .horizontal) {
-                jobButtons(jobs, labelCaptions: job == .chat).fixedSize()
-                HStack(spacing: 2) {
-                    jobButtons(pinned, compactChat: true)
-                    Menu {
-                        ForEach(jobs.filter { !pinned.contains($0) }, id: \.self) { item in
-                            Button { shell.choosePanelJob(item, for: model) } label: {
-                                Label(item.title, systemImage: item == job ? "checkmark" : item.symbol)
-                            }
+            HStack(spacing: 2) {
+                jobButtons(pinned, compactChat: true)
+                Menu {
+                    ForEach(jobs.filter { !pinned.contains($0) }, id: \.self) { item in
+                        Button { shell.choosePanelJob(item, for: model) } label: {
+                            Label(item.title, systemImage: item == job ? "checkmark" : item.symbol)
                         }
-                    } label: { Image(systemName: "ellipsis.circle").frame(width: 26, height: 22) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .help("More panels").accessibilityLabel("More panels")
-                    .columnLayoutEvidence("panel.more")
-                }
+                    }
+                } label: { Image(systemName: "ellipsis.circle").frame(width: 26, height: 22) }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("More panels").accessibilityLabel("More panels")
+                .columnLayoutEvidence("panel.more")
             }
         }
     }

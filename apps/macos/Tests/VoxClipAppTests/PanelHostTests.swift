@@ -442,7 +442,7 @@ import Testing
         #expect(abs(frame.width - width) <= 0.5)
     }
 
-    @Test(arguments: [300, 404, 560]) func retimedRewriteKeepsTheSpeedAndPanelControlsInBounds(width: CGFloat) async throws {
+    @Test(arguments: [300, 360, 404, 560]) func retimedRewriteKeepsTheSpeedAndPanelControlsInBounds(width: CGFloat) async throws {
         let (shell, editor) = try await openShell()
         defer { editor.close() }
         shell.selection = .clip("five-1")
@@ -459,8 +459,14 @@ import Testing
         #expect(abs(header.width - width) <= 0.5, Comment(rawValue: "\(width) pt: \(frames)"))
         let texts = DebugRightColumn.texts(in: host)
         #expect(texts["panel.speed"] == "1.25×")
-        if width >= 404 { #expect(texts["panel.context"] == "Clip 1") }
         var items = ["title", "speed", "job.chat", "job.captions", "job.music", "job.picture", "job.rewrite"]
+        if width >= 360 {
+            #expect(texts["panel.context"] == "Clip 1")
+            let context = try #require(frames["panel.context"])
+            let labelWidth = ("Clip 1" as NSString).size(withAttributes: [.font: VCType.callout.nsFont()]).width
+            #expect(context.width >= labelWidth.rounded(.down))
+            items.insert("context", at: 1)
+        }
         items.append(frames["panel.more"] == nil ? "job.demo" : "more")
         var previousRight: CGFloat = 0
         for item in items {
