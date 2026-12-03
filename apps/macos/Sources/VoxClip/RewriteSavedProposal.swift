@@ -91,6 +91,7 @@ struct RewriteSavedProposal: Codable, Equatable {
     var patchRequests: [String]
     var wholeClip: WholeClip?
     var savedAt: Date
+    var partialUseRemainingPhrases: Int? = nil
 }
 
 extension RewriteSavedProposal.Change {
@@ -121,6 +122,11 @@ extension RewriteSavedProposal.Change {
 /// moment it exists (0600 in a 0700 folder), written atomically and fsynced. The Voice Lab's asset retention reads only
 /// audio and video files there, so it never takes one. A launch sweeps the records 60 days unused (`sweepStale`).
 enum RewriteSavedProposalStore {
+    struct DraftNotice: Equatable {
+        let scope: String
+        let partialUseRemainingPhrases: Int?
+    }
+
     static let folderName = "rewrite"
     private static let draftSuffix = ".draft"
 
@@ -128,6 +134,24 @@ enum RewriteSavedProposalStore {
         guard !projectId.isEmpty, projectId != ".", projectId != "..", !projectId.contains("/") else { return nil }
         return paidRoot.appendingPathComponent(projectId, isDirectory: true).appendingPathComponent(folderName, isDirectory: true)
             .appendingPathComponent(VoiceLabFingerprint.bytes(Data(scope.utf8)) + (draft ? draftSuffix : ".json"))
+    }
+
+    static func draftNotices(paidRoot: URL, projectId: String) -> [DraftNotice] {
+        guard let folder = url(paidRoot: paidRoot, projectId: projectId, scope: "full", draft: true)?.deletingLastPathComponent(),
+              let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey],
+                                                                      options: [.skipsHiddenFiles]) else { return [] }
+        return files.compactMap { file in
+            guard file.pathExtension == String(draftSuffix.dropFirst()),
+                  (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                  let saved = load(file), saved.projectId == projectId, !saved.changes.isEmpty || saved.wholeClip != nil,
+                  url(paidRoot: paidRoot, projectId: projectId, scope: saved.scope, draft: true)?.lastPathComponent == file.lastPathComponent
+            else { return nil }
+            return DraftNotice(scope: saved.scope, partialUseRemainingPhrases: saved.partialUseRemainingPhrases)
+        }.sorted { $0.scope < $1.scope }
+    }
+
+    static func forgetDraft(paidRoot: URL, projectId: String, scope: String) {
+        remove(url(paidRoot: paidRoot, projectId: projectId, scope: scope, draft: true))
     }
 
     /// The record at `url`; one of another schema, unreadable or older than its lifetime is removed and nil.
@@ -246,21 +270,22 @@ extension RewriteSession {
     }
 
     @discardableResult func persistDraft(_ found: [RewriteChange], proposal: TranscriptProposal? = nil,
-                                         in finishedProject: Project? = nil, omitting applied: Set<Int> = []) -> RewriteSavedProposal? {
-        let remaining = found.indices.filter { !applied.contains($0 + 1) }
-        guard !remaining.isEmpty, let url = draftProposalURL,
-              let inputs = finishedProject.map({ Self.inputsDigest(inside(Self.asReopened($0))) }) ?? savedProposalInputs else { return nil }
-        let states = Dictionary(uniqueKeysWithValues: (proposal?.changes ?? []).map {
-            ($0.ordinal, leftOutUnavailable.contains($0.ordinal) ? .pending : $0.state)
-        })
-        func remap(_ ordinals: Set<Int>) -> [Int] {
-            remaining.enumerated().compactMap { ordinals.contains($0.element + 1) ? $0.offset + 1 : nil }
+                                         in finishedProject: Project? = nil, omitting applied: Set<Int> = [],
+                                         retaining takes: [VoiceLabTakeRow] = [], partialUseRemainingPhrases: Int? = nil) -> RewriteSavedProposal? {
+        guard let url = draftProposalURL,
+              var record = draftSnapshot(found, proposal: proposal, in: finishedProject, omitting: applied) else { return nil }
+        if let partialUseRemainingPhrases { record.partialUseRemainingPhrases = partialUseRemainingPhrases }
+        if !takes.isEmpty {
+            record.patchRequests = Set(takes.compactMap { $0.receipt?.requestID.uuidString.lowercased() }).sorted()
+            record.patchTakes = record.patchRequests.count
+            record.voiceRecordID = generation?.selectedVoiceID
+            let accepted = takes.reduce(into: [UUID: Decimal]()) { costs, take in
+                for quote in take.quote?.providerQuotes ?? [] where take.acceptedRequestIDs.contains(quote.requestID) {
+                    costs[quote.requestID] = quote.estimate.usd
+                }
+            }
+            record.patchUSD = accepted.values.reduce(0, +)
         }
-        let record = RewriteSavedProposal(projectId: project.id, scope: savedProposalScope, inputs: inputs,
-            instruction: draftInstruction ?? restoredProposal?.instruction ?? instruction,
-            changes: remaining.map { .init(found[$0], state: states[$0 + 1] ?? .pending) },
-            kept: remap(wordingFit.kept), pricedAnyway: remap(pricedAnyway), voiceRecordID: nil,
-            patchTakes: 0, patchUSD: 0, patchRequests: [], wholeClip: nil, savedAt: Date())
         do {
             let data = try RewriteSavedProposalStore.encode(record)
             try RewriteSavedProposalStore.write(data, to: url)
@@ -271,10 +296,36 @@ extension RewriteSession {
         return record
     }
 
+    private func draftSnapshot(_ found: [RewriteChange], proposal: TranscriptProposal?,
+                               in finishedProject: Project? = nil, omitting applied: Set<Int> = []) -> RewriteSavedProposal? {
+        let remaining = found.indices.filter { !applied.contains($0 + 1) }
+        guard !remaining.isEmpty,
+              let inputs = finishedProject.map({ Self.inputsDigest(inside(Self.asReopened($0))) }) ?? savedProposalInputs else { return nil }
+        let states = Dictionary(uniqueKeysWithValues: (proposal?.changes ?? []).map {
+            ($0.ordinal, leftOutUnavailable.contains($0.ordinal) ? .pending : $0.state)
+        })
+        func remap(_ ordinals: Set<Int>) -> [Int] {
+            remaining.enumerated().compactMap { ordinals.contains($0.element + 1) ? $0.offset + 1 : nil }
+        }
+        return RewriteSavedProposal(projectId: project.id, scope: savedProposalScope, inputs: inputs,
+            instruction: draftInstruction ?? restoredProposal?.instruction ?? instruction,
+            changes: remaining.map { .init(found[$0], state: states[$0 + 1] ?? .pending) },
+            kept: remap(wordingFit.kept), pricedAnyway: remap(pricedAnyway), voiceRecordID: nil,
+            patchTakes: 0, patchUSD: 0, patchRequests: [], wholeClip: nil, savedAt: Date(),
+            partialUseRemainingPhrases: draftPartialUseRemainingPhrases)
+    }
+
+    func finishProposalSnapshot() -> RewriteSavedProposal? {
+        if let inputs = savedProposalInputs, let paid = paidProposalSnapshot(inputs: inputs) { return paid }
+        return draftSnapshot(changes, proposal: ownProposal)
+    }
+
     func forgetDraft() {
-        RewriteSavedProposalStore.remove(draftProposalURL)
+        RewriteSavedProposalStore.forgetDraft(paidRoot: editor.app.locations.root.appendingPathComponent("VoiceLab", isDirectory: true),
+                                              projectId: project.id, scope: savedProposalScope)
         setAsideDraft = nil
         draftProposalData = nil
+        draftPartialUseRemainingPhrases = nil
     }
 
     func forgetMatchingDraft() {
@@ -380,27 +431,11 @@ extension RewriteSession {
             return
         }
         guard !paidWorkUsed, ownProposal != nil || voicePanelAsEdited else { return }
-        let whole = savedWholeClip
-        let planTakes = hasPaidPatchWork ? paidTakeCount : 0
-        let planUSD = hasPaidPatchWork ? (takePlan.flatMap { $0.isRetired ? nil : $0.spent.usd } ?? 0) : 0
-        // Takes saved before a relaunch are still the proposal's until a plan holds paid takes again: Make Takes' price
-        // before its click, or a plan still adopting them, holds none yet.
-        let restored = planTakes > 0 ? nil : restoredProposal
-        let patchTakes = planTakes > 0 ? planTakes : (restored?.patchTakes ?? 0)
-        let patchUSD = planTakes > 0 ? planUSD : (restored?.patchUSD ?? 0)
-        let patchRequests = planTakes > 0 ? patchTakeRequests : (restored?.patchRequests ?? [])
-        // Nothing paid is left in this Rewrite: only the explicit discards above get here with a record to remove.
-        guard whole != nil || patchTakes > 0 else {
+        guard let url = savedProposalURL, let inputs = savedProposalInputs else { return }
+        guard let record = paidProposalSnapshot(inputs: inputs) else {
             if savedProposalData != nil || restoredProposal != nil { forgetSavedProposal() }
             return
         }
-        guard let url = savedProposalURL, let inputs = savedProposalInputs else { return }
-        let states = Dictionary((ownProposal?.changes ?? []).map { ($0.ordinal, $0.state) }, uniquingKeysWith: { first, _ in first })
-        // A restored proposal keeps what it answered, even while another instruction waits for Rewrite Again.
-        let record = RewriteSavedProposal(projectId: project.id, scope: savedProposalScope, inputs: inputs, instruction: restoredProposal?.instruction ?? instruction,
-            changes: changes.enumerated().map { .init($0.element, state: states[$0.offset + 1] ?? .pending) },
-            kept: wordingFit.kept.sorted(), pricedAnyway: pricedAnyway.sorted(), voiceRecordID: generation?.selectedVoiceID ?? restoredProposal?.voiceRecordID,
-            patchTakes: patchTakes, patchUSD: patchUSD, patchRequests: patchRequests, wholeClip: whole, savedAt: Date(timeIntervalSince1970: 0))
         guard let shape = try? RewriteSavedProposalStore.encode(record), shape != savedProposalData else { return }
         var dated = record
         dated.savedAt = Date()
@@ -411,6 +446,27 @@ extension RewriteSession {
         } catch {
             Task { [log = editor.app.log] in await log.write(LogEntry(level: .warn, category: "voice-lab", message: "rewrite proposal save failed")) }
         }
+    }
+
+    private func paidProposalSnapshot(inputs: String) -> RewriteSavedProposal? {
+        let whole = savedWholeClip
+        let planTakes = hasPaidPatchWork ? paidTakeCount : 0
+        let planUSD = hasPaidPatchWork ? (takePlan.flatMap { $0.isRetired ? nil : $0.spent.usd } ?? 0) : 0
+        // Takes saved before a relaunch are still the proposal's until a plan holds paid takes again: Make Takes' price
+        // before its click, or a plan still adopting them, holds none yet.
+        let restored = planTakes > 0 ? nil : restoredProposal
+        let patchTakes = planTakes > 0 ? planTakes : (restored?.patchTakes ?? 0)
+        let patchUSD = planTakes > 0 ? planUSD : (restored?.patchUSD ?? 0)
+        let patchRequests = planTakes > 0 ? patchTakeRequests : (restored?.patchRequests ?? [])
+        // Nothing paid is left in this Rewrite: only the explicit discards above get here with a record to remove.
+        guard whole != nil || patchTakes > 0 else { return nil }
+        let states = Dictionary((ownProposal?.changes ?? []).map { ($0.ordinal, $0.state) }, uniquingKeysWith: { first, _ in first })
+        // A restored proposal keeps what it answered, even while another instruction waits for Rewrite Again.
+        return RewriteSavedProposal(projectId: project.id, scope: savedProposalScope, inputs: inputs, instruction: restoredProposal?.instruction ?? instruction,
+            changes: changes.enumerated().map { .init($0.element, state: states[$0.offset + 1] ?? .pending) },
+            kept: wordingFit.kept.sorted(), pricedAnyway: pricedAnyway.sorted(), voiceRecordID: generation?.selectedVoiceID ?? restoredProposal?.voiceRecordID,
+            patchTakes: patchTakes, patchUSD: patchUSD, patchRequests: patchRequests, wholeClip: whole, savedAt: Date(timeIntervalSince1970: 0),
+            partialUseRemainingPhrases: draftPartialUseRemainingPhrases)
     }
 
     /// The paid work is gone from this Rewrite (used, discarded on the user's word, or replaced by a new run): its record

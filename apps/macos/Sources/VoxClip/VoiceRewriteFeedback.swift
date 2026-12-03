@@ -21,6 +21,15 @@ struct VoiceRewriteFeedback {
         let count = Int(spent.units)
         return cost + " on ElevenLabs for \(count) \(count == 1 ? "take" : "takes"). Exports carry an AI MODIFIED label."
     }
+    /// What VoiceOver hears after a partial Use: the takes used, the cuts and fixes that went in with them, and where the
+    /// rest waits.
+    static func partialUseAnnouncement(used: Int, cuts: Int, fixes: Int, remaining: Int) -> String {
+        let edits = [(cuts, "cut", "cuts"), (fixes, "fix", "fixes")].filter { $0.0 > 0 }
+            .map { "\($0.0) \($0.0 == 1 ? $0.1 : $0.2)" }
+        let applied = edits.isEmpty ? "" : " Applied \(edits.joined(separator: " and "))."
+        let other = remaining == 1 ? "phrase" : String(remaining)
+        return "Used \(used).\(applied) Bring back the other \(other) from the transcript."
+    }
 }
 
 extension EditorModel {
@@ -34,7 +43,7 @@ extension EditorModel {
         return capabilities.edit && undoManager.canUndo && undoManager.undoActionName == feedback.undoName
     }
     func finishVoiceRewrite(phrases: [ClipTakePlan.Phrase], segments: [VoiceLabSegment], voice: VoiceLabVoiceReference?,
-                            spent: CostEstimate, scope: DirectorScope, cuts: Int, fixes: Int) {
+                            spent: CostEstimate, scope: DirectorScope, cuts: Int, fixes: Int, remainingPhrases: Int = 0) {
         guard !segments.isEmpty, segments.allSatisfy({ project.voiceLab.segments.contains($0) }),
               phrases.count == segments.count else { return }
         let label = scope.name.prefix(1).uppercased() + scope.name.dropFirst()
@@ -53,7 +62,12 @@ extension EditorModel {
             guard let self, projectRevision == revision else { return }
             voiceRewriteToastVisible = false
         }
-        announce(message)
+        if remainingPhrases > 0 {
+            announce(VoiceRewriteFeedback.partialUseAnnouncement(used: segments.count, cuts: cuts, fixes: fixes,
+                remaining: remainingPhrases))
+        } else {
+            announce(message)
+        }
     }
     @discardableResult func undoVoiceRewrite() -> Bool {
         guard canUndoVoiceRewrite else { return false }

@@ -1966,10 +1966,12 @@ extension Array {
     let seriesID: UUID?
     let looks: [MakeItDeferredLook]
     let pendingLooks: [MakeItDeferredLook]
+    let rewriteFinish: RewriteFinishUndo?
 
-    init(project: Project, history: MakeItSeriesLookHistory?) {
+    init(project: Project, history: MakeItSeriesLookHistory?, rewriteFinish: RewriteFinishUndo? = nil) {
         self.project = project; seriesID = history?.id; looks = history?.active ?? []
         pendingLooks = looks.filter { $0.after == nil }
+        self.rewriteFinish = rewriteFinish
     }
 
     var resolved: Project {
@@ -2008,7 +2010,12 @@ extension EditorModel {
 
     func registerUndo(_ snapshot: EditorUndoSnapshot, name: String, restoresRecordingScope: Bool = false) {
         undoManager?.registerUndo(withTarget: self) { model in
-            model.replace(snapshot.resolved, name: name, restoringSnapshot: true, restoresRecordingScope: restoresRecordingScope)
+            let redoing = model.undoManager?.isRedoing == true
+            if redoing { snapshot.rewriteFinish?.reapply(in: model) }
+            else { snapshot.rewriteFinish?.prepareToRestore(in: model, project: snapshot.resolved) }
+            model.withRewriteFinish(snapshot.rewriteFinish) {
+                model.replace(snapshot.resolved, name: name, restoringSnapshot: true, restoresRecordingScope: restoresRecordingScope)
+            }
             if let history = model.seriesLookHistory {
                 let restored = snapshot.seriesID == history.id ? snapshot.looks : []
                 for look in history.active where !restored.contains(where: { $0 === look }) { look.updateReview?(false) }
@@ -2017,6 +2024,7 @@ extension EditorModel {
                     if let after = look.after { look.updateReview?(look.hasColor(after, in: model.project)) }
                 }
             }
+            if !redoing { snapshot.rewriteFinish?.restore(in: model) }
         }
         undoManager?.setActionName(name)
     }

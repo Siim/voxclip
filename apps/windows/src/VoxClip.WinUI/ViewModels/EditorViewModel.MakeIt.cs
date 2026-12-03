@@ -129,6 +129,7 @@ public sealed partial class EditorViewModel
     /// <summary>Every recorded change goes through here: inside an owning group it joins the group's step while that step is on top.</summary>
     private void PushHistory(string? actionName = null, AgentThread? replacedThread = null)
     {
+        foreach (var entry in redo) entry.RewriteFinish?.ReleaseTakes();
         redo.Clear();
         if (replacedThread is null && undoGroup is { OwnsEdits: true } group)
         {

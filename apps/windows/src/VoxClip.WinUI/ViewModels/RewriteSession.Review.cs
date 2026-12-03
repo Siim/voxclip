@@ -131,12 +131,8 @@ internal sealed partial class RewriteSession
     /// <summary>The review footer: the fitted summary once automatic rounds fit every phrase, otherwise the fit status.</summary>
     /// <summary>Only before paid takes: after them the takes footer names the next step.</summary>
     internal string ReviewFooter => HasPaidTakes ? "" : WordingFitCompleted && BlockedVoiceHunks.Count == 0 && PricedVoiceHunks.Count > 0 ? FitFittedFooter : FitFooter;
-    /// <summary>Ask for longer: fit the phrases outside their slots again, with the same consent rules as a reply.</summary>
-    internal Task AskForLongerAsync()
-    {
-        StopWordingFit();
-        return BeginAutomaticWordingFitAsync();
-    }
+    /// <summary>Ask for longer: refit this phrase, with the same consent rules as a reply.</summary>
+    internal Task AskForLongerAsync(int ordinal) => BeginAutomaticWordingFitAsync(ordinal);
     internal bool HasPhrasesToPrice => PricedVoiceHunks.Count > 0 && IncludedWindows.Any() && !EveryPhraseSettled;
     internal string GetPriceTitle
     {

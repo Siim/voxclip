@@ -185,6 +185,7 @@ struct EditorRenderSnapshot {
     /// One undo step over several project changes (Make it postable's run): `replace` registers nothing while a group
     /// owns the edits, and the group registers one step back to where it began.
     @ObservationIgnored var undoGroup: EditorUndoGroup?
+    @ObservationIgnored var pendingRewriteFinish: RewriteFinishUndo?
     @ObservationIgnored var seriesLookHistory: MakeItSeriesLookHistory?
     var voiceChange: VoiceChangeSession?
     var correctionID: String?
@@ -196,6 +197,7 @@ struct EditorRenderSnapshot {
         didSet {
             // Its scope keeps its edges while it is open, and a close may leave paid work saved beside the project.
             cutEdgeOfferMemo = nil; cutEdgeChoiceMemo = nil; savedPaidRewriteScopesMemo = nil
+            refreshSavedRewriteDrafts()
             if let session = openRewrite, session.isOpen { onRewriteSessionOpen?(session.project.edits.activeClipId) }
         }
     }
@@ -255,15 +257,15 @@ struct EditorRenderSnapshot {
     /// ⇧⌘R, the selection bar, the transcript's context menu and the clip bar (design.md §6.3.6 "Start"). The panel opens
     /// in R1, or in R0 when no AI is chosen. The open session on this tab sends again when it has the same scope;
     /// another scope replaces it. Text Rewrite needs no Voice Lab.
-    func runRewrite(scope requested: RewriteScope? = nil, instruction: String? = nil, verb: String = "Rewrite") {
-        if let reason = storyRewriteReason(for: requested ?? rewriteScopeNow) { announce(reason); return }
+    func runRewrite(scope requested: RewriteScope? = nil, instruction: String? = nil, verb: String = "Rewrite", restoringDraft: String? = nil) {
+        if restoringDraft == nil, let reason = storyRewriteReason(for: requested ?? rewriteScopeNow) { announce(reason); return }
         let replacingPendingSend = sendConfirmation.isPresented
         guard !transcription.isRunning, let scope = requested ?? rewriteScopeNow,
-              RewriteEntryPolicy.canRun(editable: capabilities.edit && (capabilities.ai || replacingPendingSend), scope: scope) else { return }
+              RewriteEntryPolicy.canRun(editable: capabilities.edit && (capabilities.ai || replacingPendingSend || restoringDraft != nil), scope: scope) else { return }
         // A Rewrite of another scope replaces the open one: its unused or running paid work asks first, inline in that
         // Rewrite ("Start a new Rewrite and discard 3 paid takes (≈ $0.12)?"); the same scope sends again and asks there.
-        if let open = openRewrite, open.asksBeforeClosing, replacingPendingSend || open.rewriteScope != scope {
-            askBeforeReplacing(open, scope: scope, instruction: instruction, verb: verb)
+        if let open = openRewrite, open.asksBeforeClosing, replacingPendingSend || open.rewriteScope != scope || restoringDraft != nil {
+            askBeforeReplacing(open, scope: scope, instruction: instruction, verb: verb, restoringDraft: restoringDraft)
             return
         }
         let previous = sendConfirmation.isPresented ? openRewrite : nil
@@ -273,7 +275,7 @@ struct EditorRenderSnapshot {
         // An empty field asks the default tone (the clip style's Tone, else Fix mistakes; design.md §6.3.1).
         let typed = instruction ?? rewriteInstruction
         let instruction = typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? (defaultRewriteItem?.instruction ?? typed) : typed
-        if let session = rewrite, session.isOpen, session.rewriteScope == scope {
+        if restoringDraft == nil, let session = rewrite, session.isOpen, session.rewriteScope == scope {
             sendRewriteAgain(session, instruction: instruction)
             return
         }
@@ -296,10 +298,10 @@ struct EditorRenderSnapshot {
             // A newer Rewrite or an explicit close replaced this one; it says nothing.
             guard rewriteOpenToken == token else { return }
             rewriteOpenToken = nil
-            let refusal: String? = if !capabilities.ai { Self.rewriteUnavailableNotice }
+            let refusal: String? = if restoringDraft == nil ? !capabilities.ai : !capabilities.edit { Self.rewriteUnavailableNotice }
                 else if selectedWordIDs != selection || selectedPauseIDs != pauses { Self.rewriteSelectionNotice }
                 else if project.rewriteInputs(scope: scope, enclosingClipID: inputClipID) != snapshot { Self.rewriteProjectNotice }
-                else if rewriteConnectorSignature != signature { Self.rewriteConnectorNotice }
+                else if restoringDraft == nil, rewriteConnectorSignature != signature { Self.rewriteConnectorNotice }
                 else if Task.isCancelled { Self.rewriteStoppedNotice }
                 else { nil }
             if let refusal {
@@ -309,24 +311,24 @@ struct EditorRenderSnapshot {
             }
             // Paid work that arrived while this one got ready asks first, as the press would have.
             if let open = openRewrite, open.asksBeforeClosing {
-                askBeforeReplacing(open, scope: scope, instruction: instruction, verb: verb)
+                askBeforeReplacing(open, scope: scope, instruction: instruction, verb: verb, restoringDraft: restoringDraft)
                 return
             }
             // Nothing asks now: a session with no paid work, or one on no tab (its clip gone), which says what went with it.
             closeRewrite(returnFocus: false)
-            openRewriteSession(scope: scope, instruction: instruction)
+            openRewriteSession(scope: scope, instruction: instruction, restoringDraft: restoringDraft)
         }
     }
     /// A new Rewrite would replace `open`, which holds unused or running paid work: it asks first, inline in `open`, and
     /// Discard and Rewrite discards it and runs this press again on the tab it was made on (the question can bring the open
     /// session's own tab forward to ask).
-    private func askBeforeReplacing(_ open: RewriteSession, scope: RewriteScope, instruction: String?, verb: String) {
+    private func askBeforeReplacing(_ open: RewriteSession, scope: RewriteScope, instruction: String?, verb: String, restoringDraft: String?) {
         let tab = project.edits.activeClipId
         open.confirmDiscardPaidWork(.newRewrite) { [weak self] in
             guard let self else { return }
             discardRewrite(returnFocus: false)
             _ = setScope(tab)
-            runRewrite(scope: scope, instruction: instruction, verb: verb)
+            runRewrite(scope: scope, instruction: instruction, verb: verb, restoringDraft: restoringDraft)
         }
     }
     /// Why the last Rewrite press did not start, shown in the status bar until the next press (design.md §6.3.6 Start).
@@ -402,7 +404,7 @@ struct EditorRenderSnapshot {
         }
     }
     /// Opens a Rewrite session on `scope` with the AI chosen now, which runs at once; with none, its panel asks which (R0).
-    private func openRewriteSession(scope: RewriteScope, instruction: String) {
+    func openRewriteSession(scope: RewriteScope, instruction: String, restoringDraft: String? = nil, finish: RewriteSavedProposal? = nil) {
         let signature = rewriteConnectorSignature
         let provider = app.providers.first { $0.id == app.string("llm.connector") }
         let connector: RewriteConnector? = provider.map { (provider: ProviderChoice) -> RewriteConnector in
@@ -415,8 +417,19 @@ struct EditorRenderSnapshot {
                 guard let self, let provider else { return false }
                 return await self.rewriteConsent(provider: provider)
             }, connectorIsCurrent: { [weak self] in self?.rewriteConnectorSignature == signature })
+        session.restoringDraftScope = restoringDraft
         openRewrite = session
-        session.start()
+        if let finish {
+            guard session.restoreDraft(finish, announce: false) else { discardRewrite(returnFocus: false); return }
+        } else if let restoringDraft {
+            guard session.restoreSavedProposal(draftScope: restoringDraft) else { discardRewrite(returnFocus: false); return }
+        } else {
+            session.start()
+        }
+        revealRewritePanel()
+    }
+
+    func revealRewritePanel() {
         if app.shell.editor === self, !app.shell.viewerShown { app.shell.toggleViewer() }
         transcriptRevision += 1
     }
@@ -726,6 +739,8 @@ struct EditorRenderSnapshot {
     @ObservationIgnored var cutEdgeChoiceMemo: CutEdgeChoiceMemo?
     /// The Rewrite scopes with paid takes saved beside the project, read once per project change (EditorModel+CutEdges).
     @ObservationIgnored var savedPaidRewriteScopesMemo: [String]?
+    var savedRewriteDrafts: [RewriteSavedProposalStore.DraftNotice] = []
+    @ObservationIgnored var announcedRewriteDraftScopes: Set<String> = []
     /// "Moved N cut edges into the quiet", shown in the edit bar while the edits are the ones Fix cut edges made.
     var cutEdgeResult: (edits: ProjectEdits, text: String)?
     /// Loads the waveform when the project's media is there to read, and again when it
@@ -832,6 +847,7 @@ struct EditorRenderSnapshot {
         }
         textSize = app.number("general.transcriptTextSize", fallback: DesignValues.transcriptTextSize)
         refresh()
+        refreshSavedRewriteDrafts()
     }
 
     var project: Project { document.project }
@@ -1280,7 +1296,7 @@ struct EditorRenderSnapshot {
         if !joinsEarlierUndo {
             if !restoringSnapshot, let group = undoGroup, group.ownsEdits {
                 if group.base == nil {
-                    group.base = EditorUndoSnapshot(project: previous, history: seriesLookHistory)
+                    group.base = EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish)
                     if let look = group.deferredLook, !look.hasUndoStep {
                         look.hasUndoStep = true
                         seriesLookHistory?.active.append(look)
@@ -1288,7 +1304,8 @@ struct EditorRenderSnapshot {
                 }
             } else {
                 if !restoringSnapshot, let group = undoGroup { flush(group) }
-                registerUndo(EditorUndoSnapshot(project: previous, history: seriesLookHistory), name: name, restoresRecordingScope: restoresRecordingScope)
+                registerUndo(EditorUndoSnapshot(project: previous, history: seriesLookHistory, rewriteFinish: pendingRewriteFinish),
+                             name: name, restoresRecordingScope: restoresRecordingScope)
                 #if DEBUG
                 undoSteps += 1
                 #endif

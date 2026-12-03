@@ -41,6 +41,7 @@ internal sealed partial class RewriteSession
     private IDisposable? fitLease;
     private IDisposable? measuredLease;
     private int fitToken;
+    private int? wordingFitOrdinal;
     private int measuredToken;
 
     internal bool WordingFitRunning { get; private set; }
@@ -90,10 +91,11 @@ internal sealed partial class RewriteSession
     /// Mac <c>keepLongChangesAsRecorded</c>): it keeps the speaker's own words, as a change the fit itself left as recorded does, and Rewrite
     /// goes on with the rest. Nothing is priced that can't fit: the video keeps running under the take. A change too short keeps its
     /// surrounding-sentence route; after Stop, the footer's Keep My Words settles them.</summary>
-    internal void KeepLongChangesAsRecorded(bool evenAfterStop = false)
+    internal void KeepLongChangesAsRecorded(bool evenAfterStop = false, int? onlyOrdinal = null)
     {
         if (!IsOpen || Review is null || HasPaidTakes || !evenAfterStop && (WordingFitStopped || AutoFix.Stopped)) return;
-        var hunks = BlockedVoiceHunks.Where(hunk => hunk.Fit is { TooLong: true }).ToArray();
+        var hunks = BlockedVoiceHunks.Where(hunk => hunk.Fit is { TooLong: true } &&
+            (onlyOrdinal is null || hunk.Ordinals.Count == 1 && hunk.Ordinals[0] == onlyOrdinal)).ToArray();
         var ordinals = hunks.SelectMany(hunk => hunk.Ordinals).Distinct().Order().ToArray();
         if (ordinals.Length == 0) return;
         try { ApplyWordingFit(ordinals.Select(ordinal => new VoiceLabFitUpdate(ordinal, true, "")).ToArray()); }
@@ -203,21 +205,30 @@ internal sealed partial class RewriteSession
         }).ToArray();
     }
 
-    private void ResetWordingFit()
+    private void ResetWordingFit(int? onlyOrdinal = null)
     {
         WordingFitRound = 0; WordingFitCompleted = false; WordingFitStopped = false; WordingFitProblem = "";
-        WordingFitPhrases = []; fitInitialEstimates.Clear(); fitInitialSlots.Clear(); fitFrozen.Clear(); fitKept.Clear(); fitKeptLong.Clear();
+        WordingFitPhrases = [];
+        wordingFitOrdinal = onlyOrdinal;
+        if (onlyOrdinal is { } ordinal)
+        {
+            fitInitialEstimates.Remove(ordinal); fitInitialSlots.Remove(ordinal); fitFrozen.Remove(ordinal); fitKept.Remove(ordinal); fitKeptLong.Remove(ordinal);
+        }
+        else
+        {
+            fitInitialEstimates.Clear(); fitInitialSlots.Clear(); fitFrozen.Clear(); fitKept.Clear(); fitKeptLong.Clear();
+        }
     }
 
     /// <summary>After a reply lands: fit every phrase outside its slot, automatically for a no-extra-cost connector and after one
     /// inline Fit approval otherwise. Paid takes, or nothing to fit, leave the review as it is.</summary>
-    internal Task BeginAutomaticWordingFitAsync()
+    internal Task BeginAutomaticWordingFitAsync(int? onlyOrdinal = null)
     {
         if (!IsOpen || IsProposing || Connector is not { } connector || HasPaidTakes || Review is null) return Task.CompletedTask;
-        var blocked = BlockedFitOrdinals();
-        if (blocked.Count == 0) return Task.CompletedTask;
+        var blocked = BlockedFitOrdinals().Where(ordinal => onlyOrdinal is null || ordinal == onlyOrdinal).ToArray();
+        if (blocked.Length == 0) return Task.CompletedTask;
         StopWordingFit(markStopped: false);
-        ResetWordingFit();
+        ResetWordingFit(onlyOrdinal);
         try
         {
             WordingFitPhrases = FitPhrases(blocked);
@@ -230,7 +241,7 @@ internal sealed partial class RewriteSession
             // card, and the changes still too long keep the speaker's words, so Get Price goes on for the rest.
             WordingFitProblem = Refusal(exception);
             WordingFitCompleted = true;
-            KeepLongChangesAsRecorded();
+            KeepLongChangesAsRecorded(onlyOrdinal: onlyOrdinal);
             Changed?.Invoke(this, EventArgs.Empty);
             return Task.CompletedTask;
         }
@@ -262,10 +273,10 @@ internal sealed partial class RewriteSession
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         fitting = cancellation;
         Changed?.Invoke(this, EventArgs.Empty);
-        return WordingFitWork = RoundsAsync(connector, lease, token, cancellation);
+        return WordingFitWork = RoundsAsync(connector, lease, token, cancellation, wordingFitOrdinal);
     }
 
-    private async Task RoundsAsync(RewriteConnector connector, IDisposable lease, int token, CancellationTokenSource cancellation)
+    private async Task RoundsAsync(RewriteConnector connector, IDisposable lease, int token, CancellationTokenSource cancellation, int? onlyOrdinal)
     {
         try
         {
@@ -273,7 +284,7 @@ internal sealed partial class RewriteSession
             {
                 cancellation.Token.ThrowIfCancellationRequested();
                 if (!IsOpen || token != fitToken || Review is null) return;
-                var candidates = FitCandidates();
+                var candidates = onlyOrdinal is { } ordinal ? FitCandidates().Where(candidate => candidate == ordinal).ToArray() : FitCandidates();
                 var blocked = BlockedFitOrdinals().ToHashSet();
                 fitFrozen.UnionWith(candidates.Where(ordinal => !blocked.Contains(ordinal)));
                 var ordinals = VoiceLabWordingFit.NextOrdinals(WordingFitRound, candidates, fitFrozen, fitKept, WordingFitStopped);
@@ -298,7 +309,7 @@ internal sealed partial class RewriteSession
             if (token == fitToken)
             {
                 WordingFitRunning = false; WordingFitCompleted = true; fitting = null; fitLease = null;
-                if (IsOpen && !cancellation.IsCancellationRequested) KeepLongChangesAsRecorded();
+                if (IsOpen && !cancellation.IsCancellationRequested) KeepLongChangesAsRecorded(onlyOrdinal: onlyOrdinal);
                 if (IsOpen) { InvalidateGenerationInputs(); Changed?.Invoke(this, EventArgs.Empty); }
             }
             cancellation.Dispose();

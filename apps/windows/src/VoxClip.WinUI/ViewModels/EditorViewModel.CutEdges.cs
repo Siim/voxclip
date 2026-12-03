@@ -75,6 +75,7 @@ public sealed partial class EditorViewModel
         cutEdgePaidRoot = paidRoot;
         savedPaidScopesMemo = null;
         CutEdgeInputsChanged();
+        OnPropertyChanged(nameof(UnappliedRewrites));
     }
 
     /// <summary>A Rewrite opened or closed on this editor (<see cref="RewriteSession"/> registers itself).</summary>
@@ -85,6 +86,7 @@ public sealed partial class EditorViewModel
         session.Changed += RewriteSessionChanged;
         if (session.HoldsPaidWork) paidRewrites.Add(session);
         CutEdgeInputsChanged();
+        OnPropertyChanged(nameof(UnappliedRewrites));
     }
 
     /// <summary>A close may leave paid takes saved beside the project, which no edit announces: they are read again.</summary>
@@ -93,14 +95,18 @@ public sealed partial class EditorViewModel
         savedPaidScopesMemo = null;
         session.Changed -= RewriteSessionChanged;
         paidRewrites.Remove(session);
-        if (openRewrites.Remove(session)) CutEdgeInputsChanged();
+        if (!openRewrites.Remove(session)) return;
+        CutEdgeInputsChanged();
+        OnPropertyChanged(nameof(UnappliedRewrites));
     }
 
     /// <summary>An open Rewrite's first take, or its last one going, changes what its scope's edges keep.</summary>
     private void RewriteSessionChanged(object? sender, EventArgs args)
     {
         if (sender is not RewriteSession session || !openRewrites.Contains(session)) return;
-        if (session.IsOpen && session.HoldsPaidWork ? paidRewrites.Add(session) : paidRewrites.Remove(session)) CutEdgeInputsChanged();
+        if (!(session.IsOpen && session.HoldsPaidWork ? paidRewrites.Add(session) : paidRewrites.Remove(session))) return;
+        CutEdgeInputsChanged();
+        OnPropertyChanged(nameof(UnappliedRewrites));
     }
 
     /// <summary>What keeps a boundary at today's padding (editing §5.10 "Frozen boundaries"), by recording key:

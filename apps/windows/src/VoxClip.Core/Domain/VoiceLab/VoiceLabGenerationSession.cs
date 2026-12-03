@@ -157,7 +157,8 @@ public sealed class VoiceLabGenerationSession(IVoiceLabTakeRunner runner)
             {
                 request.Cancellation.Token.ThrowIfCancellationRequested();
                 if (revision != request.Revision) throw new OperationCanceledException(request.Cancellation.Token);
-                if (prepared.Takes.Count != 3 || !prepared.Takes.Select(take => take.Index).SequenceEqual(new[] { 0, 1, 2 }) || !runner.IsQuoteFresh(prepared))
+                var indices = prepared.Takes.Count == 1 && prepared.Takes[0].AdoptedAsset is not null ? new[] { 0 } : new[] { 0, 1, 2 };
+                if (!prepared.Takes.Select(take => take.Index).SequenceEqual(indices) || !runner.IsQuoteFresh(prepared))
                     throw new VoiceLabException(VoiceLabErrorKind.InvalidInput);
                 quote = prepared;
                 cost = VoiceLabCostPresentation.Kind(prepared.Estimate, false, "ElevenLabs", monthlyCap);

@@ -128,6 +128,12 @@ extension NSView {
         for view in top.map(\.view) + [fill] + bottom.map(\.view) { addSubview(view) }
         needsLayout = true
     }
+    func setTopHeight(_ height: CGFloat, for view: NSView) {
+        guard let index = top.firstIndex(where: { $0.view === view }), top[index].height != height else { return }
+        top[index].height = height
+        view.isHidden = height == 0
+        needsLayout = true
+    }
     override func layout() {
         super.layout()
         if let overlay = commandOverlay {
@@ -867,13 +873,20 @@ struct EditorShellState: Equatable {
     private func build() {
         let app = shell.app
         let transcript = ShellHost.controller(TranscriptColumn(model: model, shell: shell).background(TranscriptFocusOnShow(model: model)), app: app)
+        let rewriteNotice = ShellHost.controller(ClipUnappliedRewriteNotice(model: model), app: app)
         transcriptView = transcript.view
         transcript.view.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.transcript")
         let editorStack = ShellStackView(fill: "bg.surface")
         editorStack.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.editor")
         editorStack.shellGroup("Editor")
-        editorStack.set(top: [(tabRow, ShellMetrics.titleRow), (clipBar, ShellMetrics.clipBar)], fill: transcript.view)
-        let editorColumn = ShellViewController(editorStack, children: [transcript])
+        let noticeView = rewriteNotice.view
+        noticeView.isHidden = true
+        editorStack.set(top: [(tabRow, ShellMetrics.titleRow), (noticeView, 0), (clipBar, ShellMetrics.clipBar)], fill: transcript.view)
+        observations.append(ShellObservation { [weak model, weak editorStack, weak noticeView] in
+            guard let model, let editorStack, let noticeView else { return }
+            editorStack.setTopHeight(model.activeClipUnappliedRewrite == nil ? 0 : 44, for: noticeView)
+        })
+        let editorColumn = ShellViewController(editorStack, children: [rewriteNotice, transcript])
 
         let right = ShellHost.controller(RightColumnHost(model: model, shell: shell), app: app)
         rightColumnHost = right

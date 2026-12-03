@@ -370,8 +370,8 @@ import VoxClipCore
                     if editor.showsMakeItPostable(clip.id) {
                         MakeItRowButton(model: editor, clipID: clip.id) { editor.makeItPostable(clip.id) }
                     }
-                    if shell.canRewriteExplorerClip(clip.id) {
-                        RewriteAsMenu(model: editor, label: "Rewrite clip \(number) as", place: "explorer.\(clip.id)",
+                    if shell.canRewriteExplorerClip(clip.id) || editor.bringBackRewriteMenuItem(for: .clip(clip.id)) != nil {
+                        RewriteAsMenu(model: editor, scope: .clip(clip.id), label: "Rewrite clip \(number) as", place: "explorer.\(clip.id)",
                                       choose: { shell.rewriteExplorerClip(clip.id, as: $0) }, compact: true)
                             .focusable(false)
                             .columnLayoutEvidence("explorer.clipRewriteAs", text: "Rewrite as")
@@ -535,13 +535,15 @@ import VoxClipCore
             Button(editor.makeItTitle(clipID: clip.id)) { editor.makeItPostable(clip.id) }
                 .disabled(!editor.canMakeItPostable(clip.id)).help(editor.makeItRecordingReason(clip.id) ?? "")
         }
-        if shell.canRewriteExplorerClip(clip.id) || rewriteReason != nil {
+        let recovery = editor.bringBackRewriteMenuItem(for: .clip(clip.id))
+        if shell.canRewriteExplorerClip(clip.id) || rewriteReason != nil || recovery != nil {
             Button("Rewrite Clip \(editor.clipNumber(clip.id) ?? 0)") { shell.rewriteExplorerClip(clip.id) }
-                .disabled(rewriteReason != nil).help(rewriteReason ?? "").accessibilityHint(rewriteReason ?? "")
+                .disabled(!shell.canRewriteExplorerClip(clip.id)).help(rewriteReason ?? "").accessibilityHint(rewriteReason ?? "")
             Menu("Rewrite As") {
-                RewriteAsMenuItems(model: editor, place: "explorerMenu.\(clip.id)") { shell.rewriteExplorerClip(clip.id, as: $0) }
+                RewriteAsMenuItems(model: editor, place: "explorerMenu.\(clip.id)", recovery: recovery,
+                                   tonesEnabled: shell.canRewriteExplorerClip(clip.id)) { shell.rewriteExplorerClip(clip.id, as: $0) }
             }
-            .disabled(rewriteReason != nil).help(rewriteReason ?? "").accessibilityHint(rewriteReason ?? "")
+            .disabled(rewriteReason != nil && recovery == nil).help(rewriteReason ?? "").accessibilityHint(rewriteReason ?? "")
         }
         if let parts = clip.parts {
             Button("Revoice Whole Clip, with Lip Sync") {}.disabled(true)

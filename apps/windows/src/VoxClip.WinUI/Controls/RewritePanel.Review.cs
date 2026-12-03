@@ -163,7 +163,7 @@ internal sealed partial class RewritePanel
                     {
                         if (!ReferenceEquals(current, session.Review)) return;
                         if (fit.TooLong) await AskForShorterAsync(ordinal);
-                        else await session.AskForLongerAsync();
+                        else await session.AskForLongerAsync(ordinal);
                     };
                     var surrounding = Ui.Button("Use surrounding sentence", () => { if (ReferenceEquals(current, session.Review)) session.ReviewSurroundingSentence(ordinal); });
                     AutomationProperties.SetAutomationId(surrounding, "Rewrite.Surrounding" + ordinal);

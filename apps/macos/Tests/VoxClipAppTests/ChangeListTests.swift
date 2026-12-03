@@ -61,12 +61,12 @@ import Testing
         defer { scenes.forEach { $0.editor?.close() } }
         let expected: [String: (note: String, link: String?, primary: String?)] = [
             "r2-free": ("No AI voice needed. Nothing is sent.", nil, "Apply 2 Changes"),
-            "r2-voice-lab-off": ("1 phrase needs your voice. Voice Lab (beta) makes it from this clip.", "Turn On Voice Lab", "Apply 2 Free Changes"),
+            "r2-voice-lab-off": ("Claude's new words (\"fresh\") need your voice and aren't applied yet.", "Turn On Voice Lab", "Apply 2 text fixes"),
             "r2-make-takes": ("Nothing paid yet.\nTakes < $0.01 on ElevenLabs.", "Keep All", "Get Price · 1 phrase"),
             "r2-make-voice": ("Nothing paid yet. Next: make your voice from this clip. Once.", "Keep All", "Make Your Voice"),
             "r2-use-take": ("Exports show AI MODIFIED on the video. The post disclosure is optional.", nil, "Use Takes"),
             "r2-several-voices": ("Nothing paid yet.\nTakes < $0.01 on ElevenLabs.", "Keep All", "Get Price · 2 phrases"),
-            "r2-over-budget": ("Change 2 needs wording that fits before takes.", "Keep All", "Apply 1 Free Change"),
+            "r2-over-budget": ("Change 2 needs wording that fits before takes.", "Ask for longer", "Apply 1 text fix"),
             "r2-nothing-included": ("Keep a change to apply it.", nil, "Done"),
         ]
         for scene in scenes {
