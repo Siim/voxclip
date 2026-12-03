@@ -552,10 +552,11 @@ internal sealed partial class RewriteSession : IDisposable
     }
     private void EditorChanged(object? sender, EventArgs args)
     {
-        if (!IsOpen) return;
+        if (!IsOpen || applyingMixedTextFixes) return;
         var next = Editor.Project;
         if (ReferenceEquals(next, Project)) return;
         var holdsPaidWork = HoldsPaidWork;
+        if (!holdsPaidWork && FollowMixedTextFixHistory(next)) return;
         var wordingMatches = ProjectVoiceTakeIdentity.RewriteInputsKey(next, identityScope, identityClipId) == wordingInputs;
         if (preparingRewriteAgain && !wordingMatches && (!IsProposing || !dispatched))
             CancelRewriteAgainPreparation();

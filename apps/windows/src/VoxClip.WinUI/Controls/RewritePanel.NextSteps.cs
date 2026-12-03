@@ -123,15 +123,22 @@ internal sealed partial class RewritePanel
 
     /// <summary>The footer names the next step and carries its one primary action.</summary>
     private TextBlock disclosureText = new();
+    private readonly TextBlock textFixesHeadline = Ui.Text("", "BodyStrongTextBlockStyle");
+    private readonly HyperlinkButton undoTextFixes = new() { Content = "Undo" };
     private void RenderFooter()
     {
         var step = session.FooterStep;
         disclosureText.Text = session.DisclosureLine;
+        var headline = session.TextFixesHeadline;
+        textFixesHeadline.Text = headline ?? "";
+        textFixesHeadline.Visibility = undoTextFixes.Visibility = headline is null ? Visibility.Collapsed : Visibility.Visible;
+        undoTextFixes.IsEnabled = session.CanUndoTextFixes;
+        ToolTipService.SetToolTip(undoTextFixes, undoTextFixes.IsEnabled ? null : "Undo the more recent edits first.");
         if (proposalFooter.Child is StackPanel footer)
         {
             var noteIndex = footer.Children.IndexOf(acceptBlocker);
             var actionIndex = footer.Children.IndexOf(apply);
-            if ((noteIndex > actionIndex) != step.NoteBelowAction)
+            if ((noteIndex > actionIndex) != step.KeepsPendingVoice)
             {
                 footer.Children.RemoveAt(noteIndex);
                 footer.Children.Insert(actionIndex, acceptBlocker);
@@ -183,8 +190,9 @@ internal sealed partial class RewritePanel
                 if (ReturnFocusOnClose || !session.IsOpen) Closed?.Invoke(this, EventArgs.Empty);
                 break;
             case RewriteFooterAction.ApplyTextFixes:
-                ReturnFocusOnClose = session.ApplyTextFixesOnly();
-                if (ReturnFocusOnClose && session.IsOpen) Close();
+                ReturnFocusOnClose = !session.FooterStep.KeepsPendingVoice;
+                if (!session.ApplyTextFixesOnly()) ReturnFocusOnClose = false;
+                else if (session.IsOpen) undoTextFixes.Focus(FocusState.Programmatic);
                 break;
             case RewriteFooterAction.Done:
                 ReturnFocusOnClose = true;

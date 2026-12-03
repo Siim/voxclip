@@ -177,7 +177,7 @@ public sealed class RewriteNextStepsTests
     }
 
     [Fact]
-    public async Task KeepTextFixesOnlyAppliesTheTextFixesAtOnceAsOneUndoStepAndClosesRewrite()
+    public async Task KeepTextFixesOnlyAppliesOneUndoStepAndKeepsTheUnpaidProposalOpen()
     {
         using var session = await StoppedAndPricedAsync(OverWithFix);
         Assert.Equal(1, session.TextFixCount);
@@ -186,14 +186,14 @@ public sealed class RewriteNextStepsTests
         await budget.Chips.Single(chip => chip.Id == RewriteSession.ChooseYourselfChip).Invoke!();
         budget = Assert.Single(session.NextStepCards, card => card.Id == "Rewrite.Steps.Budget");
         await budget.Chips.Single(chip => chip.Label == "Keep text fixes only").Invoke!();
-        // Applied at once (Mac applyFreeChanges): one undo step, the voice change keeps its words, Rewrite closes.
-        Assert.False(session.IsOpen);
+        Assert.True(session.IsOpen);
         Assert.Equal("Word12", editor.Project.Edits.Corrections["w12"]);
         Assert.Equal("word10", editor.Project.Transcript!.Words[10].Text);
         Assert.Empty(editor.Project.VoiceLab.Segments);
         Assert.True(editor.CanUndo);
         editor.Undo();
         Assert.False(editor.Project.Edits.Corrections.ContainsKey("w12"));
+        Assert.Equal(1, session.TextFixCount);
     }
 
     [Fact]

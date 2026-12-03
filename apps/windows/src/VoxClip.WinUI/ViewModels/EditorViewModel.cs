@@ -719,6 +719,7 @@ public sealed partial class EditorViewModel : ObservableObject
     }
 
     public void Undo() => MoveHistory(undo, redo);
+    internal bool CanUndoTo(Project previous) => undo.TryPeek(out var entry) && ReferenceEquals(entry.Project.Edits, previous.Edits);
     public void Redo() => MoveHistory(redo, undo);
     private void MoveHistory(Stack<History> from, Stack<History> to)
     {

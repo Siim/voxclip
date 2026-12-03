@@ -222,6 +222,56 @@ public sealed class RewritePanelTests
         Assert.Equal(title, session.FooterStep.Title);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ApplyingMixedTextFixesKeepsTheProposalOpenAndUndoRestoresIt(bool usePanelUndo)
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14 word15 packed word17 WORD18");
+        using var session = draft.Open(last: 18);
+        var announcements = new List<string>();
+        draft.Editor.Announcement += (_, text) => announcements.Add(text);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+
+        Assert.True(session.ApplyTextFixesOnly());
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal("WORD18", draft.Editor.DisplayText(draft.Editor.Words[18]));
+        Assert.True(session.IsOpen);
+        Assert.Equal(0, session.TextFixCount);
+        Assert.Contains("hit", session.NewWords);
+        Assert.Contains("packed", session.NewWords);
+        Assert.Equal("2 text fixes applied. 2 phrases left: they need your voice.", session.TextFixesHeadline);
+        Assert.Contains("2 text fixes applied. 2 phrases left: they need your voice.", announcements);
+
+        Assert.True(session.CanUndoTextFixes);
+        if (usePanelUndo) session.UndoTextFixes();
+        else draft.Editor.Undo();
+        Assert.Equal("word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal("word18", draft.Editor.DisplayText(draft.Editor.Words[18]));
+        Assert.True(session.IsOpen);
+        Assert.Equal("Apply 2 text fixes", session.FooterStep.Title);
+        Assert.Null(session.TextFixesHeadline);
+        draft.Editor.Redo();
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal("WORD18", draft.Editor.DisplayText(draft.Editor.Words[18]));
+        Assert.True(session.IsOpen);
+        Assert.NotNull(session.TextFixesHeadline);
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Fact]
+    public async Task ApplyingOneTextFixNamesTheOneRemainingPhrase()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14");
+        using var session = draft.Open();
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+
+        Assert.True(session.ApplyTextFixesOnly());
+        Assert.Equal("1 text fix applied. 1 phrase left: it needs your voice.", session.TextFixesHeadline);
+    }
+
     private sealed class DraftFixture(string reply = "WORD10 word11 clearer words word14", TaskCompletionSource<RawCompletion>? pending = null) : IDisposable
     {
         private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("voxclip-rewrite-");

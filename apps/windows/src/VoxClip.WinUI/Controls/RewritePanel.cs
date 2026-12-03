@@ -233,6 +233,12 @@ internal sealed partial class RewritePanel : Grid
         Grid.SetColumn(disclosureText, 1); disclosure.Children.Add(disclosureText);
         footerContent.Children.Add(closeQuestion);
         footerContent.Children.Add(disclosure);
+        textFixesHeadline.TextWrapping = TextWrapping.Wrap;
+        AutomationProperties.SetAutomationId(textFixesHeadline, "Rewrite.TextFixesHeadline");
+        AutomationProperties.SetAutomationId(undoTextFixes, "Rewrite.UndoTextFixes");
+        undoTextFixes.Click += (_, _) => session.UndoTextFixes();
+        footerContent.Children.Add(textFixesHeadline);
+        footerContent.Children.Add(undoTextFixes);
         acceptBlocker.TextWrapping = TextWrapping.Wrap;
         AutomationProperties.SetAutomationId(acceptBlocker, "Rewrite.AcceptBlocker");
         footerContent.Children.Add(acceptBlocker);

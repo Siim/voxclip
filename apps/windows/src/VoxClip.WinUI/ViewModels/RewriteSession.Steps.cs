@@ -21,7 +21,7 @@ internal enum RewriteFooterAction { None, ApplyLocal, UseTakes, ApplyTextFixes, 
 
 /// <summary>The footer always names the next step: a line, and the one primary action when there is one. <see cref="Phrase"/> is the
 /// phrase a per-phrase action acts on.</summary>
-internal sealed record RewriteFooterStep(string Line, string? Title, RewriteFooterAction Action, int Phrase = -1, bool NoteBelowAction = false);
+internal sealed record RewriteFooterStep(string Line, string? Title, RewriteFooterAction Action, int Phrase = -1, bool KeepsPendingVoice = false);
 
 internal sealed partial class RewriteSession
 {
@@ -249,7 +249,7 @@ internal sealed partial class RewriteSession
         return text.LengthInTextElements > 40 ? text.SubstringByTextElements(0, 39) + "…" : words;
     }
     /// <summary>Keep text fixes only (Mac <c>applyFreeChanges</c>): the cuts and corrections apply at once as one undo step and
-    /// Rewrite closes; every voice change keeps its original words and no discard is asked first, paid takes or not. When the
+    /// pending new words stay open in a mixed proposal. Otherwise Rewrite closes without discarding paid takes. When the
     /// editor can't apply now, the voice changes keep their original words (a phrase with takes is left out, its takes kept) and
     /// the footer's [Apply {k} text fixes] is the next step.</summary>
     internal bool KeepTextFixesOnly()
@@ -297,12 +297,12 @@ internal sealed partial class RewriteSession
         Changed?.Invoke(this, EventArgs.Empty);
         return true;
     }
-    /// <summary>[Apply {k} text fixes]: applies only the cuts and corrections, as one undo step, with no discard prompt; every
-    /// voice change keeps its original words and paid takes stay where they were.</summary>
+    /// <summary>[Apply {k} text fixes]: applies only the cuts and corrections as one undo step.</summary>
     internal bool ApplyTextFixesOnly()
     {
         if (!IsOpen || !wordingInputsCurrent || TextFixCount == 0 || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
         var typedWording = DraftOwnWords();
+        if (FooterStep.KeepsPendingVoice && takePlanReview is { } review) return ApplyMixedTextFixes(review, typedWording);
         var applied = Editor.ApplyBatch(LocalOperations());
         if (applied) { FinishApplyingDraft(typedWording); Dispose(); }
         return applied;
@@ -334,11 +334,11 @@ internal sealed partial class RewriteSession
                 if (generationWindows.Count > 0 && generationWindows.All(window => window.LeftOut))
                     return TextFixCount > 0 ? new("Every phrase keeps its original audio. Nothing was sent. The text fixes still apply.", ApplyTextFixesTitle, RewriteFooterAction.ApplyTextFixes)
                         : new("Every phrase keeps its original audio. Nothing was sent.", "Done", RewriteFooterAction.Done);
-                if (!ScreeningVoice && TextFixCount > 0 && PendingNewWords is { Length: > 0 } phrases)
+                if (!ScreeningVoice && !HoldsPaidWork && TextFixCount > 0 && PendingNewWords is { Length: > 0 } phrases)
                 {
                     var names = string.Join(", ", phrases.Select(phrase => $"\"{phrase}\""));
                     return new($"Claude's new words ({names}) need your voice and aren't applied yet.", ApplyTextFixesTitle,
-                        RewriteFooterAction.ApplyTextFixes, NoteBelowAction: true);
+                        RewriteFooterAction.ApplyTextFixes, KeepsPendingVoice: true);
                 }
                 if (BlockedVoiceHunks.FirstOrDefault() is { } blocked)
                     return PricedVoiceHunks.Count == 0 && TextFixCount > 0
