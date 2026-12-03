@@ -302,6 +302,47 @@ public sealed class VoiceTakeIdentitySessionTests
         Assert.Equal(row["sameIdentity"]!.GetValue<bool>(), session.VoiceSpendCurrent);
     }
 
+    [Fact]
+    public async Task DiscardThenReopenAdoptsThePaidWholeClipWithoutSending()
+    {
+        var (inactive, _, row) = SharedKeyCase();
+        var (scope, _) = Scope(row["scope"]!);
+        var basis = LengthenForWholeClip(inactive);
+        var root = Directory.CreateTempSubdirectory("voxclip-discard-whole-clip-").FullName;
+        try
+        {
+            var editor = new EditorViewModel(basis);
+            editor.SetCutEdgePaidRoot(root);
+            WholeClipVoiceRecovery info;
+            var request = Guid.NewGuid();
+            using (var session = new RewriteSession(editor, 0, 1, Envelope(), null, scope: scope))
+            {
+                session.ConfigureSavedProposal(root);
+                var selection = await SelectWholeClipAsync(session);
+                info = selection.Recovery;
+                WriteWholeClipCheckpoint(root, selection.Edited, info);
+                session.Edit("New wording here");
+                session.PaidTakeSaved(request, info.RecordId, .04m);
+            }
+            Assert.True(editor.DiscardRewrite(Assert.Single(editor.UnappliedRewrites)));
+
+            var reopenedEditor = new EditorViewModel(ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project)));
+            reopenedEditor.SetCutEdgePaidRoot(root);
+            Assert.Empty(reopenedEditor.UnappliedRewrites);
+            var store = new VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore(root, basis.Id, scope, null);
+            var paid = Assert.IsType<VoxClip.Core.Services.VoiceLab.SavedRewriteProposal>(store.Load(reopenedEditor.Project, DateTimeOffset.UtcNow));
+            Assert.Equal(request, Assert.Single(paid.PatchRequests));
+            Assert.Equal(info.RecordId, paid.VoiceRecordId);
+            using var reopened = new RewriteSession(reopenedEditor, 0, 1, Envelope(), null, scope: scope);
+            ConfigureWholeClipRecovery(reopened, root);
+            Assert.True(reopened.CanRestoreWholeClip);
+            await reopened.RestoreWholeClipAsync();
+            Assert.Equal(info, reopened.WholeClipVoice?.Recovery);
+            Assert.True(reopened.WholeClipReviewCurrent);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Theory]
     [InlineData("active", true)]
     [InlineData("legacy", true)]

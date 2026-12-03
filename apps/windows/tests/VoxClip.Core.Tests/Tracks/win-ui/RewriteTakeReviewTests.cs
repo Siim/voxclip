@@ -97,7 +97,7 @@ public sealed class RewriteTakeReviewTests
         Assert.Contains("InputState.IsTextFocus(FocusManager.GetFocusedElement(XamlRoot)), correctionOpen()", panel);
         Assert.Contains("!NativeReturnTarget(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject)", panel);
         Assert.Contains("Controls.Primitives.ButtonBase or ComboBox", panel);
-        Assert.Contains("ReturnFocusOnClose = await session.ApplyTakeAsync()", footer);
+        Assert.Contains("ReturnFocusOnClose = await session.ApplyTakeAsync() && !session.IsOpen", footer);
         Assert.Contains("if (applyingTake) return", panel);
         Assert.Contains("private void Close() { session.Dispose(); }", panel);
         Assert.DoesNotContain("KeyboardAccelerator", takes);
@@ -396,6 +396,13 @@ public sealed class RewriteTakeReviewTests
         Assert.Equal(VoiceLabVideoMode.ZoomCover, video.Mode);
         Assert.Equal((1.12, .5, .5), (video.Zoom, video.FaceX, video.FaceY));
         AssertRenderable(test.Editor.Project, VoiceLabVideoDurationOptions.MatchZoom);
+        var announcements = new List<string>();
+        test.Editor.Announcement += (_, text) => announcements.Add(text);
+        test.Editor.Undo();
+        Assert.Empty(test.Editor.Project.VoiceLab.Segments);
+        Assert.Contains(announcements, text => text.StartsWith("Rewrite is back"));
+        test.Editor.Redo();
+        Assert.Single(test.Editor.Project.VoiceLab.Segments);
     }
     /// <summary>Lead review finding 2: a phrase that fits only with a video cut is priced as fitting, so once paid its take
     /// must get a Cut that is accepted and renders, not leave the phrase without a usable video choice. Cut is the first

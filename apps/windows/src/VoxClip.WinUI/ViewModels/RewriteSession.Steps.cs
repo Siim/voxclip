@@ -17,11 +17,12 @@ internal sealed record RewriteChip(string Id, string Title, bool Ai, Func<Task>?
 /// "Choose yourself…" does not ask for the field (<see cref="Asks"/>), as Mac's collapsed steps carry no <c>ask</c>.</summary>
 internal sealed record RewriteNextStepCard(string Id, string Sentence, IReadOnlyList<RewriteChip> Chips, bool Asks = true);
 
-internal enum RewriteFooterAction { None, ApplyLocal, UseTakes, ApplyTextFixes, Done, KeepFixing, StopReask, StopAutoFix, ChooseTake, PriceTake, KeepOriginal, KeepChangeWords, KeepMyWords, ChooseDuration }
+internal enum RewriteFooterAction { None, ApplyLocal, UseTakes, ApplyTextFixes, Done, KeepFixing, StopReask, StopAutoFix, ChooseTake, PriceTake, KeepOriginal, KeepChangeWords, KeepMyWords, ChooseDuration, AskForShorter, AskForLonger }
 
 /// <summary>The footer always names the next step: a line, and the one primary action when there is one. <see cref="Phrase"/> is the
 /// phrase a per-phrase action acts on.</summary>
-internal sealed record RewriteFooterStep(string Line, string? Title, RewriteFooterAction Action, int Phrase = -1);
+internal sealed record RewriteFooterStep(string Line, string? Title, RewriteFooterAction Action, int Phrase = -1, bool KeepsPendingVoice = false);
+internal sealed record RewriteLeaveNewWordsChoice(string Title, string Detail);
 
 internal sealed partial class RewriteSession
 {
@@ -236,8 +237,83 @@ internal sealed partial class RewriteSession
     /// <summary>Text fixes (cuts and corrections) among the included changes.</summary>
     internal int TextFixCount => IncludedHunks.Count(hunk => hunk.Kind != VoiceLabDiffHunkKind.Voice);
     internal string ApplyTextFixesTitle => TextFixCount == 1 ? "Apply 1 text fix" : $"Apply {TextFixCount} text fixes";
+
+    private IEnumerable<(VoiceLabDiffHunk Hunk, int Ordinal)> PendingVoiceChanges => takePlanReview?.Diff.Hunks
+        .Select((hunk, index) => (Hunk: hunk, Ordinal: index + 1))
+        .Where(item => item.Hunk.Kind == VoiceLabDiffHunkKind.Voice && item.Hunk.NewTokens.Count > 0
+            && changeStates.GetValueOrDefault(item.Ordinal) == TranscriptChangeState.Pending) ?? [];
+
+    private string[] PendingNewWords => PendingVoiceChanges.Select(item => ShortNewWords(item.Hunk.NewTokens)).ToArray();
+
+    private RewriteFooterStep? AllPendingVoiceTimingStep
+    {
+        get
+        {
+            if (Generation is null || PricedVoiceHunks.Count != 0) return null;
+            var ordinals = PendingVoiceChanges.Select(item => item.Ordinal).ToArray();
+            if (ordinals.Length == 0) return null;
+            var blocked = BlockedVoiceHunks.SelectMany(hunk => hunk.Ordinals.Select(ordinal => (Ordinal: ordinal, TooLong: hunk.Fit?.TooLong == true)))
+                .ToDictionary(item => item.Ordinal, item => item.TooLong);
+            if (!ordinals.All(blocked.ContainsKey)) return null;
+            var names = ordinals.Length == 1 ? $"Change {ordinals[0]}" : $"Changes {string.Join(", ", ordinals[..^1])} and {ordinals[^1]}";
+            var needs = ordinals.Length == 1 ? "needs" : "need";
+            var wording = ordinals.All(ordinal => blocked[ordinal]) ? "a shorter wording" : "wording that fits";
+            var shorter = blocked[ordinals[0]];
+            return new($"{names} {needs} {wording} before takes.", shorter ? "Ask for shorter" : "Ask for longer",
+                shorter ? RewriteFooterAction.AskForShorter : RewriteFooterAction.AskForLonger, ordinals[0]);
+        }
+    }
+
+    private (RewriteLeaveNewWordsChoice Copy, string Review, int Revision)? leaveNewWordsQuestion;
+    private string LeaveNewWordsScope => requestedScope is { ClipId: null } ? "the full take" : ScopeDisplayName.ToLowerInvariant();
+
+    internal bool CanLeaveNewWords => IsOpen && !CloseAsked && !HoldsPaidWork && !AutoFix.Armed && !IsProposing && !IsGeneratingBatch
+        && !WordingIsLocked && !ScreeningVoice && ReaskingLine is null &&
+        (FooterStep.KeepsPendingVoice || TextFixesHeadline is not null || AppliedTakesHeadline is not null);
+
+    internal RewriteLeaveNewWordsChoice? LeaveNewWordsChoice => leaveNewWordsQuestion is { } question
+        && question.Revision == ProposalRevision && CanLeaveNewWords && question.Review == ReviewIdentity ? question.Copy : null;
+
+    internal bool CanConfirmLeaveNewWords => LeaveNewWordsChoice is not null
+        && (TextFixCount == 0 || !Editor.Busy && !Editor.IsReadOnly && !Editor.IsLeaving);
+
+    internal void AskToLeaveNewWords()
+    {
+        if (!CanLeaveNewWords || PendingNewWords is not { Length: > 0 } phrases) return;
+        var names = phrases.Select(phrase => $"“{phrase}”").ToArray();
+        var list = names.Length == 1 ? names[0] : string.Join(", ", names[..^1]) + " and " + names[^1];
+        leaveNewWordsQuestion = (new($"Leave {list} out?", $"You can bring them back from Rewrite on {LeaveNewWordsScope}."), ReviewIdentity, ProposalRevision);
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal void DismissLeaveNewWords()
+    {
+        if (leaveNewWordsQuestion is null) return;
+        leaveNewWordsQuestion = null;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    internal bool ConfirmLeaveNewWords()
+    {
+        if (!CanConfirmLeaveNewWords) return false;
+        var scope = LeaveNewWordsScope;
+        if (TextFixCount > 0 && (takePlanReview is not { } review || !ApplyMixedTextFixes(review, DraftOwnWords(), announce: false))) return false;
+        leaveNewWordsQuestion = null;
+        PersistSavedProposal();
+        if (CurrentTextFixApplication is { Applied: true } application) application.Finish?.Complete(Editor.Project);
+        Dispose();
+        Editor.Announce($"Left Claude's new words out. Bring them back from Rewrite on {scope}.");
+        return true;
+    }
+
+    private static string ShortNewWords(IReadOnlyList<string> tokens)
+    {
+        var words = string.Join(" ", tokens);
+        var text = new StringInfo(words);
+        return text.LengthInTextElements > 40 ? text.SubstringByTextElements(0, 39) + "…" : words;
+    }
     /// <summary>Keep text fixes only (Mac <c>applyFreeChanges</c>): the cuts and corrections apply at once as one undo step and
-    /// Rewrite closes; every voice change keeps its original words and no discard is asked first, paid takes or not. When the
+    /// pending new words stay open in a mixed proposal. Otherwise Rewrite closes without discarding paid takes. When the
     /// editor can't apply now, the voice changes keep their original words (a phrase with takes is left out, its takes kept) and
     /// the footer's [Apply {k} text fixes] is the next step.</summary>
     internal bool KeepTextFixesOnly()
@@ -285,14 +361,20 @@ internal sealed partial class RewriteSession
         Changed?.Invoke(this, EventArgs.Empty);
         return true;
     }
-    /// <summary>[Apply {k} text fixes]: applies only the cuts and corrections, as one undo step, with no discard prompt; every
-    /// voice change keeps its original words and paid takes stay where they were.</summary>
+    /// <summary>[Apply {k} text fixes]: applies only the cuts and corrections as one undo step.</summary>
     internal bool ApplyTextFixesOnly()
     {
         if (!IsOpen || !wordingInputsCurrent || TextFixCount == 0 || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
         var typedWording = DraftOwnWords();
-        var applied = Editor.ApplyBatch(LocalOperations());
-        if (applied) { FinishApplyingDraft(typedWording); Dispose(); }
+        if (FooterStep.KeepsPendingVoice && takePlanReview is { } review) return ApplyMixedTextFixes(review, typedWording);
+        var finish = CaptureFinish();
+        var applied = Editor.ApplyRewriteFinish(finish, () => Editor.ApplyBatch(LocalOperations()));
+        if (applied)
+        {
+            var remainder = FinishApplyingDraft(typedWording);
+            finish?.Complete(Editor.Project, remainder);
+            Dispose();
+        }
         return applied;
     }
 
@@ -322,6 +404,14 @@ internal sealed partial class RewriteSession
                 if (generationWindows.Count > 0 && generationWindows.All(window => window.LeftOut))
                     return TextFixCount > 0 ? new("Every phrase keeps its original audio. Nothing was sent. The text fixes still apply.", ApplyTextFixesTitle, RewriteFooterAction.ApplyTextFixes)
                         : new("Every phrase keeps its original audio. Nothing was sent.", "Done", RewriteFooterAction.Done);
+                if (!ScreeningVoice && !HoldsPaidWork && !HasPhrasesToPrice && TextFixCount > 0 && PendingNewWords is { Length: > 0 } phrases)
+                {
+                    var names = string.Join(", ", phrases.Select(phrase => $"\"{phrase}\""));
+                    return new(AllPendingVoiceTimingStep?.Line ?? $"Claude's new words ({names}) need your voice and aren't applied yet.", ApplyTextFixesTitle,
+                        RewriteFooterAction.ApplyTextFixes, KeepsPendingVoice: true);
+                }
+                if (!ScreeningVoice && CurrentTextFixApplication is { Applied: true } && AllPendingVoiceTimingStep is { } timing)
+                    return timing;
                 if (BlockedVoiceHunks.FirstOrDefault() is { } blocked)
                     return PricedVoiceHunks.Count == 0 && TextFixCount > 0
                         ? new($"Change {blocked.Ordinals[0]} needs a {(blocked.Fit?.TooLong ?? true ? "shorter" : "longer")} wording before takes. Or apply the text fixes now.", ApplyTextFixesTitle, RewriteFooterAction.ApplyTextFixes)

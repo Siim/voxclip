@@ -17,7 +17,8 @@ public sealed partial class EditorViewModel : ObservableObject
     private readonly Func<EditState, EditSummary> summarize;
     private readonly Func<DateTimeOffset> now;
     private sealed record History(EditState? State, Project Project, bool IsDirty, string? ActionName = null,
-        Guid? LookSeriesId = null, IReadOnlyList<(MakeItDeferredLook Look, bool Pending)>? DeferredLooks = null);
+        Guid? LookSeriesId = null, IReadOnlyList<(MakeItDeferredLook Look, bool Pending)>? DeferredLooks = null,
+        RewriteSession.Finish? RewriteFinish = null);
     private readonly Stack<History> undo = new();
     private readonly Stack<History> redo = new();
     private Project project;
@@ -719,6 +720,7 @@ public sealed partial class EditorViewModel : ObservableObject
     }
 
     public void Undo() => MoveHistory(undo, redo);
+    internal bool CanUndoTo(Project previous) => undo.TryPeek(out var entry) && ReferenceEquals(entry.Project.Edits, previous.Edits);
     public void Redo() => MoveHistory(redo, undo);
     private void MoveHistory(Stack<History> from, Stack<History> to)
     {
@@ -727,7 +729,9 @@ public sealed partial class EditorViewModel : ObservableObject
         CaptionDrag.Cancel();
         if (undoGroup is not null) undoGroup.Interrupted = true;
         var next = from.Pop();
-        to.Push(CaptureHistory(next.ActionName));
+        var keepRewrite = ReferenceEquals(from, redo) && next.RewriteFinish?.HasChangedOpenReview == true;
+        if (ReferenceEquals(from, redo) && !keepRewrite) next.RewriteFinish?.PrepareRedo();
+        to.Push(CaptureHistory(next.ActionName) with { RewriteFinish = next.RewriteFinish });
         var restored = next.Project;
         foreach (var (look, pending) in next.DeferredLooks ?? [])
             if (pending && look.After is { } after && look.CanReplay(restored))
@@ -754,6 +758,8 @@ public sealed partial class EditorViewModel : ObservableObject
         }
         Refresh();
         if (reviewChanged) MakeItNotify();
+        if (ReferenceEquals(from, undo)) next.RewriteFinish?.Restore(this);
+        else if (!keepRewrite) next.RewriteFinish?.Reapply(this);
     }
 
     public void SetCaptionStyle(string id)
@@ -853,7 +859,8 @@ public sealed partial class EditorViewModel : ObservableObject
             project = EditingEngine.ApplyToProject(project, state);
         }
         else project = ProjectStore.ReplaceTranscript(project, value);
-        undo.Clear(); redo.Clear(); seriesLookHistory = null; selectionAnchor = -1; selectionEnd = -1; DropExactRange();
+        ReleaseFinishedTakeReviews();
+        undo.Clear(); redo.Clear(); deferredWholeClipFinishes.Clear(); seriesLookHistory = null; selectionAnchor = -1; selectionEnd = -1; DropExactRange();
         InitializeState(); Refresh();
         Transcribed?.Invoke(this, EventArgs.Empty);
     }

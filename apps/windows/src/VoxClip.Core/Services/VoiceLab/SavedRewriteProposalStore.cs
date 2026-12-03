@@ -30,6 +30,8 @@ public sealed record SavedRewriteProposal(string Inputs, string Instruction, IRe
     public bool? Edited { get; init; }
     /// <summary>Typed wording anchored to surviving changes after a partial finish.</summary>
     public IReadOnlyList<SavedRewritePhraseWording>? OwnWordsByPhrase { get; init; }
+    /// <summary>Conversations and selected alternate wordings for the proposal's phrases.</summary>
+    public IReadOnlyList<SavedRewritePhraseThread>? PhraseThreads { get; init; }
     /// <summary>When the creator last changed the saved review or its paid work.</summary>
     public DateTimeOffset SavedAt { get; init; }
 }
@@ -38,6 +40,16 @@ public sealed record SavedRewriteProposal(string Inputs, string Instruction, IRe
 /// <param name="Ordinals">The one-based ordinals of the phrase's changes in the draft.</param>
 /// <param name="Text">The creator's typed wording.</param>
 public sealed record SavedRewritePhraseWording(IReadOnlyList<int> Ordinals, string Text);
+
+/// <summary>A phrase's saved replies, alternate wordings, and selected version.</summary>
+public sealed record SavedRewritePhraseThread(int Ordinal, string SourceSpan, IReadOnlyList<SavedRewriteThreadVersion> Versions,
+    int Current, IReadOnlyList<SavedRewriteThreadTurn> Turns, IReadOnlyList<string> NextSteps);
+
+/// <summary>One suggested or creator-written wording in a saved conversation.</summary>
+public sealed record SavedRewriteThreadVersion(string Text, string? Note, bool Yours);
+
+/// <summary>One message in a saved conversation and its speaker.</summary>
+public sealed record SavedRewriteThreadTurn(string Speaker, string Text);
 
 /// <summary>The local, per-scope Rewrite checkpoint. Mismatched inputs are left intact so Undo can make them current again.</summary>
 public sealed class SavedRewriteProposalStore(string paidRoot, string projectId, RewriteScope scope, string? enclosingClipId, bool draft = false)
@@ -52,8 +64,10 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
         Converters = { new JsonStringEnumConverter<VoiceLabDiffHunkKind>(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
     });
     private string? lastShape;
-    private string Scope => scope.ClipId is { } clip ? "clip:" + clip : scope.First is { } first && scope.Last is { } last
-        ? FormattableString.Invariant($"selection:{first}-{last}:{enclosingClipId}") : "full";
+    private string Scope => ScopeKey(scope, enclosingClipId);
+    /// <summary>The stable key of a saved Rewrite scope.</summary>
+    public static string ScopeKey(RewriteScope scope, string? enclosingClipId) => scope.ClipId is { } clip ? "clip:" + clip
+        : scope.First is { } first && scope.Last is { } last ? FormattableString.Invariant($"selection:{first}-{last}:{enclosingClipId}") : "full";
     private const string DraftSuffix = ".draft";
     private string? PathFor => ValidId(projectId) ? Path.Combine(paidRoot, projectId, Folder, Hash(Scope) + (draft ? DraftSuffix : ".json")) : null;
 
@@ -65,11 +79,11 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
         return Hash(ProjectVoiceTakeIdentity.RewriteInputsKey(project, scope, enclosingClipId));
     }
 
-    /// <summary>Reads a still-current review. An out-of-date scope or edit does not consume the sidecar.</summary>
+    /// <summary>Reads a current review, or explicitly includes set-aside reviews. A different scope does not consume the sidecar.</summary>
     public SavedRewriteProposal? Load(ProjectDocument project, DateTimeOffset now, bool includeSetAside = false)
     {
         if (PathFor is not { } path || project.Id != projectId || Read(path, now) is not { } record || record.ProjectId != projectId ||
-            record.Scope != Scope || !(draft && includeSetAside) && record.Inputs != Inputs(project)) return null;
+            record.Scope != Scope || !includeSetAside && record.Inputs != Inputs(project)) return null;
         lastShape = Encode(record with { SavedAt = default });
         return record;
     }
@@ -106,6 +120,15 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
     {
         lastShape = null;
         if (PathFor is { } path && !Links(Path.GetDirectoryName(path)!) && !IsLink(path)) File.Delete(path);
+    }
+
+    /// <summary>Forgets the review without removing the record of paid work.</summary>
+    public void DiscardWording(DateTimeOffset now)
+    {
+        if (draft || PathFor is not { } path || Read(path, now) is not { Changes.Count: > 0 } record ||
+            record.ProjectId != projectId || record.Scope != Scope) return;
+        Save(record with { Instruction = "", Changes = [], Kept = [], PricedAnyway = [], NewWords = null,
+            OwnWords = null, OwnWordsByPhrase = null, PhraseThreads = null, DraftId = null, Edited = null }, record.SavedAt);
     }
 
     /// <summary>Expires old or invalid sidecars and old temporary files from interrupted writes.</summary>
@@ -163,7 +186,29 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
         return scopes;
     }
 
-    private static SavedRewriteProposal? Read(string path, DateTimeOffset now)
+    /// <summary>Lists saved unpaid drafts and paid reviews without removing or changing any files.</summary>
+    public static IReadOnlyList<string> UnappliedScopes(string paidRoot, string projectId, DateTimeOffset now)
+    {
+        var scopes = new SortedSet<string>(StringComparer.Ordinal);
+        if (!ValidId(projectId)) return [];
+        var folder = Path.Combine(paidRoot, projectId, Folder);
+        try
+        {
+            if (!Directory.Exists(folder) || Links(folder)) return [];
+            foreach (var path in Directory.EnumerateFiles(folder))
+            {
+                var name = Path.GetFileName(path);
+                var suffix = Path.GetExtension(name);
+                if (suffix is not (DraftSuffix or ".json") || name.StartsWith('.')) continue;
+                if (Read(path, now, removeInvalid: false) is { Scope.Length: > 0, Changes.Count: > 0 } saved && saved.ProjectId == projectId &&
+                    name == Hash(saved.Scope) + suffix) scopes.Add(saved.Scope);
+            }
+        }
+        catch (Exception error) when (IoFailure(error)) { }
+        return scopes.ToArray();
+    }
+
+    private static SavedRewriteProposal? Read(string path, DateTimeOffset now, bool removeInvalid = true)
     {
         try
         {
@@ -174,20 +219,25 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
             {
                 using var stream = File.OpenRead(path);
                 var record = JsonSerializer.Deserialize(stream, Context.SavedRewriteProposal);
-                if (record is { Schema: Schema, Instruction: not null, Changes.Count: > 0, PatchRequests: not null, Kept: not null, PricedAnyway: not null } &&
-                    (path.EndsWith(DraftSuffix, StringComparison.Ordinal) ? record.PatchTakes == 0 : record.PatchTakes > 0 && now - record.SavedAt < Lifetime) &&
+                if (record is { Schema: Schema, Instruction: not null, Changes: not null, PatchRequests: not null, Kept: not null, PricedAnyway: not null } &&
+                    (path.EndsWith(DraftSuffix, StringComparison.Ordinal) ? record.PatchTakes == 0 && record.Changes.Count > 0
+                        : record.PatchTakes > 0 && now - record.SavedAt < Lifetime) &&
                     record.Changes.All(change => change is
                     { Hunk.SourceWordIds: not null, Hunk.NewTokens: not null, Hunk.CorrectedTexts: not null, Hunk.AbsorbedItemIds: not null,
                         Hunk.BridgeWordIds: not null, Hunk.AudioTags: not null, Lines: not null, Reasons: not null, State: "pending" or "kept" or "excluded" })) return record;
             }
             catch (JsonException) { }
-            File.Delete(path);
+            if (removeInvalid) File.Delete(path);
         }
         catch (Exception error) when (IoFailure(error)) { }
         return null;
     }
 
     private static bool IoFailure(Exception error) => error is IOException or UnauthorizedAccessException or VoiceLabException or VoiceConsentException;
+    /// <summary>Compares persisted snapshots including their scope, timestamp, and review contents.</summary>
+    public static bool IsSameSnapshot(SavedRewriteProposal? left, SavedRewriteProposal? right) =>
+        left is not null && right is not null && left.SavedAt == right.SavedAt && Encode(left) == Encode(right);
+
     private static string Encode(SavedRewriteProposal record) => JsonSerializer.Serialize(record, Context.SavedRewriteProposal);
     private static bool ValidId(string value) => value.Length > 0 && value is not ("." or "..") &&
         !value.EndsWith(' ') && !value.EndsWith('.') && value.IndexOfAny(['/', '\\', ':']) < 0 && value.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;

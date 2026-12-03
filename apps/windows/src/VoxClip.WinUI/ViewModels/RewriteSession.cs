@@ -512,7 +512,7 @@ internal sealed partial class RewriteSession : IDisposable
     internal bool ApplyLocalChanges()
     {
         if (!IsOpen || !wordingInputsCurrent || LocalAction is null || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
-        var applied = Editor.ApplyBatch(LocalOperations());
+        var applied = Editor.ApplyRewriteFinish(CaptureFinish(), () => Editor.ApplyBatch(LocalOperations()));
         if (applied) { ForgetDraft(); ForgetSavedProposal(); Dispose(); }
         return applied;
     }
@@ -531,8 +531,9 @@ internal sealed partial class RewriteSession : IDisposable
     }
     internal async Task<bool> ApplyTakeAsync()
     {
+        var previous = appliedTakes;
         var applied = await ApplyReviewedWindowsAsync();
-        if (applied) { ForgetSavedProposal(forgetDraft: false); Dispose(); }
+        if (applied && IsOpen && appliedTakes == previous) { ForgetSavedProposal(forgetDraft: false); Dispose(); }
         return applied;
     }
 
@@ -552,10 +553,11 @@ internal sealed partial class RewriteSession : IDisposable
     }
     private void EditorChanged(object? sender, EventArgs args)
     {
-        if (!IsOpen) return;
+        if (!IsOpen || applyingMixedTextFixes || committingReviewedTakes) return;
         var next = Editor.Project;
         if (ReferenceEquals(next, Project)) return;
         var holdsPaidWork = HoldsPaidWork;
+        if (!holdsPaidWork && FollowMixedTextFixHistory(next)) return;
         var wordingMatches = ProjectVoiceTakeIdentity.RewriteInputsKey(next, identityScope, identityClipId) == wordingInputs;
         if (preparingRewriteAgain && !wordingMatches && (!IsProposing || !dispatched))
             CancelRewriteAgainPreparation();
@@ -734,6 +736,14 @@ internal sealed partial class RewriteSession : IDisposable
         PersistSavedProposal();
         Changed -= SaveOnChanged;
         IsOpen = false;
+        DisposeCore();
+        Editor.SetRewriteRange(-1, -1);
+        Editor.RewriteClosed(this);
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void DisposeCore()
+    {
         ResetThreads();
         StopReask();
         StopWordingFit();
@@ -748,9 +758,6 @@ internal sealed partial class RewriteSession : IDisposable
         lifetime.Dispose();
         Editor.Changed -= EditorChanged;
         Editor.PropertyChanged -= EditorPropertyChanged;
-        Editor.SetRewriteRange(-1, -1);
-        Editor.RewriteClosed(this);
-        Changed?.Invoke(this, EventArgs.Empty);
     }
 }
 

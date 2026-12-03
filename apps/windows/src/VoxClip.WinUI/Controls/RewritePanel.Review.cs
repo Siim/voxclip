@@ -147,6 +147,11 @@ internal sealed partial class RewritePanel
                 AutomationProperties.SetAutomationId(note, "Rewrite.FitNote" + ordinal);
                 reviewElements.Add(note); row.Children.Add(note);
             }
+            if (included && session.RemainingTakeReason(ordinal) is { } takeReason)
+            {
+                var note = Small(takeReason);
+                reviewElements.Add(note); row.Children.Add(note);
+            }
             if (included && voiceHunk?.Fit is { } fit && session.ShowsEstimate(ordinal))
             {
                 var timing = Small(fit.Copy);

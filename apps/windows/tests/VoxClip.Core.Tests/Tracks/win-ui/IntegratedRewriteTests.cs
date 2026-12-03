@@ -8,6 +8,7 @@ using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.VoiceLab;
 using VoxClip.Core.Tests.Tracks.WinUi;
 using Xunit;
 #if DEBUG || VOXCLIP_REWRITE_FIXTURE_RUNNER
@@ -119,17 +120,33 @@ public sealed class IntegratedRewriteTests
     [InlineData("clip")]
     public async Task ScopedMultiWindowAcceptanceUsesOneNamedUndoAndExactProjectRestore(string scope)
     {
-        await using var test = new Harness(scope); await test.PrepareAsync();
+        await using var test = new Harness(scope, takeState: "length-changed"); await test.PrepareAsync();
         Assert.Equal(scope == "clip" ? "Rewrite clip 1" : "Rewrite full take", test.Session.RewriteActionName);
         var before = ProjectSerialization.Serialize(test.Editor.Project);
         await test.Session.GenerateWindowsAsync((_, _, current, _) => Task.FromResult(current()), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+        var reviewed = test.Session.GenerationWindows.Select(window =>
+            (Rows: string.Join(",", window.Rows.Select(row => row.Id)), Selected: window.Selected?.Id, window.VideoChoice)).ToArray();
+        Assert.All(reviewed, window => Assert.NotNull(window.VideoChoice));
+        var paidRequests = test.Runners.Sum(runner => runner.PaidRequests);
+        RewriteSession? reopened = null;
+        test.Editor.RewriteRestoredByUndo += restored => reopened = restored;
         Assert.True(await test.Session.ApplyTakeAsync(), test.Editor.Notice);
         Assert.Equal(2, test.Editor.Project.VoiceLab.Segments.Count);
         Assert.All(test.Editor.Project.VoiceLab.Segments, segment => Assert.Equal(VoiceLabSegmentScope.Passage, segment.Scope));
         Assert.Equal(test.Session.Scope.ClipId, test.Editor.Project.Edits.ActiveClipId);
         var after = ProjectSerialization.Serialize(test.Editor.Project);
         test.Editor.Undo(); Assert.Equal(before, ProjectSerialization.Serialize(test.Editor.Project)); Assert.False(test.Editor.CanUndo);
+        using var restored = Assert.IsType<RewriteSession>(reopened);
+        Assert.True(restored.CanAcceptAll, restored.AcceptanceBlocker);
+        Assert.Equal(reviewed, restored.GenerationWindows.Select(window =>
+            (Rows: string.Join(",", window.Rows.Select(row => row.Id)), Selected: window.Selected?.Id, window.VideoChoice)).ToArray());
+        Assert.Equal(paidRequests, test.Runners.Sum(runner => runner.PaidRequests));
         test.Editor.Redo(); Assert.Equal(after, ProjectSerialization.Serialize(test.Editor.Project));
+        Assert.False(restored.IsOpen);
+        test.Editor.Undo();
+        Assert.Same(restored, reopened);
+        Assert.True(restored.CanAcceptAll, restored.AcceptanceBlocker);
+        Assert.Equal(paidRequests, test.Runners.Sum(runner => runner.PaidRequests));
     }
 
     [Fact]
@@ -201,6 +218,35 @@ public sealed class IntegratedRewriteTests
         Assert.Equal("better", string.Join(" ", phrase.NewTokens));
     }
 
+    [Fact]
+    public async Task UndoReopensTheReviewAfterKeepingAllOriginalAudioAndApplyingTextFixes()
+    {
+        await using var test = new Harness(scriptedProposal: true);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(test.Session), test.Session.Problem);
+        await test.PrepareAsync();
+        for (var index = 0; index < test.Session.GenerationWindows.Count; index++) Assert.True(test.Session.KeepOriginal(index));
+        Assert.False(test.Session.FooterStep.KeepsPendingVoice);
+        var before = Assert.IsType<SavedRewriteProposal>(test.ReadSavedDraft());
+        RewriteSession? reopened = null;
+        test.Editor.RewriteRestoredByUndo += restored => reopened = restored;
+        Assert.True(test.Session.ApplyTextFixesOnly());
+        Assert.False(test.Session.IsOpen);
+        var remainder = Assert.IsType<SavedRewriteProposal>(test.ReadSavedDraft());
+        Assert.NotEqual(before.DraftId, remainder.DraftId);
+
+        test.Editor.Undo();
+
+        using var restored = Assert.IsType<RewriteSession>(reopened);
+        Assert.Equal(before.NewWords, restored.NewWords);
+        Assert.Equal("word15", test.Editor.DisplayText(test.Editor.Words[15]));
+        test.Editor.Redo();
+        Assert.Equal(remainder.DraftId, test.ReadSavedDraft()?.DraftId);
+        test.Editor.Undo();
+        using var restoredAgain = Assert.IsType<RewriteSession>(reopened);
+        Assert.NotSame(restored, restoredAgain);
+        Assert.Equal(before.NewWords, restoredAgain.NewWords);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -231,6 +277,7 @@ public sealed class IntegratedRewriteTests
         await test.Session.GenerateWindowsAsync((_, _, current, _) => Task.FromResult(current()), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
         var windows = test.Session.GenerationWindows;
         Assert.True(windows[0].WaitsOnBlock);
+        var reason = Assert.IsType<string>(windows[0].Blocked);
         Assert.Equal(0, test.Runners[0].PaidRequests);
         Assert.True(test.Session.CanAcceptAll);
         var footer = test.Session.FooterStep;
@@ -242,10 +289,21 @@ public sealed class IntegratedRewriteTests
         Assert.Contains("better", segment.Text!.New);
         Assert.Equal("WORD15", test.Editor.Project.Edits.Corrections["w15"]);
         Assert.Contains("w18", test.Editor.Project.Edits.CutWordIds);
-        using var reopened = test.OpenSavedProposal();
-        Assert.Contains("clearer", reopened.NewWords);
-        Assert.DoesNotContain("better", reopened.NewWords);
-        Assert.Equal(0, reopened.TextFixCount);
+        Assert.True(test.Session.IsOpen);
+        Assert.Equal("1 phrase voiced. 1 left: it needs a take.", test.Session.AppliedTakesHeadline);
+        Assert.Equal(reason, test.Session.RemainingTakeReason(1));
+        Assert.Contains("clearer", test.Session.NewWords);
+        Assert.DoesNotContain("better", test.Session.NewWords);
+        Assert.Equal(0, test.Session.TextFixCount);
+        Assert.True(test.Session.CanLeaveNewWords);
+        Assert.True(test.Session.CanUndoAppliedTakes);
+
+        RewriteSession? reopened = null;
+        test.Editor.RewriteRestoredByUndo += restored => reopened = restored;
+        test.Session.UndoAppliedTakes();
+        using var restored = Assert.IsType<RewriteSession>(reopened);
+        Assert.Empty(test.Editor.Project.VoiceLab.Segments);
+        Assert.Contains("better", restored.NewWords);
     }
 
     [Fact]
@@ -310,7 +368,8 @@ public sealed class IntegratedRewriteTests
         internal List<DebugRewriteTakeRunner> Runners { get; } = [];
         /// <param name="unusable">Phrases whose take the recipe refuses at Use (Mac S-render-recipe): publishing it throws.</param>
         /// <param name="blocked">Phrases the use-time guard refuses before anything is sent (ADR-R40).</param>
-        internal Harness(string scope = "passage", Func<int, bool>? unusable = null, Func<int, bool>? blocked = null, bool scriptedProposal = false)
+        internal Harness(string scope = "passage", Func<int, bool>? unusable = null, Func<int, bool>? blocked = null, bool scriptedProposal = false,
+            string takeState = "three-ready")
         {
             var fixture = HomeViewModelTests.Fixture("clip-from-long-take.voxclip");
             var words = Enumerable.Range(0, 100).Select(index => new TimedWord("w" + index, "word" + index, WordKind.Word,
@@ -337,7 +396,7 @@ public sealed class IntegratedRewriteTests
             Session.ConfigureGenerationFactory(index =>
             {
                 var runner = new DebugRewriteTakeRunner(Path.Combine(SharedResources.ResolveRoot(), "fixtures/voice-lab/take-run-cases.json"),
-                    storage: new(Editor.Project.Id, Path.Combine(root, "paid"), Path.Combine(root, "scratch"))) { State = blocked?.Invoke(index) == true ? "blocked" : "three-ready" };
+                    storage: new(Editor.Project.Id, Path.Combine(root, "paid"), Path.Combine(root, "scratch"))) { State = blocked?.Invoke(index) == true ? "blocked" : takeState };
                 Runners.Add(runner);
                 var generation = new RewriteGeneration(runner, runner.DiscoverAsync,
                     (voice, model, seed, token) => Session.GenerationInputAsync(voice, model, seed, true,
@@ -349,6 +408,10 @@ public sealed class IntegratedRewriteTests
                 return generation;
             });
         }
+        internal SavedRewriteProposal? ReadSavedDraft() =>
+            new SavedRewriteProposalStore(root, Editor.Project.Id, Session.IdentityScope, Session.IdentityClipId, draft: true)
+                .Load(Editor.Project, DateTimeOffset.UtcNow);
+
         internal RewriteSession OpenSavedProposal()
         {
             var reopened = new RewriteSession(Editor, 8, 26, new(48_000, .01, Enumerable.Repeat(.01f, 10_500).ToArray()), connector);
