@@ -2512,6 +2512,42 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         return session
     }
 
+    @Test func partialUseClosesAndBringsBackTheRemainingPaidPhrase() async throws {
+        let fixture = try await fixture(indices: [3, 10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let script = draftScript()
+        let scope = RewriteScope.clip("c1")
+        let (editor, session) = try await productionSession(fixture, scope: scope, script: script) { project in
+            project.edits.clips = [ClipRange(id: "c1", startWordId: "w0", endWordId: "w19")]
+            project.transcript?.words[3].text = "third"
+            project.transcript?.words[10].text = "tenth"
+        }
+        defer { editor.close() }
+        let plan = try await makeTakes(session)
+        try #require(plan.phrases.count == 2)
+        let receipt = try #require(plan.phrases[1].takes.first?.row.receipt)
+        plan.leaveOut(phrase: plan.phrases[1].id)
+        _ = plan.chooseVideo(.source, phrase: plan.phrases[0].id)
+        session.showProposal()
+        let use = try #require(session.task.footer.primary)
+        try #require(use.id == "useTakes")
+        use.perform()
+        await session.takesTask?.value
+
+        #expect(editor.openRewrite == nil && editor.project.voiceLab.segments.count == 1)
+        let notice = try #require(editor.unappliedRewriteNotices.first)
+        #expect(notice.text == "Claude's rewrite of clip 1 wasn't applied.")
+        let sends = await script.requests.count
+        let providerRequests = ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa, $0.gets] }
+        notice.bringBack.perform()
+        await editor.rewriteOpenTask?.value
+        let reopened = try #require(editor.openRewrite)
+        #expect(reopened.changes.map(\.hunk.newTokens) == [["fresh"]])
+        #expect(reopened.restoredProposal?.patchRequests == [receipt.requestID.uuidString.lowercased()])
+        #expect(reopened.restoredPendingTakes == 1)
+        #expect(await script.requests.count == sends)
+        #expect(ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa, $0.gets] } == providerRequests)
+    }
+
     private func draftScript() -> ScopeStub {
         ScopeStub(id: .claudeCode, authMethod: "claude.ai") { lines in
             lines.map { line in

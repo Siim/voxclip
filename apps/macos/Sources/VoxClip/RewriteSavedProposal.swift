@@ -264,8 +264,21 @@ extension RewriteSession {
     }
 
     @discardableResult func persistDraft(_ found: [RewriteChange], proposal: TranscriptProposal? = nil,
-                                         in finishedProject: Project? = nil, omitting applied: Set<Int> = []) -> RewriteSavedProposal? {
-        guard let url = draftProposalURL, let record = draftSnapshot(found, proposal: proposal, in: finishedProject, omitting: applied) else { return nil }
+                                         in finishedProject: Project? = nil, omitting applied: Set<Int> = [],
+                                         retaining takes: [VoiceLabTakeRow] = []) -> RewriteSavedProposal? {
+        guard let url = draftProposalURL,
+              var record = draftSnapshot(found, proposal: proposal, in: finishedProject, omitting: applied) else { return nil }
+        if !takes.isEmpty {
+            record.patchRequests = Set(takes.compactMap { $0.receipt?.requestID.uuidString.lowercased() }).sorted()
+            record.patchTakes = record.patchRequests.count
+            record.voiceRecordID = generation?.selectedVoiceID
+            let accepted = takes.reduce(into: [UUID: Decimal]()) { costs, take in
+                for quote in take.quote?.providerQuotes ?? [] where take.acceptedRequestIDs.contains(quote.requestID) {
+                    costs[quote.requestID] = quote.estimate.usd
+                }
+            }
+            record.patchUSD = accepted.values.reduce(0, +)
+        }
         do {
             let data = try RewriteSavedProposalStore.encode(record)
             try RewriteSavedProposalStore.write(data, to: url)

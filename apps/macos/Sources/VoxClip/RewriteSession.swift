@@ -1351,6 +1351,9 @@ struct RewriteChange: Equatable, Sendable {
                 let used = takePlan.phrases.filter { $0.selected?.row.selectable == true }
                 let usedOrdinals = Set(takePlan.phrases.filter { made.phraseIDs.contains($0.id) }.flatMap(\.indices)
                     .compactMap { takePlanOrdinals.indices.contains($0) ? takePlanOrdinals[$0] : nil })
+                let unusedTakes = takePlan.phrases.filter { !made.phraseIDs.contains($0.id) }.flatMap { phrase in
+                    phrase.takes.filter { $0.source == .clonedVoice && $0.row.receipt != nil }.map(\.row)
+                }
                 let first = (pendingFree.compactMap(\.span.first) + made.segments.compactMap(\.replace.firstWordId))
                     .min { (editor.index($0) ?? 0) < (editor.index($1) ?? 0) }
                 let finish = RewriteFinishUndo(self, review: .takes)
@@ -1368,7 +1371,7 @@ struct RewriteChange: Equatable, Sendable {
                     for index in remaining.changes.indices where remaining.changes[index].isFree {
                         if remaining.changes[index].state == .pending { remaining.changes[index].state = .kept }
                     }
-                    persistDraft(changes, proposal: remaining, in: editor.project, omitting: usedOrdinals)
+                    persistDraft(changes, proposal: remaining, in: editor.project, omitting: usedOrdinals, retaining: unusedTakes)
                 } else {
                     forgetDraft()
                 }
