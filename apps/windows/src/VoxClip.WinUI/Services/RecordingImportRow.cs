@@ -32,6 +32,7 @@ internal static class RecordingImportRow
                 } };
             }
         }
+        else if (project.Transcript is null) project = project with { NeedsFirstTranscription = true };
         string revision;
         try { revision = await projects.SaveWithRevisionAsync(project, path, ct).ConfigureAwait(false); }
         catch (UnauthorizedAccessException)

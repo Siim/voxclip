@@ -419,6 +419,8 @@ On Mac and Windows, the first confirmed transcript of a newly imported video add
 
 Choosing Claude does it all after transcription also accepts any pending retake review before starting Find Clips.
 
+Folder imports saved without a transcript carry `extensions["voxclip.first-transcription"]`. The first successfully committed transcript clears that marker and runs the same retake pass, including after opening a Copy Only project. A cancelled or failed attempt does not consume it.
+
 Folder imports save the cuts and the pending review with each confirmed transcript, even if the recording is never opened. Reopening restores Keep/Undo from `extensions["voxclip.spoken-retakes"]` (`commandCount` and `cutWordIds`) without scanning again. The first editor to open that exact saved revision in the import session also offers the grouped standard Undo; that history does not survive reopening. Keep or review Undo clears the saved receipt. On Mac, a combined project uses each recording's final word IDs even when the primary recording changes.
 
 On Mac, Finder cannot open a recording or combined project while the folder importer is writing it. If Finder read an earlier revision before the combined project was finalized, VoxClip keeps the current editor open and asks to open the saved version again. The stale open does not consume the grouped Undo.

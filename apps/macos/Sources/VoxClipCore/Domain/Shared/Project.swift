@@ -1023,13 +1023,23 @@ public struct Project: Codable, Sendable, Equatable {
             return .init(commandCount: commandCount, cutWordIds: Set(cutWordIds))
         }
         set {
-            let key = "voxclip.spoken-retakes"
-            if let newValue {
-                extensions = extensions ?? [:]
-                extensions?[key] = .object(["commandCount": .number(Double(newValue.commandCount)),
-                                            "cutWordIds": .array(newValue.cutWordIds.sorted().map(JSONValue.string))])
-            } else if extensions?.removeValue(forKey: key) != nil, extensions?.isEmpty == true { extensions = nil }
+            setExtension("voxclip.spoken-retakes", to: newValue.map {
+                .object(["commandCount": .number(Double($0.commandCount)),
+                         "cutWordIds": .array($0.cutWordIds.sorted().map(JSONValue.string))])
+            })
         }
+    }
+
+    public var needsFirstTranscription: Bool {
+        get { extensions?["voxclip.first-transcription"] == .bool(true) }
+        set { setExtension("voxclip.first-transcription", to: newValue ? .bool(true) : nil) }
+    }
+
+    private mutating func setExtension(_ key: String, to value: JSONValue?) {
+        if let value {
+            if extensions == nil { extensions = [:] }
+            extensions?[key] = value
+        } else if extensions?.removeValue(forKey: key) != nil, extensions?.isEmpty == true { extensions = nil }
     }
 
     /// Creates an explicit value without I/O or generated identifiers.

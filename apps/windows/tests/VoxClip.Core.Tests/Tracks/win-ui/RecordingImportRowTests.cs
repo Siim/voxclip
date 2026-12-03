@@ -108,6 +108,28 @@ public sealed class RecordingImportRowTests : IDisposable
     }
 
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CopyOnlyFolderImportReviewsItsFirstTranscriptOnce(bool hasSessionImport)
+    {
+        var (project, transcript, path) = await CreateRetakeImportAsync("copy-only");
+        var saved = await RecordingImportRow.SaveNewAsync(project, null, null, path, root, projects, Ct);
+        var loaded = (await new ProjectStore().LoadAsync(saved.Path, Ct)).Project;
+        Assert.True(loaded.NeedsFirstTranscription);
+        var editor = new EditorViewModel(loaded, newVideoImport: hasSessionImport);
+
+        editor.SetTranscript(transcript);
+
+        Assert.False(editor.Project.NeedsFirstTranscription);
+        Assert.True(editor.ShowsSpokenRetakeReview);
+        Assert.Equal(["word1", "word2", "word3", "word4", "word5"], editor.Project.Edits.CutWordIds);
+        editor.UndoSpokenRetakes();
+        editor.SetTranscript(transcript with { Words = transcript.Words.Select(word => word.Id == "word0" ? word with { Text = "Second take." } : word).ToArray() });
+        Assert.False(editor.ShowsSpokenRetakeReview);
+        Assert.Empty(editor.Project.Edits.CutWordIds);
+    }
+
+    [Theory]
     [InlineData("project")]
     [InlineData("source")]
     [InlineData("transcript")]
@@ -226,6 +248,12 @@ public sealed class RecordingImportRowTests : IDisposable
 
     private async Task<RecordingImportRow.SavedImport> SaveRetakeImportAsync(string name)
     {
+        var (project, transcript, path) = await CreateRetakeImportAsync(name);
+        return await RecordingImportRow.SaveNewAsync(project, transcript, null, path, root, projects, Ct);
+    }
+
+    private async Task<(Project Project, Transcript Transcript, string Path)> CreateRetakeImportAsync(string name)
+    {
         var sourcePath = Path.Combine(root, name + ".mp4");
         await File.WriteAllTextAsync(sourcePath, name, Ct);
         var contentKey = await projects.ComputeContentKeyAsync(sourcePath, null, Ct);
@@ -235,7 +263,7 @@ public sealed class RecordingImportRowTests : IDisposable
         string[] text = ["Intro.", "discarded", "cobalt", "lanterns", "Cut", "this.", "cobalt", "lanterns", "kept."];
         var transcript = template.Transcript! with { Words = text.Select((word, index) => new TimedWord($"word{index}", word, WordKind.Word,
             index + 1, index + 1.4, null, null, null, null, TimingSource.Native)).ToArray(), DurationSeconds = 30 };
-        return await RecordingImportRow.SaveNewAsync(project, transcript, null, Path.ChangeExtension(sourcePath, ".voxclip"), root, projects, Ct);
+        return (project, transcript, Path.ChangeExtension(sourcePath, ".voxclip"));
     }
 
     private async Task SaveProjectAsync(string path, MediaReference source)

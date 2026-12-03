@@ -401,13 +401,22 @@ private actor CardPreviewTranscriber: Transcriber {
         #expect(importer.moment(clip, recording: row, model: model)?.text == "\(words[0].text) \(words[2].text)")
     }
 
-    @Test func localFolderRetakesWaitForConfirmationAndDoNotRepeat() async throws {
+    @Test(arguments: [false, true])
+    func localFolderRetakesWaitForConfirmationAndDoNotRepeat(_ openInWorkspace: Bool) async throws {
         let (app, importer, _) = try await openThreeRecordings(connector: false, withRetakes: true)
         defer { cleanUp(app, importer) }
         #expect(app.set(ClipsMode.key, .string(ClipsMode.pick.rawValue)))
         importer.start(app, copyOnly: true)
         try await waitUntil { !importer.running }
-        let model = try #require(importer.rows.compactMap(\.model).first { ProjectClock.label($0.project.media.source) == "0010" })
+        let row = try #require(importer.rows.first { $0.model.map { ProjectClock.label($0.project.media.source) == "0010" } == true })
+        let shell = WorkspaceShell(app: app, cardImport: importer)
+        defer { shell.editor?.close() }
+        if openInWorkspace {
+            let url = try #require(row.url)
+            importer.dismiss()
+            await shell.attachForTesting(try nativeDocument(at: url), preview: DemoPreviewEngine())
+        }
+        let model = try #require(openInWorkspace ? shell.editor : row.model)
         let transcript = try #require(RecordingTranscriptCache.read(model.project.media.source.contentKey, cache: app.locations.cache))
         let local = model.transcription
         local.readinessOverride = { _ in .ready }
@@ -415,14 +424,19 @@ private actor CardPreviewTranscriber: Transcriber {
         try #require(await local.startLocalForRecordingFolder())
         await model.workTask?.value
         #expect(model.project.transcript == nil && model.project.edits.cutWordIds.isEmpty)
+        #expect(model.project.needsFirstTranscription)
         local.runOverride = { _ in transcript }
         try #require(await local.startLocalForRecordingFolder())
         await model.workTask?.value
         #expect(model.project.transcript == transcript)
+        #expect(!model.project.needsFirstTranscription)
         #expect(model.project.edits.cutWordIds == ["w22", "w23"])
         #expect(model.spokenRetakeReview?.commandCount == 1)
         model.undoSpokenRetakes()
-        model.replaceTranscript(transcript)
+        var repeatTranscript = transcript
+        repeatTranscript.words[0].text = "Second take."
+        model.replaceTranscript(repeatTranscript)
+        #expect(model.project.transcript == repeatTranscript)
         #expect(model.project.edits.cutWordIds.isEmpty && model.spokenRetakeReview == nil)
     }
 

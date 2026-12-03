@@ -151,7 +151,7 @@ public sealed partial class EditorViewModel : ObservableObject
         this.project = project;
         if (project.PendingSpokenRetakes is { } receipt)
             spokenRetakeReview = (receipt.CommandCount, receipt.CutWordIds.ToHashSet(StringComparer.Ordinal));
-        awaitsImportedRetakes = newVideoImport;
+        awaitsImportedRetakes = (newVideoImport || project.NeedsFirstTranscription) && project.Transcript is null;
         savedProject = project;
         savedJson = DirtyIdentity(project);
         this.reduce = reduce ?? EditingEngine.Reduce;
@@ -860,6 +860,7 @@ public sealed partial class EditorViewModel : ObservableObject
             project = EditingEngine.ApplyToProject(project, state);
         }
         else project = ProjectStore.ReplaceTranscript(project, value);
+        if (project.NeedsFirstTranscription) project = project with { NeedsFirstTranscription = false };
         undo.Clear(); redo.Clear(); seriesLookHistory = null; selectionAnchor = -1; selectionEnd = -1; DropExactRange();
         InitializeState();
         SetSpokenRetakeReview(null);

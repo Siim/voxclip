@@ -387,6 +387,7 @@ private extension URL {
                 recording.localMedia = local
                 let document = try await importedDocument(local, app: app)
                 var project = try ContextDemoProject.upgradeToV4(document.project)
+                project.needsFirstTranscription = project.transcript == nil
                 project.title = VoxClipDocument.defaultTitle(file.url.deletingPathExtension().lastPathComponent)
                 project.media.source.durationSeconds = file.originalMedia.durationSeconds
                 project.media.source.video = file.originalMedia.video

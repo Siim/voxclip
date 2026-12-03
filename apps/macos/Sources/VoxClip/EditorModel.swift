@@ -820,7 +820,8 @@ struct EditorRenderSnapshot {
         document.beginVoiceLabActivity(paidRoot: app.locations.root.appendingPathComponent("VoiceLab"))
         self.document = document
         self.app = app
-        awaitsImportedRetakes = document.importClock != nil && document.project.transcript == nil && !document.isVersion
+        awaitsImportedRetakes = (document.importClock != nil || document.project.needsFirstTranscription)
+            && document.project.transcript == nil && !document.isVersion
         spokenRetakeReview = document.isVersion ? nil : document.project.pendingSpokenRetakes
         self.exporter = exporter ?? ExportQueue(exporter: AVExporter(cleanupRegistry: app.locations.root.appendingPathComponent("Scratch", isDirectory: true)))
         mediaResolved = document.demo
@@ -1293,6 +1294,7 @@ struct EditorRenderSnapshot {
             }
         }
         var changed = newProject
+        if restoringSnapshot { changed.needsFirstTranscription = project.needsFirstTranscription }
         dropRestoredSpokenRetakeCuts(keeping: changed.edits.cutWordIds)
         changed.pendingSpokenRetakes = spokenRetakeReview
         if !restoringSnapshot {

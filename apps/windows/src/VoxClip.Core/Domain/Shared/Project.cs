@@ -30,15 +30,25 @@ public sealed record Project(string Format, int SchemaVersion, string Id, DateTi
             }
             catch (JsonException) { return null; }
         }
-        init
-        {
-            const string key = "voxclip.spoken-retakes";
-            if (value is null && Extensions?.ContainsKey(key) != true) return;
-            var extensions = new Dictionary<string, JsonElement>(Extensions ?? new Dictionary<string, JsonElement>(), StringComparer.Ordinal);
-            if (value is null) extensions.Remove(key);
-            else extensions[key] = JsonSerializer.SerializeToElement(value, ProjectJsonContext.Default.SpokenRetakeReceipt);
-            Extensions = extensions.Count == 0 ? null : extensions;
-        }
+        init => Extensions = WithProjectExtension("voxclip.spoken-retakes", value is null ? null :
+            JsonSerializer.SerializeToElement(value, ProjectJsonContext.Default.SpokenRetakeReceipt));
+    }
+
+    /// <summary>A copied recording still eligible for retake detection on its first transcript.</summary>
+    [JsonIgnore]
+    public bool NeedsFirstTranscription
+    {
+        get => Extensions?.TryGetValue("voxclip.first-transcription", out var value) == true && value.ValueKind == JsonValueKind.True;
+        init => Extensions = WithProjectExtension("voxclip.first-transcription", value ? JsonElement.Parse("true") : null);
+    }
+
+    private IReadOnlyDictionary<string, JsonElement>? WithProjectExtension(string key, JsonElement? value)
+    {
+        if (value is null && Extensions?.ContainsKey(key) != true) return Extensions;
+        Dictionary<string, JsonElement> extensions = Extensions is null ? new(StringComparer.Ordinal) : new(Extensions, StringComparer.Ordinal);
+        if (value is { } entry) extensions[key] = entry;
+        else extensions.Remove(key);
+        return extensions.Count == 0 ? null : extensions;
     }
     /// <summary>Optional project title, absent rather than null; project schema.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
