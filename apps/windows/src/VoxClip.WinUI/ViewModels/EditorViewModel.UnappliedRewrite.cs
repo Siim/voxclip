@@ -1,0 +1,76 @@
+using System.Globalization;
+using VoxClip.Core.Domain.VoiceLab;
+using VoxClip.Core.Services.VoiceLab;
+
+namespace VoxClip.App.ViewModels;
+
+internal sealed record UnappliedRewriteNotice(string Key, RewriteScope Scope, string? ClipId, string Text);
+
+public sealed partial class EditorViewModel
+{
+    internal const string BringBackClipRewriteLabel = "Bring back Claude's last rewrite (not applied)";
+
+    internal IReadOnlyList<UnappliedRewriteNotice> UnappliedRewrites => cutEdgePaidRoot is not { } root ? [] :
+        SavedRewriteProposalStore.UnappliedScopes(root, Project.Id, DateTimeOffset.UtcNow)
+            .Except(openRewrites.Where(session => session.IsOpen).Select(session =>
+                SavedRewriteProposalStore.ScopeKey(session.IdentityScope, session.IdentityClipId)), StringComparer.Ordinal)
+            .Select(UnappliedRewrite).OfType<UnappliedRewriteNotice>().ToArray();
+
+    internal UnappliedRewriteNotice? UnappliedClipRewrite(string clipId) =>
+        UnappliedRewrites.FirstOrDefault(notice => notice.Scope.ClipId == clipId);
+
+    internal string? BringBackRewriteReason(UnappliedRewriteNotice notice) => IsReadOnly ? "This project is read-only."
+        : Busy || IsLeaving ? "Wait for the current work to finish."
+        : paidRewrites.Count > 0 ? "Close the open Rewrite and keep its takes first."
+        : notice.ClipId is { } clipId ? ClipRowRewriteReason(clipId) : RecordingVoiceReason(wholeScope: notice.Scope.First is null);
+
+    internal bool BringBackRewrite(UnappliedRewriteNotice notice)
+    {
+        if (BringBackRewriteReason(notice) is not null || !UnappliedRewrites.Contains(notice)) return false;
+        if (!SetScope(notice.ClipId) && Project.Edits.ActiveClipId != notice.ClipId) return false;
+        if (notice.Scope.First is { } first && notice.Scope.Last is { } last) SetSelectionIndices(first, last);
+        else ClearSelection();
+        return true;
+    }
+
+    internal bool DiscardRewrite(UnappliedRewriteNotice notice)
+    {
+        if (cutEdgePaidRoot is not { } root || IsReadOnly || Busy || IsLeaving || !UnappliedRewrites.Contains(notice)) return false;
+        try
+        {
+            new SavedRewriteProposalStore(root, Project.Id, notice.Scope, notice.ClipId, draft: true).Remove();
+            new SavedRewriteProposalStore(root, Project.Id, notice.Scope, notice.ClipId).Remove();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Notice = "Couldn't discard the saved rewrite.";
+            Announce(Notice);
+            return false;
+        }
+        savedPaidScopesMemo = null;
+        CutEdgeInputsChanged();
+        OnPropertyChanged(nameof(UnappliedRewrites));
+        return true;
+    }
+
+    private UnappliedRewriteNotice? UnappliedRewrite(string key)
+    {
+        const string clipPrefix = "clip:";
+        const string selectionPrefix = "selection:";
+        if (key == "full") return new(key, RewriteScope.FullTake, null, "Claude's rewrite of the full take wasn't applied.");
+        if (key.StartsWith(clipPrefix, StringComparison.Ordinal))
+        {
+            var clipId = key[clipPrefix.Length..];
+            return Clips.FirstOrDefault(clip => clip.Id == clipId) is { } clip
+                ? new(key, RewriteScope.Clip(clipId), clipId, $"Claude's rewrite of clip {clip.Number} wasn't applied.") : null;
+        }
+        if (!key.StartsWith(selectionPrefix, StringComparison.Ordinal)) return null;
+        var selection = key[selectionPrefix.Length..].Split(':', 2);
+        var bounds = selection[0].Split('-', 2);
+        if (selection.Length != 2 || bounds.Length != 2 || !int.TryParse(bounds[0], NumberStyles.None, CultureInfo.InvariantCulture, out var first) ||
+            !int.TryParse(bounds[1], NumberStyles.None, CultureInfo.InvariantCulture, out var last) || last < first || last >= Words.Count) return null;
+        var enclosingClip = selection[1].Length > 0 ? selection[1] : null;
+        if (enclosingClip is not null && !Clips.Any(clip => clip.Id == enclosingClip)) return null;
+        return new(key, RewriteScope.Selection(first, last), enclosingClip, "Claude's rewrite of these words wasn't applied.");
+    }
+}

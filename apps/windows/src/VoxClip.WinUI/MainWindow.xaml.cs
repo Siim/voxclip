@@ -792,7 +792,17 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             menu.Items.Insert(menu.Items.IndexOf(tones) + 1, action);
         }
         tones.Items.Clear();
-        if (editor?.ViewModel is not { ShowsToneStrip: true } model || !RowEdits(id)) { tones.IsEnabled = false; return; }
+        if (editor is not { ViewModel: var model } activePage || !RowEdits(id)) { tones.IsEnabled = false; return; }
+        if (model.UnappliedClipRewrite(id) is { } notice)
+        {
+            var reason = model.BringBackRewriteReason(notice);
+            var bringBack = new MenuFlyoutItem { Text = EditorViewModel.BringBackClipRewriteLabel, IsEnabled = reason is null };
+            AutomationProperties.SetHelpText(bringBack, reason ?? "");
+            ToolTipService.SetToolTip(bringBack, reason);
+            bringBack.Click += (_, _) => { ShowScope(id); activePage.OpenUnappliedRewrite(notice); };
+            tones.Items.Add(bringBack);
+        }
+        if (!model.ShowsToneStrip) { tones.IsEnabled = tones.Items.Count > 0; return; }
         tones.IsEnabled = true;
         foreach (var item in model.RewriteStripItems)
         {

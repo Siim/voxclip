@@ -6,12 +6,105 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.VoiceLab;
+using VoxClip.Media.VoiceLab;
 using Xunit;
 
 namespace VoxClip.Core.Tests.Tracks.WinUi;
 
 public sealed class RewritePanelTests
 {
+    [Theory]
+    [InlineData("Close")]
+    [InlineData("Escape")]
+    [InlineData("Menu")]
+    public async Task BringingBackAnUnappliedRewriteRestoresItWithoutSending(string action)
+    {
+        using var draft = new DraftFixture();
+        var scope = draft.MakeClip();
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        using (var session = draft.Open(scope))
+        {
+            Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+            Assert.Empty(draft.Editor.UnappliedRewrites);
+            Assert.True(session.RequestClose());
+        }
+        var notice = Assert.Single(draft.Editor.UnappliedRewrites);
+        Assert.Equal("Claude's rewrite of clip 1 wasn't applied.", notice.Text);
+        if (action == "Menu")
+        {
+            Assert.Equal("Bring back Claude's last rewrite (not applied)", EditorViewModel.BringBackClipRewriteLabel);
+            Assert.Equal(notice, draft.Editor.UnappliedClipRewrite(scope.ClipId!));
+        }
+        Assert.True(draft.Editor.BringBackRewrite(notice));
+        using var reopened = draft.Open(notice.Scope);
+        Assert.Contains("clearer words", reopened.NewWords);
+        Assert.Equal(1, reopened.TextFixCount);
+        Assert.Empty(draft.Editor.UnappliedRewrites);
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiscardingAnUnappliedRewriteSendsAgainButKeepsPaidAudio(bool paid)
+    {
+        using var draft = new DraftFixture();
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        string? path = null;
+        using (var session = draft.Open())
+        {
+            Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+            if (paid)
+            {
+                var request = Guid.NewGuid();
+                var asset = VoiceLabAssetStore.Write(new byte[48000], 24000, draft.Editor.Project.Id, request.ToString("D"),
+                    draft.Root, DateTimeOffset.UtcNow, CancellationToken.None);
+                path = Path.Combine(draft.Root, asset.File);
+                session.PaidTakeSaved(request, "voice", 0.04m);
+            }
+        }
+        var audio = path is null ? null : File.ReadAllBytes(path);
+        Assert.True(draft.Editor.DiscardRewrite(Assert.Single(draft.Editor.UnappliedRewrites)));
+        Assert.Empty(draft.Editor.UnappliedRewrites);
+        using var reopened = draft.Open();
+        Assert.False(reopened.HasRestoredProposal);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(reopened), reopened.Problem);
+        Assert.Equal(2, draft.Connector.Requests.Count);
+        if (path is not null) Assert.Equal(audio, File.ReadAllBytes(path));
+    }
+
+    [Theory]
+    [InlineData("clip", "clip 1")]
+    [InlineData("full", "the full take")]
+    [InlineData("selection", "these words")]
+    public async Task ReopeningTheProjectShowsTheUnappliedRewrite(string kind, string label)
+    {
+        using var draft = new DraftFixture();
+        var scope = kind switch { "clip" => draft.MakeClip(), "full" => RewriteScope.FullTake, _ => null };
+        var first = kind == "full" ? 0 : 10;
+        var last = kind == "full" ? draft.Editor.Words.Count - 1 : 14;
+        if (kind == "full")
+        {
+            var line = ScopeRewritePlan.Make(draft.Editor.Project, RewriteScope.FullTake, "Fix mistakes", "en", Envelope()).Lines[0];
+            var replacement = string.Join(" ", line.Items.Select((word, index) => index == 2 ? "clearer words" : word.Text));
+            draft.Connector.Edits = new(new JsonObject { ["line"] = line.Label, ["text"] = replacement, ["reason"] = "Clearer" });
+        }
+        using (var session = draft.Open(scope))
+            Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        var reopened = new EditorViewModel(draft.Editor.Project);
+        reopened.SetCutEdgePaidRoot(draft.Root);
+        var notice = Assert.Single(reopened.UnappliedRewrites);
+        Assert.Equal($"Claude's rewrite of {label} wasn't applied.", notice.Text);
+        Assert.True(reopened.BringBackRewrite(notice));
+        Assert.Equal(kind == "selection", reopened.HasSelection);
+        if (reopened.HasSelection) Assert.Equal((10, 14), (reopened.SelectionStart, reopened.SelectionEnd));
+        using var restored = new RewriteSession(reopened, first, last, Envelope(), null, scope: scope);
+        Assert.True(restored.ConfigureSavedProposal(draft.Root));
+        Assert.Contains("clearer words", restored.NewWords);
+        Assert.Single(draft.Connector.Requests);
+    }
+
     [Theory]
     [InlineData("close", false)]
     [InlineData("AI change", false)]
@@ -375,9 +468,20 @@ public sealed class RewritePanelTests
         internal RecordingConnector Connector { get; } = new() { Rewrite = reply, Pending = pending, IgnoreCancellation = true };
         internal bool ConnectorCurrent { get; set; } = true;
 
+        internal RewriteScope MakeClip()
+        {
+            Editor.Select(10);
+            Editor.Select(14, extend: true);
+            var scope = RewriteScope.Clip(Editor.MakeClip()!);
+            var line = ScopeRewritePlan.Make(Editor.Project, scope, "Fix mistakes", "en", Envelope()).Lines[0];
+            Connector.Edits = new(new JsonObject { ["line"] = line.Label, ["text"] = Connector.Rewrite, ["reason"] = "Clearer" });
+            return scope;
+        }
+
         internal RewriteSession Open(RewriteScope? scope = null, int last = 14)
         {
-            var session = new RewriteSession(Editor, 10, last, Envelope(), new(Connector, "chosen", "Claude", "local", ""),
+            var full = scope == RewriteScope.FullTake;
+            var session = new RewriteSession(Editor, full ? 0 : 10, full ? Editor.Words.Count - 1 : last, Envelope(), new(Connector, "chosen", "Claude", "local", ""),
                 connectorIsCurrent: () => ConnectorCurrent, scope: scope);
             session.ConfigureSavedProposal(root.FullName);
             return session;

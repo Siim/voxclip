@@ -108,6 +108,7 @@
                     <InfoBar.ActionButton><HyperlinkButton x:Name="LocateMedia" Content="Locate…" Click="LocateClicked" Visibility="Collapsed"/></InfoBar.ActionButton>
                 </InfoBar>
                 <StackPanel Grid.Row="1">
+                    <StackPanel x:Name="UnappliedRewrites" Spacing="4" Margin="12,4" Visibility="Collapsed"/>
                     <Button x:Name="TranscriptReloadPreview" Content="Reload Preview" Click="ReloadPreviewClicked" Visibility="Collapsed"
                         Margin="12,4" AutomationProperties.AutomationId="Transcript.ReloadPreview"/>
                     <StackPanel x:Name="SelectorBar" Spacing="4" Margin="12,4" AllowDrop="True"

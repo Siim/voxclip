@@ -52,8 +52,10 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
         Converters = { new JsonStringEnumConverter<VoiceLabDiffHunkKind>(JsonNamingPolicy.CamelCase, allowIntegerValues: false) },
     });
     private string? lastShape;
-    private string Scope => scope.ClipId is { } clip ? "clip:" + clip : scope.First is { } first && scope.Last is { } last
-        ? FormattableString.Invariant($"selection:{first}-{last}:{enclosingClipId}") : "full";
+    private string Scope => ScopeKey(scope, enclosingClipId);
+    /// <summary>The stable key of a saved Rewrite scope.</summary>
+    public static string ScopeKey(RewriteScope scope, string? enclosingClipId) => scope.ClipId is { } clip ? "clip:" + clip
+        : scope.First is { } first && scope.Last is { } last ? FormattableString.Invariant($"selection:{first}-{last}:{enclosingClipId}") : "full";
     private const string DraftSuffix = ".draft";
     private string? PathFor => ValidId(projectId) ? Path.Combine(paidRoot, projectId, Folder, Hash(Scope) + (draft ? DraftSuffix : ".json")) : null;
 
@@ -163,7 +165,29 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
         return scopes;
     }
 
-    private static SavedRewriteProposal? Read(string path, DateTimeOffset now)
+    /// <summary>Lists saved unpaid drafts and paid reviews without removing or changing any files.</summary>
+    public static IReadOnlyList<string> UnappliedScopes(string paidRoot, string projectId, DateTimeOffset now)
+    {
+        var scopes = new SortedSet<string>(StringComparer.Ordinal);
+        if (!ValidId(projectId)) return [];
+        var folder = Path.Combine(paidRoot, projectId, Folder);
+        try
+        {
+            if (!Directory.Exists(folder) || Links(folder)) return [];
+            foreach (var path in Directory.EnumerateFiles(folder))
+            {
+                var name = Path.GetFileName(path);
+                var suffix = Path.GetExtension(name);
+                if (suffix is not (DraftSuffix or ".json") || name.StartsWith('.')) continue;
+                if (Read(path, now, removeInvalid: false) is { Scope.Length: > 0 } saved && saved.ProjectId == projectId &&
+                    name == Hash(saved.Scope) + suffix) scopes.Add(saved.Scope);
+            }
+        }
+        catch (Exception error) when (IoFailure(error)) { }
+        return scopes.ToArray();
+    }
+
+    private static SavedRewriteProposal? Read(string path, DateTimeOffset now, bool removeInvalid = true)
     {
         try
         {
@@ -181,7 +205,7 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
                         Hunk.BridgeWordIds: not null, Hunk.AudioTags: not null, Lines: not null, Reasons: not null, State: "pending" or "kept" or "excluded" })) return record;
             }
             catch (JsonException) { }
-            File.Delete(path);
+            if (removeInvalid) File.Delete(path);
         }
         catch (Exception error) when (IoFailure(error)) { }
         return null;

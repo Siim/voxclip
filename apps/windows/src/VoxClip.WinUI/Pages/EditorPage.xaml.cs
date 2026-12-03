@@ -158,6 +158,8 @@ public sealed partial class EditorPage : Page
         };
         ViewModel.PropertyChanged += (_, args) =>
         {
+            if (args.PropertyName is nameof(EditorViewModel.UnappliedRewrites) or nameof(EditorViewModel.Project) or
+                nameof(EditorViewModel.Busy) or nameof(EditorViewModel.IsLeaving) or nameof(EditorViewModel.IsReadOnly)) RefreshUnappliedRewrites();
             if (args.PropertyName == nameof(EditorViewModel.CanExport)) UpdateExport();
             if (args.PropertyName == nameof(EditorViewModel.IsReadOnly)) { UpdateAiTag(); SizeStage(); }
             if (args.PropertyName == nameof(EditorViewModel.Project))
@@ -743,7 +745,7 @@ public sealed partial class EditorPage : Page
     {
         await RunAsync(() => OpenShellJobAsync(ShellJob.Rewrite, ShellAsk.Text), "Rewrite");
     }
-    private async Task OpenRewriteAsync(bool insertion, string? instruction = null, WholeClipIntent? wholeClipIntent = null)
+    private async Task OpenRewriteAsync(bool insertion, string? instruction = null, WholeClipIntent? wholeClipIntent = null, bool restoreOnly = false)
     {
         if (insertion || ViewModel.IsStoryClip || ViewModel.RecordingVoiceReason(wholeScope: wholeClipIntent is not null) is not null ||
             ViewModel.IsReadOnly || ViewModel.Busy || ViewModel.IsLeaving || rightContent is null ||
@@ -781,6 +783,12 @@ public sealed partial class EditorPage : Page
                 (entry is null || App.Services.Get("llm.model." + entry.WireId, entry.DefaultModel) == connector?.Model),
             scope: ViewModel.HasSelection && wholeClipIntent is null ? null : project.Edits.ActiveClipId is { } scopeClip ? RewriteScope.Clip(scopeClip) : RewriteScope.FullTake);
         var restored = !demo && session.ConfigureSavedProposal(Path.Combine(App.Services.Data.Root, "VoiceLab"));
+        if (restoreOnly && !restored)
+        {
+            session.Dispose();
+            Transcript.Announce("Couldn't bring back the saved rewrite.");
+            return;
+        }
         if (entry is not null && (!restored || entry.Cli)) await ProviderCatalog.ProbeAsync(entry, selectedConnector!, lifetime.Token);
         if (!CurrentOpening() || !session.IsOpen) { session.Dispose(); return; }
         rewrite = session;
@@ -788,7 +796,7 @@ public sealed partial class EditorPage : Page
         var prompt = restored && (string.IsNullOrWhiteSpace(instruction) || instruction == ViewModel.RewriteStripItems.FirstOrDefault()?.Instruction)
             ? session.Instruction : instruction ?? "";
         ShowRewriteSession(session, prompt);
-        await session.SetInstructionAsync(prompt);
+        if (!restoreOnly) await session.SetInstructionAsync(prompt);
         if (wholeClipIntent is { } intent && ReferenceEquals(rewrite, session)) rewritePanel?.FocusWholeClip(intent);
     }
     /// <summary>Another Rewrite would replace the open one while it holds paid takes not used or discarded yet (Mac
