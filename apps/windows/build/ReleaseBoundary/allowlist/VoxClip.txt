@@ -3898,7 +3898,6 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private cursor
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private dispatching
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private duration
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private editReason
-member VoxClip.App.ViewModels.AgentChatViewModel :: field private editRevision
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private lastObservedTurn
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private lastRequest
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private localNotice
@@ -3910,13 +3909,14 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private project
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private projectClock
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private purchasing
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private replaceProject
+member VoxClip.App.ViewModels.AgentChatViewModel :: field private saveProposal
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private selectionAttachments
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private sendReason
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private session
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private steps
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private stopRequested
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private transcribing
-member VoxClip.App.ViewModels.AgentChatViewModel :: method internal .ctor(System.Func`1<VoxClip.Core.Domain.Shared.Project>,System.Func`3<VoxClip.Core.Domain.Shared.Project,string,bool>,System.Func`1<string>,System.Func`2<VoxClip.Core.Domain.Editing.AgentOffer,string>,System.Func`3<VoxClip.Core.Domain.Editing.AgentOffer,System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Func`1<int>,System.Func`1<VoxClip.Core.Domain.Editing.AgentSuggestions+Transcription>,System.Func`1<System.Nullable`1<System.ValueTuple`2<System.Decimal,System.Decimal>>>,System.Func`1<string>,System.Func`2<System.Decimal,bool>)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal .ctor(System.Func`1<VoxClip.Core.Domain.Shared.Project>,System.Func`3<VoxClip.Core.Domain.Shared.Project,string,bool>,System.Func`1<string>,System.Func`2<VoxClip.Core.Domain.Editing.AgentOffer,string>,System.Func`3<VoxClip.Core.Domain.Editing.AgentOffer,System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Func`1<int>,System.Func`1<VoxClip.Core.Domain.Editing.AgentSuggestions+Transcription>,System.Func`1<System.Nullable`1<System.ValueTuple`2<System.Decimal,System.Decimal>>>,System.Func`1<string>,System.Func`2<System.Decimal,bool>,System.Func`2<VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Attach(VoxClip.Core.Domain.Editing.AgentContext)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal AttachSelection(System.Collections.Generic.IEnumerable`1<VoxClip.Core.Domain.Editing.AgentContext>,bool)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal AttachSession(VoxClip.Core.Services.LLM.AgentChatSession)
@@ -5194,6 +5194,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal RewriteFinishDr
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RewriteOpened(VoxClip.App.ViewModels.RewriteSession)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RunTimelineSeekAsync(VoxClip.App.ViewModels.TimelineSeek,System.Func`1<System.Threading.Tasks.Task>,System.Func`1<System.Threading.Tasks.Task`1<System.Nullable`1<double>>>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SavableCorrection(string)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal SaveChatProposal(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ScopedProject(VoxClip.Core.Domain.Editing.EditState)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SeekPreviewAsync(System.Func`1<VoxClip.Core.Services.Media.IPreviewEngine>,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<System.Nullable`1<double>>>,System.Func`1<string>,System.Threading.CancellationToken,System.Func`2<VoxClip.Core.Services.Media.IPreviewEngine,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SeekPreviewAsync(double,System.Nullable`1<double>,System.Func`1<VoxClip.Core.Services.Media.IPreviewEngine>,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Domain.Shared.ComposeSnapshot>>,System.Func`1<string>,System.Threading.CancellationToken,System.Func`2<VoxClip.Core.Services.Media.IPreviewEngine,System.Threading.Tasks.Task>)
@@ -5341,6 +5342,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private Clamp(double)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ClaudeModeContinueAsync(bool,System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>>,System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ClipPlay(string,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method private ClipSpan(string)
+member VoxClip.App.ViewModels.EditorViewModel :: method private CommitProject(VoxClip.Core.Domain.Shared.Project,string,bool,bool,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method private CommittingCutEdges(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method private CutEdgeInputsChanged()
 member VoxClip.App.ViewModels.EditorViewModel :: method private DescribeCut(System.Text.Json.JsonElement)

@@ -16,7 +16,8 @@ import VoxClipTestSupport
                              .object(["startWord": .number(9), "endWord": .number(11)])]),
             "reason": .string("Start on the result.")
         ])
-        try await session.perform(.init(tool: "propose_timeline", args: args), run: &run, stale: false)
+        _ = try await session.perform(.init(tool: "propose_timeline", args: args), run: &run,
+                                      expectedProposalInputs: session.project)
         let response = try #require(run.results.last)
         try #require(response[ai: "ok"].aiBool == true)
         let fields = response[ai: "result"]
@@ -42,7 +43,8 @@ import VoxClipTestSupport
                 "reason": .string("Start on the result."), "label": .string(label)
             ])
         }
-        try await session.perform(.init(tool: "propose_timeline", args: .object(["timelines": .array(timelines)])), run: &run, stale: false)
+        _ = try await session.perform(.init(tool: "propose_timeline", args: .object(["timelines": .array(timelines)])),
+                                      run: &run, expectedProposalInputs: session.project)
         let response = try #require(run.results.last)
         try #require(response[ai: "ok"].aiBool == true, "\(response[ai: "result"][ai: "refusal"].aiString ?? "No refusal returned")")
         let fields = response[ai: "result"]

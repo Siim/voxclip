@@ -91,6 +91,89 @@ import VoxClipTestSupport
         }
     }
 
+    @Test(arguments: [nil, 3, 8] as [Int?])
+    func guardsLaterProposalAfterReadingFrames(editedWord: Int?) async throws {
+        func proposal(_ title: String, start: Double, end: Double) -> JSONValue {
+            .object(["tool": .string("propose_timeline"), "args": .object([
+                "newClip": .object(["kind": .string("stretch"), "title": .string(title)]),
+                "parts": .array([.object(["startWord": .number(start), "endWord": .number(end)])]),
+                "reason": .string("Use this part.")
+            ])])
+        }
+        let frames: JSONValue = .object(["tool": .string("read_frames"), "args": .object(["times": .array([.number(0.2)])])])
+        let connector = ScriptedConnector(replies: [reply("Here are the cuts.", calls: [
+            proposal("First cut", start: 0, end: 2), frames, proposal("Second cut", start: 3, end: 7)
+        ])])
+        let shared = try SharedResources.locate()
+        let source = shared.root.appendingPathComponent("fixtures/media/counter-1080p.mp4")
+        var project = try ProjectJSON.decode(FixtureLoader.data("fixtures/story-clips/story-project.voxclip"))
+        project.media.source.absolutePath = source.path
+        project.media.source.sizeBytes = Int64(try #require(try source.resourceValues(forKeys: [.fileSizeKey]).fileSize))
+        project.media.source.contentKey = try JSONProjectStore.contentKey(for: source)
+        let (entered, start) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let session = try AgentChatSession(project: project, shared: shared, connector: connector, model: "fixture",
+            decodeFrames: { _, _ in
+                start.yield(())
+                for await _ in released { break }
+                return []
+            })
+        let sending = Task {
+            defer { start.finish() }
+            await session.send(.init(text: "Make two cuts"))
+        }
+        for await _ in entered {
+            if let editedWord {
+                var updated = session.project
+                updated.transcript?.words[editedWord].text = "edited outside chat"
+                session.updateProject(updated)
+            }
+            release.yield(())
+            break
+        }
+        await sending.value
+
+        let steps = try #require(session.project.agentThread?.turns.last?.steps)
+        try #require(steps.count == 3)
+        #expect(steps[0].ok, "\(steps[0].digest)")
+        #expect(steps[1].ok, "\(steps[1].digest)")
+        #expect(session.project.edits.clips.contains { $0.title == "First cut" })
+        #expect(steps[2].ok == (editedWord == nil), "\(steps[2].digest)")
+        #expect(session.project.edits.clips.contains { $0.title == "Second cut" } == (editedWord == nil))
+        if let editedWord {
+            #expect(steps[2].digest.contains("stale: the words changed"))
+            #expect(session.project.transcript?.words[editedWord].text == "edited outside chat")
+        }
+    }
+
+    @Test func appliesBothProposalsWhenTheFirstSaveNormalizesEdits() async throws {
+        func proposal(_ title: String, start: Double, end: Double) -> JSONValue {
+            .object(["tool": .string("propose_timeline"), "args": .object([
+                "newClip": .object(["kind": .string("stretch"), "title": .string(title)]),
+                "parts": .array([.object(["startWord": .number(start), "endWord": .number(end)])]),
+                "reason": .string("Use this part.")
+            ])])
+        }
+        let connector = ScriptedConnector(replies: [reply("Here are two clips.", calls: [
+            proposal("First clip", start: 0, end: 2), proposal("Second clip", start: 3, end: 7)
+        ])])
+        let session = try session(connector)
+        let word = try #require(session.project.transcript?.words.last)
+        var normalized = false
+        session.saveProposal = { candidate in
+            guard !normalized else { return candidate }
+            var saved = candidate
+            saved.edits.corrections[word.id] = "Normalized"
+            normalized = true
+            return saved
+        }
+
+        await session.send(.init(text: "Make two clips"))
+
+        #expect(session.project.edits.corrections[word.id] == "Normalized")
+        #expect(session.project.edits.clips.contains(where: { $0.title == "Second clip" }))
+    }
+
     @Test func revisesFivePartOpeningOnTheSamePendingClip() async throws {
         func parts(_ starts: [Int]) -> JSONValue {
             .array(starts.map { .object(["startWord": .number(Double($0)), "endWord": .number(Double($0))]) })

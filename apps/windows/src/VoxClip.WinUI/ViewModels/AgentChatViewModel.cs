@@ -41,6 +41,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 {
     private readonly Func<Project> project;
     private readonly Func<Project, string, bool> replaceProject;
+    private readonly Func<Project, Project?> saveProposal;
     private readonly Func<string?> editReason;
     private readonly Func<string?> sendReason;
     private readonly Func<AgentOffer, string?> offerReason;
@@ -50,7 +51,6 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private readonly Func<(decimal Left, decimal Cap)?> cap;
     private readonly Func<decimal, bool>? approveTopUp;
     private AgentChatSession? session;
-    private long editRevision;
     private Project? presentedProject;
     private AgentRequest? lastRequest;
     private AgentChatNotice? localNotice;
@@ -62,10 +62,12 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Func<string?>? editReason = null, Func<AgentOffer, string?>? offerReason = null,
         Func<AgentOffer, CancellationToken, Task>? openOffer = null, Func<int>? duration = null,
         Func<AgentSuggestions.Transcription?>? transcribing = null, Func<(decimal Left, decimal Cap)?>? cap = null,
-        Func<string?>? sendReason = null, Func<decimal, bool>? approveTopUp = null)
+        Func<string?>? sendReason = null, Func<decimal, bool>? approveTopUp = null,
+        Func<Project, Project?>? saveProposal = null)
     {
         this.project = project;
         this.replaceProject = replaceProject;
+        this.saveProposal = saveProposal ?? (next => replaceProject(next, "Chat proposal") ? project() : null);
         this.editReason = editReason ?? (() => null);
         this.sendReason = sendReason ?? this.editReason;
         this.offerReason = offerReason ?? (_ => null);
@@ -102,10 +104,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal void AttachSession(AgentChatSession next)
     {
-        if (session is not null) session.OnChange = null;
+        if (session is not null)
+        {
+            session.OnChange = null;
+            session.SaveProposal = null;
+        }
         session = next;
-        editRevision = next.EditRevision;
         session.UpdateProject(project());
+        session.SaveProposal = saveProposal;
         session.OnChange = SessionChanged;
         announcedStatus = null;
         lastObservedTurn = next.Project.AgentThread?.Turns.LastOrDefault()?.Id;
@@ -135,9 +141,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (current.Status is Status.Stopped) stopRequested = false;
         if (!ReferenceEquals(next, project()))
         {
-            var incomingEdit = editRevision != current.EditRevision;
-            editRevision = current.EditRevision;
-            replaceProject(next, incomingEdit ? "Chat proposal" : "Chat update");
+            replaceProject(next, "Chat update");
             current.UpdateProject(project());
         }
         Refresh();

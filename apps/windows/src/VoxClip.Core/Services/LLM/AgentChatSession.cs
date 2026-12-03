@@ -28,11 +28,11 @@ public sealed partial class AgentChatSession
     public sealed record Context(string? ClipId = null, double? Playhead = null, IReadOnlyList<AgentContext>? Selection = null, decimal? CapLeft = null);
 
     public ClipProject Project { get; private set; }
-    public long EditRevision { get; private set; }
     public SessionStatus Status { get; private set; } = new SessionStatus.Idle();
     public IReadOnlyList<string> Next { get; private set; } = [];
     public Context LiveContext { get; set; }
     public Action? OnChange { get; set; }
+    public Func<ClipProject, ClipProject?>? SaveProposal { get; set; }
 
     private readonly string sharedRoot;
     private readonly ILlmConnector connector;
@@ -208,7 +208,7 @@ public sealed partial class AgentChatSession
                 foreach (var addition in steering) run.Steering.Add(JsonSerializer.SerializeToNode(addition, Wire.AgentRequest));
                 steering.Clear();
                 SetStatus(new SessionStatus.Running(run.Turn.Summary, index + 1));
-                var snapshot = Project;
+                var expectedProposalInputs = Project;
                 var request = await MakeRequestAsync(run, ct);
                 if (stopping || ct.IsCancellationRequested) break;
                 AgentChatReply reply;
@@ -230,11 +230,10 @@ public sealed partial class AgentChatSession
                 run.Feedback = null;
                 run.Turn = run.Turn with { Summary = reply.Say };
                 if (!reply.Done) SetStatus(new SessionStatus.Running(reply.Say, index));
-                var stale = !ProposalInputsMatch(snapshot, Project);
                 foreach (var call in reply.Calls)
                 {
                     if (stopping || ct.IsCancellationRequested) break;
-                    await PerformAsync(call, run, stale, ct);
+                    expectedProposalInputs = await PerformAsync(call, run, expectedProposalInputs, ct) ?? expectedProposalInputs;
                 }
                 if (stopping || ct.IsCancellationRequested) break;
                 if (reply.Question is { } question && !run.Asked && Mode != AgentMode.Claude)
@@ -340,7 +339,7 @@ public sealed partial class AgentChatSession
         SetStatus(outcome);
     }
 
-    private void Save(AgentTurn turn, ClipProject? candidate = null)
+    private ClipProject? Save(AgentTurn turn, ClipProject? candidate = null, bool appliedProposal = false)
     {
         var basis = candidate ?? Project;
         var thread = basis.AgentThread ?? new AgentThread(ThreadId, Mode, []);
@@ -349,10 +348,13 @@ public sealed partial class AgentChatSession
             var offers = current.Offers.ToDictionary(offer => offer.Id);
             turn = turn with { Events = current.Events, Offers = turn.Offers.Select(offer => offers.GetValueOrDefault(offer.Id) ?? offer).ToArray() };
         }
-        var recordsEdit = basis != Project;
-        Project = AgentTurns.Record(turn, basis with { AgentThread = thread }, thread.Id);
-        if (recordsEdit) EditRevision++;
+        var previous = Project;
+        var checkpoint = AgentTurns.Record(turn, basis with { AgentThread = thread }, thread.Id);
+        Project = checkpoint;
+        var saved = appliedProposal && SaveProposal is { } saveProposal ? saveProposal(checkpoint) : checkpoint;
+        if (ReferenceEquals(Project, checkpoint)) Project = saved ?? previous;
         OnChange?.Invoke();
+        return appliedProposal ? saved : null;
     }
 
     private AgentMode Mode => Project.AgentThread?.Mode ?? defaultMode;
