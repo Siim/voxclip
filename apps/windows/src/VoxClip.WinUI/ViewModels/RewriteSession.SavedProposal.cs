@@ -37,11 +37,18 @@ internal sealed partial class RewriteSession
     private TextFixApplication? CurrentTextFixApplication => textFixApplication is { } application && application.Revision == ProposalRevision
         ? application : null;
 
-    internal string? TextFixesHeadline => wordingInputsCurrent && CurrentTextFixApplication is { Applied: true } application
-        && PendingNewWords is { Length: > 0 } phrases
-        ? $"{(application.Count == 1 ? "1 text fix" : $"{application.Count} text fixes")} applied. " +
-            (phrases.Length == 1 ? "1 phrase left: it needs your voice." : $"{phrases.Length} phrases left: they need your voice.")
-        : null;
+    internal string? TextFixesHeadline
+    {
+        get
+        {
+            if (!wordingInputsCurrent || CurrentTextFixApplication is not { Applied: true } application ||
+                PendingNewWords is not { Length: > 0 } phrases) return null;
+            var count = application.Count == 1 ? "1 text fix" : $"{application.Count} text fixes";
+            var left = phrases.Length == 1 ? "1 phrase left: it needs" : $"{phrases.Length} phrases left: they need";
+            var need = AllPendingVoiceTimingStep is null ? "your voice" : "wording that fits";
+            return $"{count} applied. {left} {need}.";
+        }
+    }
 
     internal bool CanUndoTextFixes => IsOpen && wordingInputsCurrent && !HoldsPaidWork && !Editor.Busy && !Editor.IsReadOnly && !Editor.IsLeaving
         && CurrentTextFixApplication is { Applied: true } application && Editor.CanUndoTo(application.BeforeProject);

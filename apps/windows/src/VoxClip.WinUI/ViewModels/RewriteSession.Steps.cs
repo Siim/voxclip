@@ -17,7 +17,7 @@ internal sealed record RewriteChip(string Id, string Title, bool Ai, Func<Task>?
 /// "Choose yourself…" does not ask for the field (<see cref="Asks"/>), as Mac's collapsed steps carry no <c>ask</c>.</summary>
 internal sealed record RewriteNextStepCard(string Id, string Sentence, IReadOnlyList<RewriteChip> Chips, bool Asks = true);
 
-internal enum RewriteFooterAction { None, ApplyLocal, UseTakes, ApplyTextFixes, Done, KeepFixing, StopReask, StopAutoFix, ChooseTake, PriceTake, KeepOriginal, KeepChangeWords, KeepMyWords, ChooseDuration }
+internal enum RewriteFooterAction { None, ApplyLocal, UseTakes, ApplyTextFixes, Done, KeepFixing, StopReask, StopAutoFix, ChooseTake, PriceTake, KeepOriginal, KeepChangeWords, KeepMyWords, ChooseDuration, AskForShorter, AskForLonger }
 
 /// <summary>The footer always names the next step: a line, and the one primary action when there is one. <see cref="Phrase"/> is the
 /// phrase a per-phrase action acts on.</summary>
@@ -238,10 +238,31 @@ internal sealed partial class RewriteSession
     internal int TextFixCount => IncludedHunks.Count(hunk => hunk.Kind != VoiceLabDiffHunkKind.Voice);
     internal string ApplyTextFixesTitle => TextFixCount == 1 ? "Apply 1 text fix" : $"Apply {TextFixCount} text fixes";
 
-    private string[] PendingNewWords => takePlanReview?.Diff.Hunks
-        .Where((hunk, index) => hunk.Kind == VoiceLabDiffHunkKind.Voice && hunk.NewTokens.Count > 0
-            && changeStates.GetValueOrDefault(index + 1) == TranscriptChangeState.Pending)
-        .Select(hunk => ShortNewWords(hunk.NewTokens)).ToArray() ?? [];
+    private IEnumerable<(VoiceLabDiffHunk Hunk, int Ordinal)> PendingVoiceChanges => takePlanReview?.Diff.Hunks
+        .Select((hunk, index) => (Hunk: hunk, Ordinal: index + 1))
+        .Where(item => item.Hunk.Kind == VoiceLabDiffHunkKind.Voice && item.Hunk.NewTokens.Count > 0
+            && changeStates.GetValueOrDefault(item.Ordinal) == TranscriptChangeState.Pending) ?? [];
+
+    private string[] PendingNewWords => PendingVoiceChanges.Select(item => ShortNewWords(item.Hunk.NewTokens)).ToArray();
+
+    private RewriteFooterStep? AllPendingVoiceTimingStep
+    {
+        get
+        {
+            if (Generation is null || PricedVoiceHunks.Count != 0) return null;
+            var ordinals = PendingVoiceChanges.Select(item => item.Ordinal).ToArray();
+            if (ordinals.Length == 0) return null;
+            var blocked = BlockedVoiceHunks.SelectMany(hunk => hunk.Ordinals.Select(ordinal => (Ordinal: ordinal, TooLong: hunk.Fit?.TooLong == true)))
+                .ToDictionary(item => item.Ordinal, item => item.TooLong);
+            if (!ordinals.All(blocked.ContainsKey)) return null;
+            var names = ordinals.Length == 1 ? $"Change {ordinals[0]}" : $"Changes {string.Join(", ", ordinals[..^1])} and {ordinals[^1]}";
+            var needs = ordinals.Length == 1 ? "needs" : "need";
+            var wording = ordinals.All(ordinal => blocked[ordinal]) ? "a shorter wording" : "wording that fits";
+            var shorter = blocked[ordinals[0]];
+            return new($"{names} {needs} {wording} before takes.", shorter ? "Ask for shorter" : "Ask for longer",
+                shorter ? RewriteFooterAction.AskForShorter : RewriteFooterAction.AskForLonger, ordinals[0]);
+        }
+    }
 
     private (RewriteLeaveNewWordsChoice Copy, string Review, int Revision)? leaveNewWordsQuestion;
     private string LeaveNewWordsScope => requestedScope is { ClipId: null } ? "the full take" : ScopeDisplayName.ToLowerInvariant();
@@ -386,9 +407,11 @@ internal sealed partial class RewriteSession
                 if (!ScreeningVoice && !HoldsPaidWork && !HasPhrasesToPrice && TextFixCount > 0 && PendingNewWords is { Length: > 0 } phrases)
                 {
                     var names = string.Join(", ", phrases.Select(phrase => $"\"{phrase}\""));
-                    return new($"Claude's new words ({names}) need your voice and aren't applied yet.", ApplyTextFixesTitle,
+                    return new(AllPendingVoiceTimingStep?.Line ?? $"Claude's new words ({names}) need your voice and aren't applied yet.", ApplyTextFixesTitle,
                         RewriteFooterAction.ApplyTextFixes, KeepsPendingVoice: true);
                 }
+                if (!ScreeningVoice && CurrentTextFixApplication is { Applied: true } && AllPendingVoiceTimingStep is { } timing)
+                    return timing;
                 if (BlockedVoiceHunks.FirstOrDefault() is { } blocked)
                     return PricedVoiceHunks.Count == 0 && TextFixCount > 0
                         ? new($"Change {blocked.Ordinals[0]} needs a {(blocked.Fit?.TooLong ?? true ? "shorter" : "longer")} wording before takes. Or apply the text fixes now.", ApplyTextFixesTitle, RewriteFooterAction.ApplyTextFixes)

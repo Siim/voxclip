@@ -710,6 +710,30 @@ public sealed class RewritePanelTests
     }
 
     [Fact]
+    public async Task ApplyingTextFixesKeepsEveryTimingBlockedPhraseOpenWithItsReason()
+    {
+        const string longWording = "collaboratively reconsidering extraordinary circumstances internationally and comprehensively";
+        using var draft = new DraftFixture($"WORD10 word11 {longWording} word13 word14 word15 {longWording} word17 WORD18");
+        using var session = draft.Open(last: 18);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        RewriteAutoFixTests.Configure(session, new((_, _) => throw new InvalidOperationException("No take should be made")));
+        Assert.Equal(2, session.BlockedVoiceHunks.Count);
+        Assert.Empty(session.PricedVoiceHunks);
+        Assert.Equal("Apply 2 text fixes", session.FooterStep.Title);
+        Assert.Equal("Changes 2 and 3 need a shorter wording before takes.", session.FooterStep.Line);
+
+        Assert.True(session.ApplyTextFixesOnly());
+        Assert.True(session.IsOpen);
+        Assert.Equal("2 text fixes applied. 2 phrases left: they need wording that fits.", session.TextFixesHeadline);
+        Assert.Equal("Changes 1 and 2 need a shorter wording before takes.", session.FooterStep.Line);
+        Assert.Equal("Ask for shorter", session.FooterStep.Title);
+        Assert.Equal(new[] { 1, 2 }, session.BlockedVoiceHunks.SelectMany(hunk => hunk.Ordinals));
+        Assert.All(session.BlockedVoiceHunks, hunk => Assert.True(hunk.Fit is { Fits: false, TooLong: true }));
+        Assert.True(session.CanLeaveNewWords);
+    }
+
+    [Fact]
     public async Task RedoOfMixedTextFixesKeepsThePhraseLeftOutAfterUndo()
     {
         using var draft = new DraftFixture("WORD10 word11 hit word13 word14 word15 packed word17 WORD18");

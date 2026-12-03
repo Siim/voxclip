@@ -208,6 +208,8 @@ internal sealed partial class RewritePanel
             RewriteFooterAction.KeepOriginal => "Rewrite.FooterKeepOriginal",
             RewriteFooterAction.KeepChangeWords => "Rewrite.FooterKeepChangeWords",
             RewriteFooterAction.KeepMyWords => "Rewrite.FooterKeepMyWords",
+            RewriteFooterAction.AskForShorter => "Rewrite.FooterShorter",
+            RewriteFooterAction.AskForLonger => "Rewrite.FooterLonger",
             RewriteFooterAction.ChooseDuration => "Rewrite.FooterChooseDuration",
             RewriteFooterAction.StopReask or RewriteFooterAction.StopAutoFix => "Rewrite.FooterStop",
             _ => "Rewrite.Apply"
@@ -219,6 +221,7 @@ internal sealed partial class RewritePanel
             RewriteFooterAction.ApplyLocal or RewriteFooterAction.ApplyTextFixes => !session.Editor.Busy && !session.Editor.IsReadOnly && !session.Editor.IsLeaving,
             RewriteFooterAction.UseTakes => session.CanAcceptAll,
             RewriteFooterAction.KeepFixing or RewriteFooterAction.PriceTake => approval is null && session.GenerationIsCurrent,
+            RewriteFooterAction.AskForShorter or RewriteFooterAction.AskForLonger => !requestingApproval && session.ReviewIsCurrent,
             _ => true
         };
     }
@@ -252,6 +255,8 @@ internal sealed partial class RewritePanel
             case RewriteFooterAction.KeepOriginal: session.KeepOriginal(session.FooterStep.Phrase); break;
             case RewriteFooterAction.KeepChangeWords: session.KeepCollidedOriginal(session.FooterStep.Phrase); break;
             case RewriteFooterAction.KeepMyWords: session.KeepMyWords(); break;
+            case RewriteFooterAction.AskForShorter: await AskForShorterAsync(session.FooterStep.Phrase); break;
+            case RewriteFooterAction.AskForLonger: await session.AskForLongerAsync(); break;
             case RewriteFooterAction.ChooseDuration: session.ChooseDuration(session.FooterStep.Phrase); break;
             case RewriteFooterAction.StopReask: session.StopReask(); break;
             case RewriteFooterAction.StopAutoFix: session.StopAutoFix(); break;
