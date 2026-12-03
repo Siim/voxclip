@@ -49,13 +49,18 @@ public actor JSONProjectStore: ProjectStore {
     }
 
     public func saveSnapshot(_ project: Project, to url: URL) async throws -> Data {
+        try await saveSnapshot(project, to: url, overwrite: true)
+    }
+
+    package func saveSnapshot(_ project: Project, to url: URL, overwrite: Bool) async throws -> Data {
         var snapshot = Self.cleanReferences(project).project
         if let resolved = try? await resolveSource(for: snapshot, projectURL: url) { snapshot.media.source.absolutePath = resolved.path }
         snapshot.modifiedAt = Date()
         snapshot.savedBy = ProjectWriter(version: appVersion)
         snapshot.media.source.relativePath = Self.relativePath(source: URL(fileURLWithPath: snapshot.media.source.absolutePath), projectURL: url)
         let data = try Self.encode(snapshot)
-        do { try AtomicJSON.write(data, to: url) }
+        do { try AtomicJSON.write(data, to: url, overwrite: overwrite) }
+        catch let error as CocoaError where !overwrite && error.code == .fileWriteFileExists { throw error }
         catch { throw VoxClipError.projectUnreadable("Could not save project; existing edits are safe") }
         return data
     }

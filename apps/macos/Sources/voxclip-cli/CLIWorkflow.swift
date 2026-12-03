@@ -50,9 +50,9 @@ enum CLIWorkflow {
         return success(command, fields: ["result": encoded])
     }
 
-    static func imported(_ source: URL, probe: MediaProbeResult, transcript: Transcript?) throws -> Project {
+    static func imported(_ source: URL, probe: MediaProbeResult, transcript: Transcript?, contentKey: String? = nil) throws -> Project {
         try Task.checkCancellation()
-        let key = try JSONProjectStore.contentKey(for: source)
+        let key = try contentKey ?? JSONProjectStore.contentKey(for: source)
         try Task.checkCancellation()
         let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
         guard let bytes = (attributes[.size] as? NSNumber)?.int64Value else { throw VoxClipError.mediaMissing(source.lastPathComponent) }
@@ -413,6 +413,7 @@ enum CLIWorkflow {
                                                options: TranscriptionOptions(diarize: options.diarize, dtw: !options.noDTW), rawOut: options.rawOut)
         let project = try imported(source, probe: probe, transcript: transcript)
         try await JSONProjectStore().save(project, to: URL(fileURLWithPath: options.out))
+        RecordingTranscriptCache.write(transcript, key: project.media.source.contentKey, cache: DataLocations().cache)
         return success("transcribe", fields: ["output": .string(URL(fileURLWithPath: options.out).path), "words": .number(Double(transcript.words.count))])
     }
 
