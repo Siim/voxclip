@@ -143,7 +143,6 @@ internal sealed partial class RewriteSession
         var now = DateTimeOffset.UtcNow;
         if (proposalStore.Load(Project, now) is { Changes.Count: > 0 } paid && RestoreProposal(paid))
         {
-            ReadRecoverableTakes(paid);
             Editor.AssociateRestoredRewrite(this, paid);
             return true;
         }
@@ -152,7 +151,6 @@ internal sealed partial class RewriteSession
         {
             if (!RestoreProposal(saved)) return false;
             if (saved.PatchTakes > 0) matchesRestoredPaidDraft = CaptureReviewMatch();
-            ReadRecoverableTakes(saved);
             Editor.AssociateRestoredRewrite(this, saved);
             return true;
         }
@@ -163,6 +161,7 @@ internal sealed partial class RewriteSession
 
     private void ReadRecoverableTakes(SavedRewriteProposal saved)
     {
+        recoverableTakes = 0;
         if (saved.PatchTakes == 0 || savedProposalRoot is not { } root) return;
         var requests = VoiceLabTakeJournalSettlement.RecoverableRequests(Project.Id, root, DateTimeOffset.UtcNow);
         recoverableTakes = Math.Min(saved.PatchTakes, saved.PatchRequests.Distinct().Count(requests.Contains));
@@ -222,6 +221,7 @@ internal sealed partial class RewriteSession
         RestoreThreadHistory(saved.PhraseThreads);
         if (saved.PatchTakes > 0) { restoredProposal = saved; ownsSavedProposal = true; }
         else if (fromDisk) restoredDraft = true;
+        if (fromDisk) ReadRecoverableTakes(saved);
         ProposalRevision++;
         return true;
     }

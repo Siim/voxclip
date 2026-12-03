@@ -246,11 +246,10 @@ internal sealed partial class RewriteSession
                 scope is null ? clip : null) != inputs) return null;
             var session = new RewriteSession(editor, first, last, envelope, connector, insertion, catalog,
                 connectorIsCurrent: checkConnector, scope: scope, forClipId: clip);
+            session.savedProposalRoot = root;
             if (saved is not null && !session.RestoreProposal(saved)) { session.Dispose(); return null; }
             session.proposalStore = paid;
             session.draftStore = drafts;
-            session.savedProposalRoot = root;
-            if (saved is not null) session.ReadRecoverableTakes(saved);
             session.Changed += session.SaveOnChanged;
             restoreWholeClip?.Invoke(session);
             return session;

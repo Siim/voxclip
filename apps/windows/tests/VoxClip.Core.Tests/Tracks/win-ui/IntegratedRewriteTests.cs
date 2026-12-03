@@ -278,6 +278,21 @@ public sealed class IntegratedRewriteTests
     }
 
     [Fact]
+    public async Task UndoingAWordEditRestoresPaidTakeProtectionForTheSetAsideRemainder()
+    {
+        await using var test = new Harness(scriptedProposal: true, paidRecovery: true);
+        await test.LeavePaidRemainderAsync();
+        Assert.True(test.Editor.Apply(new EditOperation.Correct("w20", "changed")));
+        using var reopened = test.OpenSavedProposal();
+
+        test.Editor.Undo();
+
+        Assert.Equal((VoiceProtected: true, WordChecksOnly: true),
+            (VoiceProtected: reopened.PendingTakeVoices.Contains(test.PaidFixture!.RecordId),
+             WordChecksOnly: reopened.SavedProposalNote?.Contains("pays only for the word checks", StringComparison.Ordinal) == true));
+    }
+
+    [Fact]
     public async Task BringBackQuotesOnlyWordChecksForThePaidTakeStillInUndoHistory()
     {
         await using var test = new Harness(scriptedProposal: true, paidRecovery: true);
