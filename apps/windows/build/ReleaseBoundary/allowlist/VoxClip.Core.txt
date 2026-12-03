@@ -21159,7 +21159,7 @@ member VoxClip.Core.Services.Music.IMusicHttp :: method public SendAsync(System.
 member VoxClip.Core.Services.Music.MusicAssetStore :: method public Entry(VoxClip.Core.Domain.Music.MusicCandidate,System.ValueTuple`3<string,string,string>,double,string)
 member VoxClip.Core.Services.Music.MusicAssetStore :: method public Id(string)
 member VoxClip.Core.Services.Music.MusicAssetStore :: method public RememberGenerated(VoxClip.Core.Domain.Music.ProjectMusic,string,string)
-member VoxClip.Core.Services.Music.MusicAssetStore :: method public ReusableTracksAsync(string,string,System.Func`3<string,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<double>>,System.Threading.CancellationToken)
+member VoxClip.Core.Services.Music.MusicAssetStore :: method public ReusableTracksAsync(string,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Music.MusicAssetStore :: method public Slug(string)
 member VoxClip.Core.Services.Music.MusicAssetStore :: method public Store(byte[],string,string,string,string)
 member VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack :: method private .ctor(VoxClip.Core.Services.Music.MusicAssetStore+StoredTrack)
