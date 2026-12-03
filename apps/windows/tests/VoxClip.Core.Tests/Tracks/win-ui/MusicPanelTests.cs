@@ -120,7 +120,8 @@ public sealed class MusicPanelTests : IDisposable
             "claude-code", "fixture", "Offered music", [], AgentTurnState.Pending, [], [offer], []);
         Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
         var remaining = 0.20m;
-        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (remaining, 0.40m));
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (remaining, 0.40m),
+            offerReason: _ => editor.Music.Phase == MusicPanelPhase.Using ? "Finish the current music task first." : null);
         var candidate = Generated(0.35m);
         var quote = new MusicQuote(Guid.NewGuid(), "Quiet percussion", 95, candidate.Estimate!, DateTimeOffset.UnixEpoch);
         var compositions = 0;

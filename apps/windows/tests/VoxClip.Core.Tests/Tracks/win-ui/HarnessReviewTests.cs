@@ -1,9 +1,11 @@
 #if WIN_UI_TESTS
 using System.Text.Json;
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
+using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
 using VoxClip.Tests.Support;
 using Xunit;
@@ -65,6 +67,50 @@ public sealed class HarnessReviewTests
         review.Editor.Undo();
         Assert.Equal(review.Original.Edits.Clips[0], review.Editor.Project.Edits.Clips[0]);
         Assert.False(review.Editor.CanUndo);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChatIllustrationRecordsTheSavedAssetEvenWhenPlacementGoesStale(bool handEdit)
+    {
+        using var review = new ReviewProject();
+        var editor = review.Editor;
+        var clip = editor.Project.Edits.Clips[0].Id;
+        var offer = new AgentOffer("offer", AgentOfferKind.Illustration, "Illustrate", "0.05", AgentOfferState.Offered, Target: clip);
+        var turn = new AgentTurn("turn", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Edit this", []),
+            "claude-code", "fixture", "Offered an illustration", [], AgentTurnState.Pending, [], [offer], []);
+        Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
+        var imageFile = $"{editor.Project.Id}/illustration-{new string('f', 64)}.png";
+        var sent = 0;
+        editor.AskClaudeServices = new()
+        {
+            Ask = (_, _) => throw new InvalidOperationException("No connector request expected."),
+            Available = () => true,
+            CostLine = () => "Fixture only",
+            Assets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
+                (_, _, _) => throw new InvalidOperationException("No sound was requested."), (_, _, _, _) =>
+                {
+                    sent++;
+                    if (handEdit)
+                    {
+                        var edited = editor.Project.Edits.Clips.Select(item => item.Id == clip ? item with { Title = "Hand edit" } : item).ToArray();
+                        Assert.True(editor.ReplaceChatProject(editor.Project with { Edits = editor.Project.Edits with { Clips = edited } }, "Chat update"));
+                    }
+                    return Task.FromResult(JsonSerializer.SerializeToElement(new { id = offer.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile }));
+                })
+        };
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (0.05m, 0.05m));
+        var request = new ClipAutopilotAction.Asset(offer.Id, "illustration", clip, 1, 1.2, "A lighthouse");
+
+        Assert.Equal(!handEdit, await editor.BuyChatIllustrationAsync(offer, request, chat, TestContext.Current.CancellationToken));
+
+        Assert.Equal(1, sent);
+        Assert.Equal(!handEdit, editor.Project.ClipEffects.Any(effect => effect.GetProperty("id").GetString() == offer.Id));
+        if (handEdit) Assert.Equal("Hand edit", editor.Project.Edits.Clips[0].Title);
+        var bought = Assert.Single(Assert.Single(editor.Project.AgentThread!.Turns).Offers);
+        Assert.Equal((AgentOfferState.Bought, imageFile), (bought.State, bought.AssetId));
+        Assert.Equal(0.03m, AgentOffers.Spent(editor.Project));
     }
 
     [Fact]

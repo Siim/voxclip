@@ -355,25 +355,18 @@ public sealed partial class EditorPage
 
     private async Task ApplyChatIllustrationAsync(AgentOffer offer, string clipId, CancellationToken ct)
     {
+        if (agentChat is not { } chat) return;
         var snapshot = ViewModel.Project;
-        if (ViewModel.AskClaudeServices?.Assets is not { Price: { } amount } assets ||
-            !decimal.TryParse(offer.QuoteUSD, NumberStyles.Number, CultureInfo.InvariantCulture, out var quote) || amount > quote)
-        {
-            agentChat?.SetNotice("The price changed. Nothing was bought.");
-            return;
-        }
-        if (await assets.Key(ct) is not { Length: > 0 }) { agentChat?.SetNotice("Add a fal.ai key in Settings to generate an illustration."); return; }
-        var clip = snapshot.Edits.Clips.First(item => item.Id == clipId);
+        if (snapshot.Edits.Clips.FirstOrDefault(item => item.Id == clipId) is not { } clip) return;
         var first = ViewModel.Index(offer.Words?.FirstOrDefault() ?? clip.StartWordId);
         var last = ViewModel.Index(offer.Words?.LastOrDefault() ?? clip.EndWordId);
         if (first < 0 || last < first || !ReferenceEquals(snapshot, ViewModel.Project))
         {
-            agentChat?.SetNotice("The words changed. Ask for the illustration again. Nothing was bought.");
+            chat.SetNotice("The words changed. Ask for the illustration again. Nothing was bought.");
             return;
         }
         var request = new ClipAutopilotAction.Asset(offer.Id, "illustration", clipId, ViewModel.Words[first].Start, ViewModel.Words[last].End, offer.Brief ?? offer.Label);
-        if (!await ViewModel.ApplyHarnessAssetAsync(request, snapshot, amount, ct))
-            agentChat?.SetNotice("No illustration was placed. Your project and paid output are intact.");
+        await ViewModel.BuyChatIllustrationAsync(offer, request, chat, ct);
     }
 
     private void ShowChatMusic()

@@ -19456,9 +19456,26 @@ member VoxClip.Core.Services.LLM.AgentOfferCatalog :: method internal Make(strin
 member VoxClip.Core.Services.LLM.AgentOfferCatalog :: method private MusicLabel(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Core.Services.LLM.AgentOfferCatalog :: method private Price()
 member VoxClip.Core.Services.LLM.AgentOffers :: field private buying
-member VoxClip.Core.Services.LLM.AgentOffers :: method private UpdateOffer(VoxClip.Core.Domain.Shared.Project,string,string,VoxClip.Core.Domain.Editing.AgentOffer,VoxClip.Core.Domain.Editing.AgentEvent)
+member VoxClip.Core.Services.LLM.AgentOffers :: method private UpdateOffer(VoxClip.Core.Domain.Shared.Project,string,string,VoxClip.Core.Domain.Editing.AgentOffer)
 member VoxClip.Core.Services.LLM.AgentOffers :: method public .ctor(System.Func`1<VoxClip.Core.Domain.Shared.Project>,System.Action`1<VoxClip.Core.Domain.Shared.Project>,string,System.Func`1<System.Nullable`1<System.Decimal>>,System.Func`4<VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<string>>,System.Action`1<VoxClip.Core.Domain.Editing.AgentOffer>,System.Func`1<System.DateTimeOffset>)
 member VoxClip.Core.Services.LLM.AgentOffers :: method public BuyAsync(string,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.AgentOffers :: method public RecordPurchase(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.AgentOffer,VoxClip.Core.Services.LLM.AgentOffers+Receipt,System.DateTimeOffset)
+member VoxClip.Core.Services.LLM.AgentOffers :: method public Spent(VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method private .ctor(VoxClip.Core.Services.LLM.AgentOffers+Receipt)
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method private get_EqualityContract()
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method public .ctor(string,System.Decimal)
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method public Deconstruct(string&,System.Decimal&)
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method public Equals(VoxClip.Core.Services.LLM.AgentOffers+Receipt)
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method public Equals(object)
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method public GetHashCode()
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method public ToString()
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method public get_AssetId()
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method public get_ChargeUSD()
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method public op_Equality(VoxClip.Core.Services.LLM.AgentOffers+Receipt,VoxClip.Core.Services.LLM.AgentOffers+Receipt)
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method public op_Inequality(VoxClip.Core.Services.LLM.AgentOffers+Receipt,VoxClip.Core.Services.LLM.AgentOffers+Receipt)
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method public set_AssetId(string)
+member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method public set_ChargeUSD(System.Decimal)
 member VoxClip.Core.Services.LLM.AgentOffers+Result :: method protected .ctor()
 member VoxClip.Core.Services.LLM.AgentOffers+Result :: method protected .ctor(VoxClip.Core.Services.LLM.AgentOffers+Result)
 member VoxClip.Core.Services.LLM.AgentOffers+Result :: method protected PrintMembers(System.Text.StringBuilder)
@@ -21092,6 +21109,7 @@ member VoxClip.Core.Services.Music.HttpClientMusicHttp :: method public .ctor(Sy
 member VoxClip.Core.Services.Music.HttpClientMusicHttp :: method public SendAsync(System.Net.Http.HttpRequestMessage,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Music.IMusicHttp :: method public SendAsync(System.Net.Http.HttpRequestMessage,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Music.MusicAssetStore :: method public Entry(VoxClip.Core.Domain.Music.MusicCandidate,System.ValueTuple`3<string,string,string>,double,string)
+member VoxClip.Core.Services.Music.MusicAssetStore :: method public Id(string)
 member VoxClip.Core.Services.Music.MusicAssetStore :: method public Slug(string)
 member VoxClip.Core.Services.Music.MusicAssetStore :: method public Store(byte[],string,string,string,string)
 member VoxClip.Core.Services.Music.MusicHttpReply :: method private .ctor(VoxClip.Core.Services.Music.MusicHttpReply)
@@ -24350,6 +24368,7 @@ type VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Unavailable
 type VoxClip.Core.Services.LLM.AgentChatSession+SessionStatus+Waiting
 type VoxClip.Core.Services.LLM.AgentOfferCatalog
 type VoxClip.Core.Services.LLM.AgentOffers
+type VoxClip.Core.Services.LLM.AgentOffers+Receipt
 type VoxClip.Core.Services.LLM.AgentOffers+Result
 type VoxClip.Core.Services.LLM.AgentOffers+Result+Bought
 type VoxClip.Core.Services.LLM.AgentOffers+Result+Busy

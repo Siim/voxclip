@@ -103,8 +103,16 @@ public sealed partial class EditorViewModel
         undo.Push(CaptureHistory(actionName, replacedThread));
     }
 
-    internal bool ReplaceChatProject(Project next, string name) => ReplaceProject(next, name, joinsEarlierUndo: name == "Chat update",
-        allowsUntranscribed: true, startsHistory: name == "Chat proposal");
+    internal bool ReplaceChatProject(Project next, string name)
+    {
+        if (name != "Chat purchase") return ReplaceProject(next, name, joinsEarlierUndo: name == "Chat update",
+            allowsUntranscribed: true, startsHistory: name == "Chat proposal");
+        if (IsReadOnly || next.Id != project.Id || !ReferenceEquals(next.Edits, project.Edits)) return false;
+        var modifiedAt = now();
+        project = project with { AgentThread = next.AgentThread, ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
+        Refresh();
+        return true;
+    }
 
     private Project LogHandEdit(Project next, string name, DateTimeOffset at) => next.AgentThread is not null && ReferenceEquals(project.AgentThread, next.AgentThread)
         ? AgentTurns.LogHandEdit(project, next, name, next.Edits.Clips.FirstOrDefault(clip => clip.Id == next.Edits.ActiveClipId)?.Title ?? "Full Take", at) : next;

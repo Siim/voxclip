@@ -1,7 +1,9 @@
 using System.Text.Json;
 using VoxClip.Core.Domain.Autopilot;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
 
 namespace VoxClip.App.ViewModels;
 
@@ -50,7 +52,7 @@ public sealed partial class EditorViewModel
             if (result is not { } value)
                 return new(operation.Id, illustration ? "No illustration was placed" : "No licensed sound fit this beat")
                     { Detail = illustration && charged == 0 ? "Add a fal.ai key in Settings to generate an illustration." : "" };
-            run.Charge(charged, asset.Id);
+            run.Charge(charged, IllustrationAssetId(value, asset.Id));
             if (MakeItStopped(run) || !ReferenceEquals(snapshot, project) || !ReplaceProject(ClipEffects.Adding([value], project), "Make it postable"))
                 return new(operation.Id, title + " saved, not placed");
             var previous = snapshot.ClipEffects.FirstOrDefault(item => item.GetProperty("id").GetString() == asset.Id);
@@ -65,6 +67,44 @@ public sealed partial class EditorViewModel
     }
 
     private static string AssetPrice(decimal usd) => MakeItController.Dollars(decimal.Ceiling(usd * 100) / 100);
+
+    internal async Task<bool> BuyChatIllustrationAsync(AgentOffer offer, ClipAutopilotAction.Asset request, AgentChatViewModel chat, CancellationToken ct)
+    {
+        var snapshot = project;
+        bool Current() => !ct.IsCancellationRequested && ReferenceEquals(snapshot, project) && HarnessKeepBlocked is null;
+        if (!Current() || offer.Kind != AgentOfferKind.Illustration || request.Kind != "illustration" ||
+            request.Id != offer.Id || request.ClipId != offer.Target || AskClaudeServices?.Assets is not { Price: { } amount } assets) return false;
+
+        JsonElement? effect = null;
+        var canPlace = false;
+        var ledger = ClaudeMode.Budget;
+        var settled = await chat.PurchaseOfferAsync(offer, amount, async token =>
+        {
+            decimal charged = 0;
+            effect = await assets.CollectAsync(request, snapshot.Id, quote =>
+            {
+                if (quote != amount || !Current()) return false;
+                charged = quote;
+                return true;
+            }, token);
+            canPlace = Current();
+            if (effect is not { } saved)
+            {
+                if (canPlace) chat.SetNotice("No illustration was generated. Check your fal.ai key in Settings.");
+                return null;
+            }
+            return new(IllustrationAssetId(saved, request.Id), charged);
+        }, ct, ledger is null ? null : ledger.Charge);
+
+        if (!settled) return false;
+        if (canPlace && !ct.IsCancellationRequested && HarnessKeepBlocked is null && ReferenceEquals(snapshot.Edits, project.Edits) &&
+            effect is { } value && ReplaceProject(ClipEffects.Adding([value], project), "Place timeline asset")) return true;
+        chat.SetNotice("No illustration was placed. Your project and paid output are intact.");
+        return false;
+    }
+
+    private static string IllustrationAssetId(JsonElement saved, string fallback) =>
+        saved.TryGetProperty("imageFile", out var file) && file.ValueKind == JsonValueKind.String ? file.GetString() ?? fallback : fallback;
 
     private async Task CheckAskIllustrationAsync(AskClaudeRun run)
     {

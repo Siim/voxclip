@@ -224,7 +224,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Func<CancellationToken, Task<AgentOffers.Receipt?>> purchase, CancellationToken ct, Action<decimal>? charge = null)
     {
         var snapshot = project();
-        if (purchasing || ct.IsCancellationRequested || EditReason is not null || offerReason(offer) is not null ||
+        if (purchasing || ct.IsCancellationRequested || EditReason is not null ||
             FindOffer(offer.Id) != offer || offer.State != AgentOfferState.Offered ||
             !snapshot.Edits.Clips.Any(clip => clip.Id == offer.Target) || snapshot.AgentThread is null) return false;
         if (!decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quote) || approved < 0 || approved > quote ||
@@ -242,7 +242,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             var live = project();
             if (live.Id != snapshot.Id || live.AgentThread?.Id != snapshot.AgentThread.Id) return false;
             var next = AgentOffers.RecordPurchase(live, offer, receipt, DateTimeOffset.UtcNow);
-            if (ReferenceEquals(live, next) || !replaceProject(next, "Chat update")) return false;
+            if (ReferenceEquals(live, next) || !replaceProject(next, "Chat purchase")) return false;
             charge?.Invoke(receipt.ChargeUSD);
             return true;
         }

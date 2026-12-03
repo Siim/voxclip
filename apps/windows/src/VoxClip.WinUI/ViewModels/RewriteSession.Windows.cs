@@ -350,7 +350,6 @@ internal sealed partial class RewriteSession
         {
             chatReceipt = null;
             chatVoiceSpend = 0;
-            ChatOfferApproved = true;
             try { await GenerateApprovedWindowsAsync(run, confirm, readCap); }
             finally { ChatOfferApproved = false; }
             return chatReceipt;
@@ -384,6 +383,7 @@ internal sealed partial class RewriteSession
             var copy = $"Generate up to {run.TakeCount} takes across {run.Windows.Count} passages. " +
                 (decision.Text.Length == 0 ? "No charge." : decision.Text);
             if (!await confirm(run, copy, Current, lifetime.Token) || !Current()) return;
+            ChatOfferApproved = HasChatOffer;
             // The approved price also covers automatic fixes up to max($0.10, the price) (voice-lab.md §8.2.2).
             if (!HasChatOffer) ArmAutoFix(run);
             // ADR-R37: the run is one approval; its short takes are voice-checked together after its last phrase.
