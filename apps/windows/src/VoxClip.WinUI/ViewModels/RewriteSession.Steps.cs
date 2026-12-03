@@ -275,10 +275,12 @@ internal sealed partial class RewriteSession
     {
         if (!CanConfirmLeaveNewWords) return false;
         var scope = LeaveNewWordsScope;
-        if (TextFixCount > 0 && (takePlanReview is not { } review || !Editor.ApplyRewriteFinish(CaptureFinish(),
+        var finish = TextFixCount > 0 ? CaptureFinish() : null;
+        if (TextFixCount > 0 && (takePlanReview is not { } review || !Editor.ApplyRewriteFinish(finish,
             () => ApplyMixedTextFixes(review, DraftOwnWords(), announce: false)))) return false;
         leaveNewWordsQuestion = null;
         PersistSavedProposal();
+        finish?.RememberPostFinishDraft(Editor.Project);
         Dispose();
         Editor.Announce($"Left Claude's new words out. Bring them back from Rewrite on {scope}.");
         return true;

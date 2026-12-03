@@ -338,6 +338,7 @@ public sealed class RewritePanelTests
     {
         const string reply = "WORD10 word11 hit word13 word14";
         using var draft = new DraftFixture(reply);
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
         var scope = draft.MakeClip();
         var announcements = new List<string>();
         draft.Editor.Announcement += (_, text) => announcements.Add(text);
@@ -355,6 +356,29 @@ public sealed class RewritePanelTests
 
         Assert.Equal("word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
         Assert.Contains("Rewrite is back on clip 1. Nothing was sent.", announcements);
+    }
+
+    [Fact]
+    public async Task RedoOfLeaveThemOutRestoresThePostFinishDraft()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        var scope = draft.MakeClip();
+        using var session = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        session.AskToLeaveNewWords();
+        Assert.True(session.ConfirmLeaveNewWords());
+        var store = new SavedRewriteProposalStore(draft.Root, draft.Editor.Project.Id, scope, null, draft: true);
+        var postFinish = Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+
+        draft.Editor.Undo();
+        draft.Editor.Redo();
+
+        Assert.Single(draft.Editor.UnappliedRewrites);
+        var replay = Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+        Assert.Equal(postFinish.Changes.Select(change => change.Hunk.Kind), replay.Changes.Select(change => change.Hunk.Kind));
+        Assert.Equal(postFinish.NewWords, replay.NewWords);
     }
 
     [Fact]

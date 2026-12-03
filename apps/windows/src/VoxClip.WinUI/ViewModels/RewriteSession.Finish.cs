@@ -1,3 +1,4 @@
+using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.VoiceLab;
 
@@ -9,6 +10,10 @@ internal sealed partial class RewriteSession
         string? clip, string scope, Func<RewriteSession?> reopen)
     {
         private WeakReference<RewriteSession>? reopened;
+        private SavedRewriteProposal? postFinishDraft;
+
+        internal void RememberPostFinishDraft(Project project) =>
+            postFinishDraft = drafts?.Load(project, DateTimeOffset.UtcNow);
 
         internal void Restore(EditorViewModel editor)
         {
@@ -36,8 +41,12 @@ internal sealed partial class RewriteSession
             if (review is null || drafts is null) return;
             try
             {
-                if (drafts.Load(editor.Project, DateTimeOffset.UtcNow, includeSetAside: true)?.DraftId == review.DraftId)
-                    drafts.Remove();
+                var now = DateTimeOffset.UtcNow;
+                if (drafts.Load(editor.Project, now, includeSetAside: true) is { } current && current.DraftId == review.DraftId)
+                {
+                    if (postFinishDraft is null) drafts.Remove();
+                    else drafts.Save(postFinishDraft, now);
+                }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             { UiError.WriteFailure(error, "Rewrite finish redo"); }
