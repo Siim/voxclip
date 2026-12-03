@@ -2174,6 +2174,7 @@ A suggestion is kept first, in the same undo step as everything the run applies.
 3. "Voicing 2 fixes…": each rewrite opens Rewrite's own session on its words, with the planner's text as the reply. The driver then presses what a creator would, in Rewrite's own controls: Get Price or Make Takes, Choose Take, Use Takes, a priced Make Takes within the cap, and Keep fixing within it. It never presses Discard, Done, Keep original words, Ask again or Try again, with one exception: a phrase the voice check blocks is kept as recorded on its own, and when nothing is left to voice the driver applies the text fixes or ends the Rewrite ("Not your voice here", §6.3). A take whose only problem is the join's loudness is used (lead decision), and its row says "Join may sound slightly louder · ▶". A missing voice, a consent, or a step past the cap stops that rewrite: its row says why, and Rewrite stays open on it.
 4. "Picking music…": `MusicPanel.suggest` with the plan's mood, then the first free track (library or folder), or a generated one within the cap when the style allows. Then `use`, `settled()` and the level `underVoiceDb` under the voice.
    A series waits for all its plans before buying music, shares one new bed per mood, and names each bed once in the summary: “Music: ‘Warm piano’ for 3 clips”.
+   A story or showreel gets one continuous bed whether it is made on its own or in a series.
 
 **Stop** ends at the next safe point and keeps what is done. ⌘Z during a run stops it too.
 

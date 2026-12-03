@@ -1154,7 +1154,8 @@ extension EditorModel {
         case .savedMusic(let clipID, let trackID, let shape):
             var operation = operation
             var saved = run.paidMusic
-            if let series = run.seriesMusic, var track = series.savedTracks[trackID] {
+            if var track = run.seriesMusic?.savedTracks[trackID] ?? saved.first(where: { $0.id == trackID })
+                ?? project.music.first(where: { $0.id == trackID }) {
                 if clipID != track.clipId || plan.kind != .stretch {
                     track.segments = nil
                     operation = .init(id: operation.id, decision: operation.decision,
@@ -1326,7 +1327,8 @@ extension EditorModel {
             entry.clipId = clipID
             if let pick { entry.gainDb = ((-pick.underVoiceDb).clamped(to: ProjectMusic.gainRange) * 2).rounded() / 2 }
             if var shape = pick?.timelineShape {
-                if series != nil, run.plan?.kind != .stretch || entry.asset.durationSeconds < makeItRenderedSeconds(clipID) {
+                if run.plan?.kind == .story || run.plan?.kind == .showreel
+                    || (series != nil && entry.asset.durationSeconds < makeItRenderedSeconds(clipID)) {
                     shape = shape.wholeBed
                 }
                 if let shaped = try? shape.placing(entry, in: project, clipID: clipID) { entry = shaped }

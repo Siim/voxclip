@@ -789,6 +789,32 @@ public sealed class MakeItPostableTests
         finally { data.Delete(true); }
     }
 
+    [Theory]
+    [InlineData("story")]
+    [InlineData("showreel")]
+    public async Task StandaloneStoryMusicUsesAWholeBed(string kind)
+    {
+        var editor = Editor();
+        var data = Directory.CreateTempSubdirectory("voxclip-story-bed-");
+        try
+        {
+            var candidate = new MusicCandidate("piano", MusicSource.Library, "Calm piano", MusicLicense.Cc0, "mp3")
+            { SourceUrl = "https://example.com/piano" };
+            editor.Music.Services = new(
+                (_, _, _) => Task.FromResult(new MusicSuggestionResult([candidate], new Dictionary<MusicSource, string>())),
+                (_, _) => Task.FromResult<byte[]>([1, 2, 3]), () => null, (_, _) => Task.FromResult(120.0), data.FullName);
+            var plan = Plan() with { Shape = kind, Cuts = [], Rewrites = [], Questions = [] };
+            var json = plan.ToJson();
+            json["music"]![0]!["segments"] = System.Text.Json.Nodes.JsonNode.Parse("""
+                [{"startWord":30,"endWord":35}]
+                """);
+            plan = ClipAutopilotPlan.FromJson(json);
+            await RunAsync(editor, new Stub { Series = _ => new([plan], [], []) });
+            Assert.Null(Assert.Single(editor.Project.Music).Segments);
+        }
+        finally { data.Delete(true); }
+    }
+
     [Fact]
     public async Task ClaudeModesPoolWaitsAtTheCapForExactlyTheShortfall()
     {

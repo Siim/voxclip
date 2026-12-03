@@ -981,7 +981,8 @@ public sealed partial class EditorViewModel
             {
                 var previous = Core.Domain.Music.MusicProject.Entry(saved.ClipId, next);
                 IReadOnlyList<ProjectMusic>? tracks = null;
-                if (run.SeriesMusic?.SavedTracks.GetValueOrDefault(saved.TrackId) is { } track)
+                if ((run.SeriesMusic?.SavedTracks.GetValueOrDefault(saved.TrackId)
+                    ?? next.Music.FirstOrDefault(entry => entry.Id == saved.TrackId)) is { } track)
                 {
                     if (track.ClipId != saved.ClipId || plan.Kind != "stretch")
                     {
@@ -1011,7 +1012,7 @@ public sealed partial class EditorViewModel
         var mood = MakeItSeriesMusic.Key(cue.Picked.Mood);
         var gain = -cue.Picked.UnderVoiceDb;
         var length = series is null ? (double?)null : MakeItRenderedSeconds(run.ClipId);
-        var shape = series is not null && run.Plan?.Kind != "stretch" ? cue.Picked.TimelineShape?.WholeBed : cue.Picked.TimelineShape;
+        var shape = run.Plan?.Kind is "story" or "showreel" ? cue.Picked.TimelineShape?.WholeBed : cue.Picked.TimelineShape;
         MakeItRow Placed(ProjectMusic entry, bool reused) => row with
         {
             Text = reused ? $"Reused music: {entry.Title}" : $"Claude chose music “{entry.Title}”" + (entry.Source == MusicSource.Generated ? " (generated)" : ""),
