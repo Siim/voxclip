@@ -29,6 +29,27 @@ import Testing
         #expect(request.cachedBlock?.contains("Pace: about \(Int(pace)) words a minute") == true)
     }
 
+    @Test(arguments: [true, false]) func storyReplanCountsRestoredPauseInDuration(validate: Bool) async throws {
+        let (fixture, source) = try Self.pacingFixture()
+        var project = source
+        var clip = ClipRange(id: "pacing", startWordId: "w0", endWordId: "w4", parts: [
+            .init(id: "opening", startWordId: "w0", endWordId: "w3"), .init(id: "ending", startWordId: "w4", endWordId: "w4")
+        ], kind: .story)
+        clip.pacingPauseCuts = ["pause-after-w2": false]
+        project.edits.clips = [clip]
+        project.edits.activeClipId = clip.id
+        var input = ClipAutopilotRequest(transcript: try #require(project.transcript), edits: project.edits, mode: .clip(0...4))
+        input.selectedParts = [.init(startWord: 0, endWord: 3), .init(startWord: 4, endWord: 4)]
+        let service = ClipAutopilotService(runner: try ClipAutopilotTests.runner(), shared: try ClipAutopilotTests.shared())
+        let reply = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"parts":[{"startWord":0,"endWord":3},{"startWord":4,"endWord":4}]}"#.utf8))
+        let context = try await service.context(input)
+        let plan = try #require(ClipAutopilotValidator.plan(reply, context: context))
+        let state = try #require(try EditState(project: project))
+        let expected = try #require(fixture[ai: "editedSeconds"].aiDouble) + 0.78
+        let duration = validate ? plan.seconds : ClipAutopilotMapping.editedSeconds(plan, state: state)
+        #expect(abs(duration - expected) < 0.001)
+    }
+
     static func fixture() throws -> JSONValue {
         try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/plan-v2-cases.json"))
     }

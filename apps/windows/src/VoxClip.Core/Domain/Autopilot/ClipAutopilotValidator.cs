@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -61,7 +62,8 @@ public static partial class ClipAutopilotValidator
             log.Drop(item.Field, "the plan cuts that word");
             return false;
         }).Select(item => item.Correction).ToArray();
-        var pauseCuts = PauseCuts(AiJson.Get(checkedValue, "pauseCuts"), span, rewrites, corrected, log);
+        var pacingKeepIds = parts.Count > 1 ? corrected.PacingKeepIds : FrozenSet<string>.Empty;
+        var pauseCuts = PauseCuts(AiJson.Get(checkedValue, "pauseCuts"), span, rewrites, corrected, pacingKeepIds, log);
         var captions = Captions(value, corrected, log);
         var look = Look(value, corrected, log);
         var speed = Speed(value, corrected, log);
@@ -77,7 +79,8 @@ public static partial class ClipAutopilotValidator
         var tightened = pauseCuts.Select(pause => pause.AfterWord).ToHashSet();
         var tightenedAfter = tightened.Concat(corrected.Pauses.Where(pause => corrected.CutPauseIds.Contains(pause.Id)).Select(pause => pause.AfterIndex)).ToHashSet();
         var effects = Effects(AiJson.Get(checkedValue, "effects"), span, corrected, cutIds, tightenedAfter, log);
-        var pacing = parts.Count > 1 ? StoryClips.PacingPauses(corrected.Words).Where(pause => !corrected.CutPauseIds.Contains(pause.Id)).ToArray() : [];
+        var pacing = parts.Count > 1 ? StoryClips.PacingPauses(corrected.Words).Where(pause =>
+            !corrected.CutPauseIds.Contains(pause.Id) && !pacingKeepIds.Contains(pause.Id)).ToArray() : [];
         var durations = parts.Select(part => ClipAutopilotMapping.EditedSeconds(part, corrected.Words, cutIds, corrected.Pauses, tightened,
             corrected.CutPauseIds, corrected.PauseKeepSeconds, pacing) / (speed?.Rate ?? 1)).ToArray();
         var seconds = durations.Sum();
@@ -524,7 +527,7 @@ public static partial class ClipAutopilotValidator
 
     /// <summary>Pause cuts: a detected, uncut pause after a listed word, both of its words inside the span and outside every rewrite.</summary>
     private static IReadOnlyList<ClipAutopilotPlan.PauseCut> PauseCuts(JsonNode? value, WordSpan span, IReadOnlyList<ClipAutopilotPlan.Rewrite> rewrites,
-        ClipAutopilotContext context, Log log)
+        ClipAutopilotContext context, IReadOnlySet<string> pacingKeepIds, Log log)
     {
         var accepted = new List<ClipAutopilotPlan.PauseCut>();
         var items = AiJson.Array(value);
@@ -536,6 +539,7 @@ public static partial class ClipAutopilotValidator
             if (AiJson.Integer(AiJson.Get(item, "afterWord")) is not { } after || !span.Contains(after) || !span.Contains(after + 1) || !context.IsListed(after) ||
                 context.Pauses.FirstOrDefault(pause => pause.AfterIndex == after) is not { } pause || context.CutPauseIds.Contains(pause.Id))
             { log.Drop(field, "no pause the editor can tighten follows that word"); continue; }
+            if (pacingKeepIds.Contains(pause.Id)) { log.Drop(field, "the creator kept that pause"); continue; }
             if (rewrites.Any(rewrite => rewrite.StartWord <= after && after < rewrite.EndWord)) { log.Drop(field, "inside a rewrite"); continue; }
             if (accepted.Any(other => other.AfterWord == after)) { log.Drop(field, "repeats another pause cut"); continue; }
             accepted.Add(new(after, Text(AiJson.Get(item, "reason"), context.Prompt.Limits.MaxReasonScalars, field + ".reason", log)));

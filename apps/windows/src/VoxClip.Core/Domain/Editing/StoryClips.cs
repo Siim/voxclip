@@ -11,6 +11,14 @@ internal static class StoryClips
     internal const double PacingThreshold = .4;
     internal const double PacingKeepSeconds = .12;
 
+    internal static IReadOnlySet<string> PacingKeepIds(IEnumerable<string> keptPauseIds, ClipRange? clip)
+    {
+        var keeps = keptPauseIds.ToHashSet(StringComparer.Ordinal);
+        if (clip?.PacingPauseCuts is { } overrides)
+            keeps.UnionWith(overrides.Where(entry => !entry.Value).Select(entry => entry.Key));
+        return keeps;
+    }
+
     internal static IReadOnlyList<Pause> PacingPauses(IReadOnlyList<TimedWord> words, ProjectClock? clock = null) =>
         clock?.Pauses(PacingThreshold) ?? EditingAlgorithms.DetectPauses(words, PacingThreshold);
 

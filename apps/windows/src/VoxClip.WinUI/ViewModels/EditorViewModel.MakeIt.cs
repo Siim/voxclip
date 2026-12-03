@@ -683,7 +683,7 @@ public sealed partial class EditorViewModel
     {
         if (project.Transcript is not { } transcript || ClipSpan(clipId) is not { } span ||
             state?.Clips.FirstOrDefault(clip => clip.Id == clipId) is not { } clip) return null;
-        return new(transcript, project.Edits, new ClipAutopilotMode.Clip(new(span.First, span.Last)))
+        return new(transcript, project.Edits with { ActiveClipId = clipId }, new ClipAutopilotMode.Clip(new(span.First, span.Last)))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(),
             FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(),
@@ -875,7 +875,7 @@ public sealed partial class EditorViewModel
                         var lower = beforeState.Transcript.Words.ToList().FindIndex(word => word.Id == old.StartWordId);
                         var upper = beforeState.Transcript.Words.ToList().FindIndex(word => word.Id == old.EndWordId);
                         if (lower < 0 || upper < lower) return (null, null);
-                        var seconds = ClipAutopilotMapping.EditedSeconds(plan, afterState);
+                        var seconds = ClipAutopilotMapping.EditedSeconds(plan, afterState with { ActiveClipId = update.Id });
                         return (new MakeItInverse.Edits([new EditOperation.UpdateClip(update.Id, lower, upper)]),
                             new(operation.Id, "Tightened the clip to " + Duration(seconds)) { Play = words.ElementAtOrDefault(plan.StartWord)?.Start, Undoable = true });
                     }

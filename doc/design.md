@@ -2176,7 +2176,7 @@ A suggestion is kept first, in the same undo step as everything the run applies.
    A series waits for all its plans before buying music, shares one new bed per mood, and names each bed once in the summary: “Music: ‘Warm piano’ for 3 clips”.
    A story or showreel gets one continuous bed whether it is made on its own or in a series.
 
-**Pacing.** Claude mode and Make it postable tighten pauses of 0.4 s or longer within each story or showreel part to 0.12 s, leaving single stretches and the creator’s pause edits alone. Turning a story or showreel into one stretch disables its pacing cuts. A pause restored in the full take or a single stretch stays restored when a story or showreel uses it. The planner uses the tightened Pace line to estimate edited length, and one Undo reverts the plan and its pacing cuts together.
+**Pacing.** Claude mode and Make it postable tighten pauses of 0.4 s or longer within each story or showreel part to 0.12 s, leaving single stretches and the creator’s pause edits alone. Turning a story or showreel into one stretch disables its pacing cuts. A pause restored in the full take or a single stretch stays restored when a story or showreel uses it. The Pace line and duration checks count restored pauses at their full length. One Undo reverts the plan and its pacing cuts together.
 
 **Stop** ends at the next safe point and keeps what is done. ⌘Z during a run stops it too.
 

@@ -839,7 +839,9 @@ extension EditorModel {
     func makeItRequest(_ clipID: String, consumesNote: Bool = true) -> ClipAutopilotRequest? {
         guard let transcript = project.transcript, let clip = project.edits.clips.first(where: { $0.id == clipID }),
               let lower = index(clip.startWordId), let upper = index(clip.endWordId), lower <= upper else { return nil }
-        var request = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .clip(lower...upper),
+        var edits = project.edits
+        edits.activeClipId = clipID
+        var request = ClipAutopilotRequest(transcript: transcript, edits: edits, mode: .clip(lower...upper),
                                     captionPreference: makeItStyle.captionPreference, note: consumesNote ? makeItNoteText() : nil,
                                     tone: consumesNote ? makeItPlannerTone() : nil,
                                     footageSources: project.media.additionalSources)

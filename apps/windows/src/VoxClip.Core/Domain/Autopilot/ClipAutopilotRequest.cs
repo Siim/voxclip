@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -68,8 +69,13 @@ public sealed record ClipAutopilotRequest(TranscriptModel Transcript, ProjectEdi
     public string? SelectedKind { get; init; }
     /// <summary>A series request.</summary>
     public bool IsSeries => Mode is ClipAutopilotMode.Series;
+    internal IReadOnlySet<string> PacingKeepIds => StoryClips.PacingKeepIds(Edits.KeptPauseIds ?? [],
+        Mode is ClipAutopilotMode.Clip ? Edits.Clips.FirstOrDefault(clip => clip.Id == Edits.ActiveClipId) : null);
     /// <summary>The same request for one clip span.</summary>
-    public ClipAutopilotRequest ForClip(WordSpan span) => this with { Mode = new ClipAutopilotMode.Clip(span) };
+    public ClipAutopilotRequest ForClip(WordSpan span) => this with
+    {
+        Mode = new ClipAutopilotMode.Clip(span), Edits = Mode is ClipAutopilotMode.Clip ? Edits : Edits with { ActiveClipId = null },
+    };
 }
 
 /// <summary>What the second stage of a series tells the clip plan about its moment: its rank, the caption styles of the others, and
@@ -82,6 +88,7 @@ public sealed record ClipAutopilotContext(IReadOnlyList<TimedWord> Words, IReadO
     IReadOnlyDictionary<ClipAutopilotFont, string> Fonts, ClipAutopilotCaptionPreference? Preference, ClipAutopilotPrompt Prompt, ClipAutopilotTone? Tone = null,
     ClipAutopilotFrames? Frames = null)
 {
+    internal IReadOnlySet<string> PacingKeepIds { get; init; } = FrozenSet<string>.Empty;
     /// <summary>The parts the second stage may tighten but not extend.</summary>
     public IReadOnlyList<ClipProposal.Part>? OfferedParts { get; init; }
     /// <summary>Recording regions and matched takes on the transcript's word index.</summary>
@@ -198,9 +205,9 @@ public static partial class ClipAutopilotRequestBuilder
         var last = words[listed[^1]];
         var recorded = ranges.Sum(range => words[range.End].End - words[range.Start].Start);
         var seconds = request.IsSeries ? request.Transcript.DurationSeconds : ranges.Length == 1 ? last.End - first.Start : recorded;
-        var overrides = request.Edits.Clips.FirstOrDefault(clip => clip.Id == request.Edits.ActiveClipId)?.PacingPauseCuts;
+        var pacingKeepIds = request.PacingKeepIds;
         var pacing = ranges.Length > 1 ? StoryClips.PacingPauses(words).Where(pause => !request.Edits.CutPauseIds.Contains(pause.Id) &&
-            overrides?.GetValueOrDefault(pause.Id, true) != false).ToArray() : [];
+            !pacingKeepIds.Contains(pause.Id)).ToArray() : [];
         var ratePauses = ranges.Length > 1 ? pauses.Where(pause => request.Edits.CutPauseIds.Contains(pause.Id)).ToArray() : uncutPauses;
         var keepSeconds = ranges.Length > 1 ? request.Edits.PauseKeepSeconds * 2 : request.Edits.PauseKeepSeconds;
         var spoken = ranges.Select(range => SpokenTime(words, listed.Where(range.Contains).ToArray(), request.Edits.Corrections, ratePauses, keepSeconds, pacing))

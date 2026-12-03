@@ -539,6 +539,24 @@ public sealed class ClipAutopilotTests
         Assert.Contains($"Pace: about {fixture["wordsPerMinute"]!.GetValue<int>()} words a minute", service.Request(input, ConnectorId.ClaudeCode).CachedBlock);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void StoryReplanCountsRestoredPauseInDuration(bool validate)
+    {
+        var (fixture, source) = PacingFixture();
+        var clip = new ClipRange("pacing", "w0", "w4", null, ClipOrigin.Manual, null, null, true,
+            Parts: [new("opening", "w0", "w3"), new("ending", "w4", "w4")], Kind: StoryClipKind.Story)
+            { PacingPauseCuts = new Dictionary<string, bool> { ["pause-after-w2"] = false } };
+        var project = source with { Edits = source.Edits with { Clips = [clip], ActiveClipId = clip.Id } };
+        var input = new ClipAutopilotRequest(project.Transcript!, project.Edits, new ClipAutopilotMode.Clip(new(0, 4)))
+            { SelectedParts = [new(0, 3), new(4, 4)] };
+        var reply = JsonNode.Parse("""{"parts":[{"startWord":0,"endWord":3},{"startWord":4,"endWord":4}]}""");
+        var plan = Assert.IsType<ClipAutopilotPlan>(ClipAutopilotValidator.Plan(reply, Service().Context(input)));
+        var duration = validate ? plan.Seconds : ClipAutopilotMapping.EditedSeconds(plan, EditingEngine.FromProject(project)!);
+        Assert.Equal(fixture["editedSeconds"]!.GetValue<double>() + 0.78, duration, 3);
+    }
+
     [Fact]
     public void StoryPlanTightensOnlyItsOwnLongPauses()
     {

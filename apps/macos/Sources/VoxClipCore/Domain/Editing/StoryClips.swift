@@ -11,6 +11,10 @@ enum StoryClips {
     static let pacingThreshold = 0.4
     static let pacingKeepSeconds = 0.12
 
+    static func pacingKeepIDs(_ keptPauseIDs: some Sequence<String>, clip: ClipRange?) -> Set<String> {
+        Set(keptPauseIDs).union((clip?.pacingPauseCuts ?? [:]).compactMap { $0.value ? nil : $0.key })
+    }
+
     static func pacingPauses(_ words: [TimedWord], clock: ProjectClock? = nil) -> [Pause] {
         (try? clock?.pauses(thresholdSeconds: pacingThreshold) ?? detectPauses(words, thresholdSeconds: pacingThreshold)) ?? []
     }
