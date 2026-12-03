@@ -144,16 +144,31 @@ struct EditorRenderSnapshot {
     /// ✦ Ask Claude's field, run and Adjust state (design.md §6.8).
     let askClaude = AskClaudeState()
     @ObservationIgnored lazy var agentChat = AgentChatViewModel(editor: self)
-    @ObservationIgnored private lazy var initialVideoSpendBudget: MakeItBudget = {
+    @ObservationIgnored private var videoSpendProjectID: String
+    @ObservationIgnored private var videoSpendBudgets: [String: MakeItBudget] = [:]
+
+    var videoSpendBudget: MakeItBudget {
+        syncVideoSpendProject()
+        if let active = claudeMode.budget { return active }
+        if let existing = videoSpendBudgets[videoSpendProjectID] { return existing }
         let cap = Decimal(clipsAutopilot.capUSD)
         let budget = MakeItBudget(cap: cap, fixed: false, configuredCap: { [weak self] in
             self.map { Decimal($0.clipsAutopilot.capUSD) } ?? cap
         })
         let spent = project.agentThread?.turns.flatMap(\.events).compactMap(AgentChatViewModel.purchaseAmount) ?? []
         budget.charge(spent.reduce(0, +))
+        videoSpendBudgets[videoSpendProjectID] = budget
         return budget
-    }()
-    var videoSpendBudget: MakeItBudget { claudeMode.budget ?? initialVideoSpendBudget }
+    }
+
+    private func syncVideoSpendProject() {
+        let projectID = project.id
+        guard videoSpendProjectID != projectID else { return }
+        let active = claudeMode.budget
+        claudeMode.budget = nil
+        videoSpendProjectID = projectID
+        active?.decline()
+    }
     var agentPreviewChoice = AgentPreviewMode.proposed
     var agentPreviewNote: String?
     @ObservationIgnored private var beforePreviewTimeline: RenderTimeline?
@@ -847,6 +862,7 @@ struct EditorRenderSnapshot {
     init(document: VoxClipDocument, app: AppModel, preview: (any PreviewEngine)? = nil, exporter: (any Exporter)? = nil) {
         document.beginVoiceLabActivity(paidRoot: app.locations.root.appendingPathComponent("VoiceLab"))
         self.document = document
+        self.videoSpendProjectID = document.project.id
         self.app = app
         awaitsImportedRetakes = (document.importClock != nil || document.project.needsFirstTranscription)
             && document.project.transcript == nil && !document.isVersion
@@ -1064,6 +1080,7 @@ struct EditorRenderSnapshot {
         cacheLease?.release(); cacheLease = nil
     }
     func reloadFromDocument(previousProjectID: String) {
+        syncVideoSpendProject()
         spokenRetakeReview = document.isVersion ? nil : project.pendingSpokenRetakes
         if claudeModeOn { keepSpokenRetakes() }
         resetTimelineEditor()

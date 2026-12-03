@@ -6,6 +6,8 @@ Chat purchases and automatic paid work in Claude mode and Make it postable hold 
 
 Receipts count at their actual price, even above the hold. A failure or cancellation releases any unused hold and keeps any receipts already received. Holds exist only in memory while the work runs.
 
+Spend and holds belong to the project that started the work. Switching projects in the editor uses the new project's cap and recorded spend; late receipts still settle against the original project budget.
+
 ## Proposal bar
 
 The bar above the timeline appears for a pending turn. It names the newest turn and shows the selected change and the total. The arrows select and reveal that turn's changes; they stop at the ends. The shortcuts are ⇧⌥J and ⇧⌥K so ⌥K still adds a volume keyframe.

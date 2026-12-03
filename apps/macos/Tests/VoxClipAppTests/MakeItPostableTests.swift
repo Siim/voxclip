@@ -204,6 +204,32 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(budget.remaining == (outcome == .success ? Decimal(string: "0.40")! : 1))
     }
 
+    @Test(arguments: [false, true])
+    func aReloadKeepsLateSpendWithItsProject(claudeActive: Bool) async throws {
+        let fixture = try fixture(plan: Self.plan(music: false, rewrite: false))
+        let editor = fixture.editor
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let oldBudget = editor.videoSpendBudget
+        if claudeActive { editor.claudeMode.budget = oldBudget }
+        oldBudget.charge(0.20)
+        let purchase = try #require(oldBudget.reservePurchase(0.60, extra: 0))
+        defer { purchase.release() }
+
+        var replacement = editor.project
+        let oldID = replacement.id
+        replacement.id = UUID().uuidString
+        editor.document.replaceProject(replacement)
+        editor.reloadFromDocument(previousProjectID: oldID)
+
+        #expect(editor.claudeMode.budget == nil)
+        let newBudget = editor.videoSpendBudget
+        #expect(newBudget.remaining == newBudget.approved)
+        _ = purchase.capture(0.50)
+        #expect(oldBudget.spent == 0.70)
+        #expect(newBudget.spent == 0)
+        #expect(newBudget.remaining == newBudget.approved)
+    }
+
     @Test func anIllustrationOverTheCapDoesNotDispatch() async throws {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

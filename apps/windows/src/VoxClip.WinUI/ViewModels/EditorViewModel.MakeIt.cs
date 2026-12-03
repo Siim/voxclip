@@ -198,7 +198,9 @@ public sealed partial class EditorViewModel
         }
         else if (!joinsEarlierUndo) PushHistory(name, ReferenceEquals(next.AgentThread, project.AgentThread) ? null : next.AgentThread);
         state = nextState;
+        var switchedProject = next.Id != project.Id;
         project = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
+        if (switchedProject) DetachClaudeSpendBudget();
         Refresh();
         return true;
     }

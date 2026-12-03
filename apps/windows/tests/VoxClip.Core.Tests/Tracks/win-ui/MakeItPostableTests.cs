@@ -1024,6 +1024,29 @@ public sealed class MakeItPostableTests
         finally { data.Delete(true); }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplacingAProjectKeepsLateSpendWithTheOriginal(bool claudeActive)
+    {
+        var editor = Editor();
+        var oldBudget = editor.VideoSpendBudget;
+        if (claudeActive) editor.ClaudeMode.Budget = oldBudget;
+        oldBudget.Charge(0.20m);
+        using var purchase = oldBudget.ReservePurchase(0.60m)!;
+        Assert.NotNull(purchase);
+
+        Assert.True(editor.ReplaceProject(editor.Project with { Id = Guid.NewGuid().ToString() }, "Replace project"));
+
+        Assert.Null(editor.ClaudeMode.Budget);
+        var newBudget = editor.VideoSpendBudget;
+        Assert.Equal(newBudget.Approved, newBudget.Remaining);
+        purchase.Settle(0.50m);
+        Assert.Equal(0.70m, oldBudget.Spent);
+        Assert.Equal(0m, newBudget.Spent);
+        Assert.Equal(newBudget.Approved, newBudget.Remaining);
+    }
+
     [Fact]
     public async Task ClaudeModesPoolWaitsAtTheCapForExactlyTheShortfall()
     {
