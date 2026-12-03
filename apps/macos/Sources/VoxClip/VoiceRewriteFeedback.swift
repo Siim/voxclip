@@ -21,6 +21,15 @@ struct VoiceRewriteFeedback {
         let count = Int(spent.units)
         return cost + " on ElevenLabs for \(count) \(count == 1 ? "take" : "takes"). Exports carry an AI MODIFIED label."
     }
+    /// What VoiceOver hears after a partial Use: the takes used, the cuts and fixes that went in with them, and where the
+    /// rest waits.
+    static func partialUseAnnouncement(used: Int, cuts: Int, fixes: Int, remaining: Int) -> String {
+        let edits = [(cuts, "cut", "cuts"), (fixes, "fix", "fixes")].filter { $0.0 > 0 }
+            .map { "\($0.0) \($0.0 == 1 ? $0.1 : $0.2)" }
+        let applied = edits.isEmpty ? "" : " Applied \(edits.joined(separator: " and "))."
+        let other = remaining == 1 ? "phrase" : String(remaining)
+        return "Used \(used).\(applied) Bring back the other \(other) from the transcript."
+    }
 }
 
 extension EditorModel {
@@ -54,8 +63,8 @@ extension EditorModel {
             voiceRewriteToastVisible = false
         }
         if remainingPhrases > 0 {
-            let other = remainingPhrases == 1 ? "phrase" : String(remainingPhrases)
-            announce("Used \(segments.count). Bring back the other \(other) from the transcript.")
+            announce(VoiceRewriteFeedback.partialUseAnnouncement(used: segments.count, cuts: cuts, fixes: fixes,
+                remaining: remainingPhrases))
         } else {
             announce(message)
         }

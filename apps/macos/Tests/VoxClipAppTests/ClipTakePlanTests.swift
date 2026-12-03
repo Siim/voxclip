@@ -2512,6 +2512,15 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         return session
     }
 
+    @Test func partialUseAnnouncementKeepsTheAppliedCutsAndFixes() {
+        #expect(VoiceRewriteFeedback.partialUseAnnouncement(used: 1, cuts: 2, fixes: 1, remaining: 1)
+            == "Used 1. Applied 2 cuts and 1 fix. Bring back the other phrase from the transcript.")
+        #expect(VoiceRewriteFeedback.partialUseAnnouncement(used: 2, cuts: 0, fixes: 3, remaining: 2)
+            == "Used 2. Applied 3 fixes. Bring back the other 2 from the transcript.")
+        #expect(VoiceRewriteFeedback.partialUseAnnouncement(used: 1, cuts: 0, fixes: 0, remaining: 1)
+            == "Used 1. Bring back the other phrase from the transcript.")
+    }
+
     @Test(arguments: [1, 2]) func partialUseClosesAndBringsBackTheRemainingPaidPhrases(remaining: Int) async throws {
         let fixture = try await fixture(indices: remaining == 1 ? [3, 10] : [3, 10, 17])
         defer { try? FileManager.default.removeItem(at: fixture.root) }
