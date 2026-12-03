@@ -6725,7 +6725,7 @@ member VoxClip.Core.Domain.Editing.AgentPatchPath :: field internal Roots
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: field internal VoiceUses
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: field private Null
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: field private Order
-member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Apply(VoxClip.Core.Domain.Editing.AgentPatch,System.Text.Json.Nodes.JsonObject,bool,bool)
+member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Apply(VoxClip.Core.Domain.Editing.AgentPatch,System.Text.Json.Nodes.JsonObject,bool,bool,bool)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Diff(System.Text.Json.Nodes.JsonNode,bool,System.Text.Json.Nodes.JsonNode,bool,string,System.Collections.Generic.List`1<VoxClip.Core.Domain.Editing.AgentPatch>)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal Escape(string)
 member VoxClip.Core.Domain.Editing.AgentPatchPath :: method internal HandFields(VoxClip.Core.Domain.Editing.AgentPatch,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentPatch>,bool)
@@ -6949,11 +6949,15 @@ member VoxClip.Core.Domain.Editing.AgentTurnState :: field public Running
 member VoxClip.Core.Domain.Editing.AgentTurnState :: field public Stopped
 member VoxClip.Core.Domain.Editing.AgentTurnState :: field public Undone
 member VoxClip.Core.Domain.Editing.AgentTurnState :: field public value__
+member VoxClip.Core.Domain.Editing.AgentTurns :: field private HandOrderMarker
 member VoxClip.Core.Domain.Editing.AgentTurns :: field public PrunedReason
 member VoxClip.Core.Domain.Editing.AgentTurns :: method private Diff(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method private Document(VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Domain.Editing.AgentTurns :: method private EditOrder(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method private Finish(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.AgentThread)
+member VoxClip.Core.Domain.Editing.AgentTurns :: method private HandOrder(string)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method private Index(VoxClip.Core.Domain.Editing.AgentThread,string)
+member VoxClip.Core.Domain.Editing.AgentTurns :: method private LatestHandOrder(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method private MarkKept(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method private PrepareUndo(VoxClip.Core.Domain.Shared.Project,string,string)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method private ProjectFrom(System.Text.Json.Nodes.JsonObject)
@@ -6961,6 +6965,7 @@ member VoxClip.Core.Domain.Editing.AgentTurns :: method private Prune(VoxClip.Co
 member VoxClip.Core.Domain.Editing.AgentTurns :: method private RefreshState(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method private Thread(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Change(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,string,string)
+member VoxClip.Core.Domain.Editing.AgentTurns :: method public HistoryRebase(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Keep(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public KeepAll(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public LogHandEdit(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,string,System.DateTimeOffset)
@@ -6971,6 +6976,7 @@ member VoxClip.Core.Domain.Editing.AgentTurns :: method public Redo(VoxClip.Core
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public RetainCheckpoints(VoxClip.Core.Domain.Editing.AgentThread)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Revise(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,string,string,string,string)
 member VoxClip.Core.Domain.Editing.AgentTurns :: method public Undo(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan,bool)
+member VoxClip.Core.Domain.Editing.AgentTurns :: method public UndoHandEdit(VoxClip.Core.Domain.Shared.Project,string,int,VoxClip.Core.Domain.Editing.AgentEvent)
 member VoxClip.Core.Domain.Editing.AgentTurns+Dependency :: method private .ctor(VoxClip.Core.Domain.Editing.AgentTurns+Dependency)
 member VoxClip.Core.Domain.Editing.AgentTurns+Dependency :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.AgentTurns+Dependency :: method private get_EqualityContract()
@@ -7012,9 +7018,9 @@ member VoxClip.Core.Domain.Editing.AgentTurns+UndoAction :: method public set_In
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoAction :: method public set_Patch(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentPatch>)
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoAction :: method public set_Turn(int)
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method internal .ctor(string,string,VoxClip.Core.Domain.Editing.AgentTurns+Dependency[],string[],string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentPatch>)
-member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method internal Matches(VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan)
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method internal get_Checkpoint()
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method internal get_ProjectId()
+member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method public Matches(VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan)
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method public get_ChangeId()
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method public get_ConflictingPaths()
 member VoxClip.Core.Domain.Editing.AgentTurns+UndoPlan :: method public get_Dependants()
