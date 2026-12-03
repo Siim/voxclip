@@ -485,6 +485,7 @@ internal sealed partial class RewriteSession
         applyingBatch = true;
         var identity = ReviewIdentity;
         var windows = generationWindows.ToArray();
+        var hunks = generatedVoiceHunks;
         var operations = LocalOperations();
         List<(int Index, RewriteAcceptance Accepted)> prepared = [];
         try
@@ -534,7 +535,7 @@ internal sealed partial class RewriteSession
             if (applied)
             {
                 var appliedIndices = prepared.Select(item => item.Index).ToHashSet();
-                var finished = prepared.SelectMany(item => generatedVoiceHunks[item.Index].Ordinals).ToHashSet();
+                var finished = hunks.Where((_, index) => appliedIndices.Contains(index)).SelectMany(hunk => hunk.Ordinals).ToHashSet();
                 var unusedWindows = windows.Where((_, index) => !appliedIndices.Contains(index)).ToArray();
                 var remainder = FinishApplyingDraft(wording, finished, unusedWindows);
                 paidFinish?.Complete(Editor.Project, remainder);
