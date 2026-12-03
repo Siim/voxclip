@@ -205,9 +205,9 @@ public sealed class ClipAutopilotTests
     }
 
     [Theory]
-    [InlineData("Add a number graphic (counter) whenever a part's key claim is a number")]
+    [InlineData("For decimals, money with units, or values outside that range, use a top title (motionTitle) with the exact wording.")]
     [InlineData("Leave template.position empty for face-safe placement")]
-    [InlineData("Add a title over the hook that carries the challenge or stakes in at most 6 words.")]
+    [InlineData("Write the challenge or stakes title in the hook field itself, in at most 6 words. Do not add a second title over the hook.")]
     [InlineData("Use at most one title per 15 s.")]
     [InlineData("Never stack a title with a counter at the same time.")]
     public void PlannerPromptAsksForStoryGraphics(string rule)
@@ -216,20 +216,29 @@ public sealed class ClipAutopilotTests
     }
 
     [Fact]
-    public void PlannerUsesFaceSafeCountersInsteadOfTopTitlesForNumbers()
+    public void PlannerCounterContractMatchesRendererRange()
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
-        Assert.DoesNotContain("use a top title for numbers", prompt.System, StringComparison.Ordinal);
-        var template = prompt.Schema["properties"]!["effects"]!["items"]!["properties"]!["template"]!;
-        Assert.Equal(["", "top", "center", "bottom"], template["properties"]?["position"]?["enum"]?.AsArray()
+        Assert.Contains("Use a number graphic (counter) for a key claim only if both endpoints are whole numbers from -999999 to 999999, inclusive.",
+            prompt.System, StringComparison.Ordinal);
+        var fields = prompt.Schema["properties"]!["effects"]!["items"]!["properties"]!["template"]!["properties"]!;
+        Assert.Equal(["", "top", "center", "bottom"], fields["position"]?["enum"]?.AsArray()
             .Select(value => value!.GetValue<string>()).ToArray() ?? []);
+        foreach (var endpoint in new[] { "from", "to" })
+            Assert.Equal("integer", fields[endpoint]?["type"]?.GetValue<string>());
+        Assert.NotNull(ReadCounter(-999_999, 999_999));
+        Assert.Null(ReadCounter(-1_000_000, 999_999));
+        Assert.Null(ReadCounter(-999_999, 1_000_000));
+
+        static MotionTemplate? ReadCounter(int from, int to) =>
+            MotionTemplate.Read(new JsonObject { ["name"] = "counter", ["from"] = from, ["to"] = to });
     }
 
     [Fact]
     public void PromptFileFillsItsLimitsAndEveryFixturePinsIt()
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
-        Assert.Equal(18, prompt.PromptVersion);
+        Assert.Equal(19, prompt.PromptVersion);
         foreach (var system in new[] { prompt.System, prompt.MomentsSystem })
         {
             Assert.DoesNotContain("{", system, StringComparison.Ordinal);
@@ -907,7 +916,7 @@ public sealed class ClipAutopilotTests
         var stub = Stub("not json", Sendable(Reply("overlaps")).ToJsonString());
         var result = await Service().PlanAsync(new(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture", ct: TestContext.Current.CancellationToken);
         Assert.Equal((1, 2), (result.Plan!.Rewrites.Count, result.Plan.Cuts.Count));
-        Assert.Equal((18, 64), (result.PromptVersion, result.PromptSha256.Length));
+        Assert.Equal((19, 64), (result.PromptVersion, result.PromptSha256.Length));
         Assert.Equal(2, stub.Requests.Count);
         Assert.All(stub.Requests, request => Assert.Equal((Effort.XHigh, LlmFeature.ClipAutopilot), (request.Effort!.Value, request.Feature)));
         Assert.Contains("Your previous reply was not valid JSON", stub.Requests[1].Instruction, StringComparison.Ordinal);
@@ -990,7 +999,7 @@ public sealed class ClipAutopilotTests
             var version12 = string.Join('\n', sourcePrompt.Split('\n').Where(line =>
                 !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)
                 && !line.StartsWith("    \"graphics\":", StringComparison.Ordinal) && line != "      \"graphics\","))
-                .Replace("\"promptVersion\": 18", "\"promptVersion\": 12", StringComparison.Ordinal)
+                .Replace("\"promptVersion\": 19", "\"promptVersion\": 12", StringComparison.Ordinal)
                 .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal)
                 .Replace(storyFirstRules.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
                 .Replace(pacingRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)

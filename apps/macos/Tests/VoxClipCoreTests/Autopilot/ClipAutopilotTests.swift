@@ -76,9 +76,9 @@ import Testing
     // MARK: Prompt file
 
     @Test(arguments: [
-        "Add a number graphic (counter) whenever a part's key claim is a number",
+        "For decimals, money with units, or values outside that range, use a top title (motionTitle) with the exact wording.",
         "Leave template.position empty for face-safe placement",
-        "Add a title over the hook that carries the challenge or stakes in at most 6 words.",
+        "Write the challenge or stakes title in the hook field itself, in at most 6 words. Do not add a second title over the hook.",
         "Use at most one title per 15 s.",
         "Never stack a title with a counter at the same time.",
     ]) func plannerPromptAsksForStoryGraphics(rule: String) throws {
@@ -86,16 +86,20 @@ import Testing
         #expect(prompt.system.contains(rule))
     }
 
-    @Test func plannerUsesFaceSafeCountersInsteadOfTopTitlesForNumbers() throws {
+    @Test func plannerCounterContractMatchesRendererRange() throws {
         let prompt = try ClipAutopilotPrompt(shared: Self.shared())
-        #expect(!prompt.system.contains("use a top title for numbers"))
-        let template = prompt.schema[ai: "properties"][ai: "effects"][ai: "items"][ai: "properties"][ai: "template"]
-        #expect(template[ai: "properties"][ai: "position"][ai: "enum"].aiArray.compactMap(\.aiString) == ["", "top", "center", "bottom"])
+        #expect(prompt.system.contains("Use a number graphic (counter) for a key claim only if both endpoints are whole numbers from -999999 to 999999, inclusive."))
+        let fields = prompt.schema[ai: "properties"][ai: "effects"][ai: "items"][ai: "properties"][ai: "template"][ai: "properties"]
+        #expect(fields[ai: "position"][ai: "enum"].aiArray.compactMap(\.aiString) == ["", "top", "center", "bottom"])
+        #expect(["from", "to"].allSatisfy { fields[ai: $0][ai: "type"].aiString == "integer" })
+        #expect(MotionTemplate.counter(from: -999_999, to: 999_999).isValid)
+        #expect(!MotionTemplate.counter(from: -1_000_000, to: 999_999).isValid)
+        #expect(!MotionTemplate.counter(from: -999_999, to: 1_000_000).isValid)
     }
 
     @Test func promptFileFillsItsLimitsAndKeepsBothStagesInStep() throws {
         let prompt = try ClipAutopilotPrompt(shared: Self.shared())
-        #expect(prompt.promptVersion == 18)
+        #expect(prompt.promptVersion == 19)
         for system in [prompt.system, prompt.momentsSystem] {
             #expect(!system.contains("{") && !system.contains("}"))
             #expect(system.contains("Length: 20 to 45 seconds after cuts. Up to 60 s only when the idea cannot land in less"))
@@ -359,7 +363,7 @@ import Testing
                                                                  mode: .clip(0...29)), connector: stub, model: "fixture")
         let plan = try #require(result.plan)
         #expect(plan.rewrites.count == 1 && plan.cuts.count == 2)
-        #expect(result.promptVersion == 18 && result.promptSHA256.count == 64)
+        #expect(result.promptVersion == 19 && result.promptSHA256.count == 64)
         let sent = await stub.requests
         #expect(sent.count == 2)
         #expect(sent.allSatisfy { $0.effort == .xhigh && $0.feature == .clipAutopilot })
@@ -478,7 +482,7 @@ import Testing
         let version12 = current.components(separatedBy: "\n").filter { line in
             !line.hasPrefix("    \"takes\":") && !line.hasPrefix("  \"takeReason\":")
                 && !line.hasPrefix("    \"graphics\":") && line != "      \"graphics\","
-        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 18", with: "\"promptVersion\": 12")
+        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 19", with: "\"promptVersion\": 12")
             .replacingOccurrences(of: hookLimit + "6 words", with: hookLimit + "8 words")
             .replacingOccurrences(of: storyFirstRules.replacingOccurrences(of: "\n", with: "\\n"), with: "")
             .replacingOccurrences(of: pacingRule.replacingOccurrences(of: "\n", with: "\\n"), with: "")

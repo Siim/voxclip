@@ -1833,7 +1833,7 @@ Version 2 of the plan (planner v2, 2026-11-05) answers the first live evaluation
 - `speed` (v2): `{rate, reason}` or absent; `rate` is 0.75–1.5 and never 1. It renders through the clip controls, pitch kept (design.md §6.9).
 - `musicTrackId` chooses a saved project track. Otherwise `music` offers up to three `{title, mood, prompt, reason, underVoiceDb}` briefs, with `musicPick` indexing the choice. Prefer a saved track, then a free library match, then generated music within the cap. A showreel must choose music.
 - `effects`: timed entries using the canonical clip-plan effect vocabulary, including `motionTemplate` with `template` and `bRoll`, `screenshot` and `videoStack` with `footage: {sourceKey, start}`.
-  Give the hook a title of at most six words that names the challenge or stakes. Give every key numerical claim a counter and leave its position unset for face-safe placement.
+  Write the challenge or stakes in the hook field itself in at most six words, with no second title over the hook. Use a face-safe counter for key numerical claims with whole-number endpoints from −999,999 to 999,999 inclusive. Use a top `motionTitle` with the exact wording for decimals, money with units or values outside that range.
   On the rendered timeline, the validator keeps titles at least 15 seconds apart, keeping the earlier title, and drops counters that overlap a kept title.
 - `zooms`: `{word, untilWord, scale, reason}`, a punch-in from the start of `word` to the end of `untilWord`.
 - `score` 1–10, `verdict` `postFirst`, `post`, `casualPost` or `holdBack`, and `scoreReason`.
