@@ -2,9 +2,9 @@
 
 ## Paid offers (macOS and Windows)
 
-A chat purchase holds its approved amount before sending paid work. Chat, Claude mode and Make it postable see the video's remaining cap after subtracting that hold. A standalone Make it postable run also respects the price approved for that click.
+Chat purchases and automatic paid work in Claude mode and Make it postable hold their approved amounts before sending. All three see the video's remaining cap after subtracting live holds. A standalone Make it postable run also respects the price approved for that click. A rewrite that can make multiple paid requests holds its approved allowance until it returns.
 
-Receipts count at their actual price, even above the hold. A failure or cancellation releases any unused hold and keeps any receipts already received. Holds exist only in memory while the purchase runs.
+Receipts count at their actual price, even above the hold. A failure or cancellation releases any unused hold and keeps any receipts already received. Holds exist only in memory while the work runs.
 
 ## Proposal bar
 

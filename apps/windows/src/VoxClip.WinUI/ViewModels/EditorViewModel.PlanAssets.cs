@@ -41,18 +41,20 @@ public sealed partial class EditorViewModel
         run.Line(illustration ? "Making an illustration…" : "Finding a sound effect…");
         MakeItNotify();
         decimal charged = 0;
+        MakeItRun.Spend? spend = null;
         try
         {
             var result = await assets.CollectAsync(asset, snapshot.Id, quote =>
             {
-                if (MakeItStopped(run) || !ReferenceEquals(snapshot, project) || (run.Remaining ?? 0) < quote) return false;
+                if (MakeItStopped(run) || !ReferenceEquals(snapshot, project) || run.ReserveSpend(quote) is not { } hold) return false;
+                spend = hold;
                 charged = quote;
                 return true;
             }, run.Cancellation.Token);
             if (result is not { } value)
                 return new(operation.Id, illustration ? "No illustration was placed" : "No licensed sound fit this beat")
                     { Detail = illustration && charged == 0 ? "Add a fal.ai key in Settings to generate an illustration." : "" };
-            run.Charge(charged, IllustrationAssetId(value, asset.Id));
+            spend?.Settle(charged, IllustrationAssetId(value, asset.Id));
             if (MakeItStopped(run) || !ReferenceEquals(snapshot, project) || !ReplaceProject(ClipEffects.Adding([value], project), "Make it postable"))
                 return new(operation.Id, title + " saved, not placed");
             var previous = snapshot.ClipEffects.FirstOrDefault(item => item.GetProperty("id").GetString() == asset.Id);
@@ -64,6 +66,7 @@ public sealed partial class EditorViewModel
         {
             return new(operation.Id, title + " wasn't placed");
         }
+        finally { spend?.Dispose(); }
     }
 
     private static string AssetPrice(decimal usd) => MakeItController.Dollars(decimal.Ceiling(usd * 100) / 100);

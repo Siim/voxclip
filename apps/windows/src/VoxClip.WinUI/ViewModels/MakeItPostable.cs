@@ -369,16 +369,53 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
     public bool Cancelled { get; internal set; }
 
     public bool Running => Phase is MakeItPhase.Planning or MakeItPhase.Applying;
+    private decimal reserved;
     /// <summary>What the run may still spend from its approval and the video pool.</summary>
     public decimal? Remaining => Budget is { } pool ? pool.Remaining : Cap is { } cap
-        ? Math.Min(Math.Max(0, cap - Spent), videoBudget?.Remaining ?? decimal.MaxValue) : null;
+        ? Math.Min(Math.Max(0, cap - Spent - reserved), videoBudget?.Remaining ?? decimal.MaxValue) : null;
     internal bool ChatApproved { get; init; }
     internal string? PurchasedAssetId { get; private set; }
     public void Charge(decimal usd, string? assetId = null)
     {
-        Spent += usd;
         (Budget ?? videoBudget)?.Charge(usd);
+        RecordCharge(usd, assetId);
+    }
+
+    private void RecordCharge(decimal usd, string? assetId)
+    {
+        Spent += usd;
         if (usd > 0 && assetId is not null) PurchasedAssetId = assetId;
+    }
+
+    internal Spend? ReserveSpend(decimal usd)
+    {
+        if (usd < 0 || usd > (Remaining ?? 0)) return null;
+        var pool = Budget ?? videoBudget;
+        var purchase = pool?.ReservePurchase(usd);
+        if (pool is not null && purchase is null) return null;
+        reserved += usd;
+        return new Spend(this, usd, purchase);
+    }
+
+    internal sealed class Spend(MakeItRun run, decimal usd, MakeItBudget.Purchase? purchase) : IDisposable
+    {
+        private bool finished;
+
+        internal void Settle(decimal actual, string? assetId = null)
+        {
+            if (finished) return;
+            purchase?.Settle(actual);
+            run.RecordCharge(actual, assetId);
+            Dispose();
+        }
+
+        public void Dispose()
+        {
+            if (finished) return;
+            finished = true;
+            purchase?.Dispose();
+            run.reserved -= usd;
+        }
     }
     public void Line(string text) { if (Lines.Count == 0 || Lines[^1] != text) Lines.Add(text); }
 }

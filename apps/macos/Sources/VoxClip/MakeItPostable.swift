@@ -357,6 +357,7 @@ struct MakeItRow: Identifiable, Equatable {
     /// Claude mode: the video's shared pool this run draws on instead of its own cap.
     let budget: MakeItBudget?
     let videoBudget: MakeItBudget?
+    private var reserved: Decimal = 0
 
     init(clipID: String, cap: Decimal?, budget: MakeItBudget? = nil, videoBudget: MakeItBudget? = nil) {
         self.clipID = clipID; self.cap = cap; self.budget = budget; self.videoBudget = videoBudget
@@ -364,8 +365,41 @@ struct MakeItRow: Identifiable, Equatable {
 
     var running: Bool { phase == .planning || phase == .applying || revisionInFlight }
     /// What the run may still spend from its approval and the video pool.
-    var remaining: Decimal? { budget.map(\.remaining) ?? cap.map { min(max(0, $0 - spent), videoBudget?.remaining ?? $0) } }
+    var remaining: Decimal? { budget.map(\.remaining) ?? cap.map { min(max(0, $0 - spent - reserved), videoBudget?.remaining ?? $0) } }
     func charge(_ usd: Decimal) { spent += usd; (budget ?? videoBudget)?.charge(usd) }
+
+    func reserveSpend(_ usd: Decimal) -> Spend? {
+        guard usd >= 0, usd <= (remaining ?? 0) else { return nil }
+        let purchase = (budget ?? videoBudget)?.reservePurchase(usd, extra: 0)
+        guard (budget ?? videoBudget) == nil || purchase != nil else { return nil }
+        reserved += usd
+        return Spend(run: self, usd: usd, purchase: purchase)
+    }
+
+    @MainActor final class Spend {
+        private let run: MakeItRun
+        private let usd: Decimal
+        private let purchase: MakeItBudget.Purchase?
+        private var finished = false
+
+        init(run: MakeItRun, usd: Decimal, purchase: MakeItBudget.Purchase?) {
+            self.run = run; self.usd = usd; self.purchase = purchase
+        }
+
+        func settle(_ actual: Decimal) {
+            guard !finished else { return }
+            if let purchase { _ = purchase.capture(actual) }
+            run.spent += actual
+            release()
+        }
+
+        func release() {
+            guard !finished else { return }
+            finished = true
+            purchase?.release()
+            run.reserved -= usd
+        }
+    }
     func line(_ text: String) { if lines.last != text { lines.append(text) } }
 }
 
@@ -1306,16 +1340,21 @@ extension EditorModel {
             row.detail = "Spend is $0 per video, so your words stay. Change voices it in Rewrite."
             return row
         }
-        var outcome = await services.voice(MakeItRewriteRequest(range: range, text: text, clipID: run.clipID, budget: run.remaining), self)
-        run.charge(outcome.spent)
-        run.voiceSpent += outcome.spent
+        func voice() async -> MakeItRewriteOutcome {
+            let allowance = run.remaining
+            guard let spend = run.reserveSpend(allowance ?? 0) else { return .init(result: .overCap(nextUSD: allowance)) }
+            defer { spend.release() }
+            let outcome = await services.voice(MakeItRewriteRequest(range: range, text: text, clipID: run.clipID, budget: allowance), self)
+            spend.settle(outcome.spent)
+            run.voiceSpent += outcome.spent
+            return outcome
+        }
+        var outcome = await voice()
         // Claude mode stops at the video's cap and asks for exactly the shortfall; Continue voices it, Stop keeps the words.
         while case .overCap(let next?) = outcome.result, let budget = run.budget, !makeItStopped(run) {
             let shortfall = next - budget.remaining
             guard shortfall > 0, await makeItWaitAtCap(run, budget: budget, shortfall: shortfall), !makeItStopped(run) else { break }
-            outcome = await services.voice(MakeItRewriteRequest(range: range, text: text, clipID: run.clipID, budget: run.remaining), self)
-            run.charge(outcome.spent)
-            run.voiceSpent += outcome.spent
+            outcome = await voice()
         }
         switch outcome.result {
         case .voiced(let segments):
@@ -1437,9 +1476,9 @@ extension EditorModel {
             keywords.intersection($0.tags).count > keywords.intersection($1.tags).count
         }
         var attempted = Set<String>()
-        func use(_ candidate: MusicCandidate) async throws -> MakeItRow? {
+        func use(_ candidate: MusicCandidate, spend: MakeItRun.Spend? = nil) async throws -> MakeItRow? {
             let entry = try await services.importTrack(candidate, projectId: projectID, clipId: clipID, dataRoot: app.locations.root, mood: pick?.mood) {
-                await run.charge(candidate.estimate?.usd ?? 0)
+                await spend?.settle(candidate.estimate?.usd ?? 0)
             }
             if let price = candidate.estimate?.usd, candidate.source == .generated { run.assetPrices["music"] = price }
             return try place(entry)
@@ -1476,8 +1515,10 @@ extension EditorModel {
         }
         guard active else { return nil }
         if let kept { return kept }
+        guard let spend = run.reserveSpend(usd) else { return noTrack("A generated track would pass this click's cap.") }
+        defer { spend.release() }
         if let mood { series?.attempted.insert(mood) }
-        do { return try await use(made) }
+        do { return try await use(made, spend: spend) }
         catch {
             Task { await app.logFailure(error, context: .makeIt) }
             return note("Eleven Music couldn't add the track: " + UserMessages.message(error))

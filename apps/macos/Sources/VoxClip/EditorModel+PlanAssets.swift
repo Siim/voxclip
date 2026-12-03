@@ -34,20 +34,23 @@ extension EditorModel {
         let title = illustration ? "Illustration" : "Sound effect"
         let snapshot = project
         var charged: Decimal = 0
+        var spend: MakeItRun.Spend?
+        defer { spend?.release() }
         if illustration, savedPlanIllustration(asset, client: client) == nil {
             guard let quote = clipIllustrationQuote else { return MakeItRow(id: operation.id, text: "Kept the picture: illustration pricing isn't available") }
             guard (run.remaining ?? 0) >= quote.usdPerImage else { return MakeItRow(id: operation.id, text: "Kept the picture: an illustration is over the spend cap") }
         }
         run.line(illustration ? "Making an illustration…" : "Finding a sound effect…")
         let result = try? await collectPlanAsset(asset, client: client) { quote in
-            guard (run.remaining ?? 0) >= quote, !run.cancelled, !isLeaving, project == snapshot else { return false }
-            run.charge(quote); charged = quote
+            guard !run.cancelled, !isLeaving, project == snapshot, let hold = run.reserveSpend(quote) else { return false }
+            spend = hold; charged = quote
             return true
         }
         guard let effect = result else {
             return MakeItRow(id: operation.id, text: illustration ? "No illustration was placed" : "No licensed sound fit this beat",
                 detail: illustration && charged == 0 ? "Add a fal.ai key in Settings to generate an illustration." : "")
         }
+        spend?.settle(charged)
         guard project == snapshot, !run.cancelled, !isLeaving, !Task.isCancelled, let next = try? ClipEffects.adding([effect], to: project) else {
             return MakeItRow(id: operation.id, text: "\(title) saved, not placed")
         }

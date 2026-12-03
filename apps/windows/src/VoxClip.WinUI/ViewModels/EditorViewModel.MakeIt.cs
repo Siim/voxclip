@@ -1080,13 +1080,15 @@ public sealed partial class EditorViewModel
             if (run.Remaining is { } remaining && usd <= remaining) candidate = made;
             else if (run.Budget is { } budget && !MakeItStopped(run) && await WaitAtCapAsync(run, budget, usd - budget.Remaining) && usd <= budget.Remaining) candidate = made;
         }
-        if (candidate is null || MakeItStopped(run))
+        using var spend = !MakeItStopped(run) && candidate is { NeedsGeneration: true, Estimate.Usd: { } price }
+            ? run.ReserveSpend(price) : null;
+        if (candidate is null || MakeItStopped(run) || (candidate.NeedsGeneration && spend is null))
             return row with { Kind = MakeItRowKind.Note, Text = $"No free track fit “{brief.Mood}”",
                 Detail = pick is null ? "The plan had no music cue, so only free tracks were tried. Change to pick one." :
                     panel.Notes.Count > 0 ? panel.Notes[0] + " Change to pick one." : "A generated track would pass this clip's cap. Change to pick one." };
         if (candidate.NeedsGeneration && mood is not null) series?.Attempted.Add(mood);
         await panel.UseAsync(candidate, gain, run.ClipId, shape,
-            receipt => run.Charge(receipt.ChargeUSD, receipt.AssetId), pick?.Mood, length);
+            receipt => spend?.Settle(receipt.ChargeUSD, receipt.AssetId), pick?.Mood, length);
         if (Core.Domain.Music.MusicProject.Entry(run.ClipId, project) is not { } entry || entry == previous)
         {
             var reason = panel.Failure ?? "";
@@ -1169,15 +1171,19 @@ public sealed partial class EditorViewModel
 
         async Task<MakeItRewriteOutcome> VoiceAsync()
         {
+            var allowance = run.Remaining;
+            using var spend = run.ChatApproved ? null : run.ReserveSpend(allowance ?? 0);
+            if (!run.ChatApproved && spend is null) return new(new MakeItRewriteResult.OverCap(allowance));
             MakeItRewriteOutcome result;
             var observed = 0m;
             void Save(string? assetId, decimal amount)
             {
                 observed += amount;
-                run.Charge(amount, assetId);
+                if (spend is null) run.Charge(amount, assetId);
+                else spend.Settle(amount, assetId);
                 run.VoiceSpent += amount;
             }
-            var request = new MakeItRewriteRequest(rewrite.Words.Start, rewrite.Words.End, text, run.ClipId, run.Remaining)
+            var request = new MakeItRewriteRequest(rewrite.Words.Start, rewrite.Words.End, text, run.ClipId, allowance)
                 { PurchaseSaved = run.ChatApproved ? Save : null };
             try { result = await services.Voice(request, run.Cancellation.Token); }
             catch (Exception exception) when (Cancelled(exception)) { result = new(new MakeItRewriteResult.NeedsYou("Stopped before this fix was voiced.")); }

@@ -170,6 +170,40 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(editor.agentChat.turns.flatMap(\.events).compactMap(AgentChatViewModel.purchaseAmount) == (charge > 0 ? [charge] : []))
     }
 
+    enum AutomaticMusicOutcome: CaseIterable { case success, failure, cancel }
+
+    @Test(arguments: AutomaticMusicOutcome.allCases)
+    func automaticMusicHoldsTheVideoCap(_ outcome: AutomaticMusicOutcome) async throws {
+        let fixture = try fixture(plan: Self.plan(rewrite: false), candidates: [Self.generated("0.60")], suggestion: true)
+        let editor = fixture.editor
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let budget = MakeItBudget(cap: 1)
+        editor.claudeMode.budget = budget
+        var music = try #require(editor.musicPanel.services)
+        let fetch = music.fetch
+        let calls = fixture.calls
+        music.fetch = { candidate in
+            await MainActor.run {
+                calls.record("chat remaining \(editor.videoSpendBudget.remaining)")
+                let chat = editor.videoSpendBudget.reservePurchase(Decimal(string: "0.60")!, extra: 0)
+                calls.record("chat could buy \(chat != nil)")
+                chat?.release()
+            }
+            switch outcome {
+            case .success: return try await fetch(candidate)
+            case .failure: throw CocoaError(.fileReadUnknown)
+            case .cancel: throw CancellationError()
+            }
+        }
+        editor.musicPanel.services = music
+        await editor.makeIt.refreshVoiceReady(editor)
+        editor.makeTopPostable(1, budget: budget)
+        await editor.makeIt.waitForQueue()
+        #expect(calls.all.contains("chat remaining 0.4"))
+        #expect(calls.all.contains("chat could buy false"))
+        #expect(budget.remaining == (outcome == .success ? Decimal(string: "0.40")! : 1))
+    }
+
     @Test func anIllustrationOverTheCapDoesNotDispatch() async throws {
         let fixture = try fixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

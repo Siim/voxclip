@@ -983,6 +983,47 @@ public sealed class MakeItPostableTests
         finally { data.Delete(true); }
     }
 
+    [Theory]
+    [InlineData("success")]
+    [InlineData("failure")]
+    [InlineData("cancel")]
+    public async Task AutomaticMusicHoldsTheVideoCap(string outcome)
+    {
+        var editor = Editor(suggested: true, score: 9);
+        var budget = new MakeItBudget(1m);
+        var data = Directory.CreateTempSubdirectory("voxclip-music-cap-");
+        try
+        {
+            var candidate = new MusicCandidate("piano", MusicSource.Generated, "Calm piano", MusicLicense.Generated, "mp3")
+            {
+                Prompt = "Instrumental piano", Estimate = new("elevenlabs", "musicCompose", 10, "second", 0.60m, null, "catalog")
+            };
+            decimal? chatRemaining = null;
+            bool? chatCouldBuy = null;
+            editor.Music.Services = new(
+                (_, _, _) => Task.FromResult(new MusicSuggestionResult([candidate], new Dictionary<MusicSource, string>())),
+                (_, _) =>
+                {
+                    chatRemaining = budget.Remaining;
+                    using var chat = budget.ReservePurchase(0.60m);
+                    chatCouldBuy = chat is not null;
+                    return outcome switch
+                    {
+                        "failure" => Task.FromException<byte[]>(new IOException("Provider failed")),
+                        "cancel" => Task.FromCanceled<byte[]>(new CancellationToken(true)),
+                        _ => Task.FromResult<byte[]>([1, 2, 3])
+                    };
+                }, () => null, (_, _) => Task.FromResult(0.15), data.FullName);
+            editor.MakeIt.Services = new Stub { Series = _ => new([Plan() with { Rewrites = [] }], [], []) }.Services();
+            Assert.True(editor.MakeTopPostable(1, budget));
+            await editor.MakeIt.WaitForSeriesAsync();
+            Assert.Equal(0.40m, chatRemaining);
+            Assert.False(chatCouldBuy);
+            Assert.Equal(outcome == "success" ? 0.40m : 1m, budget.Remaining);
+        }
+        finally { data.Delete(true); }
+    }
+
     [Fact]
     public async Task ClaudeModesPoolWaitsAtTheCapForExactlyTheShortfall()
     {
