@@ -589,7 +589,7 @@ Word states (each shown by more than colour):
 | Selected | A `tint.selection` layer at text height (ascender to descender), radius 2; the platform selection does not draw. Windows uses `text.primary` over the 16% accent tint, and Highlight/HighlightText in native High Contrast, including selected cut or accepted AI words. Playback never overrides the selection |
 | Cut | In the open clip each run of removals folds to one 5-epx `fold.dot` in a 13-epx gap glued to the preceding word; a paragraph's leading fold has no preceding word. A filler-only comma folds with it ("include • source"). Show cuts and local expansion show `word.gone` words with a 1-epx grey strike; pauses and the folded comma stay unstruck. Windows expands only the clicked fold and exposes Restore in the same paragraph flow, as one history step. Selected cut words remain visible even when their paragraph is newly realised. Outside-clip words read as said |
 | Pause (detected gap), uncut | When Show Pauses is enabled, use an unfilled mono `1.8 s` duration with a nonbreaking space; Windows maps the 11-pt label to 12 epx. No `‖` marker. The project's `pauseThresholdSeconds` remains unchanged (editing spec: 0.8 s with decoded audio, else 1.0 s, set at import) |
-| Pause, cut | Part of its fold; when expanded, an unstruck mono duration in `word.gone`, without a chip (4.54:1 dark, 4.97:1 light on `editor.band`) |
+| Pause, cut | Part of its fold; when expanded, an unstruck mono duration in `word.gone`, without a chip (4.54:1 dark, 4.97:1 light on `editor.band`). Its marker and Restore action remain available when Show Pauses is off. |
 | Suggested filler | No inline underline in v2; Cut Fillers and the existing accessible actions still find them. Windows retains the "Filler · Delete to cut" tooltip |
 | Low confidence (if the engine reports it) | dashed underline `word.lowConfidence`; off by default (Settings → General) |
 | Corrected | normal text with a 2 pt dot under the first letter (`word.correctionDot`); tooltip "Heard as: {original}" |
@@ -2179,6 +2179,10 @@ A suggestion is kept first, in the same undo step as everything the run applies.
 4. "Picking music…": `MusicPanel.suggest` with the plan's mood, then the first free track (library or folder), or a generated one within the cap when the style allows. Then `use`, `settled()` and the level `underVoiceDb` under the voice.
    A series waits for all its plans before buying music, shares one new bed per mood, and names each bed once in the summary: “Music: ‘Warm piano’ for 3 clips”.
    A story or showreel gets one continuous bed whether it is made on its own or in a series.
+
+**Pacing.** Claude mode and Make it postable tighten pauses of 0.4 s or longer within each story or showreel part to 0.12 s, leaving single stretches and the creator’s pause edits alone. Turning a story or showreel into one stretch disables its pacing cuts. A pause restored in the full take or a single stretch stays restored when a story or showreel uses it. The Pace line and duration checks count restored pauses at their full length. One Undo reverts the plan and its pacing cuts together. Undo on the pacing row leaves pauses the creator later restored or cut again as they left them.
+
+The active story or showreel shows its paced pauses inline, even below the project’s pause threshold. Restore an individual pause from its transcript marker. Undo on the pacing row reverses only the pause changes made by that row, leaving later pause edits alone. Series discovery checks the lengths of multi-part clips and showreel parts after pacing, not against the recorded spans.
 
 **Stop** ends at the next safe point and keeps what is done. ⌘Z during a run stops it too.
 

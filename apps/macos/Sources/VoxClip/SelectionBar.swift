@@ -89,7 +89,7 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
     private func cut() { model.cutSelection(); dismiss() }
     private func restore() { model.cutSelection(restore: true); dismiss() }
     private var canRestore: Bool {
-        !model.selectedWordIDs.isDisjoint(with: model.cutWordIDs) || !model.selectedPauseIDs.isDisjoint(with: model.cutPauseIDs)
+        !model.selectedWordIDs.isDisjoint(with: model.cutWordIDs) || !model.selectedPauseIDs.isDisjoint(with: model.transcriptCutPauseIDs)
     }
     @ViewBuilder private var rangeActions: some View {
         if model.askClaudeWordSelection != nil {

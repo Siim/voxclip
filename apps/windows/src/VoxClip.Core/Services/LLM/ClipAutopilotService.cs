@@ -361,6 +361,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             OfferedParts = moments ? null : moment?.Moment.Parts ?? input.SelectedParts ?? [new(rendered.Scope.Start, rendered.Scope.End)],
             Kind = moment?.Moment.Kind ?? input.SelectedKind, MissingFromTake = moment?.Moment.MissingFromTake,
             Recordings = input.Recordings,
+            PacingKeepIds = input.PacingKeepIds,
             FootageSources = offered.GroupBy(source => source.FootageKey, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First().DurationSeconds, StringComparer.Ordinal),
             MusicTrackIds = tracks.Keys.ToHashSet(StringComparer.Ordinal)
         };

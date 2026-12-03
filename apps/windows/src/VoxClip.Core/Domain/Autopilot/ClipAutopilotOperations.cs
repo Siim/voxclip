@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -197,6 +198,18 @@ public static partial class ClipAutopilotMapping
         if (plan is null && !spans.SelectMany(span => span.Indices).Any(index => words[index].Kind == WordKind.Word && !cutIds.Contains(words[index].Id)))
             throw new HarnessException("Keep at least one spoken word in the clip.");
         var tightened = state.Pauses.Where(pause => state.CutPauseIds.Contains(pause.Id)).Select(pause => pause.AfterIndex).ToHashSet();
+        var pacingKeepIds = StoryClips.PacingKeepIds(state.KeptPauseIds, existing);
+        var pacing = plan is not null && spans.Length > 1
+            ? StoryClips.PacingPauses(words, state.ProjectClock).Where(pause => !state.CutPauseIds.Contains(pause.Id) &&
+                !pacingKeepIds.Contains(pause.Id) &&
+                Scope(pause.AfterIndex, pause.AfterIndex + 1) is not null).ToArray() : [];
+        if (pacing.Any(pause => existing?.PacingPauseCuts?.GetValueOrDefault(pause.Id) != true))
+        {
+            var cutsByPause = new Dictionary<string, bool>(existing?.PacingPauseCuts ?? new Dictionary<string, bool>(), StringComparer.Ordinal);
+            foreach (var pause in pacing) cutsByPause[pause.Id] = true;
+            Add("story-pacing", ClipAutopilotDecision.PauseCut, new ClipAutopilotAction.Edit(new EditOperation.SetClipPacingPauseCuts(clipId, cutsByPause)));
+        }
+        tightened.UnionWith(pacing.Select(pause => pause.AfterIndex));
         var pauses = proposal.PauseCuts ?? [];
         for (var index = 0; index < pauses.Count; index++)
         {
@@ -207,7 +220,8 @@ public static partial class ClipAutopilotMapping
                 if (plan is null) throw new HarnessException("Choose a detected pause inside a clip part.");
                 continue;
             }
-            if (!tightened.Add(pause.AfterWord)) continue;
+            if ((plan is not null && spans.Length > 1 && pacingKeepIds.Contains(found.Id)) ||
+                !tightened.Add(pause.AfterWord)) continue;
             Add("pause-" + index, ClipAutopilotDecision.PauseCut, new ClipAutopilotAction.Edit(new EditOperation.SetPauseCuts([found.Id], true)), pause.Reason);
         }
         var rewrites = proposal.Rewrites ?? [];
@@ -322,7 +336,7 @@ public static partial class ClipAutopilotMapping
         {
             var picked = plan?.PickedMusic ?? new("Proposed music", "", brief, proposal.Reason, 18);
             if (proposal.Music.Shape is { } shape) picked = picked with { TimelineShape = shape };
-            var length = spans.Sum(part => EditedSeconds(part, words, cutIds, state.Pauses, tightened, state.CutPauseIds, state.PauseKeepSeconds));
+            var length = spans.Sum(part => EditedSeconds(part, words, cutIds, state.Pauses, tightened, state.CutPauseIds, state.PauseKeepSeconds, pacing));
             Add("music", ClipAutopilotDecision.Music, new ClipAutopilotAction.Music(new(clipId, picked, (plan?.MusicChoices ?? []).Where(item => item != picked).ToArray(), length)), picked.Reason);
         }
         if (proposal.Hook is { Length: > 0 } hook && !openingTitle && plan?.Kind != "showreel") Add("hook", ClipAutopilotDecision.Hook, new ClipAutopilotAction.Hook(clipId, hook));
@@ -337,21 +351,29 @@ public static partial class ClipAutopilotMapping
         var words = state.Transcript.Words;
         if (plan.StartWord < 0 || plan.EndWord >= words.Count || plan.StartWord > plan.EndWord) return 0;
         var cut = plan.Cuts.SelectMany(item => new WordSpan(item.StartWord, item.EndWord).Indices.Select(index => words[index].Id)).Concat(state.CutWordIds).ToHashSet(StringComparer.Ordinal);
-        var tightened = plan.PauseCuts.Select(pause => pause.AfterWord).ToHashSet();
+        var pacingKeepIds = plan.Parts.Count > 1
+            ? StoryClips.PacingKeepIds(state.KeptPauseIds, state.Clips.FirstOrDefault(clip => clip.Id == state.ActiveClipId)) : FrozenSet<string>.Empty;
+        var keptAfter = state.Pauses.Where(pause => pacingKeepIds.Contains(pause.Id)).Select(pause => pause.AfterIndex).ToHashSet();
+        var tightened = plan.PauseCuts.Select(pause => pause.AfterWord).Where(after => !keptAfter.Contains(after)).ToHashSet();
+        var pacing = plan.Parts.Count > 1 ? StoryClips.PacingPauses(words, state.ProjectClock).Where(pause =>
+            !state.CutPauseIds.Contains(pause.Id) && !pacingKeepIds.Contains(pause.Id)).ToArray() : [];
         return plan.Parts.Where(part => part.StartWord >= 0 && part.EndWord < words.Count && part.StartWord <= part.EndWord)
-            .Sum(part => EditedSeconds(new(part.StartWord, part.EndWord), words, cut, state.Pauses, tightened, state.CutPauseIds, state.PauseKeepSeconds));
+            .Sum(part => EditedSeconds(new(part.StartWord, part.EndWord), words, cut, state.Pauses, tightened, state.CutPauseIds, state.PauseKeepSeconds, pacing));
     }
 
     /// <summary>The finished clip's length: <see cref="EditedSeconds(ClipAutopilotPlan, EditState)"/> at the plan's speed.</summary>
     public static double FinalSeconds(ClipAutopilotPlan plan, EditState state) => EditedSeconds(plan, state) / (plan.SpeedChoice?.Rate ?? 1);
 
     internal static double EditedSeconds(WordSpan span, IReadOnlyList<TimedWord> words, IReadOnlySet<string> cut, IReadOnlyList<Pause> pauses,
-        IReadOnlySet<int> tightened, IReadOnlySet<string> cutPauseIds, double keepSeconds)
+        IReadOnlySet<int> tightened, IReadOnlySet<string> cutPauseIds, double keepSeconds, IReadOnlyList<Pause>? pacing = null)
     {
         var seconds = words[span.End].End - words[span.Start].Start;
         foreach (var index in span.Indices.Where(index => cut.Contains(words[index].Id))) seconds -= words[index].End - words[index].Start;
-        foreach (var pause in pauses.Where(pause => pause.AfterIndex >= span.Start && pause.AfterIndex < span.End && (tightened.Contains(pause.AfterIndex) || cutPauseIds.Contains(pause.Id))))
+        foreach (var pause in pauses.Where(pause => pause.AfterIndex >= span.Start && pause.AfterIndex < span.End && (tightened.Contains(pause.AfterIndex) || cutPauseIds.Contains(pause.Id)) &&
+            pacing?.Any(item => item.Id == pause.Id) != true))
             seconds -= Math.Max(0, pause.End - pause.Start - keepSeconds);
+        foreach (var pause in (pacing ?? []).Where(pause => pause.AfterIndex >= span.Start && pause.AfterIndex < span.End))
+            seconds -= Math.Max(0, pause.Duration - StoryClips.PacingKeepSeconds);
         return Math.Max(0, seconds);
     }
 

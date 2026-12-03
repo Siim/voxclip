@@ -42,6 +42,11 @@ internal static class EditingSession
             if (!segments[index].Cut && segments[index - 1].Cut) segments[index - 1] = segments[index - 1] with { CutEnd = clock };
         }
         segments.AddRange(state.Pauses.Where(pause => state.CutPauseIds.Contains(pause.Id)).Select(pause => new EditSegment(pause.Id, EditSegmentKind.Pause, null, null, pause.Start, pause.End, true)));
+        if (state.Clips.FirstOrDefault(clip => clip.Id == state.ActiveClipId)?.PlaybackPacingPauseCuts is { } pacing)
+            segments.AddRange(StoryClips.PacingPauses(words, state.ProjectClock)
+                .Where(pause => !state.CutPauseIds.Contains(pause.Id) && !state.KeptPauseIds.Contains(pause.Id) && pacing.GetValueOrDefault(pause.Id) && PauseInScope(pause, scope))
+                .Select(pause => new EditSegment(pause.Id, EditSegmentKind.Pause, null, null, pause.Start, pause.End, true)
+                { CutStart = pause.Start + StoryClips.PacingKeepSeconds / 2, CutEnd = pause.End - StoryClips.PacingKeepSeconds / 2 }));
         if (scope is { Count: 1 })
         {
             var range = scope[0];
@@ -63,7 +68,7 @@ internal static class EditingSession
             var newThreshold = replacement.Transcript.Refined ? 0.8 : 1.0;
             return PreserveNoOp(state, state with { Transcript = replacement.Transcript, ProjectClock = null, Pauses = EditingAlgorithms.DetectPauses(replacement.Transcript.Words, newThreshold),
                 PauseThresholdSeconds = newThreshold, CutWordIds = new HashSet<string>(StringComparer.Ordinal), CutPauseIds = new HashSet<string>(StringComparer.Ordinal),
-                Corrections = new Dictionary<string, string>(StringComparer.Ordinal), Clips = [], ActiveClipId = null,
+                KeptPauseIds = new HashSet<string>(StringComparer.Ordinal), Corrections = new Dictionary<string, string>(StringComparer.Ordinal), Clips = [], ActiveClipId = null,
                 CutEdges = System.Collections.ObjectModel.ReadOnlyDictionary<string, double>.Empty });
         }
         var words = state.Transcript.Words;
@@ -72,6 +77,7 @@ internal static class EditingSession
         var pauseIds = state.Pauses.Select(pause => pause.Id).ToHashSet(StringComparer.Ordinal);
         var cutWords = new HashSet<string>(state.CutWordIds, StringComparer.Ordinal);
         var cutPauses = new HashSet<string>(state.CutPauseIds, StringComparer.Ordinal);
+        var keptPauses = new HashSet<string>(state.KeptPauseIds, StringComparer.Ordinal);
         var corrections = new Dictionary<string, string>(state.Corrections, StringComparer.Ordinal);
         var clips = state.Clips.ToList();
         var active = state.ActiveClipId;
@@ -93,7 +99,31 @@ internal static class EditingSession
                 foreach (var id in selection.Ids.Where(wordIds.Contains)) Set(cutWords, id, selection.Cut);
                 break;
             case EditOperation.SetPauseCuts selection:
-                foreach (var id in selection.Ids.Where(pauseIds.Contains)) Set(cutPauses, id, selection.Cut);
+                SetCuts(selection.Ids, selection.Cut, pauseOnly: true);
+                break;
+            case EditOperation.SetClipPacingPauseCuts pacing:
+                ChangeClip(pacing.Id, clip => clip with
+                {
+                    PacingPauseCuts = pacing.Cuts,
+                    ManualPacingRecutIds = clip.ManualPacingRecutIds.Except(
+                        clip.ManualPacingRecutIds.Where(pauseId => pacing.Cuts?.GetValueOrDefault(pauseId) != true))
+                });
+                break;
+            case EditOperation.RestoreClipPacingPauseCuts restorePacing:
+                var restoreClipIndex = clips.FindIndex(clip => clip.Id == restorePacing.Id);
+                if (restoreClipIndex < 0) break;
+                var restoredClip = clips[restoreClipIndex];
+                var restoredCuts = new Dictionary<string, bool>(restoredClip.PacingPauseCuts ?? new Dictionary<string, bool>(), StringComparer.Ordinal);
+                var pacingChanged = false;
+                foreach (var (pauseId, change) in restorePacing.Changes)
+                {
+                    bool? current = restoredCuts.TryGetValue(pauseId, out var value) ? value : null;
+                    if (current != change.After || current == change.Before || restoredClip.ManualPacingRecutIds.Contains(pauseId)) continue;
+                    if (change.Before is { } previousValue) restoredCuts[pauseId] = previousValue;
+                    else restoredCuts.Remove(pauseId);
+                    pacingChanged = true;
+                }
+                if (pacingChanged) clips[restoreClipIndex] = restoredClip with { PacingPauseCuts = restoredCuts.Count == 0 ? null : restoredCuts };
                 break;
             case EditOperation.CutFillers:
                 foreach (var word in words.Where((word, index) => InScope(index, scope) && Filler(state, word))) cutWords.Add(word.Id);
@@ -103,7 +133,8 @@ internal static class EditingSession
                 break;
             case EditOperation.RestoreCuts:
                 foreach (var word in words.Where((word, index) => InScope(index, scope))) cutWords.Remove(word.Id);
-                foreach (var pause in pauses.Where(pause => PauseInScope(pause, scope))) cutPauses.Remove(pause.Id);
+                SetCuts(pauses.Concat(StoryClips.PacingPauses(words, state.ProjectClock)).Where(pause => PauseInScope(pause, scope))
+                    .Select(pause => pause.Id).Distinct().ToArray(), false, pauseOnly: true);
                 break;
             case EditOperation.Correct correction:
                 var item = words.FirstOrDefault(word => word.Id == correction.Id);
@@ -227,9 +258,9 @@ internal static class EditingSession
             default: throw new ArgumentException("Unknown edit operation.", nameof(operation));
         }
         return PreserveNoOp(state, state with { CutWordIds = cutWords, CutPauseIds = cutPauses, Corrections = corrections, Clips = clips.ToArray(), ActiveClipId = active,
-            Pauses = pauses, PauseKeepSeconds = keep, PauseThresholdSeconds = threshold });
+            Pauses = pauses, KeptPauseIds = keptPauses, PauseKeepSeconds = keep, PauseThresholdSeconds = threshold });
 
-        bool IsCut(string id) => pauseIds.Contains(id) ? cutPauses.Contains(id) : wordIds.Contains(id) && cutWords.Contains(id);
+        bool IsCut(string id) => cutPauses.Contains(id) || (!keptPauses.Contains(id) && clips.FirstOrDefault(clip => clip.Id == active)?.PlaybackPacingPauseCuts?.GetValueOrDefault(id) == true) || cutWords.Contains(id);
         static string? NormalizeTitle(string? title)
         {
             var normalized = title is null ? "" : EditingAlgorithms.JsTrim(title);
@@ -238,12 +269,29 @@ internal static class EditingSession
         static bool ValidTitle(string? title) => title is null || EditingLimits.ValidLength(title, EditingLimits.MaxClipTitleCodePoints);
         bool ValidParts(ClipRange clip) => StoryClips.Valid(clip, words) && (state.ProjectClock is not { } clock ||
             clip.PlayParts.All(part => clock.ContainsRange(part.StartWordId, part.EndWordId)));
-        void SetCuts(IReadOnlyList<string> ids, bool cut)
+        void SetCuts(IReadOnlyList<string> ids, bool cut, bool pauseOnly = false)
         {
+            var clipIndex = clips.FindIndex(clip => clip.Id == active && clip.Parts is { Count: > 1 });
             foreach (var id in ids)
             {
+                if (!cut && clipIndex >= 0 && (cutPauses.Contains(id) || clips[clipIndex].PacingPauseCuts?.GetValueOrDefault(id) == true))
+                {
+                    var overrides = new Dictionary<string, bool>(clips[clipIndex].PacingPauseCuts ?? new Dictionary<string, bool>(), StringComparer.Ordinal) { [id] = false };
+                    clips[clipIndex] = clips[clipIndex] with
+                    {
+                        PacingPauseCuts = overrides, ManualPacingRecutIds = clips[clipIndex].ManualPacingRecutIds.Remove(id)
+                    };
+                }
+                else if (!cut && clipIndex < 0 && cutPauses.Contains(id)) keptPauses.Add(id);
                 if (pauseIds.Contains(id)) Set(cutPauses, id, cut);
-                else if (wordIds.Contains(id)) Set(cutWords, id, cut);
+                else if (cut && clipIndex >= 0 && clips[clipIndex].PacingPauseCuts is { } pacing &&
+                    pacing.TryGetValue(id, out var paced) && !paced)
+                    clips[clipIndex] = clips[clipIndex] with
+                    {
+                        PacingPauseCuts = new Dictionary<string, bool>(pacing, StringComparer.Ordinal) { [id] = true },
+                        ManualPacingRecutIds = clips[clipIndex].ManualPacingRecutIds.Add(id)
+                    };
+                else if (!pauseOnly && wordIds.Contains(id)) Set(cutWords, id, cut);
             }
         }
         string UniqueId(string original, string suffix)
@@ -270,6 +318,7 @@ internal static class EditingSession
         => ReferenceEquals(state.Transcript, next.Transcript) && state.Pauses.SequenceEqual(next.Pauses) &&
             state.PauseThresholdSeconds == next.PauseThresholdSeconds && state.PauseKeepSeconds == next.PauseKeepSeconds &&
             state.CutWordIds.SetEquals(next.CutWordIds) && state.CutPauseIds.SetEquals(next.CutPauseIds) &&
+            state.KeptPauseIds.SetEquals(next.KeptPauseIds) &&
             state.Corrections.Count == next.Corrections.Count && state.Corrections.All(pair => next.Corrections.TryGetValue(pair.Key, out var text) && pair.Value == text) &&
             state.Clips.SequenceEqual(next.Clips) && state.ActiveClipId == next.ActiveClipId &&
             state.CutEdges.Count == next.CutEdges.Count && state.CutEdges.All(pair => next.CutEdges.TryGetValue(pair.Key, out var edge) && pair.Value == edge) ? state : next;

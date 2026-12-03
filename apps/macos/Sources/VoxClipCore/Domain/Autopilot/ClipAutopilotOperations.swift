@@ -191,13 +191,24 @@ public enum ClipAutopilotMapping {
             throw HarnessError.invalid("Keep at least one spoken word in the clip.")
         }
         var tightened = Set(state.pauses.filter { state.cutPauseIds.contains($0.id) }.map(\.afterIndex))
+        let pacingKeepIDs = StoryClips.pacingKeepIDs(state.keptPauseIds, clip: existing)
+        let pacing = plan != nil && parts.count > 1 ? StoryClips.pacingPauses(words, clock: state.projectClock).filter {
+            !state.cutPauseIds.contains($0.id) && !pacingKeepIDs.contains($0.id) && scope($0.afterIndex, $0.afterIndex + 1) != nil
+        } : []
+        if pacing.contains(where: { existing?.pacingPauseCuts?[$0.id] != true }) {
+            var cutsByPause = existing?.pacingPauseCuts ?? [:]
+            for pause in pacing { cutsByPause[pause.id] = true }
+            add("story-pacing", .pauseCut, .edit(.setClipPacingPauseCuts(id: clipID, cuts: cutsByPause)))
+        }
+        tightened.formUnion(pacing.map(\.afterIndex))
         for (index, pause) in (proposal.pauseCuts ?? []).enumerated() {
             guard !strictScope || scope(pause.afterWord, pause.afterWord).map({ pause.afterWord < $0.upperBound }) == true,
                   let found = state.pauses.first(where: { $0.afterIndex == pause.afterWord }) else {
                 if plan == nil { throw HarnessError.invalid("Choose a detected pause inside a clip part.") }
                 continue
             }
-            guard tightened.insert(pause.afterWord).inserted else { continue }
+            guard !(plan != nil && parts.count > 1 && pacingKeepIDs.contains(found.id)),
+                  tightened.insert(pause.afterWord).inserted else { continue }
             add("pause-\(index)", .pauseCut, .edit(.cutSelection(ids: [found.id])), pause.reason)
         }
         for (index, rewrite) in (proposal.rewrites ?? []).enumerated() {
@@ -309,7 +320,7 @@ public enum ClipAutopilotMapping {
             if let shape = proposal.music?.shape { picked.setShape(shape) }
             let seconds = spans.reduce(0.0) { total, span in
                 total + editedSeconds(span: span, words: words, cut: cutIDs, pauses: state.pauses, tightened: tightened,
-                                       cutPauseIDs: state.cutPauseIds, keepSeconds: state.pauseKeepSeconds)
+                                       cutPauseIDs: state.cutPauseIds, keepSeconds: state.pauseKeepSeconds, pacing: pacing)
             }
             add("music", .music, .music(ClipAutopilotMusicCue(clipID: clipID, picked: picked,
                 alternatives: (plan?.music ?? []).filter { $0 != picked }, seconds: seconds)), picked.reason)
@@ -327,11 +338,17 @@ public enum ClipAutopilotMapping {
         let words = state.transcript.words
         guard plan.startWord >= 0, plan.endWord < words.count, plan.startWord <= plan.endWord else { return 0 }
         let cut = Set(plan.cuts.flatMap { ($0.startWord...$0.endWord).map { words[$0].id } }).union(state.cutWordIds)
-        let tightened = Set(plan.pauseCuts.map(\.afterWord))
+        let pacingKeepIDs = plan.parts.count > 1
+            ? StoryClips.pacingKeepIDs(state.keptPauseIds, clip: state.clips.first { $0.id == state.activeClipId }) : []
+        let keptAfter = Set(state.pauses.filter { pacingKeepIDs.contains($0.id) }.map(\.afterIndex))
+        let tightened = Set(plan.pauseCuts.map(\.afterWord)).subtracting(keptAfter)
+        let pacing = plan.parts.count > 1 ? StoryClips.pacingPauses(words, clock: state.projectClock).filter {
+            !state.cutPauseIds.contains($0.id) && !pacingKeepIDs.contains($0.id)
+        } : []
         return plan.parts.reduce(0.0) { total, part in
             guard part.startWord >= 0, part.endWord < words.count, part.startWord <= part.endWord else { return total }
             return total + editedSeconds(span: part.startWord...part.endWord, words: words, cut: cut, pauses: state.pauses,
-                                         tightened: tightened, cutPauseIDs: Set(state.cutPauseIds), keepSeconds: state.pauseKeepSeconds)
+                                         tightened: tightened, cutPauseIDs: state.cutPauseIds, keepSeconds: state.pauseKeepSeconds, pacing: pacing)
         }
     }
 
@@ -343,12 +360,15 @@ public enum ClipAutopilotMapping {
     /// `span`'s length less each item in `cut` and each pause after a word in `tightened`, or already in `cutPauseIDs`,
     /// beyond `keepSeconds`.
     static func editedSeconds(span: ClosedRange<Int>, words: [TimedWord], cut: Set<String>, pauses: [Pause], tightened: Set<Int>,
-                              cutPauseIDs: Set<String>, keepSeconds: Double) -> Double {
+                              cutPauseIDs: Set<String>, keepSeconds: Double, pacing: [Pause] = []) -> Double {
         var seconds = words[span.upperBound].end - words[span.lowerBound].start
         for index in span where cut.contains(words[index].id) { seconds -= words[index].end - words[index].start }
         for pause in pauses where (span.lowerBound..<span.upperBound).contains(pause.afterIndex)
-            && (tightened.contains(pause.afterIndex) || cutPauseIDs.contains(pause.id)) {
+            && (tightened.contains(pause.afterIndex) || cutPauseIDs.contains(pause.id)) && !pacing.contains(where: { $0.id == pause.id }) {
             seconds -= max(0, pause.end - pause.start - keepSeconds)
+        }
+        for pause in pacing where (span.lowerBound..<span.upperBound).contains(pause.afterIndex) {
+            seconds -= max(0, pause.end - pause.start - StoryClips.pacingKeepSeconds)
         }
         return max(0, seconds)
     }

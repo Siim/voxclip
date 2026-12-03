@@ -1,7 +1,7 @@
 {
   "schema": "voxclip-autopilot-parts/1",
   "sources": {
-    "shared/prompts/clip-autopilot.json": "ddec900e84f58220d02ee4dc4ebd5b06e6f46b9a20bf4e231ce789d27d1a7030"
+    "shared/prompts/clip-autopilot.json": "c80f964044fc92e06e5b92220dd80d182474f8aa1e73435397e29e085034d7e3"
   },
   "transcript": {
     "words": [
@@ -1514,6 +1514,61 @@
             [
               48,
               55
+            ],
+            [
+              12,
+              19
+            ],
+            [
+              32,
+              39
+            ],
+            [
+              0,
+              7
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "wordTiming": {
+        "index": 59,
+        "start": 30.2,
+        "end": 31.3
+      },
+      "reply": {
+        "clips": [
+          {
+            "kind": "showreel",
+            "parts": [
+              {
+                "startWord": 52,
+                "endWord": 59
+              },
+              {
+                "startWord": 12,
+                "endWord": 19
+              },
+              {
+                "startWord": 32,
+                "endWord": 39
+              },
+              {
+                "startWord": 0,
+                "endWord": 7
+              }
+            ]
+          }
+        ]
+      },
+      "expect": [
+        {
+          "kind": "showreel",
+          "parts": [
+            [
+              52,
+              59
             ],
             [
               12,

@@ -79,9 +79,18 @@ public struct ClipAutopilotRequest: Sendable, Equatable {
 
     public var isSeries: Bool { if case .series = mode { true } else { false } }
 
+    var pacingKeepIDs: Set<String> {
+        let clip: ClipRange? = if case .clip = mode { edits.clips.first { $0.id == edits.activeClipId } } else { nil }
+        return StoryClips.pacingKeepIDs(edits.keptPauseIds, clip: clip)
+    }
+
     /// The same request for one clip span.
     func clip(_ span: ClosedRange<Int>) -> ClipAutopilotRequest {
         var copy = self
+        switch mode {
+        case .clip: break
+        case .clips, .series: copy.edits.activeClipId = nil
+        }
         copy.mode = .clip(span)
         return copy
     }
@@ -135,6 +144,7 @@ public struct ClipAutopilotContext: Sendable {
     public var musicTrackIDs: Set<String> = []
     public var missingFromTake: String?
     var mayChooseShape = false
+    var pacingKeepIDs: Set<String> = []
 
     public init(words: [TimedWord], corrections: [String: String] = [:], cutWordIDs: Set<String> = [], pauses: [Pause] = [],
                 cutPauseIDs: Set<String> = [], pauseKeepSeconds: Double = 0.15, scope: ClosedRange<Int>, styleIDs: Set<String>,
@@ -166,7 +176,7 @@ public struct ClipAutopilotContext: Sendable {
                                     pauseKeepSeconds: pauseKeepSeconds, scope: scope, styleIDs: styleIDs, fonts: fonts,
                                     preference: preference, prompt: prompt, tone: tone, frames: frames, footageSources: footageSources)
         copy.offeredParts = offeredParts; copy.kind = kind; copy.musicTrackIDs = musicTrackIDs; copy.missingFromTake = missingFromTake
-        copy.recordings = recordings
+        copy.recordings = recordings; copy.pacingKeepIDs = pacingKeepIDs
         return copy
     }
 
@@ -176,7 +186,7 @@ public struct ClipAutopilotContext: Sendable {
                              pauseKeepSeconds: pauseKeepSeconds, scope: scope, styleIDs: styleIDs, fonts: fonts, preference: preference,
                              prompt: prompt, tone: tone, frames: frames, footageSources: footageSources)
         copy.offeredParts = offeredParts; copy.kind = kind; copy.musicTrackIDs = musicTrackIDs; copy.missingFromTake = missingFromTake
-        copy.recordings = recordings
+        copy.recordings = recordings; copy.pacingKeepIDs = pacingKeepIDs
         return copy
     }
 }
@@ -256,9 +266,15 @@ public enum ClipAutopilotRequestBuilder {
         let first = words[listed.first!], last = words[listed.last!]
         let recorded = ranges.reduce(0.0) { $0 + words[$1.upperBound].end - words[$1.lowerBound].start }
         let seconds: Double = request.isSeries ? request.transcript.durationSeconds : ranges.count == 1 ? last.end - first.start : recorded
+        let pacingKeepIDs = request.pacingKeepIDs
+        let pacing = ranges.count > 1 ? StoryClips.pacingPauses(words).filter {
+            !request.edits.cutPauseIds.contains($0.id) && !pacingKeepIDs.contains($0.id)
+        } : []
+        let ratePauses = ranges.count > 1 ? pauses.filter { request.edits.cutPauseIds.contains($0.id) } : uncutPauses
+        let keepSeconds = ranges.count > 1 ? request.edits.pauseKeepSeconds * 2 : request.edits.pauseKeepSeconds
         let spoken = ranges.reduce((words: 0, seconds: 0.0)) { total, range in
             let part = spokenTime(words: words, listed: listed.filter(range.contains), corrections: request.edits.corrections,
-                                  pauses: uncutPauses, keepSeconds: request.edits.pauseKeepSeconds)
+                                  pauses: ratePauses, keepSeconds: keepSeconds, pacing: pacing)
             return (total.words + part.words, total.seconds + part.seconds)
         }
         let rate = spoken.seconds > 0 ? Double(spoken.words) / spoken.seconds : 0
@@ -392,7 +408,7 @@ public enum ClipAutopilotRequestBuilder {
     /// The listed words that are not fillers, and the time they take once fillers and pauses are cut (ai.md §16.3): the
     /// scope's time less every listed filler, event and unlabeled item, and less each detected pause beyond the kept length.
     static func spokenTime(words: [TimedWord], listed: [Int], corrections: [String: String], pauses: [Pause],
-                           keepSeconds: Double) -> (words: Int, seconds: Double) {
+                           keepSeconds: Double, pacing: [Pause] = []) -> (words: Int, seconds: Double) {
         guard let firstIndex = listed.first, let lastIndex = listed.last else { return (0, 0) }
         var spoken = 0
         var seconds = words[lastIndex].end - words[firstIndex].start
@@ -403,6 +419,7 @@ public enum ClipAutopilotRequestBuilder {
         }
         let scope = firstIndex..<lastIndex
         for pause in pauses where scope.contains(pause.afterIndex) { seconds -= max(0, pause.end - pause.start - keepSeconds) }
+        for pause in pacing where scope.contains(pause.afterIndex) { seconds -= max(0, pause.end - pause.start - StoryClips.pacingKeepSeconds) }
         return (spoken, seconds)
     }
 

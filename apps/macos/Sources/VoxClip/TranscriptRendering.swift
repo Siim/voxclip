@@ -573,9 +573,9 @@ struct TranscriptAppearance: Equatable {
     /// change gets the Keep and Undo buttons' blank (`placeSpacer`).
     private func contents(model: EditorModel, replacements: [VoiceLabSegment]) -> [TranscriptParagraphContent] {
         let words = transcript
-        let cutWords = model.cutWordIDs, cutPauses = model.cutPauseIDs, fillers = model.fillerCandidateIDs
+        let cutWords = model.cutWordIDs, cutPauses = model.transcriptCutPauseIDs, fillers = model.fillerCandidateIDs
         let showsCuts = model.showsCuts, openEnds = model.openFoldEnds, scopes = model.scopePartBounds
-        let pauses = model.pauseByAfterIndex, showPauses = model.showPauses
+        let pauses = model.transcriptPauseByAfterIndex, showPauses = model.showPauses
         let proposal = model.proposalDisplay, marks = proposal?.marks ?? [:], changesPending = proposal?.pending ?? false
         let agentMarks = model.transcriptAgentMarks()
         var segments: [String: VoiceLabSegment] = [:]
