@@ -110,6 +110,36 @@ public static class AgentTurns
         return Finish(ProjectFrom(prepared.Document), prepared.Thread);
     }
 
+    public static Project UndoHandEdit(Project project, string turnId, int eventIndex, AgentEvent expected)
+    {
+        var thread = Thread(project);
+        var turnIndex = Index(thread, turnId);
+        var turns = thread.Turns.ToArray();
+        var turn = turns[turnIndex];
+        if (eventIndex < 0 || eventIndex >= turn.Events.Count || turn.Events[eventIndex] != expected || expected.Kind != AgentEventKind.Hand)
+            throw new AgentTurnException(AgentTurnError.UnknownChange);
+        if (expected.Patch is not { Count: > 0 } patch) throw new AgentTurnException(AgentTurnError.Unavailable, PrunedReason);
+
+        for (var index = turnIndex; index < turns.Length; index++)
+        {
+            var laterTurn = turns[index];
+            var order = EditOrder(laterTurn);
+            if (index == turnIndex) order = order.SkipWhile(item => item.Change || item.Index != eventIndex).Skip(1);
+            foreach (var (isChange, itemIndex) in order)
+            {
+                var later = !isChange ? laterTurn.Events[itemIndex].Patch
+                    : laterTurn.Changes[itemIndex] is { State: AgentChangeState.Applied } change ? change.Patch : null;
+                if (later is not null && later.Any(item => patch.Any(other => AgentPatchPath.Overlaps(item, other))))
+                    throw new AgentTurnException(AgentTurnError.Conflict);
+            }
+        }
+
+        var wire = Document(project);
+        foreach (var item in patch.Reverse()) AgentPatchPath.Apply(item, wire, reverse: true);
+        turns[turnIndex] = turn with { Events = turn.Events.Where((_, index) => index != eventIndex).ToArray() };
+        return Finish(ProjectFrom(wire), thread with { Turns = turns });
+    }
+
     public static Project Redo(Project project, string turnId, string changeId)
     {
         var thread = Thread(project);

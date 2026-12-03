@@ -507,6 +507,41 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void HandEditEventRowHasItsOwnUndoAction()
+    {
+        var source = File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Controls/AgentChatView.xaml.cs"));
+        Assert.Contains("model.HandUndoReason(turn.Id, index, item)", source);
+        Assert.Contains("model.UndoHandEdit(turn.Id, index, item)", source);
+        Assert.Contains("ActionButton(\"Undo\", reason", source);
+    }
+
+    [Fact]
+    public void HandEditUndoExplainsOverlapAndRestoresOnlyThatEvent()
+    {
+        var basis = TimelineBasis("full");
+        var proposed = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent", ["w5"] = "other" } } };
+        var (editor, chat) = OpenReview(basis, proposed);
+        Assert.True(editor.Apply(new EditOperation.Correct("w3", "first hand edit")));
+        Assert.True(editor.Apply(new EditOperation.Correct("w3", "second hand edit")));
+        Assert.True(editor.Apply(new EditOperation.Correct("w5", "unrelated hand edit")));
+        var events = Assert.Single(chat.Turns).Turn.Events;
+
+        Assert.Contains("A later edit", chat.HandUndoReason("turn", 0, events[0]));
+        Assert.Null(chat.HandUndoReason("turn", 1, events[1]));
+        chat.UndoHandEdit("turn", 0, events[0]);
+        Assert.Equal("second hand edit", editor.Project.Edits.Corrections["w3"]);
+        chat.UndoHandEdit("turn", 1, events[1]);
+        Assert.Equal("first hand edit", editor.Project.Edits.Corrections["w3"]);
+        Assert.Equal("unrelated hand edit", editor.Project.Edits.Corrections["w5"]);
+        Assert.Equal([events[0], events[2]], Assert.Single(chat.Turns).Turn.Events);
+        Assert.NotNull(chat.HandUndoReason("turn", 1, events[1]));
+        Assert.Null(chat.HandUndoReason("turn", 0, events[0]));
+        chat.UndoHandEdit("turn", 0, events[0]);
+        Assert.Equal("agent", editor.Project.Edits.Corrections["w3"]);
+        Assert.Equal(AgentChangeState.Applied, Assert.Single(Assert.Single(chat.Turns).Turn.Changes).State);
+    }
+
+    [Fact]
     public void ProposalOverlapIdentifiesTheActualLaterTranscriptEdit()
     {
         var basis = TimelineBasis("full");

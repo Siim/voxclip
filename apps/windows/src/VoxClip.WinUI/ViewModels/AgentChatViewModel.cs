@@ -304,6 +304,16 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         current => AgentTurns.Undo(current, AgentTurns.PlanUndo(current, turnId, changeId), confirmed));
     internal void Redo(string turnId, string changeId) => Edit("Redo turn change", current => AgentTurns.Redo(current, turnId, changeId));
 
+    internal void UndoHandEdit(string turnId, int eventIndex, AgentEvent item) => Edit($"Undo {item.UndoName}",
+        current => AgentTurns.UndoHandEdit(current, turnId, eventIndex, item));
+
+    internal string? HandUndoReason(string turnId, int eventIndex, AgentEvent item)
+    {
+        if (EditReason is { } reason) return reason;
+        try { _ = AgentTurns.UndoHandEdit(project(), turnId, eventIndex, item); return null; }
+        catch (AgentTurnException error) { return UndoReason(error); }
+    }
+
     internal void UndoAll() => Edit("Undo all turns", current =>
     {
         foreach (var turn in (current.AgentThread?.Turns ?? []).Reverse())

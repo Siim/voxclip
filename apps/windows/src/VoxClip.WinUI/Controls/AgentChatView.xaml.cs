@@ -185,7 +185,7 @@ public sealed partial class AgentChatView : UserControl
         if (row.FoldedStepsLabel is { } stepsLabel) body.Children.Add(Fold(stepsLabel, turn.Id, expandedSteps, () => StepLines(row.FoldedSteps)));
         if (row.VisibleSteps.Count > 0) body.Children.Add(StepLines(row.VisibleSteps));
         if (turn.Changes.Count > 0 || turn.IsPending || turn.Check is not null || row.Offers.Count > 0) body.Children.Add(TurnCard(row));
-        foreach (var item in turn.Events)
+        foreach (var (index, item) in turn.Events.Index())
         {
             var label = item.Kind switch
             {
@@ -195,7 +195,25 @@ public sealed partial class AgentChatView : UserControl
                 AgentEventKind.Redo => $"You redid {item.UndoName}",
                 _ => item.UndoName,
             };
-            body.Children.Add(new Border { Child = Line(label, small: true), BorderBrush = Ui.ThemeBrush(this, "VcBgSurfaceBrush"),
+            var line = Line(label, small: true);
+            UIElement content = line;
+            if (item.Kind == AgentEventKind.Hand)
+            {
+                var reason = model.HandUndoReason(turn.Id, index, item);
+                var eventRow = new Grid { ColumnSpacing = 6 };
+                eventRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                eventRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                line.VerticalAlignment = VerticalAlignment.Center;
+                var undo = ActionButton("Undo", reason, () => model.UndoHandEdit(turn.Id, index, item), $"Undo {item.UndoName}", $"Chat.{turn.Id}.hand-undo.{index}");
+                Grid.SetColumn(undo, 1);
+                eventRow.Children.Add(line);
+                eventRow.Children.Add(undo);
+                var eventContent = Ui.Stack(2);
+                eventContent.Children.Add(eventRow);
+                if (reason is not null) eventContent.Children.Add(Line(reason, small: true));
+                content = eventContent;
+            }
+            body.Children.Add(new Border { Child = content, BorderBrush = Ui.ThemeBrush(this, "VcBgSurfaceBrush"),
                 BorderThickness = new(2, 0, 0, 0), Padding = new(8, 2, 0, 2) });
         }
         return body;
