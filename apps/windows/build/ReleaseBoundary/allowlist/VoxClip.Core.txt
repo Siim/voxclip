@@ -8379,6 +8379,7 @@ member VoxClip.Core.Domain.Editing.SourceMapEntry :: method public set_OutputSta
 member VoxClip.Core.Domain.Editing.SourceMapEntry :: method public set_Source(VoxClip.Core.Domain.Editing.MediaInterval)
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: field private FunctionWords
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: field private Phrases
+member VoxClip.Core.Domain.Editing.SpokenEditCommands :: field private ShortPause
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private .cctor()
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private ContentWords(VoxClip.Core.Domain.Shared.TimedWord[],int,int)
 member VoxClip.Core.Domain.Editing.SpokenEditCommands :: method private EndsSentence(string,bool)
