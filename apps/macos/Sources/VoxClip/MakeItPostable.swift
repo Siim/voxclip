@@ -1928,7 +1928,13 @@ extension Array {
         }
     }
 
-    static func key(_ mood: String) -> String { mood.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased() }
+    private static let moodFillers: Set<String> = ["a", "an", "and", "gentle", "the", "very", "with"]
+
+    static func key(_ mood: String) -> String {
+        let words = mood.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.sorted()
+        let meaningful = words.filter { !moodFillers.contains($0) }
+        return (meaningful.isEmpty ? words : meaningful).joined(separator: " ")
+    }
 
     static func hasFile(_ track: ProjectMusic, dataRoot: URL) -> Bool {
         var isDirectory: ObjCBool = false

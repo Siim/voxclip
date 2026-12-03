@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
@@ -73,7 +74,14 @@ internal sealed class MakeItSeriesMusic
     internal static bool HasFile(ProjectMusic track, string? dataRoot) =>
         dataRoot is not null && File.Exists(MusicRenderInput.PathFor(track.Asset, dataRoot));
 
-    internal static string Key(string mood) => string.Join(' ', mood.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).ToLowerInvariant();
+    private static readonly HashSet<string> MoodFillers = new(StringComparer.Ordinal) { "a", "an", "and", "gentle", "the", "very", "with" };
+
+    internal static string Key(string mood)
+    {
+        var words = Regex.Split(mood.ToLowerInvariant(), @"[^\p{L}\p{M}\p{N}]+").Where(word => word.Length > 0).Order(StringComparer.Ordinal).ToArray();
+        var meaningful = words.Where(word => !MoodFillers.Contains(word)).ToArray();
+        return string.Join(' ', meaningful.Length == 0 ? words : meaningful);
+    }
     internal static string? Mood(ClipAutopilotPlan plan) => plan.PickedMusic is { } pick ? Key(pick.Mood) : null;
     internal void Collect(IEnumerable<ClipAutopilotPlan?> plans) => moods = plans.Select(plan => plan is null ? null : Mood(plan)).OfType<string>().ToHashSet(StringComparer.Ordinal);
     internal bool CanGenerate(string mood) => moods.Contains(mood) && !Attempted.Contains(mood);

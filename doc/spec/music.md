@@ -142,6 +142,7 @@ Stories and showreels use a continuous bed for both saved and new tracks, even w
 Free-only series reuse a successful pick as soon as it is placed; paid generation still waits for all plans.
 Only tracks with a local audio file are offered; if a selected file goes missing, the usual music choices apply.
 Older audio in the same project folder without a metadata sidecar is offered with its measured duration and a label such as “Earlier track 1”.
+Series group new-track requests by mood words regardless of case, punctuation, word order, or common fillers, so “warm piano” and “Warm, gentle piano” buy one track. The original mood and prompt still describe the music to make.
 
 ## 4. Mix
 

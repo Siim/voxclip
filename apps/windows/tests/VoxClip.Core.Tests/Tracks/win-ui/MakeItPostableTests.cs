@@ -711,6 +711,7 @@ public sealed class MakeItPostableTests
     [InlineData("missing", 1)]
     [InlineData("deleted", 1)]
     [InlineData("legacy", 0)]
+    [InlineData("wording", 1)]
     public async Task SeriesSharesMusicByMood(string scenario, int expected)
     {
         var editor = RewriteAutoFixTests.Editor();
@@ -766,7 +767,8 @@ public sealed class MakeItPostableTests
                     if (scenario == "deleted" && saved is not null) File.Delete(MusicRenderInput.PathFor(saved.Asset, data.FullName));
                     var plans = ((ClipAutopilotMode.Clips)request.Mode).Spans.Select((span, index) =>
                     {
-                        var mood = index == 2 ? scenario == "two" ? "Light drums" : " CALM PIANO " : "Calm piano";
+                        var mood = scenario == "wording" ? new[] { "Warm piano", "Warm and gentle piano", "PIANO, warm!" }[index]
+                            : index == 2 ? scenario == "two" ? "Light drums" : " CALM PIANO " : "Calm piano";
                         return Plan(span.Start, span.End) with
                         {
                             Cuts = [], Rewrites = [], Corrections = [], Zooms = [], Questions = [],

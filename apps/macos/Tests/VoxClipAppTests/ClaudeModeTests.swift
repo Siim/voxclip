@@ -1311,7 +1311,7 @@ extension ClaudeModeTests {
                           captions: MakeItPostableTestsPlan.captions, postText: "Early.", score: 9, verdict: .postFirst)
     }
 
-    @Test(arguments: ["same", "two", "saved", "free", "missing", "deleted", "legacy"])
+    @Test(arguments: ["same", "two", "saved", "free", "missing", "deleted", "legacy", "wording"])
     func seriesSharesMusicByMood(_ scenario: String) async throws {
         let fixture = try fixture()
         defer { close(fixture) }
@@ -1375,7 +1375,11 @@ extension ClaudeModeTests {
             }
             if scenario == "deleted", let savedFile { try FileManager.default.removeItem(at: savedFile) }
             var plans = request.moments.enumerated().map { index, moment in
-                let mood = index == 2 ? (scenario == "two" ? "Light drums" : " CALM PIANO ") : "Calm piano"
+                let mood = if scenario == "wording" {
+                    ["Warm piano", "Warm and gentle piano", "PIANO, warm!"][index]
+                } else {
+                    index == 2 ? (scenario == "two" ? "Light drums" : " CALM PIANO ") : "Calm piano"
+                }
                 return ClipAutopilotPlan(startWord: moment.startWord, endWord: moment.endWord, title: moment.title, hook: "",
                     captions: MakeItPostableTestsPlan.captions,
                     music: [.init(title: mood, mood: mood, prompt: "Instrumental cue \(index)", reason: "Under speech", underVoiceDb: 18)],
