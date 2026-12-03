@@ -266,6 +266,8 @@ public sealed class IntegratedRewriteTests
         Assert.Equal("Claude's rewrite of these words wasn't applied.", notice.Text);
         Assert.True(test.Editor.BringBackRewrite(notice));
         using var reopened = test.OpenSavedProposal();
+        test.ConfigureGeneration(reopened);
+        Assert.Null(test.ReadSavedPaidProposal());
         Assert.Equal("better", string.Join(" ", Assert.Single(reopened.IncludedHunks).NewTokens));
         Assert.Equal(requests, test.ReadSavedDraft()!.PatchRequests);
         Assert.Equal(paidCalls, test.Runners.Sum(runner => runner.PaidRequests));
@@ -287,6 +289,7 @@ public sealed class IntegratedRewriteTests
         Assert.True(await test.Session.ApplyTakeAsync());
         Assert.True(test.Editor.BringBackRewrite(Assert.Single(test.Editor.UnappliedRewrites)));
         using var remainder = test.OpenSavedProposal();
+        test.ConfigureGeneration(remainder);
         Assert.Single(remainder.IncludedHunks);
         RewriteSession? restored = null;
         test.Editor.RewriteRestoredByUndo += session => restored = session;
@@ -466,15 +469,21 @@ public sealed class IntegratedRewriteTests
                 Session.ConfigureSavedProposal(root);
             }
             else Session.Edit(wording);
-            Session.ConfigureGenerationFactory(index =>
+            ConfigureGeneration(Session, takeState, blocked, unusable);
+        }
+
+        internal void ConfigureGeneration(RewriteSession session, string takeState = "three-ready", Func<int, bool>? blocked = null,
+            Func<int, bool>? unusable = null)
+        {
+            session.ConfigureGenerationFactory(index =>
             {
                 var runner = new DebugRewriteTakeRunner(Path.Combine(SharedResources.ResolveRoot(), "fixtures/voice-lab/take-run-cases.json"),
                     storage: new(Editor.Project.Id, Path.Combine(root, "paid"), Path.Combine(root, "scratch"))) { State = blocked?.Invoke(index) == true ? "blocked" : takeState };
                 Runners.Add(runner);
                 var generation = new RewriteGeneration(runner, runner.DiscoverAsync,
-                    (voice, model, seed, token) => Session.GenerationInputAsync(voice, model, seed, true,
+                    (voice, model, seed, token) => session.GenerationInputAsync(voice, model, seed, true,
                         (request, _) => Task.FromResult(RewriteSourceFixture.Silent(request)), token, index),
-                    _ => Task.FromResult(true), _ => Task.FromResult<decimal?>(null), () => Session.GenerationIsCurrent);
+                    _ => Task.FromResult(true), _ => Task.FromResult<decimal?>(null), () => session.GenerationIsCurrent);
                 var audition = new VoiceLabAudition(() => new SilentEndpoint(), _ => Task.CompletedTask);
                 _ = generation.ConfigureTakesAsync(new(audition, runner.Scratch, runner.RejectAsync, unusable?.Invoke(index) == true
                     ? (_, _, _) => throw new VoiceLabProjectException(VoiceLabProjectErrorCode.QaRejected) : runner.PublishAsync));
@@ -483,6 +492,10 @@ public sealed class IntegratedRewriteTests
         }
         internal SavedRewriteProposal? ReadSavedDraft() =>
             new SavedRewriteProposalStore(root, Editor.Project.Id, Session.IdentityScope, Session.IdentityClipId, draft: true)
+                .Load(Editor.Project, DateTimeOffset.UtcNow);
+
+        internal SavedRewriteProposal? ReadSavedPaidProposal() =>
+            new SavedRewriteProposalStore(root, Editor.Project.Id, Session.IdentityScope, Session.IdentityClipId)
                 .Load(Editor.Project, DateTimeOffset.UtcNow);
 
         internal RewriteSession OpenSavedProposal()

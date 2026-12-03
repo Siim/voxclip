@@ -16,6 +16,7 @@ internal sealed partial class RewriteSession
     private Guid? draftId;
     private bool editedProposal;
     private SavedRewriteProposal? restoredProposal;
+    private Func<RewriteSession, bool>? matchesRestoredPaidDraft;
     private string? proposalInputs;
     private string? answeredInstruction;
     private bool ownsSavedProposal;
@@ -150,6 +151,7 @@ internal sealed partial class RewriteSession
         if (saved.Inputs == draftStore.Inputs(Project))
         {
             if (!RestoreProposal(saved)) return false;
+            if (saved.PatchTakes > 0) matchesRestoredPaidDraft = CaptureReviewMatch();
             ReadRecoverableTakes(saved);
             Editor.AssociateRestoredRewrite(this, saved);
             return true;
@@ -238,12 +240,14 @@ internal sealed partial class RewriteSession
     private void PersistSavedProposal()
     {
         if (!IsOpen || suppressProposalWrite || proposalStore is not { } store || takePlanReview is not { Diff.Hunks.Count: > 0 } review) return;
+        if (matchesRestoredPaidDraft?.Invoke(this) == true && !HasSessionTakes && journaledTakes.Count == 0) return;
         var saved = CaptureReview(review);
         var paid = saved.PatchTakes > 0;
         if (!paid && (ProposalRevision == 0 || draftStore is null)) return;
         try
         {
             (paid ? store : draftStore!).Save(saved, DateTimeOffset.UtcNow);
+            matchesRestoredPaidDraft = null;
             if (paid) ownsSavedProposal = true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException)

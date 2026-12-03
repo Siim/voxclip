@@ -56,7 +56,8 @@ internal sealed partial class RewriteSession
         internal void PrepareUndo(EditorViewModel editor, Project project)
         {
             if (!isFinished || editor.HasDifferentWholeClipFinish(scopeKey, this) || !CanResumeTakes(project) ||
-                openedRemainder is null || !openedRemainder.TryGetTarget(out var session) || !session.IsOpen || session.Generation is not null ||
+                openedRemainder is null || !openedRemainder.TryGetTarget(out var session) || !session.IsOpen ||
+                session.HasSessionTakes || session.IsGeneratingBatch || session.applyingBatch || session.WholeClipBusy ||
                 session.IsProposing || session.Reasking is not null || session.threads.Count != 0 || matchesRemainder?.Invoke(session) != true ||
                 !SavedRewriteProposalStore.IsSameSnapshot(postFinishDraft, drafts?.Load(editor.Project, DateTimeOffset.UtcNow, includeSetAside: true))) return;
             session.suppressProposalWrite = true;
@@ -206,13 +207,18 @@ internal sealed partial class RewriteSession
         var phrases = wordings.ToArray();
         var typed = ownWords.ToArray();
         var replies = threads.ToArray();
-        var takeSelections = generationWindows.Select(window => window.ReviewedSelection).ToArray();
+        var takeSelections = MeaningfulTakeSelections(this).ToArray();
         var whole = (SelectedWholeClipIntent, WholeClipVoice, WholeClipReview);
         return session => session.ProposalRevision == version && session.NewWords == wording &&
             changes.SequenceEqual(session.changeStates) && kept.SetEquals(session.fitKept) && overrides.SetEquals(session.priceOverrides) &&
             phrases.SequenceEqual(session.wordings) && typed.SequenceEqual(session.ownWords) && replies.SequenceEqual(session.threads) &&
-            takeSelections.SequenceEqual(session.generationWindows.Select(window => window.ReviewedSelection)) &&
+            takeSelections.SequenceEqual(MeaningfulTakeSelections(session)) &&
             whole == (session.SelectedWholeClipIntent, session.WholeClipVoice, session.WholeClipReview);
+
+        static IEnumerable<(int Index, RewriteGeneration.FinishSelection Selection)> MeaningfulTakeSelections(RewriteSession session) =>
+            session.generationWindows.Select((window, index) => (Window: window, Index: index, Selection: window.ReviewedSelection))
+                .Where(entry => entry.Selection != default || entry.Window.Rows.Count > 0)
+                .Select(entry => (entry.Index, entry.Selection));
     }
 
     private Finish? CaptureFinish(Action<RewriteSession>? restoreWholeClip = null, bool isFinished = true)
