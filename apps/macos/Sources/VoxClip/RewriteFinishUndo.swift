@@ -14,6 +14,7 @@ import VoxClipCore
     private weak var reopened: RewriteSession?
     private var reopenedRevision: Int?
     private var reopenedProposal: TranscriptProposal?
+    private var reopenedTakeSelections: [ClipTakePlan.FinishSelection]?
     private var draftData: Data?
     private var finishedDraftData: Data?
     private(set) var isFinished: Bool
@@ -58,6 +59,7 @@ import VoxClipCore
         let url = draftURL(in: editor)
         draftData = nil
         reopened = nil
+        reopenedTakeSelections = nil
         if let url, FileManager.default.fileExists(atPath: url.path) {
             guard let finishedDraftData, (try? Data(contentsOf: url)) == finishedDraftData else { return }
         }
@@ -90,6 +92,7 @@ import VoxClipCore
         reopened = session
         reopenedRevision = session.revision
         reopenedProposal = session.ownProposal
+        reopenedTakeSelections = session.takePlan?.finishSelections
         editor.announce("Rewrite is back on \(session.task.words.name). Nothing was sent.")
     }
 
@@ -120,12 +123,15 @@ import VoxClipCore
     }
 
     private func isRestoredProposal(_ session: RewriteSession) -> Bool {
+        let takeSelections = session.takePlan?.finishSelections
         if session === reopened {
             let current = session.ownProposal
             return reopenedRevision == session.revision && reopenedProposal?.id == current?.id
                 && reopenedProposal?.changes == current?.changes && reopenedProposal?.threads == current?.threads
+                && reopenedTakeSelections == takeSelections
         }
-        guard let draftData, session.draftProposalData == draftData, var current = session.finishProposalSnapshot() else { return false }
+        guard takeSelections == nil || reopenedTakeSelections == takeSelections,
+              let draftData, session.draftProposalData == draftData, var current = session.finishProposalSnapshot() else { return false }
         current.savedAt = record.savedAt
         return current == record
     }

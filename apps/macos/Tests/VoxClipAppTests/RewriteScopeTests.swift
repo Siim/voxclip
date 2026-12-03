@@ -861,7 +861,7 @@ private final class WorkThreads: Sendable {
         #expect(editor.cutWordIDs == ["w10"] && editor.openRewrite == nil)
     }
 
-    @Test func undoRewriteUseTakesReturnsThePaidTakeToReview() async throws {
+    @Test(arguments: [false, true]) func undoRewriteUseTakesReturnsThePaidTakeToReview(changeTakeBeforeRedo: Bool) async throws {
         let stub = ScopeStub(id: .claudeCode, authMethod: "claude.ai") { lines in
             lines.filter { $0.label == "[20-39]" }.map { line in
                 (line.label, line.words.map { $0 == "word30" ? "hit" : $0 }.joined(separator: " "), "Fix")
@@ -890,6 +890,10 @@ private final class WorkThreads: Sendable {
         plan.connect(backend.connected())
         await plan.prepare()
         await plan.start(approved: true)
+        if changeTakeBeforeRedo {
+            await plan.prepareAnother(phrase: 0)
+            await plan.tryAnother(phrase: 0, approved: true)
+        }
         try #require(plan.chooseVideo(.source, phrase: 0))
         session.takePlan = plan
         session.takePlanOrdinals = [try #require(session.changes.firstIndex { $0.hunk.kind == .voice }) + 1]
@@ -912,8 +916,15 @@ private final class WorkThreads: Sendable {
         #expect(editor.openRewrite?.takePlan?.canAccept == true)
         #expect(FileManager.default.fileExists(atPath: file.path))
 
-        undo.redo()
-        #expect(editor.openRewrite == nil && editor.project.voiceLab.assets?.first == asset)
+        if changeTakeBeforeRedo {
+            let other = try #require(plan.phrases.first?.takes.first { $0.id != selected && $0.row.selectable })
+            try #require(plan.select(take: other.id, phrase: 0))
+            undo.redo()
+            #expect(editor.openRewrite?.takePlan?.phrases.first?.selectedID == other.id && editor.project.voiceLab.assets?.first == asset)
+        } else {
+            undo.redo()
+            #expect(editor.openRewrite == nil && editor.project.voiceLab.assets?.first == asset)
+        }
         #expect(FileManager.default.fileExists(atPath: file.path))
     }
 
