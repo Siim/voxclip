@@ -712,6 +712,8 @@ public sealed class MakeItPostableTests
     [InlineData("deleted", 1)]
     [InlineData("legacy", 0)]
     [InlineData("wording", 1)]
+    [InlineData("order", 2)]
+    [InlineData("descriptor", 2)]
     public async Task SeriesSharesMusicByMood(string scenario, int expected)
     {
         var editor = RewriteAutoFixTests.Editor();
@@ -767,8 +769,13 @@ public sealed class MakeItPostableTests
                     if (scenario == "deleted" && saved is not null) File.Delete(MusicRenderInput.PathFor(saved.Asset, data.FullName));
                     var plans = ((ClipAutopilotMode.Clips)request.Mode).Spans.Select((span, index) =>
                     {
-                        var mood = scenario == "wording" ? new[] { "Warm piano", "Warm and gentle piano", "PIANO, warm!" }[index]
-                            : index == 2 ? scenario == "two" ? "Light drums" : " CALM PIANO " : "Calm piano";
+                        var mood = scenario switch
+                        {
+                            "wording" => new[] { "Warm piano", "A warm piano", " WARM,  PIANO! " }[index],
+                            "order" => new[] { "Piano with light drums", "Piano with light drums", "Drums with light piano" }[index],
+                            "descriptor" => new[] { "Warm piano", "Warm piano", "Warm and gentle piano" }[index],
+                            _ => index == 2 ? scenario == "two" ? "Light drums" : " CALM PIANO " : "Calm piano"
+                        };
                         return Plan(span.Start, span.End) with
                         {
                             Cuts = [], Rewrites = [], Corrections = [], Zooms = [], Questions = [],
@@ -800,7 +807,7 @@ public sealed class MakeItPostableTests
             Assert.Equal(scenario == "free" ? 0 : expected / 10m, budget.Spent);
             var beds = editor.MakeIt.Series.Select(id => Assert.Single(editor.Project.Music, track => track.ClipId == id)).ToArray();
             Assert.Equal(beds[0].Asset.Sha256, beds[1].Asset.Sha256);
-            Assert.Equal(scenario == "two", beds[0].Asset.Sha256 != beds[2].Asset.Sha256);
+            Assert.Equal(scenario is "two" or "order" or "descriptor", beds[0].Asset.Sha256 != beds[2].Asset.Sha256);
             if (saved is not null && scenario is "saved" or "legacy") Assert.All(beds, bed => Assert.Equal(saved.Asset.Sha256, bed.Asset.Sha256));
             if (scenario == "same") Assert.Equal("Music: “Calm piano” for 3 clips", editor.MakeItMusicSummary(editor.MakeIt.Series));
             var story = beds[1];

@@ -74,11 +74,11 @@ internal sealed class MakeItSeriesMusic
     internal static bool HasFile(ProjectMusic track, string? dataRoot) =>
         dataRoot is not null && File.Exists(MusicRenderInput.PathFor(track.Asset, dataRoot));
 
-    private static readonly HashSet<string> MoodFillers = new(StringComparer.Ordinal) { "a", "an", "and", "gentle", "the", "very", "with" };
+    private static readonly HashSet<string> MoodFillers = new(StringComparer.Ordinal) { "a", "an", "and", "the", "with" };
 
     internal static string Key(string mood)
     {
-        var words = Regex.Split(mood.ToLowerInvariant(), @"[^\p{L}\p{M}\p{N}]+").Where(word => word.Length > 0).Order(StringComparer.Ordinal).ToArray();
+        var words = Regex.Split(mood.ToLowerInvariant(), @"[^\p{L}\p{M}\p{N}]+").Where(word => word.Length > 0).ToArray();
         var meaningful = words.Where(word => !MoodFillers.Contains(word)).ToArray();
         return string.Join(' ', meaningful.Length == 0 ? words : meaningful);
     }

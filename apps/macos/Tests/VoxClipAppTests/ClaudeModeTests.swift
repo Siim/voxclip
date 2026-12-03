@@ -1311,7 +1311,7 @@ extension ClaudeModeTests {
                           captions: MakeItPostableTestsPlan.captions, postText: "Early.", score: 9, verdict: .postFirst)
     }
 
-    @Test(arguments: ["same", "two", "saved", "free", "missing", "deleted", "legacy", "wording"])
+    @Test(arguments: ["same", "two", "saved", "free", "missing", "deleted", "legacy", "wording", "order", "descriptor"])
     func seriesSharesMusicByMood(_ scenario: String) async throws {
         let fixture = try fixture()
         defer { close(fixture) }
@@ -1375,10 +1375,11 @@ extension ClaudeModeTests {
             }
             if scenario == "deleted", let savedFile { try FileManager.default.removeItem(at: savedFile) }
             var plans = request.moments.enumerated().map { index, moment in
-                let mood = if scenario == "wording" {
-                    ["Warm piano", "Warm and gentle piano", "PIANO, warm!"][index]
-                } else {
-                    index == 2 ? (scenario == "two" ? "Light drums" : " CALM PIANO ") : "Calm piano"
+                let mood = switch scenario {
+                case "wording": ["Warm piano", "A warm piano", " WARM,  PIANO! "][index]
+                case "order": ["Piano with light drums", "Piano with light drums", "Drums with light piano"][index]
+                case "descriptor": ["Warm piano", "Warm piano", "Warm and gentle piano"][index]
+                default: index == 2 ? (scenario == "two" ? "Light drums" : " CALM PIANO ") : "Calm piano"
                 }
                 return ClipAutopilotPlan(startWord: moment.startWord, endWord: moment.endWord, title: moment.title, hook: "",
                     captions: MakeItPostableTestsPlan.captions,
@@ -1400,12 +1401,13 @@ extension ClaudeModeTests {
         await task?.value
 
         let beds = editor.makeIt.series.compactMap { MusicProject.entry(for: $0, in: editor.project) }
-        let expected = ["saved", "legacy"].contains(scenario) ? 0 : scenario == "two" ? 2 : 1
+        let distinct = ["two", "order", "descriptor"].contains(scenario)
+        let expected = ["saved", "legacy"].contains(scenario) ? 0 : distinct ? 2 : 1
         #expect(calls.all.filter { $0.hasPrefix("fetch bed ") }.count == expected)
         #expect(budget.spent == (scenario == "free" ? 0 : Decimal(expected) / 10))
         try #require(beds.count == 3)
         #expect(beds[0].asset.sha256 == beds[1].asset.sha256)
-        #expect((beds[0].asset.sha256 != beds[2].asset.sha256) == (scenario == "two"))
+        #expect((beds[0].asset.sha256 != beds[2].asset.sha256) == distinct)
         if let saved, ["saved", "legacy"].contains(scenario) { #expect(beds.allSatisfy { $0.asset.sha256 == saved.asset.sha256 }) }
         if scenario == "same" { #expect(editor.makeItMusicSummary(editor.makeIt.series) == "Music: “Calm piano” for 3 clips") }
         let story = beds[1]

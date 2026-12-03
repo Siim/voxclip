@@ -1928,10 +1928,10 @@ extension Array {
         }
     }
 
-    private static let moodFillers: Set<String> = ["a", "an", "and", "gentle", "the", "very", "with"]
+    private static let moodFillers: Set<String> = ["a", "an", "and", "the", "with"]
 
     static func key(_ mood: String) -> String {
-        let words = mood.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.sorted()
+        let words = mood.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
         let meaningful = words.filter { !moodFillers.contains($0) }
         return (meaningful.isEmpty ? words : meaningful).joined(separator: " ")
     }
