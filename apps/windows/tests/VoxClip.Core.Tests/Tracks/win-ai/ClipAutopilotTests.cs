@@ -180,11 +180,22 @@ public sealed class ClipAutopilotTests
         }
     }
 
+    [Theory]
+    [InlineData("Add a number graphic (counter) whenever a part's key claim is a number")]
+    [InlineData("Until face-safe placement is available, use a top title for numbers instead of a counter.")]
+    [InlineData("Add a title over the hook that carries the challenge or stakes in at most 6 words.")]
+    [InlineData("Use at most one title per 15 s.")]
+    [InlineData("Never stack a title with a counter at the same time.")]
+    public void PlannerPromptAsksForStoryGraphics(string rule)
+    {
+        Assert.Contains(rule, ClipAutopilotPrompt.Load(Root).System, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void PromptFileFillsItsLimitsAndEveryFixturePinsIt()
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
-        Assert.Equal(16, prompt.PromptVersion);
+        Assert.Equal(17, prompt.PromptVersion);
         foreach (var system in new[] { prompt.System, prompt.MomentsSystem })
         {
             Assert.DoesNotContain("{", system, StringComparison.Ordinal);
@@ -862,7 +873,7 @@ public sealed class ClipAutopilotTests
         var stub = Stub("not json", Sendable(Reply("overlaps")).ToJsonString());
         var result = await Service().PlanAsync(new(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture", ct: TestContext.Current.CancellationToken);
         Assert.Equal((1, 2), (result.Plan!.Rewrites.Count, result.Plan.Cuts.Count));
-        Assert.Equal((16, 64), (result.PromptVersion, result.PromptSha256.Length));
+        Assert.Equal((17, 64), (result.PromptVersion, result.PromptSha256.Length));
         Assert.Equal(2, stub.Requests.Count);
         Assert.All(stub.Requests, request => Assert.Equal((Effort.XHigh, LlmFeature.ClipAutopilot), (request.Effort!.Value, request.Feature)));
         Assert.Contains("Your previous reply was not valid JSON", stub.Requests[1].Instruction, StringComparison.Ordinal);
@@ -937,9 +948,14 @@ public sealed class ClipAutopilotTests
             var path = Path.Combine(temporary.FullName, ClipAutopilotPrompt.Path);
             const string storyFirstRules = "\n- When the take has one through-line spread over minutes, the first clip is a story of its strongest beats, in the order that lands best. Bookend when the opening tension pays off later.\n- Prefer one strong story to five single stretches that each hold a fragment of it.";
             const string pacingRule = "\n- For a story or showreel, the app tightens pauses of 0.4 s or longer inside each part, keeping 0.12 s. Honor the creator’s pause edits. Estimate the expected edited length from the kept words and the Pace line after tightening, not the recorded span.";
-            var version12 = string.Join('\n', File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Where(line =>
-                !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)))
-                .Replace("\"promptVersion\": 16", "\"promptVersion\": 12", StringComparison.Ordinal)
+            var sourcePrompt = File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
+            var graphics = JsonNode.Parse(sourcePrompt)!["sections"]!["graphics"]!.GetValue<string>();
+            const string hookLimit = "hook: the on-screen text for the first 2 seconds, at most ";
+            var version12 = string.Join('\n', sourcePrompt.Split('\n').Where(line =>
+                !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)
+                && !line.StartsWith("    \"graphics\":", StringComparison.Ordinal) && line != "      \"graphics\","))
+                .Replace("\"promptVersion\": 17", "\"promptVersion\": 12", StringComparison.Ordinal)
+                .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal)
                 .Replace(storyFirstRules.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
                 .Replace(pacingRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal);
             File.WriteAllText(path, version12);
@@ -955,7 +971,9 @@ public sealed class ClipAutopilotTests
             {
                 var input = new ClipAutopilotRequest(transcript, project.Edits, mode);
                 var after = current.Request(input, ConnectorId.ClaudeCode);
-                var legacySystem = after.System.Replace(storyFirstRules, "", StringComparison.Ordinal).Replace(pacingRule, "", StringComparison.Ordinal);
+                var legacySystem = after.System.Replace(storyFirstRules, "", StringComparison.Ordinal).Replace(pacingRule, "", StringComparison.Ordinal)
+                    .Replace(graphics + "\n\n", "", StringComparison.Ordinal)
+                    .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal);
                 Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(old.Request(input, ConnectorId.ClaudeCode)),
                     JsonSerializer.SerializeToUtf8Bytes(after with { System = legacySystem }));
             }
