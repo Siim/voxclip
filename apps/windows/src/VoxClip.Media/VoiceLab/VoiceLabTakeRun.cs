@@ -356,12 +356,19 @@ public sealed class VoiceLabTakeRun : IVoiceLabTakeRunner
                 await ValidateAsync(value, ct).ConfigureAwait(false);
                 var qaPolicy = await checks.Authorize(value.Record, value.Speech, take.Qa, value.Binding, value.ModelRevision, ct).ConfigureAwait(false);
                 await Checkpoint("qaAuthorization", value, ct).ConfigureAwait(false);
-                var transcript = await client.TranscribeQaAsync(samples, rate, value.Input.Language, qaPolicy, approvals[take.Index * 2 + 1], ct, qaAccepted, value.Input.HasRequestTags).ConfigureAwait(false);
-                if (take.Qa.Estimate.Usd is { } amount && PurchaseSaved is { } purchased)
+                VoiceLabQaTranscript transcript;
+                try
                 {
-                    string? asset;
-                    lock (sync) asset = paidAssets.GetValueOrDefault(take.Synthesis.Review.RequestId)?.Id;
-                    await purchased(asset, amount).ConfigureAwait(false);
+                    transcript = await client.TranscribeQaAsync(samples, rate, value.Input.Language, qaPolicy, approvals[take.Index * 2 + 1], ct, qaAccepted, value.Input.HasRequestTags).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (qaAccepted.Accepted && take.Qa.Estimate.Usd is { } amount && PurchaseSaved is { } purchased)
+                    {
+                        string? asset;
+                        lock (sync) asset = paidAssets.GetValueOrDefault(take.Synthesis.Review.RequestId)?.Id;
+                        await purchased(asset, amount).ConfigureAwait(false);
+                    }
                 }
                 await launchCleanup().ConfigureAwait(false);
                 value = current();

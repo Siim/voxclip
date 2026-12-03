@@ -361,11 +361,7 @@ public sealed partial class EditorPage
         RewriteSession? open = null;
         var driver = new MakeItRewriteDriver(ViewModel, request, async plan => open = await OpenMakeItRewriteAsync(plan),
             ReadMakeItVoiceCapAsync, session => makeItSessions[(request.First, request.Last)] = session);
-        try
-        {
-            var outcome = await driver.RunAsync(ct);
-            return request.PurchaseSaved is null ? outcome : outcome with { Spent = 0 };
-        }
+        try { return await driver.RunAsync(ct); }
         finally { if (open is not null) open.PostablePurchaseSaved = null; }
     }
 

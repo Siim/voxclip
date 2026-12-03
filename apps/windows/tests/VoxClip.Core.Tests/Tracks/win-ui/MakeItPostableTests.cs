@@ -243,12 +243,18 @@ public sealed class MakeItPostableTests
         Assert.True(run.Rows.First(row => row.Text == "Voiced “far brighter” in your voice").Undoable);
     }
 
-    [Fact]
-    public async Task ChatPostableUsesTheOfferCeilingAndSettlesOnlyActualSpend()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChatPostableUsesTheOfferCeilingAndSettlesOnlyActualSpend(bool hasReceipt)
     {
         var editor = Editor();
-        var stub = new Stub { VoiceReady = true, Voice = request => request.Budget < 0.02m
-            ? new(new MakeItRewriteResult.OverCap(0.02m)) : new(new MakeItRewriteResult.Voiced(["stored-take"]), 0.02m) };
+        var stub = new Stub { VoiceReady = true, Voice = request =>
+        {
+            if (request.Budget < 0.02m) return new(new MakeItRewriteResult.OverCap(0.02m));
+            if (hasReceipt) request.PurchaseSaved!("stored-take", 0.02m);
+            return new(new MakeItRewriteResult.Voiced(["stored-take"]), hasReceipt ? 0.03m : 0.02m);
+        } };
         stub.Series = _ => new([Plan() with { Rewrites = [new(20, 21, "much clearer", "a stumble"), new(30, 31, "far brighter", "a stumble")] }], [], []);
         editor.MakeIt.Services = stub.Services();
         var offer = new AgentOffer("offer", AgentOfferKind.MakeItPostable, "Make it postable", "0.03", AgentOfferState.Offered, Target: "c1");
