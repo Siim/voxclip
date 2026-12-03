@@ -442,6 +442,36 @@ import Testing
         #expect(abs(frame.width - width) <= 0.5)
     }
 
+    @Test(arguments: [300, 404, 560]) func retimedRewriteKeepsTheSpeedAndPanelControlsInBounds(width: CGFloat) async throws {
+        let (shell, editor) = try await openShell()
+        defer { editor.close() }
+        shell.selection = .clip("five-1")
+        try #require(editor.setSpeed(1.25))
+        let lower = try #require(editor.activeClip.flatMap { editor.index($0.startWordId) })
+        editor.rewrite = RewriteSession(editor: editor, scope: .selection(lower...(lower + 2)), envelope: nil, connector: nil)
+        #expect(shell.panelJob(for: editor) == .rewrite)
+        let size = CGSize(width: width, height: PanelHost.headerHeight)
+        let host = NSHostingView(rootView: PanelHeader(model: editor, shell: shell, job: .rewrite))
+        host.frame = CGRect(origin: .zero, size: size)
+        host.layoutSubtreeIfNeeded()
+        let frames = DebugRightColumn.markers(in: host)
+        let header = try #require(frames["panel.header"])
+        #expect(abs(header.width - width) <= 0.5, Comment(rawValue: "\(width) pt: \(frames)"))
+        let texts = DebugRightColumn.texts(in: host)
+        #expect(texts["panel.speed"] == "1.25×")
+        if width >= 404 { #expect(texts["panel.context"] == "Clip 1") }
+        var items = ["title", "speed", "job.chat", "job.captions", "job.music", "job.picture", "job.rewrite"]
+        items.append(frames["panel.more"] == nil ? "job.demo" : "more")
+        var previousRight: CGFloat = 0
+        for item in items {
+            let frame = try #require(frames["panel.\(item)"])
+            #expect(frame.width > 0 && frame.minX >= previousRight && frame.maxX <= width, Comment(rawValue: "\(item) at \(width): \(frame)"))
+            #expect(frame.minY >= 0 && frame.maxY <= size.height)
+            if item.hasPrefix("job.") { #expect(frame.width >= 26 && frame.height >= 22) }
+            previousRight = frame.maxX
+        }
+    }
+
     /// The header shows the job and the open tab's name, and follows a tab switch and a
     /// Rewrite session in the one panel it heads.
     @Test func theHeaderNamesTheJobAndTheOpenTab() async throws {

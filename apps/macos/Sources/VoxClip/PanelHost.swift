@@ -394,38 +394,54 @@ extension WorkspaceShell {
     }
 
     private func row(_ context: String) -> some View {
+        Group {
+            if job != .export, model.clipSpeedBadge != nil {
+                ViewThatFits(in: .horizontal) {
+                    rowContent(context)
+                    rowContent(context, showScope: false)
+                }
+            } else {
+                rowContent(context)
+            }
+        }
+        .modifier(PanelHeaderChrome())
+    }
+
+    private func rowContent(_ context: String, showScope: Bool = true) -> some View {
         HStack(spacing: 0) {
-            heading(context)
+            heading(context, showScope: showScope)
             Spacer(minLength: 4)
             switcher(PanelJob.available(in: model))
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel("Panel")
         }
-        .modifier(PanelHeaderChrome())
     }
 
-    private func heading(_ context: String) -> some View {
+    private func heading(_ context: String, showScope: Bool) -> some View {
         HStack(spacing: 0) {
             if job != .music && job != .picture {
                 Text(job.title).font(VCType.body.font(.semibold)).foregroundStyle(DesignValues.color("text.primary"))
                     .fixedSize().accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("voxclip.panel.title")
                     .columnLayoutEvidence("panel.title", text: job.title)
-                Spacer(minLength: 0).frame(maxWidth: 7).layoutPriority(-1)
+                if showScope { Spacer(minLength: 0).frame(maxWidth: 7).layoutPriority(-1) }
             }
-            Text(context).font(VCType.callout.font()).foregroundStyle(DesignValues.color("text.tertiary"))
-                .lineLimit(1).truncationMode(.tail)
-                .layoutPriority(job == .music || job == .picture ? 1 : 0)
-                .accessibilityAddTraits(job == .music || job == .picture ? .isHeader : [])
-                .accessibilityIdentifier("voxclip.panel.context")
-                .columnLayoutEvidence("panel.context", text: context)
+            if showScope {
+                Text(context).font(VCType.callout.font()).foregroundStyle(DesignValues.color("text.tertiary"))
+                    .lineLimit(1).truncationMode(.tail)
+                    .layoutPriority(job == .music || job == .picture ? 1 : 0)
+                    .accessibilityAddTraits(job == .music || job == .picture ? .isHeader : [])
+                    .accessibilityIdentifier("voxclip.panel.context")
+                    .columnLayoutEvidence("panel.context", text: context)
+            }
             if job != .export, let speed = model.clipSpeedBadge {
                 // The open clip plays at another speed (design.md §6.9).
                 Text(speed).font(VCType.small.font(.semibold)).monospacedDigit().foregroundStyle(DesignValues.color("text.secondary"))
                     .fixedSize()
-                    .padding(.leading, 7)
-                    .accessibilityLabel("Speed \(speed)")
+                    .padding(.leading, showScope ? 7 : 2)
+                    .accessibilityLabel(showScope ? "Speed \(speed)" : "\(context), speed \(speed)")
                     .accessibilityIdentifier("voxclip.panel.speed")
+                    .columnLayoutEvidence("panel.speed", text: speed)
             }
         }
     }
@@ -437,8 +453,6 @@ extension WorkspaceShell {
                 jobButtons(jobs, compactChat: true)
             }
         } else {
-            // Reserve two labelled entries and the currently open panel. Captions stays
-            // one click away in More when a task such as Rewrite takes its slot.
             let pinned = jobs.filter { $0 == .chat || $0 == .captions || $0 == .music || $0 == .picture || $0 == job }
             ViewThatFits(in: .horizontal) {
                 jobButtons(jobs, labelCaptions: job == .chat).fixedSize()
@@ -460,9 +474,11 @@ extension WorkspaceShell {
     }
 
     private func jobButtons(_ jobs: [PanelJob], labelCaptions: Bool = false, compactChat: Bool = false) -> some View {
-        HStack(spacing: 1) {
+        let textOnlyMedia = compactChat && job != .export && model.clipSpeedBadge != nil
+        return HStack(spacing: 1) {
             ForEach(jobs, id: \.self) { item in
-                PanelJobButton(job: item, selected: item == job, showsCaptionsTitle: labelCaptions, compactChat: compactChat) { shell.choosePanelJob(item, for: model) }
+                PanelJobButton(job: item, selected: item == job, showsCaptionsTitle: labelCaptions, compactChat: compactChat,
+                               textOnly: textOnlyMedia && (item == .music || item == .picture)) { shell.choosePanelJob(item, for: model) }
             }
         }
     }
@@ -475,18 +491,21 @@ extension WorkspaceShell {
     let selected: Bool
     var showsCaptionsTitle = false
     var compactChat = false
+    var textOnly = false
     let action: () -> Void
     var body: some View {
         Button(action: action) {
             HStack(spacing: 3) {
-                Image(systemName: job.symbol).font(.system(size: 13))
+                if !textOnly { Image(systemName: job.symbol).font(.system(size: 13)) }
                 if (job == .chat && !compactChat) || job == .music || job == .picture || (job == .captions && showsCaptionsTitle) {
                     Text(job.title).font(VCType.callout.font(.medium))
                 }
             }
                 .foregroundStyle(DesignValues.color(selected ? "text.primary" : (job == .music || job == .picture) ? "text.secondary" : "text.tertiary"))
                 .fixedSize()
-                .frame(minWidth: job == .music ? 56 : job == .picture ? 66 : 26, minHeight: 22)
+                .padding(.horizontal, textOnly ? 2 : 0)
+                .frame(minWidth: textOnly ? 26 : job == .music ? 56 : job == .picture ? 66 : 26, minHeight: 22)
+                .fixedSize(horizontal: textOnly, vertical: false)
                 .background(selected ? DesignValues.color("bg.selectedRow") : .clear, in: .rect(cornerRadius: 5))
                 .contentShape(Rectangle())
         }
