@@ -165,7 +165,8 @@ public final class EffectFrames: Sendable {
     /// out and `overlayFailed` runs (a sticker with no bundled emoji is not a failure).
     public func frame(_ image: CIImage, output: CGSize, time: Double, outputTime: Double, mapTime: (Double) -> Double,
                       mapEndTime: ((Double) -> Double)? = nil, source: CGRect = .zero, crop: CGRect = .zero,
-                      controls: ProjectClipControls? = nil, overlayFailed: () -> Void = {}) -> CIImage {
+                      controls: ProjectClipControls? = nil, motionCrop: ClipEffect.Rect? = nil,
+                      caption: ClipEffect.Rect? = nil, overlayFailed: () -> Void = {}) -> CIImage {
         var result = image
         for effect in input.picture where (effect.kind.usesPosition || effect.kind == .motionTemplate) && time >= effect.start && time < effect.end {
             let opacity = effect.opacity(at: time)
@@ -175,7 +176,8 @@ public final class EffectFrames: Sendable {
                     ? .init(x: (crop.minX - source.minX) / source.width, y: (source.maxY - crop.maxY) / source.height,
                             width: crop.width / source.width, height: crop.height / source.height) : nil
                 let face = templateFaces[effect.id].map { controls?.mapRect($0) ?? $0 }
-                guard let graphic = motionTemplate(effect, output: output, time: time, crop: window, face: face) else {
+                guard let graphic = motionTemplate(effect, output: output, time: time, crop: window, face: face,
+                                                   motionCrop: motionCrop, caption: caption) else {
                     overlayFailed(); continue
                 }
                 result = Self.faded(graphic, opacity).composited(over: result)
@@ -197,11 +199,12 @@ public final class EffectFrames: Sendable {
         return result
     }
 
-    private func motionTemplate(_ effect: ClipEffect, output: CGSize, time: Double, crop: ClipEffect.Rect?, face: ClipEffect.Rect?) -> CIImage? {
+    private func motionTemplate(_ effect: ClipEffect, output: CGSize, time: Double, crop: ClipEffect.Rect?, face: ClipEffect.Rect?,
+                                motionCrop: ClipEffect.Rect?, caption: ClipEffect.Rect?) -> CIImage? {
         guard let template = effect.template, effect.end > effect.start else { return nil }
         let progress = (time - effect.start) / (effect.end - effect.start)
         let sample = template.presentation(progress: progress)
-        let placement = template.placement(in: crop, face: face)
+        let placement = template.placement(in: crop, face: face, motionCrop: motionCrop, caption: caption)
         let ink: CGColor, paper: CGColor
         switch template {
         case .titleCard:

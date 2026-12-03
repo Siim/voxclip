@@ -35,16 +35,20 @@ import Testing
         let vectors = try FixtureLoader.decode([PlacementCase].self, at: "fixtures/clip-effects/motion-template-placement.json")
         for vector in vectors {
             let template = try #require(ClipPlanEffect.providerEntry(vector.plan)?.template)
-            let placement = template.placement(in: vector.crop, face: vector.face)
+            let placement = template.placement(in: vector.crop, face: vector.face, motionCrop: vector.motionCrop, caption: vector.caption)
             #expect(placement.position.rawValue == vector.position)
-            #expect(abs(placement.topEdge(placement.position == .bottom ? 0.67 : 0.13, height: 0.1) - vector.top) < 0.00001)
+            let top = placement.topEdge(placement.position == .bottom ? 0.67 : 0.13, height: 0.1)
+            #expect(abs(top - vector.top) < 0.00001, "\(vector.id ?? vector.position)")
         }
     }
 
     private struct PlacementCase: Decodable {
+        let id: String?
         let plan: JSONValue
         let crop: ClipEffect.Rect
         let face: ClipEffect.Rect?
+        let motionCrop: ClipEffect.Rect?
+        let caption: ClipEffect.Rect?
         let position: String
         let top: Double
     }

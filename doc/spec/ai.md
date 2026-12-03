@@ -2240,8 +2240,9 @@ effect id) for the preview and the export alike, so the preview is the export.
   A counter, kinetic caption or logo wordmark accepts `template.position` (`top`, `center`, `bottom`, `auto`).
   New templates default to `auto` and save it explicitly. In older projects without a saved position,
   kinetic captions stay at the bottom, and counters and logo wordmarks stay centered. With `auto`,
-  the compositor moves the graphic above the nearby face measured in `frames/analysis-v3.json`, using the actual crop,
-  or uses `top` when no face is available. A counter uses the title’s text size.
+  the compositor uses the final crop after motion to place the graphic above the nearby measured face, or just below it
+  if there is no room above. It avoids the active caption band and falls back to `top` when neither band fits.
+  A counter uses the title’s text size.
   It has no audio, asset reference or paid action. See [harness parameters](../harness.md#motion-templates).
 - **Tracking.** After the answer, a tracked censor is traced through its range (`ClipEffectVision.track`): every 0.25 s
   it detects faces (each grown by 25 %) or the salient object, picks the one nearest the previous rect (a frame with

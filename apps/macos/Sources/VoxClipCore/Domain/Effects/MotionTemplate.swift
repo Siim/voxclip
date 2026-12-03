@@ -22,23 +22,43 @@ public enum MotionTemplate: Codable, Equatable, Sendable {
 
     public struct Placement: Sendable {
         public let position: ClipEffect.Position
-        let faceTop: Double?
+        var face: ClosedRange<Double>? = nil
+        var caption: ClipEffect.Rect? = nil
 
         public func topEdge(_ top: Double, height: Double) -> Double {
-            guard let faceTop else { return top }
-            return max(0, min(top, faceTop - height - 0.02))
+            let gap = 0.02
+            func slot(from start: Double, to end: Double, preferred: Double) -> Double? {
+                func fit(_ start: Double, _ end: Double) -> Double? {
+                    guard start + height <= end else { return nil }
+                    return max(start, min(preferred, end - height))
+                }
+                guard let caption else { return fit(start, end) }
+                return fit(start, min(end, caption.y - gap))
+                    ?? fit(max(start, caption.y + caption.height + gap), end)
+            }
+            guard let face else { return caption == nil ? top : slot(from: 0, to: 1, preferred: top) ?? top }
+            return slot(from: 0, to: face.lowerBound - gap, preferred: top)
+                ?? slot(from: face.upperBound + gap, to: 1, preferred: face.upperBound + gap) ?? top
         }
     }
 
-    public func placement(in crop: ClipEffect.Rect?, face: ClipEffect.Rect?) -> Placement {
-        if case .titleCard = self { return .init(position: .center, faceTop: nil) }
+    public func placement(in crop: ClipEffect.Rect?, face: ClipEffect.Rect?, motionCrop: ClipEffect.Rect? = nil,
+                          caption: ClipEffect.Rect? = nil) -> Placement {
+        if case .titleCard = self { return .init(position: .center) }
         if let position, let framePosition = ClipEffect.Position(rawValue: position.rawValue) {
-            return .init(position: framePosition, faceTop: nil)
+            return .init(position: framePosition)
         }
-        guard let crop, let face, crop.width > 0, crop.height > 0,
+        var window = crop
+        if let crop, let motionCrop {
+            window = .init(x: crop.x + motionCrop.x * crop.width, y: crop.y + motionCrop.y * crop.height,
+                           width: crop.width * motionCrop.width, height: crop.height * motionCrop.height)
+        }
+        guard let crop = window, let face, crop.width > 0, crop.height > 0, face.height > 0,
               face.x < crop.x + crop.width, face.x + face.width > crop.x,
-              face.y < crop.y + crop.height, face.y + face.height > crop.y else { return .init(position: .top, faceTop: nil) }
-        return .init(position: .top, faceTop: (face.y - crop.y) / crop.height)
+              face.y < crop.y + crop.height, face.y + face.height > crop.y else { return .init(position: .top, caption: caption) }
+        let faceTop = (face.y - crop.y) / crop.height
+        let faceBottom = (face.y + face.height - crop.y) / crop.height
+        return .init(position: .top, face: faceTop...faceBottom, caption: caption)
     }
 
     public var label: String {

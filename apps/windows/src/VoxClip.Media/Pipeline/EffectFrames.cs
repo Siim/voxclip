@@ -115,7 +115,8 @@ internal sealed class EffectFrames : IDisposable
     /// and edited output time <paramref name="outputTime"/>; <paramref name="mapTime"/> maps source to edited seconds. A title or lower
     /// third that can't be drawn is left out and <paramref name="overlayFailed"/> runs (a sticker with no bundled emoji is not a failure).</summary>
     internal unsafe void DrawFrame(PixelBuffer frame, double time, double outputTime, Func<double, double> mapTime, CancellationToken ct,
-        Action? overlayFailed = null, Func<double, double>? mapEndTime = null, ClipEffectRect? crop = null, ProjectClipControls? controls = null)
+        Action? overlayFailed = null, Func<double, double>? mapEndTime = null, ClipEffectRect? crop = null, ProjectClipControls? controls = null,
+        ClipEffectRect? motionCrop = null, ClipEffectRect? caption = null)
     {
         var active = Picture.Where(effect => (effect.UsesPosition || effect.Kind == "motionTemplate") && time >= effect.Start && time < effect.End).ToArray();
         if (active.Length == 0) return;
@@ -131,7 +132,7 @@ internal sealed class EffectFrames : IDisposable
             if (effect.Kind == "motionTemplate")
             {
                 ClipEffectRect? face = templateFaces.TryGetValue(effect.Id, out var filmed) ? controls.MapRect(filmed) : null;
-                if (!DrawMotionTemplate(canvas, effect, frame.Width, frame.Height, time, opacity, crop, face)) overlayFailed?.Invoke();
+                if (!DrawMotionTemplate(canvas, effect, frame.Width, frame.Height, time, opacity, crop, face, motionCrop, caption)) overlayFailed?.Invoke();
             }
             else if (effect.Kind == "progress")
             {
@@ -156,13 +157,13 @@ internal sealed class EffectFrames : IDisposable
     }
 
     private bool DrawMotionTemplate(SKCanvas canvas, ClipEffect effect, int width, int height, double time, double opacity,
-        ClipEffectRect? crop, ClipEffectRect? face)
+        ClipEffectRect? crop, ClipEffectRect? face, ClipEffectRect? motionCrop, ClipEffectRect? caption)
     {
         if (effect.Template is not { } template || effect.End <= effect.Start) return false;
         var progress = (time - effect.Start) / (effect.End - effect.Start);
         var (text, scale, down) = template.Presentation(progress);
         var isCard = template.Name == "titleCard";
-        var placement = template.Placement(crop, face);
+        var placement = template.Placement(crop, face, motionCrop, caption);
         var (ink, paper) = template.Name switch
         {
             "titleCard" => (SKColors.White, SKColors.Transparent),

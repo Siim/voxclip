@@ -44,17 +44,18 @@ public sealed class ClipPlanEffectTests
     public void SharedMotionTemplatePlacement()
     {
         var vectors = JsonNode.Parse(FixtureLoader.ReadText("fixtures/clip-effects/motion-template-placement.json"))!.AsArray();
-        static ClipEffectRect Rect(JsonNode node) => new((double)node["x"]!, (double)node["y"]!, (double)node["width"]!, (double)node["height"]!);
-        foreach (var vector in vectors)
+        static ClipEffectRect? Rect(JsonNode? node) => node is null ? null : new((double)node["x"]!, (double)node["y"]!, (double)node["width"]!, (double)node["height"]!);
+        Assert.All(vectors, vector =>
         {
             var entry = Assert.IsType<ClipPlanEffect>(ClipPlanEffect.ProviderEntry(vector!["plan"]));
             var operation = entry.Operation("test", "clip", new WordSpan(9, 10), word => (word, word + 0.5), _ => false, new HashSet<string>());
             var overlay = Assert.IsType<ClipAutopilotAction.Effect>(operation?.Action);
             var template = Assert.IsType<MotionTemplate>(ClipEffect.Parse(overlay.Value).Template);
-            var placement = template.Placement(Rect(vector["crop"]!), vector["face"] is { } face ? Rect(face) : null);
+            var placement = template.Placement(Rect(vector["crop"]), Rect(vector["face"]), Rect(vector["motionCrop"]), Rect(vector["caption"]));
             Assert.Equal((string)vector["position"]!, placement.Position);
-            Assert.Equal((double)vector["top"]!, placement.TopEdge(placement.Position == "bottom" ? 0.67 : 0.13, 0.1), 5);
-        }
+            var top = placement.TopEdge(placement.Position == "bottom" ? 0.67 : 0.13, 0.1);
+            Assert.True(Math.Abs(top - (double)vector["top"]!) < 0.00001, $"{vector["id"] ?? vector["position"]}: got {top}");
+        });
     }
 
     public static IEnumerable<object[]> MotionTemplates() =>
