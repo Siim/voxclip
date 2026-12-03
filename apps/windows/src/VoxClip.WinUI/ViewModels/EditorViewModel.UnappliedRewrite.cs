@@ -10,6 +10,31 @@ public sealed partial class EditorViewModel
 {
     internal const string BringBackClipRewriteLabel = "Bring back Claude's last rewrite (not applied)";
 
+    internal event Action<RewriteSession>? RewriteRestoredByUndo;
+    internal bool HasOpenRewrite => openRewrites.Any(session => session.IsOpen);
+
+    internal bool ApplyRewriteFinish(RewriteSession.Finish? finish, Func<bool> apply)
+    {
+        undo.TryPeek(out var before);
+        if (!apply()) return false;
+        if (finish is not null && undo.TryPeek(out var after) && !ReferenceEquals(before, after))
+        {
+            var entry = after with { RewriteFinish = finish };
+            undo.Pop();
+            undo.Push(entry);
+            if (undoGroup is { } group && ReferenceEquals(group.Top, after)) group.Top = entry;
+        }
+        return true;
+    }
+
+    internal void RevealRewriteFromUndo(RewriteSession session, string scope)
+    {
+        RewriteRestoredByUndo?.Invoke(session);
+        Announce($"Rewrite is back on {scope}. Nothing was sent.");
+    }
+
+    internal void RewriteFinishDraftChanged() => OnPropertyChanged(nameof(UnappliedRewrites));
+
     internal IReadOnlyList<UnappliedRewriteNotice> UnappliedRewrites => cutEdgePaidRoot is not { } root ? [] :
         SavedRewriteProposalStore.UnappliedScopes(root, Project.Id, DateTimeOffset.UtcNow)
             .Except(openRewrites.Where(session => session.IsOpen).Select(session =>

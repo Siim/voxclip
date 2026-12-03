@@ -275,7 +275,8 @@ internal sealed partial class RewriteSession
     {
         if (!CanConfirmLeaveNewWords) return false;
         var scope = LeaveNewWordsScope;
-        if (TextFixCount > 0 && (takePlanReview is not { } review || !ApplyMixedTextFixes(review, DraftOwnWords(), announce: false))) return false;
+        if (TextFixCount > 0 && (takePlanReview is not { } review || !Editor.ApplyRewriteFinish(CaptureFinish(),
+            () => ApplyMixedTextFixes(review, DraftOwnWords(), announce: false)))) return false;
         leaveNewWordsQuestion = null;
         PersistSavedProposal();
         Dispose();
@@ -344,7 +345,7 @@ internal sealed partial class RewriteSession
         if (!IsOpen || !wordingInputsCurrent || TextFixCount == 0 || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
         var typedWording = DraftOwnWords();
         if (FooterStep.KeepsPendingVoice && takePlanReview is { } review) return ApplyMixedTextFixes(review, typedWording);
-        var applied = Editor.ApplyBatch(LocalOperations());
+        var applied = Editor.ApplyRewriteFinish(CaptureFinish(), () => Editor.ApplyBatch(LocalOperations()));
         if (applied) { FinishApplyingDraft(typedWording); Dispose(); }
         return applied;
     }

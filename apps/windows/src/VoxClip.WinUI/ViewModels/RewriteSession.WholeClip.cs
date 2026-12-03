@@ -336,12 +336,21 @@ internal sealed partial class RewriteSession
             Changed?.Invoke(this, EventArgs.Empty);
             return;
         }
-        bool applied;
-        if (!voiceOnly && WholeClipReview is { } result)
-            applied = Editor.ApplyVoiceLab(result, Editor.Project, selection.Operations);
-        else if (WholeClipVoice is { } saved)
-            applied = Editor.ApplyVoiceLab(new VoiceLabEditCommand.AcceptWholeClipVoice(saved.Voice(selection.RecordId), clipId), Editor.Project, selection.Operations);
-        else return;
+        var review = WholeClipReview;
+        var saved = WholeClipVoice;
+        var intent = SelectedWholeClipIntent;
+        var status = WholeClipStatus;
+        var finish = CaptureFinish(session =>
+        {
+            session.wholeClipSelection = selection with { Revision = session.revision };
+            session.SelectedWholeClipIntent = intent;
+            session.WholeClipReview = review;
+            session.WholeClipVoice = saved;
+            session.WholeClipStatus = status;
+        });
+        var applied = Editor.ApplyRewriteFinish(finish, () => !voiceOnly && review is not null
+            ? Editor.ApplyVoiceLab(review, Editor.Project, selection.Operations)
+            : saved is not null && Editor.ApplyVoiceLab(new VoiceLabEditCommand.AcceptWholeClipVoice(saved.Voice(selection.RecordId), clipId), Editor.Project, selection.Operations));
         if (applied) { Dispose(); WholeClipApplied?.Invoke(); }
         else { WholeClipStatus = "This take can't go into the clip as edited. Your paid work is saved."; Changed?.Invoke(this, EventArgs.Empty); }
     }

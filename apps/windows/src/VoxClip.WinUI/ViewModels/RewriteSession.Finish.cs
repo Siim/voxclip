@@ -1,0 +1,82 @@
+using VoxClip.Core.Domain.VoiceLab;
+using VoxClip.Core.Services.VoiceLab;
+
+namespace VoxClip.App.ViewModels;
+
+internal sealed partial class RewriteSession
+{
+    internal sealed class Finish(SavedRewriteProposalStore? drafts, SavedRewriteProposal? review,
+        string? clip, string scope, Func<RewriteSession?> reopen)
+    {
+        private WeakReference<RewriteSession>? reopened;
+
+        internal void Restore(EditorViewModel editor)
+        {
+            if (review is not null && drafts is not null)
+            {
+                try { drafts.Save(review, DateTimeOffset.UtcNow); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                { UiError.WriteFailure(error, "Rewrite finish undo"); }
+                editor.RewriteFinishDraftChanged();
+            }
+            reopened = null;
+            if (editor.HasOpenRewrite || editor.Busy || editor.IsLeaving || editor.IsReadOnly ||
+                editor.Project.Edits.ActiveClipId != clip && !editor.SetScope(clip) || reopen() is not { } session) return;
+            reopened = new(session);
+            editor.RevealRewriteFromUndo(session, scope);
+        }
+
+        internal void Reapply(EditorViewModel editor)
+        {
+            if (reopened?.TryGetTarget(out var session) == true && session.IsOpen)
+            {
+                session.suppressProposalWrite = true;
+                session.Dispose();
+            }
+            if (review is null || drafts is null) return;
+            try
+            {
+                if (drafts.Load(editor.Project, DateTimeOffset.UtcNow, includeSetAside: true)?.DraftId == review.DraftId)
+                    drafts.Remove();
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            { UiError.WriteFailure(error, "Rewrite finish redo"); }
+            editor.RewriteFinishDraftChanged();
+        }
+    }
+
+    private Finish? CaptureFinish(Action<RewriteSession>? restoreWholeClip = null)
+    {
+        var saved = takePlanReview is { Diff.Hunks.Count: > 0 } review ? CaptureReview(review) : null;
+        if (saved is null && restoreWholeClip is null) return null;
+        var editor = Editor;
+        var clip = Scope.ClipId;
+        var first = identityScope.First ?? 0;
+        var last = identityScope.Last ?? first;
+        var scope = requestedScope;
+        var envelope = Envelope;
+        var connector = Connector;
+        var insertion = InsertionAfter;
+        var catalog = prices;
+        var checkConnector = connectorIsCurrent;
+        var drafts = draftStore;
+        var paid = proposalStore;
+        var root = savedProposalRoot;
+        var inputs = wordingInputs;
+        return new(drafts, saved, clip, LeaveNewWordsScope, () =>
+        {
+            if (ProjectVoiceTakeIdentity.RewriteInputsKey(editor.Project, scope ?? RewriteScope.Selection(first, last),
+                scope is null ? clip : null) != inputs) return null;
+            var session = new RewriteSession(editor, first, last, envelope, connector, insertion, catalog,
+                connectorIsCurrent: checkConnector, scope: scope, forClipId: clip);
+            if (saved is not null && !session.RestoreProposal(saved)) { session.Dispose(); return null; }
+            session.proposalStore = paid;
+            session.draftStore = drafts;
+            session.savedProposalRoot = root;
+            if (saved is not null) session.ReadRecoverableTakes(saved);
+            session.Changed += session.SaveOnChanged;
+            restoreWholeClip?.Invoke(session);
+            return session;
+        });
+    }
+}

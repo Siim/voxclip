@@ -456,7 +456,7 @@ internal sealed partial class RewriteSession
             if (windows.All(window => window.LeftOut || window.WaitsOnBlock))
             {
                 var typedWording = DraftOwnWords();
-                if (operations.Count == 0 || !Editor.ApplyBatch(operations)) return false;
+                if (operations.Count == 0 || !Editor.ApplyRewriteFinish(CaptureFinish(), () => Editor.ApplyBatch(operations))) return false;
                 FinishApplyingDraft(typedWording, finished);
                 return true;
             }
@@ -480,8 +480,8 @@ internal sealed partial class RewriteSession
             var assets = prepared.SelectMany(item => item.Accepted.Assets).ToArray();
             if (assets.GroupBy(asset => asset.Id).Any(group => group.Distinct().Count() != 1)) return false;
             var wording = DraftOwnWords();
-            if (Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(), assets.DistinctBy(asset => asset.Id).ToArray(),
-                voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates()))
+            if (Editor.ApplyRewriteFinish(CaptureFinish(), () => Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(),
+                assets.DistinctBy(asset => asset.Id).ToArray(), voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates())))
             {
                 FinishApplyingDraft(wording, finished);
                 return true;

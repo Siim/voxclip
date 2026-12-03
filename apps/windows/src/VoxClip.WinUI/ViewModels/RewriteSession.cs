@@ -512,7 +512,7 @@ internal sealed partial class RewriteSession : IDisposable
     internal bool ApplyLocalChanges()
     {
         if (!IsOpen || !wordingInputsCurrent || LocalAction is null || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
-        var applied = Editor.ApplyBatch(LocalOperations());
+        var applied = Editor.ApplyRewriteFinish(CaptureFinish(), () => Editor.ApplyBatch(LocalOperations()));
         if (applied) { ForgetDraft(); ForgetSavedProposal(); Dispose(); }
         return applied;
     }

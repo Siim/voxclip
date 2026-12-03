@@ -11,6 +11,7 @@ internal sealed partial class RewriteSession
 {
     private SavedRewriteProposalStore? proposalStore;
     private SavedRewriteProposalStore? draftStore;
+    private string? savedProposalRoot;
     private SavedRewriteProposal? setAsideDraft;
     private Guid? draftId;
     private bool editedProposal;
@@ -116,6 +117,7 @@ internal sealed partial class RewriteSession
     internal bool ConfigureSavedProposal(string paidRoot, bool restore = true)
     {
         if (proposalStore is not null) return false;
+        savedProposalRoot = paidRoot;
         proposalStore = new(paidRoot, Project.Id, identityScope, identityClipId);
         draftStore = new(paidRoot, Project.Id, identityScope, identityClipId, draft: true);
         Changed += SaveOnChanged;
@@ -123,8 +125,7 @@ internal sealed partial class RewriteSession
         var now = DateTimeOffset.UtcNow;
         if (proposalStore.Load(Project, now) is { } paid && RestoreProposal(paid))
         {
-            var requests = VoiceLabTakeJournalSettlement.RecoverableRequests(Project.Id, paidRoot, now);
-            recoverableTakes = Math.Min(paid.PatchTakes, paid.PatchRequests.Distinct().Count(requests.Contains));
+            ReadRecoverableTakes(paid);
             return true;
         }
         if (draftStore.Load(Project, now, includeSetAside: true) is not { } saved) return false;
@@ -132,6 +133,13 @@ internal sealed partial class RewriteSession
         setAsideDraft = saved;
         wordingInputsCurrent = false;
         return true;
+    }
+
+    private void ReadRecoverableTakes(SavedRewriteProposal saved)
+    {
+        if (saved.PatchTakes == 0 || savedProposalRoot is not { } root) return;
+        var requests = VoiceLabTakeJournalSettlement.RecoverableRequests(Project.Id, root, DateTimeOffset.UtcNow);
+        recoverableTakes = Math.Min(saved.PatchTakes, saved.PatchRequests.Distinct().Count(requests.Contains));
     }
 
     private bool RestoreProposal(SavedRewriteProposal saved, bool fromDisk = true)
@@ -205,9 +213,22 @@ internal sealed partial class RewriteSession
     private void PersistSavedProposal()
     {
         if (!IsOpen || suppressProposalWrite || proposalStore is not { } store || takePlanReview is not { Diff.Hunks.Count: > 0 } review) return;
+        var saved = CaptureReview(review);
+        var paid = saved.PatchTakes > 0;
+        if (!paid && (ProposalRevision == 0 || draftStore is null)) return;
+        try
+        {
+            (paid ? store : draftStore!).Save(saved, DateTimeOffset.UtcNow);
+            if (paid) ownsSavedProposal = true;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException)
+        { UiError.WriteFailure(error, "Rewrite proposal save"); }
+    }
+
+    private SavedRewriteProposal CaptureReview(RewriteReview review)
+    {
         var paidRows = generationWindows.SelectMany(window => window.Rows).Where(row => row.AcceptedRequestIds.Count > 0).ToArray();
         var paid = restoredProposal is not null || paidRows.Length > 0 || journaledTakes.Count > 0;
-        if (!paid && (ProposalRevision == 0 || draftStore is null)) return;
         if (ProposalRevision != 0) draftId ??= Guid.NewGuid();
         var changes = SavedChanges(review);
         var requests = journaledTakes.Keys.Concat(restoredProposal?.PatchRequests ?? [])
@@ -215,18 +236,11 @@ internal sealed partial class RewriteSession
         var restoredRequests = restoredProposal?.PatchRequests.ToHashSet() ?? [];
         var rowsUsd = paidRows.Sum(row => row.Quote?.PricedActions.Where(action => row.AcceptedRequestIds.Contains(action.Id) &&
             !restoredRequests.Contains(action.Id) && !journaledTakes.ContainsKey(action.Id)).Sum(action => action.Estimate.Usd ?? 0) ?? 0);
-        var typed = SavedOwnWords();
-        try
-        {
-            (paid ? store : draftStore!).Save(new(proposalInputs ??= store.Inputs(Project), answeredInstruction ?? Instruction, changes, fitKept.Order().ToArray(),
-                priceOverrides.Order().ToArray(), paid ? paidVoice ?? restoredProposal?.VoiceRecordId ?? Generation?.VoiceId : null,
-                Math.Max(requests.Length, Math.Max(restoredProposal?.PatchTakes ?? 0, paidRows.Length)),
-                (restoredProposal?.PatchUsd ?? 0) + journaledTakes.Values.Sum() + rowsUsd, requests, reviewedWords, typed)
-                { DraftId = draftId, Edited = editedProposal ? true : null }, DateTimeOffset.UtcNow);
-            if (paid) ownsSavedProposal = true;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException)
-        { UiError.WriteFailure(error, "Rewrite proposal save"); }
+        return new(proposalInputs ??= DraftInputs(Project), answeredInstruction ?? Instruction, changes, fitKept.Order().ToArray(),
+            priceOverrides.Order().ToArray(), paid ? paidVoice ?? restoredProposal?.VoiceRecordId ?? Generation?.VoiceId : null,
+            Math.Max(requests.Length, Math.Max(restoredProposal?.PatchTakes ?? 0, paidRows.Length)),
+            (restoredProposal?.PatchUsd ?? 0) + journaledTakes.Values.Sum() + rowsUsd, requests, reviewedWords, SavedOwnWords())
+            { DraftId = draftId, Edited = editedProposal ? true : null };
     }
 
     private string DraftInputs(Project project) => draftStore?.Inputs(project) ??

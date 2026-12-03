@@ -126,6 +126,7 @@ public sealed partial class EditorPage : Page
         previewStage.Changed += (_, _) => ShowPreviewStage();
         Hook(preview);
         ViewModel.Changed += ModelChanged;
+        ViewModel.RewriteRestoredByUndo += ShowRewriteRestoredByUndo;
         ViewModel.SelectionChanged += SelectionChanged;
         ViewModel.SaveRequested += SaveRequested;
         AttachCutEdges();
@@ -823,6 +824,13 @@ public sealed partial class EditorPage : Page
         return true;
     }
     /// <summary>Shows <paramref name="rewrite"/> in the Rewrite panel: a new one, or Make it postable's with paid takes.</summary>
+    private void ShowRewriteRestoredByUndo(RewriteSession session)
+    {
+        rewriteOpenRevision++;
+        if (App.Services.VoiceLabEnabled) ConfigureRewriteGeneration(session);
+        ShowRewriteSession(session, session.Instruction);
+    }
+
     private void ShowRewriteSession(RewriteSession rewrite, string? instruction)
     {
         if (rightContent is null) return;
@@ -1483,6 +1491,7 @@ public sealed partial class EditorPage : Page
         if (ViewModel is not null)
         {
             ViewModel.Changed -= ModelChanged;
+            ViewModel.RewriteRestoredByUndo -= ShowRewriteRestoredByUndo;
             ViewModel.SelectionChanged -= SelectionChanged;
             ViewModel.SaveRequested -= SaveRequested;
             DetachCutEdges();

@@ -302,6 +302,100 @@ public sealed class RewritePanelTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UndoOfClosedTextFinishBringsBackItsReview(bool anotherScopeOpen)
+    {
+        using var draft = new DraftFixture("WORD10 word11 word12 word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        var scope = draft.MakeClip();
+        using var finished = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(finished), finished.Problem);
+        Assert.True(finished.ApplyLocalChanges());
+        using var other = anotherScopeOpen ? draft.Open(RewriteScope.FullTake) : null;
+        var announcements = new List<string>();
+        draft.Editor.Announcement += (_, text) => announcements.Add(text);
+
+        draft.Editor.Undo();
+
+        Assert.Equal("word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        if (anotherScopeOpen)
+        {
+            Assert.True(other!.IsOpen);
+            Assert.Single(draft.Editor.UnappliedRewrites);
+        }
+        else Assert.Contains("Rewrite is back on clip 1. Nothing was sent.", announcements);
+
+        draft.Editor.Redo();
+
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Empty(draft.Editor.UnappliedRewrites);
+        Assert.Equal(anotherScopeOpen, other?.IsOpen == true);
+    }
+
+    [Fact]
+    public async Task UndoOfLeaveThemOutReopensReviewButOrdinaryUndoDoesNot()
+    {
+        const string reply = "WORD10 word11 hit word13 word14";
+        using var draft = new DraftFixture(reply);
+        var scope = draft.MakeClip();
+        var announcements = new List<string>();
+        draft.Editor.Announcement += (_, text) => announcements.Add(text);
+        draft.Editor.Select(10);
+        Assert.True(draft.Editor.ApplyBatch([new EditOperation.Correct("w10", "manual")]));
+        draft.Editor.Undo();
+        Assert.DoesNotContain(announcements, text => text.StartsWith("Rewrite is back"));
+        using var session = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        session.AskToLeaveNewWords();
+        Assert.True(session.ConfirmLeaveNewWords());
+
+        draft.Editor.Undo();
+
+        Assert.Equal("word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Contains("Rewrite is back on clip 1. Nothing was sent.", announcements);
+    }
+
+    [Fact]
+    public void UndoOfWholeClipUseRestoresThePaidReview()
+    {
+        var fixture = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Shared, "fixtures", "voice-lab", "whole-clip-revoice-project.voxclip")));
+        var kept = Assert.Single(fixture.VoiceLab.WholeClipRevoices!);
+        var voice = Assert.Single(fixture.VoiceLab.Voices!) with { Status = VoiceLabVoiceStatus.Active };
+        var project = fixture with { Edits = fixture.Edits with { ActiveClipId = kept.ClipId }, VoiceLab = fixture.VoiceLab with { Voices = [voice] } };
+        var editor = new EditorViewModel(project);
+        var scope = RewriteScope.Clip(kept.ClipId);
+        using var session = new RewriteSession(editor, 0, editor.Words.Count - 1, null, null, scope: scope);
+        var key = ProjectVoiceTakeIdentity.IdentityKey(editor.Project, scope, kept.ClipId);
+        var recovery = new WholeClipVoiceRecovery(RewriteSession.WholeClipHash($"whole-clip-base/2\n{key}"), "paid", kept.ClipId, kept.ConsentRecordId, kept.Script);
+        var segment = project.VoiceLab.Segments[0];
+        var candidate = segment.Candidates[segment.SelectedCandidateIndex];
+        var recipe = candidate.Recipe!;
+        var source = segment with { Candidates = [candidate with { Recipe = recipe with { Video = VoiceLabLipsync.Base(recipe.Video) } }], SelectedCandidateIndex = 0 };
+        var paid = WholeClipRevoiceDraft.Voice(project, kept.ClipId, new([source], [], voice));
+        var saved = new SavedWholeClipVoice(paid, [source.Id], 0m) { Recovery = recovery };
+        session.SelectWholeClipIntent(WholeClipIntent.Revoice);
+        session.KeepWholeClipVoice(new(editor.Project, null, recovery, 0, []), saved);
+        RewriteSession? reopened = null;
+        editor.RewriteRestoredByUndo += restored => reopened = restored;
+        Assert.True(session.WholeClipReviewCurrent);
+        session.ApplyWholeClip(voiceOnly: true);
+        Assert.False(session.IsOpen, editor.Notice);
+        Assert.Single(editor.Project.VoiceLab.Segments);
+
+        editor.Undo();
+
+        using var restored = Assert.IsType<RewriteSession>(reopened);
+        Assert.Equal(2, editor.Project.VoiceLab.Segments.Count);
+        Assert.Same(saved, restored.WholeClipVoice);
+        Assert.True(restored.WholeClipReviewCurrent);
+        editor.Redo();
+        Assert.False(restored.IsOpen);
+        Assert.Single(editor.Project.VoiceLab.Segments);
+    }
+
+    [Theory]
     [InlineData("WORD10 word11 hit word13 word14", 14, "Apply 1 text fix", "\"hit\"")]
     [InlineData("WORD10 word11 hit word13 word14 word15 packed word17 WORD18", 18, "Apply 2 text fixes", "\"hit\", \"packed\"")]
     [InlineData("WORD10 word11 abcdefghijklmnopqrstuvwxyzabcdefghijklmnop word13 word14", 14, "Apply 1 text fix", "\"abcdefghijklmnopqrstuvwxyzabcdefghijklm…\"")]
