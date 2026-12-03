@@ -9,6 +9,26 @@ import VoxClipCore
 public enum MusicAssetStore {
     public static let maximumBytes = 200 * 1_024 * 1_024
 
+    public struct GeneratedTrack: Codable, Sendable {
+        public let track: ProjectMusic
+        public let mood: String
+    }
+
+    public static func generatedTracks(projectId: String, dataRoot: URL) -> [GeneratedTrack] {
+        let folder = MusicRenderInput.root(dataRoot: dataRoot).appendingPathComponent(projectId, isDirectory: true)
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey],
+                                                                  options: .skipsHiddenFiles)) ?? []
+        return files.filter { $0.lastPathComponent.hasSuffix(".generated.json") }.sorted { $0.path < $1.path }.compactMap { url in
+            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 16_384,
+                  let data = try? Data(contentsOf: url), let item = try? JSONDecoder().decode(GeneratedTrack.self, from: data),
+                  item.track.source == .generated, (try? MusicProject.validate(item.track, projectId: projectId)) != nil else { return nil }
+            let audio = MusicRenderInput.url(for: item.track.asset, dataRoot: dataRoot)
+            guard url.standardizedFileURL.path == audio.appendingPathExtension("generated.json").standardizedFileURL.path,
+                  FileManager.default.fileExists(atPath: audio.path) else { return nil }
+            return item
+        }
+    }
+
     public static func store(_ data: Data, title: String, fileExtension: String, projectId: String, dataRoot: URL) throws -> MusicAsset.Stored {
         guard !data.isEmpty, data.count <= maximumBytes, MusicAsset.extensions.contains(fileExtension) else {
             throw VoxClipError.decodeFailed("The music file is empty, too large or of an unknown type")
@@ -63,10 +83,17 @@ public enum MusicAssetStore {
     }
 
     /// Stores the bytes, measures their length and builds the entry; the file must decode.
-    public static func importing(_ data: Data, candidate: MusicCandidate, projectId: String, clipId: String?, dataRoot: URL) async throws -> ProjectMusic {
+    public static func importing(_ data: Data, candidate: MusicCandidate, projectId: String, clipId: String?, dataRoot: URL,
+                                 mood: String? = nil) async throws -> ProjectMusic {
         let stored = try store(data, title: candidate.title, fileExtension: candidate.fileExtension, projectId: projectId, dataRoot: dataRoot)
         let seconds = try await MusicBedRenderer.durationSeconds(stored.url)
-        return try entry(for: candidate, stored: stored, durationSeconds: seconds, clipId: clipId)
+        let track = try entry(for: candidate, stored: stored, durationSeconds: seconds, clipId: nil)
+        if track.source == .generated, let data = try? JSONEncoder().encode(GeneratedTrack(track: track, mood: mood ?? track.title)) {
+            try? data.write(to: stored.url.appendingPathExtension("generated.json"), options: .atomic)
+        }
+        var placed = track
+        placed.clipId = clipId
+        return placed
     }
 }
 

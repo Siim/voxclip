@@ -1311,6 +1311,88 @@ extension ClaudeModeTests {
                           captions: MakeItPostableTestsPlan.captions, postText: "Early.", score: 9, verdict: .postFirst)
     }
 
+    @Test(arguments: ["same", "two", "saved"])
+    func seriesSharesGeneratedMusicByMood(_ scenario: String) async throws {
+        let fixture = try fixture()
+        defer { close(fixture) }
+        let editor = fixture.editor
+        var project = editor.project
+        project.edits.clips.append(ClipRange(id: "clip-third", startWordId: "w9", endWordId: "w9", title: "Third",
+                                             origin: .ai, selected: false))
+        fixture.undo.beginUndoGrouping()
+        editor.replace(project, name: "Find clips")
+        fixture.undo.endUndoGrouping()
+
+        let piano = MakeItPostableTests.generated("0.10")
+        var drums = piano
+        drums.title = "Light drums"
+        drums.id = "eleven-drums"
+        let drumCandidate = drums
+        func audio(_ frames: Int) throws -> Data {
+            let url = fixture.root.appendingPathComponent("fixture-\(frames).wav")
+            let file = try PCMFile(url: url, rate: 48_000, channels: 2, float: false)
+            try file.append(Data(count: frames * 4))
+            try file.finish()
+            return try Data(contentsOf: url)
+        }
+        let pianoAudio = try audio(4_800), drumAudio = try audio(7_200)
+        let saved = scenario == "saved" ? try await MusicAssetStore.importing(drumAudio, candidate: drumCandidate,
+            projectId: project.id, clipId: nil, dataRoot: fixture.root) : nil
+        if let saved { try MusicProject.validate(saved, projectId: project.id) }
+        let calls = fixture.calls
+        editor.musicPanel.services = MusicPanelServices(suggest: { brief, _ in
+            MusicSuggestionResult(candidates: [brief.mood.lowercased().contains("drums") ? drumCandidate : piano])
+        }, fetch: { candidate in
+            calls.record("generate \(candidate.id)")
+            var bytes = candidate.id == piano.id ? pianoAudio : drumAudio
+            bytes[bytes.index(before: bytes.endIndex)] = UInt8(calls.all.filter { $0.hasPrefix("generate ") }.count)
+            return bytes
+        }, folder: { nil })
+
+        editor.makeIt.services?.plan = { request, _, _, progress in
+            if let saved {
+                #expect(request.musicTracks[saved.id]?.contains(saved.title) == true)
+                #expect(request.musicTracks[saved.id]?.contains("0.15") == true)
+            }
+            var plans = request.moments.enumerated().map { index, moment in
+                let mood = index == 2 ? (scenario == "two" ? "Light drums" : " CALM PIANO ") : "Calm piano"
+                return ClipAutopilotPlan(startWord: moment.startWord, endWord: moment.endWord, title: moment.title, hook: "",
+                    captions: MakeItPostableTestsPlan.captions,
+                    music: [.init(title: mood, mood: mood, prompt: "Instrumental cue \(index)", reason: "Under speech", underVoiceDb: 18)],
+                    musicPick: 0, postText: "Ready.", score: 8, verdict: .post)
+            }
+            plans[1].orderedParts = [.init(startWord: 6, endWord: 7), .init(startWord: 2, endWord: 4)]
+            plans[1].music[0].segments = [.init(startWord: 6, endWord: 7, songFrom: nil, loop: true,
+                                               gainDb: nil, fadeIn: nil, fadeOut: nil)]
+            if let saved {
+                for index in plans.indices { plans[index].savedMusicTrackId = saved.id }
+            }
+            for (index, plan) in plans.enumerated().reversed() { progress(.ready(clip: index, of: plans.count, plan)) }
+            return ClipAutopilotSeries(plans: plans)
+        }
+        let budget = MakeItBudget(cap: 2)
+        editor.makeTopPostable(3, budget: budget)
+        let task = editor.makeIt.run(for: "clip-main")?.task
+        await task?.value
+
+        let beds = editor.makeIt.series.compactMap { MusicProject.entry(for: $0, in: editor.project) }
+        let expected = scenario == "saved" ? 0 : scenario == "two" ? 2 : 1
+        #expect(calls.all.filter { $0.hasPrefix("generate ") }.count == expected)
+        #expect(budget.spent == Decimal(expected) / 10)
+        try #require(beds.count == 3)
+        #expect(beds[0].asset.sha256 == beds[1].asset.sha256)
+        #expect((beds[0].asset.sha256 != beds[2].asset.sha256) == (scenario == "two"))
+        if let saved { #expect(beds.allSatisfy { $0.asset.sha256 == saved.asset.sha256 }) }
+        if scenario == "same" { #expect(editor.makeItMusicSummary(editor.makeIt.series) == "Music: “Calm piano” for 3 clips") }
+        let story = beds[1]
+        #expect(story.segments == nil)
+        let storyID = try #require(story.clipId)
+        let rate = 48_000.0
+        let pieces = MusicMix.loopPieces(trackFrames: Int(story.asset.durationSeconds * rate), offsetFrames: 0,
+            outputFrames: Int(editor.makeItRenderedSeconds(storyID) * rate), crossfadeFrames: Int(MusicMix.loopCrossfadeSeconds * rate))
+        #expect(pieces.count > 1 && pieces.dropFirst().contains { $0.fadeIn > 0 })
+    }
+
     /// The planner as the service streams it: clip 1 ("clip-early", the best) is ready at once; clip 2 waits at `gate`.
     private func streamingPlanner(_ fixture: Fixture, gate: StreamGate, failSecond: Bool = false, failFirst: Bool = false,
                                   abort: Bool = false, earlyLook: ClipAutopilotPlan.Look = .original,
@@ -1472,6 +1554,8 @@ extension ClaudeModeTests {
         editor.makeIt.services?.plan = { _, _, _, progress in
             var lower = MakeItPostableTestsPlan.main
             lower.look = .init(id: "warmPrint", amount: 85)
+            lower.music = []
+            lower.musicPick = nil
             var higher = Self.early
             higher.look = .init(id: "goldenHour", amount: 80)
             if readyCount == 2 { progress(.ready(clip: 1, of: 3, lower)) }

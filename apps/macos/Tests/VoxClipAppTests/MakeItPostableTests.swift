@@ -301,7 +301,7 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(result.rows.first { $0.id == "music" }?.undoable == true)
         #expect(!calls.all.contains("fetch eleven-1"))
         editor.claudeMode.clipIDs = ["clip-main"]
-        #expect(editor.claudeModeSummary.contains("music from your folder") && !editor.claudeModeSummary.contains("free library"))
+        #expect(editor.claudeModeSummary.contains("Music: “My bed” for 1 clip"))
     }
 
     @Test func anOmittedCueDoesNotAuthorizeEvenAnAffordableGeneration() async throws {

@@ -307,6 +307,7 @@ struct MakeItRow: Identifiable, Equatable {
     @ObservationIgnored var proposalInput: ClipAutopilotRequest?
     @ObservationIgnored var paidMusic: [ProjectMusic] = []
     @ObservationIgnored var paidCues: [String: ProjectMusic] = [:]
+    @ObservationIgnored fileprivate var seriesMusic: MakeItSeriesMusic?
     @ObservationIgnored var paidPhrases: [ClosedRange<Int>: [String: MakeItPaidVoice]] = [:]
     @ObservationIgnored var paidWholeClips: [String: MakeItPaidWholeClip] = [:]
     @ObservationIgnored var task: Task<Void, Never>?
@@ -506,6 +507,17 @@ extension EditorModel {
                              clock: clock, storyFirst: true)
     }
 
+    func makeItMusicSummary(_ clipIDs: [String]) -> String {
+        let tracks = clipIDs.compactMap { MusicProject.entry(for: $0, in: project) }
+        let counts = Dictionary(grouping: tracks, by: \.asset.sha256).mapValues(\.count)
+        var seen = Set<String>()
+        let descriptions = tracks.compactMap { track -> String? in
+            guard seen.insert(track.asset.sha256).inserted, let count = counts[track.asset.sha256] else { return nil }
+            return "“\(track.title)” for \(count) \(count == 1 ? "clip" : "clips")"
+        }
+        return descriptions.isEmpty ? "" : "Music: " + descriptions.joined(separator: ", ")
+    }
+
     private func launchPostableSeries(_ ranked: [(id: String, span: ClosedRange<Int>, moment: ClipAutopilotMoment)],
                                       budget: MakeItBudget?, clock: ClaudeModeClock?, storyFirst: Bool) {
         guard !ranked.isEmpty, makeIt.active == nil, capabilities.ai, capabilities.edit, let transcript = project.transcript else { return }
@@ -517,8 +529,10 @@ extension EditorModel {
         if !storyFirst { request.mode = .clips(ranked.map(\.span)) }
         request.moments = ranked.map(\.moment)
         request.creativeShapes = true
-        if makeItStyle.music { request.musicTracks = Dictionary(project.music.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first }) }
-        let task = Task { [weak self] () -> Void in await self?.performSeries(runs, spans: ranked.map(\.span), request: request, clock: clock) }
+        let music = MakeItSeriesMusic(project: project, dataRoot: app.locations.root,
+                                      offerTracks: makeItStyle.music || ranked.contains { $0.moment.kind == .showreel })
+        request.musicTracks = music.offers
+        let task = Task { [weak self] () -> Void in await self?.performSeries(runs, spans: ranked.map(\.span), request: request, clock: clock, music: music) }
         for run in runs { run.task = task }
         makeIt.holdQueue(task)
     }
@@ -530,10 +544,10 @@ extension EditorModel {
         return result.clips[index]
     }
 
-    /// Plans the series and applies each clip the moment its plan is ready (`ClipAutopilotProgress.ready`), one at a time in
-    /// the order they come. A clip whose plan failed fails on its own; the others go on. Stop (the queue's cancellation)
-    /// stops every plan in flight and the clip being applied at its next safe point.
-    private func performSeries(_ runs: [MakeItRun], spans: [ClosedRange<Int>], request: ClipAutopilotRequest, clock: ClaudeModeClock?) async {
+    /// Applies ready plans as they arrive, except plans that may buy music wait for the full series. A failed plan does not
+    /// stop the other clips. Stop cancels planning and stops the clip being applied at its next safe point.
+    private func performSeries(_ runs: [MakeItRun], spans: [ClosedRange<Int>], request: ClipAutopilotRequest, clock: ClaudeModeClock?,
+                               music: MakeItSeriesMusic) async {
         let services = makeIt.services ?? .live
         let lookHistory = seriesLookHistory ?? MakeItSeriesLookHistory()
         seriesLookHistory = lookHistory
@@ -561,11 +575,16 @@ extension EditorModel {
             do { return .success(try await services.plan(request, self, self.makeItFrameSource(runs.map(\.clipID)), report)) } catch { return .failure(error) }
         }
         var applied: Set<Int> = []
+        let canGenerate = makeItStyle.generatedMusic && runs.contains { $0.remaining != nil && $0.budget?.paidAllowed != false }
         var deferredLooks: [Int: MakeItDeferredLook] = [:]
         defer { for look in deferredLooks.values { look.readyProject = nil } }
         var stopped = false
         await withTaskCancellationHandler {
             for await (index, plan) in ready where runs.indices.contains(index) && !applied.contains(index) {
+                if canGenerate, (makeItStyle.music || plan.kind == .showreel), MakeItSeriesMusic.mood(for: plan) != nil,
+                   MusicProject.entry(for: runs[index].clipID, in: project) == nil {
+                    continue
+                }
                 applied.insert(index)
                 guard !stopped else { continue }
                 let run = runs[index]
@@ -573,7 +592,7 @@ extension EditorModel {
                 deferredLooks[index] = look
                 run.seriesColourPending = look != nil
                 stopped = await applyPlanned(runs[index], plan: plan, span: spans[index], words: request.transcript.words,
-                                             services: services, clock: clock, clip: index + 1, deferredLook: look)
+                                             services: services, clock: clock, clip: index + 1, music: music, deferredLook: look)
                 if stopped { planning.cancel() }
             }
         } onCancel: { planning.cancel() }
@@ -594,11 +613,15 @@ extension EditorModel {
             }
             return
         }
-        for (index, run) in runs.enumerated() {
+        let finalPlans = runs.indices.map { index in
             let offered = request.moments[index].parts
-            let plan = series.plan(atInputIndex: index) ?? series.plans.first { plan in
+            return series.plan(atInputIndex: index) ?? series.plans.first { plan in
                 plan.parts.allSatisfy { part in offered.contains { $0.startWord <= part.startWord && part.endWord <= $0.endWord } }
             }
+        }
+        music.collect(finalPlans.compactMap { $0 })
+        for (index, run) in runs.enumerated() {
+            let plan = finalPlans[index]
             if applied.contains(index) {
                 if let look = deferredLooks[index], let plan { applySeriesLook(plan, run: run, look: look, history: lookHistory) }
                 continue
@@ -608,7 +631,7 @@ extension EditorModel {
                 run.phase = .failed("Claude couldn't plan this clip. Nothing was changed."); continue
             }
             if await applyPlanned(run, plan: plan, span: spans[index], words: request.transcript.words,
-                                  services: services, clock: clock, clip: index + 1) {
+                                  services: services, clock: clock, clip: index + 1, music: music) {
                 for later in runs where later.running { later.phase = .stopped }
                 break
             }
@@ -633,7 +656,7 @@ extension EditorModel {
     /// Applies one planned clip of a series as its own undo step, kept first, sharing the planner's AI lease with its own
     /// Rewrite steps while the other clips are still planned. True when the run was stopped.
     private func applyPlanned(_ run: MakeItRun, plan: ClipAutopilotPlan, span: ClosedRange<Int>, words: [TimedWord], services: MakeItServices,
-                              clock: ClaudeModeClock?, clip: Int, deferredLook: MakeItDeferredLook? = nil) async -> Bool {
+                              clock: ClaudeModeClock?, clip: Int, music: MakeItSeriesMusic, deferredLook: MakeItDeferredLook? = nil) async -> Bool {
         guard !run.cancelled else { run.phase = .stopped; return true }
         // A plan may tighten its span; it stays inside the span it was asked for.
         guard span.contains(plan.startWord), span.contains(plan.endWord) else {
@@ -649,6 +672,8 @@ extension EditorModel {
         undoGroup?.deferredLook = deferredLook
         if isSuggestion(run.clipID) { _ = keepForRowAction(run.clipID) }
         if reveal { _ = setScope(run.clipID) }
+        run.seriesMusic = music
+        defer { run.seriesMusic = nil }
         await llmRuns.sharing { await finish(run, plan: plan, services: services, series: true) }
         endUndoGroup()
         if run.phase == .ready { deferredLook?.readyProject = project }
@@ -1126,9 +1151,19 @@ extension EditorModel {
                               detail: Self.makeItHookDetail, play: clipPlay(clipID, in: project), undoable: true, change: .hook))
         case .rewrite, .music, .asset, .coverTitle, .timeline:
             return nil
-        case .savedMusic(let clipID, _, _):
+        case .savedMusic(let clipID, let trackID, let shape):
+            var operation = operation
+            var saved = run.paidMusic
+            if let series = run.seriesMusic, var track = series.savedTracks[trackID] {
+                if clipID != track.clipId || plan.kind != .stretch {
+                    track.segments = nil
+                    operation = .init(id: operation.id, decision: operation.decision,
+                                      action: .savedMusic(clipID: clipID, trackID: trackID, shape: shape?.wholeBed), reason: operation.reason)
+                }
+                saved.insert(track, at: 0)
+            }
             guard makeItStyle.music || plan.kind == .showreel,
-                  let changed = try? ClipAutopilotMapping.apply([operation], to: project, savedTracks: run.paidMusic).project,
+                  let changed = try? ClipAutopilotMapping.apply([operation], to: project, savedTracks: saved).project,
                   let entry = MusicProject.entry(for: clipID, in: changed), changed != project else { return (nil, nil) }
             let previous = MusicProject.entry(for: clipID, in: project)
             project = changed
@@ -1282,15 +1317,24 @@ extension EditorModel {
         if let kept { return kept }
         func note(_ detail: String) -> MakeItRow { MakeItRow(id: "music", kind: .note, text: "No music added", detail: detail + " Change to choose a track.", change: .music) }
         let cueKey = pick.map { [$0.mood, $0.prompt].map { $0.lowercased().trimmingCharacters(in: .whitespacesAndNewlines) }.joined(separator: "\n") }
+        let series = run.seriesMusic
+        let mood = pick.map { MakeItSeriesMusic.key($0.mood) }
         func place(_ track: ProjectMusic, reused: Bool = false) throws -> MakeItRow? {
             guard active else { return nil }
             if let kept { return kept }
             var entry = track
+            entry.clipId = clipID
             if let pick { entry.gainDb = ((-pick.underVoiceDb).clamped(to: ProjectMusic.gainRange) * 2).rounded() / 2 }
-            if let shape = pick?.timelineShape, let shaped = try? shape.placing(entry, in: project, clipID: clipID) { entry = shaped }
+            if var shape = pick?.timelineShape {
+                if series != nil, run.plan?.kind != .stretch || entry.asset.durationSeconds < makeItRenderedSeconds(clipID) {
+                    shape = shape.wholeBed
+                }
+                if let shaped = try? shape.placing(entry, in: project, clipID: clipID) { entry = shaped }
+            }
             entry = MusicProject.unique(entry, in: project)
             replace(try MusicProject.setting(entry, clipId: clipID, in: project), name: "Add music")
             run.inverses["music"] = .music(added: entry)
+            if let mood { series?.remember(track, mood: mood) }
             if entry.source == .generated, let cueKey {
                 run.paidMusic.removeAll { $0.id == entry.id }
                 run.paidMusic.append(entry)
@@ -1300,6 +1344,7 @@ extension EditorModel {
             let title = reused ? "Reused music: \(entry.title)" : "Claude chose music “\(entry.title)”" + (entry.source == .generated ? " (generated)" : "")
             return MakeItRow(id: "music", kind: .choice, text: title, detail: detail, undoable: true, change: .music)
         }
+        if let mood, let track = series?.beds[mood] { return try? place(track, reused: true) }
         if let cueKey, let track = run.paidCues[cueKey], run.paidMusic.contains(where: { $0.asset == track.asset }) {
             return try? place(track, reused: true)
         }
@@ -1316,7 +1361,7 @@ extension EditorModel {
         }
         var attempted = Set<String>()
         func use(_ candidate: MusicCandidate) async throws -> MakeItRow? {
-            let entry = try await services.importTrack(candidate, projectId: projectID, clipId: clipID, dataRoot: app.locations.root) {
+            let entry = try await services.importTrack(candidate, projectId: projectID, clipId: clipID, dataRoot: app.locations.root, mood: pick?.mood) {
                 await run.charge(candidate.estimate?.usd ?? 0)
             }
             if let price = candidate.estimate?.usd, candidate.source == .generated { run.assetPrices["music"] = price }
@@ -1346,6 +1391,7 @@ extension EditorModel {
             return noTrack(suggestions.notes[.generated] == nil ? "Eleven Music didn't offer a priced track." : nil)
         }
         guard let remaining = run.remaining else { return noTrack("This click didn't approve a price for generated music.") }
+        if let series, let mood, !series.canGenerate(mood) { return noTrack("No shared generation is available for this mood.") }
         if usd > remaining {
             guard let budget = run.budget, await makeItWaitAtCap(run, budget: budget, shortfall: usd - budget.remaining), usd <= budget.remaining else {
                 return active ? noTrack("A generated track would pass this click's cap.") : nil
@@ -1353,6 +1399,7 @@ extension EditorModel {
         }
         guard active else { return nil }
         if let kept { return kept }
+        if let mood { series?.attempted.insert(mood) }
         do { return try await use(made) }
         catch {
             Task { await app.logFailure(error, context: .makeIt) }
@@ -1838,6 +1885,40 @@ extension Array {
 }
 
 /// Snapshots taken after a streamed clip's undo step inherit its final colour, but not over a later hand edit.
+@MainActor fileprivate final class MakeItSeriesMusic {
+    let savedTracks: [String: ProjectMusic]
+    let offers: [String: String]
+    private var moods: Set<String> = []
+    private(set) var beds: [String: ProjectMusic] = [:]
+    var attempted: Set<String> = []
+
+    init(project: Project, dataRoot: URL, offerTracks: Bool) {
+        let generated = offerTracks ? MusicAssetStore.generatedTracks(projectId: project.id, dataRoot: dataRoot) : []
+        let generatedMoods = Dictionary(generated.map { ($0.track.asset.sha256, $0.mood) }, uniquingKeysWith: { first, _ in first })
+        savedTracks = Dictionary(((offerTracks ? project.music : []) + generated.map(\.track)).map { ($0.id, $0) },
+                                 uniquingKeysWith: { first, _ in first })
+        offers = savedTracks.mapValues { track in
+            let mood = generatedMoods[track.asset.sha256] ?? track.title
+            return "\(track.title.prefix(60)) · \(track.asset.durationSeconds) s · Mood: \(mood.prefix(60))"
+        }
+    }
+
+    static func key(_ mood: String) -> String { mood.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased() }
+
+    static func mood(for plan: ClipAutopilotPlan) -> String? {
+        guard plan.savedMusicTrackId == nil else { return nil }
+        return (plan.pickedMusic ?? plan.music.first).map { key($0.mood) }
+    }
+
+    func collect(_ plans: [ClipAutopilotPlan]) { moods = Set(plans.compactMap(Self.mood(for:))) }
+
+    func canGenerate(_ mood: String) -> Bool { moods.contains(mood) && !attempted.contains(mood) }
+
+    func remember(_ track: ProjectMusic, mood: String) {
+        if moods.contains(mood) { beds[mood] = track }
+    }
+}
+
 @MainActor final class MakeItSeriesLookHistory {
     let id = UUID()
     var active: [MakeItDeferredLook] = []

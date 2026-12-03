@@ -49,7 +49,7 @@ struct MusicPanelServices: Sendable {
     var browse: (@Sendable (MusicBrief, Double, Int) async throws -> MusicCatalogPage)? = nil
     var price: (@Sendable (MusicBrief, Double) async -> MusicSuggestionResult)? = nil
 
-    func importTrack(_ candidate: MusicCandidate, projectId: String, clipId: String?, dataRoot: URL,
+    func importTrack(_ candidate: MusicCandidate, projectId: String, clipId: String?, dataRoot: URL, mood: String? = nil,
                      accepted: @Sendable () async -> Void = {}) async throws -> ProjectMusic {
         let data: Data
         if candidate.source == .file {
@@ -63,7 +63,7 @@ struct MusicPanelServices: Sendable {
             data = try await fetch(candidate)
             if candidate.source == .generated { await accepted() }
         }
-        return try await MusicAssetStore.importing(data, candidate: candidate, projectId: projectId, clipId: clipId, dataRoot: dataRoot)
+        return try await MusicAssetStore.importing(data, candidate: candidate, projectId: projectId, clipId: clipId, dataRoot: dataRoot, mood: mood)
     }
 }
 
