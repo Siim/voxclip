@@ -18,6 +18,39 @@ private actor TimelineTestSettings: SettingsStore {
 /// waveform. No window is shown; each test has its own data folder.
 @Suite("v2 timeline", .serialized, .offlineFixtures)
 @MainActor struct TimelineCanvasTests {
+    @Test func pendingAgentChangesMarkTheirLanesAndLeaveAnUndoneBox() throws {
+        let original = try ContextDemoProject.upgradeToV4(project())
+        var trimmed = original
+        trimmed.edits.clips[0].startWordId = "t11"
+        var styled = trimmed
+        styled.captions.styleId = original.captions.styleId == "vox-highlight" ? "off" : "vox-highlight"
+        var proposed = styled
+        proposed.music = try projectWithMusic(segmented: false).music
+        let changes = try [(original, trimmed, "edge"), (trimmed, styled, "captions"), (styled, proposed, "music")].map { before, after, id in
+            let change = try AgentTurns.change(from: before, to: after, id: id, label: id, undoName: id)
+            return try #require(change)
+        }
+        proposed = try AgentTurns.record(.init(id: "turn", createdAt: Date(timeIntervalSince1970: 1_700_000_000), request: .init(text: "Edit"),
+                                               connector: "Claude", model: "test", state: .pending, changes: changes),
+                                         in: proposed, threadId: "thread")
+        let model = editor(try app(), project: proposed)
+        let canvas = TimelineCanvasView(model: model)
+        defer { canvas.tearDown(); model.close() }
+        #expect(Set(canvas.content.agentGhosts.map(\.lane)) == [.video, .captions, .music])
+        let music = try #require(canvas.content.agentGhosts.first { $0.lane == .music })
+        #expect(music.accessibilityLabel == "music, pending, from Claude")
+
+        model.agentChat.undo("turn", change: "music")
+        canvas.renderContent()
+        #expect(model.project.music.isEmpty)
+        let undone = try #require(canvas.content.agentGhosts.first { $0.lane == .music })
+        #expect(undone.label == "undone")
+        #expect(undone.ranges == music.ranges)
+        model.agentChat.keepProposal()
+        canvas.renderContent()
+        #expect(canvas.content.agentGhosts.isEmpty)
+    }
+
     @Test func exactAudioFieldsKeepThePointAndUndoOneEdit() throws {
         var fixture = try projectWithMusic()
         let original = GainPoint(t: 1, db: -6), other = GainPoint(t: 3, db: -2)
@@ -320,6 +353,70 @@ private actor TimelineTestSettings: SettingsStore {
         undo.endUndoGrouping()
         #expect(undo.undoActionName == "Fade sound" && model.undoSteps == 1)
         #expect(model.project.clipEffects.first?.fadeInSeconds == 0.8)
+    }
+
+    @Test func undoneOverlappingMotionKeepsItsGhostRowVisible() throws {
+        let fixture = try ContextDemoProject.upgradeToV4(project())
+        let clipID = try #require(fixture.edits.activeClipId)
+        let first = MotionCue(id: "first", clipID: clipID, sourceStart: 11, sourceEnd: 13)
+        let second = MotionCue(id: "second", clipID: clipID, sourceStart: 12, sourceEnd: 13.8)
+        var original = fixture
+        original.motionCues = [first]
+        var proposed = original
+        proposed.motionCues.append(second)
+        let firstChange = try #require(try AgentTurns.change(from: fixture, to: original, id: "first-motion", label: "First zoom", undoName: "Zoom"))
+        let change = try #require(try AgentTurns.change(from: original, to: proposed, id: "second-motion", label: "Second zoom", undoName: "Zoom"))
+        proposed = try AgentTurns.record(.init(id: "turn", createdAt: Date(timeIntervalSince1970: 1_700_000_000), request: .init(text: "Add two zooms"),
+                                               connector: "Claude", model: "test", state: .pending, changes: [firstChange, change]),
+                                         in: proposed, threadId: "thread")
+        let model = editor(try app(), project: proposed)
+        let canvas = TimelineCanvasView(model: model)
+        defer { canvas.tearDown(); model.close() }
+        #expect(canvas.content.itemLayout?.rowCounts[.effects] == 2)
+
+        model.agentChat.undo("turn", change: change.id)
+        if let plan = model.agentChat.undoConfirmation { model.agentChat.applyUndo(plan) }
+        #expect(model.agentChat.turns.last?.changes.last?.state == .undone, "\(model.agentChat.notice ?? "")")
+        #expect(model.project.motionCues == [first])
+        canvas.renderContent()
+        #expect(canvas.content.itemLayout?.rowCounts[.effects] == 1)
+        let drawing = canvas.motion.agentGhosts
+        let ghost = try #require(drawing.ghosts.first { $0.changeID == change.id })
+        #expect(ghost.row == 1)
+        #expect(ghost.label == "undone")
+        let rect = try #require(ghost.rects(viewport: drawing.viewport, header: canvas.headerWidth,
+                                           height: drawing.rowHeight, width: canvas.motion.bounds.width).first)
+        #expect(rect.maxY <= canvas.motion.bounds.maxY)
+    }
+
+    @Test func steppingToUndoneMusicSeeksToItsGhost() async throws {
+        let original = try ContextDemoProject.upgradeToV4(project())
+        var styled = original
+        styled.captions.styleId = original.captions.styleId == "vox-highlight" ? "off" : "vox-highlight"
+        var proposed = try MusicProject.setting(projectWithMusic().music.first, clipId: styled.edits.activeClipId, in: styled)
+        let captions = try #require(try AgentTurns.change(from: original, to: styled, id: "captions", label: "Captions", undoName: "Captions"))
+        let music = try #require(try AgentTurns.change(from: styled, to: proposed, id: "music", label: "Music", undoName: "Music"))
+        proposed = try AgentTurns.record(.init(id: "turn", createdAt: Date(timeIntervalSince1970: 1_700_000_000), request: .init(text: "Edit"),
+                                               connector: "Claude", model: "test", state: .pending, changes: [captions, music]),
+                                         in: proposed, threadId: "thread")
+        let model = editor(try app(), project: proposed)
+        let canvas = TimelineCanvasView(model: model)
+        defer { canvas.tearDown(); model.close() }
+        model.agentChat.undo("turn", change: "music")
+        canvas.renderContent()
+        let ghost = try #require(canvas.content.agentGhosts.first { $0.changeID == "music" })
+        let time = try #require(ghost.ranges.first?.start)
+        let source = model.timelineSourceTime(time, on: canvas.content.axis)
+        #expect(ghost.undone)
+        #expect(source > (try #require(model.scopeSourceRange)).lowerBound + 0.1)
+
+        model.agentChat.stepProposal(1)
+        #expect(model.agentChat.proposalFocus?.item == nil)
+        #expect(model.agentChat.proposalFocus?.time == time)
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(1)
+        while abs(model.sourceTime - source) > 0.0001, clock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(abs(model.sourceTime - source) < 0.0001)
     }
 
     private enum MusicDrag: CaseIterable { case fade, volume, keyframe, dip, gripSlip, modifierSlip, loop }
@@ -796,6 +893,32 @@ private actor TimelineTestSettings: SettingsStore {
         let after = try #require(canvas.content.items.first { $0.item.id == .effect("recording-title") }?.ranges.first)
         #expect(canvas.content.partMarkers.last?.seamLabel?.hasPrefix("→ 0010 ") == true)
         #expect(after.start > before.start && model.project.clipEffects == fixture.clipEffects)
+    }
+
+    @Test func undoingPendingTitleClearsItsCachedLiveLayout() throws {
+        let original = try ContextDemoProject.upgradeToV4(project())
+        var proposed = original
+        let title = ClipEffect(id: "pending-title", clipId: original.edits.activeClipId, kind: .title,
+                               start: 12, end: 13, text: "Faster edits", position: .top)
+        proposed.clipEffects.append(title)
+        let change = try #require(try AgentTurns.change(from: original, to: proposed, id: "title", label: "Title", undoName: "Title"))
+        proposed = try AgentTurns.record(.init(id: "turn", createdAt: Date(timeIntervalSince1970: 1_700_000_000), request: .init(text: "Add a title"),
+                                               connector: "Claude", model: "test", state: .pending, changes: [change]),
+                                         in: proposed, threadId: "thread")
+        let model = editor(try app(), project: proposed)
+        let (canvas, window) = windowed(model)
+        defer { canvas.tearDown(); window.close(); model.close() }
+        let id = TimelineItemID.effect(title.id)
+        canvas.renderContent()
+        try #require(canvas.content.itemLayout?.items.contains { $0.id == id } == true)
+        try #require(canvas.itemFragments.contains { $0.display.item.id == id })
+
+        model.agentChat.undo("turn", change: change.id)
+        if let plan = model.agentChat.undoConfirmation { model.agentChat.applyUndo(plan) }
+        try #require(!model.project.clipEffects.contains { $0.id == title.id })
+        canvas.renderContent()
+        #expect(canvas.content.itemLayout?.items.contains { $0.id == id } != true)
+        #expect(!canvas.itemFragments.contains { $0.display.item.id == id })
     }
 
     @Test func aTitleDragWritesOneNamedUndoOnRelease() throws {
@@ -2309,6 +2432,23 @@ private actor TimelineTestSettings: SettingsStore {
         for _ in 0..<20 { await Task.yield() }
         #expect(abs(canvas.viewport.ptPerSecond - before * 1.4) < 0.001, "A live canvas applies each new step once")
         #expect(canvas.toolTip?.contains("Drag an In or Out bracket") == true)
+    }
+
+    @Test func compactChatGrowsCaptionLaneWhenCuesArrive() throws {
+        let model = editor(try app(), project: try project())
+        let canvas = TimelineCanvasView(model: model)
+        defer { canvas.tearDown(); model.close() }
+        canvas.compactChat = true
+        canvas.layout()
+        #expect(canvas.content.cues.isEmpty)
+        #expect(canvas.captions.frame.height == 10)
+        let counts = canvas.content.itemLayout?.rowCounts
+
+        model.captionPages = DebugTimeline.captionPages(model)
+        canvas.renderContent()
+        #expect(!canvas.content.cues.isEmpty)
+        #expect(canvas.content.itemLayout?.rowCounts == counts)
+        #expect(canvas.captions.frame.height == canvas.trackHeight.heights[TimelineItemLane.captions.index])
     }
 
     @Test func captionPagesStayEmptyUntilLoadedAndFollowCutsBeforeTheNextLayout() throws {

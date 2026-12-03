@@ -142,7 +142,7 @@ import Testing
         shell.selection = .clip("five-2")
         let start = try #require(editor.activeClip.flatMap { editor.index($0.startWordId) })
         editor.selectedWordIDs = Set(editor.words[start...(start + 2)].map(\.id))
-        editor.openAskClaudeOnSelection()
+        editor.openAskClaudeOnSelection(inChat: false)
         #expect(editor.askClaude.selection != nil)
         #expect(AskClaudeState.placeholder == "Say what to change: reword it, bleep it, blur, add a title…")
         #expect(editor.askClaudeRewriteScope == .selection(start...(start + 2)))
@@ -156,7 +156,7 @@ import Testing
         #expect(session.rewriteScope == .selection(start...(start + 2)) && session.instruction == quick.first?.instruction)
         // On a whole clip it rewords the clip.
         editor.closeRewrite(returnFocus: false)
-        editor.openAskClaude(clip: "five-3")
+        editor.openAskClaude(clip: "five-3", inChat: false)
         #expect(editor.askClaudeRewriteScope == .clip("five-3"))
     }
 

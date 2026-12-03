@@ -710,7 +710,7 @@ private actor RefusingKeys: ProviderKeyStore {
             return DebugRightColumn.markers(in: host)
         }
         // Before approval the panel remains Captions; the send brings Rewrite into it.
-        #expect(shell.panelJob(for: editor) == .captions && editor.panelTask == nil)
+        #expect(shell.panelJob(for: editor) == .chat && editor.panelTask == nil)
         session.sendRun()
         #expect(session.task.turn == 1 && shell.panelJob(for: editor) == .rewrite && panel()["director.panel"] != nil)
         shell.choosePanelJob(.captions, for: editor)

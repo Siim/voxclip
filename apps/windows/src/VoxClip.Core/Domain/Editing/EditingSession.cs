@@ -134,7 +134,8 @@ internal static class EditingSession
                     var clip = add.Clips[index];
                     var aiTitle = NormalizeTitle(clip.Title);
                     var parts = clip.Parts?.Select((part, partIndex) => new ClipPart($"part-{partIndex + 1}", part.StartWordId, part.EndWordId)).ToArray();
-                    var candidate = new ClipRange("candidate", clip.StartWordId, clip.EndWordId, aiTitle, ClipOrigin.Ai, add.ResultId, index, true, Parts: parts);
+                    var candidate = new ClipRange("candidate", clip.StartWordId, clip.EndWordId, aiTitle, ClipOrigin.Ai, add.ResultId, index, true,
+                        Parts: parts, Kind: add.Kinds?.ElementAtOrDefault(index));
                     if (!ValidTitle(aiTitle) || candidate.PlayPartIndices(words) is null || !ValidParts(candidate) ||
                         clips.Any(existing => existing.PlayParts.Select(part => (part.StartWordId, part.EndWordId))
                             .SequenceEqual(candidate.PlayParts.Select(part => (part.StartWordId, part.EndWordId))))) continue;

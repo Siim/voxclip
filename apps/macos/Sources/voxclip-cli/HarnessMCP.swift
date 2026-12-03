@@ -2,85 +2,8 @@ import ArgumentParser
 import Foundation
 import VoxClipCore
 
-enum HarnessTool: String, CaseIterable {
-    case readTranscript = "read_transcript"
-    case readClips = "read_clips"
-    case readTakes = "read_takes"
-    case readDecisions = "read_decisions"
-    case readFrames = "read_frames"
-    case proposeTimeline = "propose_timeline"
-
-    var keys: Set<String> {
-        switch self {
-        case .readTranscript: ["offset", "limit", "recordingKey"]
-        case .readClips, .readTakes: []
-        case .readDecisions: ["clipId"]
-        case .readFrames: ["times"]
-        case .proposeTimeline: HarnessTimeline.keys.union(["timelines"])
-        }
-    }
-
-    func definition(shared: SharedResources) throws -> JSONValue {
-        let description: String
-        let schema: JSONValue
-        func object(_ properties: [String: JSONValue], required: [String] = []) -> JSONValue {
-            .object(["type": .string("object"), "additionalProperties": .bool(false), "properties": .object(properties),
-                     "required": .array(required.map(JSONValue.string))])
-        }
-        switch self {
-        case .readTranscript:
-            description = "Read corrected transcript words with recording labels, project-clock times and zero-based item indices."
-            schema = object(["offset": .object(["type": .string("integer"), "minimum": .number(0)]),
-                             "limit": .object(["type": .string("integer"), "minimum": .number(1), "maximum": .number(500)]),
-                             "recordingKey": .object(["type": .string("string"), "description": .string("Preview indices for a companion with a cached local transcript before proposing useRecording.")])])
-        case .readClips:
-            description = "List clips with kind, ordered parts, recordings, inclusive transcript indices and source spans."
-            schema = object([:])
-        case .readTakes:
-            description = "Read matched beats, aligned spans, delivery signals and solo runs across spoken recordings."
-            schema = object([:])
-        case .readDecisions:
-            description = "Read the clip's saved title context, framing, cover, captions, effects and music choices."
-            schema = object(["clipId": .object(["type": .string("string")])], required: ["clipId"])
-        case .readFrames:
-            description = "Decode one to four unedited JPEG thumbnails from the project's local video at source seconds."
-            schema = object(["times": .object(["type": .string("array"), "minItems": .number(1), "maxItems": .number(4),
-                                               "items": .object(["type": .string("number"), "minimum": .number(0)])])], required: ["times"])
-        case .proposeTimeline:
-            description = "Stage one timeline, or up to six in timelines, for individual Keep or Undo. Use newClip and ordered parts to make a story. Never sends, spends or captures consent."
-            func load(_ file: String) throws -> JSONValue {
-                try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.root.appendingPathComponent("schemas/" + file)))
-            }
-            var timeline = try load("harness-timeline.schema.json")
-            if case .object(var effect) = try load("clip-plan-effect.schema.json"),
-               case .object(var effectProperties) = effect["properties"],
-               case .object(var template) = try load("motion-template.schema.json"), case .object(var root) = timeline,
-               case .object(var properties) = root["properties"], case .object(var effects) = properties["effects"],
-               case .object(let items) = effects["items"], items["$ref"] == .string("clip-plan-effect.schema.json") {
-                effect["$id"] = nil
-                effect["$schema"] = nil
-                template["$id"] = nil
-                template["$schema"] = nil
-                effectProperties["template"] = .object(template)
-                effect["properties"] = .object(effectProperties)
-                effects["items"] = .object(effect)
-                properties["effects"] = .object(effects)
-                root["properties"] = .object(properties)
-                timeline = .object(root)
-            } else { throw HarnessError.invalid("The harness timeline schema is missing or invalid.") }
-            guard case .object(var single) = timeline, case .object(var properties) = single["properties"] else {
-                throw HarnessError.invalid("The harness timeline schema is missing or invalid.")
-            }
-            single["$schema"] = nil; single["$id"] = nil
-            let series: JSONValue = .object(["type": .string("array"), "minItems": .number(1), "maxItems": .number(6), "items": .object(single)])
-            let batch = object(["timelines": series], required: ["timelines"])
-            properties["timelines"] = series
-            schema = .object(["type": .string("object"), "properties": .object(properties), "oneOf": .array([.object(single), batch])])
-        }
-        return .object(["name": .string(rawValue), "description": .string(description), "inputSchema": schema,
-                        "annotations": .object(["readOnlyHint": .bool(self != .proposeTimeline), "destructiveHint": .bool(false),
-                                                 "openWorldHint": .bool(false)])])
-    }
+extension HarnessTool {
+    static let cliTools: [Self] = [.readTranscript, .readClips, .readTakes, .readDecisions, .readFrames, .proposeTimeline]
 }
 
 struct HarnessMCP: AsyncParsableCommand {
@@ -90,7 +13,7 @@ struct HarnessMCP: AsyncParsableCommand {
     func run() async throws {
         let project = try HarnessProject(path: scope.project)
         let shared = try SharedResources.locate()
-        var server = HarnessSession(project: project, tools: try HarnessTool.allCases.map { try $0.definition(shared: shared) })
+        var server = HarnessSession(project: project, tools: try HarnessTool.cliTools.map { try $0.definition(shared: shared) })
         let input = FileHandle.standardInput
         var line = Data()
         var discard = false
@@ -167,7 +90,7 @@ private struct HarnessSession {
             guard fields.isEmpty else { return Self.error(id, code: -32602, "There is no tools cursor.") }
             return Self.reply(id, ["tools": .array(tools)])
         case "tools/call":
-            guard Set(fields.keys).isSubset(of: ["name", "arguments", "_meta"]), case .string(let name) = fields["name"], let tool = HarnessTool(rawValue: name) else {
+            guard Set(fields.keys).isSubset(of: ["name", "arguments", "_meta"]), case .string(let name) = fields["name"], let tool = HarnessTool(rawValue: name), HarnessTool.cliTools.contains(tool) else {
                 return Self.error(id, code: -32602, "Unknown tool or invalid call.")
             }
             do {

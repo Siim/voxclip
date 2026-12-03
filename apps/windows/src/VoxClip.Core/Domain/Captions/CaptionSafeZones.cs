@@ -38,6 +38,8 @@ public static class CaptionSafeZones
     /// <summary>The bands of a <paramref name="frame"/>, by the aspect class the caption resolver computes.</summary>
     public static IReadOnlyList<Band> Bands(PixelSize frame) => Bands(CaptionStyleResolver.Aspect(frame));
 
+    internal static bool Reaches(Band band, RectD rect) => Overlap(rect, band) > 1e-6;
+
     /// <summary>How far <paramref name="rect"/> (top-left origin, in fractions of the frame) reaches into <paramref name="band"/>, as
     /// a fraction of the frame's height; 0 when it is clear of it.</summary>
     public static double Overlap(RectD rect, Band band)

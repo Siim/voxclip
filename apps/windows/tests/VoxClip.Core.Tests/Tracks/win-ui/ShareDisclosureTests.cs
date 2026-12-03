@@ -99,7 +99,7 @@ public sealed class ShareDisclosureTests
     [Fact]
     public void TheExportDialogUsesTheExportsDisclosureForEveryShareAction()
     {
-        var app = Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.WinUI");
         var dialog = File.ReadAllText(Path.Combine(app, "Controls/ExportDialog.cs"));
         var helpers = File.ReadAllText(Path.Combine(app, "Services/ShareHelpers.cs"));
         Assert.DoesNotContain("ShareDestination.X, null", helpers);

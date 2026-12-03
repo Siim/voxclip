@@ -57,7 +57,7 @@ The scanner excludes test/tests and fixture/fixtures directories, build output
 (`.build`, `bin`, `obj`, `.git`), generated-name files (`.g.`, `.g.i.`,
 `.generated.`, `.designer.`), and the explicit generator outputs listed in
 `version.py`: `apps/macos/Sources/VoxClip/Design/Tokens.swift` and
-`apps/windows/src/VoxClip.App/Themes/Tokens.xaml`. A `Generated` header or a
+`apps/windows/src/VoxClip.WinUI/Themes/Tokens.xaml`. A `Generated` header or a
 directory called `Generated` is not an exemption. A deliberate exception needs
 a same-line comment `version-check: allow <reason>` (after `//`, `/*`, `<!--` or
 the VB comment apostrophe) that ends the line, after every occurrence of the

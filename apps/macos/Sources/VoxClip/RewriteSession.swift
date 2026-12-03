@@ -120,6 +120,7 @@ struct RewriteChange: Equatable, Sendable {
     private(set) var review: RewriteReview?
     private(set) var revision = 0
     private(set) var generation: RewriteGenerationSession?
+    @ObservationIgnored var onChatPurchase: (@MainActor (String, Decimal) -> Void)?
     var takePlan: ClipTakePlan? {
         didSet {
             guard takePlan !== oldValue else { return }

@@ -44,9 +44,11 @@ import Testing
     @Test func plannerOffersOrderedMomentParts() throws {
         let prompt = try ClipAutopilotPrompt(shared: ClipAutopilotTests.shared())
         let fields = prompt.momentsSchema[ai: "properties"][ai: "clips"][ai: "items"][ai: "properties"]
-        #expect(prompt.promptVersion == 14)
+        #expect(prompt.promptVersion == 15)
         #expect(fields[ai: "parts"][ai: "maxItems"].aiInt == 10)
         #expect(prompt.momentsSystem.contains("showreel"))
+        #expect(prompt.momentsSystem.contains("Bookend when the opening tension pays off later."))
+        #expect(prompt.momentsSystem.contains("Prefer one strong story to five single stretches that each hold a fragment of it."))
     }
 
     @Test func replaysPartsThroughTheCanonicalReader() throws {

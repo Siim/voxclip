@@ -145,8 +145,8 @@ On the appropriate Windows hosts, both native builds are mandatory:
 
 ```powershell
 cd apps\windows
-dotnet build src\VoxClip.App -c Release -r win-x64 -p:Platform=x64 -m:1
-dotnet build src\VoxClip.App -c Release -r win-arm64 -p:Platform=ARM64 -m:1
+dotnet build src\VoxClip.WinUI -c Release -r win-x64 -p:Platform=x64 -m:1
+dotnet build src\VoxClip.WinUI -c Release -r win-arm64 -p:Platform=ARM64 -m:1
 ```
 
 Run the existing shell/native fit harness against the integrated source; retain

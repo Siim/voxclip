@@ -502,7 +502,7 @@ private actor PrecisionTestSettings: SettingsStore {
         #expect(!model.timelineCanCut)
         model.cutSelection()
         #expect(model.cutWordIDs == ["t14", "t15"] && model.undoSteps == 0)
-        #expect(model.timelineAskClaudeReason != nil, "No AI is chosen in the test settings")
+        #expect(model.timelineAskClaudeReason == nil, "Chat shows the AI setup gate after opening")
         // Add title over the range, one "Add title" step.
         undo.beginUndoGrouping(); model.addTimelineTitleOverRange(); undo.endUndoGrouping()
         let title = try #require(model.project.clipEffects.first)
@@ -582,13 +582,12 @@ private actor PrecisionTestSettings: SettingsStore {
         }
         let hint = "— " + EditorModel.timelineRangeHint
         #expect(rows(0) == ["(Cut selection)"])
-        let connector = "— Choose an AI connector in Settings \u{203A} AI."
-        #expect(rows(1) == ["(Play range)", hint, "(\u{2726} Ask Claude)", connector, "(Add title)", "(Trim item to range)", "(Make clip)", hint])
+        #expect(rows(1) == ["(Play range)", "(\u{2726} Ask Claude)", "(Add title)", "(Trim item to range)", "(Make clip)", hint])
         #expect(rows(2) == ["(Fix cut edges)", "— Waveform still loading"], "No waveform is loaded in the test")
         // A range wholly inside the cut words 14 and 15.
         _ = model.setTimelineRange(from: 14.2, to: 15.5, on: .source)
         #expect(rows(0) == ["(Cut range)", "— " + EditorModel.timelineCutRangeReason])
-        #expect(rows(1) == ["(Play range)", "— " + EditorModel.timelinePlayRangeAllCutReason, "(\u{2726} Ask Claude)", connector, "Add title", "(Trim item to range)",
+        #expect(rows(1) == ["(Play range)", "— " + EditorModel.timelinePlayRangeAllCutReason, "\u{2726} Ask Claude", "Add title", "(Trim item to range)",
                             "— Put the range over a title, picture, sound or song to trim it.", "Make clip"])
     }
 

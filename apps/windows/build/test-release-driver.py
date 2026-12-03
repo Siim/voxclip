@@ -255,7 +255,7 @@ else:
         plist = self.repository / "apps/macos/Sources/VoxClip/Info.plist"
         plist.parent.mkdir(parents=True)
         plist.write_text('<plist><dict><key>CFBundleShortVersionString</key><string>0.1.0</string></dict></plist>')
-        icon = self.repository / "apps/windows/src/VoxClip.App/Assets/VoxClip.ico"
+        icon = self.repository / "apps/windows/src/VoxClip.WinUI/Assets/VoxClip.ico"
         icon.parent.mkdir(parents=True)
         icon.write_bytes(b"fixture")
         self.write_tool("gh", """
@@ -1083,7 +1083,7 @@ stream_signing_credentials
                          "KEY.P12", "certificate.CER", "private.KEY", "private.PEM", "SiGnInG/key.txt"):
             for arguments in (("--allow-dirty", "--no-upload"), ("--skeleton-test", "--no-upload")):
                 with self.subTest(relative=relative, arguments=arguments):
-                    planted = self.repository / "apps/windows/src/VoxClip.App" / relative
+                    planted = self.repository / "apps/windows/src/VoxClip.WinUI" / relative
                     planted.parent.mkdir(parents=True, exist_ok=True)
                     planted.write_text("fixture-only")
                     result = self.driver(*arguments)

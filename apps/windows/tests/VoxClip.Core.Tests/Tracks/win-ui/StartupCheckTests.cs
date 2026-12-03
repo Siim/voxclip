@@ -13,7 +13,7 @@ public sealed class StartupCheckTests
     public void RightColumnHasABoundedSingleSurfaceWithoutInactivePeerSubtrees()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/RightColumn.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/RightColumn.cs"));
         Assert.Equal(1, source.Split("Children.Add(surface)", StringSplitOptions.None).Length - 1);
         Assert.DoesNotContain("Children.Insert(", source);
         Assert.Contains("director.Show(rewrite)", source);
@@ -40,7 +40,7 @@ public sealed class StartupCheckTests
     public void FirstLaunchTourWaitsForTheWindowRootAndCleansUpItsSubscription()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/MainWindow.xaml.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/MainWindow.xaml.cs"));
         var start = source.IndexOf("internal async Task ShowOnboardingAsync()", StringComparison.Ordinal);
         var end = source.IndexOf("internal async Task CheckUpdatesAsync", start, StringComparison.Ordinal);
         var method = source[start..end];
@@ -54,7 +54,7 @@ public sealed class StartupCheckTests
     public void FlyoutEscapeWaitsForClosedAndReceivesHandledKeys()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/SelectionFlyout.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/SelectionFlyout.cs"));
         Assert.Contains("flyout.Closed +=", source);
         Assert.Contains("bar.AddHandler(UIElement.KeyDownEvent, escape, true)", source);
         Assert.Contains("owner.DispatcherQueue.TryEnqueue", source);
@@ -67,8 +67,8 @@ public sealed class StartupCheckTests
     public void ParagraphPreparationAndLayoutRedrawOnlyTheAffectedParagraph()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/TranscriptView.cs"));
-        var presentation = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/TranscriptView.Presentation.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/TranscriptView.cs"));
+        var presentation = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/TranscriptView.Presentation.cs"));
         var prepared = presentation[presentation.IndexOf("private void PrepareParagraph(", StringComparison.Ordinal)..presentation.IndexOf("private void DrawParagraph(", StringComparison.Ordinal)];
         Assert.DoesNotContain("RefreshVisuals()", prepared);
         Assert.Contains("DrawParagraph(visual)", prepared);
@@ -85,7 +85,7 @@ public sealed class StartupCheckTests
     public void RouteRepetitionsUseFreshProcessesAndAllFourRealRoutes()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Services/ShellRouteProbe.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Services/ShellRouteProbe.cs"));
         var script = File.ReadAllText(Path.Combine(root, "apps/windows/tests/VoxClip.Core.Tests/Tracks/win-ui/run-route-repetitions.ps1"));
         Assert.Contains("window.OpenPathAsync(first, ShellPath.Launch)", source);
         Assert.Contains("window.DebugInvokeAsync(recent)", source);
@@ -98,7 +98,7 @@ public sealed class StartupCheckTests
         Assert.Contains("$_.ProcessId -eq $app.Id", script);
         Assert.Contains("'first-open','recent','drop','caption-file-replacement'", script);
         Assert.Contains("$observed.SourceSha -ne $SourceSha", script);
-        var route = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Services/ShellRouteProbe.cs"));
+        var route = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Services/ShellRouteProbe.cs"));
         Assert.Contains("AssemblyInformationalVersionAttribute", route);
         Assert.DoesNotContain("GetEnvironmentVariable(\"VOXCLIP_NATIVE_SOURCE_SHA\")", route);
         Assert.Contains("Assert-Lease", script);
@@ -109,7 +109,7 @@ public sealed class StartupCheckTests
     public void RewriteProbeRestoresItsStateEvenWhenReadinessFails()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Pages/EditorPage.NativeProbe.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.NativeProbe.cs"));
         var gate = source[source.IndexOf("internal async Task DebugRewriteGateAsync", StringComparison.Ordinal)..source.IndexOf("internal async Task DebugBusyGateAsync", StringComparison.Ordinal)];
         var cleanup = gate[gate.LastIndexOf("finally", StringComparison.Ordinal)..];
         Assert.Contains("rewrite?.Dispose(); rightContent?.CloseRewrite();", cleanup);
@@ -155,11 +155,11 @@ public sealed class StartupCheckTests
     public void ScrollFrameProbeRunsOutsideDebugAndUsesRenderingNotUpdateLayoutTiming()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var app = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/App.xaml.cs"));
+        var app = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/App.xaml.cs"));
         var route = app.IndexOf("--transcript-frame-probe", StringComparison.Ordinal);
         Assert.True(route >= 0);
         Assert.True(app.LastIndexOf("#if DEBUG", route, StringComparison.Ordinal) < app.LastIndexOf("#endif", route, StringComparison.Ordinal));
-        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Services/TranscriptFrameProbe.cs"));
+        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Services/TranscriptFrameProbe.cs"));
         Assert.Contains("CompositionTarget.Rendering += Rendering", probe);
         Assert.Contains("CompositionTarget.Rendering -= Rendering", probe);
         Assert.Contains("((RenderingEventArgs)args).RenderingTime", probe);
@@ -207,7 +207,7 @@ public sealed class StartupCheckTests
         var smoke = workflow[start..workflow.IndexOf("- name:", start + 8, StringComparison.Ordinal)];
         Assert.DoesNotContain("dotnet build apps/windows", smoke);
         var push = smoke.IndexOf("Push-Location apps/windows", StringComparison.Ordinal);
-        var build = smoke.IndexOf("dotnet build src/VoxClip.App/VoxClip.App.csproj -c Debug", StringComparison.Ordinal);
+        var build = smoke.IndexOf("dotnet build src/VoxClip.WinUI/VoxClip.App.csproj -c Debug", StringComparison.Ordinal);
         var pop = smoke.IndexOf("} finally { Pop-Location }", StringComparison.Ordinal);
         var launch = smoke.IndexOf("launch-smoke.ps1 -Root $PWD.Path", StringComparison.Ordinal);
         Assert.True(push >= 0 && push < build && build < pop && pop < launch, $"push {push}, build {build}, pop {pop}, launch {launch}");
@@ -255,8 +255,8 @@ public sealed class StartupCheckTests
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName, ".github"))) root = root.Parent;
         Assert.NotNull(root);
-        var window = File.ReadAllText(Path.Combine(root.FullName, "apps/windows/src/VoxClip.App/MainWindow.xaml.cs"));
-        var probe = File.ReadAllText(Path.Combine(root.FullName, "apps/windows/src/VoxClip.App/Services/ShellNativeProbe.cs"));
+        var window = File.ReadAllText(Path.Combine(root.FullName, "apps/windows/src/VoxClip.WinUI/MainWindow.xaml.cs"));
+        var probe = File.ReadAllText(Path.Combine(root.FullName, "apps/windows/src/VoxClip.WinUI/Services/ShellNativeProbe.cs"));
         var field = window.IndexOf("internal Exception? DebugOpenError", StringComparison.Ordinal);
         Assert.True(field >= 0);
         Assert.True(window.LastIndexOf("#if DEBUG", field, StringComparison.Ordinal) > window.LastIndexOf("#endif", field, StringComparison.Ordinal));
@@ -294,7 +294,7 @@ public sealed class StartupCheckTests
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName, ".github"))) root = root.Parent;
         Assert.NotNull(root);
-        var window = File.ReadAllText(Path.Combine(root.FullName, "apps/windows/src/VoxClip.App/MainWindow.xaml.cs"));
+        var window = File.ReadAllText(Path.Combine(root.FullName, "apps/windows/src/VoxClip.WinUI/MainWindow.xaml.cs"));
         var callout = window[window.IndexOf("private void CalloutShown", StringComparison.Ordinal)..];
         Assert.True(callout.IndexOf("Nav.UpdateLayout();", StringComparison.Ordinal) < callout.IndexOf("Nav.ContainerFromMenuItem(row)", StringComparison.Ordinal));
         Assert.Contains("CalloutTip.IsOpen = true;", callout);
@@ -344,7 +344,7 @@ public sealed class StartupCheckTests
         Assert.Contains("IsWindowVisible($windowHandle)", script);
         Assert.Contains("$transcript.Current.IsOffscreen", script);
         Assert.Contains("::AutomationIdProperty, 'Editor.Transcript'", script);
-        var transcript = File.ReadAllText(Path.Combine(root.FullName, "apps/windows/src/VoxClip.App/Controls/TranscriptView.cs"));
+        var transcript = File.ReadAllText(Path.Combine(root.FullName, "apps/windows/src/VoxClip.WinUI/Controls/TranscriptView.cs"));
         Assert.Contains("SetAutomationId(this, \"Editor.Transcript\")", transcript);
         Assert.Contains("Control Alt K makes a clip.", transcript);
         Assert.Contains("$observed.status = 'ok'", script);

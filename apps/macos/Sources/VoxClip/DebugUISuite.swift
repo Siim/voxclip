@@ -452,6 +452,11 @@ import ApplicationServices
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
             let shell = app.shell
             let documents = NSDocumentController.shared
+            if CommandLine.arguments.contains("-chatScenesOnly"), let root = app.shared?.root {
+                results = try await DebugAgentChatScenes.capture(app: app, root: root, directory: destination)
+                try JSONEncoder().encode(results).write(to: destination.appendingPathComponent("scene-results.json"), options: .atomic)
+                exit(results.allSatisfy(\.passed) ? 0 : 1)
+            }
             if CommandLine.arguments.contains("-recordingScenesOnly"), let root = app.shared?.root {
                 results = try await DebugRecordingScenes.capture(app: app, root: root, directory: destination)
                 try JSONEncoder().encode(results).write(to: destination.appendingPathComponent("scene-results.json"), options: .atomic)
@@ -635,6 +640,7 @@ import ApplicationServices
             results += try await DebugClipBar.sceneCaptures(app: app, fixture: interview, directory: destination)
             results += try await DebugExplorer.sceneCaptures(app: app, fixture: interview, directory: destination)
             results += try await DebugRecordingScenes.capture(app: app, root: root, directory: destination)
+            results += try await DebugAgentChatScenes.capture(app: app, root: root, directory: destination)
             results += try await DebugExport.sceneCaptures(app: app, fixture: interview, directory: destination)
             results += try await DebugStatusBar.sceneCaptures(app: app, fixture: interview, directory: destination)
             results += try await DebugTranscriptPixels.scenes(app: app, fixture: interview, directory: destination, native: true)

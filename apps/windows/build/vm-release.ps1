@@ -165,14 +165,15 @@ try {
     foreach ($rid in @('win-x64', 'win-arm64')) {
         $app = Join-Path $out "$rid\app"
         New-Item -ItemType Directory -Force -Path $app | Out-Null
-        foreach ($project in @('VoxClip.Cli', 'VoxClip.App')) {
+        foreach ($projectPath in @('src\VoxClip.Cli\VoxClip.Cli.csproj', 'src\VoxClip.WinUI\VoxClip.App.csproj')) {
+            $project = [IO.Path]::GetFileNameWithoutExtension($projectPath)
             if ($ResumeSkeletonTest) {
                 $executable = if ($project -eq 'VoxClip.Cli') { 'voxclip-cli.exe' } else { 'VoxClip.exe' }
                 if (-not (Test-Path -LiteralPath (Join-Path $app $executable))) { throw 'Cannot resume an incomplete skeleton publish.' }
                 continue
             }
             try {
-                $arguments = @('publish', (Join-Path $windows "src\$project\$project.csproj"), '-c', 'Release', '-r', $rid, '--self-contained', '-nodeReuse:false', '-p:UseSharedCompilation=false', '-m:1', '-o', $app)
+                $arguments = @('publish', (Join-Path $windows $projectPath), '-c', 'Release', '-r', $rid, '--self-contained', '-nodeReuse:false', '-p:UseSharedCompilation=false', '-m:1', '-o', $app)
                 if ($project -eq 'VoxClip.App') {
                     $platform = if ($rid -eq 'win-x64') { 'x64' } else { 'ARM64' }
                     $arguments += "-p:Platform=$platform"
@@ -208,7 +209,7 @@ try {
             $app = Join-Path $out "$rid\app"
             & (Join-Path $PSScriptRoot 'Sign-Artifacts.ps1') -SignTool $configuration.SignTool -Dlib $configuration.Dlib -Metadata $metadata -Paths $app
             if (-not $?) { throw "Payload signing failed for $rid." }
-            $icon = Join-Path $windows 'src\VoxClip.App\Assets\VoxClip.ico'
+            $icon = Join-Path $windows 'src\VoxClip.WinUI\Assets\VoxClip.ico'
             if ($skeletonTest -and -not (Test-Path $icon)) {
                 $icon = Join-Path $repository 'shared\brand\windows\app.ico'
                 Write-Host 'WARNING: SKELETON TEST ONLY: using shared brand ICO; win-ui must provide the release ICO path.'

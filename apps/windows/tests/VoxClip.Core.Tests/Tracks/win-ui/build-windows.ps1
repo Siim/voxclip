@@ -7,7 +7,7 @@ if ((Get-PSDrive -Name ([IO.Path]::GetPathRoot($root).TrimEnd('\').TrimEnd(':'))
 $platform = if ($Rid -eq 'win-arm64') { 'ARM64' } else { 'x64' }
 $log = Join-Path $root "build-$Configuration-$Rid.log"
 $errorLog = "$log.stderr"
-$arguments = @('build', 'apps\windows\src\VoxClip.App', '-c', $Configuration, '-r', $Rid, "-p:Platform=$platform", '-m:1', '--disable-build-servers', '-p:UseSharedCompilation=false')
+$arguments = @('build', 'apps\windows\src\VoxClip.WinUI', '-c', $Configuration, '-r', $Rid, "-p:Platform=$platform", '-m:1', '--disable-build-servers', '-p:UseSharedCompilation=false')
 $start = New-Object System.Diagnostics.ProcessStartInfo
 $start.FileName = 'C:\Program Files\dotnet\dotnet.exe'
 $start.Arguments = $arguments -join ' '

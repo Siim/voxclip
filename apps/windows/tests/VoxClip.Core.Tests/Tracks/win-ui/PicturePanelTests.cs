@@ -369,7 +369,7 @@ public sealed class PicturePanelTests
         Assert.Equal(0, Slider(picture, PictureControl.Grain).Value);
         Assert.False(picture.StepValue(PictureControl.Grain, -10));
         Assert.Equal(["Change grain", "Change grain", "Change look amount", "Change look amount", "Change vibrance", "Change look"], Undos(editor));
-        var panel = File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.App", "Controls", "PicturePanel.cs"));
+        var panel = File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.WinUI", "Controls", "PicturePanel.cs"));
         Assert.Contains("amount.PreviewKeyDown +=", panel);
         Assert.Contains("row.Slider.PreviewKeyDown +=", panel);
         Assert.DoesNotContain("AddHandler(KeyDownEvent, new KeyEventHandler((_, args) => SliderKey", panel);
@@ -431,7 +431,7 @@ public sealed class PicturePanelTests
         Assert.Equal(3, picture.Tiles.ToList().FindIndex(tile => tile.Look.Id == "warm"));
         Assert.Equal(PictureApplyOutcome.Applied, picture.Apply("warm"));
         Assert.Equal(["original", "warm", "naturalBoost", "softSkin", "goldenHour", "warmPrint", "softBW", "cleanPop"], picture.Tiles.Select(tile => tile.Look.Id));
-        var panel = File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.App", "Controls", "PicturePanel.cs"));
+        var panel = File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.WinUI", "Controls", "PicturePanel.cs"));
         Assert.Contains("kept.GetValueOrDefault(tile.Look.Id) ?? NewTile(", panel);
         Assert.Contains("Refocus(again,", panel);
     }
@@ -546,7 +546,7 @@ public sealed class PicturePanelTests
     [Fact]
     public void TheWindowsAppWiresThePictureTabCommandsAndMakeItsChip()
     {
-        static string App(string path) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.App", path));
+        static string App(string path) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps", "windows", "src", "VoxClip.WinUI", path));
         var column = App("Controls/RightColumn.cs");
         Assert.Contains("Compact(pictureTab, \"Picture\", \"\\uE790\")", column);
         Assert.Contains("PictureTab = true", App("Pages/EditorPage.MakeIt.cs"));

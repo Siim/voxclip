@@ -627,7 +627,7 @@ public sealed class TimelineTests
     }
 
     private static string TimelineControlSource(string path) =>
-        File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App/Controls", path));
+        File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.WinUI/Controls", path));
 
     private static void AssertSourceOrder(string source, params string[] markers)
     {
@@ -875,7 +875,7 @@ public sealed class TimelineTests
     public void TimelineLayersDoNotShareTheirNativeClipGeometry()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/TimelineView.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/TimelineView.cs"));
         Assert.Matches(@"canvas\.Clip\s*=\s*new RectangleGeometry", source);
         Assert.Matches(@"handles\.Clip\s*=\s*new RectangleGeometry", source);
         Assert.DoesNotMatch(@"(?:canvas|handles)\.Clip\s*=\s*(?:canvas|handles)\.Clip", source);

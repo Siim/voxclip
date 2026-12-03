@@ -204,7 +204,7 @@ Inside M2, build in this order: the LAN helper server (section 10, needed by ite
 | Interface enumeration and change events | `VoxClipMedia/Ingest/` (`NWPathMonitor` + `getifaddrs`) | `VoxClip.Media/Ingest/` (`NetworkInterface`, `NetworkChange`) |
 | Inbox watcher | `VoxClipMedia/Ingest/` (FSEvents) | `VoxClip.Media/Ingest/` (`FileSystemWatcher` + rescan) |
 | Camera volume detection | UI (`NSWorkspace` mount notifications) | UI (`DriveInfo` polling) |
-| Firewall check and elevated helper | none | `VoxClip.App/Ingest/` (`INetFwPolicy2` COM), `[SupportedOSPlatform("windows")]` |
+| Firewall check and elevated helper | none | `VoxClip.WinUI/Ingest/` (`INetFwPolicy2` COM), `[SupportedOSPlatform("windows")]` |
 | QR codes | UI (CoreImage `CIFilter.qrCodeGenerator()`) | App (QRCoder 1.8.1, MIT, [NuGet](https://www.nuget.org/packages/QRCoder), new dependency) |
 | Stream key storage | UI (Keychain, account `ingest-rtmp-key`) | App (DPAPI, `<data>\Secrets\ingest-rtmp-key.bin`) |
 | Live clipping logic (fixture-tested): `LiveSilenceFinder`, `LiveTriggerMatcher`, `LiveClipSnapper`, `LiveClipEngine`, `LiveTakeIndex` (section 9) | `VoxClipCore/Domain/Ingest/LiveClips/` | `VoxClip.Core/Domain/Ingest/LiveClips/` |
@@ -2198,7 +2198,7 @@ public sealed class LanHttpServer : IAsyncDisposable
     public void Close(string token);
 }
 
-// VoxClip.App/Ingest — Windows-only pieces and view models
+// VoxClip.WinUI/Ingest — Windows-only pieces and view models
 [SupportedOSPlatform("windows")]
 public sealed record FirewallStatus(bool EnabledOnCurrentProfile, bool CurrentProfileIsPublicOnly, bool BlockAllInbound,
                                     bool LocalRulesTakeEffect, bool HasAllowRuleForPrivate, bool HasBlockRuleForApp);

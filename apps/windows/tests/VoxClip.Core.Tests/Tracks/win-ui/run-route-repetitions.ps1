@@ -24,7 +24,7 @@ if ($Schedule) {
     } finally {
         Stop-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
         Unregister-ScheduledTask -TaskName $task -Confirm:$false -ErrorAction SilentlyContinue
-        $ownedExe = Join-Path $root "apps\windows\src\VoxClip.App\bin\$(if ($RuntimeIdentifier -eq 'win-arm64') { 'ARM64' } else { 'x64' })\Debug\net10.0-windows10.0.26100.0\$RuntimeIdentifier\VoxClip.exe"
+        $ownedExe = Join-Path $root "apps\windows\src\VoxClip.WinUI\bin\$(if ($RuntimeIdentifier -eq 'win-arm64') { 'ARM64' } else { 'x64' })\Debug\net10.0-windows10.0.26100.0\$RuntimeIdentifier\VoxClip.exe"
         Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -eq $ownedExe -and $_.CommandLine.Contains('--shell-route-probe') -and $_.CommandLine.Contains($EvidenceDir) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
     }
     return
@@ -37,7 +37,7 @@ if (Get-Process VoxClip -ErrorAction SilentlyContinue) { throw 'Close existing V
 New-Item -ItemType Directory -Path $EvidenceDir | Out-Null
 $platform = if ($RuntimeIdentifier -eq 'win-arm64') { 'ARM64' } else { 'x64' }
 $architecture = if ($RuntimeIdentifier -eq 'win-arm64') { 'Arm64' } else { 'X64' }
-$exe = Join-Path $root "apps\windows\src\VoxClip.App\bin\$platform\Debug\net10.0-windows10.0.26100.0\$RuntimeIdentifier\VoxClip.exe"
+$exe = Join-Path $root "apps\windows\src\VoxClip.WinUI\bin\$platform\Debug\net10.0-windows10.0.26100.0\$RuntimeIdentifier\VoxClip.exe"
 $app = $null; $status = 'failed'; $failure = $null; $iterations = @()
 try {
     for ($iteration = 1; $iteration -le 5; $iteration++) {

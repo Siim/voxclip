@@ -134,7 +134,7 @@ public sealed class KeyboardSelectionTests
     [Fact]
     public void DuplicateDoesNotShadowWindowAccelerators()
     {
-        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.WinUI");
         var window = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
         var editor = File.ReadAllText(Path.Combine(app, "Pages/EditorPage.xaml.cs"));
         Assert.DoesNotContain("VirtualKey.D, VirtualKeyModifiers.Control", window + editor);

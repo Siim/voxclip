@@ -57,10 +57,13 @@ def populate(schema):
         'steps': arr(obj({'tool': text, 'ok': boolean, 'digest': text, 'ms': integer}), maxItems=24),
         'state': choice('running', 'pending', 'kept', 'undone', 'partial', 'stopped', 'failed'),
         'changes': arr(ref('agentChange')), 'offers': arr(ref('agentOffer')), 'events': arr(ref('agentEvent')),
-    }, {'revisionOf': nullable(text), 'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean)})
-    defs['agentContext'] = obj({'kind': choice('clip', 'part', 'recording', 'words', 'line', 'panel')}, {
+    }, {'revisionOf': nullable(text), 'check': nullable(obj({'ok': boolean, 'lines': arr(text)})), 'wasKept': nullable(boolean),
+        'links': arr(obj({'panel': text, 'label': text}, {'target': text}), minItems=1, maxItems=24)})
+    defs['agentContext'] = obj({'kind': choice('clip', 'part', 'recording', 'words', 'line', 'panel', 'laneItem', 'timeRange')}, {
         'clipId': nullable(text), 'part': nullable(positive), 'sourceKey': nullable(text), 'startWordId': nullable(text),
         'endWordId': nullable(text), 'line': nullable(positive), 'panel': nullable(text),
+        'itemId': nullable(text), 'itemKind': nullable(text),
+        'startSeconds': nullable({'type': 'number'}), 'endSeconds': nullable({'type': 'number'}),
     })
     defs['agentChange'] = obj({'id': identifier, 'label': text, 'undoName': text, 'state': choice('applied', 'undone'), 'patch': patch})
     defs['agentPatch'] = obj({'path': path, 'before': {}, 'after': {}}, {
@@ -69,7 +72,10 @@ def populate(schema):
     })
     defs['agentOffer'] = obj({'id': identifier, 'kind': choice('generateMusic', 'revoice', 'illustration', 'lipSync', 'makeItPostable'),
                               'label': text, 'quoteUSD': {**text, 'pattern': r'^[0-9]+\.[0-9]{2}$'},
-                              'state': choice('offered', 'bought', 'declined', 'failed')}, {'assetId': nullable(text)})
+                              'state': choice('offered', 'bought', 'declined', 'failed')}, {
+        'assetId': nullable(text), 'target': nullable(text), 'brief': nullable(text),
+        'words': nullable({'type': 'array', 'maxItems': 500, 'items': text}),
+    })
     defs['agentEvent'] = obj({'kind': choice('hand', 'keep', 'undo', 'redo', 'bought'), 'undoName': text,
                               'target': text, 'at': ref('timestamp')}, {'patch': nullable(patch)})
     schema['properties']['agentThread'] = {**ref('agentThread'), 'description': 'Schema v8 only, and optional there. Core validates patch semantics, distinct ids, and the 2 MiB thread cap.'}

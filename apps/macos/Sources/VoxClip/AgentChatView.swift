@@ -1,0 +1,291 @@
+import SwiftUI
+import VoxClipCore
+
+@MainActor struct AgentChatView: View {
+    let chat: AgentChatViewModel
+    let shell: WorkspaceShell
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
+                        if index == chat.turns.count - 1 || turn.isPending || turn.steps.contains(where: { !$0.ok }) || turn.offers.contains(where: { $0.state == .offered }) {
+                            AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
+                        } else {
+                            DisclosureGroup("Turn \(index + 1) · \(title(turn)) · \(state(turn))") {
+                                AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
+                            }.font(.callout).padding(.leading, 12)
+                        }
+                    }
+                    if case .question(let question) = chat.status { questionView(question) }
+                    if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+                    if shell.compactChat {
+                        ScrollView(.horizontal) { HStack(alignment: .top) { suggestions } }
+                    } else { suggestions }
+                }
+                .padding(12)
+            }
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            .scrollBounceBehavior(.basedOnSize)
+            .accessibilityLabel("Chat thread")
+            .padding(.horizontal, 1)
+            Divider()
+            AgentChatComposer(chat: chat)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: chat.turns.flatMap(\.offers).map(\.id)) { await chat.refreshOfferPrerequisites() }
+    }
+
+    private var suggestions: some View {
+        ForEach(chat.chips, id: \.id) { chip in
+            ChatAction(title: chip.label, reason: chat.disabledReason ?? chip.reason) {
+                Task { await chat.send(chip.prompt) }
+            }
+        }
+    }
+
+    private func questionView(_ question: AgentChatSession.Question) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(question.text).font(.callout.weight(.medium))
+            ForEach(Array(question.answers.enumerated()), id: \.offset) { index, answer in
+                ChatAction(title: "\(String(UnicodeScalar(65 + index) ?? "•")) · \(answer)", reason: chat.disabledReason) {
+                    Task { await chat.send(answer) }
+                }
+            }
+        }
+    }
+}
+
+@MainActor private struct AgentChatTurnCard: View {
+    let chat: AgentChatViewModel
+    let shell: WorkspaceShell
+    let turn: AgentTurn
+    let number: Int
+
+    private var agent: String { turn.displayAgent }
+    private var idleReason: String? {
+        if chat.isRunning { return "Stop the running turn to change this proposal." }
+        return chat.editor.capabilities.edit ? nil : "This project can't be edited."
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            message
+            Text("✦ \(agent)").font(.callout.weight(.semibold))
+            if !turn.summary.isEmpty { Text(turn.summary).font(.callout).textSelection(.enabled) }
+            ForEach(Array((turn.links ?? []).enumerated()), id: \.offset) { _, link in
+                Button(link.label) { chat.follow(link, in: shell) }.buttonStyle(.link)
+            }
+            steps
+            if !turn.changes.isEmpty || !turn.offers.isEmpty || turn.check != nil { proposal }
+            ForEach(Array(turn.events.enumerated()), id: \.offset) { index, event in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(eventCopy(event)).font(.caption).foregroundStyle(.secondary)
+                    if event.kind == .hand {
+                        ChatAction(title: "Undo", reason: chat.handEditUndoReason(turn.id, at: index, event: event)) {
+                            chat.undoHandEdit(turn.id, at: index, event: event)
+                        }
+                    }
+                }
+                .padding(.leading, 7)
+                .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 2) }
+            }
+        }
+    }
+
+    private var message: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(turn.request.text).textSelection(.enabled)
+            ForEach(Array(turn.request.context.enumerated()), id: \.offset) { _, context in
+                Text(chat.attachmentLabel(context)).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout)
+        .padding(8)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .accessibilityLabel("Your message: \(turn.request.text)")
+    }
+
+    private var steps: some View {
+        let successful = turn.steps.filter(\.ok)
+        return VStack(alignment: .leading, spacing: 4) {
+            if chat.steps == .show && !shell.compactChat {
+                ForEach(Array(successful.enumerated()), id: \.offset) { _, step in stepLine(step) }
+            } else if (chat.steps == .hideSuccessful || shell.compactChat), !successful.isEmpty {
+                let seconds = turn.steps.reduce(0) { $0 + $1.ms } / 1000
+                DisclosureGroup("\(successful.count) \(successful.count == 1 ? "step" : "steps") · \(seconds) s") {
+                    ForEach(Array(successful.enumerated()), id: \.offset) { _, step in stepLine(step) }
+                }.font(.caption).foregroundStyle(.secondary).padding(.leading, 12)
+            }
+            ForEach(Array(turn.steps.filter { !$0.ok }.enumerated()), id: \.offset) { _, step in stepLine(step) }
+        }
+    }
+
+    private func stepLine(_ step: AgentTurn.Step) -> some View {
+        Text("\(step.ok ? "✓" : "✗") \(step.tool) · \(step.digest)")
+            .font(.caption).foregroundStyle(step.ok ? Color.secondary : Color.orange)
+    }
+
+    private var proposal: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Turn \(number) · \(title(turn))").font(.callout.weight(.semibold))
+                Spacer(minLength: 4)
+                Text(state(turn)).font(.caption).padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(.quaternary, in: Capsule())
+            }
+            ForEach(turn.changes, id: \.id) { change in changeRow(change) }
+            if let check = turn.check {
+                ForEach(Array(check.lines.enumerated()), id: \.offset) { _, line in
+                    Text(line).font(.caption).foregroundStyle(check.ok ? Color.secondary : Color.orange)
+                }
+            }
+            ForEach(turn.offers, id: \.id) { offer in
+                let presentation = AgentOffers.presentation(offer, capLeft: chat.capLeft)
+                ChatAction(title: presentation.title, reason: chat.offerReason(offer)) { chat.openOffer(offer, in: shell) }
+                if let topUp = chat.topUp(for: offer), offer.state == .offered {
+                    ChatAction(title: "Continue · \(EditorModel.makeItDollars(topUp))", reason: chat.offerReason(offer, ignoringCap: true)) {
+                        chat.approveTopUp(for: offer, amount: topUp, in: shell)
+                    }
+                }
+                if offer.kind == .generateMusic, chat.hasMusicKey == false, offer.state == .offered {
+                    Button("Add ElevenLabs Key…") { openVoxClipSettings(pane: "ai") }.controlSize(.small)
+                }
+            }
+            if !turn.offers.isEmpty { Text("\(agent) offered this. It runs only if you click it.").font(.caption).foregroundStyle(.secondary) }
+            turnActions
+        }
+        .padding(9)
+        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary) }
+    }
+
+    private var turnActions: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .top) {
+                ChatAction(title: "Keep", reason: idleReason ?? (turn.isPending ? nil : "This turn isn't pending.")) { chat.keep(turn.id) }
+                ChatAction(title: chat.undoTitle(turn.id), reason: idleReason ?? chat.undoReason(turn.id)) { chat.undo(turn.id) }
+                ChatAction(title: "▶ Play", reason: chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil) {
+                    chat.play(turn.changes.first { $0.state == .applied }, in: shell)
+                }
+            }
+            if chat.pendingCount > 1 { ChatAction(title: "Keep All", reason: idleReason) { chat.keepAll() } }
+            if chat.exportTurn?.id == turn.id, let title = chat.editor.pendingExportTitle(AgentChatViewModel.proposalExportAspects) {
+                ChatAction(title: title, reason: chat.proposalExportReason) { chat.exportProposal() }
+                if let line = chat.editor.pendingExportLine { Text(line).font(.caption).foregroundStyle(.secondary) }
+            }
+            if let plan = chat.undoConfirmation, plan.turnId == turn.id {
+                AgentUndoConfirmation(chat: chat, plan: plan, agent: agent)
+            }
+        }
+    }
+
+    private func changeRow(_ change: AgentChange) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 6) {
+                Text(change.state == .applied ? "✓" : "–").foregroundStyle(.secondary)
+                Text(change.label).strikethrough(change.state == .undone)
+                Spacer(minLength: 0)
+                ChatAction(title: "▶", reason: chat.editor.renderTimeline == nil ? "There's nothing to play yet." : nil) { chat.play(change, in: shell) }
+                    .accessibilityLabel("Play \(change.label)")
+                if change.state == .undone {
+                    ChatAction(title: "Redo", reason: chat.redoReason(turn.id, change: change.id)) { chat.redo(turn.id, change: change.id) }
+                } else {
+                    ChatAction(title: chat.undoTitle(turn.id, change: change.id), reason: idleReason ?? chat.undoReason(turn.id, change: change.id)) { chat.undo(turn.id, change: change.id) }
+                        .accessibilityLabel("Undo \(change.label)")
+                }
+            }
+            if let clip = chat.clip(for: change), let parts = clip.parts, !parts.isEmpty {
+                partsList(parts)
+            }
+        }.font(.caption)
+    }
+
+    private func partsList(_ parts: [ClipPart]) -> some View {
+        let clock = ProjectClock.build(chat.editor.project)
+        let colors: [Color] = [.blue, .teal, .purple, .orange, .pink]
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 2) {
+                ForEach(parts, id: \.id) { part in
+                    let region = clock.region(of: part.startWordId)
+                    let index = clock.regions.firstIndex { $0.key == region?.key } ?? 0
+                    RoundedRectangle(cornerRadius: 2).fill(colors[index % colors.count]).frame(height: 5)
+                }
+            }.accessibilityHidden(true)
+            DisclosureGroup("Why") {
+                ForEach(Array(parts.enumerated()), id: \.element.id) { index, part in
+                    let label = clock.region(of: part.startWordId).map { chat.editor.recordingLabel($0.key) } ?? "Recording"
+                    Text("\(index + 1) · \(label)\(part.takeReason.map { " · " + $0 } ?? "")")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }.foregroundStyle(.secondary)
+    }
+
+    private func eventCopy(_ event: AgentTurn.Event) -> String {
+        switch event.kind {
+        case .hand where event.undoName == "Trim part": "You trimmed \(event.target) · \(event.undoName)"
+        case .hand: "You edited \(event.target) · \(event.undoName)"
+        case .keep: "You kept \(event.target)"
+        case .undo: "You undid \(event.target)"
+        case .redo: "You redid \(event.target)"
+        case .bought: "Bought: \(event.target) · \(AgentChatViewModel.purchaseAmount(event).map(EditorModel.makeItDollars) ?? event.undoName)"
+        }
+    }
+}
+
+@MainActor struct AgentUndoConfirmation: View {
+    let chat: AgentChatViewModel
+    let plan: AgentTurns.UndoPlan
+    let agent: String
+
+    var body: some View {
+        Text(plan.conflictingPaths.isEmpty ? "Later changes depend on this turn. Undo Both takes them back too." :
+            "You changed this after \(agent) did. Undo Both takes back \(agent)'s change and yours.")
+            .font(.caption)
+        HStack {
+            Button("Undo Both", role: .destructive) { chat.applyUndo(plan) }
+            Button("Cancel") { chat.cancelUndo() }
+        }.controlSize(.small)
+    }
+}
+
+@MainActor struct ChatAction: View {
+    let title: String
+    let reason: String?
+    let action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Button(action: action) { Text(title).fixedSize(horizontal: false, vertical: true) }
+                .controlSize(.small).disabled(reason != nil)
+            if let reason { Text(reason).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+}
+
+private func title(_ turn: AgentTurn) -> String { turn.changes.first?.label ?? turn.offers.first?.label ?? "Chat" }
+
+private func state(_ turn: AgentTurn) -> String {
+    switch turn.state {
+    case .partial: "partly undone"
+    case .stopped where turn.isPending: "pending"
+    default: turn.state.rawValue
+    }
+}
+
+func contextLabel(_ context: AgentTurn.Context) -> String {
+    switch context.kind {
+    case .part: "Part \(context.part ?? 1)"
+    case .line: "Line \(context.line ?? 1)"
+    case .words: "Selected words"
+    case .clip: "Clip"
+    case .recording: "Recording"
+    case .panel: context.panel?.capitalized ?? "Panel"
+    case .laneItem: context.itemKind?.capitalized ?? "Timeline item"
+    case .timeRange: "Time range"
+    }
+}

@@ -57,7 +57,7 @@ try {
     $env:VOXCLIP_LIVE_TESTS = '0'
     $env:VOXCLIP_TEST_DOWNLOAD = '0'
     $platform = if ($RuntimeIdentifier -eq 'win-arm64') { 'ARM64' } else { 'x64' }
-    $exe = Join-Path $root "apps\windows\src\VoxClip.App\bin\$platform\Debug\net10.0-windows10.0.26100.0\$RuntimeIdentifier\VoxClip.exe"
+    $exe = Join-Path $root "apps\windows\src\VoxClip.WinUI\bin\$platform\Debug\net10.0-windows10.0.26100.0\$RuntimeIdentifier\VoxClip.exe"
     $fixture = Join-Path $root 'shared\fixtures\projects\interview-take.voxclip'
     $count = if ($OrdinaryOpen) { 5 } else { 1 }
     for ($attempt = 1; $attempt -le $count; $attempt++) {

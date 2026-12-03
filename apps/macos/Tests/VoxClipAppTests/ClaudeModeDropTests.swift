@@ -44,7 +44,7 @@ import VoxClipMedia
             transcript.words[index].text = index % 20 == 19 ? "today." : "word"
         }
         transcript.words[0].text = "Siim"
-        let answer = try DebugRewriteSmoke.claudeModeFindReply(words: transcript.words)
+        let answer = try ClaudeModeSmokeConnector.momentsReply(words: transcript.words)
         let connector = DropConnector(reply: answer.replacingOccurrences(of: "Moment", with: "Seem moment"))
         app.connectorOverride = { _ in connector }
         app.connectorConsentOverride = { _, _, _ in true }
@@ -92,7 +92,8 @@ import VoxClipMedia
         editor.makeIt.style = MakeItStyle(rewording: .tighten, generatedMusic: false, music: false, shapes: [.landscape])
         editor.musicPanel.services = MusicPanelServices(suggest: { _, _ in MusicSuggestionResult(candidates: []) }, fetch: { _ in Data() }, folder: { nil })
         editor.makeIt.services = MakeItServices(plan: { request, _, _, progress in
-            guard case .clips(let spans) = request.mode else { return ClipAutopilotSeries(plans: []) }
+            #expect(request.mode == .series(nil))
+            let spans = request.moments.map { $0.startWord...$0.endWord }
             plannedCount = spans.count
             #expect(request.transcript.words[0].text == "Siim")
             #expect(!request.moments.contains { $0.title.contains("Seem") })

@@ -1,5 +1,5 @@
-!/src/VoxClip.App/
-!/src/VoxClip.App/**
+!/src/VoxClip.WinUI/
+!/src/VoxClip.WinUI/**
 **/bin/
 **/obj/
 .vs/

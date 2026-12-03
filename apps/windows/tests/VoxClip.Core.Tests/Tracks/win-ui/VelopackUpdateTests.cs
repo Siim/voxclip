@@ -12,11 +12,11 @@ public sealed class VelopackUpdateTests
     public void ManualUpdateCopyDistinguishesInstalledAndDevelopmentBuilds()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/MainWindow.xaml.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/MainWindow.xaml.cs"));
         Assert.Contains("Updates is VelopackUpdates { IsInstalled: false }", source);
         Assert.Contains("VoxClip {AppServices.Version} is the latest version.", source);
         Assert.Contains("Couldn't check for updates. You're offline.", source);
-        var settings = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/SettingsWindow.xaml.cs"));
+        var settings = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/SettingsWindow.xaml.cs"));
         Assert.DoesNotContain("Update check finished.", settings);
     }
 
@@ -128,9 +128,9 @@ public sealed class VelopackUpdateTests
     public void StartupAndAutomaticWindowRouteLeaveApplyToTheExplicitAction()
     {
         var root = RepositoryRoot();
-        var program = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Program.cs"));
+        var program = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Program.cs"));
         Assert.Contains("VelopackApp.Build().SetAutoApplyOnStartup(false).Run()", program);
-        var window = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/MainWindow.xaml.cs"));
+        var window = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/MainWindow.xaml.cs"));
         var start = window.IndexOf("internal async Task CheckUpdatesAsync", StringComparison.Ordinal);
         var choice = window.IndexOf("restart.Click +=", start, StringComparison.Ordinal);
         Assert.True(start >= 0 && choice > start);
@@ -143,7 +143,7 @@ public sealed class VelopackUpdateTests
     private static string RepositoryRoot()
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-            if (File.Exists(Path.Combine(directory.FullName, "apps/windows/src/VoxClip.App/Program.cs"))) return directory.FullName;
+            if (File.Exists(Path.Combine(directory.FullName, "apps/windows/src/VoxClip.WinUI/Program.cs"))) return directory.FullName;
         throw new DirectoryNotFoundException("Repository source not found.");
     }
 }

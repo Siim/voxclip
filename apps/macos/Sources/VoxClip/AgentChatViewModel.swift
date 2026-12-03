@@ -1,0 +1,737 @@
+import Foundation
+import Observation
+import VoxClipCore
+
+@MainActor @Observable final class AgentChatViewModel {
+    enum Steps: String, CaseIterable {
+        case show = "Show", hideSuccessful = "Hide successful", hide = "Hide"
+    }
+
+    struct Mention {
+        let label: String
+        let context: AgentTurn.Context
+    }
+
+    unowned let editor: EditorModel
+    private(set) var status: AgentChatSession.Status = .idle
+    private(set) var next: [String] = []
+    private(set) var undoConfirmation: AgentTurns.UndoPlan?
+    var proposalCursor: ProposalCursor?
+    var proposalFocus: ProposalFocus?
+    private(set) var notice: String?
+    private(set) var chosenMode: AgentThread.Mode = .propose
+    var draft = ""
+    private(set) var attachments: [AgentTurn.Context] = []
+    @ObservationIgnored private var selectionAttachments: [AgentTurn.Context] = []
+    private(set) var focusRevision = 0
+    private(set) var modeMenuRevision = 0
+    @ObservationIgnored private var consumedModeMenuRevision = 0
+    private(set) var selectedProviderID: String?
+    private var sending = 0
+    private var closed = false
+    private var allowedTopUps: [String: Decimal] = [:]
+    private var musicOffer: AgentTurn.Offer?
+    private(set) var hasMusicKey: Bool?
+    @ObservationIgnored private var session: AgentChatSession?
+    @ObservationIgnored private var sessionKey: String?
+
+    init(editor: EditorModel) { self.editor = editor }
+
+    var turns: [AgentTurn] { _ = editor.projectRevision; return editor.project.agentThread?.turns ?? [] }
+    var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
+    var isRunning: Bool { if case .running = status { true } else { sending > 0 && !status.isApprovalRequired } }
+    var pendingCount: Int { turns.filter(\.isPending).count }
+    var steps: Steps {
+        get { Steps(rawValue: editor.app.string("ui.chat.steps")) ?? .hideSuccessful }
+        set { editor.app.set("ui.chat.steps", .string(newValue.rawValue)) }
+    }
+
+    var provider: ProviderChoice? {
+        let id = selectedProviderID ?? editor.app.string("llm.connector")
+        return editor.app.providers.first { $0.id == id }
+    }
+
+    var providers: [ProviderChoice] { editor.app.providers.filter(Self.supports) }
+    var placeholder: String {
+        if isRunning { return "Queue a follow-up…" }
+        return turns.isEmpty ? "Tell VoxClip what to make…" : "Tell VoxClip what to change…"
+    }
+    var draftReason: String? {
+        return disabledReason ?? (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Enter a message to send." : nil)
+    }
+    var optionReason: String? {
+        if isRunning { return "Stop the running turn to change this setting." }
+        if status.isApprovalRequired { return "Answer the key approval first." }
+        return nil
+    }
+
+    func providerReason(_ provider: ProviderChoice) -> String? {
+        optionReason ?? editor.app.detectedConnectorStatus[provider.id].flatMap { connectorReason($0, provider: provider) }
+    }
+
+    func billing(_ provider: ProviderChoice) -> String {
+        let connector = ConnectorID(rawValue: provider.id)
+        if let connector, editor.app.cliSignIn(connector) == .apiKey { return "billed to your key" }
+        switch connector {
+        case .claudeCode: return "on your plan"
+        case .codex: return "on your ChatGPT plan"
+        case .anthropic, .openai: return "billed to your key"
+        default: return ""
+        }
+    }
+
+    func refreshProviders(all: Bool = false) async {
+        guard !TestProcess.isRunning, !closed else { return }
+        let app = editor.app
+        for provider in all ? providers : [provider].compactMap({ $0 }) {
+            if Task.isCancelled || closed { return }
+            let result = await app.connectorStatus(provider)
+            guard !closed else { return }
+            if result == .ready, provider.id == self.provider?.id, case .unavailable = status { status = .idle }
+        }
+    }
+
+    var disabledReason: String? {
+        if status.isApprovalRequired { return "Approve this key for the thread to send." }
+        guard editor.capabilities.writable else {
+            return "This project opened read-only, so the chat can't change it. Save a copy to edit."
+        }
+        guard provider != nil else {
+            return "Choose an AI in Settings › AI to chat. Start from a recording, the panels and Export work without one."
+        }
+        if let connectorDisabledReason { return connectorDisabledReason }
+        if let transcription { return "The chat starts when \(transcription.label) is transcribed · \(transcription.percent)%." }
+        if !editor.capabilities.edit { return "Locate the recording to chat. Your edits are all here." }
+        return nil
+    }
+
+    var connectorDisabledReason: String? {
+        guard let provider else { return nil }
+        guard Self.supports(provider) else {
+            return "The chat needs Claude Code, Codex or an Anthropic or OpenAI key for now. Ask Claude and Find Clips still use \(editor.app.harnessModelName(provider))."
+        }
+        if let status = editor.app.detectedConnectorStatus[provider.id], let reason = connectorReason(status, provider: provider) { return reason }
+        if case .unavailable(let status) = self.status { return connectorReason(status, provider: provider) }
+        return nil
+    }
+
+    static func supports(_ provider: ProviderChoice) -> Bool {
+        [ConnectorID.claudeCode, .codex, .anthropic, .openai].contains { $0.rawValue == provider.id }
+    }
+
+    func connectorReason(_ status: ConnectorStatus, provider: ProviderChoice) -> String? {
+        switch status {
+        case .ready: nil
+        case .cliTooOld(let version, _): "\(provider.shortName) \(version) can't use VoxClip's chat tools. Update \(provider.shortName), or switch to Claude Code."
+        case .cliMissing: "\(provider.shortName) isn't installed. \(provider.cli?.installHint ?? "Set it up in Settings › AI.")"
+        case .cliSignedOut: "\(provider.shortName) isn't signed in. \(provider.cli?.signInHint ?? "Sign in from Settings › AI.")"
+        case .needsKey: "Add your \(provider.shortName) API key in Settings › AI, or switch agents."
+        case .noModels: "Choose a model for \(provider.shortName) in Settings › AI."
+        case .notRunning: "\(provider.shortName) isn't running. Start it, or switch agents."
+        case .unavailable(let reason): reason
+        }
+    }
+
+    private var transcription: AgentSuggestions.Transcription? {
+        guard !editor.transcribed || editor.transcriptionStatus != nil || editor.transcription.isRunning else { return nil }
+        let label = editor.recordingLabel(editor.project.media.source.contentKey)
+        let percent = Int(((editor.transcription.progress?.fraction ?? editor.progressFraction ?? 0).clamped(to: 0...1) * 100).rounded())
+        return .init(label: label, percent: percent)
+    }
+
+    var chips: [AgentSuggestions.Chip] {
+        AgentSuggestions.chips(state: .init(project: editor.project, lengthSeconds: Int(editor.sourceDuration.rounded()),
+                                           transcribing: transcription, next: next))
+    }
+
+    var spendCap: Decimal? {
+        if let cap = editor.claudeMode.budget?.cap { return cap }
+        return Decimal(editor.clipsAutopilot.capUSD)
+    }
+    var capLeft: Decimal? {
+        if let remaining = editor.claudeMode.budget?.remaining { return remaining }
+        guard let spendCap else { return nil }
+        let spent = turns.flatMap(\.events).compactMap(Self.purchaseAmount).reduce(Decimal(0), +)
+        return max(0, spendCap - spent)
+    }
+
+    nonisolated static func purchaseAmount(_ event: AgentTurn.Event) -> Decimal? {
+        guard event.kind == .bought, let separator = event.undoName.lastIndex(of: "$") else { return nil }
+        return Decimal(string: String(event.undoName[event.undoName.index(after: separator)...]), locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    func setUp(_ connector: ConnectorID) {
+        guard editor.app.selectOnboardingConnector(connector.rawValue) else { return }
+        selectedProviderID = connector.rawValue
+        sessionKey = nil
+        status = .idle
+        openVoxClipSettings(pane: "ai")
+    }
+
+    func switchToClaudeCode() {
+        guard let claude = providers.first(where: { $0.id == ConnectorID.claudeCode.rawValue }) else { return }
+        if providerReason(claude) == nil { selectProvider(claude) }
+        else { setUp(.claudeCode) }
+    }
+
+    func syncProject() { session?.updateProject(editor.project) }
+
+    func send(_ text: String, steer: Bool = false, context: [AgentTurn.Context] = []) async {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !closed, !text.isEmpty, disabledReason == nil, let session = currentSession() else { return }
+        syncProject()
+        if !isRunning { session.context = .init(clipID: editor.renderedActiveClipID, playhead: editor.playhead, capLeft: capLeft) }
+        notice = nil
+        sending += 1
+        defer { sending -= 1 }
+        let request = AgentTurn.Request(text: text, context: context)
+        if steer { await session.steer(request) }
+        else { await session.send(request) }
+    }
+
+    func submitDraft(steer: Bool = false) async {
+        guard !closed, draftReason == nil else { return }
+        let message = draft, context = attachments
+        draft = ""
+        attachments = []
+        selectionAttachments = []
+        await send(message, steer: steer, context: context)
+    }
+
+    func focusComposer(includeSelection: Bool) {
+        if includeSelection {
+            attachSelection(selectionContexts(), adding: true)
+        }
+        focusRevision += 1
+    }
+
+    private func selectionContexts() -> [AgentTurn.Context] {
+        let clipId = editor.renderedActiveClipID
+        let clock = ProjectClock.build(editor.project)
+        if !editor.timelineItemSelection.isEmpty {
+            return editor.timelineItemSelection.sorted { $0.value < $1.value }.compactMap { item -> AgentTurn.Context? in
+                let kind: String
+                switch item {
+                case .clip(let id): return .init(kind: .clip, clipId: id)
+                case .part(let id):
+                    guard let clip = editor.activeClip, let parts = clip.parts,
+                          let index = parts.firstIndex(where: { $0.id == id }) else { return nil }
+                    return partContext(in: clip.id, part: parts[index], index: index, clock: clock)
+                case .effect: kind = "effect"
+                case .footage: kind = "footage"
+                case .motion: kind = "motion"
+                case .music: kind = "music"
+                case .contextDemo: kind = "context demo"
+                case .voice: kind = "voice"
+                }
+                return .init(kind: .laneItem, clipId: clipId, itemId: item.value, itemKind: kind)
+            }
+        }
+        if let range = editor.askClaude.timeRange ?? editor.timelineAskClaudeTimeRange {
+            return [timeContext(range, clipId: clipId, clock: clock)]
+        }
+        let words = editor.selectedIDs
+        guard let first = words.first, let last = words.last else { return [] }
+        return [.init(kind: .words, clipId: clipId, sourceKey: clock.region(of: first)?.key,
+                      startWordId: first, endWordId: last)]
+    }
+
+    func timeContext(_ range: ClosedRange<Double>, clipId: String?, clock: ProjectClock) -> AgentTurn.Context {
+        let rate = Double(clock.sampleRate)
+        let region = clock.regions.first {
+            range.lowerBound * rate >= Double($0.offsetSamples) && range.upperBound * rate <= Double($0.endSample)
+        }
+        return .init(kind: .timeRange, clipId: clipId, sourceKey: region?.key,
+                     startSeconds: range.lowerBound, endSeconds: range.upperBound)
+    }
+
+    private func partContext(in clipId: String, part: ClipPart, index: Int, clock: ProjectClock) -> AgentTurn.Context {
+        .init(kind: .part, clipId: clipId, part: index + 1, sourceKey: clock.region(of: part.startWordId)?.key,
+              startWordId: part.startWordId, endWordId: part.endWordId)
+    }
+
+    func toggleModeMenu() { modeMenuRevision += 1 }
+
+    func consumeModeMenuRequest() -> Bool {
+        guard consumedModeMenuRevision != modeMenuRevision else { return false }
+        consumedModeMenuRevision = modeMenuRevision
+        return true
+    }
+
+    func attach(_ context: AgentTurn.Context) {
+        selectionAttachments.removeAll { $0 == context }
+        if !attachments.contains(context) { attachments.append(context) }
+    }
+
+    func attachSelection(_ contexts: [AgentTurn.Context], adding: Bool) {
+        if !adding {
+            attachments.removeAll { selectionAttachments.contains($0) }
+            selectionAttachments = []
+        }
+        for context in contexts where !attachments.contains(context) {
+            selectionAttachments.append(context)
+            attachments.append(context)
+        }
+    }
+
+    func remove(_ context: AgentTurn.Context) {
+        selectionAttachments.removeAll { $0 == context }
+        attachments.removeAll { $0 == context }
+    }
+
+    var mentions: [Mention] {
+        let clock = ProjectClock.build(editor.project)
+        let recordings = clock.regions.map { Mention(label: $0.label, context: .init(kind: .recording, sourceKey: $0.key)) }
+        let clips = editor.project.edits.clips.flatMap { clip -> [Mention] in
+            let context = AgentTurn.Context(kind: .clip, clipId: clip.id)
+            let parts = (clip.parts ?? []).enumerated().map { index, part -> Mention in
+                let context = partContext(in: clip.id, part: part, index: index, clock: clock)
+                return Mention(label: "\(editor.scopeName(clip.id)) · \(attachmentLabel(context))", context: context)
+            }
+            return [Mention(label: attachmentLabel(context), context: context)] + parts
+        }
+        let panels = ["captions", "music", "rewrite", "export", "outline"].map {
+            Mention(label: $0.capitalized, context: .init(kind: .panel, panel: $0))
+        }
+        return recordings + clips + panels
+    }
+
+    func attachmentLabel(_ context: AgentTurn.Context) -> String {
+        if context.kind == .clip, let id = context.clipId { return editor.scopeName(id) }
+        if context.kind == .recording, let key = context.sourceKey { return editor.recordingLabel(key) }
+        let fallback = contextLabel(context)
+        if context.kind == .timeRange, let start = context.startSeconds, let end = context.endSeconds {
+            let clock = ProjectClock.build(editor.project)
+            let region = clock.regions.first { $0.key == context.sourceKey }
+            let offset = region.map { Double($0.offsetSamples) / Double(clock.sampleRate) } ?? 0
+            let bounds = "\(EditorModel.clock(start - offset))–\(EditorModel.clock(end - offset))"
+            return region.map { "\($0.label) \(bounds)" } ?? bounds
+        }
+        guard let startID = context.startWordId, let endID = context.endWordId else { return fallback }
+        let clock = ProjectClock.build(editor.project)
+        guard let start = clock.words.first(where: { $0.id == startID }), let end = clock.words.first(where: { $0.id == endID }),
+              let region = clock.region(of: startID), region.key == clock.region(of: endID)?.key else { return fallback }
+        let offset = Double(region.offsetSamples) / Double(clock.sampleRate)
+        func time(_ seconds: Double) -> String {
+            let value = Int(max(0, seconds - offset))
+            return "\(value / 60):\(String(format: "%02d", value % 60))"
+        }
+        return "\(fallback) · \(region.label) \(time(start.start))–\(time(end.end))"
+    }
+
+    func close() {
+        closed = true
+        session?.stop()
+        session = nil
+    }
+
+    func stop() { session?.stop() }
+
+    func respond(_ approval: AgentChatApproval, allow: Bool) async {
+        guard let session else { return }
+        if allow { sending += 1 }
+        defer { if allow { sending -= 1 } }
+        await session.respond(to: approval, allow: allow)
+    }
+
+    func setMode(_ mode: AgentThread.Mode) {
+        guard optionReason == nil, self.mode != mode else { return }
+        chosenMode = mode
+        var project = editor.project
+        if project.agentThread != nil { project.agentThread?.mode = mode; update(project, name: "Change chat mode") }
+        if project.agentThread == nil { sessionKey = nil }
+    }
+
+    func selectProvider(_ provider: ProviderChoice) {
+        guard provider.id != self.provider?.id, providerReason(provider) == nil, Self.supports(provider) else { return }
+        selectedProviderID = provider.id
+        sessionKey = nil
+        status = .idle
+    }
+
+    private func currentSession() -> AgentChatSession? {
+        if isRunning || status.isApprovalRequired { return session }
+        guard let shared = editor.app.shared, let provider else { return nil }
+        let model = editor.app.effectiveModel(for: provider)
+        let key = [provider.id, model, editor.app.string("llm.cliPath.\(provider.id)")].joined(separator: "\n")
+        if sessionKey == key { return session }
+        do {
+            let connector = editor.app.connector(provider.id)
+            let estimate: ClosedRange<Decimal>? = model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil
+            let session = try AgentChatSession(project: editor.project, shared: shared, connector: connector,
+                model: model, effort: provider.decisionEffort ?? .high, defaultMode: mode,
+                estimatedUSD: estimate, projectURL: editor.document.fileURL)
+            session.onChange = { [weak self, weak session] in
+                guard let self, let session, self.session === session else { return }
+                let previousStatus = self.status
+                let knownOffers = Set(self.turns.flatMap(\.offers).map(\.id))
+                self.status = session.status
+                self.next = session.next
+                self.update(session.project, name: "Chat proposal")
+                if let turn = self.turns.last {
+                    self.announceProgress(turn, from: previousStatus)
+                    for offer in turn.offers where offer.state == .offered && !knownOffers.contains(offer.id) {
+                        let presentation = AgentOffers.presentation(offer, capLeft: self.capLeft)
+                        self.editor.announce("\(turn.displayAgent) offered \(presentation.title.replacingOccurrences(of: " · ", with: ", ")).")
+                    }
+                }
+            }
+            self.session = session
+            sessionKey = key
+            return session
+        } catch { notice = error.localizedDescription; return nil }
+    }
+
+    private func update(_ project: Project, name: String) {
+        guard project != editor.project else { return }
+        editor.rememberAgentPreviewScopes(in: project)
+        editor.replace(project, name: name, joinsEarlierUndo: name == "Chat proposal", fromAgentChat: true)
+    }
+
+    private func announceProgress(_ turn: AgentTurn, from previous: AgentChatSession.Status) {
+        guard previous != status else { return }
+        switch status {
+        case .running(_, let step):
+            if case .running(_, let previousStep) = previous, step == previousStep { return }
+            editor.announce("\(turn.displayAgent) is working, step \(step).")
+        case .finished:
+            if turn.isPending, let change = turn.changes.first {
+                editor.announce("\(turn.displayAgent) proposed \(change.label), pending. Keep, Undo.")
+            } else { editor.announce("\(turn.displayAgent) finished.") }
+        case .stopped: editor.announce("\(turn.displayAgent) stopped.")
+        default: break
+        }
+    }
+
+    func keep(_ id: String) {
+        if change("Keep turn", resolvesProposal: true, { try AgentTurns.keep($0, turnId: id) }) {
+            editor.announce("You kept 1 turn.")
+        }
+    }
+    func keepAll() {
+        let count = pendingCount
+        if change("Keep all turns", resolvesProposal: true, AgentTurns.keepAll) {
+            editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").")
+        }
+    }
+    func redo(_ id: String, change changeID: String) {
+        change("Redo chat change") { try AgentTurns.redo($0, turnId: id, changeId: changeID) }
+    }
+
+    func redoReason(_ id: String, change changeID: String) -> String? {
+        if isRunning { return "Stop the running turn to change this proposal." }
+        guard editor.capabilities.edit else { return "This project can't be edited." }
+        do { _ = try AgentTurns.redo(editor.project, turnId: id, changeId: changeID); return nil }
+        catch AgentTurns.Refusal.conflict { return "You changed this since undoing it. Redo would replace your change." }
+        catch AgentTurns.Refusal.unavailable(let reason) { return reason }
+        catch { return "This change can't be redone from the chat." }
+    }
+
+    func undoReason(_ id: String, change: String? = nil) -> String? {
+        if isRunning { return "Stop the running turn to undo a change." }
+        do { _ = try AgentTurns.planUndo(editor.project, turnId: id, changeId: change); return nil }
+        catch { return reason(for: error) }
+    }
+
+    func undoTitle(_ id: String, change: String? = nil) -> String {
+        guard let plan = try? AgentTurns.planUndo(editor.project, turnId: id, changeId: change), plan.requiresConfirmation else {
+            return change == nil ? "Undo" : "✕"
+        }
+        return "Undo Both"
+    }
+
+    func undo(_ id: String, change changeID: String? = nil) {
+        guard !isRunning else { return }
+        do {
+            let plan = try AgentTurns.planUndo(editor.project, turnId: id, changeId: changeID)
+            if plan.requiresConfirmation { undoConfirmation = plan }
+            else { applyUndo(plan) }
+        } catch { notice = reason(for: error) }
+    }
+
+    func handEditUndoReason(_ id: String, at index: Int, event: AgentTurn.Event) -> String? {
+        if isRunning { return "Stop the running turn to undo a change." }
+        guard editor.capabilities.edit else { return "This project can't be edited." }
+        do { _ = try AgentTurns.undoHandEdit(editor.project, turnId: id, at: index, event: event); return nil }
+        catch { return reason(for: error) }
+    }
+
+    func undoHandEdit(_ id: String, at index: Int, event: AgentTurn.Event) {
+        if change("Undo \(event.undoName)", { try AgentTurns.undoHandEdit($0, turnId: id, at: index, event: event) }) {
+            editor.announce("You undid \(event.undoName).")
+        }
+    }
+
+    func cancelUndo() { undoConfirmation = nil }
+    func applyUndo(_ plan: AgentTurns.UndoPlan) {
+        undoConfirmation = nil
+        let turn = turns.first { $0.id == plan.turnId }
+        let label = turn?.changes.first { $0.id == plan.changeId }?.label ?? "the turn"
+        if change("Undo chat change", resolvesProposal: plan.changeId == nil, { try AgentTurns.undo($0, plan: plan, confirmed: true) }) {
+            editor.announce("You undid \(label).")
+        }
+    }
+
+    @discardableResult private func change(_ name: String, resolvesProposal: Bool = false, _ apply: (Project) throws -> Project) -> Bool {
+        guard !isRunning, editor.capabilities.edit else { return false }
+        do {
+            let project = try apply(editor.project)
+            if resolvesProposal { editor.resetAgentPreviewMode() }
+            notice = nil
+            guard project != editor.project else { return false }
+            update(project, name: name)
+            return true
+        }
+        catch { notice = reason(for: error); return false }
+    }
+
+    private func reason(for error: Error) -> String {
+        if case AgentTurns.Refusal.unavailable(let reason) = error { return reason }
+        if case AgentTurns.Refusal.conflict(let reason) = error { return reason }
+        return "This change can't be undone from the chat."
+    }
+
+    func clip(for change: AgentChange) -> ClipRange? {
+        editor.project.edits.clips.first { clip in
+            change.patch.contains { $0.path.contains("[id=\(clip.id)]") }
+        }
+    }
+
+    static let proposalExportAspects: [AspectRatio] = [.landscape, .portrait]
+
+    var exportTurn: AgentTurn? {
+        guard let turn = turns.last, pendingCount > 0 else { return nil }
+        let intent = turn.request.text.split { !$0.isLetter }.contains { $0.lowercased() == "export" }
+        return intent ? turn : nil
+    }
+
+    private var proposalExportTarget: ExportTarget? {
+        let candidates = Set(turns.filter(\.isPending).flatMap(\.changes).compactMap { clip(for: $0)?.id })
+        if candidates.count == 1, let id = candidates.first { return .clip(id) }
+        if editor.project.edits.clips.count == 1, let clip = editor.project.edits.clips.first { return .clip(clip.id) }
+        return nil
+    }
+
+    var proposalExportReason: String? {
+        if isRunning { return "Wait for the turn to finish before exporting." }
+        if editor.exporting { return "An export is already running." }
+        guard let target = proposalExportTarget else { return "The export needs one clip." }
+        if let blocker = editor.exportBlockers([target], aspects: Self.proposalExportAspects).first { return blocker.reason }
+        guard editor.canExportTargets([target]), editor.mediaExportable else { return editor.exportUnavailable ?? "This clip can't be exported yet." }
+        return nil
+    }
+
+    func exportProposal() {
+        guard exportTurn != nil, proposalExportReason == nil, let target = proposalExportTarget else { return }
+        let count = pendingCount
+        editor.beginExport(targets: [target], folder: editor.exportPanelFolder, aspects: Self.proposalExportAspects)
+        if count > 0, pendingCount == 0 { editor.announce("You kept \(count) \(count == 1 ? "turn" : "turns").") }
+    }
+
+    func play(_ change: AgentChange?, in shell: WorkspaceShell) {
+        let clip = change.flatMap(previewClip(for:)) ?? editor.activeClip
+        if let clip { shell.choose(.clip(clip.id), byClick: false) }
+        guard let timeline = editor.renderTimeline else { return }
+        let affected = change.flatMap { affectedTime(for: $0, on: timeline) } ?? 0
+        let start = max(0, affected - 1.25)
+        editor.seekPreview(edited: start, source: timeline.sourceTime(start), on: timeline, stop: timeline.duration, play: true)
+    }
+
+    private func previewClip(for change: AgentChange) -> ClipRange? {
+        if let clip = clip(for: change) { return clip }
+        let project = editor.project
+        let id = project.clipEffects.first { change.touches("/clipEffects", id: $0.id) }?.clipId
+            ?? project.motionCues.first { change.touches("/motionCues", id: $0.id) }?.clipID
+            ?? project.music.first { change.touches("/music", id: $0.id) }?.clipId
+        return project.edits.clips.first { $0.id == id }
+    }
+
+    private func affectedTime(for change: AgentChange, on timeline: RenderTimeline) -> Double? {
+        let wordIDs = change.changedIDs(at: "/edits/cutWordIds").union(change.changedCorrectionIDs)
+        let pauseIDs = change.changedIDs(at: "/edits/cutPauseIds")
+        let wordTimes = wordIDs.compactMap(editor.index).map { editor.words[$0].start }
+        let pauseTimes = editor.pauses.filter { pauseIDs.contains($0.id) }.map(\.start)
+        var candidates = (wordTimes + pauseTimes).map(timeline.mapTime)
+        if let plan = editor.plan {
+            let scope = editor.itemEditScope
+            let project = editor.project
+            let items = TimelineItems.layout(project: project, plan: plan, scope: scope, axis: .edited).items
+            let itemStarts = items.filter { change.touchesItem($0.id, scope: scope, project: project) }
+                .compactMap { $0.editedIntervals.first?.start }
+            let base = RenderTimeline.legacy(plan)
+            candidates += itemStarts.map { base.seekTime($0, on: timeline) }
+        }
+        return candidates.min()
+    }
+
+    func follow(_ link: AgentTurn.Link, in shell: WorkspaceShell) {
+        if link.panel == "rewrite" {
+            guard let session = editor.openRewrite, session.isOpen,
+                  editor.setScope(session.project.edits.activeClipId) else { return }
+            if !shell.viewerShown { shell.toggleViewer() }
+            shell.choosePanelJob(session.task.job, for: editor)
+            return
+        }
+        let clip = link.target.flatMap { id in
+            editor.project.edits.clips.first { $0.id == id || $0.parts?.contains(where: { $0.id == id }) == true }
+        }
+        if let clip { shell.choose(.clip(clip.id), byClick: false) }
+        let clock = ProjectClock.build(editor.project)
+        if let target = link.target {
+            let part = clip?.parts?.first { $0.id == target }
+            let wordID = part?.startWordId ?? target
+            if let word = clock.words.first(where: { $0.id == wordID }) {
+                editor.selectedStoryPartID = part?.id
+                editor.selectedWordIDs = [word.id]
+                if clock.regions.count > 1, let recording = clock.region(of: word.id) {
+                    editor.chooseRecordingTranscript(.recording(recording.key), scrollTo: word.id)
+                } else {
+                    editor.outlineScrollWordID = word.id
+                    editor.scopeScrollRevision += 1
+                }
+                editor.seek(source: word.start)
+            } else if clock.regions.contains(where: { $0.key == target }) {
+                editor.chooseRecordingTranscript(.recording(target))
+            }
+        }
+        switch link.panel {
+        case "captions": shell.choosePanelJob(.captions, for: editor)
+        case "music": shell.showMusic(for: editor)
+        case "export": editor.presentExport(clipIDs: clip.map { [$0.id] })
+        case "settingsAI": openVoxClipSettings(pane: "ai")
+        case "outline": shell.layout.explorerVisible = true
+        default: break
+        }
+    }
+
+    func refreshOfferPrerequisites() async {
+        guard !TestProcess.isRunning, !closed,
+              turns.contains(where: { $0.offers.contains(where: { $0.kind == .generateMusic && $0.state == .offered }) }) else { return }
+        hasMusicKey = await editor.app.providerKeyStore.hasKey(for: "elevenlabs")
+    }
+
+    func offerReason(_ offer: AgentTurn.Offer, ignoringCap: Bool = false) -> String? {
+        if offer.state != .offered { return offer.state.rawValue.capitalized }
+        if !editor.capabilities.edit { return "This project can't be edited." }
+        if isRunning { return "Stop the running turn to open this offer." }
+        if !editor.project.edits.clips.contains(where: { $0.id == offer.target }) { return "The clip for this offer isn't here anymore." }
+        if offer.kind == .generateMusic, hasMusicKey == false { return "Add an ElevenLabs key to make an original track." }
+        if offer.kind == .generateMusic, editor.musicPanel.isBusy { return "Finish the current music task first." }
+        if !ignoringCap, let left = capLeft, let cap = spendCap, topUp(for: offer) != nil {
+            return "\(EditorModel.makeItDollars(left)) is left of this video's \(EditorModel.makeItDollars(cap)) cap. The free track stays."
+        }
+        return nil
+    }
+
+    func topUp(for offer: AgentTurn.Offer) -> Decimal? {
+        let left = capLeft.map { $0 + (allowedTopUps[offer.id] ?? 0) }
+        return AgentOffers.presentation(offer, capLeft: left).topUpUSD
+    }
+
+    func approveTopUp(for offer: AgentTurn.Offer, amount: Decimal, in shell: WorkspaceShell) {
+        guard offerReason(offer, ignoringCap: true) == nil, amount == topUp(for: offer) else { return }
+        allowedTopUps[offer.id, default: 0] += amount
+        openOffer(offer, in: shell)
+    }
+
+    func openOffer(_ offer: AgentTurn.Offer, in window: WorkspaceShell? = nil) {
+        guard offerReason(offer) == nil else { return }
+        guard let clip = offer.target.flatMap({ id in editor.project.edits.clips.first { $0.id == id } }) else { return }
+        let shell = window ?? editor.app.shell
+        shell.choose(.clip(clip.id), byClick: false)
+        switch offer.kind {
+        case .generateMusic:
+            editor.musicPanel.syncScope(model: editor)
+            if let brief = offer.brief { editor.musicPanel.prompt = brief }
+            shell.showMusic(for: editor)
+            musicOffer = offer
+            editor.musicPanel.priceGeneration(model: editor)
+        case .revoice, .lipSync: openVoiceOffer(offer, clip: clip, in: shell)
+        case .illustration:
+            editor.selectedWordIDs = Set(offer.words ?? [clip.startWordId, clip.endWordId])
+            editor.openGeneratedIllustrationReview(offerID: offer.id)
+        case .makeItPostable:
+            guard turns.lazy.flatMap(\.offers).first(where: { $0.id == offer.id }) == offer,
+                  let quote = Decimal(string: offer.quoteUSD), quote >= 0,
+                  let left = capLeft, quote <= left + (allowedTopUps[offer.id] ?? 0) else { return }
+            editor.launchMakeIt(clip.id, beginsGroup: true, approvedCap: quote) { [weak self] run in
+                guard run.spent > 0 else { return }
+                let music = run.paidMusic.last(where: { $0.source == .generated })
+                self?.recordPurchase(offerID: offer.id, assetID: music?.id ?? run.clipID, title: offer.label, usd: run.spent)
+            }
+        }
+    }
+
+    private func openVoiceOffer(_ offer: AgentTurn.Offer, clip: ClipRange, in shell: WorkspaceShell) {
+        let wordIDs = Set(offer.words ?? [])
+        let positions = wordIDs.compactMap(editor.index)
+        guard positions.count == wordIDs.count, let first = positions.min(), let last = positions.max(),
+              clip.playPartIndices(in: editor.words)?.contains(where: { $0.contains(first) && $0.contains(last) }) == true,
+              Set(editor.words[first...last].filter { $0.kind == .word }.map(\.id)) == wordIDs else {
+            editor.announce("Choose a continuous selection of words in the clip to open Rewrite.")
+            return
+        }
+        let scope = RewriteScope.selection(first...last)
+        if let reason = editor.storyRewriteReason(for: scope) { editor.announce(reason); return }
+        if let open = editor.openRewrite, open.asksBeforeClosing || open.hasUnusedPaidWork {
+            editor.announce("Finish the current Rewrite before opening this offer.")
+            return
+        }
+        guard !editor.transcription.isRunning else { return }
+        let envelope = editor.waveform.map { AudioEnvelope(sampleRate: Double(editor.project.media.source.audio?.sampleRate ?? 48_000), levels: $0.fine) }
+        let session = RewriteSession(editor: editor, scope: scope, envelope: envelope, connector: nil, forClipID: clip.id)
+        let reply = offer.brief ?? session.source.filter { $0.kind == .word }.map(\.text).joined(separator: " ")
+        guard (try? session.receivePassage(reply)) != nil, editor.closeRewrite(returnFocus: false) else { return }
+        editor.selectedWordIDs = wordIDs
+        session.onChatPurchase = { [weak self] assetID, usd in
+            self?.recordPurchase(offerID: offer.id, assetID: assetID, title: offer.label, usd: usd, continuing: true)
+        }
+        editor.openRewrite = session
+        session.showReplyInTranscript()
+        session.showProposal()
+        if !shell.viewerShown { shell.toggleViewer() }
+        shell.choosePanelJob(.rewrite, for: editor)
+        editor.transcriptRevision += 1
+    }
+
+    func musicQuoteReason(_ candidate: MusicCandidate) -> String? {
+        guard let offer = matchingMusicOffer, candidate.source == .generated else { return nil }
+        guard let quoted = Decimal(string: offer.quoteUSD), let price = candidate.estimate?.usd, price <= quoted,
+              capLeft.map({ price <= $0 + (allowedTopUps[offer.id] ?? 0) }) != false else {
+            return "The price changed. The free track stays. Ask Chat for a new offer."
+        }
+        return nil
+    }
+
+    private var matchingMusicOffer: AgentTurn.Offer? {
+        guard let offer = musicOffer, offer.target == editor.renderedActiveClipID,
+              offer.brief == nil || offer.brief == editor.musicPanel.prompt else { return nil }
+        return offer
+    }
+
+    func recordMusicPurchase(_ candidate: MusicCandidate, asset: ProjectMusic) {
+        guard candidate.source == .generated, let offer = matchingMusicOffer, let price = candidate.estimate?.usd else { return }
+        musicOffer = nil
+        recordPurchase(offerID: offer.id, assetID: asset.id, title: asset.title, usd: price)
+    }
+
+    func recordPurchase(offerID: String, assetID: String, title: String, usd: Decimal, continuing: Bool = false) {
+        guard var thread = editor.project.agentThread,
+              let index = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
+              let offerIndex = thread.turns[index].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || continuing && $0.state == .bought) }) else { return }
+        thread.turns[index].offers[offerIndex].state = .bought
+        thread.turns[index].offers[offerIndex].assetId = assetID
+        thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue, target: title, at: Date()))
+        let extra = allowedTopUps[offerID] ?? 0
+        let usedExtra = min(extra, max(0, usd - (capLeft ?? 0)))
+        editor.claudeMode.budget?.charge(usd - usedExtra)
+        allowedTopUps[offerID] = continuing && extra > usedExtra ? extra - usedExtra : nil
+        var project = editor.project
+        project.agentThread = thread
+        update(project, name: "Record chat purchase")
+    }
+}
+
+private extension AgentChatSession.Status {
+    var isApprovalRequired: Bool { if case .approvalRequired = self { true } else { false } }
+}

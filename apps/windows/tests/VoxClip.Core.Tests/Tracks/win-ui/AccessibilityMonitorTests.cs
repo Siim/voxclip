@@ -69,7 +69,7 @@ public sealed class AccessibilityMonitorTests
     [Fact]
     public void TimelineItemsAndEdgesExposeNativeSelectionAndRangePatterns()
     {
-        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.App/Controls");
+        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.WinUI/Controls");
         Assert.Contains("RangePeer(owner), ISelectionItemProvider", File.ReadAllText(Path.Combine(app, "TimelineItemControl.cs")));
         Assert.Contains("IRangeValueProvider", File.ReadAllText(Path.Combine(app, "TimelineRangeControl.cs")));
         var bar = File.ReadAllText(Path.Combine(app, "TimelineView.ItemBar.cs"));
@@ -130,7 +130,7 @@ public sealed class AccessibilityMonitorTests
     [Fact]
     public void ThemeSettingsAndEffectsAreOwnedByTheMainWindow()
     {
-        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.WinUI");
         var ui = File.ReadAllText(Path.Combine(app, "Controls/Ui.cs"));
         Assert.DoesNotContain("static Ui()", ui);
         Assert.DoesNotContain("AccessibilitySettings", ui);

@@ -22,7 +22,7 @@ public sealed class CreateVoiceTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
     private static Task Dispatch(Action action) { action(); return Task.CompletedTask; }
-    private static string AppFile(string file) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App", file));
+    private static string AppFile(string file) => File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.WinUI", file));
 
     [Fact]
     public void CreationAuditDoesNotHardCodeAReleaseVersion()

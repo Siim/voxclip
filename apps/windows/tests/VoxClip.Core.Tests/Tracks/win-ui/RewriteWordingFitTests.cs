@@ -271,7 +271,7 @@ public sealed class RewriteWordingFitTests
     }
 
     private static string PanelSource(string file) =>
-        File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.App/Controls", file));
+        File.ReadAllText(Path.Combine(Path.GetDirectoryName(SharedResources.ResolveRoot())!, "apps/windows/src/VoxClip.WinUI/Controls", file));
 
     private static async Task<bool> ProposeAsync(RewriteSession session)
     {

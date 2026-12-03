@@ -128,10 +128,10 @@ extension HeavyMediaTests {
             // Music and Picture (the fixture has video) are labelled jobs in every state (design.md §6.9). Past four jobs, a
             // switcher too wide for the header keeps Music, Picture and the open job, and moves the rest into More panels.
             let task: String? = measurement.variant.hasPrefix("rewrite-takes-") ? "voice" : measurement.variant.hasPrefix("rewrite") ? "rewrite" : nil
-            var fullJobs: [String] = ["captions", "music", "picture"]
+            var fullJobs: [String] = ["chat", "captions", "music", "picture"]
             if let task { fullJobs.append(task) }
             fullJobs.append("demo")
-            let pinned: Set<String> = ["music", "picture", task ?? "captions"]
+            let pinned: Set<String> = ["chat", "captions", "music", "picture", task ?? "captions"]
             let more = measurement.markers["panel.more"]
             let expectedJobs: [String] = more == nil ? fullJobs : fullJobs.filter { pinned.contains($0) }
             #expect(measurement.jobs == expectedJobs, Comment(rawValue: "\(measurement.variant) at \(measurement.width)"))

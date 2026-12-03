@@ -61,7 +61,7 @@ public sealed class ConnectorPreflightTests
     public void ElevenLabsRequiresInlinePrivacyAndPriceApprovalBeforeAudioAndKeepsTheActionDiscoverable()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Controls/TranscriptionDialog.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/TranscriptionDialog.cs"));
         Assert.DoesNotContain("cloudConsent.IsChecked", source);
         Assert.Contains("PrimaryButtonVisible = true", source);
         Assert.Contains("cloud ? keySaved && allowCloud.IsChecked == true && price is not null", source);
@@ -171,13 +171,14 @@ public sealed class ConnectorPreflightTests
     [Fact]
     public void OpeningRetryAndAllThreeRequestsUseExplicitDetectionAndConsentRoutes()
     {
-        var root = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.App");
+        var root = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.WinUI");
         var find = File.ReadAllText(Path.Combine(root, "Controls/FindClipsJob.cs"));
         // Opening, Find and Claude mode's headless start (which probes, then starts only when no send asks first).
         Assert.Equal(3, find.Split("ProviderCatalog.ProbeAsync").Length - 1);
         Assert.Contains("var (firstUse, paid) = SendNeeds(chosen, connector);", find);
-        // Retry runs the same find through Start, which tells Claude mode the find's task.
-        Assert.Contains("internal Task RetryAsync() => Start()", find);
+        var retry = find[find.IndexOf("internal Task RetryAsync()", StringComparison.Ordinal)..
+            find.IndexOf("internal event EventHandler<Task>? Started", StringComparison.Ordinal)];
+        Assert.Contains(": Start();", retry);
         Assert.Contains("var task = FindAsync();", find);
         Assert.Contains("ConnectorConsentAction.FindClips", find);
         // Find Clips replies name whole sentence lines (clip-finder prompt version 2), so the old "Snap clip edges to sentence boundaries"
@@ -210,7 +211,7 @@ public sealed class ConnectorPreflightTests
         Assert.DoesNotContain("Task.Run", catalog);
         Assert.DoesNotContain("Task.Delay", catalog);
         Assert.Equal(1, home.Split("RefreshAiAsync(true)").Length - 1);
-        Assert.Contains("if (callout?.Action == \"Check again\") await RefreshAiAsync(true)", home);
+        Assert.Contains("if (ViewModel.CurrentAiCallout?.Action == \"Check again\") await RefreshAiAsync(true)", home);
         var callers = Directory.EnumerateFiles(root, "*.cs", SearchOption.AllDirectories)
             .Where(path => !path.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
             .Where(path => File.ReadAllText(path).Contains("ProviderCatalog.ProbeAsync", StringComparison.Ordinal))

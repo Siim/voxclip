@@ -12,7 +12,7 @@ public sealed class RoundFiveTests(ITestOutputHelper output)
     [Fact]
     public void SidebarBadgesUseSixteenPixelGeometryAndKeepTheirPageRing()
     {
-        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.WinUI");
         System.Xml.Linq.XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
         var tokens = System.Xml.Linq.XDocument.Load(Path.Combine(app, "Themes/Workspace.xaml"));
         double Token(string key) => double.Parse(tokens.Descendants().Single(element => (string?)element.Attribute(xaml + "Key") == key).Value, System.Globalization.CultureInfo.InvariantCulture);
@@ -64,7 +64,7 @@ public sealed class RoundFiveTests(ITestOutputHelper output)
         Assert.Equal("Pause", PlaybackPresentation.Name(true));
         Assert.Equal("Play (Space)", PlaybackPresentation.Hint(false));
         Assert.Equal("Pause (Space)", PlaybackPresentation.Hint(true));
-        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.WinUI");
         System.Xml.Linq.XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
         var button = System.Xml.Linq.XDocument.Load(Path.Combine(app, "Pages/EditorPage.xaml")).Descendants().Single(element => (string?)element.Attribute(xaml + "Name") == "PreviewPlay");
         Assert.Equal("Play", (string?)button.Attribute("AutomationProperties.Name"));
@@ -81,7 +81,7 @@ public sealed class RoundFiveTests(ITestOutputHelper output)
     [Fact]
     public void HighContrastStageMessageSitsOnAWindowPlateOverTheBlackStage()
     {
-        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.WinUI");
         System.Xml.Linq.XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
         var page = System.Xml.Linq.XDocument.Load(Path.Combine(app, "Pages/EditorPage.xaml"));
         System.Xml.Linq.XElement Named(string name) => page.Descendants().Single(element => (string?)element.Attribute(xaml + "Name") == name);

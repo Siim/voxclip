@@ -13,7 +13,7 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 public sealed class VoiceLabReviewTests
 {
     private static string Root => Path.GetDirectoryName(SharedResources.ResolveRoot())!;
-    private static string Pane => File.ReadAllText(Path.Combine(Root, "apps/windows/src/VoxClip.App/Controls/VoiceLabSettingsPane.cs"));
+    private static string Pane => File.ReadAllText(Path.Combine(Root, "apps/windows/src/VoxClip.WinUI/Controls/VoiceLabSettingsPane.cs"));
 
     [Fact]
     public void R3ContractKeepsMachineLocalCommandsOutsideRepository()

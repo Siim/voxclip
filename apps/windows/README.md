@@ -29,14 +29,14 @@ dotnet run --project src/VoxClip.Cli -c Release --no-build -- version --json
 In PowerShell, in `apps/windows`, run **sequentially**:
 
 ```powershell
-dotnet build src/VoxClip.App -c Release -r win-arm64 -p:Platform=ARM64 -m:1
-dotnet build src/VoxClip.App -c Release -r win-x64 -p:Platform=x64 -m:1
+dotnet build src/VoxClip.WinUI -c Release -r win-arm64 -p:Platform=ARM64 -m:1
+dotnet build src/VoxClip.WinUI -c Release -r win-x64 -p:Platform=x64 -m:1
 dotnet build VoxClip.CrossPlatform.slnf -c Release -m:1
 dotnet test --project tests/VoxClip.Core.Tests -c Release --no-build
 dotnet test --project tests/VoxClip.Media.Tests -c Release --no-build
 ```
 
-The platform-specific executables are under `src/VoxClip.App/bin/ARM64/Release/net10.0-windows10.0.26100.0/win-arm64/` and the corresponding `x64/.../win-x64/` directory. Launch `VoxClip.exe` from the matching directory. Mica requires a supporting desktop/OS; the shell still has a normal system background. On first launch the Windows component terms dialog comes first (doc/design.md §9); after that the window opens on Home. `AppInstance` keeps a single running instance: launching again activates the open window, and Ctrl+N opens another main window. Velopack executes before WinUI initialization.
+The platform-specific executables are under `src/VoxClip.WinUI/bin/ARM64/Release/net10.0-windows10.0.26100.0/win-arm64/` and the corresponding `x64/.../win-x64/` directory. Launch `VoxClip.exe` from the matching directory. Mica requires a supporting desktop/OS; the shell still has a normal system background. On first launch the Windows component terms dialog comes first (doc/design.md §9); after that the window opens on Home. `AppInstance` keeps a single running instance: launching again activates the open window, and Ctrl+N opens another main window. Velopack executes before WinUI initialization.
 
 The full `VoxClip.slnx` includes the App. For full-solution builds select `-p:Platform=ARM64 -r win-arm64` or `-p:Platform=x64 -r win-x64`. On a 4 GB VM, use `-m:1` and never run the two architecture builds concurrently.
 
@@ -45,7 +45,7 @@ The full `VoxClip.slnx` includes the App. For full-solution builds select `-p:Pl
 Debug builds are development builds: Voice Lab reads as on until you set the switch, and Rewrite skips the beta notice (doc/spec/voice-lab.md section 5). A Release-config build behaves like a shipped one. To make a Release-config test copy a development build, add `-p:VoxClipDevelopmentBuild=true`:
 
 ```powershell
-dotnet publish src/VoxClip.App/VoxClip.App.csproj -c Release -r win-arm64 --self-contained -m:1 -p:VoxClipDevelopmentBuild=true
+dotnet publish src/VoxClip.WinUI/VoxClip.App.csproj -c Release -r win-arm64 --self-contained -m:1 -p:VoxClipDevelopmentBuild=true
 ```
 
 Use `-r win-x64` for x64. Only `-p:` sets the property. On Windows an environment variable of that name is ignored in any letter case; on macOS and Linux only the exact name is ignored. Never pass it to a release build. `build/` and CI never do, and `VoiceLabReleaseBoundaryTests` checks this. Self-checks, demo captures and native probes (`--self-check`, `--demo-project` and the other harness options) keep Voice Lab off unless their settings turn it on.

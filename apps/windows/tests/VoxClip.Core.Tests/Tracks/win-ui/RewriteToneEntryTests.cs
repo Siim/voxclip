@@ -219,7 +219,7 @@ public sealed class RewriteToneEntryTests
     [Fact]
     public void TheStripsAreWiredWhereTheCreatorAsks()
     {
-        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.App");
+        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");
         var flyout = File.ReadAllText(Path.Combine(app, "Controls", "SelectionFlyout.cs"));
         Assert.Contains("Label = \"✦ Rewrite as\"", flyout);
         var transcript = File.ReadAllText(Path.Combine(app, "Controls", "TranscriptView.cs"));

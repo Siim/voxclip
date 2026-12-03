@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import VoxClipCore
 
-/// The planner's look (looks spec 2026-11-28, sections 9.1–9.5): prompt version 14 lists the visible looks of
+/// The planner's look (looks spec 2026-11-28, sections 9.1–9.5): prompt version 15 lists the visible looks of
 /// shared/looks/clip-looks.json, the reply's look, amount, fix and alternatives are checked against it, and plan version 5
 /// keeps them. Shared vectors: shared/fixtures/autopilot/plan-look-cases.json, replayed by C# ClipAutopilotLookTests.
 @Suite struct ClipAutopilotLookTests {
@@ -30,7 +30,7 @@ import Testing
         let shared = try ClipAutopilotTests.shared()
         let prompt = try ClipAutopilotPrompt(shared: shared)
         let library = try ClipLookLibrary.load(shared: shared)
-        #expect(prompt.promptVersion == 14)
+        #expect(prompt.promptVersion == 15)
         #expect(prompt.looks.map(\.rawValue) == library.visible.map(\.id))
         let document = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data(ClipAutopilotPrompt.path))
         #expect(document[ai: "schemaVersion"].aiInt == 3)

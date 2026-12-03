@@ -174,6 +174,9 @@ import VoxClipCore
             }
             if ready > 0, !editor.canClaudeExportAll, !editor.exporting, let reason = editor.claudeExportAllUnavailable {
                 Text(reason).font(.system(size: 11)).foregroundStyle(DesignValues.color("text.secondary")).fixedSize(horizontal: false, vertical: true)
+                if let blocker = editor.claudeExportAllBlocker, blocker.reason == reason, let fix = blocker.fix {
+                    Button(fix) { editor.fixExportBlocker(blocker) }
+                }
             }
             footer(editor.claudeModeNextStep)
             Text("Drop the next video: Claude starts on its own.")
@@ -186,7 +189,8 @@ import VoxClipCore
     /// `narrow`: the shapes go under the button ("Export all 3", then "16:9 + 9:16").
     @ViewBuilder private func finishedButtons(ready: Int, narrow: Bool = false) -> some View {
         if ready > 0 {
-            PanelButton(action: PanelAction(id: "claudeMode.exportAll", title: narrow ? "Export all \(ready)" : editor.claudeExportAllTitle) { editor.claudeExportAll() }, kind: .primary)
+            let compactTitle = editor.pendingExportLine == nil ? "Export all \(ready)" : "Keep All and Export"
+            PanelButton(action: PanelAction(id: "claudeMode.exportAll", title: narrow ? compactTitle : editor.claudeExportAllTitle) { editor.claudeExportAll() }, kind: .primary)
                 .disabled(!editor.canClaudeExportAll)
                 .accessibilityHint(editor.claudeExportAllUnavailable ?? "")
             if narrow {

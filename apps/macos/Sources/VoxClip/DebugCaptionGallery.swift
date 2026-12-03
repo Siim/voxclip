@@ -5,6 +5,12 @@ import SwiftUI
 import VoxClipCore
 
 @MainActor enum DebugCaptionGallery {
+    static func panel(for model: EditorModel, width: CGFloat, height: CGFloat) -> PanelHost {
+        let shell = WorkspaceShell(app: model.app)
+        shell.choosePanelJob(.captions, for: model)
+        return PanelHost(model: model, shell: shell, width: width, height: height)
+    }
+
     struct Measurement: Codable {
         let name: String
         let width: CGFloat
@@ -30,7 +36,7 @@ import VoxClipCore
             let model = EditorModel(document: VoxClipDocument(project: fixture, demo: true), app: app, preview: DemoPreviewEngine())
             defer { model.close() }
             model.setAspect(.landscape)
-            let controller = NSHostingController(rootView: PanelHost(model: model, shell: WorkspaceShell(app: app), width: width, height: height))
+            let controller = NSHostingController(rootView: panel(for: model, width: width, height: height))
             controller.sizingOptions = []
             let host = controller.view
             host.frame = CGRect(x: 0, y: 0, width: width, height: height)
@@ -157,7 +163,7 @@ import VoxClipCore
         defer { model.close() }
         model.setAspect(.landscape)
         let (width, height): (CGFloat, CGFloat) = (404, 522)
-        let controller = NSHostingController(rootView: PanelHost(model: model, shell: WorkspaceShell(app: app), width: width, height: height))
+        let controller = NSHostingController(rootView: panel(for: model, width: width, height: height))
         controller.sizingOptions = []
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -196,7 +202,7 @@ import VoxClipCore
             defer { model.close() }
             model.setAspect(.landscape)
             model.setStyle("box-highlight")
-            let controller = NSHostingController(rootView: PanelHost(model: model, shell: WorkspaceShell(app: app), width: width, height: height))
+            let controller = NSHostingController(rootView: panel(for: model, width: width, height: height))
             controller.sizingOptions = []
             let host = controller.view
             host.frame = CGRect(x: 0, y: 0, width: width, height: height)

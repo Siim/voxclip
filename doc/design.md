@@ -512,13 +512,27 @@ From the top:
 
 1. **The viewer** (§5.1): the stage, the viewer bar and the Frame row.
 2. **A hairline.**
-3. **Captions** (§6.1), which fills the rest of the column and scrolls. While a task is open, the Rewrite panel (§6.3.4) replaces Captions, and Captions return when it closes.
+3. **Panel tabs.** **Chat · Captions · Music**. Chat (§6.11) is the default on Mac and starts at 380 pt unless the user dragged the column divider. Rewrite and Make it postable open in their own tabs and close with **Done**. A running export stays open when another panel is selected.
+
+Chat shows the project's messages, replies and changes in order. New changes are applied as pending proposals; Keep accepts them and Undo takes them back. Individual changes can be undone and redone on the card. Suggested prompts send like typed messages. A priced offer opens the relevant approval flow only when clicked.
+
+⌘L opens and focuses the composer, attaching the selected words if there are any. Return sends or queues a follow-up; ⇧Return adds a line; ⌘Return steers the current turn. Stop or Escape with an empty field stops at the next safe point. View › Chat › Steps controls the display of successful tool steps; failures stay visible.
+
+When Chat can't send, the composer shows the reason and any available fix inline. A key-billed connector asks once per thread before sending. Clicking a music offer gets the Music panel's quote without making audio; the panel still requires a separate priced approval. A price increase leaves the existing track in place.
 
 The column background is the page (`bg.surface` on Windows). On macOS it is the window background behind the split, with no card and no inset. Pane padding is 16.
 
 **Fit.** The column lays its content out at exactly its own width, anywhere from 300 to 560. Nothing in it may run past the column or the window edge, and nothing is clipped to make it fit. A row that doesn't fit switches to its stacked form: the viewer bar and the Frame row (§5.1), the Captions header and the Fine Tune rows (§6.1), and the Rewrite panel's rows (§6.3.4). The switch is chosen from the content's measured width, not from a fixed breakpoint.
 
 ### 3.7 Narrow widths
+
+With Chat selected on Mac, the sidebar hides first. The viewer, all eight lanes, composer, pending Keep/Undo and priced buttons stay available. Other tabs keep their existing layout.
+
+| Window width | Mac with Chat selected |
+|---|---|
+| ≥ 1200 pt | Sidebar, transcript and the 380 pt right column. |
+| 1040–1199 pt | Sidebar hides. Its ◧ button opens it as an overlay. The right column is 360 pt. |
+| 960–1039 pt | Transcript about 600 pt, right column 360 pt. Empty lanes become 10 pt slivers with their label on hover. Chips scroll in one row. Successful steps fold. The proposal bar shortens to “2 turns · 1:47” with **Keep All** and **Undo**. |
 
 | Width | macOS | Windows |
 |---|---|---|
@@ -1221,6 +1235,7 @@ The sidebar list is the clip range layer (editing §2.5 and §10.6), presented a
 - **Location:** `<app data>/exports.json`, keyed by project id and target ("full" or a clip id). macOS also keys it by aspect, so a row shows the status for the project's current Frame. Windows keeps one record per target.
 - **Record:** `{exportedAt, planFingerprint, styleId, aspect, outputPath}`, written after each successful export. macOS V2b adds optional `targetName`, `durationSeconds`, `width`, `height`, `byteSize`, `failed` and `retryFolder`; failures (including cancellation) also replace the latest attempt. Old successful records still decode.
 - **Fingerprint:** `planFingerprint` is a SHA-256 over the render inputs both platforms share (`apps/windows/CONTRACTS.md`): the source's content key, duration, oriented size, rotation, frame rate, sample rate and channels; the scoped edit plan; quality and the resolved output encoding; the effective caption style and, when captions are on, the scoped caption words (including their timings), language, overrides and position for the aspect; and the Voice Lab output plan, disclosure and selected assets. SRT intent, titles, share text, the folder, word confidence, speakers, project bookkeeping timestamps and recipe provenance are left out.
+- On macOS, the fingerprint and export self-check use the same combined recording transcript and scoped edit as the render.
 - **Statuses:**
   - **Exported:** a successful record exists and its `planFingerprint` matches the current one.
   - **Edited since export:** a successful record exists and the fingerprints differ.
@@ -2143,7 +2158,7 @@ User, 2026-11-04: "still too hard. too many click to actually use it. claude cod
 - the selected (or hovered, or focused) clip row's **✦**, kept or suggested. It is 22 × 20 like ⋯, so a 176 pt row keeps its title. Its tooltip and spoken name carry the price: "Make it postable · up to $0.06". Rewrite Clip {n} moves to ⋯, the context menu and the row's accessibility actions;
 - the clip bar's first verb, **Make it postable** (wand icon), on a kept clip's tab and after Keep and Dismiss on a suggestion's;
 - **Clip › Make It Postable** (so the command palette), titled with its price, on the selected row's clip, else the open tab's;
-- **✦ Make top 3 postable**, a row at the top of Suggested when there are two or more suggestions. One planner request (`.clips`) plans the best three (two when there are two) at once. With Claude Code, two more connectors run as lanes, so three plans run in parallel. Each clip is then applied in turn as its own run, with its own cap, its own undo step and kept first.
+- **✦ Make top 3 postable**, a row at the top of Suggested when there are two or more suggestions. Claude reads the take and picks up to that many moments before planning them. A moment can be a story made of beats from across the take, a showreel, or one stretch. The planner uses only each moment's parts and keeps their play order. Each clip has its own cap and undo step and is kept before its other decisions are applied.
 
 A suggestion is kept first, in the same undo step as everything the run applies.
 
@@ -2189,8 +2204,8 @@ A suggestion is kept first, in the same undo step as everything the run applies.
 
 **Claude does it all** (User, 2026-11-05; approved mockup "Claude does it all", frames A–D). In Claude mode (§6.6) a newly opened video runs the whole loop with no clicks:
 
-1. **Transcription and Find Clips**, which already run on drop. In Claude mode Find Clips also follows a paid transcription, when the AI itself is free.
-2. **Make top N postable**, started by itself when Find Clips ends with suggestions: N is `clips.autopilot.count` (at most the suggestions there are), and the runs share **one budget, the per-video cap** (`MakeItBudget`), instead of a cap each. It reuses the `.clips` request (with the clip style's effective tone, so "Never reword" sends "As I said it", and Find Clips' title and reason for each clip with the other clips' titles, so the series stays varied), the per-clip undo steps, the review and the cap logic above. The top three plan at once. Each clip's other decisions apply the moment its plan is ready, one at a time, while the others are still planned (ai.md §16.12). **Review** is available as soon as the first clip is ready. Later clips turn Ready in their own rows without changing the clip under review.
+1. **Transcription and moments.** Claude reads the transcript and picks the strongest moments for a series, even after a paid transcription if the AI send itself is free. When one story runs across the take, Claude starts with its strongest beats. Manual Find Clips is still available.
+2. **Make top N postable** starts when the moments are ready. `clips.autopilot.count` is the maximum, and the clips share one per-video budget. Each plan gets the moment's parts in play order and the clip style's effective tone. Claude Code and Codex plan at most three at once. A rate-limited clip shows "Waiting for Claude (rate limited) · retrying in 8 s" with its actual delay. If the retries run out, the clip shows Failed and the rest continue. Each plan is applied as soon as it is ready, one clip at a time. **Review** is available as soon as the first clip is ready. Later clips turn Ready in their own rows without changing the clip under review.
 3. **The run card (C)** replaces card A at the top of the Clips section: "✦ Claude is making 3 clips" with a small **Stop**, step lines ("✓ Transcribed 5:48", "✦ Finding clips…" while Find Clips runs, then "✓ Found the best moments · 7 · top 3 kept", "✓ Clip 1 “Most founders price wrong” ready · 0:41", "✦ Clip 2: rewording 2 phrases in your voice… · $0.18", "○ Clip 3 waits"), a thin `ai.tint` progress bar, and "Spent $0.42 of $2.00 · Next: wait, or Stop to keep what's done." Clip rows show a pill: Ready (`status.success`), Making… (`ai.tint`) or Waiting. The creator can keep editing and playing; their edits are their own undo steps while Claude waits. The look and its review row wait for the assembled series, with one look and amount and a per-clip Fix. If Stop or a planner abort ends the run first, the clips kept Ready choose their shared look the same way. The look joins each clip's existing undo step. Export stays visible but disabled while colour is pending: "Next: wait for the series colour before exporting."
 4. **The cap.** A step that needs more than is left stops the run at the cap with an inline row, "Needs about $0.40 more" and the priced primary **Continue · $0.40**, and "Continue approves exactly $0.40 more for voice or music on this video." The same block (the line, **Continue · $0.40** and the approval line) also sits in the Make it panel's footer while that run waits, under "Next: Continue, or Stop to keep what's done."; both press one action, `continueClaudeMode()`. Continue approves exactly that amount (rounded up to the cent) and the step goes on; Stop keeps the creator's words for it ("Kept your words … would pass this video's cap"). Nothing is ever spent past the cap plus what Continue approved. At $0 nothing is voiced or generated and nothing asks: rewrites read "Claude suggests …" with "Spend is $0 per video, so your words stay. Change voices it in Rewrite."
 5. **Done (D):** "✦ 3 clips ready", "Spent $0.61 of $2.00 · 4 phrases in your voice · music from the free library", the primary **Export all 3 · 16:9 + 9:16** and a ghost **Review** (the Make it postable job on the first clip, whose Top clips list reaches the others), "Next: Export. Each post text is copied beside its video.", and a dashed note, "Drop the next video: Claude starts on its own." After Stop the headline reads "✦ Stopped · 1 clip ready" and Export all takes the ready ones.
@@ -2214,7 +2229,7 @@ If you undo a clip's Make it postable step before the series finishes, Redo rest
 
 **Timeline.** On Mac the eight-lane timeline starts between 300 and 346 pt, capped at 40% of the work area. It leaves room for the 16:9 viewer where possible; in a shorter window, scroll the lanes, resize the pane, or use Maximize Timeline.
 
-- **Windows.** The row ✦ is Make it postable and Rewrite moves to the row's menu, under "✦ Make it postable · up to $x". The Suggested header shows "✦ Make top N postable" from one suggestion up. The clip bar shows the verb, titled with its cap, or "✦ Review" once the open clip's run has finished. The palette has "clip.makeIt" and "clips.makeTop". The run and the review are an inline job in the right column (`MakeItPanel`), with no dialog. A first or billed AI send asks in that panel. Windows renders zooms (motion cues, in the Mac's order: orient, look, censors, motion, overlays; a preview holds still with Windows' animation effects off) and music; the review's zoom row ("Zoom to 1.20×") has ▶ and Undo, and its music row ▶, Undo and Change. The cap prices the voice; a generated track uses only what the cap has left. Each clip exports in its own caption look: Make it records the style and overrides as the clip's pick, a style chosen with a clip open is that clip's own ("your pick"), and Fine tune edits the open clip's own look. Context-demo placements (screen recordings) render as on the Mac (§6.9): over their placement on the scope's edited clock, upright, in the Mac's order. Ctrl+Z restores everything except the post text, since Windows keeps post texts outside undo history; the review's Undo all restores the post text too. Claude mode runs on Windows (cards A–D, Settings › Clips, the status bar item). It differs from the Mac in three ways. Windows still asks how to transcribe a new video, and Claude takes over when the transcript arrives. Claude starts Find Clips by itself once per video. The cap covers voice only. The review's tone row and the Rewrite-as strip (§6.3.1) are built: the selection flyout, Ctrl+R, the clip rows' menus, the scope bar's Tone menu with "+ Save as my tone", and Settings › Clips › Your tones. Not built on Windows yet: Ask Claude's two Rewrite-as groups, which wait for Ask Claude (§6.8).
+- **Windows.** The row ✦ is Make it postable and Rewrite moves to the row's menu, under "✦ Make it postable · up to $x". The Suggested header shows "✦ Make top N postable" from one suggestion up. The clip bar shows the verb, titled with its cap, or "✦ Review" once the open clip's run has finished. The palette has "clip.makeIt" and "clips.makeTop". The run and the review are an inline job in the right column (`MakeItPanel`), with no dialog. A first or billed AI send asks inline: in Find Clips for moment selection, in Make it postable for planning. Windows renders zooms (motion cues, in the Mac's order: orient, look, censors, motion, overlays; a preview holds still with Windows' animation effects off) and music; the review's zoom row ("Zoom to 1.20×") has ▶ and Undo, and its music row ▶, Undo and Change. The cap prices the voice; a generated track uses only what the cap has left. Each clip exports in its own caption look: Make it records the style and overrides as the clip's pick, a style chosen with a clip open is that clip's own ("your pick"), and Fine tune edits the open clip's own look. Context-demo placements (screen recordings) render as on the Mac (§6.9): over their placement on the scope's edited clock, upright, in the Mac's order. Ctrl+Z restores everything except the post text, since Windows keeps post texts outside undo history; the review's Undo all restores the post text too. Claude mode runs on Windows (cards A–D, Settings › Clips, the status bar item). Windows still asks how to transcribe a new video. When the transcript arrives, Claude takes over and picks moments once per video. The cap covers voice only. The review's tone row and the Rewrite-as strip (§6.3.1) are built: the selection flyout, Ctrl+R, the clip rows' menus, the scope bar's Tone menu with "+ Save as my tone", and Settings › Clips › Your tones. Not built on Windows yet: Ask Claude's two Rewrite-as groups, which wait for Ask Claude (§6.8).
 
 #### 6.7.1 Claude sees the picture (approved 2026-11-07; part 1 built the parts, part 2 shows them)
 
@@ -2418,6 +2433,32 @@ Mac uses the same creative proposal card as §6.7 for each harness timeline, wit
 
 Keeping a timeline proposal applies its local edits without sending requests. On Mac, asset rows read **Proposed illustration** or **Proposed sound effect**; Windows shows the prompt or query inline. **Find sound · free**, **Place saved illustration** or **Generate illustration · up to $X** is a separate click beside **Dismiss**. If pricing or a key is missing, keep **Generate illustration** disabled and show **Illustration pricing isn't available.** or **Add a fal.ai key in Settings to generate an illustration.** While checking, show **Checking for a fal.ai key…**. A changed project disables the action with **The edit changed. Ask for a new timeline proposal.** See [harness.md](harness.md) for the proposal and music review contracts.
 
+### 6.11 Agent chat
+
+The macOS DEBUG scene audit captures `chat-frame-1` through `chat-frame-6`; the last frame shows Chat at 960 pt.
+
+**Open Chat.** ✦ Ask Claude in the selection bar, timeline range or clip row opens Chat and focuses the composer with the selection attached. **Find Clips** and **Make it postable** keep their existing flows. Opening or focusing an empty Chat doesn't create a thread or change the project.
+
+**Composer.** “Tell VoxClip what to make…” The row shows **Propose**, “Claude Code · on your plan” and “$2.00 left” when applicable. Return sends; while a turn is running, the field reads “Queue a follow-up…”, Return queues, and ⌘Return steers. **Stop** ends the turn at the next safe point without discarding changes already proposed.
+
+**Thread and preview.** The newest reply names what changed. Tool calls fold under “▸ 6 steps · 14 s”. Failed steps, questions and offers never fold. **Before | Proposed** compares the same viewer and **▶ Play** plays the proposed cut. The card, proposal bar, dashed lane ghosts and transcript underlines show the same pending turn. **Keep** accepts it; **Undo** takes it back. **✕** undoes a single change such as “Warm look”; the row stays struck through with **Redo**. A hand trim on a proposal or the open clip appears as “You trimmed part 3's end by 1.2 s · Trim part” under the reducer's undo name.
+
+**Offers.** “♪ Generate a track for 1:47 · $0.40 · $1.60 left”. The agent can't press it. A click opens the existing Music quote and spend ledger flow. If the cap is too low, show “$0.25 is left of this video's $2.00 cap. The free track stays.” and **Continue · $0.15**. The free track stays until the paid track arrives.
+
+**Export.** “Keep All and Export · 16:9 + 9:16”. The line underneath reads “Keeps the 2 pending turns, then exports what you hear.” A plan check runs before the button is enabled. The existing export self-check runs separately on each finished file. If a recording is missing, show “0010 is missing. Locate it to export parts 1 and 4. Your edits are all here.” and **Locate 0010…**.
+
+**Disabled controls.** Show the reason on the line under the control, not in a pop-up.
+
+| State | Copy |
+|---|---|
+| No connector | “Choose an AI in Settings › AI to chat. Start from a recording, the panels and Export work without one.” **Set Up Claude Code…** **Set Up Codex…** |
+| Agent too old | “Codex 0.164 can't use VoxClip's chat tools. Update Codex, or switch to Claude Code.” **Switch to Claude Code** |
+| No clip | **Tighten it to 60 s**. “Needs a clip. Make one first.” |
+| Only one spoken recording | **Make one clip from the best parts**. “Needs two spoken recordings. Add a recording to compare versions.” |
+| Posting requested in Chat | “I can't post for you. Export, then Share to X or LinkedIn… in the Export job opens X with the post text.” **Open the Export Job** |
+
+**VoiceOver.** Announce turn start, finish, Keep, Undo and new offers. For a proposal, announce its name, that it is pending and that Keep and Undo are available. For an offer, include the price and the remaining cap.
+
 ---
 
 ## 7. Home
@@ -2425,6 +2466,20 @@ Keeping a timeline proposal applies its local edits without sending requests. On
 **macOS v2 export state.** The Explorer’s Exports section (§3.4) owns the trailing 11 pt `exclamationmark.triangle` in `status.warning` for Edited since export and Export failed. Exported has no glyph; a target with no ledger record has no Exports row. Clip rows have no export warning glyph. Export state remains in help and VoiceOver, and failed exports retain Retry in the Exports context menu (and Retry export in the clip context menu).
 
 Home is the sidebar's first row, in the main window. It is never a separate window. While Home is selected the window title is "VoxClip" (macOS) and the open project, if any, keeps its sidebar section (rows only, no action footer).
+
+### Start screen: From Take to Clip
+
+On macOS and Windows, when no project is open and no card import is staged, Home says “Drop a video. Get a postable clip.” and “Claude chooses the format. You keep control of the cut.” Open Project… and the primary Import Video… (⌘O on Mac, Ctrl+O on Windows) sit beside the heading. On Windows, the secondary Import folder… action sits with them. While an import runs, the actions stay visible but disabled below “Importing video…” and Cancel. On Windows this row covers reading the source and saving the new project.
+
+A fictional desk interview appears as a full 16:9 take beside a postable 9:16 clip from the same take. The source shows a crop guide, “Drop your video here,” and “Drop a video or folder” followed by the supported formats: “MOV, MP4, M4V” on Mac, “MP4, MOV, M4V, MKV, WEBM” on Windows. The clip shows a face-following crop, bold captions and the selected Story format alongside Showreel and Single stretch. On Windows, the result panel can grow beyond the source image's height to fit larger text. At narrower widths the cards stack in the same order.
+
+The next row says “Claude does it all” and “In Claude mode, Claude picks the structure and makes the first cut. Review it before you post.” It says “Connect to enable” until the selected connector is ready, then “Connected.” On Windows, returning to Home rereads the cached status without probing the connector. The AI setup or sign-in row below the tools gives the action, with or without recent projects. The six editor tools stay visible and say why they are unavailable, including Timeline agent chat marked “Coming · not available yet.” Media and edits stay on this Mac or PC.
+
+Recent projects counts the recent-project list as “N projects on this Mac” or “N projects on this PC” (“On this Mac” or “On this PC” when empty). It shows up to four tiles after filtering by title and sorting, most recently opened first by default. On Windows, the matches and order update as project titles load. While “Importing video…” is shown, the tiles stay visible but cannot open a project, including through Open and Locate…. Other Home states keep the full matching list, and the Explorer is not capped to four. If there are no recent projects, the start screen says “No recent projects yet” and “Projects you make or open will appear here.” An Open Project… button is also available in this row.
+
+A video or folder can still be dropped anywhere in the window. Drag-over highlights the source card and shows “Drop your source video” and “Import the take” followed by the supported formats. It scrolls the card into view. On Windows, while a video import is running, drag-over rejects the drop and the progress row says “Importing video… Wait or cancel before dropping another video or folder.” Cancel stays visible, and the extra message clears when the drag ends. Folder selection opens “Pick recordings” in Home with Copy and open, Open in place, and Cancel. No recordings are imported until a selection is confirmed. The whole-window overlay still applies in the editor and other Home states.
+
+### Other Home layouts
 
 ```text
 ┌ sidebar ──────────────┐  VoxClip                                                        (⌕ Search projects)
@@ -2446,7 +2501,7 @@ Home is the sidebar's first row, in the main window. It is never a separate wind
 - **Windows:** an `AutoSuggestBox` "Search projects" on the trailing side of the "Recent projects" header row.
 - It filters by title. With no results: "No projects match “{query}”."
 
-**Drop bar** (shown once any project exists).
+**Drop bar** (when a project is open or a card import is staged).
 
 - **Box:** 64 high, on `bg.sunken`, with a 1.5 px dashed `line.strong` border (6 on, 4 off; 3.49:1 dark, 3.12:1 light). Radius 14 (macOS) or 10 (Windows).
 - **Contents:** an import glyph, then "Drop a talking-head video, or", then **Import Video…** and **Open Project…**.
@@ -2454,7 +2509,7 @@ Home is the sidebar's first row, in the main window. It is never a separate wind
   - **Open Project…** is macOS `.bordered` large, or a standard Windows button.
   - On the trailing side, in 11 or 12 `text.secondary`: a lock glyph and "MOV, MP4, M4V · stays on this Mac" (Windows: "MP4, MOV, M4V, MKV, WEBM · stays on this PC").
 
-**Whole-window drop target.**
+**Whole-window drop target** (except for the Mac start screen's inset above).
 
 - Dragging a file over the window anywhere, Home or editor, shows an `overlay.drop` fill with a 2 px dashed `overlay.dropBorder` border, radius 14, inset 12. Inside: a download glyph, "Drop to transcribe" (17/600 or 20/28), and a line in `text.secondary`:
   - macOS: "One video at a time · MOV, MP4, M4V";
@@ -2462,13 +2517,13 @@ Home is the sidebar's first row, in the main window. It is never a separate wind
 - With a project open, the line reads "{project} is saved first."
 - Unsupported types show "VoxClip can't open {ext} files on {Mac/PC} yet…" (§13) on drop.
 
-**First run (empty library).** The drop bar becomes a 212-high hero (232 on Windows), dashed the same way, holding:
+**Windows first run (empty library).** The drop bar becomes a 232-high hero, dashed the same way, holding:
 
 - a glyph;
-- "Drop a talking-head video" (22 Title1, or Windows 20/28 semibold);
+- "Drop a talking-head video" (20/28 semibold);
 - "VoxClip transcribes it so you can cut by words, make clips and add captions." in `text.secondary`;
 - **Import Video…** and **Open Project…**;
-- the footnote "🔒 {types} · Media and edits stay on this {Mac/PC}.".
+- the footnote "🔒 {types} · Media and edits stay on this PC.".
 
 There is no Recent header and no grid.
 
@@ -2542,7 +2597,23 @@ When ranking finds retakes, name the recordings that look like versions of the s
 
 ## 8. Export and share
 
-macOS: Export is a job in the right panel, below the existing reframed viewer (v3 f14). The header reads **Export · Clip 1** (or the captured full-edit/batch target) and keeps the panel switcher. The title-row **Export Video…** / **Export Clip…**, File > Export… (⌘E) and Explorer Export/Retry open that job with their requested target. There is no Export window or sheet. Windows retains its `ContentDialog` until its inline-actions lane migrates it. Existing export capability reasons still apply: keep at least one word, resolve missing/unreadable video, and leave demo projects before exporting.
+macOS: Export is a job in the right panel, below the existing reframed viewer (v3 f14). The header reads **Export · Clip 1** (or the captured full-edit/batch target) and keeps the panel switcher. The title-row **Export Video…** / **Export Clip…**, File > Export… (⌘E) and Explorer Export/Retry open that job with their requested target. There is no Export window or sheet. Windows also uses an [inline Export job](windows-v2-workflows.md). Existing export capability reasons still apply: keep at least one word, resolve missing/unreadable video, and leave demo projects before exporting.
+
+With pending agent turns, the Export button and the toolbar/menu action read **Keep All and Export · 16:9 + 9:16** (using the actual output aspects). The job says “Keeps the 2 pending turns, then exports what you hear.” For one: “Keeps the pending turn, then exports what you hear.” The action keeps all pending turns in one undo step, then starts the usual export. Cancelling or failing the render does not undo Keep All.
+
+Before keeping, the job checks the selected clips and output aspects. Notes do not block. A blocker disables the render and shows its reason and fix inline, such as **Centre captions**. For missing media: “0010 is missing. Locate it to export parts 1 and 4. Your edits are all here.” **Locate 0010…** opens the existing locate flow.
+
+On Mac, **Centre captions** resets the position used at the output size. This includes an aspect-specific position when **Original** has that aspect.
+
+For Mac projects with an agent thread, export checks only the companion footage used by the target's render plan. Export checks and rendering look for that footage in the same places, including beside the project file. A same-named replacement must match the original recording's content, or export asks you to locate it.
+
+Export only asks for missing spoken recordings that the selected output actually uses. A recording cut entirely from Full Take does not block that export.
+
+A conflicting pending change blocks Mac export with “A pending change conflicts with a later edit. Undo the later edit, then export again.” It does not show a resolution button while the chat UI is unavailable.
+
+Claude mode's **Export all** also reads **Keep All and Export** with pending turns. It shows export blockers inline and only copies the first post text after the export starts.
+
+When posting to VoxConvo is enabled, the Mac export button reads **Keep All, Export & post · 16:9** (with the selected aspect) if turns are pending, or **Export & post** otherwise.
 
 Setup uses the Captions job's flat spacing, 16 pt inset, 24 pt property rows, 12 pt labels, 11 pt metadata and hairlines. Settings scroll; the footer stays visible.
 
@@ -2664,6 +2735,8 @@ On Windows avoid **Ctrl+Alt+letter** (AltGr on many layouts types characters). U
 **Mac timeline EXPORTS (V11b).** The bottom panel has TIMELINE and EXPORTS tabs. EXPORTS reuses the Explorer's `ExportsListModel`, 40 pt two-line rows, metadata and actions (Show in Finder, Open, Export again, Retry). Empty copy: “No exports yet. Export a clip or the full edit to see it here.” Selecting EXPORTS hides the timeline transport; Hide Timeline still works. It adds no sheet.
 
 ### 11.2 Map
+
+Mac Chat shortcuts are in **View › Chat**. **⌘L** focuses the composer and attaches selected words; **⇧⌘M** opens the inline mode menu; **⌃⌘C** toggles the Chat column; **⌥J** and **⌥K** move to the previous or next proposal change.
 
 On Mac, **⌥⌘0** chooses All Recordings in the transcript and **⌥⌘1–6** choose recordings in clock order. These keys are separate from **⌘1** and **⌘2**, which switch to Home and Full Take.
 
@@ -2957,7 +3030,7 @@ Voice: short, factual, calm, always reassuring about the media. No exclamation m
 `shared/design/tokens.json` (format `voxclip-tokens/1`) is the only source of colours, type, spacing, radii, strokes, motion and fixed sizes. `tools/design` generates:
 
 - `apps/macos/Sources/VoxClip/Design/Tokens.swift`: `extension Color { static let vcTextPrimary = Color(nsColor: NSColor(name: "vcTextPrimary") { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light }) }`, plus `CGFloat` constants and `Font` helpers. A colour with an `increaseContrast` extension also matches the `accessibilityHighContrast` appearances and draws that value under Increase Contrast (`DesignValues.nsColor` reads tokens.json the same way). Typography helpers use the system font (`SF Mono` means its monospaced design); `fontFiles` adds file-URL loaders for the bundled DM Sans and Geist Mono, which only rendered video uses. `system:` values map to the named `NSColor`.
-- `apps/windows/src/VoxClip.App/Themes/Tokens.xaml`: a `ResourceDictionary` with `ThemeDictionaries` keyed `Default` (dark), `Light` and `HighContrast` (from `windowsHighContrast`), `SolidColorBrush` per colour token named `Vc<Group><Name>Brush`, `x:Double` and `Thickness`/`CornerRadius` resources for dimensions. A dimension's `$value` is the macOS value; its `windows` extension replaces it here, for example the transcript gutter (80 on macOS, 76 on Windows).
+- `apps/windows/src/VoxClip.WinUI/Themes/Tokens.xaml`: a `ResourceDictionary` with `ThemeDictionaries` keyed `Default` (dark), `Light` and `HighContrast` (from `windowsHighContrast`), `SolidColorBrush` per colour token named `Vc<Group><Name>Brush`, `x:Double` and `Thickness`/`CornerRadius` resources for dimensions. A dimension's `$value` is the macOS value; its `windows` extension replaces it here, for example the transcript gutter (80 on macOS, 76 on Windows).
 - `apps/macos/Resources/Assets.xcassets/AccentColor.colorset`: `accent.default` (marked `macosAsset`), light for Any and dark for Dark, compiled by `bundle.sh`. The generator owns the catalog: `check` fails on any file there it does not produce.
 
 Naming: token path `color.text.primary` → Swift `vcTextPrimary`, XAML `VcTextPrimaryBrush`. Generated files carry `GENERATED from shared/design/tokens.json - do not edit`. CI regenerates and fails on drift.

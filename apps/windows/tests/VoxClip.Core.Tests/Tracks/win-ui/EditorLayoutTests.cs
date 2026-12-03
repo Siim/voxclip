@@ -22,7 +22,7 @@ public sealed class EditorLayoutTests
             Assert.Equal(9.0 / 16, viewer.Height / viewer.Width, 8);
         }
         Assert.Contains(aspect, EditorLayout.Frames);
-        var root = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.App");
+        var root = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.WinUI");
         var page = File.ReadAllText(Path.Combine(root, "Pages/EditorPage.Integration.cs"));
         var pane = File.ReadAllText(Path.Combine(root, "Controls/PreviewPane.cs"));
         Assert.Contains("PreviewPane.Children.Remove(PreviewStage)", page);
@@ -54,7 +54,7 @@ public sealed class EditorLayoutTests
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
         System.Xml.Linq.XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var row = System.Xml.Linq.XDocument.Load(Path.Combine(root, "apps/windows/src/VoxClip.App/Pages/EditorPage.xaml")).Descendants()
+        var row = System.Xml.Linq.XDocument.Load(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.xaml")).Descendants()
             .Single(element => (string?)element.Attribute(xaml + "Name") == "TransportRow");
         var children = row.Elements().ToArray();
         Assert.Equal(2, children.Length);
@@ -77,8 +77,8 @@ public sealed class EditorLayoutTests
     public void FitProbeRetainsBothBoundsAndAllRequiredWidthsAndStates()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var page = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Pages/EditorPage.NativeProbe.cs"));
-        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Pages/EditorPage.FitProbe.cs"));
+        var page = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.NativeProbe.cs"));
+        var probe = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.FitProbe.cs"));
         Assert.Contains("(1280, 800, 404", page);
         Assert.Contains("(1440, 900, 300", page);
         Assert.Contains("(1440, 900, 560", page);
@@ -101,7 +101,7 @@ public sealed class EditorLayoutTests
     public void RewriteAndViewerToggleShareTheForcedShowRoute()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
-        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.App/Pages/EditorPage.xaml.cs"));
+        var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.xaml.cs"));
         var opening = source[source.IndexOf("private async Task OpenRewriteAsync", StringComparison.Ordinal)..source.IndexOf("private void CutSelectionClicked", StringComparison.Ordinal)];
         Assert.Contains("SetViewerVisible(true)", opening);
         Assert.DoesNotContain("ShowViewer(true)", opening);

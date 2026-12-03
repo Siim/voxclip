@@ -205,7 +205,7 @@ public sealed class OnnxFrameFacesTests
         foreach (var notice in new[] { "NOTICE.txt", "LICENSE-YuNet.txt", "LICENSE-Apache-2.0.txt" })
             Assert.True(File.Exists(Path.Combine(directory, notice)), notice);
         var repository = Path.GetDirectoryName(FixtureLoader.SharedRoot)!;
-        foreach (var project in new[] { "VoxClip.App/VoxClip.App.csproj", "VoxClip.Cli/VoxClip.Cli.csproj" })
+        foreach (var project in new[] { "VoxClip.WinUI/VoxClip.App.csproj", "VoxClip.Cli/VoxClip.Cli.csproj" })
         {
             var items = XDocument.Load(Path.Combine(repository, "apps", "windows", "src", project)).Descendants("Content")
                 .Where(item => (string?)item.Attribute("Include") == @"$(MSBuildThisFileDirectory)..\..\models\frames\*").ToArray();
