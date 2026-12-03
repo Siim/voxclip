@@ -1833,7 +1833,7 @@ Version 2 of the plan (planner v2, 2026-11-05) answers the first live evaluation
 - `speed` (v2): `{rate, reason}` or absent; `rate` is 0.75–1.5 and never 1. It renders through the clip controls, pitch kept (design.md §6.9).
 - `musicTrackId` chooses a saved project track. Otherwise `music` offers up to three `{title, mood, prompt, reason, underVoiceDb}` briefs, with `musicPick` indexing the choice. Prefer a saved track, then a free library match, then generated music within the cap. A showreel must choose music.
 - `effects`: timed entries using the canonical clip-plan effect vocabulary, including `motionTemplate` with `template` and `bRoll`, `screenshot` and `videoStack` with `footage: {sourceKey, start}`.
-  Give the hook a title of at most six words that names the challenge or stakes, and give every key numerical claim a number graphic (a top title until counters have face-safe placement).
+  Give the hook a title of at most six words that names the challenge or stakes. Give every key numerical claim a counter and leave its position unset for face-safe placement.
   On the rendered timeline, the validator keeps titles at least 15 seconds apart, keeping the earlier title, and drops counters that overlap a kept title.
 - `zooms`: `{word, untilWord, scale, reason}`, a punch-in from the start of `word` to the end of `untilWord`.
 - `score` 1–10, `verdict` `postFirst`, `post`, `casualPost` or `holdBack`, and `scoreReason`.
@@ -2237,6 +2237,9 @@ effect id) for the preview and the export alike, so the preview is the export.
 - **Harness motion templates.** A `motionTemplate` clip effect carries a title card, kinetic caption, logo wordmark,
   or counter from the [shared template schema](../../shared/schemas/motion-template.schema.json). It renders in frame
   space after grading and zoom, under normal captions, and uses progress through its anchored source interval.
+  A counter, kinetic caption or logo wordmark accepts `template.position` (`top`, `center`, `bottom`). Without it,
+  the compositor moves the graphic above the nearby face measured in `frames/analysis-v3.json`, using the actual crop,
+  or uses `top` when no face is available. A counter uses the title’s text size.
   It has no audio, asset reference or paid action. See [harness parameters](../harness.md#motion-templates).
 - **Tracking.** After the answer, a tracked censor is traced through its range (`ClipEffectVision.track`): every 0.25 s
   it detects faces (each grown by 25 %) or the salient object, picks the one nearest the previous rect (a frame with

@@ -126,6 +126,8 @@ Add a `motionTemplate` to `effects` with a `template` object, for example:
 | `logoSting` | `text`, up to 24 characters | A wordmark that pops in and settles. Use brand lettering, not a logo file or URL. |
 | `counter` | `from` and `to`, integers from −999999 to 999999 | A number counts up or down and holds briefly on the final value. |
 
+A `kineticCaption`, `logoSting` or `counter` can set `position` to `top`, `center` or `bottom`. Leave it out to place the graphic above the measured face in the clip’s crop, or at the top when there is no face data. Counters use title-sized text.
+
 Text must be a single nonempty line with no leading or trailing whitespace. The template starts and ends with the selected words, not the file's start or the render clock. VoxClip draws it locally in the same compositor for preview and export. Templates can't fetch assets, invoke providers, or authorize a charge. Keeping a template uses the same Keep/Undo review as other edits.
 
 ## Review in VoxClip on Mac or Windows
