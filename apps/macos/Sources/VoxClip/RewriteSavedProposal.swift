@@ -130,6 +130,24 @@ enum RewriteSavedProposalStore {
             .appendingPathComponent(VoiceLabFingerprint.bytes(Data(scope.utf8)) + (draft ? draftSuffix : ".json"))
     }
 
+    static func draftScopes(paidRoot: URL, projectId: String) -> [String] {
+        guard let folder = url(paidRoot: paidRoot, projectId: projectId, scope: "full", draft: true)?.deletingLastPathComponent(),
+              let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey],
+                                                                      options: [.skipsHiddenFiles]) else { return [] }
+        return files.compactMap { file in
+            guard file.pathExtension == String(draftSuffix.dropFirst()),
+                  (try? file.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true,
+                  let saved = load(file), saved.projectId == projectId, !saved.changes.isEmpty,
+                  url(paidRoot: paidRoot, projectId: projectId, scope: saved.scope, draft: true)?.lastPathComponent == file.lastPathComponent
+            else { return nil }
+            return saved.scope
+        }.sorted()
+    }
+
+    static func forgetDraft(paidRoot: URL, projectId: String, scope: String) {
+        remove(url(paidRoot: paidRoot, projectId: projectId, scope: scope, draft: true))
+    }
+
     /// The record at `url`; one of another schema, unreadable or older than its lifetime is removed and nil.
     static func load(_ url: URL?, now: Date = Date()) -> RewriteSavedProposal? {
         guard let url, let data = try? Data(contentsOf: url) else { return nil }
@@ -272,7 +290,8 @@ extension RewriteSession {
     }
 
     func forgetDraft() {
-        RewriteSavedProposalStore.remove(draftProposalURL)
+        RewriteSavedProposalStore.forgetDraft(paidRoot: editor.app.locations.root.appendingPathComponent("VoiceLab", isDirectory: true),
+                                              projectId: project.id, scope: savedProposalScope)
         setAsideDraft = nil
         draftProposalData = nil
     }

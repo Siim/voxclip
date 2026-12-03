@@ -624,6 +624,7 @@ private final class WorkThreads: Sendable {
         #expect(editor.project.edits.corrections == ["w25": "Word25"] && editor.cutWordIDs == ["w10"])
         #expect(editor.undoSteps == 1 && undo.undoActionName == "Rewrite clip 1")
         #expect(editor.announcements.last == "Left Claude's new words out. Bring them back from Rewrite on clip 1.")
+        #expect(editor.unappliedRewriteNotices.map(\.scope) == [.clip("c1")])
 
         let reopened = try await rewrite(editor, scope: .clip("c1"))
         let restored = try #require(proposal(reopened))
@@ -670,6 +671,96 @@ private final class WorkThreads: Sendable {
         step(undo) { apply.perform() }
         #expect(editor.cutWordIDs.contains("w10"))
         #expect(!session.isOpen && editor.openRewrite == nil && editor.announcements.last == "Applied 1 change")
+        #expect(editor.unappliedRewriteNotices.isEmpty && editor.bringBackRewriteMenuItem(for: .clip("c1")) == nil)
+    }
+
+    @Test(arguments: ["Close", "Escape", "Menu"]) func bringingBackAnUnappliedRewriteRestoresItWithoutSending(action: String) async throws {
+        let stub = claudeMixedProposalStub()
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, _) = try editor(app)
+        defer { editor.close() }
+        let scope = RewriteScope.clip("c1")
+        let session = try await rewrite(editor)
+        let original = try #require(proposal(session))
+        #expect(editor.unappliedRewriteNotices.isEmpty && editor.bringBackRewriteMenuItem(for: scope) == nil)
+        if action == "Escape" { session.task.pressEscape() }
+        else { session.task.close.perform() }
+
+        let notice = editor.unappliedRewriteNotices.first
+        let menu = editor.bringBackRewriteMenuItem(for: scope)
+        #expect(editor.unappliedRewriteNotices.map(\.scope) == [scope])
+        #expect(notice?.text == "Claude's rewrite of clip 1 wasn't applied.")
+        #expect(notice?.bringBack.title == "Bring back" && notice?.discard.title == "Discard")
+        #expect(menu?.title == "Bring back Claude's last rewrite (not applied)")
+        #expect(editor.bringBackRewriteMenuItem(for: .clip("c2")) == nil)
+        if let notice {
+            editor.announceUnappliedRewrite(notice)
+            editor.announceUnappliedRewrite(notice)
+        }
+        #expect(editor.announcements.filter { $0 == "Claude's rewrite of clip 1 wasn't applied." }.count == 1)
+
+        (action == "Menu" ? menu : notice?.bringBack)?.perform()
+        await editor.rewriteOpenTask?.value
+        let reopened = editor.openRewrite
+        #expect(reopened?.rewriteScope == scope)
+        #expect(reopened.flatMap(proposal) == original)
+        #expect(await stub.requests.count == 1)
+        #expect(editor.unappliedRewriteNotices.isEmpty && editor.bringBackRewriteMenuItem(for: scope) == nil)
+    }
+
+    @Test(arguments: [false, true]) func discardingAnUnappliedRewriteSendsAgainButKeepsPaidAudio(paid: Bool) async throws {
+        let stub = claudeMixedProposalStub()
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, _) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        var paidFile: URL?
+        if paid {
+            let paidRoot = app.locations.root.appendingPathComponent("VoiceLab", isDirectory: true)
+            let asset = try VoiceLabAssetStore.write(pcm16: Data(repeating: 0, count: 48_000), sampleRate: 24_000,
+                projectId: editor.project.id, assetId: "fixture-paid-take", paidRoot: paidRoot, createdAt: Date())
+            paidFile = paidRoot.appendingPathComponent(asset.file)
+            var record = try #require(RewriteSavedProposalStore.load(session.draftProposalURL))
+            record.patchTakes = 1
+            record.patchUSD = 0.04
+            record.patchRequests = [asset.file]
+            try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(record), to: try #require(session.savedProposalURL))
+        }
+        session.task.close.perform()
+        let paidAudio = try paidFile.map { try Data(contentsOf: $0) }
+        let notice = editor.unappliedRewriteNotices.first
+        #expect(notice?.discard.title == "Discard")
+        notice?.discard.perform()
+        #expect(editor.unappliedRewriteNotices.isEmpty)
+        #expect(editor.bringBackRewriteMenuItem(for: .clip("c1")) == nil)
+        #expect(RewriteSavedProposalStore.load(session.draftProposalURL) == nil)
+        #expect(RewriteSavedProposalStore.load(session.savedProposalURL) == nil)
+        if let paidFile { #expect(try Data(contentsOf: paidFile) == paidAudio) }
+        _ = try await rewrite(editor)
+        #expect(await stub.requests.count == 2)
+    }
+
+    @Test(arguments: [RewriteScope.clip("c1"), .fullTake, .selection(20...39)])
+    func reopeningTheProjectShowsTheUnappliedRewrite(scope: RewriteScope) async throws {
+        let stub = claudeMixedProposalStub()
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, _) = try editor(app, tab: scope == .fullTake ? nil : "c1")
+        let session = try await rewrite(editor, scope: scope)
+        #expect(proposal(session) != nil)
+        let project = editor.project
+        editor.close()
+
+        let reopened = EditorModel(document: VoxClipDocument(project: project), app: app, preview: DemoPreviewEngine())
+        defer { reopened.close() }
+        let label = switch scope {
+        case .clip: "clip 1"
+        case .fullTake: "the full take"
+        case .selection: "these words"
+        }
+        #expect(reopened.unappliedRewriteNotices.map(\.scope) == [scope])
+        #expect(reopened.unappliedRewriteNotices.map(\.text) == ["Claude's rewrite of \(label) wasn't applied."])
+        #expect(reopened.openRewrite == nil)
+        #expect(await stub.requests.count == 1)
     }
 
     @Test func applyingFreeChangesKeepsAnIndividuallyKeptVoiceChangeInTheDraft() async throws {

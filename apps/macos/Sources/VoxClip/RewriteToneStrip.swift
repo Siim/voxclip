@@ -204,8 +204,10 @@ import VoxClipCore
 
     var body: some View {
         let reason = model.storyRewriteReason(for: scope)
+        let recoveryScope = scope ?? model.activeClip.map { RewriteScope.clip($0.id) }
+        let recovery = recoveryScope.flatMap { model.bringBackRewriteMenuItem(for: $0) }
         Menu {
-            RewriteAsMenuItems(model: model, place: place) { item in
+            RewriteAsMenuItems(model: model, place: place, recovery: recovery, tonesEnabled: reason == nil && model.capabilities.ai && model.capabilities.edit) { item in
                 if let choose { choose(item) } else { model.rewriteAs(item, scope: scope) }
             }
         } label: {
@@ -216,7 +218,7 @@ import VoxClipCore
             }
         }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-        .disabled(reason != nil || !model.capabilities.ai || !model.capabilities.edit)
+        .disabled(!model.capabilities.edit || (recovery == nil && (reason != nil || !model.capabilities.ai)))
         .help(reason ?? "Rewrite as: the words in a tone, at once. Your default is first.")
         .accessibilityHint(reason ?? "")
         .accessibilityLabel(label)
@@ -239,12 +241,20 @@ import VoxClipCore
 @MainActor struct RewriteAsMenuItems: View {
     let model: EditorModel
     let place: String
+    var recovery: PanelAction?
+    var tonesEnabled = true
     let choose: (RewriteStripItem) -> Void
     var body: some View {
+        if let recovery {
+            Button(recovery.title, action: recovery.perform)
+                .disabled(!model.capabilities.edit)
+                .accessibilityIdentifier("voxclip.\(place).menu.\(recovery.id)")
+        }
         ForEach(model.rewriteStripItems) { item in
             Button { choose(item) } label: {
                 Text(item.isDefault ? item.title + " · your default" : item.title) + Text("  " + item.detail).foregroundStyle(.secondary)
             }
+            .disabled(!tonesEnabled)
             .accessibilityIdentifier("voxclip.\(place).menu.\(item.id)")
         }
     }

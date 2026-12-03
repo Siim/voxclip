@@ -288,6 +288,7 @@ struct RewriteChange: Equatable, Sendable {
     }
     @ObservationIgnored private(set) var setAside: SetAside?
     @ObservationIgnored var setAsideDraft: RewriteSavedProposal?
+    @ObservationIgnored var restoringDraftScope: String?
     @ObservationIgnored var draftInstruction: String?
     /// The transcript proposal this session made from the reply (`EditorModel.proposal`), which its change list reviews.
     @ObservationIgnored private(set) var proposalID: UUID?
@@ -749,14 +750,16 @@ struct RewriteChange: Equatable, Sendable {
     /// its changes, inclusions and kept wordings as they were, with no AI call and nothing paid. Its whole clip comes back
     /// on the card (`restoreWholeClip`), and its patch takes when Make Takes adopts them from the journal. False when
     /// nothing was saved for these inputs.
-    @discardableResult func restoreSavedProposal() -> Bool {
+    @discardableResult func restoreSavedProposal(draftScope: String? = nil) -> Bool {
         guard isOpen, !hasRun, let inputs = savedProposalInputs else { return false }
-        if let saved = RewriteSavedProposalStore.load(savedProposalURL),
+        let draftKey = draftScope ?? savedProposalScope
+        if draftKey == savedProposalScope, let saved = RewriteSavedProposalStore.load(savedProposalURL),
            saved.projectId == project.id, saved.scope == savedProposalScope, saved.inputs == inputs,
            !saved.changes.isEmpty || saved.wholeClip != nil, restore(saved, paid: true) { return true }
-        guard let draft = RewriteSavedProposalStore.load(draftProposalURL),
-              draft.projectId == project.id, draft.scope == savedProposalScope, !draft.changes.isEmpty else { return false }
-        if draft.inputs == inputs { return restore(draft, paid: false) }
+        let draftURL = RewriteSavedProposalStore.url(paidRoot: editor.rewritePaidRoot, projectId: project.id, scope: draftKey, draft: true)
+        guard let draft = RewriteSavedProposalStore.load(draftURL),
+              draft.projectId == project.id, draft.scope == draftKey, !draft.changes.isEmpty else { return false }
+        if draftKey == savedProposalScope, draft.inputs == inputs { return restore(draft, paid: false) }
         setAsideDraft = draft
         showChanged()
         return true
