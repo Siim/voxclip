@@ -1037,15 +1037,24 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
     /// Review. VoxClip quits there; reopened with the same voice chosen, the card is a stop whose Try Again costs only the
     /// parts' word checks. It adopts the paid take from the journal (no synthesis), re-imports the paid lip sync (it may not
     /// pay), and reaches Review again with every dollar from before still counted.
-    @Test func aRelaunchOffersThePaidWholeClipBackForItsWordChecks() async throws {
+    @Test(arguments: [false, true]) func aRelaunchOffersThePaidWholeClipBackForItsWordChecks(discardDraft: Bool) async throws {
         let (fixture, script, spent) = try await paidWholeClipThenQuit()
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let relaunched = try await self.fixture(indices: [10], root: fixture.root, projectID: fixture.source.id)
         let (reopened, again) = session(relaunched)
         defer { reopened.close() }
+        if discardDraft {
+            reopened.rewrite = nil
+            reopened.refreshSavedRewriteDrafts()
+            let notice = try #require(reopened.unappliedRewriteNotices.first)
+            notice.discard.perform()
+            #expect(reopened.unappliedRewriteNotices.isEmpty)
+            reopened.rewrite = again
+        }
         again.takePlan = nil
         again.start()
-        try #require(again.ownProposal != nil && again.wholeClip?.restoredVoiceKey != nil, "the proposal and its whole clip are back")
+        try #require(again.wholeClip?.restoredVoiceKey != nil, "the paid whole clip is back")
+        #expect((again.ownProposal == nil) == discardDraft)
         var restoredMayPay: [Bool] = []
         var adopted: [Int?] = []
         let back = try wholeClipRelaunchRevoice(relaunched, again, script: script, restoring: true, voiceRecord: relaunched.record.id,
@@ -1303,6 +1312,25 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
     /// lip sync again. Now the Undo is the card's own: it is back on Review, its paid work unused again (closing asks) and
     /// saved again; Redo puts it back in and the record goes. The close keeps the journal entries the project as it closes
     /// doesn't use, so after the relaunch Try Again puts the voice back for its word check and re-imports the lip sync.
+    @Test func undoingAClosedWholeClipFinishReopensItsReview() async throws {
+        let (fixture, editor, rewrite, whole, _, undoManager) = try await wholeClipAtReview()
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        undoManager.beginUndoGrouping()
+        await rewrite.useWholeClip().value
+        undoManager.endUndoGrouping()
+        try #require(whole.phase == .used && !editor.project.voiceLab.segments.isEmpty)
+        try #require(editor.closeRewrite())
+
+        undoManager.undo()
+        #expect(editor.project.voiceLab.segments.isEmpty)
+        #expect(editor.openRewrite?.wholeClip === whole && whole.phase == .review)
+        #expect(editor.openRewrite?.asksBeforeClosing == true)
+
+        undoManager.redo()
+        #expect(editor.openRewrite == nil && !editor.project.voiceLab.segments.isEmpty)
+        #expect(editor.unappliedRewriteNotices.isEmpty)
+    }
+
     @Test func anUndoneWholeClipComesBackAfterARelaunchForItsWordCheck() async throws {
         let (fixture, editor, rewrite, whole, script, undoManager) = try await wholeClipAtReview()
         let root = fixture.root
@@ -1369,7 +1397,7 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         let (reopened, again) = session(relaunched)
         defer { reopened.close() }
         again.takePlan = nil
-        #expect(RewriteSavedProposalStore.load(again.savedProposalURL) == nil, "Use removed the record: nothing is offered back")
+        #expect(RewriteSavedProposalStore.load(again.savedProposalURL)?.wholeClip != nil, "Undo saved the restored whole-clip review")
         // The same whole clip asked for again: the AI's same changes, then Revoice Whole Clip.
         again.receive(hunks([10]).map { RewriteChange(hunk: $0) })
         again.finishRun(seconds: 1)
@@ -2484,6 +2512,113 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         return session
     }
 
+    @Test func partialUseAnnouncementKeepsTheAppliedCutsAndFixes() {
+        #expect(VoiceRewriteFeedback.partialUseAnnouncement(used: 1, cuts: 2, fixes: 1, remaining: 1)
+            == "Used 1. Applied 2 cuts and 1 fix. Bring back the other phrase from the transcript.")
+        #expect(VoiceRewriteFeedback.partialUseAnnouncement(used: 2, cuts: 0, fixes: 3, remaining: 2)
+            == "Used 2. Applied 3 fixes. Bring back the other 2 from the transcript.")
+        #expect(VoiceRewriteFeedback.partialUseAnnouncement(used: 1, cuts: 0, fixes: 0, remaining: 1)
+            == "Used 1. Bring back the other phrase from the transcript.")
+    }
+
+    @Test(arguments: [1, 2]) func partialUseClosesAndBringsBackTheRemainingPaidPhrases(remaining: Int) async throws {
+        let fixture = try await fixture(indices: remaining == 1 ? [3, 10] : [3, 10, 17])
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let script = draftScript()
+        let scope = RewriteScope.clip("c1")
+        let (editor, session) = try await productionSession(fixture, scope: scope, script: script) { project in
+            project.edits.clips = [ClipRange(id: "c1", startWordId: "w0", endWordId: "w19")]
+            project.transcript?.words[3].text = "third"
+            project.transcript?.words[10].text = "tenth"
+            if remaining == 2 { project.transcript?.words[17].text = "seventeenth" }
+        }
+        defer { editor.close() }
+        let plan = try await makeTakes(session)
+        try #require(plan.phrases.count == remaining + 1)
+        let unused = Array(plan.phrases.dropFirst())
+        let requests = try unused.map { phrase in
+            try #require(phrase.takes.first?.row.receipt).requestID.uuidString.lowercased()
+        }.sorted()
+        for phrase in unused { plan.leaveOut(phrase: phrase.id) }
+        _ = plan.chooseVideo(.source, phrase: plan.phrases[0].id)
+        session.showProposal()
+        let use = try #require(session.task.footer.primary)
+        try #require(use.id == "useTakes")
+        use.perform()
+        await session.takesTask?.value
+
+        #expect(editor.openRewrite == nil && editor.project.voiceLab.segments.count == 1)
+        let notice = try #require(editor.unappliedRewriteNotices.first)
+        #expect(notice.text == (remaining == 1 ? "1 phrase of Claude's rewrite of clip 1 wasn't applied."
+            : "2 phrases of Claude's rewrite of clip 1 weren't applied."))
+        #expect(editor.announcements.contains(remaining == 1 ? "Used 1. Bring back the other phrase from the transcript."
+            : "Used 1. Bring back the other 2 from the transcript."))
+        let sends = await script.requests.count
+        let providerRequests = ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa, $0.gets] }
+        notice.bringBack.perform()
+        await editor.rewriteOpenTask?.value
+        let reopened = try #require(editor.openRewrite)
+        #expect(reopened.changes.map(\.hunk.newTokens) == (remaining == 1 ? [["fresh"]] : [["fresh"], ["latest"]]))
+        #expect(reopened.restoredProposal?.patchRequests == requests)
+        #expect(reopened.restoredPendingTakes == remaining)
+        #expect(await script.requests.count == sends)
+        #expect(ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa, $0.gets] } == providerRequests)
+    }
+
+    @Test(arguments: [false, true]) func undoPartialUseReopensTheTakeReview(bringBackFirst: Bool) async throws {
+        let fixture = try await fixture(indices: [3, 10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let script = draftScript()
+        let (editor, session) = try await productionSession(fixture, scope: .clip("c1"), script: script) { project in
+            project.edits.clips = [ClipRange(id: "c1", startWordId: "w0", endWordId: "w19")]
+            project.transcript?.words[3].text = "third"
+            project.transcript?.words[10].text = "tenth"
+        }
+        defer { editor.close() }
+        let undo = UndoManager(); editor.undoManager = undo
+        let plan = try await makeTakes(session)
+        try #require(plan.phrases.count == 2)
+        let chosen = try #require(plan.phrases[0].selectedID)
+        let otherTakes = plan.phrases[1].takes.map(\.id)
+        plan.leaveOut(phrase: plan.phrases[1].id)
+        try #require(plan.chooseVideo(.source, phrase: plan.phrases[0].id))
+        session.showProposal()
+        let use = try #require(session.task.footer.primary)
+        try #require(use.id == "useTakes")
+        undo.beginUndoGrouping()
+        use.perform()
+        await session.takesTask?.value
+        undo.endUndoGrouping()
+        try #require(editor.openRewrite == nil && editor.project.voiceLab.segments.count == 1)
+
+        let sends = await script.requests.count
+        let providerRequests = ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa] }
+        if bringBackFirst {
+            try #require(editor.unappliedRewriteNotices.first).bringBack.perform()
+            await editor.rewriteOpenTask?.value
+            let reopened = try #require(editor.openRewrite)
+            try #require(reopened.changes.map(\.hunk.newTokens) == [["fresh"]])
+            reopened.configureGeneration(client: fixture.client, store: fixture.store,
+                speaker: VoiceSpeakerCheck(embedder: ClipTakeSpeaker(), calibratedThreshold: 0.45))
+            let generation = try #require(reopened.generation)
+            generation.prepareQuote = {}
+            await generation.discover(language: "en"); await generation.finishQuotePreparationForTests()
+            await reopened.prepareTakes()
+            let adopted = try #require(reopened.takePlan, "\(reopened.problem)")
+            let catalog = try VoiceLabPriceCatalog.load(shared: SharedResources.locate())
+            let check = try #require(RewriteSession.wordCheckUSD(catalog))
+            #expect(adopted.adoptedPhraseCount == 1)
+            #expect(adopted.estimate?.usd == check, "only the word check is priced")
+        }
+        undo.undo()
+        await editor.rewriteOpenTask?.value
+        let restored = try #require(editor.openRewrite?.takePlan)
+        #expect(editor.project.voiceLab.segments.isEmpty && restored.phrases.count == 2)
+        #expect(restored.phrases.first?.selectedID == chosen && restored.phrases.first?.videoChoice == .source)
+        #expect(restored.phrases.last?.leftOut == true && restored.phrases.last?.takes.map(\.id) == otherTakes)
+        #expect(await script.requests.count == sends)
+        #expect(ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa] } == providerRequests)
+    }
+
     private func draftScript() -> ScopeStub {
         ScopeStub(id: .claudeCode, authMethod: "claude.ai") { lines in
             lines.map { line in
@@ -2491,6 +2626,7 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
                     switch word {
                     case "third": "first"
                     case "tenth": "fresh"
+                    case "seventeenth": "latest"
                     default: word
                     }
                 }.joined(separator: " "), "Clarify")

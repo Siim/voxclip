@@ -196,6 +196,7 @@ import VoxClipMedia
         var discard: @MainActor () async -> Void
         /// Drops the unsent quotes of these phrases' runs and keeps their takes: a priced later part of a run.
         var release: @MainActor ([Int]) async -> Void
+        var releaseJournalClaims: @MainActor ([Int]) -> Void
         var invalidate: @MainActor () async -> Void
         var publish: @MainActor (Int, VoiceLabTakeRow, VoiceLabTakeInput, Date) async throws -> (VoiceLabPublishedTake, VoiceConsentRecord)
         var scratch: @MainActor (Int, UUID) async -> VoiceLabTakeScratch?
@@ -227,6 +228,7 @@ import VoxClipMedia
             finishVoice = { await pool.value?.finish() ?? [:] }
             discard = { for run in runs { await run.cancel(keepingTakes: true) } }
             release = { indices in for index in indices { await runs[index].cancel(keepingTakes: true) } }
+            releaseJournalClaims = { indices in for index in indices { runs[index].releaseJournalClaims() } }
             invalidate = {
                 for run in runs { await run.invalidate() }
                 await pool.session.reset()
@@ -1241,6 +1243,34 @@ import VoxClipMedia
             await operation?.value
             guard let self else { return }
             generating = false; preparing = false; preparationStep = nil; runningPhrase = nil; self.operation = nil
+        }
+    }
+
+    struct FinishSelection: Equatable {
+        let phraseID: Int
+        let takeID: UUID?
+        let explicitlySelected: Bool
+        let leftOut: Bool
+        let videoChoice: VoiceLabVideoMode?
+    }
+
+    var finishSelections: [FinishSelection] {
+        phrases.map { .init(phraseID: $0.id, takeID: $0.selectedID, explicitlySelected: $0.explicitlySelected,
+                            leftOut: $0.leftOut, videoChoice: $0.videoChoice) }
+    }
+
+    func releaseUnusedJournalClaims(usedPhraseIDs: Set<Int>) {
+        backend?.releaseJournalClaims(phrases.indices.filter { !usedPhraseIDs.contains(phrases[$0].id) })
+    }
+
+    func restoreFinishSelections(_ selections: [FinishSelection]) {
+        guard selections != finishSelections, selections.map(\.phraseID) == phrases.map(\.id) else { return }
+        clearPreparedVideo()
+        for (index, selection) in selections.enumerated() {
+            phrases[index].selectedID = selection.takeID
+            phrases[index].explicitlySelected = selection.explicitlySelected
+            phrases[index].leftOut = selection.leftOut
+            phrases[index].videoChoice = selection.videoChoice
         }
     }
 

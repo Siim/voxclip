@@ -6,12 +6,114 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.VoiceLab;
+using VoxClip.Media.VoiceLab;
 using Xunit;
 
 namespace VoxClip.Core.Tests.Tracks.WinUi;
 
 public sealed class RewritePanelTests
 {
+    [Theory]
+    [InlineData("Close")]
+    [InlineData("Escape")]
+    [InlineData("Menu")]
+    public async Task BringingBackAnUnappliedRewriteRestoresItWithoutSending(string action)
+    {
+        using var draft = new DraftFixture();
+        var scope = draft.MakeClip();
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        using (var session = draft.Open(scope))
+        {
+            Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+            Assert.Empty(draft.Editor.UnappliedRewrites);
+            Assert.True(session.RequestClose());
+        }
+        var notice = Assert.Single(draft.Editor.UnappliedRewrites);
+        Assert.Equal("Claude's rewrite of clip 1 wasn't applied.", notice.Text);
+        if (action == "Menu")
+        {
+            Assert.Equal("Bring back Claude's last rewrite (not applied)", EditorViewModel.BringBackClipRewriteLabel);
+            Assert.Equal(notice, draft.Editor.UnappliedClipRewrite(scope.ClipId!));
+        }
+        Assert.True(draft.Editor.BringBackRewrite(notice));
+        using var reopened = draft.Open(notice.Scope);
+        Assert.Contains("clearer words", reopened.NewWords);
+        Assert.Equal(1, reopened.TextFixCount);
+        Assert.Empty(draft.Editor.UnappliedRewrites);
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DiscardingAnUnappliedRewriteSendsAgainButKeepsPaidAudio(bool paid)
+    {
+        using var draft = new DraftFixture();
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        string? path = null;
+        using (var session = draft.Open())
+        {
+            Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+            if (paid)
+            {
+                var request = Guid.NewGuid();
+                var asset = VoiceLabAssetStore.Write(new byte[48000], 24000, draft.Editor.Project.Id, request.ToString("D"),
+                    draft.Root, DateTimeOffset.UtcNow, CancellationToken.None);
+                path = Path.Combine(draft.Root, asset.File);
+                session.PaidTakeSaved(request, "voice", 0.04m);
+            }
+        }
+        var audio = path is null ? null : File.ReadAllBytes(path);
+        var recovery = new SavedRewriteProposalStore(draft.Root, draft.Editor.Project.Id, RewriteScope.Selection(10, 14), null);
+        var paidBefore = recovery.Load(draft.Editor.Project, DateTimeOffset.UtcNow);
+        Assert.True(draft.Editor.DiscardRewrite(Assert.Single(draft.Editor.UnappliedRewrites)));
+        Assert.Empty(draft.Editor.UnappliedRewrites);
+        if (paid)
+        {
+            var retained = Assert.IsType<SavedRewriteProposal>(recovery.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+            Assert.Equal(Assert.IsType<SavedRewriteProposal>(paidBefore).PatchRequests, retained.PatchRequests);
+            Assert.Empty(retained.Changes);
+            Assert.Null(retained.NewWords);
+        }
+        using var reopened = draft.Open();
+        Assert.False(reopened.HasRestoredProposal);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(reopened), reopened.Problem);
+        Assert.Equal(2, draft.Connector.Requests.Count);
+        if (path is not null) Assert.Equal(audio, File.ReadAllBytes(path));
+    }
+
+    [Theory]
+    [InlineData("clip", "clip 1")]
+    [InlineData("full", "the full take")]
+    [InlineData("selection", "these words")]
+    public async Task ReopeningTheProjectShowsTheUnappliedRewrite(string kind, string label)
+    {
+        using var draft = new DraftFixture();
+        var scope = kind switch { "clip" => draft.MakeClip(), "full" => RewriteScope.FullTake, _ => null };
+        var first = kind == "full" ? 0 : 10;
+        var last = kind == "full" ? draft.Editor.Words.Count - 1 : 14;
+        if (kind == "full")
+        {
+            var line = ScopeRewritePlan.Make(draft.Editor.Project, RewriteScope.FullTake, "Fix mistakes", "en", Envelope()).Lines[0];
+            var replacement = string.Join(" ", line.Items.Select((word, index) => index == 2 ? "clearer words" : word.Text));
+            draft.Connector.Edits = new(new JsonObject { ["line"] = line.Label, ["text"] = replacement, ["reason"] = "Clearer" });
+        }
+        using (var session = draft.Open(scope))
+            Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        var reopened = new EditorViewModel(draft.Editor.Project);
+        reopened.SetCutEdgePaidRoot(draft.Root);
+        var notice = Assert.Single(reopened.UnappliedRewrites);
+        Assert.Equal($"Claude's rewrite of {label} wasn't applied.", notice.Text);
+        Assert.True(reopened.BringBackRewrite(notice));
+        Assert.Equal(kind == "selection", reopened.HasSelection);
+        if (reopened.HasSelection) Assert.Equal((10, 14), (reopened.SelectionStart, reopened.SelectionEnd));
+        using var restored = new RewriteSession(reopened, first, last, Envelope(), null, scope: scope);
+        Assert.True(restored.ConfigureSavedProposal(draft.Root));
+        Assert.Contains("clearer words", restored.NewWords);
+        Assert.Single(draft.Connector.Requests);
+    }
+
     [Theory]
     [InlineData("close", false)]
     [InlineData("AI change", false)]
@@ -77,7 +179,11 @@ public sealed class RewritePanelTests
             if (apply) Assert.True(paid.ApplyLocalChanges());
             else paid.ForgetSavedProposal();
         }
-        if (apply) draft.Editor.Undo();
+        if (apply)
+        {
+            draft.Editor.Undo();
+            draft.Editor.Redo();
+        }
         using var reopened = draft.Open();
         Assert.False(reopened.HasRestoredProposal);
     }
@@ -208,6 +314,555 @@ public sealed class RewritePanelTests
         Assert.Single(draft.Connector.Requests);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UndoOfClosedTextFinishBringsBackItsReview(bool anotherScopeOpen)
+    {
+        using var draft = new DraftFixture("WORD10 word11 word12 word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        var scope = draft.MakeClip();
+        using var finished = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(finished), finished.Problem);
+        Assert.True(finished.ApplyLocalChanges());
+        using var other = anotherScopeOpen ? draft.Open(RewriteScope.FullTake) : null;
+        var announcements = new List<string>();
+        draft.Editor.Announcement += (_, text) => announcements.Add(text);
+
+        draft.Editor.Undo();
+
+        Assert.Equal("word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        if (anotherScopeOpen)
+        {
+            Assert.True(other!.IsOpen);
+            Assert.Single(draft.Editor.UnappliedRewrites);
+        }
+        else Assert.Contains("Rewrite is back on clip 1. Nothing was sent.", announcements);
+
+        draft.Editor.Redo();
+
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Empty(draft.Editor.UnappliedRewrites);
+        Assert.Equal(anotherScopeOpen, other?.IsOpen == true);
+    }
+
+    [Fact]
+    public async Task RedoClosesTheUnchangedReviewOpenedWithBringBack()
+    {
+        using var draft = new DraftFixture("WORD10 word11 word12 word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        var scope = draft.MakeClip();
+        using var finished = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(finished), finished.Problem);
+        Assert.True(finished.ApplyLocalChanges());
+        using (var other = draft.Open(RewriteScope.FullTake))
+        {
+            draft.Editor.Undo();
+            Assert.True(other.IsOpen);
+        }
+        Assert.True(draft.Editor.BringBackRewrite(Assert.Single(draft.Editor.UnappliedRewrites)));
+        using var reopened = draft.Open(scope);
+        Assert.True(reopened.HasRestoredProposal);
+
+        draft.Editor.Redo();
+
+        Assert.False(reopened.IsOpen);
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Empty(draft.Editor.UnappliedRewrites);
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Fact]
+    public async Task UndoOfLeaveThemOutReopensReviewButOrdinaryUndoDoesNot()
+    {
+        const string reply = "WORD10 word11 hit word13 word14";
+        using var draft = new DraftFixture(reply);
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        var scope = draft.MakeClip();
+        var announcements = new List<string>();
+        draft.Editor.Announcement += (_, text) => announcements.Add(text);
+        draft.Editor.Select(10);
+        Assert.True(draft.Editor.ApplyBatch([new EditOperation.Correct("w10", "manual")]));
+        draft.Editor.Undo();
+        Assert.DoesNotContain(announcements, text => text.StartsWith("Rewrite is back"));
+        using var session = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        session.AskToLeaveNewWords();
+        Assert.True(session.ConfirmLeaveNewWords());
+
+        draft.Editor.Undo();
+
+        Assert.Equal("word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Contains("Rewrite is back on clip 1. Nothing was sent.", announcements);
+    }
+
+    [Fact]
+    public async Task RedoOfLeaveThemOutRestoresThePostFinishDraft()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        var scope = draft.MakeClip();
+        using var session = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        session.AskToLeaveNewWords();
+        Assert.True(session.ConfirmLeaveNewWords());
+        var store = new SavedRewriteProposalStore(draft.Root, draft.Editor.Project.Id, scope, null, draft: true);
+        var postFinish = Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+
+        draft.Editor.Undo();
+        draft.Editor.Redo();
+
+        Assert.Single(draft.Editor.UnappliedRewrites);
+        var replay = Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+        Assert.Equal(postFinish.Changes.Select(change => change.Hunk.Kind), replay.Changes.Select(change => change.Hunk.Kind));
+        Assert.Equal(postFinish.NewWords, replay.NewWords);
+    }
+
+    [Fact]
+    public async Task RedoRestoresThePostFinishDraftWithItsClaudeReplies()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        var scope = draft.MakeClip();
+        using var session = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        var ordinal = Array.FindIndex(session.Review!.Diff.Hunks.ToArray(), hunk => hunk.Kind == VoiceLabDiffHunkKind.Voice) + 1;
+        session.ThreadBackend = (_, _) => Task.FromResult(new RewriteFollowupReply(["scored"], "A clearer verb.", ["Name the team"]));
+        session.FocusChange(ordinal);
+        await session.SendThreadAsync("Choose a clearer verb");
+        session.AskToLeaveNewWords();
+        Assert.True(session.ConfirmLeaveNewWords());
+        var store = new SavedRewriteProposalStore(draft.Root, draft.Editor.Project.Id, scope, null, draft: true);
+        var postFinish = Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+        Assert.Single(postFinish.PhraseThreads!);
+        draft.Editor.Undo();
+        var undoSnapshot = Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+        var nextSecond = undoSnapshot.SavedAt.AddSeconds(1) - DateTimeOffset.UtcNow;
+        if (nextSecond > TimeSpan.Zero) await Task.Delay(nextSecond + TimeSpan.FromMilliseconds(20), TestContext.Current.CancellationToken);
+
+        draft.Editor.Redo();
+
+        var replay = Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+        Assert.Equal(postFinish.NewWords, replay.NewWords);
+        Assert.Equal("A clearer verb.", Assert.Single(replay.PhraseThreads!).Versions[1].Note);
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Fact]
+    public async Task UndoOfOlderFinishKeepsANewerDraftClosed()
+    {
+        using var draft = new DraftFixture("WORD10 word11 word12 word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        var scope = draft.MakeClip();
+        using (var finished = draft.Open(scope))
+        {
+            Assert.True(await RewriteAutoFixTests.ProposeAsync(finished), finished.Problem);
+            Assert.True(finished.ApplyLocalChanges());
+        }
+        var line = ScopeRewritePlan.Make(draft.Editor.Project, scope, "Fix mistakes", "en", Envelope()).Lines[0];
+        draft.Connector.Edits = new(new JsonObject { ["line"] = line.Label, ["text"] = "WORD10 WORD11 word12 word13 word14", ["reason"] = "Clearer" });
+        using (var newer = draft.Open(scope)) Assert.True(await RewriteAutoFixTests.ProposeAsync(newer), newer.Problem);
+        var store = new SavedRewriteProposalStore(draft.Root, draft.Editor.Project.Id, scope, null, draft: true);
+        var newest = Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+        var opened = false;
+        draft.Editor.RewriteRestoredByUndo += _ => opened = true;
+
+        draft.Editor.Undo();
+
+        Assert.Equal("word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.False(opened);
+        Assert.Single(draft.Editor.UnappliedRewrites);
+        Assert.Equal(newest.DraftId, store.Load(draft.Editor.Project, DateTimeOffset.UtcNow, includeSetAside: true)?.DraftId);
+    }
+
+    [Fact]
+    public async Task UndoOfTextFixesReopensTheEarlierReviewAfterLeavingNewWordsOut()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        using var session = draft.Open(draft.MakeClip());
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        Assert.True(session.ApplyTextFixesOnly());
+        Assert.True(session.IsOpen);
+        Assert.Equal(0, session.TextFixCount);
+        session.AskToLeaveNewWords();
+        Assert.True(session.ConfirmLeaveNewWords());
+        RewriteSession? reopened = null;
+        draft.Editor.RewriteRestoredByUndo += restored => reopened = restored;
+
+        draft.Editor.Undo();
+
+        using var restored = Assert.IsType<RewriteSession>(reopened);
+        Assert.Equal("word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal(1, restored.TextFixCount);
+        Assert.Contains("hit", restored.NewWords);
+        Assert.Null(restored.LeaveNewWordsChoice);
+        draft.Editor.Redo();
+        Assert.False(restored.IsOpen);
+        Assert.Single(draft.Editor.UnappliedRewrites);
+    }
+
+    [Fact]
+    public async Task RedoKeepsTheReopenedReviewAfterANewDecision()
+    {
+        using var draft = new DraftFixture("WORD10 word11 word12 word13 word14");
+        using var session = draft.Open(draft.MakeClip());
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        Assert.True(session.ApplyLocalChanges());
+        RewriteSession? reopened = null;
+        draft.Editor.RewriteRestoredByUndo += restored => reopened = restored;
+        draft.Editor.Undo();
+        using var restored = Assert.IsType<RewriteSession>(reopened);
+        Assert.True(restored.KeepChange(1));
+
+        draft.Editor.Redo();
+
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.True(restored.IsOpen);
+        Assert.Equal(TranscriptChangeState.Kept, restored.ChangeStates[1]);
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UndoRestoresAIRepliesAndTheChosenAlternate(bool anotherScopeOpen)
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14");
+        var scope = draft.MakeClip();
+        using var session = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        var ordinal = 1 + Assert.Single(session.Review!.Diff.Hunks.Select((hunk, index) => (hunk, index)),
+            item => item.hunk.Kind == VoiceLabDiffHunkKind.Voice).index;
+        var calls = 0;
+        session.ThreadBackend = (_, _) =>
+        {
+            calls++;
+            return Task.FromResult(new RewriteFollowupReply(["scored"], "A clearer verb.", ["Name the team"]));
+        };
+        session.FocusChange(ordinal);
+        await session.SendThreadAsync("Choose a clearer verb");
+        Assert.True(session.SwitchThreadVersion(-1));
+        var before = Assert.IsType<RewriteThread>(session.ThreadFor(ordinal));
+        Assert.Equal(0, before.Current);
+        Assert.Equal(2, before.Versions.Count);
+        session.AskToLeaveNewWords();
+        Assert.True(session.ConfirmLeaveNewWords());
+        using var other = anotherScopeOpen ? draft.Open(RewriteScope.FullTake) : null;
+        RewriteSession? reopened = null;
+        draft.Editor.RewriteRestoredByUndo += restored => reopened = restored;
+
+        draft.Editor.Undo();
+
+        using var restored = anotherScopeOpen ? draft.Open(scope) : Assert.IsType<RewriteSession>(reopened);
+        var after = Assert.IsType<RewriteThread>(restored.ThreadFor(ordinal));
+        Assert.Equal(before.Versions.ToArray(), after.Versions.ToArray());
+        Assert.Equal(before.Current, after.Current);
+        Assert.Equal(before.Turns.ToArray(), after.Turns.ToArray());
+        Assert.Equal(before.NextSteps.ToArray(), after.NextSteps.ToArray());
+        Assert.Equal(1, calls);
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Fact]
+    public async Task UndoWithAnotherScopeOpenKeepsThePaidFinishSnapshotAvailable()
+    {
+        using var draft = new DraftFixture("WORD10 word11 word12 word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        var scope = draft.MakeClip();
+        using var session = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        var request = Guid.NewGuid();
+        session.PaidTakeSaved(request, "voice", 0.04m);
+        Assert.True(session.ApplyLocalChanges());
+        using var other = draft.Open(RewriteScope.FullTake);
+
+        draft.Editor.Undo();
+
+        Assert.True(other.IsOpen);
+        Assert.Single(draft.Editor.UnappliedRewrites);
+        var store = new SavedRewriteProposalStore(draft.Root, draft.Editor.Project.Id, scope, null);
+        Assert.Equal(request, Assert.Single(Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow)).PatchRequests));
+        draft.Editor.Redo();
+        Assert.Empty(draft.Editor.UnappliedRewrites);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UndoOfWholeClipUseRestoresThePaidReview(bool anotherScopeOpen)
+    {
+        var fixture = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Shared, "fixtures", "voice-lab", "whole-clip-revoice-project.voxclip")));
+        var kept = Assert.Single(fixture.VoiceLab.WholeClipRevoices!);
+        var voice = Assert.Single(fixture.VoiceLab.Voices!) with { Status = VoiceLabVoiceStatus.Active };
+        var project = fixture with { Edits = fixture.Edits with { ActiveClipId = kept.ClipId }, VoiceLab = fixture.VoiceLab with { Voices = [voice] } };
+        var editor = new EditorViewModel(project);
+        var scope = RewriteScope.Clip(kept.ClipId);
+        using var session = new RewriteSession(editor, 0, editor.Words.Count - 1, null, null, scope: scope);
+        var key = ProjectVoiceTakeIdentity.IdentityKey(editor.Project, scope, kept.ClipId);
+        var recovery = new WholeClipVoiceRecovery(RewriteSession.WholeClipHash($"whole-clip-base/2\n{key}"), "paid", kept.ClipId, kept.ConsentRecordId, kept.Script);
+        var segment = project.VoiceLab.Segments[0];
+        var candidate = segment.Candidates[segment.SelectedCandidateIndex];
+        var recipe = candidate.Recipe!;
+        var source = segment with { Candidates = [candidate with { Recipe = recipe with { Video = VoiceLabLipsync.Base(recipe.Video) } }], SelectedCandidateIndex = 0 };
+        var paid = WholeClipRevoiceDraft.Voice(project, kept.ClipId, new([source], [], voice));
+        var saved = new SavedWholeClipVoice(paid, [source.Id], 0m) { Recovery = recovery };
+        session.SelectWholeClipIntent(WholeClipIntent.Revoice);
+        session.KeepWholeClipVoice(new(editor.Project, null, recovery, 0, []), saved);
+        RewriteSession? reopened = null;
+        editor.RewriteRestoredByUndo += restored => reopened = restored;
+        Assert.True(session.WholeClipReviewCurrent);
+        session.ApplyWholeClip(voiceOnly: true);
+        Assert.False(session.IsOpen, editor.Notice);
+        Assert.Single(editor.Project.VoiceLab.Segments);
+        using var other = anotherScopeOpen ? new RewriteSession(editor, 0, editor.Words.Count - 1, null, null, scope: RewriteScope.FullTake) : null;
+
+        editor.Undo();
+
+        if (anotherScopeOpen)
+        {
+            Assert.True(other!.IsOpen);
+            Assert.Null(reopened);
+            var notice = Assert.Single(editor.UnappliedRewrites);
+            other.Dispose();
+            Assert.True(editor.TryReopenDeferredWholeClip(notice));
+            Assert.Empty(editor.UnappliedRewrites);
+        }
+        using var restored = Assert.IsType<RewriteSession>(reopened);
+        Assert.Equal(2, editor.Project.VoiceLab.Segments.Count);
+        Assert.Same(saved, restored.WholeClipVoice);
+        Assert.True(restored.WholeClipReviewCurrent);
+        editor.Redo();
+        Assert.False(restored.IsOpen);
+        Assert.Single(editor.Project.VoiceLab.Segments);
+    }
+
+    [Theory]
+    [InlineData("WORD10 word11 hit word13 word14", 14, "Apply 1 text fix", "\"hit\"")]
+    [InlineData("WORD10 word11 hit word13 word14 word15 packed word17 WORD18", 18, "Apply 2 text fixes", "\"hit\", \"packed\"")]
+    [InlineData("WORD10 word11 abcdefghijklmnopqrstuvwxyzabcdefghijklmnop word13 word14", 14, "Apply 1 text fix", "\"abcdefghijklmnopqrstuvwxyzabcdefghijklm…\"")]
+    public async Task MixedProposalNamesTheTextFixesAndTheNewWords(string reply, int last, string title, string words)
+    {
+        using var draft = new DraftFixture(reply);
+        using var session = draft.Open(last: last);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        Assert.Equal($"Claude's new words ({words}) need your voice and aren't applied yet.", session.FooterStep.Line);
+        Assert.Equal(title, session.FooterStep.Title);
+    }
+
+    [Fact]
+    public async Task MixedProposalWithVoiceAvailableKeepsTheVoiceStepFirst()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14");
+        using var session = draft.Open();
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        foreach (var blocked in session.BlockedVoiceHunks.ToArray()) Assert.True(session.PriceItAnyway(blocked.Ordinals[0]));
+        RewriteAutoFixTests.Configure(session, new((_, _) => throw new InvalidOperationException("No take should be made")));
+
+        Assert.True(session.HasPhrasesToPrice);
+        Assert.Equal(RewriteFooterAction.None, session.FooterStep.Action);
+        Assert.Equal("Get Price to hear the new words in your voice.", session.FooterStep.Line);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ApplyingMixedTextFixesKeepsTheProposalOpenAndUndoRestoresIt(bool usePanelUndo)
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14 word15 packed word17 WORD18");
+        using var session = draft.Open(last: 18);
+        var announcements = new List<string>();
+        draft.Editor.Announcement += (_, text) => announcements.Add(text);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+
+        Assert.True(session.ApplyTextFixesOnly());
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal("WORD18", draft.Editor.DisplayText(draft.Editor.Words[18]));
+        Assert.True(session.IsOpen);
+        Assert.Equal(0, session.TextFixCount);
+        Assert.Contains("hit", session.NewWords);
+        Assert.Contains("packed", session.NewWords);
+        Assert.Equal("2 text fixes applied. 2 phrases left: they need your voice.", session.TextFixesHeadline);
+        Assert.Contains("2 text fixes applied. 2 phrases left: they need your voice.", announcements);
+
+        Assert.True(session.CanUndoTextFixes);
+        if (usePanelUndo) session.UndoTextFixes();
+        else draft.Editor.Undo();
+        Assert.Equal("word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal("word18", draft.Editor.DisplayText(draft.Editor.Words[18]));
+        Assert.True(session.IsOpen);
+        Assert.Equal("Apply 2 text fixes", session.FooterStep.Title);
+        Assert.Null(session.TextFixesHeadline);
+        draft.Editor.Redo();
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal("WORD18", draft.Editor.DisplayText(draft.Editor.Words[18]));
+        Assert.True(session.IsOpen);
+        Assert.NotNull(session.TextFixesHeadline);
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Fact]
+    public async Task ApplyingTextFixesKeepsEveryTimingBlockedPhraseOpenWithItsReason()
+    {
+        const string longWording = "collaboratively reconsidering extraordinary circumstances internationally and comprehensively";
+        using var draft = new DraftFixture($"WORD10 word11 {longWording} word13 word14 word15 {longWording} word17 WORD18");
+        using var session = draft.Open(last: 18);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        RewriteAutoFixTests.Configure(session, new((_, _) => throw new InvalidOperationException("No take should be made")));
+        Assert.Equal(2, session.BlockedVoiceHunks.Count);
+        Assert.Empty(session.PricedVoiceHunks);
+        Assert.Equal("Apply 2 text fixes", session.FooterStep.Title);
+        Assert.Equal("Changes 2 and 3 need a shorter wording before takes.", session.FooterStep.Line);
+
+        Assert.True(session.ApplyTextFixesOnly());
+        Assert.True(session.IsOpen);
+        Assert.Equal("2 text fixes applied. 2 phrases left: they need wording that fits.", session.TextFixesHeadline);
+        Assert.Equal("Changes 1 and 2 need a shorter wording before takes.", session.FooterStep.Line);
+        Assert.Equal("Ask for shorter", session.FooterStep.Title);
+        Assert.Equal(new[] { 1, 2 }, session.BlockedVoiceHunks.SelectMany(hunk => hunk.Ordinals));
+        Assert.All(session.BlockedVoiceHunks, hunk => Assert.True(hunk.Fit is { Fits: false, TooLong: true }));
+        Assert.True(session.CanLeaveNewWords);
+    }
+
+    [Fact]
+    public async Task RedoOfMixedTextFixesKeepsThePhraseLeftOutAfterUndo()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14 word15 packed word17 WORD18");
+        using var session = draft.Open(last: 18);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        Assert.True(session.ApplyTextFixesOnly());
+        draft.Editor.Undo();
+        var ordinal = Array.FindIndex(session.Review!.Diff.Hunks.ToArray(), hunk => hunk.NewTokens.Contains("packed")) + 1;
+        Assert.True(session.SetChangeIncluded(ordinal, false));
+
+        draft.Editor.Redo();
+
+        Assert.True(session.IsOpen);
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal("WORD18", draft.Editor.DisplayText(draft.Editor.Words[18]));
+        var rebased = Array.FindIndex(session.Review!.Diff.Hunks.ToArray(), hunk => hunk.NewTokens.Contains("packed")) + 1;
+        Assert.Equal(TranscriptChangeState.Excluded, session.ChangeStates[rebased]);
+        Assert.Contains(session.IncludedHunks, hunk => hunk.NewTokens.Contains("hit"));
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Fact]
+    public async Task ApplyingOneTextFixNamesTheOneRemainingPhrase()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14");
+        using var session = draft.Open();
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+
+        Assert.True(session.ApplyTextFixesOnly());
+        Assert.Equal("1 text fix applied. 1 phrase left: it needs your voice.", session.TextFixesHeadline);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LeavingNewWordsOutSavesTheClipDraftWithoutAnotherRequest(bool applyTextFixesFirst)
+    {
+        const string reply = "WORD10 word11 hit word13 word14 word15 packed word17 WORD18";
+        using var draft = new DraftFixture(reply);
+        draft.Editor.Select(10);
+        draft.Editor.Select(18, extend: true);
+        var scope = RewriteScope.Clip(draft.Editor.MakeClip()!);
+        var line = ScopeRewritePlan.Make(draft.Editor.Project, scope, "Fix mistakes", "en", Envelope()).Lines[0];
+        draft.Connector.Edits = new(new JsonObject { ["line"] = line.Label, ["text"] = reply, ["reason"] = "Clearer" });
+        var announcements = new List<string>();
+        draft.Editor.Announcement += (_, text) => announcements.Add(text);
+
+        using (var session = draft.Open(scope))
+        {
+            Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+            session.StopWordingFit();
+            if (applyTextFixesFirst) Assert.True(session.ApplyTextFixesOnly());
+
+            Assert.True(session.CanLeaveNewWords);
+            session.AskToLeaveNewWords();
+            var choice = Assert.IsType<RewriteLeaveNewWordsChoice>(session.LeaveNewWordsChoice);
+            Assert.Equal("Leave “hit” and “packed” out?", choice.Title);
+            Assert.Equal("You can bring them back from Rewrite on clip 1.", choice.Detail);
+            session.DismissLeaveNewWords();
+            Assert.Null(session.LeaveNewWordsChoice);
+            Assert.True(session.IsOpen);
+            Assert.Equal(applyTextFixesFirst ? 0 : 2, session.TextFixCount);
+            Assert.Equal(applyTextFixesFirst ? "WORD10" : "word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+
+            session.AskToLeaveNewWords();
+            Assert.True(session.ConfirmLeaveNewWords());
+            Assert.False(session.IsOpen);
+        }
+
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal("WORD18", draft.Editor.DisplayText(draft.Editor.Words[18]));
+        Assert.Equal("Left Claude's new words out. Bring them back from Rewrite on clip 1.", announcements.Last());
+        using var reopened = draft.Open(scope);
+        Assert.True(reopened.HasRestoredProposal);
+        Assert.Equal(0, reopened.TextFixCount);
+        Assert.Contains("hit", reopened.NewWords);
+        Assert.Contains("packed", reopened.NewWords);
+        Assert.Single(draft.Connector.Requests);
+        draft.Editor.Undo();
+        Assert.Equal("word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal("word18", draft.Editor.DisplayText(draft.Editor.Words[18]));
+    }
+
+    [Fact]
+    public async Task LeavingThreePhrasesOutNamesEachOneAndTheSelectionScope()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14 word15 packed word17 word18 word19 lifted word21 word22");
+        using var session = draft.Open(last: 22);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+
+        session.AskToLeaveNewWords();
+        var choice = Assert.IsType<RewriteLeaveNewWordsChoice>(session.LeaveNewWordsChoice);
+        Assert.Equal("Leave “hit”, “packed” and “lifted” out?", choice.Title);
+        Assert.Equal("You can bring them back from Rewrite on these words.", choice.Detail);
+    }
+
+    [Fact]
+    public async Task EditingTheClipShowsTheMacChangedCopyAndUndoRestoresTheProposal()
+    {
+        const string reply = "WORD10 word11 hit word13 word14";
+        using var draft = new DraftFixture(reply);
+        draft.Editor.Select(10);
+        draft.Editor.Select(14, extend: true);
+        var scope = RewriteScope.Clip(draft.Editor.MakeClip()!);
+        var line = ScopeRewritePlan.Make(draft.Editor.Project, scope, "Fix mistakes", "en", Envelope()).Lines[0];
+        draft.Connector.Edits = new(new JsonObject { ["line"] = line.Label, ["text"] = reply, ["reason"] = "Clearer" });
+        using var session = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        var footer = session.FooterStep;
+        var words = session.NewWords;
+        Assert.Equal("Apply 1 text fix", footer.Title);
+
+        Assert.True(draft.Editor.Apply(new EditOperation.Correct("w13", "changed")));
+        Assert.True(session.IsOpen);
+        Assert.Equal("Clip 1 changed", session.ScopeChangedHeadline);
+        Assert.Equal("You edited clip 1, so these changes may no longer fit. Nothing was applied, and no takes were paid for.", session.ScopeChangedBody);
+
+        draft.Editor.Undo();
+        Assert.True(session.IsOpen);
+        Assert.Null(session.ScopeChangedHeadline);
+        Assert.Equal(footer, session.FooterStep);
+        Assert.Equal(words, session.NewWords);
+        Assert.Single(draft.Connector.Requests);
+    }
+
     private sealed class DraftFixture(string reply = "WORD10 word11 clearer words word14", TaskCompletionSource<RawCompletion>? pending = null) : IDisposable
     {
         private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("voxclip-rewrite-");
@@ -216,9 +871,20 @@ public sealed class RewritePanelTests
         internal RecordingConnector Connector { get; } = new() { Rewrite = reply, Pending = pending, IgnoreCancellation = true };
         internal bool ConnectorCurrent { get; set; } = true;
 
-        internal RewriteSession Open(RewriteScope? scope = null)
+        internal RewriteScope MakeClip()
         {
-            var session = new RewriteSession(Editor, 10, 14, Envelope(), new(Connector, "chosen", "Claude", "local", ""),
+            Editor.Select(10);
+            Editor.Select(14, extend: true);
+            var scope = RewriteScope.Clip(Editor.MakeClip()!);
+            var line = ScopeRewritePlan.Make(Editor.Project, scope, "Fix mistakes", "en", Envelope()).Lines[0];
+            Connector.Edits = new(new JsonObject { ["line"] = line.Label, ["text"] = Connector.Rewrite, ["reason"] = "Clearer" });
+            return scope;
+        }
+
+        internal RewriteSession Open(RewriteScope? scope = null, int last = 14)
+        {
+            var full = scope == RewriteScope.FullTake;
+            var session = new RewriteSession(Editor, full ? 0 : 10, full ? Editor.Words.Count - 1 : last, Envelope(), new(Connector, "chosen", "Claude", "local", ""),
                 connectorIsCurrent: () => ConnectorCurrent, scope: scope);
             session.ConfigureSavedProposal(root.FullName);
             return session;
@@ -765,7 +1431,7 @@ public sealed class RewritePanelTests
         Assert.Equal("Close Rewrite and discard 2 paid takes?", RewriteSession.CloseQuestion(2));
         var page = AppSource("Pages", "EditorPage.xaml.cs");
         var opening = page[page.IndexOf("private async Task OpenRewriteAsync", StringComparison.Ordinal)..page.IndexOf("private bool AskBeforeReplacingRewrite", StringComparison.Ordinal)];
-        var ask = opening.IndexOf("if (AskBeforeReplacingRewrite(() => OpenRewriteAsync(insertion, instruction, wholeClipIntent))) return;", StringComparison.Ordinal);
+        var ask = opening.IndexOf("if (AskBeforeReplacingRewrite(() => OpenRewriteAsync(insertion, instruction, wholeClipIntent, savedNotice))) return;", StringComparison.Ordinal);
         Assert.True(ask > 0 && ask < opening.IndexOf("RetireRewrite();", StringComparison.Ordinal), "the open Rewrite asks before anything is retired");
         var guard = page[page.IndexOf("private bool AskBeforeReplacingRewrite", StringComparison.Ordinal)..page.IndexOf("private void ShowRewriteSession", StringComparison.Ordinal)];
         Assert.Contains("rewrite is not { IsOpen: true, HoldsPaidWork: true } open", guard);

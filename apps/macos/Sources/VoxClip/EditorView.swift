@@ -143,6 +143,12 @@ import VoxClipCore
     @FocusState private var findFocused: Bool
     var body: some View {
         VStack(spacing: 0) {
+            ForEach(model.unappliedRewriteNotices.filter { notice in
+                if case .clip = notice.scope { return false }
+                return notice.tabClipID == model.project.edits.activeClipId
+            }) { notice in
+                UnappliedRewriteNoticeRow(model: model, notice: notice)
+            }
             RecordingSwitcher(editor: model)
             RecordingEditToast(editor: model)
             if let pending = model.pendingRecording {
@@ -225,6 +231,41 @@ import VoxClipCore
         .background(DesignValues.color("bg.surface"))
         .scrollEdgeEffectStyle(.automatic, for: .vertical)
 
+    }
+}
+
+@MainActor struct ClipUnappliedRewriteNotice: View {
+    let model: EditorModel
+
+    var body: some View {
+        if let notice = model.activeClipUnappliedRewrite {
+            UnappliedRewriteNoticeRow(model: model, notice: notice).id(notice.id)
+        }
+    }
+}
+
+@MainActor struct UnappliedRewriteNoticeRow: View {
+    let model: EditorModel
+    let notice: UnappliedRewriteNotice
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) { Text(notice.text); links }
+            VStack(alignment: .leading, spacing: 2) { Text(notice.text); links }
+        }
+        .font(VCType.small.font())
+        .padding(.horizontal, 12).padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .onAppear { model.announceUnappliedRewrite(notice) }
+    }
+
+    private var links: some View {
+        HStack(spacing: 6) {
+            Button(notice.bringBack.title, action: notice.bringBack.perform).disabled(!model.capabilities.edit)
+            Text("·").accessibilityHidden(true)
+            Button(notice.discard.title, action: notice.discard.perform)
+        }.buttonStyle(.link)
     }
 }
 

@@ -38,10 +38,13 @@ import VoxClipCore
                 .padding(.horizontal, VCTokens.spacingPanePaddingMacos).padding(.top, VCTokens.spacingGroupGap).padding(.bottom, VCTokens.spacing5)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // A question (`PanelConfirm`) stands in the footer's place until it is answered: inline, not an alert (§13.1).
             if let confirm = task.confirm {
-                PanelFooterView(footer: PanelFooter(note: confirm.question, link: confirm.confirm, primary: confirm.cancel), asks: true, answerFocus: $answerFocused)
-            } else if task.footer != PanelFooter() { PanelFooterView(footer: task.footer) }
+                PanelFooterView(footer: PanelFooter(note: confirm.question, link: confirm.confirm, primary: confirm.cancel),
+                                asks: true, detail: confirm.detail, answerFocus: $answerFocused)
+            }
+            if task.footer != PanelFooter(), task.confirm == nil || task.footerDisabledReason != nil {
+                PanelFooterView(footer: task.footer, disabledReason: task.footerDisabledReason)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(DesignValues.color("bg.window"))
@@ -51,12 +54,12 @@ import VoxClipCore
         .modifier(EditorPaneFocus(model: model, pane: .panel, focus: $keyboardWithin))
         // Esc and ⌘. (design.md §8): the safe answer to a question the panel asks, Stop while the task runs, which closes
         // it too, else Close.
-        .onExitCommand { (task.confirm?.cancel ?? task.headline.stop ?? task.close).perform() }
+        .onExitCommand { task.pressEscape() }
         // ⌘Return from anywhere in the panel: the primary. Return outside a text field edits the focused change of a change
         // list, else runs the primary; Space leaves the focused change out or keeps it (`DirectorTask.pressReturn`).
         .onKeyPress(keys: [.return], phases: [.down, .repeat]) { press in
             let command = press.modifiers.contains(.command)
-            guard command || !keyFieldFocused && !askFocused else { return .ignored }
+            guard task.confirm != nil || command || !keyFieldFocused && !askFocused else { return .ignored }
             guard press.phase == .down else { return .handled }
             let now = Date()
             let eventDate = VoiceLabSession.paidEventDate(timestamp: NSApp.currentEvent?.timestamp, now: now)
@@ -452,38 +455,66 @@ import VoxClipCore
 @MainActor private struct PanelFooterView: View {
     let footer: PanelFooter
     var asks = false
+    var detail: String?
     /// A question's focus on its safe answer, the primary.
     var answerFocus: FocusState<Bool>.Binding?
+    var disabledReason: String?
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: VCTokens.spacingGroupGap) {
-                if footer.note == nil { Spacer(minLength: 0) }
-                else { note.frame(minWidth: 150, idealWidth: 150, maxWidth: .infinity, alignment: .leading) }
-                buttons
+        VStack(alignment: .trailing, spacing: VCTokens.spacingRowGap) {
+            layout
+            if let link = footer.detailLink { PanelButton(action: link, kind: .ghost) }
+        }
+            .disabled(disabledReason != nil)
+            .opacity(disabledReason == nil ? 1 : 0.5)
+            .help(disabledReason ?? "")
+            .accessibilityHint(disabledReason ?? "")
+            .padding(.horizontal, VCTokens.spacingPanePaddingMacos).padding(.vertical, VCTokens.spacingFooterPaddingY)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DesignValues.color("bg.window"))
+            .overlay(alignment: .top) { Rectangle().fill(DesignValues.color("line.default")).frame(height: 1) }
+            .columnLayoutEvidence("director.footer")
+    }
+    @ViewBuilder private var layout: some View {
+        if footer.noteBelowActions {
+            VStack(alignment: .trailing, spacing: VCTokens.spacingRowGap) {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: VCTokens.spacingRowGap) { buttons }
+                    VStack(alignment: .trailing, spacing: VCTokens.spacingRowGap) { buttons }
+                }
+                note.multilineTextAlignment(.trailing)
             }
-            VStack(alignment: .leading, spacing: VCTokens.spacingRowGap) {
-                note
-                HStack(spacing: VCTokens.spacingRowGap) { Spacer(minLength: 0); buttons }
-            }
-            VStack(alignment: .leading, spacing: VCTokens.spacingRowGap) {
-                note
-                VStack(alignment: .trailing, spacing: VCTokens.spacingRowGap) { buttons }
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: VCTokens.spacingGroupGap) {
+                    if footer.note == nil { Spacer(minLength: 0) }
+                    else { note.frame(minWidth: 150, idealWidth: 150, maxWidth: .infinity, alignment: .leading) }
+                    buttons
+                }
+                VStack(alignment: .leading, spacing: VCTokens.spacingRowGap) {
+                    note
+                    HStack(spacing: VCTokens.spacingRowGap) { Spacer(minLength: 0); buttons }
+                }
+                VStack(alignment: .leading, spacing: VCTokens.spacingRowGap) {
+                    note
+                    VStack(alignment: .trailing, spacing: VCTokens.spacingRowGap) { buttons }
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
             }
         }
-        .padding(.horizontal, VCTokens.spacingPanePaddingMacos).padding(.vertical, VCTokens.spacingFooterPaddingY)
-
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(DesignValues.color("bg.window"))
-        .overlay(alignment: .top) { Rectangle().fill(DesignValues.color("line.default")).frame(height: 1) }
-        .columnLayoutEvidence("director.footer")
     }
     @ViewBuilder private var note: some View {
         if let text = footer.note {
-            Text(text).font(asks ? VCType.callout.font(.medium) : VCType.small.font()).lineSpacing(2)
-                .foregroundStyle(DesignValues.color(asks ? "text.primary" : "text.tertiary"))
-                .fixedSize(horizontal: false, vertical: true)
-                .columnLayoutEvidence(asks ? "director.question" : "director.note", text: text)
+            VStack(alignment: .leading, spacing: VCTokens.spacingRowGap) {
+                Text(text).font(asks ? VCType.callout.font(.medium) : VCType.small.font()).lineSpacing(2)
+                    .foregroundStyle(DesignValues.color(asks ? "text.primary" : "text.tertiary"))
+                    .fixedSize(horizontal: false, vertical: true)
+                    .columnLayoutEvidence(asks ? "director.question" : "director.note", text: text)
+                if let detail {
+                    Text(detail).font(VCType.small.font()).foregroundStyle(DesignValues.color("text.tertiary"))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
     }
     @ViewBuilder private var buttons: some View {
@@ -493,7 +524,7 @@ import VoxClipCore
                 // The question's safe answer takes the keyboard, with its ring; VoiceOver reads the question with it.
                 PanelButton(action: primary, kind: .primary)
                     .focusable().focused(answerFocus)
-                    .accessibilityHint(footer.note ?? "")
+                    .accessibilityHint([footer.note, detail].compactMap { $0 }.joined(separator: " "))
                     .columnLayoutEvidence("director.answer", text: answerFocus.wrappedValue ? "focused:" + primary.id : primary.id)
             } else { PanelButton(action: primary, kind: .primary) }
         }

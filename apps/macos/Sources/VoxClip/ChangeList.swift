@@ -115,13 +115,20 @@ extension RewriteSession {
     private func leaveOutUnavailableVoices() {
         guard var proposal = ownProposal else { return }
         let unavailable = voiceUnavailable
+        let waitForVoiceLab = !editor.app.voiceLabRewriteEnabled && appliedTextFixCount > 0
         var changed = false
         for index in proposal.changes.indices where proposal.changes[index].kind == .voice {
             let ordinal = proposal.changes[index].ordinal
             if unavailable(ordinal) != nil {
-                guard proposal.changes[index].reviewable else { continue }
+                let state = proposal.changes[index].state
+                let temporarilyLeftOut = leftOutUnavailable.contains(ordinal)
+                guard proposal.changes[index].reviewable || temporarilyLeftOut else { continue }
+                let pending = waitForVoiceLab && (temporarilyLeftOut || state == .pending)
+                let next: TranscriptChange.State = pending ? .pending : .excluded
+                guard proposal.changes[index].reviewable || state != next else { continue }
                 proposal.changes[index].reviewable = false
-                if proposal.changes[index].state != .excluded { proposal.changes[index].state = .excluded; leftOutUnavailable.insert(ordinal) }
+                proposal.changes[index].state = next
+                if state != .excluded { leftOutUnavailable.insert(ordinal) }
                 if proposal.focused == ordinal { proposal.focused = proposal.changes.first { $0.reviewable && $0.state == .pending }?.ordinal ?? ordinal }
                 changed = true
             } else if !proposal.changes[index].reviewable {
@@ -277,7 +284,96 @@ extension RewriteSession {
                 footer.footer.primary = nil
             }
         }
+        finishTextFixes(in: set, headline: &headline, footer: &footer.footer)
         return ProposalContent(set: set, headline: headline, cards: cards, footer: footer.footer, askAgain: askAgain)
+    }
+
+    func pendingNewWords(in set: ChangeSet) -> [ProposalItem] {
+        let voiceLabOff = !editor.app.voiceLabRewriteEnabled
+        return set.items.filter { item in
+            item.kind == .voice && !item.newWords.isEmpty &&
+                ((item.reviewable && item.state == .pending) || (voiceLabOff && leftOutUnavailable.contains(item.ordinal)))
+        }
+    }
+
+    private func finishTextFixes(in set: ChangeSet, headline: inout PanelHeadline, footer: inout PanelFooter) {
+        let voices = pendingNewWords(in: set)
+        let timingStep: PanelAction?
+        let blocked = Set(blockedVoiceOrdinals)
+        if let first = voices.first, voices.allSatisfy({ blocked.contains($0.ordinal) }) {
+            let shorter = voiceReview(first.ordinal)?.timing?.tooLong == true
+            timingStep = PanelAction(id: "fixPhraseTiming", title: shorter ? "Ask for shorter" : "Ask for longer") { [weak self] in
+                self?.phraseTimingAction(shorter ? .shorter : .longer, ordinal: first.ordinal)
+            }
+        } else {
+            timingStep = nil
+        }
+        let voiceStep = timingStep ?? [footer.primary, footer.link].compactMap { $0 }.first {
+            ["turnOnVoiceLab", "makeVoice", "makeTakes", "prepareTakes"].contains($0.id)
+        }
+        let free = set.items.count { $0.kind != .voice && $0.state == .pending && $0.reviewable }
+        // Where the footer would apply free changes alone and close, keep the remaining new words in review.
+        if free > 0, !voices.isEmpty, !hasPaidWork, footer.primary?.id == "apply", let voiceStep {
+            let names = voices.map { "\"\(Self.shortNewWords($0))\"" }.joined(separator: ", ")
+            let title = free == 1 ? "Apply 1 text fix" : "Apply \(free) text fixes"
+            let note = timingStep == nil ? "Claude's new words (\(names)) need your voice and aren't applied yet." : timingBlockedNote
+            footer = PanelFooter(note: note, link: voiceStep,
+                                 primary: PanelAction(id: "apply", title: title) { [weak self] in self?.applyTextFixesKeepingVoice() },
+                                 noteBelowActions: true, detailLink: leaveNewWordsAction(applyingTextFixes: true))
+        } else if appliedTextFixCount > 0 {
+            if !voices.isEmpty {
+                let applied = appliedTextFixCount == 1 ? "1 text fix applied." : "\(appliedTextFixCount) text fixes applied."
+                let need = timingStep == nil ? "your voice" : "wording that fits"
+                let left = voices.count == 1 ? "1 phrase left: it needs \(need)." : "\(voices.count) phrases left: they need \(need)."
+                headline.text = applied + " " + left
+                headline.sub = nil
+                if let timingStep {
+                    footer.primary = timingStep
+                    footer.note = timingBlockedNote
+                }
+                if !hasPaidWork { footer.detailLink = leaveNewWordsAction(applyingTextFixes: false) }
+            }
+            if let undo = undoTextFixesAction {
+                footer.primary = footer.primary ?? voiceStep
+                footer.link = undo
+            }
+        }
+    }
+
+    private static func shortNewWords(_ voice: ProposalItem) -> String {
+        let words = voice.newWords.joined(separator: " ")
+        return words.count > 40 ? String(words.prefix(39)) + "…" : words
+    }
+
+    private func leaveNewWordsAction(applyingTextFixes: Bool) -> PanelAction {
+        PanelAction(id: "leaveNewWordsOut", title: "Leave Claude's new words out…") { [weak self] in
+            self?.askToLeaveNewWords(applyingTextFixes: applyingTextFixes)
+        }
+    }
+
+    private func askToLeaveNewWords(applyingTextFixes: Bool) {
+        guard current, !isProposing, !hasPaidWork, task.confirm == nil,
+              let proposalID = ownProposal?.id, case .proposal(let set) = task.state else { return }
+        let voices = pendingNewWords(in: set)
+        let phrases = voices.map { "“\(Self.shortNewWords($0))”" }
+        guard let last = phrases.last else { return }
+        let names = phrases.count == 1 ? last : phrases.dropLast().joined(separator: ", ") + " and " + last
+        let scope = task.words.name
+        task.ask(PanelConfirm(question: "Leave \(names) out?",
+                              cancel: PanelAction(id: "keepWorking", title: "Keep working") { [weak self] in self?.task.dismissConfirm() },
+                              confirm: PanelAction(id: "confirmLeaveNewWordsOut", title: "Leave them out") { [weak self] in
+            guard let self else { return }
+            task.dismissConfirm()
+            guard current, !isProposing, !hasPaidWork, ownProposal?.id == proposalID, case .proposal(let shown) = task.state,
+                  pendingNewWords(in: shown).map(\.newWords) == voices.map(\.newWords) else { return }
+            if applyingTextFixes, !applyTextFixesKeepingVoice(closing: true) { return }
+            let finish = pendingTextFixFinish
+            if editor.closeRewrite() {
+                finish?.captureFinishedDraft(from: self)
+                editor.announce("Left Claude's new words out. Bring them back from Rewrite on \(scope).")
+            }
+        },
+                              detail: "You can bring them back from Rewrite on \(scope)."))
     }
 
     /// A change's row: its words (a cut's removed words; otherwise the words it would leave), its state, and the line
@@ -290,7 +386,7 @@ extension RewriteSession {
         case .kept: .kept
         case .excluded: .excluded
         }
-        if unavailable != nil { state = .excluded }
+        if unavailable != nil && !leftOutUnavailable.contains(change.ordinal) { state = .excluded }
         let checkThis = changes.indices.contains(change.ordinal - 1) && changes[change.ordinal - 1].checkThis
         var note = unavailable?.text ?? (checkThis ? "Check this: it adds something you didn't say." : nil)
         if wordingFit.kept.contains(change.ordinal) {

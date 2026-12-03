@@ -1,6 +1,8 @@
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.VoiceLab;
 
 namespace VoxClip.App.ViewModels;
 
@@ -29,6 +31,7 @@ internal sealed partial class RewriteSession
     private RewriteReview? generatedReview;
     private RewriteHunkReview[] generatedVoiceHunks = [];
     private bool applyingBatch;
+    private bool committingReviewedTakes;
     internal IReadOnlyList<RewriteGeneration> GenerationWindows => generationWindows;
     internal int ActiveWindow { get; private set; }
     internal bool IsGeneratingBatch { get; private set; }
@@ -482,20 +485,22 @@ internal sealed partial class RewriteSession
         applyingBatch = true;
         var identity = ReviewIdentity;
         var windows = generationWindows.ToArray();
+        var hunks = generatedVoiceHunks;
         var operations = LocalOperations();
         List<(int Index, RewriteAcceptance Accepted)> prepared = [];
         try
         {
             // A phrase kept as recorded, or one the guard blocked that still waits, adds no segment: it keeps its original audio (Mac
             // `blockedUseLine`); its text fixes still apply.
-            var finished = generatedVoiceHunks.Where((_, index) => windows[index].ExplicitlyLeftOut ||
-                    !windows[index].LeftOut && !windows[index].WaitsOnBlock)
-                .SelectMany(hunk => hunk.Ordinals).ToHashSet();
             if (windows.All(window => window.LeftOut || window.WaitsOnBlock))
             {
+                var finished = generatedVoiceHunks.Where((_, index) => windows[index].ExplicitlyLeftOut)
+                    .SelectMany(hunk => hunk.Ordinals).ToHashSet();
                 var typedWording = DraftOwnWords();
-                if (operations.Count == 0 || !Editor.ApplyBatch(operations)) return false;
-                FinishApplyingDraft(typedWording, finished);
+                var finish = CaptureFinish();
+                if (operations.Count == 0 || !Editor.ApplyRewriteFinish(finish, () => Editor.ApplyBatch(operations))) return false;
+                var remainder = FinishApplyingDraft(typedWording, finished);
+                finish?.Complete(Editor.Project, remainder);
                 return true;
             }
             for (var index = 0; index < windows.Length; index++)
@@ -518,10 +523,32 @@ internal sealed partial class RewriteSession
             var assets = prepared.SelectMany(item => item.Accepted.Assets).ToArray();
             if (assets.GroupBy(asset => asset.Id).Any(group => group.Distinct().Count() != 1)) return false;
             var wording = DraftOwnWords();
-            if (Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(), assets.DistinctBy(asset => asset.Id).ToArray(),
-                voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates()))
+            var paidFinish = CaptureFinish();
+            committingReviewedTakes = true;
+            bool applied;
+            try
             {
-                FinishApplyingDraft(wording, finished);
+                applied = Editor.ApplyRewriteFinish(paidFinish, () => Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(),
+                    assets.DistinctBy(asset => asset.Id).ToArray(), voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates()));
+            }
+            finally { committingReviewedTakes = false; }
+            if (applied)
+            {
+                var appliedIndices = prepared.Select(item => item.Index).ToHashSet();
+                var finished = hunks.Where((_, index) => appliedIndices.Contains(index)).SelectMany(hunk => hunk.Ordinals).ToHashSet();
+                var unusedWindows = windows.Where((_, index) => !appliedIndices.Contains(index)).ToArray();
+                var remainder = FinishApplyingDraft(wording, finished, unusedWindows);
+                paidFinish?.Complete(Editor.Project, remainder);
+                if (paidFinish is not null)
+                {
+                    ForgetSavedProposal(forgetDraft: false);
+                    paidFinish.RetainTakes(this, unusedWindows);
+                }
+                if (remainder?.PartialUseRemainingPhrases is > 0 and var remainingPhrases)
+                {
+                    var other = remainingPhrases == 1 ? "phrase" : remainingPhrases.ToString();
+                    Editor.Announce($"Used {prepared.Count}. Bring back the other {other} from the transcript.");
+                }
                 return true;
             }
             Log?.Write(VoxClip.Core.Services.Logging.LogLevel.Warn, "rewrite", "rewrite failure stage=use type=EditorViewModel case=applyVoiceLabRefused");

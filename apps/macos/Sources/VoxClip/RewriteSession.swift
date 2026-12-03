@@ -94,6 +94,13 @@ struct RewriteChange: Equatable, Sendable {
     var calibratedTakeIDs: Set<UUID> = []
     /// The takes footer's Apply with every phrase kept as recorded: no take could be used, so nothing asks to discard.
     @ObservationIgnored var applyingTextFixesOnly = false
+    private struct TextFixApplication {
+        let proposalID: UUID
+        let ordinals: Set<Int>
+        let project: Project
+        let finish: RewriteFinishUndo?
+    }
+    private var textFixApplication: TextFixApplication?
     /// The scope's items in order: the selection's, a clip's from its first to its last word, or the take's.
     private(set) var source: [TimedWord]
     /// Where voice changes are placed (`VoiceLabWindowPlanner`): the clip of a clip, or of a selection inside the tab's
@@ -282,7 +289,10 @@ struct RewriteChange: Equatable, Sendable {
     }
     @ObservationIgnored private(set) var setAside: SetAside?
     @ObservationIgnored var setAsideDraft: RewriteSavedProposal?
+    @ObservationIgnored var restoringDraftScope: String?
+    @ObservationIgnored private weak var wholeFinishUndo: RewriteFinishUndo?
     @ObservationIgnored var draftInstruction: String?
+    @ObservationIgnored var draftPartialUseRemainingPhrases: Int?
     /// The transcript proposal this session made from the reply (`EditorModel.proposal`), which its change list reviews.
     @ObservationIgnored private(set) var proposalID: UUID?
     /// Each change's parts as the reply made them; a change whose parts differ was edited in the popover.
@@ -576,6 +586,7 @@ struct RewriteChange: Equatable, Sendable {
             }) else { return false }
             guard acceptReply(expected: expected) else { return false }
             draftInstruction = nil
+            draftPartialUseRemainingPhrases = nil
             if !current {
                 guard case .success = checked.review, !checked.changes.isEmpty else { return false }
                 setAsideDraft = persistDraft(checked.changes)
@@ -743,20 +754,31 @@ struct RewriteChange: Equatable, Sendable {
     /// its changes, inclusions and kept wordings as they were, with no AI call and nothing paid. Its whole clip comes back
     /// on the card (`restoreWholeClip`), and its patch takes when Make Takes adopts them from the journal. False when
     /// nothing was saved for these inputs.
-    @discardableResult func restoreSavedProposal() -> Bool {
+    @discardableResult func restoreSavedProposal(draftScope: String? = nil) -> Bool {
         guard isOpen, !hasRun, let inputs = savedProposalInputs else { return false }
-        if let saved = RewriteSavedProposalStore.load(savedProposalURL),
+        let draftKey = draftScope ?? savedProposalScope
+        if draftKey == savedProposalScope, let saved = RewriteSavedProposalStore.load(savedProposalURL),
            saved.projectId == project.id, saved.scope == savedProposalScope, saved.inputs == inputs,
            !saved.changes.isEmpty || saved.wholeClip != nil, restore(saved, paid: true) { return true }
-        guard let draft = RewriteSavedProposalStore.load(draftProposalURL),
-              draft.projectId == project.id, draft.scope == savedProposalScope, !draft.changes.isEmpty else { return false }
-        if draft.inputs == inputs { return restore(draft, paid: false) }
+        let draftURL = RewriteSavedProposalStore.url(paidRoot: editor.rewritePaidRoot, projectId: project.id, scope: draftKey, draft: true)
+        guard let draft = RewriteSavedProposalStore.load(draftURL),
+              draft.projectId == project.id, draft.scope == draftKey, !draft.changes.isEmpty || draft.wholeClip != nil else { return false }
+        if draftKey == savedProposalScope, draft.inputs == inputs { return restoreDraft(draft) }
         setAsideDraft = draft
         showChanged()
         return true
     }
 
-    private func restore(_ saved: RewriteSavedProposal, paid: Bool) -> Bool {
+    func restoreDraft(_ draft: RewriteSavedProposal, announce: Bool = true) -> Bool {
+        guard isOpen, !hasRun, draft.projectId == project.id, draft.scope == savedProposalScope,
+              draft.inputs == savedProposalInputs else { return false }
+        if draft.wholeClip != nil, draft.changes.isEmpty { voicePanelAsEdited = true; task.appeared = nil }
+        guard restore(draft, paid: draft.patchTakes > 0 || draft.wholeClip != nil, announce: announce) else { return false }
+        if draft.wholeClip != nil { selectWholeClipMode(true) }
+        return true
+    }
+
+    private func restore(_ saved: RewriteSavedProposal, paid: Bool, announce: Bool = true) -> Bool {
         let found = saved.changes.map(\.change)
         receive(found)
         guard review != nil else { changes = []; problem = ""; return false }
@@ -765,6 +787,7 @@ struct RewriteChange: Equatable, Sendable {
         // proposal asked: the proposal and its paid work come back first, and a line says the instruction waits.
         let waiting = Self.waitingInstruction(instruction, saved: saved.instruction, defaultInstruction: editor.defaultRewriteItem?.instruction)
         if waiting == nil { instruction = saved.instruction }
+        draftPartialUseRemainingPhrases = saved.partialUseRemainingPhrases
         if paid {
             restoredProposal = saved
             if let draft = RewriteSavedProposalStore.load(draftProposalURL),
@@ -793,8 +816,10 @@ struct RewriteChange: Equatable, Sendable {
             editor.proposal = proposal
         }
         showProposal()
-        let back = restoredPaidWorkNote ?? "Your Rewrite from before VoxClip closed is back."
-        editor.announce(waiting.map { back + " " + Self.instructionWaitsNote($0) } ?? back)
+        if announce {
+            let back = restoredPaidWorkNote ?? "Your Rewrite from before VoxClip closed is back."
+            editor.announce(waiting.map { back + " " + Self.instructionWaitsNote($0) } ?? back)
+        }
         return true
     }
     /// The instruction a restored proposal leaves waiting: `asked`, when it is neither empty, the default tone's
@@ -1231,6 +1256,46 @@ struct RewriteChange: Equatable, Sendable {
     }
     /// The proposal has phrases in your voice and Voice Lab is on: R2's Beta tag shows (design.md §6.3.4).
     var showsVoiceLab: Bool { review?.voiceHunks.isEmpty == false && editor.app.voiceLabRewriteEnabled }
+    /// Text fixes applied from a mixed proposal by "Apply N text fixes" while Rewrite stays open on Claude's new words.
+    var appliedTextFixCount: Int {
+        guard let application = textFixApplication, let proposal = ownProposal, proposal.id == application.proposalID else { return 0 }
+        return proposal.changes.count { $0.state == .kept && application.ordinals.contains($0.ordinal) }
+    }
+
+    @discardableResult func applyTextFixesKeepingVoice(closing: Bool = false) -> Bool {
+        guard current, !isProposing, let proposal = ownProposal, case .proposal(let set) = task.state,
+              !pendingNewWords(in: set).isEmpty, !hasPaidWork else { return false }
+        let ordinals = Set(pendingFree.map(\.ordinal))
+        let finish = RewriteFinishUndo(self, review: .text, isFinished: closing)
+        guard !ordinals.isEmpty, editor.withRewriteFinish(finish, { editor.keepAllChanges(textOnly: true) }) else { return false }
+        textFixApplication = TextFixApplication(proposalID: proposal.id, ordinals: ordinals, project: editor.project, finish: finish)
+        showProposal()
+        if !closing { editor.announce(task.headline.text) }
+        if let proposal = ownProposal { persistDraft(changes, proposal: proposal, in: editor.project) }
+        return true
+    }
+
+    var pendingTextFixFinish: RewriteFinishUndo? {
+        guard appliedTextFixCount > 0, editor.project == textFixApplication?.project else { return nil }
+        return textFixApplication?.finish
+    }
+
+    var undoTextFixesAction: PanelAction? {
+        guard let undo = textFixesUndoManager else { return nil }
+        return PanelAction(id: "undoTextFixes", title: "Undo") { [weak self, weak undo] in
+            guard let self, let undo, current, textFixesUndoManager === undo else { return }
+            undo.undo()
+            showProposal()
+            if let restored = ownProposal { persistDraft(changes, proposal: restored, in: editor.project) }
+        }
+    }
+
+    private var textFixesUndoManager: UndoManager? {
+        guard let proposal = ownProposal, appliedTextFixCount > 0, editor.project == textFixApplication?.project,
+              let undo = editor.undoManager, undo.canUndo, undo.undoActionName == proposal.title else { return nil }
+        return undo
+    }
+
     /// Applies every change still pending (Keep All) as one undo step named for the scope ("Rewrite clip 1", design.md
     /// R2), announces "Applied {c} changes", closes Rewrite and moves focus to the first changed word. Voice changes that
     /// wait are left out first: nothing voices them once Rewrite closes.
@@ -1239,12 +1304,13 @@ struct RewriteChange: Equatable, Sendable {
         let free = pendingFree
         guard !free.isEmpty else { return false }
         let original = proposal
+        let finish = RewriteFinishUndo(self, review: .text)
         let first = free.compactMap(\.span.first).min { (editor.index($0) ?? 0) < (editor.index($1) ?? 0) }
         for index in proposal.changes.indices where !proposal.changes[index].isFree && proposal.changes[index].state == .pending {
             proposal.changes[index].state = .excluded
         }
         editor.proposal = proposal
-        guard editor.keepAllChanges() else { return false }
+        guard editor.withRewriteFinish(finish, { editor.keepAllChanges() }) else { return false }
         if unappliedDraftVoice(in: original).isEmpty {
             forgetDraft()
         } else {
@@ -1254,6 +1320,7 @@ struct RewriteChange: Equatable, Sendable {
             }
             persistDraft(changes, proposal: remaining, in: editor.project)
         }
+        finish?.captureFinishedDraft(from: self)
         skipDraftOnClose = true
         if applyingTextFixesOnly {
             editor.closingUnasked { editor.closeRewrite(returnFocus: false) }
@@ -1285,29 +1352,57 @@ struct RewriteChange: Equatable, Sendable {
                 let cuts = pendingFree.filter { $0.kind == .cut }.count
                 let fixes = pendingFree.filter { $0.kind == .fix }.count
                 let used = takePlan.phrases.filter { $0.selected?.row.selectable == true }
-                let usedOrdinals = Set(takePlan.phrases.filter { made.phraseIDs.contains($0.id) }.flatMap(\.indices)
-                    .compactMap { takePlanOrdinals.indices.contains($0) ? takePlanOrdinals[$0] : nil })
+                let usedPhraseIDs = Set(made.phraseIDs)
+                func ordinals(for indices: [Int]) -> [Int] {
+                    indices.compactMap { takePlanOrdinals.indices.contains($0) ? takePlanOrdinals[$0] : nil }
+                }
+                let usedOrdinals = Set(ordinals(for: takePlan.phrases.filter { usedPhraseIDs.contains($0.id) }.flatMap(\.indices)))
+                let unused = takePlan.phrases.filter { !usedPhraseIDs.contains($0.id) }
+                let unusedTakes = unused.flatMap { phrase in
+                    phrase.takes.filter { $0.source == .clonedVoice && $0.row.receipt != nil }.map(\.row)
+                }
                 let first = (pendingFree.compactMap(\.span.first) + made.segments.compactMap(\.replace.firstWordId))
                     .min { (editor.index($0) ?? 0) < (editor.index($1) ?? 0) }
-                try ownEdit { try editor.applyVoiceLab(made.segments, assets: made.assets, voice: made.voice,
-                    scope: rewriteScope, localCommands: localCommands, videoAssets: made.videoAssets) }
+                let finish = RewriteFinishUndo(self, review: .takes)
+                try editor.withRewriteFinish(finish) {
+                    try ownEdit { try editor.applyVoiceLab(made.segments, assets: made.assets, voice: made.voice,
+                        scope: rewriteScope, localCommands: localCommands, videoAssets: made.videoAssets) }
+                }
                 // The paid work is in the project now: closing Rewrite drops nothing paid.
                 paidWorkUsed = true
                 forgetSavedProposal()
-                editor.finishVoiceRewrite(phrases: used, segments: made.segments, voice: made.voice,
-                    spent: takePlan.spent, scope: task.words, cuts: cuts, fixes: fixes)
-                if let proposal = ownProposal, !unappliedDraftVoice(in: proposal).subtracting(usedOrdinals).isEmpty {
-                    var remaining = proposal
+                var remainingPhrases = 0
+                var remainingOrdinals = ownProposal.map { unappliedDraftVoice(in: $0).subtracting(usedOrdinals) } ?? []
+                if var remaining = ownProposal, !remainingOrdinals.isEmpty {
+                    if !usedOrdinals.isEmpty {
+                        for phrase in unused {
+                            let phraseOrdinals = ordinals(for: phrase.indices)
+                            if !remainingOrdinals.isDisjoint(with: phraseOrdinals) {
+                                remainingPhrases += 1
+                                remainingOrdinals.subtract(phraseOrdinals)
+                            }
+                        }
+                        remainingPhrases += remainingOrdinals.count
+                    }
                     for index in remaining.changes.indices where remaining.changes[index].isFree {
                         if remaining.changes[index].state == .pending { remaining.changes[index].state = .kept }
                     }
-                    persistDraft(changes, proposal: remaining, in: editor.project, omitting: usedOrdinals)
+                    persistDraft(changes, proposal: remaining, in: editor.project, omitting: usedOrdinals, retaining: unusedTakes,
+                        partialUseRemainingPhrases: remainingPhrases > 0 ? remainingPhrases : nil)
                 } else {
                     forgetDraft()
                 }
+                editor.finishVoiceRewrite(phrases: used, segments: made.segments, voice: made.voice,
+                    spent: takePlan.spent, scope: task.words, cuts: cuts, fixes: fixes, remainingPhrases: remainingPhrases)
+                finish?.captureFinishedDraft(from: self)
                 skipDraftOnClose = true
-                editor.closeRewrite()
+                if finish != nil {
+                    takePlan.releaseUnusedJournalClaims(usedPhraseIDs: usedPhraseIDs)
+                    editor.suspendFinishedReview(self)
+                    focusTranscript(in: editor.window)
+                } else { editor.closeRewrite() }
                 if let first { editor.select(first) }
+                if remainingPhrases > 0 { editor.announcedRewriteDraftScopes.insert(savedProposalScope) }
                 return true
             } catch {
                 // MVP32 Clip 7: this failure wrote nothing to the log, so its case could not be read afterwards.
@@ -1378,9 +1473,11 @@ struct RewriteChange: Equatable, Sendable {
     /// commit that went in), and the session moves on to the committed project, so the card shows it used and an edit after
     /// it is followed from there. The editor's Undo and Redo of that one step are followed as the card's own
     /// (`followOwnCommit`).
-    func commitOwnEdit(_ edit: () throws -> Void) rethrows {
+    func commitOwnEdit(restoringFinish: Bool = true, _ edit: () throws -> Void) rethrows {
         let before = project
-        try ownEdit(edit)
+        let finish = restoringFinish ? RewriteFinishUndo(self, review: .wholeClip) : nil
+        try editor.withRewriteFinish(finish) { try ownEdit(edit) }
+        wholeFinishUndo = finish
         let after = editor.project.scoped(to: project.edits.activeClipId)
         ownCommit = OwnCommit(before: before, after: after)
         project = after; derive()
@@ -1413,8 +1510,43 @@ struct RewriteChange: Equatable, Sendable {
         Set(proposal.changes.filter { !$0.isFree && ($0.state != .excluded || leftOutUnavailable.contains($0.ordinal)) }.map(\.ordinal))
     }
 
+    func suspendFinishedReview() {
+        isOpen = false
+        takePlan?.stopAudition()
+        wholeClipPlan?.stopAudition()
+        phraseMicrophone.cancel()
+        clearProposal()
+    }
+
+    func canResumeFinishedReview(on project: Project) -> Bool {
+        guard !isOpen else { return false }
+        if wholeFinishUndo != nil, let ownCommit, let whole = wholeClip {
+            return !whole.running && (whole.phase == .used || whole.useWasUndone) && inside(project) == inside(ownCommit.before)
+        }
+        return takePlan?.isRetired == false && inside(project) == inside(self.project)
+    }
+
+    func resumeFinishedReview(proposal: TranscriptProposal?, draftData: Data?) {
+        isOpen = true
+        paidWorkUsed = false
+        skipDraftOnClose = false
+        draftProposalData = draftData
+        editor.proposal = proposal
+        if !followOwnCommit(editor.project.scoped(to: project.edits.activeClipId)) { showProposal() }
+    }
+
+    func closeReappliedFinish(paid: Bool) {
+        skipDraftOnClose = true
+        if paid { forgetSavedProposal() }
+        editor.discardRewrite(returnFocus: false)
+    }
+
     func close() {
         guard isOpen else { return }
+        if wholeFinishUndo != nil, wholeClip?.phase == .used {
+            suspendFinishedReview()
+            return
+        }
         if !skipDraftOnClose, let proposal = ownProposal ?? setAside?.proposal, !changes.isEmpty {
             if proposal.changes.allSatisfy({ $0.isFree && $0.state == .kept }) {
                 forgetMatchingDraft()

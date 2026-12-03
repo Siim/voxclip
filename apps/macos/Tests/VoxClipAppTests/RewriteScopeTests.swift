@@ -510,14 +510,45 @@ private final class WorkThreads: Sendable {
         #expect(set.items.map(\.sourceWordIDs) == [["w10"], ["w25"], ["w30"]] && set.items.map(\.newWords) == [[], ["Word25"], ["thirty"]])
         #expect(session.task.headline == PanelHeadline(text: "3 changes", sub: "1 cut · 1 fix · 1 phrase in your voice"))
         #expect(editor.announcements == ["Rewriting clip 1", "3 changes proposed. 1 needs your voice."])
-        #expect(session.applyTitle == "Apply 2 Free Changes")
+        let apply = try #require(session.task.footer.primary)
+        #expect(apply.title == "Apply 2 text fixes")
+        let beforeFooter = session.task.footer
+        let beforeHeadline = session.task.headline
         let before = editor.project
-        step(undo) { #expect(session.applyFreeChanges()) }
+        step(undo) { apply.perform() }
         #expect(undo.undoActionName == "Rewrite clip 1" && editor.undoSteps == 1)
         #expect(editor.cutWordIDs.contains("w10") && editor.project.edits.corrections["w25"] == "Word25" && editor.project.edits.corrections["w30"] == nil)
-        #expect(!session.isOpen && editor.openRewrite == nil && editor.announcements.last == "Applied 2 changes" && editor.selectedWordIDs == ["w10"])
-        undo.undo()
+        #expect(editor.openRewrite === session && session.isOpen)
+        #expect(session.task.headline.text == "2 text fixes applied. 1 phrase left: it needs your voice.")
+        let undoTextFixes = try #require(session.task.footer.link)
+        #expect(undoTextFixes.title == "Undo")
+        undoTextFixes.perform()
         #expect(editor.project.edits == before.edits && !undo.canUndo)
+        #expect(editor.openRewrite === session && session.isOpen)
+        #expect(proposal(session) == set && session.task.headline == beforeHeadline && session.task.footer == beforeFooter)
+        #expect(await stub.requests.count == 1)
+    }
+
+    @Test func applyingTextFixesKeepsTimingBlockedNewWordsOpen() async throws {
+        let stub = claudeMixedProposalStub(includeCut: true)
+        let (app, _) = app("claude-code", stub: stub)
+        enableVoiceLab(app)
+        let (editor, _) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let long = String(repeating: "collaboratively ", count: 8)
+        session.receive(session.changes.map { change in
+            change.hunk.kind == .voice ? RewriteChange(hunk: VoiceLabWordingFit.reword(change.hunk, text: long, tags: [])) : change
+        })
+        session.finishRun(seconds: 0.1)
+        try #require(session.blockedVoiceOrdinals.count == 2 && session.includedVoice.isEmpty)
+        let apply = try #require(session.task.footer.primary)
+        #expect(apply.title == "Apply 2 text fixes")
+        apply.perform()
+        #expect(editor.openRewrite === session)
+        #expect(session.task.headline.text == "2 text fixes applied. 2 phrases left: they need wording that fits.")
+        #expect(session.task.footer.note == session.timingBlockedNote)
+        #expect(session.task.footer.detailLink?.id == "leaveNewWordsOut")
     }
 
     @Test(arguments: ["close", "AI change", "scope edit"]) func reopeningAFinishedRewriteDoesNotSendAgain(reason: String) async throws {
@@ -547,22 +578,450 @@ private final class WorkThreads: Sendable {
         #expect(await stub.requests.count == 1)
     }
 
-    @Test func applyingTextFixesLeavesTheVoiceProposalAvailableWithoutSendingAgain() async throws {
-        let stub = ScopeStub { lines in
-            lines.filter { $0.label == "[20-39]" }.map { line in
-                (line.label, line.words.map { $0 == "word25" ? "Word25" : $0 == "word30" ? "thirty" : $0 }.joined(separator: " "), "Fix")
+    private func claudeMixedProposalStub(includeCut: Bool = false) -> ScopeStub {
+        ScopeStub(id: .claudeCode, authMethod: "claude.ai") { lines in
+            lines.compactMap { line in
+                if includeCut && line.label == "[10-19]" {
+                    return (line.label, line.words.dropFirst().joined(separator: " "), "Cut a slip")
+                }
+                guard line.label == "[20-39]" || line.label == "[40-45]" else { return nil }
+                let replacements = ["word25": "Word25", "word30": "hit", "word42": "packed"]
+                return (line.label, line.words.map { replacements[$0] ?? $0 }.joined(separator: " "), "Fix")
             }
         }
-        let (app, _) = app("ollama", stub: stub)
+    }
+
+    @Test(arguments: [false, true]) func leavingNewWordsAsksInline(afterApplying: Bool) async throws {
+        let stub = claudeMixedProposalStub()
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        if afterApplying {
+            let apply = try #require(session.task.footer.primary)
+            step(undo) { apply.perform() }
+        }
+        let leave = try #require(session.task.footer.detailLink)
+        #expect(leave.title == "Leave Claude's new words out…")
+        let original = proposal(session)
+        let before = editor.project.edits
+        let headline = session.task.headline
+        let footer = session.task.footer
+
+        for answer in ["Keep working", "Escape", "Return"] {
+            leave.perform()
+            let choice = try #require(session.task.confirm)
+            #expect(choice.question == "Leave “hit” and “packed” out?")
+            #expect(choice.detail == "You can bring them back from Rewrite on clip 1.")
+            #expect(choice.confirm.title == "Leave them out" && choice.cancel.title == "Keep working")
+            #expect(session.task.footer == footer && session.task.footerDisabledReason != nil)
+            switch answer {
+            case "Escape": session.task.pressEscape()
+            case "Return": #expect(session.task.pressReturn(command: false))
+            default: choice.cancel.perform()
+            }
+            #expect(session.task.confirm == nil && session.task.footerDisabledReason == nil && editor.openRewrite === session && session.isOpen)
+            #expect(proposal(session) == original && session.task.headline == headline && session.task.footer == footer)
+            #expect(editor.project.edits == before && editor.undoSteps == (afterApplying ? 1 : 0))
+        }
+        #expect(await stub.requests.count == 1)
+    }
+
+    @Test(arguments: [false, true]) func leavingNewWordsKeepsThemAsAScopeDraft(afterApplying: Bool) async throws {
+        let stub = claudeMixedProposalStub(includeCut: true)
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let before = editor.project.edits
+        if afterApplying {
+            let apply = try #require(session.task.footer.primary)
+            step(undo) { apply.perform() }
+        }
+        try #require(session.task.footer.detailLink).perform()
+        let leave = try #require(session.task.confirm).confirm
+        if afterApplying { leave.perform() }
+        else { step(undo) { leave.perform() } }
+        #expect(editor.openRewrite == nil && !session.isOpen)
+        #expect(editor.project.edits.corrections == ["w25": "Word25"] && editor.cutWordIDs == ["w10"])
+        #expect(editor.undoSteps == 1 && undo.undoActionName == "Rewrite clip 1")
+        #expect(editor.announcements.last == "Left Claude's new words out. Bring them back from Rewrite on clip 1.")
+        #expect(editor.unappliedRewriteNotices.map(\.scope) == [.clip("c1")])
+
+        let reopened = try await rewrite(editor, scope: .clip("c1"))
+        let restored = try #require(proposal(reopened))
+        #expect(reopened.pendingNewWords(in: restored).map(\.newWords) == [["hit"], ["packed"]])
+        #expect(await stub.requests.count == 1)
+        undo.undo()
+        #expect(editor.project.edits == before && !undo.canUndo)
+    }
+
+    @Test func applyingTextFixesLeavesTheVoiceProposalAvailableWithoutSendingAgain() async throws {
+        let stub = claudeMixedProposalStub()
+        let (app, _) = app("claude-code", stub: stub)
         let (editor, undo) = try editor(app)
         defer { editor.close() }
         let session = try await rewrite(editor)
         let apply = try #require(session.task.footer.primary)
-        #expect(apply.title == "Apply 1 Free Change")
+        #expect(apply.title == "Apply 1 text fix")
+        #expect(session.task.footer.note == "Claude's new words (\"hit\", \"packed\") need your voice and aren't applied yet.")
+        #expect(session.task.footer.link?.title == "Turn On Voice Lab")
         step(undo) { apply.perform() }
-        #expect(editor.openRewrite == nil && editor.project.edits.corrections["w25"] == "Word25")
+        #expect(editor.project.edits.corrections["w25"] == "Word25")
+        #expect(editor.openRewrite === session && session.isOpen)
+        let headline = "1 text fix applied. 2 phrases left: they need your voice."
+        #expect(session.task.headline.text == headline && editor.announcements.last == headline)
+        #expect(proposal(session)?.items.filter { $0.kind == .voice && $0.state == .pending }.map(\.newWords) == [["hit"], ["packed"]])
+        #expect(session.task.footer.primary?.title == "Turn On Voice Lab")
+        #expect(await stub.requests.count == 1)
+        if session.isOpen { session.task.close.perform() }
         let reopened = try await rewrite(editor, scope: session.rewriteScope)
-        #expect(proposal(reopened)?.items.filter { $0.kind == .voice }.map(\.newWords) == [["thirty"]])
+        #expect(proposal(reopened)?.items.filter { $0.kind == .voice }.map(\.newWords) == [["hit"], ["packed"]])
+        #expect(await stub.requests.count == 1)
+    }
+
+    @Test func applyingATextOnlyProposalStillClosesRewrite() async throws {
+        let stub = ScopeStub(id: .claudeCode, authMethod: "claude.ai")
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        #expect(session.task.footer.detailLink == nil)
+        let apply = try #require(session.task.footer.primary)
+        #expect(apply.title == "Apply 1 Change")
+        #expect(session.task.footer.note == "No AI voice needed. Nothing is sent." && session.task.footer.link == nil)
+        step(undo) { apply.perform() }
+        #expect(editor.cutWordIDs.contains("w10"))
+        #expect(!session.isOpen && editor.openRewrite == nil && editor.announcements.last == "Applied 1 change")
+        #expect(editor.unappliedRewriteNotices.isEmpty && editor.bringBackRewriteMenuItem(for: .clip("c1")) == nil)
+    }
+
+    @Test(arguments: [false, true]) func undoRewriteLeaveThemOutRestoresThePanelBeforeTheChoice(afterApplying: Bool) async throws {
+        let stub = claudeMixedProposalStub(includeCut: true)
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let original = try #require(proposal(session))
+        let before = editor.project.edits
+        let detail = try #require(session.task.footer.detailLink)
+        if afterApplying {
+            let apply = try #require(session.task.footer.primary)
+            step(undo) { apply.perform() }
+        }
+        try #require(session.task.footer.detailLink).perform()
+        let finish = try #require(session.task.confirm).confirm
+        if afterApplying { finish.perform() }
+        else { step(undo) { finish.perform() } }
+        let after = editor.project.edits
+        #expect(after != before && editor.openRewrite == nil && editor.undoSteps == 1)
+        let draft = try #require(RewriteSavedProposalStore.load(session.draftProposalURL))
+
+        undo.undo()
+        await editor.rewriteOpenTask?.value
+        #expect(editor.project.edits == before && !undo.canUndo)
+        #expect(editor.openRewrite?.scope == .clip("c1"))
+        #expect(editor.openRewrite.flatMap(proposal) == original)
+        #expect(editor.openRewrite?.task.footer.detailLink?.title == detail.title)
+        #expect(editor.openRewrite?.task.confirm == nil)
+        #expect(editor.announcements.last == "Rewrite is back on clip 1. Nothing was sent.")
+        #expect(await stub.requests.count == 1)
+
+        undo.redo()
+        #expect(editor.project.edits == after && editor.openRewrite == nil)
+        #expect(editor.unappliedRewriteNotices.count == 1)
+        #expect(RewriteSavedProposalStore.load(session.draftProposalURL) == draft)
+    }
+
+    @Test func undoRewriteTextFinishRestoresClaudeRepliesAndTheChosenAlternate() async throws {
+        let stub = claudeMixedProposalStub(includeCut: true)
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let ordinal = try #require(session.ownProposal?.changes.first(where: { $0.kind == .fix && $0.state == .pending })?.ordinal)
+        editor.rewriteThreadBackend = RewriteThreadBackend { _ in
+            RewriteFollowupReply(texts: ["Word-25", "Word/25"], note: "Two ways to write it.", nextSteps: ["More formal"])
+        }
+        editor.focusChange(ordinal)
+        editor.pressRewriteThreadBubble("3 more versions")
+        await editor.rewriteThread.task?.value
+        try #require(editor.switchRewriteThreadVersion(by: 1))
+        let thread = try #require(session.ownProposal?.threads[ordinal])
+        let chosenWords = editor.changeText(ordinal)
+        try #require(thread.versions.count == 3 && thread.current == 2 && thread.turns.last?.speaker == .claude)
+
+        try #require(session.task.footer.detailLink).perform()
+        let finish = try #require(session.task.confirm).confirm
+        step(undo) { finish.perform() }
+
+        undo.undo()
+        await editor.rewriteOpenTask?.value
+        let reopened = try #require(editor.openRewrite)
+        #expect(editor.changeText(ordinal) == chosenWords)
+        #expect(reopened.ownProposal?.threads[ordinal] == thread)
+    }
+
+    @Test func redoRewriteKeepsTheReopenedReviewAfterANewDecision() async throws {
+        let stub = claudeMixedProposalStub(includeCut: true)
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        try #require(session.task.footer.detailLink).perform()
+        let finish = try #require(session.task.confirm).confirm
+        step(undo) { finish.perform() }
+        let after = editor.project.edits
+
+        undo.undo()
+        await editor.rewriteOpenTask?.value
+        let reopened = try #require(editor.openRewrite)
+        let ordinal = try #require(reopened.ownProposal?.changes.first(where: { $0.state == .pending })?.ordinal)
+        let review = try #require(reopened.task.review)
+        review(ordinal, .undo)
+        try #require(undo.canRedo && reopened.ownProposal?[ordinal]?.state == .excluded)
+
+        undo.redo()
+        #expect(editor.project.edits == after)
+        #expect(editor.openRewrite === reopened && reopened.ownProposal?[ordinal]?.state == .excluded)
+    }
+
+    @Test func undoingAnOlderRewriteKeepsTheNewerDraftClosed() async throws {
+        let stub = claudeMixedProposalStub(includeCut: true)
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let first = try await rewrite(editor)
+        let before = editor.project.edits
+        try #require(first.task.footer.detailLink).perform()
+        let finish = try #require(first.task.confirm).confirm
+        step(undo) { finish.perform() }
+        let after = editor.project.edits
+        let oldDraft = try #require(RewriteSavedProposalStore.load(first.draftProposalURL))
+
+        let newer = try await rewrite(editor)
+        editor.rewriteInstruction = "Try a different rewrite"
+        try #require(newer.task.contextAction).perform()
+        await editor.rewriteOpenTask?.value
+        let current = try #require(editor.openRewrite)
+        await current.actionTask?.value
+        current.task.close.perform()
+        let newDraft = try #require(RewriteSavedProposalStore.load(first.draftProposalURL))
+        try #require(newDraft.instruction != oldDraft.instruction && editor.openRewrite == nil && after != before)
+
+        undo.undo()
+        await editor.rewriteOpenTask?.value
+        #expect(editor.project.edits == before && editor.openRewrite == nil)
+        #expect(RewriteSavedProposalStore.load(first.draftProposalURL) == newDraft)
+        undo.redo()
+        #expect(editor.project.edits == after && RewriteSavedProposalStore.load(first.draftProposalURL) == newDraft)
+    }
+
+    @Test(arguments: [false, true]) func undoRewriteApplyChangesRespectsAnOpenPanel(onAnotherClip: Bool) async throws {
+        let stub = ScopeStub(id: .claudeCode, authMethod: "claude.ai")
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let original = try #require(proposal(session))
+        let apply = try #require(session.task.footer.primary)
+        #expect(apply.title == "Apply 1 Change")
+        let before = editor.project.edits
+        step(undo) { apply.perform() }
+        let after = editor.project.edits
+        #expect(before != after && editor.openRewrite == nil && editor.undoSteps == 1)
+        let other = onAnotherClip ? try await rewrite(editor, scope: .clip("c2")) : nil
+        let requests = await stub.requests.count
+
+        undo.undo()
+        await editor.rewriteOpenTask?.value
+        #expect(editor.project.edits == before && !undo.canUndo)
+        if let other {
+            #expect(editor.openRewrite === other)
+            #expect(editor.unappliedRewriteNotices.map(\.scope) == [.clip("c1")])
+        } else {
+            #expect(editor.openRewrite?.scope == .clip("c1"))
+            #expect(editor.openRewrite.flatMap(proposal) == original)
+        }
+        #expect(await stub.requests.count == requests)
+
+        undo.redo()
+        #expect(editor.project.edits == after && editor.openRewrite === other)
+        #expect(editor.unappliedRewriteNotices.isEmpty && RewriteSavedProposalStore.load(session.draftProposalURL) == nil)
+    }
+
+    @Test func ordinaryUndoDoesNotOpenRewrite() throws {
+        let (app, _) = app("claude-code", stub: ScopeStub(id: .claudeCode, authMethod: "claude.ai"))
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        step(undo) { editor.apply(.cutSelection(ids: ["w10"]), name: "Cut selection") }
+        undo.undo()
+        #expect(editor.cutWordIDs.isEmpty && editor.openRewrite == nil && editor.unappliedRewriteNotices.isEmpty)
+        undo.redo()
+        #expect(editor.cutWordIDs == ["w10"] && editor.openRewrite == nil)
+    }
+
+    @Test(arguments: [false, true]) func undoRewriteUseTakesReturnsThePaidTakeToReview(changeTakeBeforeRedo: Bool) async throws {
+        let stub = ScopeStub(id: .claudeCode, authMethod: "claude.ai") { lines in
+            lines.filter { $0.label == "[20-39]" }.map { line in
+                (line.label, line.words.map { $0 == "word30" ? "hit" : $0 }.joined(separator: " "), "Fix")
+            }
+        }
+        let (app, _) = app("claude-code", stub: stub)
+        enableVoiceLab(app)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let hunks = session.changes.map(\.hunk).filter { $0.kind == .voice }
+        try #require(hunks.count == 1)
+        let shared = try SharedResources.locate()
+        let record = try JSONDecoder().decode(VoiceConsentRecord.self,
+            from: Data(contentsOf: shared.root.appendingPathComponent("fixtures/voice-lab/consent-record.json")))
+        let plan = try ClipTakePlan(project: session.project, scope: session.scope, envelope: try #require(session.envelope), hunks: hunks,
+            makeInput: { phrase in
+                VoiceLabTakeInput(text: phrase.text, modelID: "eleven_v3", recordID: record.id, language: "en", seed: 1,
+                    contentKey: editor.project.media.source.contentKey, source: [], sourceSampleRate: editor.project.media.source.audio?.sampleRate ?? 48_000,
+                    items: editor.words, window: phrase.window, incomingSilence: nil, outgoingSilence: nil, providerConsent: true)
+            })
+        let paidRoot = editor.rewritePaidRoot
+        let backend = DurationHookIntegrationTests.Backend(root: app.locations.root, record: record)
+        backend.projectID = editor.project.id
+        backend.changedFirst = false
+        plan.connect(backend.connected())
+        await plan.prepare()
+        await plan.start(approved: true)
+        if changeTakeBeforeRedo {
+            await plan.prepareAnother(phrase: 0)
+            await plan.tryAnother(phrase: 0, approved: true)
+        }
+        try #require(plan.chooseVideo(.source, phrase: 0))
+        session.takePlan = plan
+        session.takePlanOrdinals = [try #require(session.changes.firstIndex { $0.hunk.kind == .voice }) + 1]
+        session.showProposal()
+        let selected = try #require(plan.phrases.first?.selectedID)
+        let use = try #require(session.task.footer.primary)
+        #expect(use.id == "useTakes" && plan.canAccept)
+        undo.beginUndoGrouping()
+        use.perform()
+        await session.takesTask?.value
+        undo.endUndoGrouping()
+        let asset = try #require(editor.project.voiceLab.assets?.first, "\(session.problem) / \(plan.problem) / \(plan.inputs.count)")
+        let file = paidRoot.appendingPathComponent(asset.file)
+        #expect(editor.openRewrite == nil && editor.undoSteps == 1)
+
+        undo.undo()
+        await editor.rewriteOpenTask?.value
+        #expect(editor.project.voiceLab.segments.isEmpty)
+        #expect(editor.openRewrite?.takePlan?.phrases.first?.selectedID == selected)
+        #expect(editor.openRewrite?.takePlan?.canAccept == true)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+
+        if changeTakeBeforeRedo {
+            let other = try #require(plan.phrases.first?.takes.first { $0.id != selected && $0.row.selectable })
+            try #require(plan.select(take: other.id, phrase: 0))
+            undo.redo()
+            #expect(editor.openRewrite?.takePlan?.phrases.first?.selectedID == other.id && editor.project.voiceLab.assets?.first == asset)
+        } else {
+            undo.redo()
+            #expect(editor.openRewrite == nil && editor.project.voiceLab.assets?.first == asset)
+        }
+        #expect(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    @Test(arguments: ["Close", "Escape", "Menu"]) func bringingBackAnUnappliedRewriteRestoresItWithoutSending(action: String) async throws {
+        let stub = claudeMixedProposalStub()
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, _) = try editor(app)
+        defer { editor.close() }
+        let scope = RewriteScope.clip("c1")
+        let session = try await rewrite(editor)
+        let original = try #require(proposal(session))
+        #expect(editor.unappliedRewriteNotices.isEmpty && editor.bringBackRewriteMenuItem(for: scope) == nil)
+        if action == "Escape" { session.task.pressEscape() }
+        else { session.task.close.perform() }
+
+        let notice = editor.unappliedRewriteNotices.first
+        let menu = editor.bringBackRewriteMenuItem(for: scope)
+        #expect(editor.unappliedRewriteNotices.map(\.scope) == [scope])
+        #expect(notice?.text == "Claude's rewrite of clip 1 wasn't applied.")
+        #expect(notice?.bringBack.title == "Bring back" && notice?.discard.title == "Discard")
+        #expect(menu?.title == "Bring back Claude's last rewrite (not applied)")
+        #expect(editor.bringBackRewriteMenuItem(for: .clip("c2")) == nil)
+        if let notice {
+            editor.announceUnappliedRewrite(notice)
+            editor.announceUnappliedRewrite(notice)
+        }
+        #expect(editor.announcements.filter { $0 == "Claude's rewrite of clip 1 wasn't applied." }.count == 1)
+
+        (action == "Menu" ? menu : notice?.bringBack)?.perform()
+        await editor.rewriteOpenTask?.value
+        let reopened = editor.openRewrite
+        #expect(reopened?.rewriteScope == scope)
+        #expect(reopened.flatMap(proposal) == original)
+        #expect(await stub.requests.count == 1)
+        #expect(editor.unappliedRewriteNotices.isEmpty && editor.bringBackRewriteMenuItem(for: scope) == nil)
+    }
+
+    @Test(arguments: [false, true]) func discardingAnUnappliedRewriteSendsAgainButKeepsPaidAudio(paid: Bool) async throws {
+        let stub = claudeMixedProposalStub()
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, _) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        var paidFile: URL?
+        var paidRequests: [String] = []
+        if paid {
+            let paidRoot = app.locations.root.appendingPathComponent("VoiceLab", isDirectory: true)
+            let asset = try VoiceLabAssetStore.write(pcm16: Data(repeating: 0, count: 48_000), sampleRate: 24_000,
+                projectId: editor.project.id, assetId: "fixture-paid-take", paidRoot: paidRoot, createdAt: Date())
+            paidFile = paidRoot.appendingPathComponent(asset.file)
+            var record = try #require(RewriteSavedProposalStore.load(session.draftProposalURL))
+            record.patchTakes = 1
+            record.patchUSD = 0.04
+            paidRequests = [asset.file]
+            record.patchRequests = paidRequests
+            try RewriteSavedProposalStore.write(RewriteSavedProposalStore.encode(record), to: try #require(session.savedProposalURL))
+        }
+        session.task.close.perform()
+        let paidAudio = try paidFile.map { try Data(contentsOf: $0) }
+        let notice = editor.unappliedRewriteNotices.first
+        #expect(notice?.discard.title == "Discard")
+        notice?.discard.perform()
+        #expect(editor.unappliedRewriteNotices.isEmpty)
+        #expect(editor.bringBackRewriteMenuItem(for: .clip("c1")) == nil)
+        #expect(RewriteSavedProposalStore.load(session.draftProposalURL) == nil)
+        let recovery = RewriteSavedProposalStore.load(session.savedProposalURL)
+        if paid {
+            #expect(recovery?.patchRequests == paidRequests)
+            #expect(recovery?.changes.isEmpty == true)
+        } else {
+            #expect(recovery == nil)
+        }
+        if let paidFile { #expect(try Data(contentsOf: paidFile) == paidAudio) }
+        _ = try await rewrite(editor)
+        #expect(await stub.requests.count == 2)
+    }
+
+    @Test(arguments: [RewriteScope.clip("c1"), .fullTake, .selection(20...39)])
+    func reopeningTheProjectShowsTheUnappliedRewrite(scope: RewriteScope) async throws {
+        let stub = claudeMixedProposalStub()
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, _) = try editor(app, tab: scope == .fullTake ? nil : "c1")
+        let session = try await rewrite(editor, scope: scope)
+        #expect(proposal(session) != nil)
+        let project = editor.project
+        editor.close()
+
+        let reopened = EditorModel(document: VoxClipDocument(project: project), app: app, preview: DemoPreviewEngine())
+        defer { reopened.close() }
+        let label = switch scope {
+        case .clip: "clip 1"
+        case .fullTake: "the full take"
+        case .selection: "these words"
+        }
+        #expect(reopened.unappliedRewriteNotices.map(\.scope) == [scope])
+        #expect(reopened.unappliedRewriteNotices.map(\.text) == ["Claude's rewrite of \(label) wasn't applied."])
+        #expect(reopened.openRewrite == nil)
         #expect(await stub.requests.count == 1)
     }
 

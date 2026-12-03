@@ -14,9 +14,53 @@ namespace VoxClip.App.Pages;
 public sealed partial class EditorPage
 {
     private RewritePanel? rewritePanel;
+    private readonly HashSet<string> announcedUnappliedRewrites = [];
+    private (UnappliedRewriteNotice Notice, string? Reason)[] shownUnappliedRewrites = [];
+    private bool canDiscardUnappliedRewrite;
+
+    internal void OpenUnappliedRewrite(UnappliedRewriteNotice notice) =>
+        _ = RunAsync(() => ViewModel.BringBackRewrite(notice) ? OpenRewriteAsync(false, savedNotice: notice) : Task.CompletedTask, "Rewrite");
+
+    private void RefreshUnappliedRewrites()
+    {
+        if (disposed || UnappliedRewrites is null) return;
+        var notices = ViewModel.UnappliedRewrites;
+        announcedUnappliedRewrites.IntersectWith(notices.Select(notice => notice.Key));
+        var visible = notices.Where(notice => notice.ClipId == ViewModel.Project.Edits.ActiveClipId)
+            .Select(notice => (Notice: notice, Reason: ViewModel.BringBackRewriteReason(notice))).ToArray();
+        var canDiscard = !ViewModel.IsReadOnly && !ViewModel.Busy && !ViewModel.IsLeaving;
+        if (!visible.SequenceEqual(shownUnappliedRewrites) || canDiscard != canDiscardUnappliedRewrite)
+        {
+            shownUnappliedRewrites = visible;
+            canDiscardUnappliedRewrite = canDiscard;
+            UnappliedRewrites.Children.Clear();
+            UnappliedRewrites.Visibility = visible.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var (notice, reason) in visible)
+            {
+                var row = new StackPanel { Spacing = 2 };
+                row.Children.Add(new TextBlock { Text = notice.Text, TextWrapping = TextWrapping.Wrap });
+                var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+                var bringBack = new HyperlinkButton { Content = "Bring back", IsEnabled = reason is null };
+                bringBack.Click += (_, _) => OpenUnappliedRewrite(notice);
+                var discard = new HyperlinkButton { Content = "Discard", IsEnabled = canDiscard };
+                discard.Click += (_, _) => { if (ViewModel.DiscardRewrite(notice)) FocusTranscript(); };
+                actions.Children.Add(bringBack);
+                actions.Children.Add(new TextBlock { Text = "·", VerticalAlignment = VerticalAlignment.Center });
+                actions.Children.Add(discard);
+                row.Children.Add(actions);
+                if (reason is not null) row.Children.Add(new TextBlock { Text = reason, TextWrapping = TextWrapping.Wrap });
+                UnappliedRewrites.Children.Add(row);
+            }
+        }
+        if (IsLoaded)
+            foreach (var (notice, _) in visible)
+                if (announcedUnappliedRewrites.Add(notice.Key)) Transcript.Announce(notice.Text);
+    }
 
     private void InitializeRewriteTones()
     {
+        Loaded += (_, _) => RefreshUnappliedRewrites();
+        RefreshUnappliedRewrites();
         if (App.Services.SharedRoot is { } root)
         {
             try

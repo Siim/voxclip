@@ -79,6 +79,28 @@ public sealed class RewriteWordingFitTests
     }
 
     [Fact]
+    public async Task TimingFooterAsksForLongerOnlyForItsTarget()
+    {
+        const string longer = "a far longer and very much clearer phrasing";
+        var connector = new Connector("", (_, ordinals) => Rows(ordinals, Fits));
+        using var session = Session(connector, 10, 20);
+        session.Edit(Short + " word11 word12 word13 word14 word15 word16 word17 " + longer + " word19 WORD20");
+        RewriteAutoFixTests.Configure(session, new((_, _) => throw new InvalidOperationException("No take should be made")));
+        Assert.Equal(2, session.BlockedVoiceHunks.Count);
+        Assert.True(session.ApplyTextFixesOnly());
+        var footer = session.FooterStep;
+        Assert.Equal(RewriteFooterAction.AskForLonger, footer.Action);
+        Assert.Equal(1, footer.Phrase);
+
+        await session.AskForLongerAsync(footer.Phrase);
+
+        var request = Assert.Single(connector.FitRequests);
+        Assert.DoesNotContain("\nPhrase 2\n", request.CachedBlock);
+        Assert.Contains("\nPhrase 1\n", request.CachedBlock);
+        Assert.Contains(longer, session.NewWords);
+    }
+
+    [Fact]
     public async Task FittingPhrasesAreFrozenAndNeverSentAgain()
     {
         // Phrase 2 replaces a 0.4 s word, so no wording of it fits: the round asks for it, never for phrase 1, and it then keeps the

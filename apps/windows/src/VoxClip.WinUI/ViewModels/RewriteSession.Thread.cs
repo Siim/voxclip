@@ -3,6 +3,7 @@ using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
+using VoxClip.Core.Services.VoiceLab;
 
 namespace VoxClip.App.ViewModels;
 
@@ -80,6 +81,38 @@ internal sealed partial class RewriteSession
     private void StoreThread(int ordinal, RewriteThread thread)
     {
         if (Review is { } review && ordinal >= 1 && ordinal <= review.Diff.Hunks.Count) threads[ordinal] = (Span(review.Diff.Hunks[ordinal - 1]), thread);
+    }
+
+    private SavedRewritePhraseThread[]? SaveThreadHistory()
+    {
+        if (Review is not { } review || threads.Count == 0) return null;
+        return threads.OrderBy(pair => pair.Key).Where(pair => pair.Key >= 1 && pair.Key <= review.Diff.Hunks.Count &&
+            pair.Value.Span == Span(review.Diff.Hunks[pair.Key - 1])).Select(pair =>
+        {
+            var thread = pair.Value.Thread;
+            return new SavedRewritePhraseThread(pair.Key, pair.Value.Span,
+                thread.Versions.Select(version => new SavedRewriteThreadVersion(version.Text, version.Note, version.Yours)).ToArray(),
+                thread.Current, thread.Turns.Select(turn => new SavedRewriteThreadTurn(turn.Speaker.ToString(), turn.Text)).ToArray(),
+                thread.NextSteps.ToArray());
+        }).ToArray();
+    }
+
+    private void RestoreThreadHistory(IReadOnlyList<SavedRewritePhraseThread>? history)
+    {
+        threads.Clear();
+        if (history is null || Review is not { } review) return;
+        foreach (var phrase in history)
+        {
+            if (phrase is not { Ordinal: > 0, Versions.Count: > 0, Turns: not null, NextSteps: not null } ||
+                phrase.Ordinal > review.Diff.Hunks.Count || phrase.SourceSpan != Span(review.Diff.Hunks[phrase.Ordinal - 1]) ||
+                phrase.Current < 0 || phrase.Current >= phrase.Versions.Count || phrase.Versions.Any(version => version?.Text is null)) continue;
+            var turns = new List<RewriteThreadTurn>();
+            foreach (var turn in phrase.Turns)
+                if (turn?.Text is not null && Enum.TryParse<RewriteThreadSpeaker>(turn.Speaker, out var speaker) && Enum.IsDefined(speaker))
+                    turns.Add(new(speaker, turn.Text));
+            StoreThread(phrase.Ordinal, new(phrase.Versions.Select(version => new RewriteThreadVersion(version.Text, version.Note, version.Yours)).ToArray(),
+                phrase.Current, turns.ToArray(), phrase.NextSteps.OfType<string>().ToArray()));
+        }
     }
 
     /// <summary>The change left the proposal (its recorded words): its thread goes with it, and the later changes' threads move down.</summary>
