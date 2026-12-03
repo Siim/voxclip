@@ -729,6 +729,7 @@ public sealed partial class EditorViewModel : ObservableObject
         CaptionDrag.Cancel();
         if (undoGroup is not null) undoGroup.Interrupted = true;
         var next = from.Pop();
+        var keepRewrite = ReferenceEquals(from, redo) && next.RewriteFinish?.HasChangedOpenReview == true;
         to.Push(CaptureHistory(next.ActionName) with { RewriteFinish = next.RewriteFinish });
         var restored = next.Project;
         foreach (var (look, pending) in next.DeferredLooks ?? [])
@@ -757,7 +758,7 @@ public sealed partial class EditorViewModel : ObservableObject
         Refresh();
         if (reviewChanged) MakeItNotify();
         if (ReferenceEquals(from, undo)) next.RewriteFinish?.Restore(this);
-        else next.RewriteFinish?.Reapply(this);
+        else if (!keepRewrite) next.RewriteFinish?.Reapply(this);
     }
 
     public void SetCaptionStyle(string id)

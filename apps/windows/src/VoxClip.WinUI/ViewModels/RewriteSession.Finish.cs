@@ -10,7 +10,11 @@ internal sealed partial class RewriteSession
         string? clip, string scope, Func<RewriteSession?> reopen, bool isFinished)
     {
         private WeakReference<RewriteSession>? reopened;
+        private Func<RewriteSession, bool>? matchesReview;
         private SavedRewriteProposal? postFinishDraft;
+
+        internal bool HasChangedOpenReview => reopened?.TryGetTarget(out var session) == true && session.IsOpen &&
+            matchesReview?.Invoke(session) == false;
 
         internal void Complete(Project project)
         {
@@ -42,6 +46,7 @@ internal sealed partial class RewriteSession
                 editor.Project.Edits.ActiveClipId != clip && !editor.SetScope(clip) || reopen() is not { } session) return;
             reopened = new(session);
             editor.RevealRewriteFromUndo(session, scope);
+            matchesReview = session.CaptureReviewMatch();
         }
 
         internal void Reapply(EditorViewModel editor)
@@ -70,6 +75,23 @@ internal sealed partial class RewriteSession
             { UiError.WriteFailure(error, "Rewrite finish redo"); }
             editor.RewriteFinishDraftChanged();
         }
+    }
+
+    private Func<RewriteSession, bool> CaptureReviewMatch()
+    {
+        var version = ProposalRevision;
+        var wording = NewWords;
+        var changes = changeStates.ToArray();
+        var kept = fitKept.ToHashSet();
+        var overrides = priceOverrides.ToHashSet();
+        var phrases = wordings.ToArray();
+        var typed = ownWords.ToArray();
+        var replies = threads.ToArray();
+        var whole = (SelectedWholeClipIntent, WholeClipVoice, WholeClipReview);
+        return session => session.ProposalRevision == version && session.NewWords == wording &&
+            changes.SequenceEqual(session.changeStates) && kept.SetEquals(session.fitKept) && overrides.SetEquals(session.priceOverrides) &&
+            phrases.SequenceEqual(session.wordings) && typed.SequenceEqual(session.ownWords) && replies.SequenceEqual(session.threads) &&
+            whole == (session.SelectedWholeClipIntent, session.WholeClipVoice, session.WholeClipReview);
     }
 
     private Finish? CaptureFinish(Action<RewriteSession>? restoreWholeClip = null, bool isFinished = true)

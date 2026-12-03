@@ -446,6 +446,27 @@ public sealed class RewritePanelTests
     }
 
     [Fact]
+    public async Task RedoKeepsTheReopenedReviewAfterANewDecision()
+    {
+        using var draft = new DraftFixture("WORD10 word11 word12 word13 word14");
+        using var session = draft.Open(draft.MakeClip());
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        Assert.True(session.ApplyLocalChanges());
+        RewriteSession? reopened = null;
+        draft.Editor.RewriteRestoredByUndo += restored => reopened = restored;
+        draft.Editor.Undo();
+        using var restored = Assert.IsType<RewriteSession>(reopened);
+        Assert.True(restored.KeepChange(1));
+
+        draft.Editor.Redo();
+
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.True(restored.IsOpen);
+        Assert.Equal(TranscriptChangeState.Kept, restored.ChangeStates[1]);
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Fact]
     public void UndoOfWholeClipUseRestoresThePaidReview()
     {
         var fixture = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Shared, "fixtures", "voice-lab", "whole-clip-revoice-project.voxclip")));
