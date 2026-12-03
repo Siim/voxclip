@@ -145,7 +145,7 @@ private final class CLIProcessTiming: Sendable {
 
 func runCLI(_ arguments: [String], directory: URL, interruptAfter: Double? = nil,
                     interruptTimeout: Double = 15, timeout: Double = 20, sharedRoot: URL? = nil,
-                    recordInterruptTiming: Bool = true, interruptBeforeExport: Bool = false) throws -> CLIResult {
+                    recordInterruptTiming: Bool = true, interruptBeforeExport: Bool = false, input: Data? = nil) throws -> CLIResult {
     var package = URL(fileURLWithPath: #filePath)
     for _ in 0..<4 { package.deleteLastPathComponent() }
     let stdoutURL = directory.appendingPathComponent("stdout-\(UUID().uuidString)")
@@ -156,6 +156,13 @@ func runCLI(_ arguments: [String], directory: URL, interruptAfter: Double? = nil
     let stderr = try FileHandle(forWritingTo: stderrURL)
     defer { try? stdout.close(); try? stderr.close() }
     let process = Process()
+    let standardInput = try input.map { bytes in
+        let url = directory.appendingPathComponent("stdin-\(UUID().uuidString)")
+        try bytes.write(to: url)
+        return try FileHandle(forReadingFrom: url)
+    }
+    defer { try? standardInput?.close() }
+    process.standardInput = standardInput
     process.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["VOXCLIP_CLI"] ?? package.appendingPathComponent(".build/debug/voxclip-cli").path)
     process.arguments = arguments
     var environment = ProcessInfo.processInfo.environment

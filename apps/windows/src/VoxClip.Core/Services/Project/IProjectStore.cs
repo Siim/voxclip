@@ -98,20 +98,23 @@ public sealed class ProjectStore : IProjectStore
     /// <inheritdoc />
     public Task SaveAsync(ProjectModel project, string path, CancellationToken ct) => SaveJsonAsync(project, path, ct);
 
+    /// <summary>Saves a project atomically, optionally refusing to replace the destination.</summary>
+    public Task SaveAsync(ProjectModel project, string path, CancellationToken ct, bool overwrite) => SaveJsonAsync(project, path, ct, overwrite);
+
     /// <summary>Saves atomically and identifies that exact revision for the first folder-import open.</summary>
     public async Task<string> SaveWithRevisionAsync(ProjectModel project, string path, CancellationToken ct) =>
         FileRevision(await SaveJsonAsync(project, path, ct).ConfigureAwait(false));
 
     private static string FileRevision(string json) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(json)));
 
-    private async Task<string> SaveJsonAsync(ProjectModel project, string path, CancellationToken ct)
+    private async Task<string> SaveJsonAsync(ProjectModel project, string path, CancellationToken ct, bool overwrite = true)
     {
         await writer.WaitAsync(ct).ConfigureAwait(false);
-        try { return await SaveSnapshotAsync(project, path, ct).ConfigureAwait(false); }
+        try { return await SaveSnapshotAsync(project, path, ct, overwrite).ConfigureAwait(false); }
         finally { writer.Release(); }
     }
 
-    private async Task<string> SaveSnapshotAsync(ProjectModel project, string path, CancellationToken ct)
+    private async Task<string> SaveSnapshotAsync(ProjectModel project, string path, CancellationToken ct, bool overwrite = true)
     {
         ct.ThrowIfCancellationRequested();
         var directory = Path.GetDirectoryName(Path.GetFullPath(path))!;
@@ -126,7 +129,7 @@ public sealed class ProjectStore : IProjectStore
             Ai = new(project.Ai.Results.Where(result => referenced.Contains(result.Id) || newest.Contains(result.Id)).ToArray()) };
         var json = ProjectSerialization.Serialize(project);
         ProjectValidation.Validate(json);
-        await AtomicFile.WriteAsync(path, json, ct).ConfigureAwait(false);
+        await AtomicFile.WriteAsync(path, json, ct, overwrite: overwrite).ConfigureAwait(false);
         return json;
     }
     /// <inheritdoc />

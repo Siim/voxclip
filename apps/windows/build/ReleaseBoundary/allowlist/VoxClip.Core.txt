@@ -21463,7 +21463,7 @@ member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+IoCounters :: f
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+IoCounters :: field internal WriteBytes
 member VoxClip.Core.Services.Process.ProcessRunner+NativeWindows+IoCounters :: field internal WriteOperations
 member VoxClip.Core.Services.Project.AtomicFile :: method internal ReadAllTextAsync(string,System.Text.Encoding,System.Threading.CancellationToken,VoxClip.Core.Services.Project.AtomicFileOperations)
-member VoxClip.Core.Services.Project.AtomicFile :: method internal WriteAsync(string,string,System.Threading.CancellationToken,VoxClip.Core.Services.Project.AtomicFileOperations,System.Nullable`1<System.IO.UnixFileMode>)
+member VoxClip.Core.Services.Project.AtomicFile :: method internal WriteAsync(string,string,System.Threading.CancellationToken,VoxClip.Core.Services.Project.AtomicFileOperations,System.Nullable`1<System.IO.UnixFileMode>,bool)
 member VoxClip.Core.Services.Project.AtomicFileOperations :: method internal DelayAsync(int,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.AtomicFileOperations :: method internal Delete(string)
 member VoxClip.Core.Services.Project.AtomicFileOperations :: method internal Exists(string)
@@ -21767,6 +21767,7 @@ member VoxClip.Core.Services.Project.HarnessTimeline :: method public ReadSeries
 member VoxClip.Core.Services.Project.HarnessTimeline :: method public RequireObject(System.Text.Json.JsonElement,System.Collections.Generic.IReadOnlyCollection`1<string>)
 member VoxClip.Core.Services.Project.HarnessTimeline :: method public get_GenerateMusic()
 member VoxClip.Core.Services.Project.HarnessTimeline :: method public get_RecordingKey()
+member VoxClip.Core.Services.Project.HarnessTimeline :: method public get_TimelineEditCount()
 member VoxClip.Core.Services.Project.HarnessTimelineEditException :: method public .ctor(string)
 member VoxClip.Core.Services.Project.HarnessTool :: field public Check
 member VoxClip.Core.Services.Project.HarnessTool :: field public FindMusic
@@ -21875,8 +21876,8 @@ member VoxClip.Core.Services.Project.ProjectStore :: method internal CanAutoProb
 member VoxClip.Core.Services.Project.ProjectStore :: method private FileRevision(string)
 member VoxClip.Core.Services.Project.ProjectStore :: method private RelativeCandidate(string,string)
 member VoxClip.Core.Services.Project.ProjectStore :: method private RelativePath(string,string)
-member VoxClip.Core.Services.Project.ProjectStore :: method private SaveJsonAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
-member VoxClip.Core.Services.Project.ProjectStore :: method private SaveSnapshotAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
+member VoxClip.Core.Services.Project.ProjectStore :: method private SaveJsonAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken,bool)
+member VoxClip.Core.Services.Project.ProjectStore :: method private SaveSnapshotAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken,bool)
 member VoxClip.Core.Services.Project.ProjectStore :: method private WindowsAutoProbeRoot(string)
 member VoxClip.Core.Services.Project.ProjectStore :: method public .ctor()
 member VoxClip.Core.Services.Project.ProjectStore :: method public .ctor(string)
@@ -21888,6 +21889,7 @@ member VoxClip.Core.Services.Project.ProjectStore :: method public ReplaceTransc
 member VoxClip.Core.Services.Project.ProjectStore :: method public ResolveMediaAsync(VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectStore :: method public ResolveRecordingAsync(VoxClip.Core.Domain.Shared.MediaReference,string,string,System.Threading.CancellationToken,System.Func`4<VoxClip.Core.Domain.Shared.MediaReference,string,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Services.Project.RecordingMediaResolution>>)
 member VoxClip.Core.Services.Project.ProjectStore :: method public SaveAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
+member VoxClip.Core.Services.Project.ProjectStore :: method public SaveAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken,bool)
 member VoxClip.Core.Services.Project.ProjectStore :: method public SaveWithRevisionAsync(VoxClip.Core.Domain.Shared.Project,string,System.Threading.CancellationToken)
 member VoxClip.Core.Services.Project.ProjectValidation :: field private Hash
 member VoxClip.Core.Services.Project.ProjectValidation :: field private Id

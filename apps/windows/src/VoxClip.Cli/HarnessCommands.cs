@@ -1,6 +1,7 @@
 using System.CommandLine;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using VoxClip.Core.Services.Project;
 
 namespace VoxClip.Cli;
@@ -9,7 +10,7 @@ internal static class HarnessCommands
 {
     internal static JsonSerializerOptions JsonOptions => JsonSerializerOptions.Web;
 
-    internal static bool IsHarness(string command) => command is "mcp" or "transcript" or "clips" or "takes" or "decisions" or "frames" or "propose-timeline";
+    internal static bool IsHarness(string command) => command is "mcp" or "transcript" or "clips" or "takes" or "decisions" or "frames" or "propose-timeline" or "apply-timeline" or "new";
 
     internal static void Register(Command root)
     {
@@ -33,6 +34,46 @@ internal static class HarnessCommands
             (result, _) => Arguments(new { times = result.GetValue(times)!.Select(SourceTime).ToArray() }), times);
         Add("propose-timeline", "Read a JSON timeline on stdin and stage it for review in VoxClip.", HarnessTool.ProposeTimeline,
             (_, ct) => ReadTimelineAsync(ct));
+
+        var apply = new Command("apply-timeline", "Read a JSON timeline on stdin and apply it to a closed project without spending.");
+        apply.Options.Add(project);
+        root.Subcommands.Add(apply);
+        apply.SetAction(async (result, ct) =>
+        {
+            (JsonArray Applied, JsonArray Refusals) report;
+            try
+            {
+                var input = await ReadTimelineAsync(ct).ConfigureAwait(false);
+                report = await HarnessProject.ApplyAsync(result.GetValue(project)!, input, ct).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            { report = (new JsonArray(), new JsonArray(HarnessProject.Refusal(exception.Message))); }
+            await WriteAsync(new { applied = report.Applied, refusals = report.Refusals }, ct).ConfigureAwait(false);
+            return report.Applied.Count == 0 ? 3 : 0;
+        });
+
+        var open = new Option<string>("--open") { Required = true, Description = "Source video." };
+        var output = new Option<string>("--out") { Required = true, Description = "Destination .voxclip project." };
+        var force = new Option<bool>("--force") { Description = "Replace an existing project file." };
+        var create = new Command("new", "Save a project from a video and its cached transcript.");
+        create.Options.Add(open);
+        create.Options.Add(output);
+        create.Options.Add(force);
+        root.Subcommands.Add(create);
+        create.SetAction(async (result, ct) =>
+        {
+            try
+            {
+                var reply = await HarnessProject.NewAsync(result.GetValue(open)!, result.GetValue(output)!, result.GetValue(force), ct).ConfigureAwait(false);
+                await WriteAsync(reply, ct).ConfigureAwait(false);
+                return 0;
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                await Console.Error.WriteLineAsync(CliApplication.RedactDiagnostic(exception.Message)).ConfigureAwait(false);
+                return 3;
+            }
+        });
 
         void Add(string name, string description, HarnessTool? tool,
             Func<ParseResult, CancellationToken, Task<JsonElement>>? arguments, params Option[] options)
@@ -72,8 +113,12 @@ internal static class HarnessCommands
         var bytes = new byte[HarnessProposal.MaximumBytes + 1];
         var count = await input.ReadAtLeastAsync(bytes, bytes.Length, false, ct).ConfigureAwait(false);
         if (count > HarnessProposal.MaximumBytes) throw new HarnessException("This timeline proposal is too large.");
-        using var document = JsonDocument.Parse(bytes.AsMemory(0, count));
-        return document.RootElement.Clone();
+        try
+        {
+            using var document = JsonDocument.Parse(bytes.AsMemory(0, count));
+            return document.RootElement.Clone();
+        }
+        catch (JsonException) { throw new HarnessException("Read a valid JSON timeline from stdin."); }
     }
 }
 
