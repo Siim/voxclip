@@ -98,6 +98,7 @@ struct RewriteChange: Equatable, Sendable {
         let proposalID: UUID
         let ordinals: Set<Int>
         let project: Project
+        let finish: RewriteFinishUndo?
     }
     private var textFixApplication: TextFixApplication?
     /// The scope's items in order: the selection's, a clip's from its first to its last word, or the take's.
@@ -1258,16 +1259,22 @@ struct RewriteChange: Equatable, Sendable {
         return proposal.changes.count { $0.state == .kept && application.ordinals.contains($0.ordinal) }
     }
 
-    @discardableResult func applyTextFixesKeepingVoice(announce: Bool = true) -> Bool {
+    @discardableResult func applyTextFixesKeepingVoice(closing: Bool = false) -> Bool {
         guard current, !isProposing, let proposal = ownProposal, case .proposal(let set) = task.state,
               !pendingNewWords(in: set).isEmpty, !hasPaidWork else { return false }
         let ordinals = Set(pendingFree.map(\.ordinal))
-        guard !ordinals.isEmpty, editor.keepAllChanges(textOnly: true) else { return false }
-        textFixApplication = TextFixApplication(proposalID: proposal.id, ordinals: ordinals, project: editor.project)
+        let finish = RewriteFinishUndo(self, review: .text, isFinished: closing)
+        guard !ordinals.isEmpty, editor.withRewriteFinish(finish, { editor.keepAllChanges(textOnly: true) }) else { return false }
+        textFixApplication = TextFixApplication(proposalID: proposal.id, ordinals: ordinals, project: editor.project, finish: finish)
         showProposal()
-        if announce { editor.announce(task.headline.text) }
+        if !closing { editor.announce(task.headline.text) }
         if let proposal = ownProposal { persistDraft(changes, proposal: proposal, in: editor.project) }
         return true
+    }
+
+    var pendingTextFixFinish: RewriteFinishUndo? {
+        guard appliedTextFixCount > 0, editor.project == textFixApplication?.project else { return nil }
+        return textFixApplication?.finish
     }
 
     var undoTextFixesAction: PanelAction? {

@@ -674,7 +674,7 @@ private final class WorkThreads: Sendable {
         #expect(editor.unappliedRewriteNotices.isEmpty && editor.bringBackRewriteMenuItem(for: .clip("c1")) == nil)
     }
 
-    @Test func undoRewriteLeaveThemOutRestoresThePanelBeforeTheChoice() async throws {
+    @Test(arguments: [false, true]) func undoRewriteLeaveThemOutRestoresThePanelBeforeTheChoice(afterApplying: Bool) async throws {
         let stub = claudeMixedProposalStub(includeCut: true)
         let (app, _) = app("claude-code", stub: stub)
         let (editor, undo) = try editor(app)
@@ -683,9 +683,14 @@ private final class WorkThreads: Sendable {
         let original = try #require(proposal(session))
         let before = editor.project.edits
         let detail = try #require(session.task.footer.detailLink)
-        detail.perform()
+        if afterApplying {
+            let apply = try #require(session.task.footer.primary)
+            step(undo) { apply.perform() }
+        }
+        try #require(session.task.footer.detailLink).perform()
         let finish = try #require(session.task.confirm).confirm
-        step(undo) { finish.perform() }
+        if afterApplying { finish.perform() }
+        else { step(undo) { finish.perform() } }
         let after = editor.project.edits
         #expect(after != before && editor.openRewrite == nil && editor.undoSteps == 1)
         let draft = try #require(RewriteSavedProposalStore.load(session.draftProposalURL))
