@@ -366,6 +366,36 @@ public sealed class AgentChatTests
         editor.Undo(); Assert.Equal(renamed.Title, editor.Project.Edits.Clips[0].Title); Assert.Equal(2, chat.PendingCount);
     }
 
+    [Fact]
+    public void ChatProposalPreservesHandUndoAndRedo()
+    {
+        var basis = TimelineBasis("full");
+        foreach (var undoneBeforeProposal in new[] { false, true })
+        {
+            var editor = new EditorViewModel(basis);
+            Assert.True(editor.Apply(new EditOperation.Correct("w3", "mine")));
+            if (undoneBeforeProposal) editor.Undo();
+            var before = editor.Project;
+            var renamed = before.Edits.Clips[0] with { Title = "Agent title" };
+            var after = before with { Edits = before.Edits with { Clips = [renamed, .. before.Edits.Clips.Skip(1)] } };
+            var change = AgentTurns.Change(before, after, "rename", "Rename clip", "Rename clip")!;
+            Assert.True(editor.ReplaceChatProject(AgentTurns.Record(Turn() with { Changes = [change] }, after, "thread"), "Chat proposal"));
+
+            if (!undoneBeforeProposal)
+            {
+                Assert.True(editor.CanUndo);
+                editor.Undo();
+                Assert.False(editor.Project.Edits.Corrections.ContainsKey("w3"));
+                Assert.Equal("Agent title", editor.Project.Edits.Clips[0].Title);
+            }
+            Assert.True(editor.CanRedo);
+            editor.Redo();
+            Assert.Equal("mine", editor.Project.Edits.Corrections["w3"]);
+            Assert.Equal("Agent title", editor.Project.Edits.Clips[0].Title);
+            Assert.Equal("turn", Assert.Single(editor.Project.AgentThread!.Turns).Id);
+        }
+    }
+
     private static Project TimelineBasis(string name) => ProjectSerialization.Deserialize(JsonNode.Parse(
         FixtureLoader.ReadText("fixtures/timeline-edits/edit-cases.json"))!["bases"]![name]!.ToJsonString());
 
@@ -454,12 +484,14 @@ public sealed class AgentChatTests
         Assert.Equal(title, editor.Project.Edits.Clips[0].Title);
         editor.Undo();
         Assert.Equal(title, editor.Project.Edits.Clips[0].Title);
+        Assert.Equal([AgentTurnState.Pending, AgentTurnState.Pending], chat.Turns.Select(row => row.Turn.State));
+        editor.Redo();
         Assert.Equal([AgentTurnState.Kept, AgentTurnState.Pending], chat.Turns.Select(row => row.Turn.State));
-        Assert.False(editor.CanUndo); Assert.False(editor.CanRedo);
         chat.KeepPending(); editor.Undo(); Assert.Equal(1, chat.PendingCount);
         editor.Redo(); Assert.Equal(0, chat.PendingCount);
         editor.Undo(); title = "Proposal C"; await chat.SendAsync(title, TestContext.Current.CancellationToken);
-        Assert.False(editor.CanRedo); editor.Redo(); Assert.Equal(title, editor.Project.Edits.Clips[0].Title);
+        Assert.True(editor.CanRedo); editor.Redo(); Assert.Equal(title, editor.Project.Edits.Clips[0].Title);
+        Assert.Equal([AgentTurnState.Kept, AgentTurnState.Kept, AgentTurnState.Pending], chat.Turns.Select(row => row.Turn.State));
     }
 
     [Theory]

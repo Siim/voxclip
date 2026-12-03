@@ -254,6 +254,37 @@ public static class AgentTurns
     private static AgentTurn Prune(AgentTurn turn) => turn with { Changes = turn.Changes.Select(change => change with { Patch = [] }).ToArray(),
         Events = turn.Events.Select(item => item with { Patch = null }).ToArray() };
 
+    public static Func<Project, Project> HistoryRebase(Project before, Project after)
+    {
+        var patches = Diff(before, after);
+        return snapshot =>
+        {
+            if (patches.Count == 0) return snapshot;
+            var wire = Document(snapshot);
+            var roots = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var patch in patches)
+            {
+                try { AgentPatchPath.Apply(patch, wire, reverse: false, force: true, rebaseOrder: true); }
+                catch (AgentTurnException error) when (error.Error == AgentTurnError.Conflict) { continue; }
+                roots.Add(patch.Path.Split('/')[1]);
+            }
+            if (roots.Count == 0) return snapshot;
+            var rebased = ProjectFrom(wire);
+            return snapshot with
+            {
+                Edits = roots.Contains("edits") ? rebased.Edits : snapshot.Edits,
+                Captions = roots.Contains("captions") ? rebased.Captions : snapshot.Captions,
+                ClipStyle = roots.Contains("clipStyle") ? rebased.ClipStyle : snapshot.ClipStyle,
+                ClipControls = roots.Contains("clipControls") ? rebased.ClipControls : snapshot.ClipControls,
+                ClipEffects = roots.Contains("clipEffects") ? rebased.ClipEffects : snapshot.ClipEffects,
+                Music = roots.Contains("music") ? rebased.Music : snapshot.Music,
+                MotionCues = roots.Contains("motionCues") ? rebased.MotionCues : snapshot.MotionCues,
+                CaptionTranslations = roots.Contains("captionTranslations") ? rebased.CaptionTranslations : snapshot.CaptionTranslations,
+                VoiceLab = roots.Contains("voiceLab") ? rebased.VoiceLab : snapshot.VoiceLab,
+            };
+        };
+    }
+
     private static IReadOnlyList<AgentPatch> Diff(Project before, Project after)
     {
         if (before.Id != after.Id) throw new AgentTurnException(AgentTurnError.WrongProject);

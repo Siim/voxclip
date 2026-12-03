@@ -167,7 +167,7 @@ internal static class AgentPatchPath
 
     private static JsonArray Names(IEnumerable<string> values) => new(values.Select(value => (JsonNode?)JsonValue.Create(value)).ToArray());
 
-    internal static void Apply(AgentPatch patch, JsonObject document, bool reverse, bool force = false)
+    internal static void Apply(AgentPatch patch, JsonObject document, bool reverse, bool force = false, bool rebaseOrder = false)
     {
         if (!IsValid(patch) || Tokens(patch.Path) is not { } tokens) throw new AgentTurnException(AgentTurnError.InvalidPatch, patch.Path);
         var expected = reverse ? patch.After : patch.Before;
@@ -211,6 +211,13 @@ internal static class AgentPatchPath
                 Check(Names(ids), true);
                 var items = ids.Index().ToDictionary(item => item.Item, item => array[item.Index], StringComparer.Ordinal);
                 var wanted = desired.EnumerateArray().Select(item => item.GetString()!).ToArray();
+                if (rebaseOrder)
+                {
+                    var reordered = wanted.Where(items.ContainsKey).ToArray();
+                    var shared = reordered.ToHashSet(StringComparer.Ordinal);
+                    var slot = 0;
+                    wanted = ids.Select(id => shared.Contains(id) ? reordered[slot++] : id).ToArray();
+                }
                 if (wanted.Length != array.Count || !wanted.All(items.ContainsKey)) throw Conflict();
                 array.Clear();
                 foreach (var id in wanted) array.Add(items[id]);

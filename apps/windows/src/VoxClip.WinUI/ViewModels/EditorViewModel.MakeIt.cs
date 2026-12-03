@@ -103,10 +103,25 @@ public sealed partial class EditorViewModel
         undo.Push(CaptureHistory(actionName, replacedThread));
     }
 
+    private static void RebaseHistory(Stack<History> history, Func<Project, Project> rebase)
+    {
+        var entries = history.ToArray();
+        history.Clear();
+        foreach (var entry in entries.Reverse())
+        {
+            var rebased = rebase(entry.Project);
+            history.Push(ReferenceEquals(rebased, entry.Project) ? entry : entry with
+            {
+                Project = rebased,
+                State = ReferenceEquals(rebased.Edits, entry.Project.Edits) ? entry.State : EditingEngine.FromProject(rebased),
+            });
+        }
+    }
+
     internal bool ReplaceChatProject(Project next, string name)
     {
         if (name != "Chat purchase") return ReplaceProject(next, name, joinsEarlierUndo: name == "Chat update",
-            allowsUntranscribed: true, startsHistory: name == "Chat proposal");
+            allowsUntranscribed: true, rebasesHistory: name == "Chat proposal");
         if (IsReadOnly || next.Id != project.Id || !ReferenceEquals(next.Edits, project.Edits)) return false;
         var modifiedAt = now();
         project = project with { AgentThread = next.AgentThread, ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
@@ -118,7 +133,7 @@ public sealed partial class EditorViewModel
         ? AgentTurns.LogHandEdit(project, next, name, next.Edits.Clips.FirstOrDefault(clip => clip.Id == next.Edits.ActiveClipId)?.Title ?? "Full Take", at) : next;
 
     /// <summary>Replaces the project as one step named <paramref name="name"/> (or the open group's), rebuilding the edit state.</summary>
-    internal bool ReplaceProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool startsHistory = false)
+    internal bool ReplaceProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool rebasesHistory = false)
     {
         if (isLeaving || IsReadOnly || (state is null && !allowsUntranscribed) || ReferenceEquals(next, project)) return false;
         next = CommittingCutEdges(project, next);
@@ -127,9 +142,14 @@ public sealed partial class EditorViewModel
         var modifiedAt = now();
         next = LogHandEdit(next, name, modifiedAt);
         CaptionDrag.Cancel();
-        if (startsHistory)
+        if (rebasesHistory)
         {
-            undo.Clear(); redo.Clear();
+            if (undo.Count > 0 || redo.Count > 0)
+            {
+                var rebase = AgentTurns.HistoryRebase(project, next);
+                RebaseHistory(undo, rebase);
+                RebaseHistory(redo, rebase);
+            }
             if (undoGroup is not null) undoGroup.Interrupted = true;
         }
         else if (!joinsEarlierUndo) PushHistory(name, ReferenceEquals(next.AgentThread, project.AgentThread) ? null : next.AgentThread);
