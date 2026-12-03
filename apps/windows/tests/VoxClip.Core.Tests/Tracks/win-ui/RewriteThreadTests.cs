@@ -648,6 +648,37 @@ public sealed class RewriteThreadTests
     }
 
     [Fact]
+    public async Task ApplyingTextFixesRekeysTheVoiceThreadThroughUndoAndRedo()
+    {
+        var (session, backend, editor) = Open("WORD10 word11 better word13 word14 word15 word16 word17 word18 word19 word20");
+        using var review = session;
+        session.FocusChange(2);
+        await session.SendThreadAsync("Make it warmer");
+        AssertThread(2, 2);
+
+        Assert.True(session.ApplyTextFixesOnly());
+        AssertThread(1, 2);
+        editor.Undo();
+        AssertThread(2, 2);
+        backend.Answer = (_, _) => Task.FromResult(new RewriteFollowupReply(["warmest"], "Warmer still.", []));
+        await session.SendThreadAsync("A little warmer still");
+        AssertThread(2, 3);
+        editor.Redo();
+        AssertThread(1, 3);
+        editor.Undo();
+        AssertThread(2, 3);
+        Assert.Equal(2, backend.Requests.Count);
+
+        void AssertThread(int ordinal, int versions)
+        {
+            session.FocusChange(ordinal);
+            var display = Assert.IsType<RewriteThreadDisplay>(session.ThreadDisplay);
+            Assert.Equal((ordinal, versions, versions), (display.Ordinal, display.Version, display.Versions));
+            Assert.Equal(versions == 2 ? "Make it warmer" : "A little warmer still", display.Turns[0].Text);
+        }
+    }
+
+    [Fact]
     public void AVersionThatDiffersInSeveralPlacesStaysOneChangeVoicedFromItsWholeText()
     {
         var (session, _, _) = Open("word10 alpha beta gamma delta epsilon word16 word17 word18 word19 word20");
