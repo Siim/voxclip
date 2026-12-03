@@ -25,6 +25,7 @@ internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collaps
         UndoActions.Zip(other.UndoActions).All(pair => pair.First.Matches(pair.Second));
 
     internal string Title => $"Turn {Number} · {(Turn.Summary.Length == 0 ? "Working…" : Turn.Summary)}";
+    internal string? TurnPlaybackReason => AgentChatViewModel.FirstAppliedChange(Turn) is null ? "No applied changes remain." : PlaybackReason;
     internal string State => Turn.State switch
     {
         AgentTurnState.Partial => "partly undone",

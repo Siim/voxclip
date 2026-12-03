@@ -53,8 +53,10 @@ internal sealed partial class AgentChatViewModel
 
     internal void PlayTurn(AgentTurn turn)
     {
-        if (turn.Changes.FirstOrDefault() is { } first) Review(new(turn, first), true);
+        if (FirstAppliedChange(turn) is { } first) Review(new(turn, first), true);
     }
+
+    internal static AgentChange? FirstAppliedChange(AgentTurn turn) => turn.Changes.FirstOrDefault(change => change.State == AgentChangeState.Applied);
 
     internal void KeepPending()
     {

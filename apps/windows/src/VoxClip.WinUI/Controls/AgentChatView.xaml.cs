@@ -239,7 +239,7 @@ public sealed partial class AgentChatView : UserControl
         if (row.Offers.Count > 0)
             card.Children.Add(DetailLine($"{row.Agent} offered this. It runs only if you click it."));
         var actions = Ui.Stack(4);
-        if (turn.Changes.Count > 0) actions.Children.Add(ActionRow("▶ Play", row.PlaybackReason, () => model.PlayTurn(turn), actionId: IdFor("play")));
+        if (turn.Changes.Count > 0) actions.Children.Add(ActionRow("▶ Play", row.TurnPlaybackReason, () => model.PlayTurn(turn), actionId: IdFor("play")));
         actions.Children.Add(ActionRow("Keep", row.EditReason ?? (turn.IsPending ? null : "This turn isn't pending."), () => model.Keep(turn.Id), actionId: IdFor("keep")));
         var undo = row.UndoActions[0];
         actions.Children.Add(ActionRow(undo.Label, undo.Reason, () => { if (undo.Plan is { } plan) model.UndoReviewed(plan); }, undo.Explanation, IdFor("undo")));

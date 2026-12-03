@@ -451,6 +451,30 @@ public sealed class AgentChatTests
         Assert.Same(updated, Assert.Single(chat.Turns));
     }
 
+    [Fact]
+    public void TurnPlaybackSkipsUndoneChangesAndKeepsBeforeSelected()
+    {
+        var basis = TimelineBasis("full");
+        var after = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string> { ["w3"] = "agent" } } };
+        var applied = AgentTurns.Change(basis, after, "applied", "Spelling", "Spelling")!;
+        var undone = applied with { Id = "undone", State = AgentChangeState.Undone };
+        var turn = Turn() with { Changes = [undone, applied] };
+        var project = AgentTurns.Record(turn, after, "thread");
+        var chat = new AgentChatViewModel(() => project, (_, _) => false);
+        var played = new List<string>();
+        chat.ReviewRequested += (entry, play) => { Assert.True(play); played.Add(entry.Change.Id); };
+
+        chat.SetBefore(true);
+        chat.PlayTurn(turn);
+        Assert.Equal(["applied"], played);
+        Assert.True(chat.ComparingBefore);
+        var noAppliedChanges = turn with { Changes = [undone] };
+        Assert.Null(Assert.Single(chat.Turns).TurnPlaybackReason);
+        Assert.Equal("No applied changes remain.", (Assert.Single(chat.Turns) with { Turn = noAppliedChanges }).TurnPlaybackReason);
+        chat.PlayTurn(noAppliedChanges);
+        Assert.Single(played);
+    }
+
     private static Project TimelineBasis(string name) => ProjectSerialization.Deserialize(JsonNode.Parse(
         FixtureLoader.ReadText("fixtures/timeline-edits/edit-cases.json"))!["bases"]![name]!.ToJsonString());
 
