@@ -19,7 +19,7 @@ public sealed partial class EditorPage
     private bool canDiscardUnappliedRewrite;
 
     internal void OpenUnappliedRewrite(UnappliedRewriteNotice notice) =>
-        _ = RunAsync(() => ViewModel.BringBackRewrite(notice) ? OpenRewriteAsync(false, restoreOnly: true) : Task.CompletedTask, "Rewrite");
+        _ = RunAsync(() => ViewModel.BringBackRewrite(notice) ? OpenRewriteAsync(false, savedNotice: notice) : Task.CompletedTask, "Rewrite");
 
     private void RefreshUnappliedRewrites()
     {

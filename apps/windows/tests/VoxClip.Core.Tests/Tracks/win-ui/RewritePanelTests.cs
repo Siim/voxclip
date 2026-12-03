@@ -179,7 +179,11 @@ public sealed class RewritePanelTests
             if (apply) Assert.True(paid.ApplyLocalChanges());
             else paid.ForgetSavedProposal();
         }
-        if (apply) draft.Editor.Undo();
+        if (apply)
+        {
+            draft.Editor.Undo();
+            draft.Editor.Redo();
+        }
         using var reopened = draft.Open();
         Assert.False(reopened.HasRestoredProposal);
     }
@@ -466,8 +470,75 @@ public sealed class RewritePanelTests
         Assert.Single(draft.Connector.Requests);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UndoRestoresAIRepliesAndTheChosenAlternate(bool anotherScopeOpen)
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14");
+        var scope = draft.MakeClip();
+        using var session = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        var ordinal = 1 + Assert.Single(session.Review!.Diff.Hunks.Select((hunk, index) => (hunk, index)),
+            item => item.hunk.Kind == VoiceLabDiffHunkKind.Voice).index;
+        var calls = 0;
+        session.ThreadBackend = (_, _) =>
+        {
+            calls++;
+            return Task.FromResult(new RewriteFollowupReply(["scored"], "A clearer verb.", ["Name the team"]));
+        };
+        session.FocusChange(ordinal);
+        await session.SendThreadAsync("Choose a clearer verb");
+        Assert.True(session.SwitchThreadVersion(-1));
+        var before = Assert.IsType<RewriteThread>(session.ThreadFor(ordinal));
+        Assert.Equal(0, before.Current);
+        Assert.Equal(2, before.Versions.Count);
+        session.AskToLeaveNewWords();
+        Assert.True(session.ConfirmLeaveNewWords());
+        using var other = anotherScopeOpen ? draft.Open(RewriteScope.FullTake) : null;
+        RewriteSession? reopened = null;
+        draft.Editor.RewriteRestoredByUndo += restored => reopened = restored;
+
+        draft.Editor.Undo();
+
+        using var restored = anotherScopeOpen ? draft.Open(scope) : Assert.IsType<RewriteSession>(reopened);
+        var after = Assert.IsType<RewriteThread>(restored.ThreadFor(ordinal));
+        Assert.Equal(before.Versions.ToArray(), after.Versions.ToArray());
+        Assert.Equal(before.Current, after.Current);
+        Assert.Equal(before.Turns.ToArray(), after.Turns.ToArray());
+        Assert.Equal(before.NextSteps.ToArray(), after.NextSteps.ToArray());
+        Assert.Equal(1, calls);
+        Assert.Single(draft.Connector.Requests);
+    }
+
     [Fact]
-    public void UndoOfWholeClipUseRestoresThePaidReview()
+    public async Task UndoWithAnotherScopeOpenKeepsThePaidFinishSnapshotAvailable()
+    {
+        using var draft = new DraftFixture("WORD10 word11 word12 word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        var scope = draft.MakeClip();
+        using var session = draft.Open(scope);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        var request = Guid.NewGuid();
+        session.PaidTakeSaved(request, "voice", 0.04m);
+        Assert.True(session.ApplyLocalChanges());
+        using var other = draft.Open(RewriteScope.FullTake);
+
+        draft.Editor.Undo();
+
+        Assert.True(other.IsOpen);
+        Assert.Single(draft.Editor.UnappliedRewrites);
+        var store = new SavedRewriteProposalStore(draft.Root, draft.Editor.Project.Id, scope, null);
+        Assert.Equal(request, Assert.Single(Assert.IsType<SavedRewriteProposal>(store.Load(draft.Editor.Project, DateTimeOffset.UtcNow)).PatchRequests));
+        draft.Editor.Redo();
+        Assert.Empty(draft.Editor.UnappliedRewrites);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void UndoOfWholeClipUseRestoresThePaidReview(bool anotherScopeOpen)
     {
         var fixture = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Shared, "fixtures", "voice-lab", "whole-clip-revoice-project.voxclip")));
         var kept = Assert.Single(fixture.VoiceLab.WholeClipRevoices!);
@@ -492,9 +563,19 @@ public sealed class RewritePanelTests
         session.ApplyWholeClip(voiceOnly: true);
         Assert.False(session.IsOpen, editor.Notice);
         Assert.Single(editor.Project.VoiceLab.Segments);
+        using var other = anotherScopeOpen ? new RewriteSession(editor, 0, editor.Words.Count - 1, null, null, scope: RewriteScope.FullTake) : null;
 
         editor.Undo();
 
+        if (anotherScopeOpen)
+        {
+            Assert.True(other!.IsOpen);
+            Assert.Null(reopened);
+            var notice = Assert.Single(editor.UnappliedRewrites);
+            other.Dispose();
+            Assert.True(editor.TryReopenDeferredWholeClip(notice));
+            Assert.Empty(editor.UnappliedRewrites);
+        }
         using var restored = Assert.IsType<RewriteSession>(reopened);
         Assert.Equal(2, editor.Project.VoiceLab.Segments.Count);
         Assert.Same(saved, restored.WholeClipVoice);
@@ -1231,7 +1312,7 @@ public sealed class RewritePanelTests
         Assert.Equal("Close Rewrite and discard 2 paid takes?", RewriteSession.CloseQuestion(2));
         var page = AppSource("Pages", "EditorPage.xaml.cs");
         var opening = page[page.IndexOf("private async Task OpenRewriteAsync", StringComparison.Ordinal)..page.IndexOf("private bool AskBeforeReplacingRewrite", StringComparison.Ordinal)];
-        var ask = opening.IndexOf("if (AskBeforeReplacingRewrite(() => OpenRewriteAsync(insertion, instruction, wholeClipIntent))) return;", StringComparison.Ordinal);
+        var ask = opening.IndexOf("if (AskBeforeReplacingRewrite(() => OpenRewriteAsync(insertion, instruction, wholeClipIntent, savedNotice))) return;", StringComparison.Ordinal);
         Assert.True(ask > 0 && ask < opening.IndexOf("RetireRewrite();", StringComparison.Ordinal), "the open Rewrite asks before anything is retired");
         var guard = page[page.IndexOf("private bool AskBeforeReplacingRewrite", StringComparison.Ordinal)..page.IndexOf("private void ShowRewriteSession", StringComparison.Ordinal)];
         Assert.Contains("rewrite is not { IsOpen: true, HoldsPaidWork: true } open", guard);

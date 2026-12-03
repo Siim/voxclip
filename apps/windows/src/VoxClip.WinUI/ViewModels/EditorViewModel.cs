@@ -858,7 +858,7 @@ public sealed partial class EditorViewModel : ObservableObject
             project = EditingEngine.ApplyToProject(project, state);
         }
         else project = ProjectStore.ReplaceTranscript(project, value);
-        undo.Clear(); redo.Clear(); seriesLookHistory = null; selectionAnchor = -1; selectionEnd = -1; DropExactRange();
+        undo.Clear(); redo.Clear(); deferredWholeClipFinishes.Clear(); seriesLookHistory = null; selectionAnchor = -1; selectionEnd = -1; DropExactRange();
         InitializeState(); Refresh();
         Transcribed?.Invoke(this, EventArgs.Empty);
     }

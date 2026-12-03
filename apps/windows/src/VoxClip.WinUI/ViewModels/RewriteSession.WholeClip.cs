@@ -351,7 +351,7 @@ internal sealed partial class RewriteSession
         var applied = Editor.ApplyRewriteFinish(finish, () => !voiceOnly && review is not null
             ? Editor.ApplyVoiceLab(review, Editor.Project, selection.Operations)
             : saved is not null && Editor.ApplyVoiceLab(new VoiceLabEditCommand.AcceptWholeClipVoice(saved.Voice(selection.RecordId), clipId), Editor.Project, selection.Operations));
-        if (applied) { Dispose(); WholeClipApplied?.Invoke(); }
+        if (applied) { Dispose(); finish?.Complete(Editor.Project); WholeClipApplied?.Invoke(); }
         else { WholeClipStatus = "This take can't go into the clip as edited. Your paid work is saved."; Changed?.Invoke(this, EventArgs.Empty); }
     }
 

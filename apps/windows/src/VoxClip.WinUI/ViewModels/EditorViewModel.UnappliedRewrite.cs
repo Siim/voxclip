@@ -12,6 +12,23 @@ public sealed partial class EditorViewModel
 
     internal event Action<RewriteSession>? RewriteRestoredByUndo;
     internal bool HasOpenRewrite => openRewrites.Any(session => session.IsOpen);
+    private readonly Dictionary<string, RewriteSession.Finish> deferredWholeClipFinishes = [];
+
+    internal bool HasDifferentWholeClipFinish(string key, RewriteSession.Finish finish) =>
+        deferredWholeClipFinishes.TryGetValue(key, out var current) && !ReferenceEquals(current, finish);
+
+    internal void DeferWholeClipFinish(string key, RewriteSession.Finish finish)
+    {
+        if (deferredWholeClipFinishes.TryAdd(key, finish)) RewriteFinishDraftChanged();
+    }
+
+    internal bool TryReopenDeferredWholeClip(UnappliedRewriteNotice notice) =>
+        deferredWholeClipFinishes.TryGetValue(notice.Key, out var finish) && finish.TryReopen(this);
+
+    internal void ForgetDeferredWholeClipFinish(string key, RewriteSession.Finish finish)
+    {
+        if (!HasDifferentWholeClipFinish(key, finish) && deferredWholeClipFinishes.Remove(key)) RewriteFinishDraftChanged();
+    }
 
     internal bool ApplyRewriteFinish(RewriteSession.Finish? finish, Func<bool> apply)
     {
@@ -35,8 +52,9 @@ public sealed partial class EditorViewModel
 
     internal void RewriteFinishDraftChanged() => OnPropertyChanged(nameof(UnappliedRewrites));
 
-    internal IReadOnlyList<UnappliedRewriteNotice> UnappliedRewrites => cutEdgePaidRoot is not { } root ? [] :
-        SavedRewriteProposalStore.UnappliedScopes(root, Project.Id, DateTimeOffset.UtcNow)
+    internal IReadOnlyList<UnappliedRewriteNotice> UnappliedRewrites =>
+        (cutEdgePaidRoot is { } root ? SavedRewriteProposalStore.UnappliedScopes(root, Project.Id, DateTimeOffset.UtcNow) : [])
+            .Union(deferredWholeClipFinishes.Keys, StringComparer.Ordinal)
             .Except(openRewrites.Where(session => session.IsOpen).Select(session =>
                 SavedRewriteProposalStore.ScopeKey(session.IdentityScope, session.IdentityClipId)), StringComparer.Ordinal)
             .Select(UnappliedRewrite).OfType<UnappliedRewriteNotice>().ToArray();
@@ -60,11 +78,15 @@ public sealed partial class EditorViewModel
 
     internal bool DiscardRewrite(UnappliedRewriteNotice notice)
     {
-        if (cutEdgePaidRoot is not { } root || IsReadOnly || Busy || IsLeaving || !UnappliedRewrites.Contains(notice)) return false;
+        if (IsReadOnly || Busy || IsLeaving || !UnappliedRewrites.Contains(notice)) return false;
         try
         {
-            new SavedRewriteProposalStore(root, Project.Id, notice.Scope, notice.ClipId, draft: true).Remove();
-            new SavedRewriteProposalStore(root, Project.Id, notice.Scope, notice.ClipId).DiscardWording(DateTimeOffset.UtcNow);
+            if (cutEdgePaidRoot is { } root)
+            {
+                new SavedRewriteProposalStore(root, Project.Id, notice.Scope, notice.ClipId, draft: true).Remove();
+                new SavedRewriteProposalStore(root, Project.Id, notice.Scope, notice.ClipId).DiscardWording(DateTimeOffset.UtcNow);
+            }
+            deferredWholeClipFinishes.Remove(notice.Key);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

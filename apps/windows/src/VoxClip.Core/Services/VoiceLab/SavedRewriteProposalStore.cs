@@ -30,6 +30,8 @@ public sealed record SavedRewriteProposal(string Inputs, string Instruction, IRe
     public bool? Edited { get; init; }
     /// <summary>Typed wording anchored to surviving changes after a partial finish.</summary>
     public IReadOnlyList<SavedRewritePhraseWording>? OwnWordsByPhrase { get; init; }
+    /// <summary>Conversations and selected alternate wordings for the proposal's phrases.</summary>
+    public IReadOnlyList<SavedRewritePhraseThread>? PhraseThreads { get; init; }
     /// <summary>When the creator last changed the saved review or its paid work.</summary>
     public DateTimeOffset SavedAt { get; init; }
 }
@@ -38,6 +40,16 @@ public sealed record SavedRewriteProposal(string Inputs, string Instruction, IRe
 /// <param name="Ordinals">The one-based ordinals of the phrase's changes in the draft.</param>
 /// <param name="Text">The creator's typed wording.</param>
 public sealed record SavedRewritePhraseWording(IReadOnlyList<int> Ordinals, string Text);
+
+/// <summary>A phrase's saved replies, alternate wordings, and selected version.</summary>
+public sealed record SavedRewritePhraseThread(int Ordinal, string SourceSpan, IReadOnlyList<SavedRewriteThreadVersion> Versions,
+    int Current, IReadOnlyList<SavedRewriteThreadTurn> Turns, IReadOnlyList<string> NextSteps);
+
+/// <summary>One suggested or creator-written wording in a saved conversation.</summary>
+public sealed record SavedRewriteThreadVersion(string Text, string? Note, bool Yours);
+
+/// <summary>One message in a saved conversation and its speaker.</summary>
+public sealed record SavedRewriteThreadTurn(string Speaker, string Text);
 
 /// <summary>The local, per-scope Rewrite checkpoint. Mismatched inputs are left intact so Undo can make them current again.</summary>
 public sealed class SavedRewriteProposalStore(string paidRoot, string projectId, RewriteScope scope, string? enclosingClipId, bool draft = false)
@@ -67,11 +79,11 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
         return Hash(ProjectVoiceTakeIdentity.RewriteInputsKey(project, scope, enclosingClipId));
     }
 
-    /// <summary>Reads a still-current review. An out-of-date scope or edit does not consume the sidecar.</summary>
+    /// <summary>Reads a current review, or explicitly includes set-aside reviews. A different scope does not consume the sidecar.</summary>
     public SavedRewriteProposal? Load(ProjectDocument project, DateTimeOffset now, bool includeSetAside = false)
     {
         if (PathFor is not { } path || project.Id != projectId || Read(path, now) is not { } record || record.ProjectId != projectId ||
-            record.Scope != Scope || !(draft && includeSetAside) && record.Inputs != Inputs(project)) return null;
+            record.Scope != Scope || !includeSetAside && record.Inputs != Inputs(project)) return null;
         lastShape = Encode(record with { SavedAt = default });
         return record;
     }
@@ -116,7 +128,7 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
         if (draft || PathFor is not { } path || Read(path, now) is not { Changes.Count: > 0 } record ||
             record.ProjectId != projectId || record.Scope != Scope) return;
         Save(record with { Instruction = "", Changes = [], Kept = [], PricedAnyway = [], NewWords = null,
-            OwnWords = null, OwnWordsByPhrase = null, DraftId = null, Edited = null }, record.SavedAt);
+            OwnWords = null, OwnWordsByPhrase = null, PhraseThreads = null, DraftId = null, Edited = null }, record.SavedAt);
     }
 
     /// <summary>Expires old or invalid sidecars and old temporary files from interrupted writes.</summary>

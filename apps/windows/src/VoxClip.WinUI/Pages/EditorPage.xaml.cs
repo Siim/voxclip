@@ -746,16 +746,18 @@ public sealed partial class EditorPage : Page
     {
         await RunAsync(() => OpenShellJobAsync(ShellJob.Rewrite, ShellAsk.Text), "Rewrite");
     }
-    private async Task OpenRewriteAsync(bool insertion, string? instruction = null, WholeClipIntent? wholeClipIntent = null, bool restoreOnly = false)
+    private async Task OpenRewriteAsync(bool insertion, string? instruction = null, WholeClipIntent? wholeClipIntent = null, UnappliedRewriteNotice? savedNotice = null)
     {
+        var restoreOnly = savedNotice is not null;
         if (insertion || ViewModel.IsStoryClip || ViewModel.RecordingVoiceReason(wholeScope: wholeClipIntent is not null) is not null ||
             ViewModel.IsReadOnly || ViewModel.Busy || ViewModel.IsLeaving || rightContent is null ||
 !ViewModel.HasTranscript) return;
         if (wholeClipIntent is { } existingIntent && rewrite is { IsOpen: true } existing && rewritePanel is { } existingPanel &&
             existing.Scope.ClipId == ViewModel.Project.Edits.ActiveClipId && existing.GenerationIsCurrent && rightContent.RevealRewrite(existingPanel))
         { SetViewerVisible(true); existingPanel.FocusWholeClip(existingIntent); return; }
-        if (AskBeforeReplacingRewrite(() => OpenRewriteAsync(insertion, instruction, wholeClipIntent))) return;
+        if (AskBeforeReplacingRewrite(() => OpenRewriteAsync(insertion, instruction, wholeClipIntent, savedNotice))) return;
         RetireRewrite();
+        if (savedNotice is not null && ViewModel.TryReopenDeferredWholeClip(savedNotice)) return;
         var opening = ++rewriteOpenRevision;
         ViewModel.CaptionDrag.Cancel();
         var project = ViewModel.Project;

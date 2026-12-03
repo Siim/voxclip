@@ -59,7 +59,7 @@ internal sealed partial class RewriteSession
         var id = draftId ?? Guid.NewGuid();
         var before = new SavedRewriteProposal(DraftInputs(beforeProject), answeredInstruction ?? Instruction, SavedChanges(review),
             fitKept.Order().ToArray(), priceOverrides.Order().ToArray(), null, 0, 0, [], NewWords)
-            { DraftId = id, Edited = editedProposal ? true : null, OwnWordsByPhrase = typedWording };
+            { DraftId = id, Edited = editedProposal ? true : null, OwnWordsByPhrase = typedWording, PhraseThreads = SaveThreadHistory() };
         var remaining = RemainingVoiceChanges(review);
         applyingMixedTextFixes = true;
         try
@@ -194,6 +194,7 @@ internal sealed partial class RewriteSession
         proposalInputs = saved.Inputs;
         draftId = saved.DraftId;
         editedProposal = saved.Edited == true || ownWords.Count > 0;
+        RestoreThreadHistory(saved.PhraseThreads);
         if (saved.PatchTakes > 0) { restoredProposal = saved; ownsSavedProposal = true; }
         else if (fromDisk) restoredDraft = true;
         ProposalRevision++;
@@ -241,7 +242,7 @@ internal sealed partial class RewriteSession
             priceOverrides.Order().ToArray(), paid ? paidVoice ?? restoredProposal?.VoiceRecordId ?? Generation?.VoiceId : null,
             Math.Max(requests.Length, Math.Max(restoredProposal?.PatchTakes ?? 0, paidRows.Length)),
             (restoredProposal?.PatchUsd ?? 0) + journaledTakes.Values.Sum() + rowsUsd, requests, reviewedWords, SavedOwnWords())
-            { DraftId = draftId, Edited = editedProposal ? true : null };
+            { DraftId = draftId, Edited = editedProposal ? true : null, PhraseThreads = SaveThreadHistory() };
     }
 
     private string DraftInputs(Project project) => draftStore?.Inputs(project) ??
@@ -332,8 +333,13 @@ internal sealed partial class RewriteSession
             var priced = priceOverrides.Where(ordinals.ContainsKey).Select(ordinal => ordinals[ordinal]).Order().ToArray();
             var typed = typedWording.Where(phrase => phrase.Ordinals.All(ordinals.ContainsKey))
                 .Select(phrase => phrase with { Ordinals = phrase.Ordinals.Select(ordinal => ordinals[ordinal]).ToArray() }).ToArray();
+            var replies = SaveThreadHistory()?.Where(phrase => ordinals.ContainsKey(phrase.Ordinal)).Select(phrase =>
+            {
+                var ordinal = ordinals[phrase.Ordinal];
+                return phrase with { Ordinal = ordinal, SourceSpan = Span(changes[ordinal - 1].Hunk) };
+            }).ToArray();
             return new(DraftInputs(next), answeredInstruction ?? Instruction, changes, kept, priced, null, 0, 0, [], string.Join(" ", wording))
-                { DraftId = id, Edited = editedProposal ? true : null, OwnWordsByPhrase = typed.Length > 0 ? typed : null };
+                { DraftId = id, Edited = editedProposal ? true : null, OwnWordsByPhrase = typed.Length > 0 ? typed : null, PhraseThreads = replies };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException or ScopeRewritePlanException)
         { UiError.WriteFailure(error, "Rewrite draft rebase"); return null; }

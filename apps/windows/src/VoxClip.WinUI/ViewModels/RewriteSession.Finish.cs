@@ -6,12 +6,14 @@ namespace VoxClip.App.ViewModels;
 
 internal sealed partial class RewriteSession
 {
-    internal sealed class Finish(SavedRewriteProposalStore? drafts, SavedRewriteProposal? review,
-        string? clip, string scope, Func<RewriteSession?> reopen, bool isFinished)
+    internal sealed class Finish(SavedRewriteProposalStore? drafts, SavedRewriteProposalStore? paid, SavedRewriteProposal? review,
+        string? clip, string scope, string scopeKey, Func<RewriteSession?> reopen, bool isFinished, bool wholeClip)
     {
         private WeakReference<RewriteSession>? reopened;
         private Func<RewriteSession, bool>? matchesReview;
         private SavedRewriteProposal? postFinishDraft;
+        private readonly SavedRewriteProposalStore? snapshotStore = review is { PatchTakes: > 0 } ? paid : drafts;
+        private SavedRewriteProposal? undoSnapshot;
 
         internal bool HasChangedOpenReview => reopened?.TryGetTarget(out var session) == true && session.IsOpen &&
             matchesReview?.Invoke(session) == false;
@@ -22,51 +24,71 @@ internal sealed partial class RewriteSession
             RememberPostFinishDraft(project);
         }
 
-        private void RememberPostFinishDraft(Project project) =>
-            postFinishDraft = drafts?.Load(project, DateTimeOffset.UtcNow);
+        private void RememberPostFinishDraft(Project project)
+        {
+            var current = drafts?.Load(project, DateTimeOffset.UtcNow, includeSetAside: wholeClip);
+            postFinishDraft = review is not null && current?.DraftId == review.DraftId ? current : null;
+        }
 
         internal void Restore(EditorViewModel editor)
         {
-            if (!isFinished) return;
+            if (!isFinished || editor.HasDifferentWholeClipFinish(scopeKey, this)) return;
             reopened = null;
-            if (review is not null && drafts is not null)
+            undoSnapshot = null;
+            if (snapshotStore is not null)
             {
                 try
                 {
                     var now = DateTimeOffset.UtcNow;
-                    if (drafts.Load(editor.Project, now, includeSetAside: true) is { } current &&
+                    if (drafts?.Load(editor.Project, now, includeSetAside: true) is { } current &&
                         (postFinishDraft is null || current.DraftId != postFinishDraft.DraftId || current.SavedAt != postFinishDraft.SavedAt)) return;
-                    drafts.Save(review, now);
+                    if (paid?.Load(editor.Project, now, includeSetAside: true) is { Changes.Count: > 0 } paidReview &&
+                        (review is null || paidReview.DraftId != review.DraftId)) return;
+                    if (review is not null)
+                    {
+                        snapshotStore.Save(review, now);
+                        undoSnapshot = snapshotStore.Load(editor.Project, now, includeSetAside: true);
+                    }
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException)
                 { UiError.WriteFailure(error, "Rewrite finish undo"); }
                 editor.RewriteFinishDraftChanged();
             }
+            if (!TryReopen(editor) && wholeClip) editor.DeferWholeClipFinish(scopeKey, this);
+        }
+
+        internal bool TryReopen(EditorViewModel editor)
+        {
             if (editor.HasOpenRewrite || editor.Busy || editor.IsLeaving || editor.IsReadOnly ||
-                editor.Project.Edits.ActiveClipId != clip && !editor.SetScope(clip) || reopen() is not { } session) return;
+                editor.Project.Edits.ActiveClipId != clip && !editor.SetScope(clip) || reopen() is not { } session) return false;
+            editor.ForgetDeferredWholeClipFinish(scopeKey, this);
             reopened = new(session);
             editor.RevealRewriteFromUndo(session, scope);
             matchesReview = session.CaptureReviewMatch();
+            return true;
         }
 
         internal void Reapply(EditorViewModel editor)
         {
             if (!isFinished) return;
+            editor.ForgetDeferredWholeClipFinish(scopeKey, this);
             if (reopened?.TryGetTarget(out var session) == true && session.IsOpen)
             {
                 session.suppressProposalWrite = true;
                 session.Dispose();
             }
-            if (review is null || drafts is null) return;
+            if (undoSnapshot is null || snapshotStore is null) return;
             try
             {
                 var now = DateTimeOffset.UtcNow;
-                if (drafts.Load(editor.Project, now, includeSetAside: true) is { } current && current.DraftId == review.DraftId)
+                if (snapshotStore.Load(editor.Project, now, includeSetAside: true) is { } current &&
+                    current.DraftId == undoSnapshot.DraftId && current.SavedAt == undoSnapshot.SavedAt)
                 {
-                    if (postFinishDraft is null) drafts.Remove();
+                    if (!ReferenceEquals(snapshotStore, drafts)) snapshotStore.DiscardWording(now);
+                    else if (postFinishDraft is null) snapshotStore.Remove();
                     else
                     {
-                        drafts.Save(postFinishDraft, now);
+                        snapshotStore.Save(postFinishDraft, now);
                         RememberPostFinishDraft(editor.Project);
                     }
                 }
@@ -112,7 +134,7 @@ internal sealed partial class RewriteSession
         var paid = proposalStore;
         var root = savedProposalRoot;
         var inputs = wordingInputs;
-        return new(drafts, saved, clip, LeaveNewWordsScope, () =>
+        return new(drafts, paid, saved, clip, LeaveNewWordsScope, SavedRewriteProposalStore.ScopeKey(identityScope, identityClipId), () =>
         {
             if (ProjectVoiceTakeIdentity.RewriteInputsKey(editor.Project, scope ?? RewriteScope.Selection(first, last),
                 scope is null ? clip : null) != inputs) return null;
@@ -126,6 +148,6 @@ internal sealed partial class RewriteSession
             session.Changed += session.SaveOnChanged;
             restoreWholeClip?.Invoke(session);
             return session;
-        }, isFinished);
+        }, isFinished, restoreWholeClip is not null);
     }
 }

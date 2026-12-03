@@ -456,8 +456,10 @@ internal sealed partial class RewriteSession
             if (windows.All(window => window.LeftOut || window.WaitsOnBlock))
             {
                 var typedWording = DraftOwnWords();
-                if (operations.Count == 0 || !Editor.ApplyRewriteFinish(CaptureFinish(), () => Editor.ApplyBatch(operations))) return false;
+                var finish = CaptureFinish();
+                if (operations.Count == 0 || !Editor.ApplyRewriteFinish(finish, () => Editor.ApplyBatch(operations))) return false;
                 FinishApplyingDraft(typedWording, finished);
+                finish?.Complete(Editor.Project);
                 return true;
             }
             for (var index = 0; index < windows.Length; index++)
@@ -480,10 +482,12 @@ internal sealed partial class RewriteSession
             var assets = prepared.SelectMany(item => item.Accepted.Assets).ToArray();
             if (assets.GroupBy(asset => asset.Id).Any(group => group.Distinct().Count() != 1)) return false;
             var wording = DraftOwnWords();
-            if (Editor.ApplyRewriteFinish(CaptureFinish(), () => Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(),
+            var paidFinish = CaptureFinish();
+            if (Editor.ApplyRewriteFinish(paidFinish, () => Editor.ApplyVoiceLab(prepared.Select(item => item.Accepted.Segment).ToArray(),
                 assets.DistinctBy(asset => asset.Id).ToArray(), voices.FirstOrDefault(), Scope, RewriteActionName, Project, operations, CalibratedRates())))
             {
                 FinishApplyingDraft(wording, finished);
+                paidFinish?.Complete(Editor.Project);
                 return true;
             }
             Log?.Write(VoxClip.Core.Services.Logging.LogLevel.Warn, "rewrite", "rewrite failure stage=use type=EditorViewModel case=applyVoiceLabRefused");
