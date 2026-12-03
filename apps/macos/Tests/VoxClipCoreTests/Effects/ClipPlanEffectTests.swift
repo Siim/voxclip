@@ -3,6 +3,34 @@ import Testing
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct ClipPlanEffectTests {
+    @Test func legacyProjectKeepsMotionTemplatePositions() throws {
+        var wire = try #require(JSONDecoder().decode(JSONValue.self, from: fixtureProject()).aiObject)
+        wire["clipEffects"] = try FixtureLoader.decode(JSONValue.self, at: "fixtures/clip-effects/legacy-motion-templates.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(JSONValue.object(wire)))
+        let templates = project.clipEffects.compactMap(\.template)
+        #expect(templates.map { $0.placement(in: nil, face: nil).position } == [.bottom, .center, .center])
+    }
+
+    @Test func authoredMotionTemplateReopensFaceSafe() throws {
+        let vectors = try FixtureLoader.decode([PlacementCase].self, at: "fixtures/clip-effects/motion-template-placement.json")
+        let vector = try #require(vectors.first)
+        let entry = try #require(ClipPlanEffect.providerEntry(vector.plan))
+        let operation = try #require(entry.operation(id: "new-counter", clipID: "clip-main", scope: 9...10,
+            anchor: { $0 == 9 ? 0.3..<0.8 : 0.8..<1.3 }, isCut: { _ in false }, stickers: []))
+        guard case .effect(let overlay) = operation.action else { Issue.record("Expected a motion template effect"); return }
+        var project = try ProjectJSON.decode(fixtureProject())
+        project.clipEffects = [overlay]
+        let saved = try ProjectJSON.encode(project)
+        let wire = try JSONDecoder().decode(JSONValue.self, from: saved)
+        let reopened = try ProjectJSON.decode(saved)
+        #expect(wire[ai: "clipEffects"].aiArray.first?[ai: "template"][ai: "position"].aiString == "auto"
+                && reopened.clipEffects.first?.template?.usesFaceSafePlacement == true)
+    }
+
+    private func fixtureProject() throws -> Data {
+        try FixtureLoader.data("fixtures/clip-effects/effects-project.voxclip")
+    }
+
     @Test func sharedMotionTemplatePlacement() throws {
         let vectors = try FixtureLoader.decode([PlacementCase].self, at: "fixtures/clip-effects/motion-template-placement.json")
         for vector in vectors {

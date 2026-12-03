@@ -50,7 +50,7 @@ public sealed record MotionTemplate
         return Read(document.RootElement);
     }
 
-    internal static MotionTemplate? Read(JsonElement value)
+    internal static MotionTemplate? Read(JsonElement value, bool stored = false)
     {
         if (value.ValueKind != JsonValueKind.Object || !value.TryGetProperty("name", out var nameValue) ||
             nameValue.ValueKind != JsonValueKind.String || nameValue.GetString() is not { } name) return null;
@@ -59,9 +59,11 @@ public sealed record MotionTemplate
         if (value.TryGetProperty("position", out var rawPosition))
         {
             if (name == "titleCard" || rawPosition.ValueKind != JsonValueKind.String ||
-                (position = rawPosition.GetString()) is not ("top" or "center" or "bottom")) return null;
+                (position = rawPosition.GetString()) is not ("top" or "center" or "bottom" or "auto")) return null;
+            if (position == "auto") position = null;
             count--;
         }
+        else if (stored && name != "titleCard") position = name == "kineticCaption" ? "bottom" : "center";
         if (name == "counter")
         {
             if (count != 3 || !value.TryGetProperty("from", out var from) || !value.TryGetProperty("to", out var to) ||

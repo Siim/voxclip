@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
@@ -10,6 +11,35 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 
 public sealed class ClipPlanEffectTests
 {
+    [Fact]
+    public void LegacyProjectKeepsMotionTemplatePositions()
+    {
+        var wire = JsonNode.Parse(FixtureProject())!.AsObject();
+        wire["clipEffects"] = JsonNode.Parse(FixtureLoader.ReadText("fixtures/clip-effects/legacy-motion-templates.json"));
+        var project = ProjectSerialization.Deserialize(wire.ToJsonString());
+        var positions = project.ClipEffects.Select(effect => ClipEffect.Parse(effect).Template!.Placement(null, null).Position);
+        Assert.Equal(new[] { "bottom", "center", "center" }, positions);
+    }
+
+    [Fact]
+    public void AuthoredMotionTemplateReopensFaceSafe()
+    {
+        var vectors = JsonNode.Parse(FixtureLoader.ReadText("fixtures/clip-effects/motion-template-placement.json"))!.AsArray();
+        var entry = Assert.IsType<ClipPlanEffect>(ClipPlanEffect.ProviderEntry(vectors[0]!["plan"]));
+        var operation = entry.Operation("new-counter", "clip-main", new WordSpan(9, 10),
+            word => word == 9 ? (0.3, 0.8) : (0.8, 1.3), _ => false, new HashSet<string>());
+        var overlay = Assert.IsType<ClipAutopilotAction.Effect>(operation?.Action);
+        var project = ProjectSerialization.Deserialize(FixtureProject()) with { ClipEffects = [overlay.Value] };
+        var saved = ProjectSerialization.Serialize(project);
+        using var wire = JsonDocument.Parse(saved);
+        var reopened = ProjectSerialization.Deserialize(saved);
+        var stored = wire.RootElement.GetProperty("clipEffects")[0].GetProperty("template");
+        Assert.Equal(("auto", true), (stored.TryGetProperty("position", out var position) ? position.GetString() : null,
+            ClipEffect.Parse(Assert.Single(reopened.ClipEffects)).Template!.UsesFaceSafePlacement));
+    }
+
+    private static string FixtureProject() => FixtureLoader.ReadText("fixtures/clip-effects/effects-project.voxclip");
+
     [Fact]
     public void SharedMotionTemplatePlacement()
     {

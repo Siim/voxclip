@@ -5256,7 +5256,8 @@
           "enum": [
             "top",
             "center",
-            "bottom"
+            "bottom",
+            "auto"
           ]
         }
       },

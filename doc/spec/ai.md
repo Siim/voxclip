@@ -2237,7 +2237,9 @@ effect id) for the preview and the export alike, so the preview is the export.
 - **Harness motion templates.** A `motionTemplate` clip effect carries a title card, kinetic caption, logo wordmark,
   or counter from the [shared template schema](../../shared/schemas/motion-template.schema.json). It renders in frame
   space after grading and zoom, under normal captions, and uses progress through its anchored source interval.
-  A counter, kinetic caption or logo wordmark accepts `template.position` (`top`, `center`, `bottom`). Without it,
+  A counter, kinetic caption or logo wordmark accepts `template.position` (`top`, `center`, `bottom`, `auto`).
+  New templates default to `auto` and save it explicitly. In older projects without a saved position,
+  kinetic captions stay at the bottom, and counters and logo wordmarks stay centered. With `auto`,
   the compositor moves the graphic above the nearby face measured in `frames/analysis-v3.json`, using the actual crop,
   or uses `top` when no face is available. A counter uses the title’s text size.
   It has no audio, asset reference or paid action. See [harness parameters](../harness.md#motion-templates).

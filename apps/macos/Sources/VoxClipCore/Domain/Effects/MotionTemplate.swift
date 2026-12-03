@@ -66,10 +66,16 @@ public enum MotionTemplate: Codable, Equatable, Sendable {
             && !text.unicodeScalars.contains { [.control, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory) }
     }
 
-    static func read(_ raw: JSONValue) -> Self? {
+    static func read(_ raw: JSONValue, stored: Bool = false) -> Self? {
         guard let fields = raw.aiObject, let name = raw[ai: "name"].aiString.flatMap(Name.init(rawValue:)) else { return nil }
-        let position = fields["position"]?.aiString.flatMap(Position.init(rawValue:))
-        if fields["position"] != nil, name == .titleCard || position == nil { return nil }
+        var position: Position?
+        if let field = fields["position"] {
+            guard name != .titleCard, let value = field.aiString else { return nil }
+            position = Position(rawValue: value)
+            guard value == "auto" || position != nil else { return nil }
+        } else if stored, name != .titleCard {
+            position = name == .kineticCaption ? .bottom : .center
+        }
         let keys = Set(fields.keys).subtracting(["position"])
         let template: Self
         if name == .counter {
@@ -114,7 +120,7 @@ public enum MotionTemplate: Codable, Equatable, Sendable {
     }
 
     public init(from decoder: any Decoder) throws {
-        guard let template = Self.read(try JSONValue(from: decoder)) else {
+        guard let template = Self.read(try JSONValue(from: decoder), stored: true) else {
             throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Invalid motion template"))
         }
         self = template
@@ -132,6 +138,7 @@ public enum MotionTemplate: Codable, Equatable, Sendable {
         case .counter(let from, let to, _):
             try values.encode(Name.counter, forKey: .name); try values.encode(from, forKey: .from); try values.encode(to, forKey: .to)
         }
-        try values.encodeIfPresent(position, forKey: .position)
+        if case .titleCard = self { return }
+        try values.encode(position?.rawValue ?? "auto", forKey: .position)
     }
 }

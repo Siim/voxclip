@@ -186,8 +186,10 @@ public sealed class ClipPlanEffect
         WriteFades(overlay);
         if (Kind == "motionTemplate")
         {
+            var template = (JsonObject)payload.DeepClone();
+            if (TemplateName != "titleCard") template["position"] ??= "auto";
             overlay["kind"] = Kind;
-            overlay["template"] = payload.DeepClone();
+            overlay["template"] = template;
         }
         else
         {

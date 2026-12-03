@@ -116,7 +116,7 @@ public sealed record ClipEffect(string Id, string? ClipId, string Kind, double S
             GainPoints = entry.TryGetProperty("gainPoints", out var points) ? ItemShape.ReadGainPoints(points) : null
         };
         if (entry.TryGetProperty("wordIds", out var words)) effect = effect with { WordIds = words.EnumerateArray().Select(word => word.GetString()!).ToArray() };
-        if (entry.TryGetProperty("template", out var template)) effect = effect with { Template = MotionTemplate.Read(template) };
+        if (entry.TryGetProperty("template", out var template)) effect = effect with { Template = MotionTemplate.Read(template, stored: true) };
         if (entry.TryGetProperty("rect", out var rect)) effect = effect with { Rect = Rect(rect) };
         if (entry.TryGetProperty("track", out var track))
             effect = effect with { Track = track.EnumerateArray().Select(sample => new ClipEffectTrackSample(sample.GetProperty("t").GetDouble(), Rect(sample))).ToArray() };
