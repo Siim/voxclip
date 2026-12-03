@@ -33,6 +33,7 @@ literal "--dry-run"
 literal "--engine"
 literal "--export"
 literal "--faces-only"
+literal "--force"
 literal "--fps"
 literal "--instruction"
 literal "--json"
@@ -117,6 +118,7 @@ member VoxClip.Cli.CliApplication :: field private Quiet
 member VoxClip.Cli.CliApplication :: field private RuntimeTerms
 member VoxClip.Cli.CliApplication :: method internal FailureMessage(VoxClip.Core.Domain.Shared.VoxClipException)
 member VoxClip.Cli.CliApplication :: method internal Parse(string[])
+member VoxClip.Cli.CliApplication :: method internal RedactDiagnostic(string)
 member VoxClip.Cli.CliApplication :: method internal RunAsync(string[],System.Threading.CancellationToken,VoxClip.Cli.ExportInputReader,VoxClip.Cli.ExportPreparer,VoxClip.Core.Services.Project.WindowsRuntimeAgreement,System.Func`2<string,bool>)
 member VoxClip.Cli.CliApplication :: method internal Sample(System.CommandLine.ParseResult)
 member VoxClip.Cli.CliApplication :: method internal TryFps(string,double&)
@@ -350,12 +352,17 @@ member VoxClip.Cli.HarnessCommands :: method private ReadTimelineAsync(System.Th
 member VoxClip.Cli.HarnessProject :: field private PathComparison
 member VoxClip.Cli.HarnessProject :: field private id
 member VoxClip.Cli.HarnessProject :: field private path
+member VoxClip.Cli.HarnessProject :: method internal ApplyAsync(string,System.Text.Json.JsonElement,System.Threading.CancellationToken)
 member VoxClip.Cli.HarnessProject :: method internal CallAsync(VoxClip.Core.Services.Project.HarnessTool,System.Text.Json.JsonElement,System.Threading.CancellationToken)
+member VoxClip.Cli.HarnessProject :: method internal NewAsync(string,string,bool,System.Threading.CancellationToken)
 member VoxClip.Cli.HarnessProject :: method internal OpenAsync(string,System.Threading.CancellationToken)
+member VoxClip.Cli.HarnessProject :: method internal Refusal(string,System.Nullable`1<int>,string)
 member VoxClip.Cli.HarnessProject :: method private .cctor()
 member VoxClip.Cli.HarnessProject :: method private .ctor(string,string)
+member VoxClip.Cli.HarnessProject :: method private DecisionName(VoxClip.Core.Domain.Autopilot.ClipAutopilotOperation)
 member VoxClip.Cli.HarnessProject :: method private Link(string,string)
 member VoxClip.Cli.HarnessProject :: method private ReadAsync(string,System.Threading.CancellationToken)
+member VoxClip.Cli.HarnessProject :: method private ReadJsonAsync(string,System.Threading.CancellationToken)
 member VoxClip.Cli.HarnessProject :: method private StageAsync(System.Text.Json.Nodes.JsonObject,System.Threading.CancellationToken)
 member VoxClip.Cli.HarnessSession :: field private Tools
 member VoxClip.Cli.HarnessSession :: field private Versions
