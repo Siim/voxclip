@@ -2817,6 +2817,8 @@ member VoxClip.Core.Domain.Autopilot.ClipAutopilotTone+Fixed :: method public op
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotTone+Fixed :: method public set_Tone(VoxClip.Core.Domain.Clips.RewriteTone)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: field internal DimFaceLooks
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: field internal DimFaceReplacement
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: field private HookTitleWordLimit
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: field private TitleSpacing
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method internal DimFace(VoxClip.Core.Domain.Autopilot.ClipAutopilotContext)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method internal Flags(double,string,VoxClip.Core.Domain.Autopilot.ClipAutopilotLimits)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method internal Look(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
@@ -2850,6 +2852,7 @@ member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Sc
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private SeamChecked(System.Text.Json.Nodes.JsonNode,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.WordSpan>,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Span(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,bool,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Speed(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private StoryGraphics(System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<int,VoxClip.Core.Domain.Autopilot.ClipPlanEffect>>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.WordSpan>,System.Collections.Generic.IReadOnlyList`1<double>,System.Func`2<VoxClip.Core.Domain.Autopilot.WordSpan,double>,double,bool,string&,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Text(System.Text.Json.Nodes.JsonNode,int,string,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Tone(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private ValidShowreel(System.Collections.Generic.IReadOnlyList`1<double>)
@@ -2888,6 +2891,9 @@ member VoxClip.Core.Domain.Autopilot.ClipPlanEffect :: field private shape
 member VoxClip.Core.Domain.Autopilot.ClipPlanEffect :: field public MaximumEntries
 member VoxClip.Core.Domain.Autopilot.ClipPlanEffect :: method internal Operation(string,string,VoxClip.Core.Domain.Autopilot.WordSpan,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlySet`1<string>,System.Collections.Generic.IReadOnlySet`1<int>,System.Collections.Generic.IReadOnlySet`1<string>,System.Collections.Generic.IReadOnlyDictionary`2<string,double>)
 member VoxClip.Core.Domain.Autopilot.ClipPlanEffect :: method internal ProviderEntry(System.Text.Json.Nodes.JsonNode)
+member VoxClip.Core.Domain.Autopilot.ClipPlanEffect :: method internal get_PartSpeed()
+member VoxClip.Core.Domain.Autopilot.ClipPlanEffect :: method internal get_TemplateName()
+member VoxClip.Core.Domain.Autopilot.ClipPlanEffect :: method internal get_TitleText()
 member VoxClip.Core.Domain.Autopilot.ClipPlanEffect :: method private .ctor(string,int,int,string,string,System.Text.Json.Nodes.JsonNode,System.Text.Json.Nodes.JsonObject)
 member VoxClip.Core.Domain.Autopilot.ClipPlanEffect :: method private Footage(System.Text.Json.Nodes.JsonNode)
 member VoxClip.Core.Domain.Autopilot.ClipPlanEffect :: method private Line(System.Text.Json.Nodes.JsonNode,int)
