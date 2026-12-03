@@ -15,21 +15,25 @@ import VoxClipCore
     private var reopenedProposal: TranscriptProposal?
     private var draftData: Data?
     private var finishedDraftData: Data?
+    private weak var continuation: RewriteSession?
+    private var continuationRevision: Int?
     private(set) var isFinished: Bool
 
-    init?(_ session: RewriteSession, review: Review, isFinished: Bool = true) {
+    init?(_ session: RewriteSession, review: Review, isFinished: Bool = true, continuesReview: Bool = false) {
         guard session.editor.undoManager != nil, let record = session.finishProposalSnapshot() else { return nil }
         self.record = record
         scope = session.rewriteScope
         tabClipID = session.project.edits.activeClipId
         self.review = review
         self.isFinished = isFinished
-        retainedReview = review == .text ? nil : session
+        retainedReview = review == .text || continuesReview ? nil : session
+        continuation = continuesReview ? session : nil
         transcript = session.ownProposal
     }
 
     func captureFinishedDraft(from session: RewriteSession) {
         isFinished = true
+        continuationRevision = continuation?.revision
         guard let url = session.draftProposalURL, let data = session.draftProposalData,
               (try? Data(contentsOf: url)) == data else { return }
         finishedDraftData = data
@@ -45,6 +49,9 @@ import VoxClipCore
         reopened = nil
         if let url, FileManager.default.fileExists(atPath: url.path) {
             guard let finishedDraftData, (try? Data(contentsOf: url)) == finishedDraftData else { return }
+        }
+        if let continuation, editor.openRewrite === continuation, continuation.revision == continuationRevision {
+            editor.discardRewrite(returnFocus: false)
         }
         if let url, let data = try? RewriteSavedProposalStore.encode(draft) {
             do {

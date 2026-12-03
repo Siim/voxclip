@@ -265,7 +265,8 @@ extension RewriteSession {
 
     @discardableResult func persistDraft(_ found: [RewriteChange], proposal: TranscriptProposal? = nil,
                                          in finishedProject: Project? = nil, omitting applied: Set<Int> = []) -> RewriteSavedProposal? {
-        guard let url = draftProposalURL, let record = draftSnapshot(found, proposal: proposal, in: finishedProject, omitting: applied) else { return nil }
+        guard let record = draftSnapshot(found, proposal: proposal, in: finishedProject, omitting: applied) else { return nil }
+        guard let url = draftProposalURL else { return record }
         do {
             let data = try RewriteSavedProposalStore.encode(record)
             try RewriteSavedProposalStore.write(data, to: url)
