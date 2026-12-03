@@ -839,6 +839,54 @@ public sealed class MakeItPostableTests
         finally { data.Delete(true); }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ShowreelWithAMissingSavedPickTriesOnlyFreeMusic(bool hasFreeTrack)
+    {
+        var editor = Editor();
+        var data = Directory.CreateTempSubdirectory("voxclip-showreel-music-");
+        try
+        {
+            var savedCandidate = new MusicCandidate("saved", MusicSource.Library, "Saved", MusicLicense.Cc0, "mp3")
+                { SourceUrl = "https://example.com/saved" };
+            var free = savedCandidate with { Id = "free", Title = "Free" };
+            var paid = new MusicCandidate("paid", MusicSource.Generated, "Paid", MusicLicense.Generated, "mp3")
+                { Prompt = "Instrumental", Estimate = new("elevenlabs", "musicCompose", 10, "second", 0.10m, null, "catalog") };
+            var fetched = new List<string>();
+            var moods = new List<string>();
+            editor.Music.Services = new(
+                (brief, _, _) =>
+                {
+                    moods.Add(brief.Mood);
+                    return Task.FromResult(new MusicSuggestionResult(hasFreeTrack ? [paid, free] : [paid], new Dictionary<MusicSource, string>()));
+                },
+                (candidate, _) => { fetched.Add(candidate.Id); return Task.FromResult<byte[]>([1, 2, (byte)fetched.Count]); },
+                () => null, (_, _) => Task.FromResult(120.0), data.FullName);
+            await editor.Music.UseAsync(savedCandidate, forClipId: "c1");
+            var saved = Assert.Single(editor.Project.Music);
+            editor.Undo();
+            Assert.True(editor.SetMusic(saved with { ClipId = null }, null, "Save music"));
+            fetched.Clear();
+            var plan = Plan() with { Shape = "showreel", Cuts = [], Rewrites = [], Questions = [], MusicChoices = [], MusicPick = null, SavedMusicTrackId = saved.Id };
+            editor.MakeIt.Services = new Stub
+            {
+                Series = _ =>
+                {
+                    File.Delete(MusicRenderInput.PathFor(saved.Asset, data.FullName));
+                    return new([plan], [], []);
+                }
+            }.Services();
+
+            await editor.BuyMakeItPostableAsync("c1", 2, CancellationToken.None);
+
+            Assert.Equal(["soft instrumental background"], moods);
+            Assert.Equal(hasFreeTrack ? ["free"] : [], fetched);
+            Assert.Equal(hasFreeTrack ? "Free" : null, MusicProject.Entry("c1", editor.Project)?.Title);
+        }
+        finally { data.Delete(true); }
+    }
+
     [Fact]
     public async Task ClaudeModesPoolWaitsAtTheCapForExactlyTheShortfall()
     {

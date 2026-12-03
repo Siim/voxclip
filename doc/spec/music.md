@@ -140,7 +140,7 @@ the source's key or price note; otherwise it explains why generation wasn't atte
 On both platforms, each series clip plan can pick a saved track or a generated track indexed in `Music/<projectId>/` by ID, mood and duration; a short bed loops with the existing crossfade instead of costing another generation.
 Stories and showreels use a continuous bed for both saved and new tracks, even when planned on their own.
 Free-only series reuse a successful pick as soon as it is placed; paid generation still waits for all plans.
-Only tracks with a local audio file are offered; if a selected file goes missing, the usual music choices apply.
+Only tracks with a local audio file are offered; if a selected file goes missing, the usual music choices apply. A showreel with no alternate music cue tries free tracks only.
 Older audio in the same project folder without a metadata sidecar is offered with its measured duration and a label such as “Earlier track 1”.
 Series group new-track requests by mood words regardless of case, punctuation, word order, or common fillers, so “warm piano” and “Warm, gentle piano” buy one track. The original mood and prompt still describe the music to make.
 

@@ -804,11 +804,13 @@ public sealed partial class EditorViewModel
             }
         }
         // "Picking music…": the plan's mood in the Music section, the first free track, or a generated one within the cap (design §6.7 step 4).
-        if ((style.Music || plan.Kind == "showreel") && !MakeItStopped(run) && operations.FirstOrDefault(operation => operation.Action is ClipAutopilotAction.Music) is { Action: ClipAutopilotAction.Music music })
+        var pick = (operations.FirstOrDefault(operation => operation.Action is ClipAutopilotAction.Music)?.Action as ClipAutopilotAction.Music)?.Cue.Picked;
+        if ((style.Music || plan.Kind == "showreel") && !MakeItStopped(run) &&
+            (pick is not null || (plan.Kind == "showreel" && plan.SavedMusicTrackId is null)))
         {
             run.Line("Picking music…");
             MakeItNotify();
-            rows.Add(await MusicStepAsync(music.Cue, run));
+            rows.Add(await MusicStepAsync(pick, run));
             MakeItNotify();
         }
         if (hookRow is not null) rows.Add(hookRow);
@@ -1023,26 +1025,27 @@ public sealed partial class EditorViewModel
     /// <summary>The run's music (twin of Mac musicStep): the Music section suggests from the plan's mood on the clip; the first free track
     /// (library or folder) is used, else a generated one when the run's cap covers its price (Claude mode waits at the cap for Continue),
     /// set to the plan's level under the voice. The row has ▶, Undo (the previous track comes back) and Change (opens Music).</summary>
-    private async Task<MakeItRow> MusicStepAsync(ClipAutopilotMusicCue cue, MakeItRun run)
+    private async Task<MakeItRow> MusicStepAsync(ClipAutopilotPlan.Music? pick, MakeItRun run)
     {
         var previous = Core.Domain.Music.MusicProject.Entry(run.ClipId, project);
-        var row = new MakeItRow("music", $"Claude chose music “{cue.Picked.Title}”") { Kind = MakeItRowKind.Choice, Detail = cue.Picked.Reason, Change = MakeItChange.Music };
+        var row = new MakeItRow("music", pick is null ? "No music added" : $"Claude chose music “{pick.Title}”")
+            { Kind = MakeItRowKind.Choice, Detail = pick?.Reason ?? "", Change = MakeItChange.Music };
         var series = run.SeriesMusic;
-        var mood = MakeItSeriesMusic.Key(cue.Picked.Mood);
-        var gain = -cue.Picked.UnderVoiceDb;
+        var mood = pick is null ? null : MakeItSeriesMusic.Key(pick.Mood);
+        var gain = -pick?.UnderVoiceDb;
         var length = series is null ? (double?)null : MakeItRenderedSeconds(run.ClipId);
-        var shape = run.Plan?.Kind is "story" or "showreel" ? cue.Picked.TimelineShape?.WholeBed : cue.Picked.TimelineShape;
+        var shape = run.Plan?.Kind is "story" or "showreel" ? pick?.TimelineShape?.WholeBed : pick?.TimelineShape;
         MakeItRow Placed(ProjectMusic entry, bool reused) => row with
         {
             Text = reused ? $"Reused music: {entry.Title}" : $"Claude chose music “{entry.Title}”" + (entry.Source == MusicSource.Generated ? " (generated)" : ""),
-            Detail = string.Join(" · ", new[] { cue.Picked.Reason, $"{Math.Round(cue.Picked.UnderVoiceDb).ToString(CultureInfo.InvariantCulture)} dB under your voice" }.Where(part => part.Length > 0)),
+            Detail = string.Join(" · ", new[] { pick?.Reason, $"{Math.Round(-entry.GainDb).ToString(CultureInfo.InvariantCulture)} dB under your voice" }.Where(part => !string.IsNullOrEmpty(part))),
             Play = ClipPlay(run.ClipId, project), Undoable = true
         };
-        if (series is not null && previous is not null)
+        if ((series is not null || pick is null) && previous is not null)
             return row with { Kind = MakeItRowKind.Note, Text = $"Kept music “{previous.Title}”" };
-        if (series?.Beds.GetValueOrDefault(mood) is { } bed)
+        if (mood is not null && series?.Beds.GetValueOrDefault(mood) is { } bed)
         {
-            var placement = bed with { ClipId = run.ClipId, GainDb = Math.Round(Math.Clamp(gain, -40, 0) * 2) / 2 };
+            var placement = bed with { ClipId = run.ClipId, GainDb = Math.Round(Math.Clamp(gain ?? bed.GainDb, -40, 0) * 2) / 2 };
             var bedShape = length > bed.Asset.DurationSeconds ? shape?.WholeBed : shape;
             try { placement = bedShape?.Place(placement, project, run.ClipId) ?? placement; }
             catch (Exception exception) when (exception is HarnessException or VoxClipException) { }
@@ -1055,21 +1058,23 @@ public sealed partial class EditorViewModel
         }
         var panel = Music;
         if (panel.Services is null)
-            return row with { Kind = MakeItRowKind.Note, Text = $"Claude suggests music “{cue.Picked.Title}”", Detail = "Music has no sources here. Change opens Music." };
-        await panel.SuggestAsync(Core.Domain.Music.MusicBrief.From(cue.Picked), run.ClipId);
+            return row with { Kind = MakeItRowKind.Note, Text = pick is null ? row.Text : $"Claude suggests music “{pick.Title}”", Detail = "Music has no sources here. Change opens Music." };
+        var brief = pick is null ? new MusicBrief("soft instrumental background") : MusicBrief.From(pick);
+        await panel.SuggestAsync(brief, run.ClipId);
         var candidate = panel.Candidates.FirstOrDefault(item => item.Source != Core.Domain.Music.MusicSource.Generated);
-        if (candidate is null && (series?.CanGenerate(mood) ?? true) &&
+        if (candidate is null && mood is not null && (series?.CanGenerate(mood) ?? true) &&
             panel.Candidates.FirstOrDefault(item => item.NeedsGeneration) is { Estimate.Usd: { } usd } made && run.Budget is not { PaidAllowed: false })
         {
             if (run.Remaining is { } remaining && usd <= remaining) candidate = made;
             else if (run.Budget is { } budget && !MakeItStopped(run) && await WaitAtCapAsync(run, budget, usd - budget.Remaining) && usd <= budget.Remaining) candidate = made;
         }
         if (candidate is null || MakeItStopped(run))
-            return row with { Kind = MakeItRowKind.Note, Text = $"No free track fit “{cue.Picked.Mood}”",
-                Detail = panel.Notes.Count > 0 ? panel.Notes[0] + " Change to pick one." : "A generated track would pass this clip's cap. Change to pick one." };
-        if (candidate.NeedsGeneration) series?.Attempted.Add(mood);
+            return row with { Kind = MakeItRowKind.Note, Text = $"No free track fit “{brief.Mood}”",
+                Detail = pick is null ? "The plan had no music cue, so only free tracks were tried. Change to pick one." :
+                    panel.Notes.Count > 0 ? panel.Notes[0] + " Change to pick one." : "A generated track would pass this clip's cap. Change to pick one." };
+        if (candidate.NeedsGeneration && mood is not null) series?.Attempted.Add(mood);
         await panel.UseAsync(candidate, gain, run.ClipId, shape,
-            receipt => run.Charge(receipt.ChargeUSD, receipt.AssetId), cue.Picked.Mood, length);
+            receipt => run.Charge(receipt.ChargeUSD, receipt.AssetId), pick?.Mood, length);
         if (Core.Domain.Music.MusicProject.Entry(run.ClipId, project) is not { } entry || entry == previous)
         {
             var reason = panel.Failure ?? "";
@@ -1077,7 +1082,7 @@ public sealed partial class EditorViewModel
             return row with { Kind = MakeItRowKind.Note, Detail = (reason.Length == 0 ? "The track couldn't be added." : reason) + " Change to try another." };
         }
         run.Inverses["music"] = new MakeItInverse.Music(run.ClipId, previous);
-        series?.Remember(entry with { Segments = null }, mood);
+        if (mood is not null) series?.Remember(entry with { Segments = null }, mood);
         return Placed(entry, false);
     }
 
