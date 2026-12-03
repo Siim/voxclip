@@ -140,6 +140,36 @@ private final class ClaudeCalls: Sendable {
         }
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil))
+    func standardUndoOfImportedSpokenRetakesKeepsTranscript() throws {
+        _ = NSApplication.shared
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        #expect(app.set(ClipsMode.key, .string(ClipsMode.pick.rawValue)))
+        let shared = try SharedResources.locate()
+        var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        var transcript = try #require(project.transcript)
+        transcript.words = spokenRetakeWords()
+        project.transcript = nil; project.edits = ProjectEdits(); project.ai = ProjectAI()
+        let document = VoxClipDocument(project: project, demo: true)
+        document.importClock = ClaudeModeClock()
+        let editor = EditorModel(document: document, app: app, preview: DemoPreviewEngine())
+        defer { editor.close() }
+        let undo = try #require(document.undoManager)
+        editor.undoManager = undo
+        #expect(undo.groupsByEvent)
+        editor.mediaResolved = true; editor.refresh()
+        editor.armClaudeMode()
+        editor.replaceTranscript(transcript)
+        try #require(!editor.project.edits.cutWordIds.isEmpty)
+
+        undo.undo()
+        #expect(editor.project.edits.cutWordIds.isEmpty)
+        #expect(editor.project.transcript == transcript)
+        try #require(undo.canUndo)
+        undo.undo()
+        #expect(editor.project.transcript == nil)
+    }
+
     private func spokenRetakeWords() -> [TimedWord] {
         "Copper lanterns sputtered. Cut this. Copper lanterns glowed.".split(separator: " ").enumerated().map { index, text in
             let start = Double(index) * 0.3

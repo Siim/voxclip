@@ -310,11 +310,21 @@ extension EditorModel {
         var next = project
         let previous = next.transcript
         next.replaceTranscript(transcript)
+        let manager = awaitsImportedRetakes && previous == nil && undoManager?.groupingLevel == 0 ? undoManager : nil
+        let groupsByEvent = manager?.groupsByEvent ?? false
+        manager?.groupsByEvent = false
+        defer { manager?.groupsByEvent = groupsByEvent }
+        manager?.beginUndoGrouping()
         replace(next, name: name)
+        manager?.endUndoGrouping()
         guard project.transcript == transcript else { return }
         spokenRetakeReview = nil
         guard awaitsImportedRetakes else { return }
         awaitsImportedRetakes = false
-        if previous == nil { applyImportedSpokenRetakes() }
+        if previous == nil {
+            manager?.beginUndoGrouping()
+            applyImportedSpokenRetakes()
+            manager?.endUndoGrouping()
+        }
     }
 }
