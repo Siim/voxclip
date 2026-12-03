@@ -30,7 +30,7 @@ internal sealed partial class RewriteSession
     private bool HasSessionTakes => generationWindows.Any(window => window.HasPaidTakes);
 
     private sealed record TextFixApplication(Project BeforeProject, SavedRewriteProposal Before, SavedRewriteProposal After,
-        int Count, int Revision, bool Applied, Finish? Finish);
+        int Count, int Revision, bool Applied, Finish? Finish, Func<RewriteSession, bool> MatchesReview);
     private TextFixApplication? textFixApplication;
     private bool applyingMixedTextFixes;
 
@@ -72,7 +72,7 @@ internal sealed partial class RewriteSession
                 Changed?.Invoke(this, EventArgs.Empty);
                 return false;
             }
-            textFixApplication = new(beforeProject, before, after, count, ProposalRevision, Applied: true, finish);
+            textFixApplication = new(beforeProject, before, after, count, ProposalRevision, Applied: true, finish, CaptureReviewMatch());
             Changed?.Invoke(this, EventArgs.Empty);
             if (announce && TextFixesHeadline is { } headline) Editor.Announce(headline);
             return true;
@@ -84,8 +84,17 @@ internal sealed partial class RewriteSession
     {
         if (CurrentTextFixApplication is not { } application) return false;
         var target = application.Applied ? application.Before : application.After;
-        if (target.Inputs != DraftInputs(next) || !RestoreMixedDraft(next, target)) return false;
-        textFixApplication = application with { Applied = !application.Applied, Revision = ProposalRevision };
+        if (target.Inputs != DraftInputs(next)) return false;
+        if (!application.MatchesReview(this))
+        {
+            if (application.Applied || takePlanReview is not { } review || target.DraftId is not { } id ||
+                RebaseRemainingVoiceDraft(next, RemainingVoiceChanges(review, includeExcluded: true), DraftOwnWords(), id) is not { } rebased)
+                return false;
+            application = application with { Before = CaptureReview(review), After = rebased };
+            target = rebased;
+        }
+        if (!RestoreMixedDraft(next, target)) return false;
+        textFixApplication = application with { Applied = !application.Applied, Revision = ProposalRevision, MatchesReview = CaptureReviewMatch() };
         Changed?.Invoke(this, EventArgs.Empty);
         return true;
     }
@@ -283,9 +292,10 @@ internal sealed partial class RewriteSession
         { UiError.WriteFailure(error, "Rewrite draft rebase"); }
     }
 
-    private (SavedRewriteChange Change, int Ordinal)[] RemainingVoiceChanges(RewriteReview review, IReadOnlySet<int>? finishedVoiceOrdinals = null) =>
+    private (SavedRewriteChange Change, int Ordinal)[] RemainingVoiceChanges(RewriteReview review, IReadOnlySet<int>? finishedVoiceOrdinals = null,
+        bool includeExcluded = false) =>
         SavedChanges(review).Select((change, index) => (Change: change, Ordinal: index + 1))
-            .Where(item => item.Change.Hunk.Kind == VoiceLabDiffHunkKind.Voice && item.Change.State != "excluded" &&
+            .Where(item => item.Change.Hunk.Kind == VoiceLabDiffHunkKind.Voice && (includeExcluded || item.Change.State != "excluded") &&
                 finishedVoiceOrdinals?.Contains(item.Ordinal) != true).ToArray();
 
     private SavedRewriteProposal? RebaseRemainingVoiceDraft(Project next, (SavedRewriteChange Change, int Ordinal)[] remaining,

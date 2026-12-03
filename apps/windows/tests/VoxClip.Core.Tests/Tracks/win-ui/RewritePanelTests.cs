@@ -638,6 +638,29 @@ public sealed class RewritePanelTests
     }
 
     [Fact]
+    public async Task RedoOfMixedTextFixesKeepsThePhraseLeftOutAfterUndo()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14 word15 packed word17 WORD18");
+        using var session = draft.Open(last: 18);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        Assert.True(session.ApplyTextFixesOnly());
+        draft.Editor.Undo();
+        var ordinal = Array.FindIndex(session.Review!.Diff.Hunks.ToArray(), hunk => hunk.NewTokens.Contains("packed")) + 1;
+        Assert.True(session.SetChangeIncluded(ordinal, false));
+
+        draft.Editor.Redo();
+
+        Assert.True(session.IsOpen);
+        Assert.Equal("WORD10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal("WORD18", draft.Editor.DisplayText(draft.Editor.Words[18]));
+        var rebased = Array.FindIndex(session.Review!.Diff.Hunks.ToArray(), hunk => hunk.NewTokens.Contains("packed")) + 1;
+        Assert.Equal(TranscriptChangeState.Excluded, session.ChangeStates[rebased]);
+        Assert.Contains(session.IncludedHunks, hunk => hunk.NewTokens.Contains("hit"));
+        Assert.Single(draft.Connector.Requests);
+    }
+
+    [Fact]
     public async Task ApplyingOneTextFixNamesTheOneRemainingPhrase()
     {
         using var draft = new DraftFixture("WORD10 word11 hit word13 word14");
