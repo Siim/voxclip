@@ -150,6 +150,7 @@ internal sealed partial class RewriteSession
         if (saved.Inputs == draftStore.Inputs(Project))
         {
             if (!RestoreProposal(saved)) return false;
+            ReadRecoverableTakes(saved);
             Editor.AssociateRestoredRewrite(this, saved);
             return true;
         }
@@ -293,13 +294,23 @@ internal sealed partial class RewriteSession
         return new SavedRewriteChange(hunk, meta?.InsertionAfterItemId, meta?.CheckThis ?? false, meta?.Lines ?? [], meta?.Reasons ?? [], state);
     }).ToArray();
 
-    private SavedRewriteProposal? FinishApplyingDraft(SavedRewritePhraseWording[] typedWording, IReadOnlySet<int>? finishedVoiceOrdinals = null)
+    private SavedRewriteProposal? FinishApplyingDraft(SavedRewritePhraseWording[] typedWording,
+        IReadOnlySet<int>? finishedVoiceOrdinals = null, IReadOnlyList<RewriteGeneration>? unusedWindows = null)
     {
         suppressProposalWrite = true;
         if (draftStore is not { } store || ProposalRevision == 0 || takePlanReview is not { } review) return null;
         var remaining = RemainingVoiceChanges(review, finishedVoiceOrdinals);
         if (remaining.Length == 0) { ForgetDraft(); return null; }
         if (RebaseRemainingVoiceDraft(Editor.Project, remaining, typedWording, Guid.NewGuid()) is not { } draft) return null;
+        var unusedRows = unusedWindows?.SelectMany(window => window.Rows).Where(row => row.Receipt is not null).ToArray() ?? [];
+        if (unusedRows.Length > 0)
+        {
+            var requests = unusedRows.Select(row => row.Receipt!.ActionId).Distinct().Order().ToArray();
+            var cost = unusedRows.SelectMany(row => row.Quote?.PricedActions.Where(action => row.AcceptedRequestIds.Contains(action.Id)) ?? [])
+                .DistinctBy(action => action.Id).Sum(action => action.Estimate.Usd ?? 0);
+            draft = draft with { VoiceRecordId = unusedWindows!.Select(window => window.VoiceId).FirstOrDefault(voice => voice is not null),
+                PatchTakes = requests.Length, PatchUsd = cost, PatchRequests = requests };
+        }
         try
         {
             var now = DateTimeOffset.UtcNow;

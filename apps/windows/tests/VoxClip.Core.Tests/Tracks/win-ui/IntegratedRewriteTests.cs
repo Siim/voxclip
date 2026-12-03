@@ -247,6 +247,31 @@ public sealed class IntegratedRewriteTests
         Assert.Equal(before.NewWords, restoredAgain.NewWords);
     }
 
+    [Fact]
+    public async Task PartialUseClosesAndBringsBackOnlyTheRemainingPaidPhrase()
+    {
+        await using var test = new Harness(scriptedProposal: true);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(test.Session), test.Session.Problem);
+        await test.PrepareAsync();
+        await test.Session.GenerateWindowsAsync((_, _, current, _) => Task.FromResult(current()), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+        var requests = test.Session.GenerationWindows[1].Rows.Select(row => row.Receipt?.ActionId).OfType<Guid>().Distinct().Order().ToArray();
+        Assert.NotEmpty(requests);
+        Assert.True(test.Session.KeepOriginal(1));
+        var paidCalls = test.Runners.Sum(runner => runner.PaidRequests);
+        Assert.True(await test.Session.ApplyTakeAsync());
+
+        Assert.False(test.Session.IsOpen);
+        Assert.Single(test.Editor.Project.VoiceLab!.Segments);
+        var notice = Assert.Single(test.Editor.UnappliedRewrites);
+        Assert.Equal("Claude's rewrite of these words wasn't applied.", notice.Text);
+        Assert.True(test.Editor.BringBackRewrite(notice));
+        using var reopened = test.OpenSavedProposal();
+        Assert.Equal("better", string.Join(" ", Assert.Single(reopened.IncludedHunks).NewTokens));
+        Assert.Equal(requests, test.ReadSavedDraft()!.PatchRequests);
+        Assert.Equal(paidCalls, test.Runners.Sum(runner => runner.PaidRequests));
+        Assert.Equal(1, test.ProposalCalls);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -354,6 +379,7 @@ public sealed class IntegratedRewriteTests
         internal EditorViewModel Editor { get; }
         internal RewriteSession Session { get; }
         internal List<DebugRewriteTakeRunner> Runners { get; } = [];
+        internal int ProposalCalls => ((RewritePanelTests.RecordingConnector)connector!.Connector).Requests.Count;
         /// <param name="unusable">Phrases whose take the recipe refuses at Use (Mac S-render-recipe): publishing it throws.</param>
         /// <param name="blocked">Phrases the use-time guard refuses before anything is sent (ADR-R40).</param>
         internal Harness(string scope = "passage", Func<int, bool>? unusable = null, Func<int, bool>? blocked = null, bool scriptedProposal = false,
@@ -379,7 +405,11 @@ public sealed class IntegratedRewriteTests
             if (scriptedProposal) connector = new(new RewritePanelTests.RecordingConnector { Rewrite = wording }, "chosen", "Claude", "local", "");
             Session = new(Editor, first, last, new(48_000, .01, Enumerable.Repeat(.01f, 10_500).ToArray()), connector,
                 scope: scope == "full" ? RewriteScope.FullTake : scope == "clip" ? RewriteScope.Clip(Editor.Project.Edits.ActiveClipId!) : null);
-            if (scriptedProposal) Session.ConfigureSavedProposal(root);
+            if (scriptedProposal)
+            {
+                Editor.SetCutEdgePaidRoot(root);
+                Session.ConfigureSavedProposal(root);
+            }
             else Session.Edit(wording);
             Session.ConfigureGenerationFactory(index =>
             {

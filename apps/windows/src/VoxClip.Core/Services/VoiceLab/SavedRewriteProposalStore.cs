@@ -220,7 +220,7 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
                 using var stream = File.OpenRead(path);
                 var record = JsonSerializer.Deserialize(stream, Context.SavedRewriteProposal);
                 if (record is { Schema: Schema, Instruction: not null, Changes: not null, PatchRequests: not null, Kept: not null, PricedAnyway: not null } &&
-                    (path.EndsWith(DraftSuffix, StringComparison.Ordinal) ? record.PatchTakes == 0 && record.Changes.Count > 0
+                    (path.EndsWith(DraftSuffix, StringComparison.Ordinal) ? record.PatchTakes >= 0 && record.Changes.Count > 0
                         : record.PatchTakes > 0 && now - record.SavedAt < Lifetime) &&
                     record.Changes.All(change => change is
                     { Hunk.SourceWordIds: not null, Hunk.NewTokens: not null, Hunk.CorrectedTexts: not null, Hunk.AbsorbedItemIds: not null,

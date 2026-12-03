@@ -491,11 +491,10 @@ internal sealed partial class RewriteSession
         {
             // A phrase kept as recorded, or one the guard blocked that still waits, adds no segment: it keeps its original audio (Mac
             // `blockedUseLine`); its text fixes still apply.
-            var finished = generatedVoiceHunks.Where((_, index) => windows[index].ExplicitlyLeftOut ||
-                    !windows[index].LeftOut && !windows[index].WaitsOnBlock)
-                .SelectMany(hunk => hunk.Ordinals).ToHashSet();
             if (windows.All(window => window.LeftOut || window.WaitsOnBlock))
             {
+                var finished = generatedVoiceHunks.Where((_, index) => windows[index].ExplicitlyLeftOut)
+                    .SelectMany(hunk => hunk.Ordinals).ToHashSet();
                 var typedWording = DraftOwnWords();
                 var finish = CaptureFinish();
                 if (operations.Count == 0 || !Editor.ApplyRewriteFinish(finish, () => Editor.ApplyBatch(operations))) return false;
@@ -534,7 +533,10 @@ internal sealed partial class RewriteSession
             finally { committingReviewedTakes = false; }
             if (applied)
             {
-                var remainder = FinishApplyingDraft(wording, finished);
+                var appliedIndices = prepared.Select(item => item.Index).ToHashSet();
+                var finished = prepared.SelectMany(item => generatedVoiceHunks[item.Index].Ordinals).ToHashSet();
+                var unusedWindows = windows.Where((_, index) => !appliedIndices.Contains(index)).ToArray();
+                var remainder = FinishApplyingDraft(wording, finished, unusedWindows);
                 paidFinish?.Complete(Editor.Project, remainder);
                 if (paidFinish is not null)
                 {
