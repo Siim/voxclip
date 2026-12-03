@@ -27,20 +27,23 @@ public sealed partial class EditorPage
     private void InitializeAgentChat(Controls.RightColumn column)
     {
         var chat = agentChat = new AgentChatViewModel(() => ViewModel.Project,
-            (next, name) => ViewModel.ReplaceProject(next, name, joinsEarlierUndo: true, allowsUntranscribed: true),
+            ViewModel.ReplaceChatProject,
             editReason: () => ViewModel.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null,
             offerReason: ChatOfferReason, openOffer: OpenChatOfferAsync,
             duration: () => (int)Math.Round(ViewModel.ProjectClockDuration), cap: () => ChatDisplayCap(), sendReason: ChatSendReason, approveTopUp: ApproveChatTopUp);
         if (Enum.TryParse<AgentChatSteps>(App.Services.Get("ui.chat.steps", ""), out var steps)) chat.Steps = steps;
         chat.DefaultMode = () => ViewModel.ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose;
+        chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
         chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity);
-        ViewModel.Changed += (_, _) => chat.UpdateProject();
         ViewModel.LlmRuns.Changed += (_, _) => chat.Refresh();
         ViewModel.OpenAskClaudeInChat = AskInChat;
         chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
         column.SetChat(chatView);
+        chat.Changed += (_, _) => RefreshProposalBar();
+        chat.ReviewRequested += (entry, play) => _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
+        RefreshProposalBar();
         _ = RefreshChatAgentsAsync();
     }
 
@@ -64,7 +67,7 @@ public sealed partial class EditorPage
         if (ViewModel.IsReadOnly) return "This project opened read-only, so the chat can't change it. Save a copy to edit.";
         if (agentChat?.IsRunning == true || agentChat?.Question is not null) return null;
         if (App.Services.SharedRoot is null) return "VoxClip is missing some of its files. Reinstall VoxClip. Your edits are safe.";
-        if (ChatSelection.Length == 0) return "Choose an AI in Settings › AI to chat. Start from a recording, the panels and Export work without one.";
+        if (ChatSelection.Length == 0) return $"Choose an AI in {SettingsSections.ProviderSettingsPath} to chat. Start from a recording, the panels and Export work without one.";
         if (ChatConnectorReason() is { } unavailable) return unavailable;
         if (probingChat || ChatProvider is null) return "Checking the chat agent…";
         if (TranscribingRecordingLabel is { } recording)
@@ -105,7 +108,7 @@ public sealed partial class EditorPage
                 var connector = App.Services.Connector(provider.Id);
                 ConnectorStatus status;
                 try { status = await connector.GetStatusAsync(lifetime.Token); }
-                catch (Exception) when (!lifetime.IsCancellationRequested) { status = new ConnectorStatus.Unavailable("The connector isn't ready. Choose another in Settings › AI."); }
+                catch (Exception) when (!lifetime.IsCancellationRequested) { status = new ConnectorStatus.Unavailable($"The connector isn't ready. Choose another in {SettingsSections.ProviderSettingsPath}."); }
                 if (disposed || revision != chatProbeRevision) return;
                 chatAvailability = status;
                 probingChat = false;
@@ -113,7 +116,7 @@ public sealed partial class EditorPage
                 chat.ClearUnavailableSessionIfReady(status);
                 chatView?.SetAgents(chatProviders.Where(SupportsChat).Select(entry => PresentChatAgent(entry, entry.Id == provider.Id ? connector : null)).ToArray());
             }
-            else if (provider is null && ChatSelection.Length > 0) chatAvailability = new ConnectorStatus.Unavailable("Choose an AI in Settings › AI to chat.");
+            else if (provider is null && ChatSelection.Length > 0) chatAvailability = new ConnectorStatus.Unavailable($"Choose an AI in {SettingsSections.ProviderSettingsPath} to chat.");
             chat.Refresh();
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
@@ -266,7 +269,7 @@ public sealed partial class EditorPage
     private bool RevealChat(bool mode = false)
     {
         if (rightContent is null || chatView is null) return false;
-        if (Viewer.IsChecked != true) SetViewerVisible(true);
+        if (!ChatOn) ShowChatColumn(true);
         if (!rightContent.Select(RightColumnTabs.Chat)) return false;
         if (mode) chatView.FocusMode(); else chatView.FocusComposer();
         return true;

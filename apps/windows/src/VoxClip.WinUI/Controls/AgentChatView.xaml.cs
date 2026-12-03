@@ -95,8 +95,14 @@ public sealed partial class AgentChatView : UserControl
                 if (notice.Action is { } action) panel.Children.Add(ActionRow(action, null, () => _ = act(action)));
                 break;
             case IReadOnlyList<AgentSuggestions.Chip> chips:
+                var chipHost = panel;
+                if (model.Compact)
+                {
+                    chipHost = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
+                    panel.Children.Add(new ScrollViewer { Content = chipHost, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled });
+                }
                 foreach (var chip in chips)
-                    panel.Children.Add(ActionRow(chip.Label, chip.Enabled ? model.SendReason : chip.Reason ?? "This step isn't available yet.", () => _ = send(new(chip.Prompt, []), false)));
+                    chipHost.Children.Add(ActionRow(chip.Label, chip.Enabled ? model.SendReason : chip.Reason ?? "This step isn't available yet.", () => _ = send(new(chip.Prompt, []), false)));
                 break;
         }
     }
@@ -166,15 +172,18 @@ public sealed partial class AgentChatView : UserControl
             if (undone) label.TextDecorations = Windows.UI.Text.TextDecorations.Strikethrough;
             var action = model.UndoAction(turn.Id, change.Id);
             var button = undone ? ActionButton("Redo", model.EditReason, () => model.Redo(turn.Id, change.Id), $"Redo {change.Label}")
-                : ActionButton(action.Label, action.Reason, () => model.Undo(turn.Id, change.Id, action.Confirmed), $"{(action.Confirmed ? "Undo Both" : "Undo")} {change.Label}");
+                : ActionButton(action.Label, action.Reason, () => { if (action.Plan is { } plan) model.UndoReviewed(plan); }, $"{(action.Confirmed ? "Undo Both" : "Undo")} {change.Label}");
             var changeRow = new Grid { ColumnSpacing = 6 };
             changeRow.ColumnDefinitions.Add(new() { Width = new(1, GridUnitType.Star) });
             changeRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+            changeRow.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
             changeRow.Children.Add(label);
-            Grid.SetColumn(button, 1);
+            var play = ActionButton("▶", model.PlaybackReason(), () => model.Review(new(turn, change), true), $"Play {change.Label}");
+            Grid.SetColumn(play, 1); changeRow.Children.Add(play);
+            Grid.SetColumn(button, 2);
             changeRow.Children.Add(button);
             card.Children.Add(changeRow);
-            if ((undone ? model.EditReason : action.Reason ?? UndoBothReason(row.Agent, action.Confirmed)) is { } reason)
+            if ((undone ? model.EditReason : action.Reason ?? action.Explanation) is { } reason)
                 card.Children.Add(Line(reason, small: true));
         }
         if (turn.Check is { } check)
@@ -188,10 +197,10 @@ public sealed partial class AgentChatView : UserControl
         if (row.Offers.Count > 0)
             card.Children.Add(DetailLine($"{row.Agent} offered this. It runs only if you click it."));
         var actions = Ui.Stack(4);
+        if (turn.Changes.Count > 0) actions.Children.Add(ActionRow("▶ Play", model.PlaybackReason(), () => model.PlayTurn(turn)));
         actions.Children.Add(ActionRow("Keep", model.EditReason ?? (turn.IsPending ? null : "This turn isn't pending."), () => model.Keep(turn.Id)));
         var undo = model.UndoAction(turn.Id);
-        actions.Children.Add(ActionRow(undo.Label, undo.Reason, () => model.Undo(turn.Id, confirmed: undo.Confirmed),
-            UndoBothReason(row.Agent, undo.Confirmed)));
+        actions.Children.Add(ActionRow(undo.Label, undo.Reason, () => { if (undo.Plan is { } plan) model.UndoReviewed(plan); }, undo.Explanation));
         card.Children.Add(actions);
         if (model.PendingCount > 1 && row.Number == model.Turns.Last(item => item.Turn.IsPending).Number)
         {
@@ -223,9 +232,6 @@ public sealed partial class AgentChatView : UserControl
         line.Foreground = Ui.ThemeBrush(this, warning ? "VcStatusWarningBrush" : "VcTextSecondaryBrush");
         return line;
     }
-
-    private static string? UndoBothReason(string agent, bool confirmed) => confirmed
-        ? $"You changed this after {agent} did. Undo Both takes back {agent}'s change and yours." : null;
 
     private static Button ActionButton(string label, string? reason, Action action, string? accessibleName = null)
     {

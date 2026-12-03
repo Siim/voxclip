@@ -948,7 +948,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void PaneToggleRequested(TitleBar sender, object args) => ToggleExplorer();
     private void RootSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        if (args.NewSize.Width < 1000 && args.PreviousSize.Width >= 1000) Nav.IsPaneOpen = false;
+        if (!chatOverlay && args.NewSize.Width < 1000 && args.PreviousSize.Width >= 1000) Nav.IsPaneOpen = false;
         if (Workspace.ActualHeight > 0) Palette.MaxHeight = Math.Max(120, Workspace.ActualHeight - 32);
     }
     private void SettingsClicked(object sender, RoutedEventArgs args) => App.OpenSettings();

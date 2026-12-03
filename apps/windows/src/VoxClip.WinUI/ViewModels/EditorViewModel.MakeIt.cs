@@ -84,10 +84,10 @@ public sealed partial class EditorViewModel
     internal string? UndoGroupName => undoGroup?.Name;
 
     /// <summary>Every recorded change goes through here: inside an owning group it joins the group's step while that step is on top.</summary>
-    private void PushHistory(string? actionName = null)
+    private void PushHistory(string? actionName = null, AgentThread? replacedThread = null)
     {
         redo.Clear();
-        if (undoGroup is { OwnsEdits: true } group)
+        if (replacedThread is null && undoGroup is { OwnsEdits: true } group)
         {
             if (group.Top is not null && undo.TryPeek(out var top) && ReferenceEquals(top, group.Top)) return;
             var entry = CaptureHistory(group.Name);
@@ -100,21 +100,31 @@ public sealed partial class EditorViewModel
             }
             return;
         }
-        undo.Push(CaptureHistory(actionName));
+        undo.Push(CaptureHistory(actionName, replacedThread));
     }
 
+    internal bool ReplaceChatProject(Project next, string name) => ReplaceProject(next, name, joinsEarlierUndo: name == "Chat update",
+        allowsUntranscribed: true, startsHistory: name == "Chat proposal");
+
+    private Project LogHandEdit(Project next, string name, DateTimeOffset at) => next.AgentThread is not null && ReferenceEquals(project.AgentThread, next.AgentThread)
+        ? AgentTurns.LogHandEdit(project, next, name, next.Edits.Clips.FirstOrDefault(clip => clip.Id == next.Edits.ActiveClipId)?.Title ?? "Full Take", at) : next;
+
     /// <summary>Replaces the project as one step named <paramref name="name"/> (or the open group's), rebuilding the edit state.</summary>
-    internal bool ReplaceProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false)
+    internal bool ReplaceProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool startsHistory = false)
     {
         if (isLeaving || IsReadOnly || (state is null && !allowsUntranscribed) || ReferenceEquals(next, project)) return false;
         next = CommittingCutEdges(project, next);
         var nextState = EditingEngine.FromProject(next);
         if (nextState is null && (!allowsUntranscribed || state is not null)) return false;
-        CaptionDrag.Cancel();
-        if (!joinsEarlierUndo) PushHistory(name);
         var modifiedAt = now();
-        if (next.AgentThread is not null && ReferenceEquals(project.AgentThread, next.AgentThread))
-            next = AgentTurns.LogHandEdit(project, next, name, next.Edits.ActiveClipId ?? "Full Take", modifiedAt);
+        next = LogHandEdit(next, name, modifiedAt);
+        CaptionDrag.Cancel();
+        if (startsHistory)
+        {
+            undo.Clear(); redo.Clear();
+            if (undoGroup is not null) undoGroup.Interrupted = true;
+        }
+        else if (!joinsEarlierUndo) PushHistory(name, ReferenceEquals(next.AgentThread, project.AgentThread) ? null : next.AgentThread);
         state = nextState;
         project = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
         Refresh();

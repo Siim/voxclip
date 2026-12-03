@@ -41,6 +41,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private readonly Func<(decimal Left, decimal Cap)?> cap;
     private readonly Func<decimal, bool>? approveTopUp;
     private AgentChatSession? session;
+    private long editRevision;
     private Project? presentedProject;
     private AgentRequest? lastRequest;
     private AgentChatNotice? localNotice;
@@ -93,6 +94,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     {
         if (session is not null) session.OnChange = null;
         session = next;
+        editRevision = next.EditRevision;
         session.UpdateProject(project());
         session.OnChange = SessionChanged;
         announcedStatus = null;
@@ -123,7 +125,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (current.Status is Status.Stopped) stopRequested = false;
         if (!ReferenceEquals(next, project()))
         {
-            replaceProject(next, "Chat proposal");
+            var incomingEdit = editRevision != current.EditRevision;
+            editRevision = current.EditRevision;
+            replaceProject(next, incomingEdit ? "Chat proposal" : "Chat update");
             current.UpdateProject(project());
         }
         Refresh();
@@ -133,6 +137,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal void Refresh()
     {
         var current = project();
+        RefreshReview(current);
         presentedProject = current;
         var turns = current.AgentThread?.Turns ?? [];
         Turns = turns.Select((turn, index) => Present(turn, index, turns.Count)).ToArray();
@@ -152,8 +157,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     private AgentChatTurnRow Present(AgentTurn turn, int index, int count)
     {
-        var visible = steps == AgentChatSteps.Show ? turn.Steps : turn.Steps.Where(step => !step.Ok).ToArray();
-        var folded = steps == AgentChatSteps.HideSuccessful ? turn.Steps.Where(step => step.Ok).ToArray() : [];
+        var displaySteps = Compact && steps == AgentChatSteps.Show ? AgentChatSteps.HideSuccessful : steps;
+        var visible = displaySteps == AgentChatSteps.Show ? turn.Steps : turn.Steps.Where(step => !step.Ok).ToArray();
+        var folded = displaySteps == AgentChatSteps.HideSuccessful ? turn.Steps.Where(step => step.Ok).ToArray() : [];
         var label = folded.Length == 0 ? null : $"{folded.Length} {(folded.Length == 1 ? "step" : "steps")} · {folded.Sum(step => (long)step.Ms) / 1000d:0.#} s";
         var collapsed = index < count - 1 && !turn.IsPending && turn.Steps.All(step => step.Ok) && turn.Offers.All(offer => offer.State != AgentOfferState.Offered);
         return new(turn, index + 1, collapsed, visible, folded, label, turn.Offers.Select(PresentOffer).ToArray());
@@ -246,16 +252,24 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         return current;
     });
 
-    internal (string Label, string? Reason, bool Confirmed) UndoAction(string turnId, string? changeId = null)
+    internal sealed record ReviewUndo(string Label, string? Reason, AgentTurns.UndoPlan? Plan = null)
+    {
+        internal bool Confirmed => Plan?.RequiresConfirmation == true;
+        internal string? Explanation => !Confirmed ? null : "Also restores: " + string.Join("; ", Plan!.Dependants.Select(item =>
+            string.Join(" · ", new[] { item.UndoName, item.Target }.OfType<string>())).Concat(Plan.ConflictingPaths.Select(path =>
+            "Later edit to " + path.TrimStart('/').Replace("[id=", " · ").Replace("]", "").Replace("/", " › "))).Distinct());
+    }
+
+    internal ReviewUndo UndoAction(string turnId, string? changeId = null)
     {
         var label = changeId is null ? "Undo" : "✕";
-        if (EditReason is { } idleReason) return (label, idleReason, false);
+        if (EditReason is { } idleReason) return new(label, idleReason);
         try
         {
             var plan = AgentTurns.PlanUndo(project(), turnId, changeId);
-            return plan.RequiresConfirmation ? ("Undo Both", null, true) : (label, null, false);
+            return new(plan.RequiresConfirmation ? "Undo Both" : label, null, plan);
         }
-        catch (AgentTurnException error) { return (label, UndoReason(error), false); }
+        catch (AgentTurnException error) { return new(label, UndoReason(error)); }
     }
 
     private void Edit(string name, Func<Project, Project> edit)
@@ -275,7 +289,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private static string UndoReason(AgentTurnException error) => error.Error switch
     {
         AgentTurnError.Unavailable => AgentTurns.PrunedReason,
-        AgentTurnError.ConfirmationRequired or AgentTurnError.Conflict => "You changed this after Claude did. Undo Both takes back Claude's change and yours.",
+        AgentTurnError.ConfirmationRequired or AgentTurnError.Conflict => "A later edit changed the same part of the project. Review the affected change before undoing it.",
+        AgentTurnError.StalePlan => "The affected changes have changed. Review them again before undoing.",
         _ => "This chat change can't be undone. Your edits are safe.",
     };
 

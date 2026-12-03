@@ -55,6 +55,11 @@ internal static class AgentPatchPath
             (patch.AfterMissing == true && patch.After.ValueKind != JsonValueKind.Null) ||
             (patch.BeforeMissing == patch.AfterMissing && JsonElement.DeepEquals(patch.Before, patch.After))) return false;
         var last = tokens[^1];
+        if (patch.Path is "/edits/cutWordIds" or "/edits/cutPauseIds")
+        {
+            static bool Ids(JsonElement value) => value.ValueKind == JsonValueKind.Array && value.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String);
+            if (!Ids(patch.Before) || !Ids(patch.After)) return false;
+        }
         if (last.Member)
         {
             var key = IdentityKey(tokens.AsSpan(0, tokens.Length - 1));
@@ -76,11 +81,34 @@ internal static class AgentPatchPath
 
     internal static bool Overlaps(AgentPatch first, AgentPatch second)
     {
+        if (first.Path == second.Path && CutDelta(first) is { } changed && CutDelta(second) is { } other) return changed.Overlaps(other);
         if (Tokens(first.Path) is not { } left || Tokens(second.Path) is not { } right) return false;
         var length = Math.Min(left.Length, right.Length);
         if (left.AsSpan(0, length).SequenceEqual(right.AsSpan(0, length))) return true;
         return left.Length == right.Length && left.AsSpan(0, length - 1).SequenceEqual(right.AsSpan(0, length - 1)) &&
             ((left[^1] == Order && right[^1].Member) || (right[^1] == Order && left[^1].Member));
+    }
+
+    private static HashSet<string>? CutDelta(AgentPatch patch)
+    {
+        if (patch.Path is not ("/edits/cutWordIds" or "/edits/cutPauseIds") || patch.Before.ValueKind != JsonValueKind.Array || patch.After.ValueKind != JsonValueKind.Array) return null;
+        var changed = IdSet(patch.Before);
+        changed.SymmetricExceptWith(IdSet(patch.After));
+        return changed;
+    }
+
+    private static HashSet<string> IdSet(JsonElement value) => value.EnumerateArray().Select(id => id.GetString()!).ToHashSet(StringComparer.Ordinal);
+
+    internal static AgentPatch? HandFields(AgentPatch patch, IReadOnlyList<AgentPatch> watched, bool remainder = false)
+    {
+        var overlaps = watched.Where(other => Overlaps(patch, other)).ToArray();
+        if (overlaps.Length == 0) return remainder ? patch : null;
+        if (CutDelta(patch) is not { } ids || overlaps.Any(other => other.Path != patch.Path || CutDelta(other) is null)) return remainder ? null : patch;
+        var selected = overlaps.SelectMany(other => CutDelta(other)!).ToHashSet(StringComparer.Ordinal);
+        if (remainder) ids.ExceptWith(selected); else ids.IntersectWith(selected);
+        if (ids.Count == 0) return null;
+        JsonElement Part(JsonElement value) => Element(Names(value.EnumerateArray().Select(id => id.GetString()!).Where(ids.Contains)));
+        return patch with { Before = Part(patch.Before), After = Part(patch.After) };
     }
 
     internal static void Diff(JsonNode? before, bool hasBefore, JsonNode? after, bool hasAfter, string path, List<AgentPatch> patches)
@@ -161,6 +189,17 @@ internal static class AgentPatchPath
             {
                 var found = obj.TryGetPropertyValue(token.Name, out var current);
                 if (!last) { Replace(current, position + 1); return; }
+                if (current is JsonArray live && CutDelta(patch) is { } changed && !JsonElement.DeepEquals(Element(live), expected))
+                {
+                    var existing = IdSet(Element(live));
+                    var was = IdSet(expected);
+                    if (!force && changed.Any(id => existing.Contains(id) != was.Contains(id))) throw Conflict();
+                    var wanted = IdSet(desired);
+                    for (int cut = live.Count - 1; cut >= 0; cut--)
+                        if (live[cut]?.GetValue<string>() is { } id && changed.Contains(id) && !wanted.Contains(id)) live.RemoveAt(cut);
+                    foreach (var id in wanted.Where(id => changed.Contains(id) && !existing.Contains(id))) live.Add((JsonNode?)JsonValue.Create(id));
+                    return;
+                }
                 Check(current, found);
                 if (desiredMissing) obj.Remove(token.Name);
                 else obj[token.Name] = Desired();

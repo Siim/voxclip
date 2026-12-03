@@ -10,6 +10,23 @@ namespace VoxClip.Ui.Tests;
 public sealed class AccessibilityMonitorTests
 {
     [Fact]
+    public void PendingCorrectionNamesItsAgentAndSeeksTheAffectedWord()
+    {
+        var editor = ClipSemanticsTests.RecordingStory();
+        var basis = editor.Project;
+        var word = editor.Words[^1];
+        var corrected = basis with { Edits = basis.Edits with { Corrections = new Dictionary<string, string>(basis.Edits.Corrections) { [word.Id] = "amended" } } };
+        var change = AgentTurns.Change(basis, corrected, "spelling", "Spelling", "Correct spelling")!;
+        var turn = new AgentTurn("turn", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Correct spelling", []), "codex", "fixture", "Spelling", [], AgentTurnState.Pending, [change], [], []);
+        var project = AgentTurns.Record(turn, corrected, "thread");
+        var entry = Assert.Single(AgentProposalChange.Pending(project));
+        Assert.Equal("Spelling, pending, from Codex", entry.Hint);
+        Assert.Equal(word.Start, entry.FirstSpeechSource(editor.State));
+        Assert.Equal("Codex", AgentProposalChange.Words(project)[word.Id].Agent);
+        Assert.Empty(AgentProposalChange.Words(AgentTurns.KeepAll(project)));
+    }
+
+    [Fact]
     public void ChatAnnouncesTheCurrentModeAndContextChangesOnlyWhenTheyHappen()
     {
         var project = ClipSemanticsTests.RecordingStory().Project;

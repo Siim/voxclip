@@ -1,5 +1,6 @@
 #if WIN_UI_TESTS
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using Xunit;
 
@@ -8,6 +9,20 @@ namespace VoxClip.Ui.Tests;
 /// <summary>The editor layout rules of implementation step 7: delta §3.3, §3.5, §3.7 and §5.1.</summary>
 public sealed class EditorLayoutTests
 {
+    [Theory]
+    [InlineData(1200, false, false, 380)]
+    [InlineData(1199, true, false, 360)]
+    [InlineData(1040, true, false, 360)]
+    [InlineData(1039, true, true, 360)]
+    [InlineData(960, true, true, 360)]
+    public void ChatOverlaysExplorerBeforeCondensingEmptyLanes(double width, bool overlay, bool compact, double rightWidth)
+    {
+        Assert.Equal((overlay, compact, rightWidth), EditorLayout.ChatLayout(width));
+        var geometry = new TimelineTrackGeometry(1, null, compact ? new HashSet<TimelineLane> { TimelineLane.V1, TimelineLane.A1 } : null);
+        foreach (var lane in Enum.GetValues<TimelineLane>())
+            Assert.Equal(compact && lane is not (TimelineLane.V1 or TimelineLane.A1), geometry.LaneHeight(lane) == 10);
+    }
+
     [Theory]
     [InlineData(ExportAspect.Landscape)]
     [InlineData(ExportAspect.Portrait)]

@@ -102,6 +102,7 @@ public sealed partial class TimelineView
         var clipId = model.Project.Edits.ActiveClipId;
         itemPlan = RenderCallerInputs.PlacementPlan(model.Project, clipId);
         itemLayout = TimelineItems.Layout(model.Project, itemPlan, clipId, itemAxis);
+        proposalGhosts = AgentProposalChange.Pending(model.Project).SelectMany(entry => entry.Ghosts(model.Project, clipId, itemAxis, itemPlan, itemLayout)).ToArray();
         selectedItems.RemoveAll(id => !itemLayout.Items.Any(item => item.Id == id));
         fallbackDucking = DuckContour(model.Project, clipId, itemPlan);
     }
@@ -148,7 +149,7 @@ public sealed partial class TimelineView
                 TimelineLane.FX => "Director results land here", TimelineLane.S1 => "Add a sound with Titles & effects",
                 TimelineLane.M1 => "Choose background music", _ => null
             };
-            if (hint is not null && !layout.Items.Any(item => item.Lane == lane)) ItemText(itemDrawing, hint, 6, metrics.Top(lane) + 3, width - 10, "VcTextTertiaryBrush");
+            if (hint is not null && metrics.LaneHeight(lane) > 10 && !layout.Items.Any(item => item.Lane == lane)) ItemText(itemDrawing, hint, 6, metrics.Top(lane) + 3, width - 10, "VcTextTertiaryBrush");
         }
         foreach (var item in layout.Items)
         {
@@ -192,7 +193,56 @@ public sealed partial class TimelineView
             }
             PlaceKeyframePeers();
         }
+        DrawProposalGhosts(width);
         DrawItemFeedback(width);
+    }
+
+    private ProposalGhost[] proposalGhosts = [];
+    internal void FocusProposal(ProposalGhost? ghost)
+    {
+        SetItemSelection(ghost is { Entry.Undone: false, Historical: false, Item: { } id } && itemLayout?.Items.Any(item => item.Id == id) == true ? [id] : []);
+        if (ghost is not null)
+        {
+            itemMessage = ghost.Entry.Hint;
+            if (proposalGhosts.FirstOrDefault(mark => mark.Entry.Turn.Id == ghost.Entry.Turn.Id && mark.Entry.Change.Id == ghost.Entry.Change.Id &&
+                mark.Lane == ghost.Lane && mark.Item == ghost.Item && mark.Source == ghost.Source) is { } mark)
+            {
+                var start = ItemToScreen(mark.Range.Start);
+                if (start < view.Start || start >= view.End) ChangeWindow(new(start - view.Duration / 4, start + view.Duration * .75));
+            }
+            RedrawItems();
+        }
+    }
+
+    private void DrawProposalGhosts(double width)
+    {
+        HashSet<AgentProposalChange> captionEntries = [];
+        foreach (var ghost in proposalGhosts)
+        {
+            if (ghost.Lane == TimelineLane.CC && captionCues.Count > 0 && !ghost.Entry.Undone)
+            {
+                if (!captionEntries.Add(ghost.Entry)) continue;
+                var indices = TimelineCaptions.Indices(captionCues, new(view.Start, view.End));
+                for (int index = indices.Start.Value; index < indices.End.Value; index++)
+                    Draw(ghost, view.X(captionCues[index].Range.Start, width), view.X(captionCues[index].Range.End, width));
+            }
+            else Draw(ghost, ItemX(ghost.Range.Start, width), ItemX(ghost.Range.End, width));
+        }
+        void Draw(ProposalGhost ghost, double start, double end)
+        {
+            if (end <= 0 || start >= width || end <= start) return;
+            var left = Math.Max(0, start);
+            var extent = Math.Min(width, end) - left;
+            var row = metrics.RowHeight(ghost.Lane);
+            var top = metrics.Top(ghost.Lane) + Math.Min(ghost.Row * row, metrics.LaneHeight(ghost.Lane) - row) + 2;
+            var outline = new Rectangle { Width = extent, Height = Math.Max(1, row - 4), Stroke = Brush("VcAiTintBrush"),
+                StrokeThickness = 1, StrokeDashArray = new DoubleCollection { 4, 3 }, IsHitTestVisible = false };
+            Canvas.SetLeft(outline, left); Canvas.SetTop(outline, top);
+            AutomationProperties.SetName(outline, ghost.Entry.Hint);
+            AutomationProperties.SetAccessibilityView(outline, AccessibilityView.Content);
+            itemDrawing.Children.Add(outline);
+            if (ghost.Entry.Undone || ghost.Historical) ItemText(itemDrawing, ghost.Entry.Undone ? "undone" : "removed", left + 2, top, extent - 4, "VcAiTintBrush");
+        }
     }
 
     private void DrawItem(ItemHit hit, bool selected, double width)

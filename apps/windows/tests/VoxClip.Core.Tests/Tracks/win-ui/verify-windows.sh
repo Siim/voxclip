@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 host_idle_seconds() {
-    /usr/sbin/ioreg -c IOHIDSystem | awk '/"HIDIdleTime"/ { print int($NF / 1000000000); found = 1; exit } END { if (!found) exit 1 }'
+    /usr/sbin/ioreg -c IOHIDSystem | awk '!found && /"HIDIdleTime"/ && $NF ~ /^[0-9]+$/ { seconds = int($NF / 1000000000); found = 1 } END { if (!found) exit 1; print seconds }'
 }
 idle_clock() { date +%s; }
 idle_pause() { sleep 30; }

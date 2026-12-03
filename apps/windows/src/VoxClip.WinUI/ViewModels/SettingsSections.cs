@@ -7,10 +7,11 @@ internal static class SettingsSections
     internal const string LocalModels = "Local Models";
     /// <summary>Where AI connectors and their keys live on Windows; the Mac calls its pane "AI".</summary>
     internal const string ProvidersAndKeys = "Providers & Keys";
+    internal const string ProviderSettingsPath = "Settings › " + ProvidersAndKeys;
 
     /// <summary>Core's shared AI copy names the Mac pane ("Settings › AI"); on Windows it points at Providers &amp; Keys.</summary>
     internal static string WindowsCopy(string message) => message
-        .Replace("Settings › AI", "Settings › " + ProvidersAndKeys, StringComparison.Ordinal)
+        .Replace("Settings › AI", ProviderSettingsPath, StringComparison.Ordinal)
         .Replace("Settings → AI", "Settings → " + ProvidersAndKeys, StringComparison.Ordinal);
 }
 

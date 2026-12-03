@@ -127,7 +127,7 @@ public static class ProjectSerialization
     }
 
     /// <summary>The project at <see cref="WrittenVersion"/>, upgraded to the v4 shape when it rises past 3.</summary>
-    internal static Project Framed(Project project)
+    public static Project Framed(Project project)
     {
         var version = WrittenVersion(project);
         if (version == project.SchemaVersion) return project;

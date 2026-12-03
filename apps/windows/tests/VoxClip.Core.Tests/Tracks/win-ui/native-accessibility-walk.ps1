@@ -1,4 +1,5 @@
-param([Parameter(Mandatory=$true)][string]$Root, [Parameter(Mandatory=$true)][string]$DataRoot, [Parameter(Mandatory=$true)][string]$EvidenceDir, [string]$NormalProject, [ValidateSet('win-x64','win-arm64')][string]$RuntimeIdentifier='win-arm64', [ValidateSet('Debug','Release')][string]$Configuration='Debug', [string]$VoiceLabStep, [switch]$Schedule)
+param([Parameter(Mandatory=$true)][string]$Root, [Parameter(Mandatory=$true)][string]$DataRoot, [Parameter(Mandatory=$true)][string]$EvidenceDir, [string]$NormalProject, [ValidateSet('win-x64','win-arm64')][string]$RuntimeIdentifier='win-arm64', [ValidateSet('Debug','Release')][string]$Configuration='Debug', [string]$VoiceLabStep, [switch]$Schedule, [switch]$ProposalReview)
+if($ProposalReview -and ($NormalProject -or $VoiceLabStep -or $Configuration -ne 'Debug')){throw 'ProposalReview runs only the isolated Debug demo with synthetic fixtures.'}
 if ($VoiceLabStep) {
     & (Join-Path $PSScriptRoot 'native-voicelab-walk.ps1') -Root $Root -AcceptedDataRoot $DataRoot -EvidenceDir $EvidenceDir -NormalProject $NormalProject -RuntimeIdentifier $RuntimeIdentifier -Configuration $Configuration -Step $VoiceLabStep -Schedule:$Schedule
     return
@@ -53,6 +54,7 @@ public static class R1Native {
  [DllImport("user32.dll")] public static extern void keybd_event(byte k,byte s,uint f,UIntPtr e);
  public static void Key(byte k) {keybd_event(k,0,0,UIntPtr.Zero);keybd_event(k,0,2,UIntPtr.Zero);}
  public static void Chord(byte mod,byte k) {keybd_event(mod,0,0,UIntPtr.Zero);Key(k);keybd_event(mod,0,2,UIntPtr.Zero);}
+ public static void CtrlShift(byte key) {keybd_event(0x11,0,0,UIntPtr.Zero);try {Chord(0x10,key);}finally{keybd_event(0x11,0,2,UIntPtr.Zero);}}
 }
 '@
 function AppProcess {
@@ -155,6 +157,13 @@ try{
  if(Get-Process VoxClip -ErrorAction SilentlyContinue | Where-Object {$_.Path -eq $exe}){throw 'Exact app binary already has a process; refusing to attach to it'}
  $report=Join-Path $shots 'self-check.json'
  $fixture=Join-Path $root 'shared\fixtures\projects\interview-take.voxclip'
+ if($ProposalReview){
+  $take=ReadCheck $fixture
+  $pending=ReadCheck (Join-Path $root 'shared\fixtures\agent-chat\pending-turn.voxclip')
+  $pending.media=$take.media; $pending.transcript=$take.transcript
+  $fixture=Join-Path $shots 'proposal-demo.voxclip'
+  [IO.File]::WriteAllText($fixture,($pending | ConvertTo-Json -Depth 100))
+ }
  if($NormalProject){$launchArgs='--self-check "'+$report+'"'}else{$launchArgs='--demo-project "'+$fixture+'" --self-check "'+$report+'"'}
  $launched=StartOwned $launchArgs
  [void][R1Native]::ShowWindow([R1Native]::GetConsoleWindow(),0)
@@ -184,6 +193,37 @@ try{
  Dump $w 'editor';Capture $w 'editor'
  $result.editorUiAObserved=$true
  $result.editorScreenshotCaptured=$true
+ if($ProposalReview){
+  Front $w
+  $keep=FindId $w 'Chat.ProposalKeep'
+  if(!$keep.Current.IsEnabled -or $keep.Current.Name -ne 'Keep'){throw 'The pending turn has no enabled Keep action'}
+  if((FindName $w 'Previous change').Current.IsEnabled -or (FindName $w 'Next change').Current.IsEnabled){throw 'Single-change navigation did not stop at both ends'}
+  $before=FindName $w 'Before'; $before.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  if(!(IsSelected (FindName $w 'Before'))){throw 'Before was not selected'}
+  (FindName $w 'Proposed').GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  if(!(IsSelected (FindName $w 'Proposed'))){throw 'Proposed was not restored'}
+  [void][R1Native]::SetWindowPos($w,[IntPtr]::Zero,32,32,[int](1000*$check.rasterizationScale),[int](800*$check.rasterizationScale),0x40)
+  Start-Sleep -Milliseconds 600
+  if(HasPrefix $w 'Full take, '){throw 'Explorer did not collapse before chat'}
+  [void](FindId $w 'Chat.Composer'); [void](FindId $w 'TransportPlay'); [void](FindId $w 'Chat.ProposalUndo')
+  Dump $w 'proposal-compact'; Capture $w 'proposal-compact'
+  (FindName $w 'Before').GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  if(!(IsSelected (FindName $w 'Before'))){throw 'Before was not selected before hiding Chat'}
+  [R1Native]::CtrlShift(0x43); Start-Sleep -Milliseconds 300
+  [void](FindId $w 'Chat.ProposalKeep'); if(HasVisibleName $w 'Preview comparison'){throw 'Hiding chat did not hide the viewer column'}
+  [R1Native]::CtrlShift(0x43); [void](FindId $w 'Chat.Composer')
+  if(!(IsSelected (FindName $w 'Proposed'))){throw 'Hiding Chat left the earlier comparison active'}
+  (FindName $w 'Before').GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  [R1Native]::CtrlShift(0x49); Start-Sleep -Milliseconds 300; [void](FindId $w 'Chat.Composer')
+  if(HasVisibleName $w 'Preview comparison'){throw 'Hiding only Viewer did not hide comparison'}
+  [R1Native]::CtrlShift(0x49); Start-Sleep -Milliseconds 300
+  if(!(IsSelected (FindName $w 'Proposed'))){throw 'Hiding only Viewer left the earlier comparison active'}
+  Choose (FindId $w 'Chat.ProposalKeep'); if(HasVisibleName $w 'Next change'){throw 'Keep left the proposal bar visible'}
+  (FindName $w $transcriptName).SetFocus(); [R1Native]::Chord(0x11,0x5a)
+  Choose (FindId $w 'Chat.ProposalUndo'); if(HasVisibleName $w 'Next change'){throw 'Undo left the proposal bar visible'}
+  $result.proposalReview=$true
+  return
+ }
  # Pane rows carry the design section 3.4 names; Full take is selected after opening.
  $full=FindPrefix $w 'Full take, '
  $fullSuffix=if($NormalProject){' after cuts'}else{' after cuts, demo project, no video'}

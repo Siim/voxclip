@@ -28,6 +28,7 @@ public sealed partial class AgentChatSession
     public sealed record Context(string? ClipId = null, double? Playhead = null, IReadOnlyList<AgentContext>? Selection = null, decimal? CapLeft = null);
 
     public ClipProject Project { get; private set; }
+    public long EditRevision { get; private set; }
     public SessionStatus Status { get; private set; } = new SessionStatus.Idle();
     public IReadOnlyList<string> Next { get; private set; } = [];
     public Context LiveContext { get; set; }
@@ -344,7 +345,9 @@ public sealed partial class AgentChatSession
             var offers = current.Offers.ToDictionary(offer => offer.Id);
             turn = turn with { Events = current.Events, Offers = turn.Offers.Select(offer => offers.GetValueOrDefault(offer.Id) ?? offer).ToArray() };
         }
+        var recordsEdit = basis != Project;
         Project = AgentTurns.Record(turn, basis with { AgentThread = thread }, thread.Id);
+        if (recordsEdit) EditRevision++;
         OnChange?.Invoke();
     }
 

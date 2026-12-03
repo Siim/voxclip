@@ -17,7 +17,7 @@ public sealed partial class EditorViewModel : ObservableObject
     private readonly Func<EditState, EditSummary> summarize;
     private readonly Func<DateTimeOffset> now;
     private sealed record History(EditState? State, Project Project, bool IsDirty, string? ActionName = null,
-        Guid? LookSeriesId = null, IReadOnlyList<(MakeItDeferredLook Look, bool Pending)>? DeferredLooks = null);
+        Guid? LookSeriesId = null, IReadOnlyList<(MakeItDeferredLook Look, bool Pending)>? DeferredLooks = null, AgentThread? ReplacedThread = null);
     private readonly Stack<History> undo = new();
     private readonly Stack<History> redo = new();
     private Project project;
@@ -178,8 +178,8 @@ public sealed partial class EditorViewModel : ObservableObject
         savedJson = DirtyIdentity(snapshot);
         OnPropertyChanged(nameof(IsDirty));
     }
-    private History CaptureHistory(string? actionName = null) => new(state, project, IsDirty, actionName,
-        seriesLookHistory?.Id, seriesLookHistory?.Active.Select(look => (look, look.After is null)).ToArray());
+    private History CaptureHistory(string? actionName = null, AgentThread? replacedThread = null) => new(state, project, IsDirty, actionName,
+        seriesLookHistory?.Id, seriesLookHistory?.Active.Select(look => (look, look.After is null)).ToArray(), replacedThread);
     internal IReadOnlySet<string> VoiceLabAssetReferences(IEnumerable<Project>? otherDocuments = null)
         => new[] { project, savedProject }.Concat(undo.Select(entry => entry.Project)).Concat(redo.Select(entry => entry.Project))
             .Concat(otherDocuments ?? []).SelectMany(VoiceLabAssetRetention.References).ToHashSet(StringComparer.Ordinal);
@@ -371,7 +371,12 @@ public sealed partial class EditorViewModel : ObservableObject
     public bool Apply(EditOperation operation)
     {
         if (operation is EditOperation.SetActiveClip scope) return !IsReadOnly && SetScope(scope.Id);
-        if (!ApplyBatch([operation])) return false;
+        if (!ApplyBatch([operation], null, operation switch
+            {
+                EditOperation.Correct => "Correct spelling", EditOperation.CutSelection => "Cut selection",
+                EditOperation.RestoreSelection => "Restore selection", EditOperation.RenameClip => "Rename clip",
+                EditOperation.SetClipParts => "Edit clip parts", _ => "Edit transcript or clip"
+            })) return false;
         Announcement?.Invoke(this, operation is EditOperation.RestoreCuts ? "Restored all cuts, corrections kept" : SummaryLine);
         return true;
     }
@@ -395,7 +400,7 @@ public sealed partial class EditorViewModel : ObservableObject
     /// <summary>Reduce the operations one after another from the current state as one undo step, then sync and refresh once.</summary>
     public bool ApplyBatch(IEnumerable<EditOperation> operations) => ApplyBatch(operations, null);
 
-    private bool ApplyBatch(IEnumerable<EditOperation> operations, string? actionName)
+    private bool ApplyBatch(IEnumerable<EditOperation> operations, string? actionName, string handEdit = "Edit transcript or clip")
     {
         if (isLeaving || IsReadOnly || state is null) return false;
         try
@@ -406,12 +411,13 @@ public sealed partial class EditorViewModel : ObservableObject
                     ? EditingEngine.Reduce(next, operation, project)
                     : reduce(next, operation);
             if (next == state) return false;
+            var synced = ProjectWithEdits(next);
+            var seated = CommittingCutEdges(project, synced);
+            var result = LogHandEdit(seated, actionName ?? handEdit, synced.ModifiedAt);
             CaptionDrag.Cancel();
-            PushHistory(actionName);
-            var before = project;
-            state = next;
-            SyncProject();
-            SeatCutEdges(before);
+            PushHistory(actionName, ReferenceEquals(result.AgentThread, project.AgentThread) ? null : result.AgentThread);
+            state = ReferenceEquals(seated, synced) ? next : next with { CutEdges = seated.Edits.CutEdges ?? ReadOnlyDictionary<string, double>.Empty };
+            project = result;
             Refresh();
             return true;
         }
@@ -724,10 +730,18 @@ public sealed partial class EditorViewModel : ObservableObject
     {
         if (isLeaving || from.Count == 0 || IsReadOnly && (!ReferenceEquals(from.Peek().State, state) ||
             !ReferenceEquals(from.Peek().Project.VoiceLab, project.VoiceLab))) return;
+        var next = from.Peek();
+        AgentThread? thread;
+        try { thread = RestoreReview(next, project.AgentThread); }
+        catch (AgentTurnException error) when (error.Error == AgentTurnError.ThreadFull)
+        {
+            Notice = "There isn’t room to restore this proposal’s undo history. Your chat and edits are unchanged.";
+            return;
+        }
         CaptionDrag.Cancel();
         if (undoGroup is not null) undoGroup.Interrupted = true;
-        var next = from.Pop();
-        to.Push(CaptureHistory(next.ActionName));
+        from.Pop();
+        to.Push(CaptureHistory(next.ActionName, ReferenceEquals(thread, project.AgentThread) ? null : thread));
         var restored = next.Project;
         foreach (var (look, pending) in next.DeferredLooks ?? [])
             if (pending && look.After is { } after && look.CanReplay(restored))
@@ -736,11 +750,12 @@ public sealed partial class EditorViewModel : ObservableObject
         var sameSource = next.Project.Media.Source.ContentKey == project.Media.Source.ContentKey &&
             next.Project.Media.Source.SizeBytes == project.Media.Source.SizeBytes;
         project = project with { Edits = next.Project.Edits, Captions = next.Project.Captions, ClipStyle = next.Project.ClipStyle, VoiceLab = next.Project.VoiceLab,
-            AgentThread = next.ActionName == KeepAllForExportUndoName ? next.Project.AgentThread : project.AgentThread,
+            AgentThread = thread,
             Media = sameSource ? next.Project.Media with { Source = project.Media.Source } : project.Media,
             ContextDemo = sameSource ? next.Project.ContextDemo : null, MotionCues = sameSource ? next.Project.MotionCues : [],
             Music = next.Project.Music, ClipEffects = next.Project.ClipEffects, ClipControls = restored.ClipControls,
             CaptionTranslations = next.Project.CaptionTranslations, SchemaVersion = restored.SchemaVersion, ModifiedAt = next.Project.ModifiedAt };
+        if (thread is not null) project = ProjectSerialization.Framed(project);
         var reviewChanged = false;
         if (seriesLookHistory is { } history)
         {
@@ -754,6 +769,48 @@ public sealed partial class EditorViewModel : ObservableObject
         }
         Refresh();
         if (reviewChanged) MakeItNotify();
+    }
+
+    private static AgentThread? RestoreReview(History entry, AgentThread? live)
+    {
+        if (entry.ReplacedThread is not { } expected || live is null || expected.Id != live.Id) return live;
+        var target = entry.Project.AgentThread;
+        if (ReferenceEquals(expected, live)) return target;
+        if (target is null || target.Id != live.Id) return live;
+        var remaining = live.Turns.ToDictionary(turn => turn.Id);
+        var replaced = expected.Turns.ToDictionary(turn => turn.Id);
+        var turns = new List<AgentTurn>();
+        foreach (var prior in target.Turns)
+        {
+            replaced.TryGetValue(prior.Id, out var after);
+            if (!remaining.Remove(prior.Id, out var turn))
+            {
+                if (prior.IsPending && (after is null || after.WasKept == true && !after.IsPending)) turns.Add(prior);
+                continue;
+            }
+            if (turn == after) turn = prior;
+            else if (after is not null && prior != after)
+            {
+                var reopening = prior.IsPending && !after.IsPending && turn.State == after.State;
+                var prunedChanges = reopening && turn.Changes.Count == after.Changes.Count && turn.Changes.Zip(after.Changes)
+                    .All(pair => pair.First.Patch.Count == 0 && pair.First == (pair.Second with { Patch = pair.First.Patch }));
+                var prunedEvents = reopening && turn.Events.Count == after.Events.Count && turn.Events.Zip(after.Events)
+                    .All(pair => pair.First.Patch is null && pair.First == (pair.Second with { Patch = null }));
+                turn = turn with { State = turn.State == after.State ? prior.State : turn.State,
+                    WasKept = turn.WasKept == after.WasKept ? prior.WasKept : turn.WasKept,
+                    Events = turn.Events == after.Events || prunedEvents ? prior.Events : turn.Events,
+                    Changes = turn.Changes == after.Changes || prunedChanges ? prior.Changes : turn.Changes,
+                    Offers = turn.Offers == after.Offers ? prior.Offers : turn.Offers };
+            }
+            turns.Add(turn);
+        }
+        foreach (var turn in live.Turns)
+            if (remaining.ContainsKey(turn.Id) && !(turn.IsPending && replaced.TryGetValue(turn.Id, out var restored) && turn == restored))
+                turns.Add(turn);
+        var retained = AgentTurns.RetainCheckpoints(live with { Mode = target.Mode != expected.Mode && live.Mode == expected.Mode ? target.Mode : live.Mode,
+            Turns = turns });
+        if (retained.Turns.Count != turns.Count) throw new AgentTurnException(AgentTurnError.ThreadFull);
+        return retained;
     }
 
     public void SetCaptionStyle(string id)
@@ -964,11 +1021,10 @@ public sealed partial class EditorViewModel : ObservableObject
         SummaryTooltip = $"{Duration(sourceSeconds)} source · {cutWords} {Plural(cutWords, "word")} cut in {runs} {Plural(runs, "place")} · {cutPauses} {Plural(cutPauses, "pause")} cut";
     }
 
-    private void SyncProject()
+    private Project ProjectWithEdits(EditState state)
     {
-        if (state is null) return;
         var clipIds = state.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
-        project = project with { ModifiedAt = now(), Edits = new(state.PauseThresholdSeconds, state.PauseKeepSeconds,
+        return project with { ModifiedAt = now(), Edits = new(state.PauseThresholdSeconds, state.PauseKeepSeconds,
             state.CutWordIds.ToArray(), state.CutPauseIds.ToArray(), new Dictionary<string, string>(state.Corrections), state.Clips.ToArray(), state.ActiveClipId)
             { CutEdges = state.CutEdges.Count > 0 ? new Dictionary<string, double>(state.CutEdges, StringComparer.Ordinal) : null },
             MotionCues = project.MotionCues.Where(cue => clipIds.Contains(cue.ClipID)).ToArray(),

@@ -13,7 +13,14 @@ public sealed class KeyboardSelectionTests
     {
         Assert.Equal("Ctrl+L", ShortcutPolicy.ChatFocusGesture);
         Assert.Equal("Ctrl+Shift+M", ShortcutPolicy.ChatModeGesture);
-        Assert.All(new[] { ShortcutPolicy.ChatFocusGesture, ShortcutPolicy.ChatModeGesture }, gesture =>
+        Assert.Equal("Ctrl+Shift+C", ShortcutPolicy.ChatToggleGesture);
+        Assert.All(new[] { "Alt+J", "Alt+K" }, gesture =>
+        {
+            Assert.True(ShortcutPolicy.PaneForwards(gesture));
+            Assert.True(ShortcutPolicy.ProposalGesture(gesture));
+            Assert.False(ShortcutPolicy.ChatFromAnywhere(gesture));
+        });
+        Assert.All(new[] { ShortcutPolicy.ChatFocusGesture, ShortcutPolicy.ChatModeGesture, ShortcutPolicy.ChatToggleGesture }, gesture =>
         {
             Assert.True(ShortcutPolicy.PaneForwards(gesture));
             Assert.True(ShortcutPolicy.ChatFromAnywhere(gesture));

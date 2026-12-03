@@ -87,7 +87,8 @@ public static class AgentTurns
     {
         if (before.AgentThread is not { Turns.Count: > 0 } thread) return after;
         var watched = thread.Turns.SelectMany(turn => turn.Changes).Where(change => change.State == AgentChangeState.Applied).SelectMany(change => change.Patch).ToArray();
-        var patch = Diff(before, after).Where(item => watched.Any(other => AgentPatchPath.Overlaps(item, other))).ToArray();
+        if (watched.Length == 0) return after;
+        var patch = Diff(before, after).Select(item => AgentPatchPath.HandFields(item, watched)).OfType<AgentPatch>().ToArray();
         if (patch.Length == 0) return after;
         var turns = thread.Turns.ToArray();
         turns[^1] = turns[^1] with { Events = [.. turns[^1].Events, new(AgentEventKind.Hand, undoName, target, at, patch)] };
@@ -164,7 +165,7 @@ public static class AgentTurns
             foreach (var (index, item) in turn.Events.Index())
             {
                 if (item.Kind != AgentEventKind.Hand || item.Patch is null) continue;
-                var relevant = item.Patch.Where(patch => paths.Any(other => AgentPatchPath.Overlaps(patch, other))).ToArray();
+                var relevant = item.Patch.Select(patch => AgentPatchPath.HandFields(patch, paths)).OfType<AgentPatch>().ToArray();
                 if (relevant.Length == 0) continue;
                 actions.Add(new(turnIndex, index, false, relevant, new(turn.Id, null, item.UndoName, item.Target)));
                 paths.AddRange(relevant);
@@ -194,7 +195,7 @@ public static class AgentTurns
             else
             {
                 var events = turn.Events.ToList();
-                var remaining = events[action.Index].Patch!.Except(action.Patch).ToArray();
+                var remaining = events[action.Index].Patch!.Select(patch => AgentPatchPath.HandFields(patch, action.Patch, remainder: true)).OfType<AgentPatch>().ToArray();
                 if (remaining.Length == 0) events.RemoveAt(action.Index);
                 else events[action.Index] = events[action.Index] with { Patch = remaining };
                 turns[action.Turn] = turn with { Events = events };
@@ -224,6 +225,13 @@ public static class AgentTurns
 
     private static Project Finish(Project project, AgentThread source)
     {
+        var result = ProjectSerialization.ForWriting(project with { AgentThread = RetainCheckpoints(source) });
+        _ = ProjectSerialization.Serialize(result);
+        return result;
+    }
+
+    public static AgentThread RetainCheckpoints(AgentThread source)
+    {
         var turns = source.Turns.ToList();
         while (turns.Count > AgentThreadWire.MaxTurns)
         {
@@ -240,9 +248,7 @@ public static class AgentTurns
             turns[index] = !turn.IsPending && turn.State != AgentTurnState.Running ? Prune(turn) : turn;
         }
         if (AgentThreadWire.Size(thread) > AgentThreadWire.MaxBytes) throw new AgentTurnException(AgentTurnError.ThreadFull);
-        var result = ProjectSerialization.ForWriting(project with { AgentThread = thread with { Turns = turns.AsReadOnly() } });
-        _ = ProjectSerialization.Serialize(result);
-        return result;
+        return thread with { Turns = turns.AsReadOnly() };
     }
 
     private static AgentTurn Prune(AgentTurn turn) => turn with { Changes = turn.Changes.Select(change => change with { Patch = [] }).ToArray(),

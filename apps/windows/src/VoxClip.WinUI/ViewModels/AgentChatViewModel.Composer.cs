@@ -228,18 +228,19 @@ internal sealed partial class AgentChatViewModel
     internal static string? ConnectorReason(ConnectorStatus availability, AgentChatAgent? agent)
     {
         var name = agent?.Name is { } label ? label.EndsWith(" key", StringComparison.Ordinal) ? label[..^4] : label : "The connector";
-        return availability switch
+        var reason = availability switch
         {
             ConnectorStatus.Ready => null,
-            ConnectorStatus.CliMissing => $"{name} isn't installed. {agent?.InstallHint ?? "Set it up in Settings › AI."}",
-            ConnectorStatus.CliSignedOut => $"{name} isn't signed in. {agent?.SignInHint ?? "Sign in from Settings › AI."}",
+            ConnectorStatus.CliMissing => $"{name} isn't installed. {agent?.InstallHint ?? $"Set it up in {SettingsSections.ProviderSettingsPath}."}",
+            ConnectorStatus.CliSignedOut => $"{name} isn't signed in. {agent?.SignInHint ?? $"Sign in from {SettingsSections.ProviderSettingsPath}."}",
             ConnectorStatus.CliTooOld old => $"{name} {old.Version} can't use VoxClip's chat tools. Update {name}, or switch to Claude Code.",
-            ConnectorStatus.NeedsKey => $"Add your {name} API key in Settings › AI, or switch agents.",
-            ConnectorStatus.NoModels => $"Choose a model for {name} in Settings › AI.",
+            ConnectorStatus.NeedsKey => $"Add your {name} API key in {SettingsSections.ProviderSettingsPath}, or switch agents.",
+            ConnectorStatus.NoModels => $"Choose a model for {name} in {SettingsSections.ProviderSettingsPath}.",
             ConnectorStatus.NotRunning => $"{name} isn't running. Start it, or switch agents.",
             ConnectorStatus.Unavailable unavailable => unavailable.Reason,
             _ => null,
         };
+        return reason is null ? null : SettingsSections.WindowsCopy(reason);
     }
 
     private async Task DispatchAsync(Func<Task> run)
