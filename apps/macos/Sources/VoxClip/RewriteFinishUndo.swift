@@ -25,7 +25,7 @@ import VoxClipCore
         self.review = review
         self.isFinished = isFinished
         retainedReview = review == .text ? nil : session
-        transcript = review == .text ? nil : session.ownProposal
+        transcript = session.ownProposal
     }
 
     func captureFinishedDraft(from session: RewriteSession) {
@@ -63,6 +63,10 @@ import VoxClipCore
             editor.revealRewritePanel()
         } else {
             editor.openRewriteSession(scope: scope, instruction: draft.instruction, restoringDraft: draft.scope, finish: draft)
+            if review == .text, let transcript, var proposal = editor.openRewrite?.ownProposal {
+                proposal.threads = transcript.threads
+                editor.proposal = proposal
+            }
         }
         guard let session = editor.openRewrite else { return }
         reopened = session

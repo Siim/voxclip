@@ -711,6 +711,35 @@ private final class WorkThreads: Sendable {
         #expect(RewriteSavedProposalStore.load(session.draftProposalURL) == draft)
     }
 
+    @Test func undoRewriteTextFinishRestoresClaudeRepliesAndTheChosenAlternate() async throws {
+        let stub = claudeMixedProposalStub(includeCut: true)
+        let (app, _) = app("claude-code", stub: stub)
+        let (editor, undo) = try editor(app)
+        defer { editor.close() }
+        let session = try await rewrite(editor)
+        let ordinal = try #require(session.ownProposal?.changes.first(where: { $0.kind == .fix && $0.state == .pending })?.ordinal)
+        editor.rewriteThreadBackend = RewriteThreadBackend { _ in
+            RewriteFollowupReply(texts: ["Word-25", "Word/25"], note: "Two ways to write it.", nextSteps: ["More formal"])
+        }
+        editor.focusChange(ordinal)
+        editor.pressRewriteThreadBubble("3 more versions")
+        await editor.rewriteThread.task?.value
+        try #require(editor.switchRewriteThreadVersion(by: 1))
+        let thread = try #require(session.ownProposal?.threads[ordinal])
+        let chosenWords = editor.changeText(ordinal)
+        try #require(thread.versions.count == 3 && thread.current == 2 && thread.turns.last?.speaker == .claude)
+
+        try #require(session.task.footer.detailLink).perform()
+        let finish = try #require(session.task.confirm).confirm
+        step(undo) { finish.perform() }
+
+        undo.undo()
+        await editor.rewriteOpenTask?.value
+        let reopened = try #require(editor.openRewrite)
+        #expect(editor.changeText(ordinal) == chosenWords)
+        #expect(reopened.ownProposal?.threads[ordinal] == thread)
+    }
+
     @Test func redoRewriteKeepsTheReopenedReviewAfterANewDecision() async throws {
         let stub = claudeMixedProposalStub(includeCut: true)
         let (app, _) = app("claude-code", stub: stub)
