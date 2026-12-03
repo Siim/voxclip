@@ -345,8 +345,14 @@ internal sealed partial class RewriteSession
         if (!IsOpen || !wordingInputsCurrent || TextFixCount == 0 || !ReferenceEquals(Project, Editor.Project) || Editor.Busy || Editor.IsReadOnly || Editor.IsLeaving) return false;
         var typedWording = DraftOwnWords();
         if (FooterStep.KeepsPendingVoice && takePlanReview is { } review) return ApplyMixedTextFixes(review, typedWording);
-        var applied = Editor.ApplyRewriteFinish(CaptureFinish(), () => Editor.ApplyBatch(LocalOperations()));
-        if (applied) { FinishApplyingDraft(typedWording); Dispose(); }
+        var finish = CaptureFinish();
+        var applied = Editor.ApplyRewriteFinish(finish, () => Editor.ApplyBatch(LocalOperations()));
+        if (applied)
+        {
+            var remainder = FinishApplyingDraft(typedWording);
+            finish?.Complete(Editor.Project, remainder);
+            Dispose();
+        }
         return applied;
     }
 

@@ -21,10 +21,11 @@ internal sealed partial class RewriteSession
         internal bool HasChangedOpenReview => reopened?.TryGetTarget(out var session) == true && session.IsOpen &&
             matchesReview?.Invoke(session) == false;
 
-        internal void Complete(Project project)
+        internal void Complete(Project project, SavedRewriteProposal? remainder = null)
         {
             isFinished = true;
-            RememberPostFinishDraft(project);
+            if (remainder is not null) postFinishDraft = remainder;
+            else RememberPostFinishDraft(project, review);
         }
 
         internal void RetainTakes(RewriteSession session)
@@ -39,10 +40,10 @@ internal sealed partial class RewriteSession
             retainedTakes = null;
         }
 
-        private void RememberPostFinishDraft(Project project)
+        private void RememberPostFinishDraft(Project project, SavedRewriteProposal? expected)
         {
             var current = drafts?.Load(project, DateTimeOffset.UtcNow, includeSetAside: wholeClip);
-            postFinishDraft = review is not null && current?.DraftId == review.DraftId ? current : null;
+            postFinishDraft = expected is not null && current?.DraftId == expected.DraftId ? current : null;
         }
 
         internal void Restore(EditorViewModel editor)
@@ -56,7 +57,7 @@ internal sealed partial class RewriteSession
                 {
                     var now = DateTimeOffset.UtcNow;
                     if (drafts?.Load(editor.Project, now, includeSetAside: true) is { } current &&
-                        (postFinishDraft is null || current.DraftId != postFinishDraft.DraftId || current.SavedAt != postFinishDraft.SavedAt)) return;
+                        !SavedRewriteProposalStore.IsSameSnapshot(postFinishDraft, current)) return;
                     if (paid?.Load(editor.Project, now, includeSetAside: true) is { Changes.Count: > 0 } paidReview &&
                         (review is null || paidReview.DraftId != review.DraftId)) return;
                     if (review is not null)
@@ -128,7 +129,7 @@ internal sealed partial class RewriteSession
                     else
                     {
                         snapshotStore.Save(postFinishDraft, now);
-                        RememberPostFinishDraft(editor.Project);
+                        RememberPostFinishDraft(editor.Project, postFinishDraft);
                     }
                 }
             }

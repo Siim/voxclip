@@ -8,6 +8,7 @@ using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.VoiceLab;
 using VoxClip.Core.Tests.Tracks.WinUi;
 using Xunit;
 #if DEBUG || VOXCLIP_REWRITE_FIXTURE_RUNNER
@@ -217,6 +218,35 @@ public sealed class IntegratedRewriteTests
         Assert.Equal("better", string.Join(" ", phrase.NewTokens));
     }
 
+    [Fact]
+    public async Task UndoReopensTheReviewAfterKeepingAllOriginalAudioAndApplyingTextFixes()
+    {
+        await using var test = new Harness(scriptedProposal: true);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(test.Session), test.Session.Problem);
+        await test.PrepareAsync();
+        for (var index = 0; index < test.Session.GenerationWindows.Count; index++) Assert.True(test.Session.KeepOriginal(index));
+        Assert.False(test.Session.FooterStep.KeepsPendingVoice);
+        var before = Assert.IsType<SavedRewriteProposal>(test.ReadSavedDraft());
+        RewriteSession? reopened = null;
+        test.Editor.RewriteRestoredByUndo += restored => reopened = restored;
+        Assert.True(test.Session.ApplyTextFixesOnly());
+        Assert.False(test.Session.IsOpen);
+        var remainder = Assert.IsType<SavedRewriteProposal>(test.ReadSavedDraft());
+        Assert.NotEqual(before.DraftId, remainder.DraftId);
+
+        test.Editor.Undo();
+
+        using var restored = Assert.IsType<RewriteSession>(reopened);
+        Assert.Equal(before.NewWords, restored.NewWords);
+        Assert.Equal("word15", test.Editor.DisplayText(test.Editor.Words[15]));
+        test.Editor.Redo();
+        Assert.Equal(remainder.DraftId, test.ReadSavedDraft()?.DraftId);
+        test.Editor.Undo();
+        using var restoredAgain = Assert.IsType<RewriteSession>(reopened);
+        Assert.NotSame(restored, restoredAgain);
+        Assert.Equal(before.NewWords, restoredAgain.NewWords);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -366,6 +396,10 @@ public sealed class IntegratedRewriteTests
                 return generation;
             });
         }
+        internal SavedRewriteProposal? ReadSavedDraft() =>
+            new SavedRewriteProposalStore(root, Editor.Project.Id, Session.IdentityScope, Session.IdentityClipId, draft: true)
+                .Load(Editor.Project, DateTimeOffset.UtcNow);
+
         internal RewriteSession OpenSavedProposal()
         {
             var reopened = new RewriteSession(Editor, 8, 26, new(48_000, .01, Enumerable.Repeat(.01f, 10_500).ToArray()), connector);

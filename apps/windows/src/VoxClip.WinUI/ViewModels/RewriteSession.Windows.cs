@@ -459,8 +459,8 @@ internal sealed partial class RewriteSession
                 var typedWording = DraftOwnWords();
                 var finish = CaptureFinish();
                 if (operations.Count == 0 || !Editor.ApplyRewriteFinish(finish, () => Editor.ApplyBatch(operations))) return false;
-                FinishApplyingDraft(typedWording, finished);
-                finish?.Complete(Editor.Project);
+                var remainder = FinishApplyingDraft(typedWording, finished);
+                finish?.Complete(Editor.Project, remainder);
                 return true;
             }
             for (var index = 0; index < windows.Length; index++)
@@ -494,8 +494,8 @@ internal sealed partial class RewriteSession
             finally { committingReviewedTakes = false; }
             if (applied)
             {
-                FinishApplyingDraft(wording, finished);
-                paidFinish?.Complete(Editor.Project);
+                var remainder = FinishApplyingDraft(wording, finished);
+                paidFinish?.Complete(Editor.Project, remainder);
                 if (paidFinish is not null)
                 {
                     ForgetSavedProposal(forgetDraft: false);

@@ -286,16 +286,22 @@ internal sealed partial class RewriteSession
         return new SavedRewriteChange(hunk, meta?.InsertionAfterItemId, meta?.CheckThis ?? false, meta?.Lines ?? [], meta?.Reasons ?? [], state);
     }).ToArray();
 
-    private void FinishApplyingDraft(SavedRewritePhraseWording[] typedWording, IReadOnlySet<int>? finishedVoiceOrdinals = null)
+    private SavedRewriteProposal? FinishApplyingDraft(SavedRewritePhraseWording[] typedWording, IReadOnlySet<int>? finishedVoiceOrdinals = null)
     {
         suppressProposalWrite = true;
-        if (draftStore is not { } store || ProposalRevision == 0 || takePlanReview is not { } review) return;
+        if (draftStore is not { } store || ProposalRevision == 0 || takePlanReview is not { } review) return null;
         var remaining = RemainingVoiceChanges(review, finishedVoiceOrdinals);
-        if (remaining.Length == 0) { ForgetDraft(); return; }
-        if (RebaseRemainingVoiceDraft(Editor.Project, remaining, typedWording, Guid.NewGuid()) is not { } draft) return;
-        try { store.Save(draft, DateTimeOffset.UtcNow); }
+        if (remaining.Length == 0) { ForgetDraft(); return null; }
+        if (RebaseRemainingVoiceDraft(Editor.Project, remaining, typedWording, Guid.NewGuid()) is not { } draft) return null;
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            store.Save(draft, now);
+            return store.Load(Editor.Project, now);
+        }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException)
         { UiError.WriteFailure(error, "Rewrite draft rebase"); }
+        return null;
     }
 
     private (SavedRewriteChange Change, int Ordinal)[] RemainingVoiceChanges(RewriteReview review, IReadOnlySet<int>? finishedVoiceOrdinals = null,
