@@ -382,7 +382,7 @@ internal sealed partial class RewriteSession
                 if (generationWindows.Count > 0 && generationWindows.All(window => window.LeftOut))
                     return TextFixCount > 0 ? new("Every phrase keeps its original audio. Nothing was sent. The text fixes still apply.", ApplyTextFixesTitle, RewriteFooterAction.ApplyTextFixes)
                         : new("Every phrase keeps its original audio. Nothing was sent.", "Done", RewriteFooterAction.Done);
-                if (!ScreeningVoice && !HoldsPaidWork && TextFixCount > 0 && PendingNewWords is { Length: > 0 } phrases)
+                if (!ScreeningVoice && !HoldsPaidWork && !HasPhrasesToPrice && TextFixCount > 0 && PendingNewWords is { Length: > 0 } phrases)
                 {
                     var names = string.Join(", ", phrases.Select(phrase => $"\"{phrase}\""));
                     return new($"Claude's new words ({names}) need your voice and aren't applied yet.", ApplyTextFixesTitle,

@@ -656,6 +656,21 @@ public sealed class RewritePanelTests
         Assert.Equal(title, session.FooterStep.Title);
     }
 
+    [Fact]
+    public async Task MixedProposalWithVoiceAvailableKeepsTheVoiceStepFirst()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14");
+        using var session = draft.Open();
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        foreach (var blocked in session.BlockedVoiceHunks.ToArray()) Assert.True(session.PriceItAnyway(blocked.Ordinals[0]));
+        RewriteAutoFixTests.Configure(session, new((_, _) => throw new InvalidOperationException("No take should be made")));
+
+        Assert.True(session.HasPhrasesToPrice);
+        Assert.Equal(RewriteFooterAction.None, session.FooterStep.Action);
+        Assert.Equal("Get Price to hear the new words in your voice.", session.FooterStep.Line);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
