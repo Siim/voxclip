@@ -9,7 +9,7 @@ namespace VoxClip.Core.Tests.Tracks.WinEditing;
 
 public sealed class SpokenEditCommandsTests
 {
-    private sealed record Word(string Id, string Text);
+    private sealed record Word(string Id, string Text, double? Start);
     private sealed record Vector(string Name, Word[] Words, string[]? AlreadyCut, int CommandCount, string[] CutWordIds);
 
     private static readonly IReadOnlyDictionary<string, Vector> Vectors = JsonSerializer
@@ -23,7 +23,7 @@ public sealed class SpokenEditCommandsTests
     public void ReplaysSharedVector(string name)
     {
         var vector = Vectors[name];
-        var words = vector.Words.Select((word, index) => Timed(word.Id, word.Text, index)).ToArray();
+        var words = vector.Words.Select((word, index) => Timed(word.Id, word.Text, word.Start ?? index)).ToArray();
         var proposal = SpokenEditCommands.Propose(words, vector.AlreadyCut?.ToHashSet(StringComparer.Ordinal));
 
         Assert.Equal(vector.CommandCount, proposal.CommandCount);
@@ -44,8 +44,8 @@ public sealed class SpokenEditCommandsTests
     {
         TimedWord[] words =
         [
-            Timed("lead:cut", "Cut", 0), Timed("event", "(noise)", 1, WordKind.Event),
-            Timed("ellipsis", "…", 2, WordKind.UnlabeledSpeech), Timed("punct", "—", 3), Timed("tail:this", "this!", 4),
+            Timed("lead:cut", "Cut", 0), Timed("event", "(noise)", 0.4, WordKind.Event),
+            Timed("ellipsis", "…", 0.8, WordKind.UnlabeledSpeech), Timed("punct", "—", 1), Timed("tail:this", "this!", 2),
         ];
         var proposal = SpokenEditCommands.Propose(words);
 
@@ -82,6 +82,6 @@ public sealed class SpokenEditCommandsTests
     private static TimedWord[] Words(params string[] texts) => texts
         .Select((text, index) => Timed(index.ToString(System.Globalization.CultureInfo.InvariantCulture), text, index)).ToArray();
 
-    private static TimedWord Timed(string id, string text, int index, WordKind kind = WordKind.Word) =>
-        new(id, text, kind, index, index + 1, null, null, null, null, TimingSource.Native);
+    private static TimedWord Timed(string id, string text, double start, WordKind kind = WordKind.Word) =>
+        new(id, text, kind, start, start + 1, null, null, null, null, TimingSource.Native);
 }

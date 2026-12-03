@@ -13,6 +13,10 @@ public enum SpokenEditCommands {
 
     public static func propose(words: [TimedWord], alreadyCut: Set<String> = []) -> Proposal {
         let visible = words.filter { $0.kind == .word && !alreadyCut.contains($0.id) }
+        func utteranceBoundary(before index: Int) -> Bool {
+            index == 0 || index == visible.count || endsSentence(visible[index - 1].text) ||
+                visible[index].start - visible[index - 1].end >= 1
+        }
         let tokensByWord = visible.map { wordTokens(in: $0.text) }
         let tokens = tokensByWord.enumerated().flatMap { wordIndex, parts in
             parts.indices.map { Token(text: parts[$0], wordIndex: wordIndex, first: $0 == 0, last: $0 == parts.count - 1) }
@@ -23,7 +27,9 @@ public enum SpokenEditCommands {
             if tokens[cursor].first, let phrase = phrases.first(where: { phrase in
                 let end = cursor + phrase.count
                 return end <= tokens.count && tokens[end - 1].last &&
-                    tokens[cursor..<end].map(\.text).elementsEqual(phrase)
+                    tokens[cursor..<end].map(\.text).elementsEqual(phrase) &&
+                    !((tokens[cursor].wordIndex + 1)..<(tokens[end - 1].wordIndex + 1))
+                        .contains(where: { utteranceBoundary(before: $0) })
             }) {
                 commands.append(tokens[cursor].wordIndex..<(tokens[cursor + phrase.count - 1].wordIndex + 1))
                 cursor += phrase.count
@@ -33,22 +39,33 @@ public enum SpokenEditCommands {
         }
 
         var cuts: Set<String> = []
+        var commandCount = 0
+        var previousEnd = 0
         for (index, command) in commands.enumerated() {
-            cuts.formUnion(visible[command].map(\.id))
-            let previousEnd = index > 0 ? commands[index - 1].upperBound : 0
             let nextStart = index + 1 < commands.count ? commands[index + 1].lowerBound : visible.count
-            guard let attemptLast = (previousEnd..<command.lowerBound).last(where: { !tokensByWord[$0].isEmpty }),
-                  let restartFirst = (command.upperBound..<nextStart).first(where: { !tokensByWord[$0].isEmpty }) else { continue }
-            let attemptStart = (previousEnd..<attemptLast).last(where: { endsSentence(visible[$0].text) })
-                .map { $0 + 1 } ?? previousEnd
-            let restartEnd = (restartFirst..<nextStart).first(where: { endsSentence(visible[$0].text) })
-                .map { $0 + 1 } ?? nextStart
-            let attempt = attemptStart..<command.lowerBound
-            let restart = restartFirst..<restartEnd
-            let repeated = contentWords(visible[attempt]).intersection(contentWords(visible[restart]))
-            if repeated.count >= 2 { cuts.formUnion(visible[attempt].map(\.id)) }
+            let restartFirst = (command.upperBound..<nextStart).first(where: { !tokensByWord[$0].isEmpty }) ?? nextStart
+            let standalone = utteranceBoundary(before: command.lowerBound) &&
+                (command.upperBound...restartFirst).contains { utteranceBoundary(before: $0) }
+            if !standalone && tokensByWord[command.lowerBound] == ["uuesti"] { continue }
+
+            var matchingAttempt: Range<Int>?
+            if let attemptLast = (previousEnd..<command.lowerBound).last(where: { !tokensByWord[$0].isEmpty }),
+               restartFirst < nextStart {
+                let attemptStart = (previousEnd..<attemptLast).last(where: { endsSentence(visible[$0].text) })
+                    .map { $0 + 1 } ?? previousEnd
+                let restartEnd = (restartFirst..<nextStart).first(where: { endsSentence(visible[$0].text) })
+                    .map { $0 + 1 } ?? nextStart
+                let attempt = attemptStart..<command.lowerBound
+                let repeated = contentWords(visible[attempt]).intersection(contentWords(visible[restartFirst..<restartEnd]))
+                if repeated.count >= 2 { matchingAttempt = attempt }
+            }
+            guard standalone || matchingAttempt != nil else { continue }
+            commandCount += 1
+            previousEnd = command.upperBound
+            cuts.formUnion(visible[command].map(\.id))
+            if let matchingAttempt { cuts.formUnion(visible[matchingAttempt].map(\.id)) }
         }
-        return Proposal(commandCount: commands.count, cutWordIds: cuts)
+        return Proposal(commandCount: commandCount, cutWordIds: cuts)
     }
 
     private struct Token {

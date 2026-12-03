@@ -47,6 +47,8 @@ public static class SpokenEditCommands
     {
         var excluded = alreadyCut?.ToHashSet(StringComparer.Ordinal);
         var visible = words.Where(word => word.Kind == WordKind.Word && excluded?.Contains(word.Id) != true).ToArray();
+        bool UtteranceBoundary(int index) => index == 0 || index == visible.Length || EndsSentence(visible[index - 1].Text) ||
+            visible[index].Start - visible[index - 1].End >= 1;
         var tokensByWord = visible.Select(word => Tokenize(word.Text)).ToArray();
         var tokens = new List<(string Text, int WordIndex, bool First, bool Last)>();
         for (var wordIndex = 0; wordIndex < tokensByWord.Length; wordIndex++)
@@ -59,46 +61,52 @@ public static class SpokenEditCommands
         var commands = new List<(int Start, int End)>();
         for (var cursor = 0; cursor < tokens.Count;)
         {
-            var phrase = tokens[cursor].First ? Phrases.FirstOrDefault(phrase => Matches(tokens, cursor, phrase)) : null;
+            var start = tokens[cursor].WordIndex;
+            var phrase = tokens[cursor].First ? Phrases.FirstOrDefault(phrase => Matches(tokens, cursor, phrase) &&
+                !Enumerable.Range(start + 1, tokens[cursor + phrase.Length - 1].WordIndex - start).Any(UtteranceBoundary)) : null;
             if (phrase is null)
             {
                 cursor++;
                 continue;
             }
-            commands.Add((tokens[cursor].WordIndex, tokens[cursor + phrase.Length - 1].WordIndex + 1));
+            commands.Add((start, tokens[cursor + phrase.Length - 1].WordIndex + 1));
             cursor += phrase.Length;
         }
 
         var cuts = new HashSet<string>(StringComparer.Ordinal);
+        var commandCount = 0;
+        var previousEnd = 0;
         for (var commandIndex = 0; commandIndex < commands.Count; commandIndex++)
         {
             var (commandStart, commandEnd) = commands[commandIndex];
-            for (var wordIndex = commandStart; wordIndex < commandEnd; wordIndex++) cuts.Add(visible[wordIndex].Id);
-
-            var previousEnd = commandIndex > 0 ? commands[commandIndex - 1].End : 0;
             var nextStart = commandIndex + 1 < commands.Count ? commands[commandIndex + 1].Start : visible.Length;
-            var attemptLast = commandStart - 1;
-            while (attemptLast >= previousEnd && tokensByWord[attemptLast].Length == 0) attemptLast--;
             var restartFirst = commandEnd;
             while (restartFirst < nextStart && tokensByWord[restartFirst].Length == 0) restartFirst++;
-            if (attemptLast < previousEnd || restartFirst == nextStart) continue;
+            var standalone = UtteranceBoundary(commandStart) &&
+                Enumerable.Range(commandEnd, restartFirst - commandEnd + 1).Any(UtteranceBoundary);
+            if (!standalone && tokensByWord[commandStart] is ["uuesti"]) continue;
 
-            var attemptStart = attemptLast;
-            while (attemptStart > previousEnd && !EndsSentence(visible[attemptStart - 1].Text)) attemptStart--;
-            var restartEnd = restartFirst;
-            while (restartEnd < nextStart)
+            int? matchingAttemptStart = null;
+            var attemptLast = commandStart - 1;
+            while (attemptLast >= previousEnd && tokensByWord[attemptLast].Length == 0) attemptLast--;
+            if (attemptLast >= previousEnd && restartFirst < nextStart)
             {
-                var endsSentence = EndsSentence(visible[restartEnd].Text);
-                restartEnd++;
-                if (endsSentence) break;
+                var attemptStart = attemptLast;
+                while (attemptStart > previousEnd && !EndsSentence(visible[attemptStart - 1].Text)) attemptStart--;
+                var restartEnd = restartFirst + 1;
+                while (restartEnd < nextStart && !EndsSentence(visible[restartEnd - 1].Text)) restartEnd++;
+                var repeated = ContentWords(visible, attemptStart, commandStart);
+                repeated.IntersectWith(ContentWords(visible, restartFirst, restartEnd));
+                if (repeated.Count >= 2) matchingAttemptStart = attemptStart;
             }
 
-            var repeated = ContentWords(visible, attemptStart, commandStart);
-            repeated.IntersectWith(ContentWords(visible, restartFirst, restartEnd));
-            if (repeated.Count >= 2)
-                for (var wordIndex = attemptStart; wordIndex < commandStart; wordIndex++) cuts.Add(visible[wordIndex].Id);
+            if (!standalone && matchingAttemptStart is null) continue;
+            commandCount++;
+            previousEnd = commandEnd;
+            for (var wordIndex = matchingAttemptStart ?? commandStart; wordIndex < commandEnd; wordIndex++)
+                cuts.Add(visible[wordIndex].Id);
         }
-        return new Proposal(commands.Count, cuts.ToFrozenSet(StringComparer.Ordinal));
+        return new Proposal(commandCount, cuts.ToFrozenSet(StringComparer.Ordinal));
     }
 
     private static bool Matches(List<(string Text, int WordIndex, bool First, bool Last)> tokens, int cursor, string[] phrase)

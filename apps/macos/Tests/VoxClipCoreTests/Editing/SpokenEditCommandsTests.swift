@@ -3,7 +3,7 @@ import Testing
 
 @Suite struct SpokenEditCommandsTests {
     private struct Vector: Decodable {
-        struct Word: Decodable { let id: String; let text: String }
+        struct Word: Decodable { let id: String; let text: String; let start: Double? }
         let name: String
         let words: [Word]
         let alreadyCut: Set<String>?
@@ -16,7 +16,8 @@ import Testing
         #expect(!vectors.isEmpty)
         for vector in vectors {
             let words = vector.words.enumerated().map { index, word in
-                TimedWord(id: word.id, text: word.text, start: Double(index), end: Double(index + 1))
+                let start = word.start ?? Double(index)
+                return TimedWord(id: word.id, text: word.text, start: start, end: start + 1)
             }
             let proposal = SpokenEditCommands.propose(words: words, alreadyCut: vector.alreadyCut ?? [])
             #expect(proposal.commandCount == vector.commandCount, "\(vector.name)")

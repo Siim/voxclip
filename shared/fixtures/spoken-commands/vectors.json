@@ -50,7 +50,7 @@
   {
     "name": "start again and scratch that in a row do not cross a command",
     "words": [
-      { "id": "a", "text": "Paper" }, { "id": "b", "text": "kites" }, { "id": "c", "text": "Start" },
+      { "id": "a", "text": "Paper" }, { "id": "b", "text": "kites." }, { "id": "c", "text": "Start" },
       { "id": "d", "text": "again." }, { "id": "e", "text": "Scratch" }, { "id": "f", "text": "that." },
       { "id": "g", "text": "Paper" }, { "id": "h", "text": "kites" }, { "id": "i", "text": "flew." }
     ],
@@ -108,5 +108,56 @@
     "alreadyCut": ["e", "h"],
     "commandCount": 1,
     "cutWordIds": ["c", "d"]
+  },
+  {
+    "name": "utterance ending in uuesti is ordinary speech even before a restart match",
+    "words": [
+      { "id": "a", "text": "Proovime" }, { "id": "b", "text": "homme" }, { "id": "c", "text": "uuesti." },
+      { "id": "d", "text": "Proovime" }, { "id": "e", "text": "homme." }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "cut this inside ordinary English speech is not a command",
+    "words": [
+      { "id": "a", "text": "We" }, { "id": "b", "text": "need" }, { "id": "c", "text": "to" },
+      { "id": "d", "text": "cut" }, { "id": "e", "text": "this" }, { "id": "f", "text": "budget." }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "the transcript start alone does not isolate a command",
+    "words": [
+      { "id": "a", "text": "Cut" }, { "id": "b", "text": "this" }, { "id": "c", "text": "ribbon." }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "pauses on both sides isolate an unpunctuated command",
+    "words": [
+      { "id": "a", "text": "Ready" }, { "id": "b", "text": "Scratch", "start": 3 },
+      { "id": "c", "text": "that", "start": 4 }, { "id": "d", "text": "Next.", "start": 7 }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["b", "c"]
+  },
+  {
+    "name": "an immediate restart confirms an unpunctuated command and attempt",
+    "words": [
+      { "id": "a", "text": "Copper" }, { "id": "b", "text": "lanterns" }, { "id": "c", "text": "dimmed" },
+      { "id": "d", "text": "cut" }, { "id": "e", "text": "this" },
+      { "id": "f", "text": "copper" }, { "id": "g", "text": "lanterns" }, { "id": "h", "text": "glowed." }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["a", "b", "c", "d", "e"]
+  },
+  {
+    "name": "a sentence boundary cannot fall inside a command phrase",
+    "words": [{ "id": "a", "text": "Cut." }, { "id": "b", "text": "This." }],
+    "commandCount": 0,
+    "cutWordIds": []
   }
 ]
