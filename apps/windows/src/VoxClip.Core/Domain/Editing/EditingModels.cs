@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Text.Json.Serialization;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Clips;
@@ -49,6 +50,7 @@ public sealed record ClipRange(string Id, string StartWordId, string EndWordId, 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<ClipWordRange>? DisplacedVersions { get; init; }
     /// <summary>Clip-local pacing cuts and creator restorations, keyed by pause ID.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyDictionary<string, bool>? PacingPauseCuts { get; init; }
+    internal ImmutableHashSet<string> ManualPacingRecutIds { get; init; } = ImmutableHashSet<string>.Empty;
     internal IReadOnlyDictionary<string, bool>? StoryPartPacingPauseCuts { get; init; }
     internal IReadOnlyDictionary<string, bool>? PlaybackPacingPauseCuts => StoryPartPacingPauseCuts ?? (PlayParts.Count > 1 ? PacingPauseCuts : null);
 

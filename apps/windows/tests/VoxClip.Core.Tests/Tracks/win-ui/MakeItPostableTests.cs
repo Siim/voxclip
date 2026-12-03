@@ -243,6 +243,19 @@ public sealed class MakeItPostableTests
     }
 
     [Fact]
+    public async Task PacingRowUndoKeepsALaterManualRecut()
+    {
+        var (editor, plan) = StoryPacingFixture();
+        var shortPause = Assert.Single(EditingAlgorithms.DetectPauses(editor.Words, .4), pause => pause.AfterIndex == 1);
+        var run = await RunAsync(editor, new Stub { Series = _ => new([plan], [], []) });
+        editor.Apply(new EditOperation.Toggle(shortPause.Id));
+        editor.Apply(new EditOperation.Toggle(shortPause.Id));
+        Assert.True(editor.MakeItUndo("story-pacing", run));
+        var cuts = Assert.Single(editor.Project.Edits.Clips, clip => clip.Id == run.ClipId).PacingPauseCuts;
+        Assert.Equal(new KeyValuePair<string, bool>(shortPause.Id, true), Assert.Single(cuts ?? new Dictionary<string, bool>()));
+    }
+
+    [Fact]
     public async Task TheWholeRunIsOneUndoStepAndEachDecisionUndoesOnItsOwn()
     {
         var editor = Editor();

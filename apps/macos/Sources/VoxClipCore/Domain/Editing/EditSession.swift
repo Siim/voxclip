@@ -67,6 +67,7 @@ func reduceEditingState(_ state: EditState, command: EditCommand, aiResults: [Pr
             var overrides = result.clips[index].pacingPauseCuts ?? [:]
             overrides[id] = false
             result.clips[index].pacingPauseCuts = overrides
+            result.clips[index].manualPacingRecutIds.remove(id)
         } else if !cut, activeStoryIndex == nil, result.cutPauseIds.contains(id) {
             result.keptPauseIds.insert(id)
         }
@@ -74,6 +75,7 @@ func reduceEditingState(_ state: EditState, command: EditCommand, aiResults: [Pr
             if cut { result.cutPauseIds.insert(id) } else { result.cutPauseIds.remove(id) }
         } else if cut, let index = activeStoryIndex, result.clips[index].pacingPauseCuts?[id] == false {
             result.clips[index].pacingPauseCuts?[id] = true
+            result.clips[index].manualPacingRecutIds.insert(id)
         } else if wordIDs.contains(id) {
             if cut { result.cutWordIds.insert(id) } else { result.cutWordIds.remove(id) }
         }
@@ -107,11 +109,15 @@ func reduceEditingState(_ state: EditState, command: EditCommand, aiResults: [Pr
     case .setClipPacingPauseCuts(let id, let cuts):
         guard let index = result.clips.firstIndex(where: { $0.id == id }) else { return state }
         result.clips[index].pacingPauseCuts = cuts
+        result.clips[index].manualPacingRecutIds = result.clips[index].manualPacingRecutIds.filter { cuts?[$0] == true }
     case .restoreClipPacingPauseCuts(let id, let before, let after):
         guard let index = result.clips.firstIndex(where: { $0.id == id }) else { return state }
         let current = result.clips[index].pacingPauseCuts ?? [:]
         var cuts = current
-        for key in Set(before.keys).union(after.keys) where current[key] == after[key] { cuts[key] = before[key] }
+        let manualRecuts = result.clips[index].manualPacingRecutIds
+        for key in Set(before.keys).union(after.keys) where current[key] == after[key] && !manualRecuts.contains(key) {
+            cuts[key] = before[key]
+        }
         if cuts != current { result.clips[index].pacingPauseCuts = cuts.isEmpty ? nil : cuts }
     case .correct(let id, let text):
         let corrected = EditingPrimitives.jsTrim(EditingPrimitives.nfc(text))

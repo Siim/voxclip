@@ -102,8 +102,12 @@ internal static class EditingSession
                 SetCuts(selection.Ids, selection.Cut, pauseOnly: true);
                 break;
             case EditOperation.SetClipPacingPauseCuts pacing:
-                var pacedClipIndex = clips.FindIndex(clip => clip.Id == pacing.Id);
-                if (pacedClipIndex >= 0) clips[pacedClipIndex] = clips[pacedClipIndex] with { PacingPauseCuts = pacing.Cuts };
+                ChangeClip(pacing.Id, clip => clip with
+                {
+                    PacingPauseCuts = pacing.Cuts,
+                    ManualPacingRecutIds = clip.ManualPacingRecutIds.Except(
+                        clip.ManualPacingRecutIds.Where(pauseId => pacing.Cuts?.GetValueOrDefault(pauseId) != true))
+                });
                 break;
             case EditOperation.RestoreClipPacingPauseCuts restorePacing:
                 var restoreClipIndex = clips.FindIndex(clip => clip.Id == restorePacing.Id);
@@ -114,7 +118,7 @@ internal static class EditingSession
                 foreach (var (pauseId, change) in restorePacing.Changes)
                 {
                     bool? current = restoredCuts.TryGetValue(pauseId, out var value) ? value : null;
-                    if (current != change.After || current == change.Before) continue;
+                    if (current != change.After || current == change.Before || restoredClip.ManualPacingRecutIds.Contains(pauseId)) continue;
                     if (change.Before is { } previousValue) restoredCuts[pauseId] = previousValue;
                     else restoredCuts.Remove(pauseId);
                     pacingChanged = true;
@@ -273,13 +277,20 @@ internal static class EditingSession
                 if (!cut && clipIndex >= 0 && (cutPauses.Contains(id) || clips[clipIndex].PacingPauseCuts?.GetValueOrDefault(id) == true))
                 {
                     var overrides = new Dictionary<string, bool>(clips[clipIndex].PacingPauseCuts ?? new Dictionary<string, bool>(), StringComparer.Ordinal) { [id] = false };
-                    clips[clipIndex] = clips[clipIndex] with { PacingPauseCuts = overrides };
+                    clips[clipIndex] = clips[clipIndex] with
+                    {
+                        PacingPauseCuts = overrides, ManualPacingRecutIds = clips[clipIndex].ManualPacingRecutIds.Remove(id)
+                    };
                 }
                 else if (!cut && clipIndex < 0 && cutPauses.Contains(id)) keptPauses.Add(id);
                 if (pauseIds.Contains(id)) Set(cutPauses, id, cut);
                 else if (cut && clipIndex >= 0 && clips[clipIndex].PacingPauseCuts is { } pacing &&
                     pacing.TryGetValue(id, out var paced) && !paced)
-                    clips[clipIndex] = clips[clipIndex] with { PacingPauseCuts = new Dictionary<string, bool>(pacing, StringComparer.Ordinal) { [id] = true } };
+                    clips[clipIndex] = clips[clipIndex] with
+                    {
+                        PacingPauseCuts = new Dictionary<string, bool>(pacing, StringComparer.Ordinal) { [id] = true },
+                        ManualPacingRecutIds = clips[clipIndex].ManualPacingRecutIds.Add(id)
+                    };
                 else if (!pauseOnly && wordIds.Contains(id)) Set(cutWords, id, cut);
             }
         }
