@@ -25,6 +25,8 @@ public static class SpokenEditCommands
         public IReadOnlySet<string> CutWordIds { get; }
     }
 
+    private const double ShortPause = 0.3;
+
     private static readonly string[][] Phrases =
     [
         ["cut", "this", "again"], ["cut", "this"], ["cut", "that"], ["scratch", "that"],
@@ -79,7 +81,10 @@ public static class SpokenEditCommands
         for (var commandIndex = 0; commandIndex < commands.Count; commandIndex++)
         {
             var (commandStart, commandEnd) = commands[commandIndex];
-            if (!UtteranceBoundary(commandStart) && !EndsSentence(visible[commandStart - 1].Text, orMarkedBreak: true)) continue;
+            // A sentence end, a dash or a long pause marks the left edge. A short pause counts only when the
+            // next sentence repeats the attempt.
+            var markedLeft = UtteranceBoundary(commandStart) || EndsSentence(visible[commandStart - 1].Text, orMarkedBreak: true);
+            if (!markedLeft && visible[commandStart].Start - visible[commandStart - 1].End < ShortPause) continue;
             var nextStart = commandIndex + 1 < commands.Count ? commands[commandIndex + 1].Start : visible.Length;
             var restartFirst = commandEnd;
             while (restartFirst < nextStart && tokensByWord[restartFirst].Length == 0) restartFirst++;
@@ -99,7 +104,10 @@ public static class SpokenEditCommands
                 if (repeated.Count >= 2) matchingAttemptStart = attemptStart;
             }
 
-            if (!hasRightBoundary && matchingAttemptStart is null) continue;
+            // A bare "uuesti" also begins ordinary clauses, so it needs a boundary after it as well.
+            var bareUuesti = commandEnd - commandStart == 1 && tokensByWord[commandStart] is ["uuesti"];
+            if (!markedLeft && matchingAttemptStart is null) continue;
+            if (!hasRightBoundary && (matchingAttemptStart is null || bareUuesti)) continue;
             commandCount++;
             previousEnd = commandEnd;
             for (var wordIndex = matchingAttemptStart ?? commandStart; wordIndex < commandEnd; wordIndex++)

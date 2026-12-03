@@ -190,5 +190,48 @@
     ],
     "commandCount": 0,
     "cutWordIds": []
+  },
+  {
+    "name": "a short unpunctuated pause admits cut this when the next sentence repeats the attempt",
+    "words": [
+      { "id": "a", "text": "Copper", "start": 0 }, { "id": "b", "text": "lanterns", "start": 1 },
+      { "id": "c", "text": "faded", "start": 2 }, { "id": "d", "text": "cut", "start": 3.4 },
+      { "id": "e", "text": "this", "start": 4.4 }, { "id": "f", "text": "Copper", "start": 5.4 },
+      { "id": "g", "text": "lanterns", "start": 6.4 }, { "id": "h", "text": "gleamed.", "start": 7.4 }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["a", "b", "c", "d", "e"]
+  },
+  {
+    "name": "a short unpunctuated pause admits scratch that when the next sentence repeats the attempt",
+    "words": [
+      { "id": "a", "text": "We", "start": 0 }, { "id": "b", "text": "planted", "start": 1 },
+      { "id": "c", "text": "tomatoes", "start": 2 }, { "id": "d", "text": "scratch", "start": 3.5 },
+      { "id": "e", "text": "that", "start": 4.5 }, { "id": "f", "text": "We", "start": 5.5 },
+      { "id": "g", "text": "planted", "start": 6.5 }, { "id": "h", "text": "peppers", "start": 7.5 },
+      { "id": "i", "text": "and", "start": 8.5 }, { "id": "j", "text": "tomatoes.", "start": 9.5 }
+    ],
+    "commandCount": 1,
+    "cutWordIds": ["a", "b", "c", "d", "e"]
+  },
+  {
+    "name": "a short pause and a sentence end without a repeated attempt keep cut this as speech",
+    "words": [
+      { "id": "a", "text": "Editors", "start": 0 }, { "id": "b", "text": "paused", "start": 1 },
+      { "id": "c", "text": "cut", "start": 2.4 }, { "id": "d", "text": "this.", "start": 3.4 },
+      { "id": "e", "text": "Footage", "start": 4.4 }, { "id": "f", "text": "rolled.", "start": 5.4 }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
+  },
+  {
+    "name": "bare uuesti opening a clause after a marked break stays ordinary speech",
+    "words": [
+      { "id": "a", "text": "Me" }, { "id": "b", "text": "teeme" }, { "id": "c", "text": "plaani—" },
+      { "id": "d", "text": "uuesti" }, { "id": "e", "text": "teeme" }, { "id": "f", "text": "plaani" },
+      { "id": "g", "text": "valmis." }
+    ],
+    "commandCount": 0,
+    "cutWordIds": []
   }
 ]

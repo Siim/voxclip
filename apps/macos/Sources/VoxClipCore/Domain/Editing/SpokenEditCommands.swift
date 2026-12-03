@@ -18,7 +18,7 @@ public enum SpokenEditCommands {
                 visible[index].start - visible[index - 1].end >= 1
         }
         let tokensByWord = visible.map { wordTokens(in: $0.text) }
-        let tokens = tokensByWord.enumerated().flatMap { wordIndex, parts in
+        let tokens: [Token] = tokensByWord.enumerated().flatMap { (wordIndex: Int, parts: [String]) -> [Token] in
             parts.indices.map { Token(text: parts[$0], wordIndex: wordIndex, first: $0 == 0, last: $0 == parts.count - 1) }
         }
         var commands: [Range<Int>] = []
@@ -42,8 +42,12 @@ public enum SpokenEditCommands {
         var commandCount = 0
         var previousEnd = 0
         for (index, command) in commands.enumerated() {
-            guard utteranceBoundary(before: command.lowerBound) ||
-                endsSentence(visible[command.lowerBound - 1].text, orMarkedBreak: true) else { continue }
+            // A sentence end, a dash or a long pause marks the left edge. A short pause counts only when the
+            // next sentence repeats the attempt.
+            let markedLeft = utteranceBoundary(before: command.lowerBound) ||
+                endsSentence(visible[command.lowerBound - 1].text, orMarkedBreak: true)
+            guard markedLeft || visible[command.lowerBound].start - visible[command.lowerBound - 1].end >= shortPause
+            else { continue }
             let nextStart = index + 1 < commands.count ? commands[index + 1].lowerBound : visible.count
             let restartFirst = (command.upperBound..<nextStart).first(where: { !tokensByWord[$0].isEmpty }) ?? nextStart
             let hasRightBoundary = (command.upperBound...restartFirst).contains { utteranceBoundary(before: $0) }
@@ -59,7 +63,10 @@ public enum SpokenEditCommands {
                 let repeated = contentWords(visible[attempt]).intersection(contentWords(visible[restartFirst..<restartEnd]))
                 if repeated.count >= 2 { matchingAttempt = attempt }
             }
-            guard hasRightBoundary || matchingAttempt != nil else { continue }
+            // A bare "uuesti" also begins ordinary clauses, so it needs a boundary after it as well.
+            let bareUuesti = command.count == 1 && tokensByWord[command.lowerBound] == ["uuesti"]
+            guard markedLeft || matchingAttempt != nil,
+                  hasRightBoundary || (matchingAttempt != nil && !bareUuesti) else { continue }
             commandCount += 1
             previousEnd = command.upperBound
             cuts.formUnion(visible[command].map(\.id))
@@ -74,6 +81,8 @@ public enum SpokenEditCommands {
         let first: Bool
         let last: Bool
     }
+
+    private static let shortPause = 0.3
 
     private static let phrases = [
         ["cut", "this", "again"], ["cut", "this"], ["cut", "that"], ["scratch", "that"],
