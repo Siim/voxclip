@@ -2661,9 +2661,7 @@ member VoxClip.App.Pages.EditorPage :: method private AudioStatusChanged(object,
 member VoxClip.App.Pages.EditorPage :: method private BackClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private CanOpenExport(string)
 member VoxClip.App.Pages.EditorPage :: method private ChatActionAsync(string)
-member VoxClip.App.Pages.EditorPage :: method private ChatCap()
 member VoxClip.App.Pages.EditorPage :: method private ChatConnectorReason()
-member VoxClip.App.Pages.EditorPage :: method private ChatDisplayCap()
 member VoxClip.App.Pages.EditorPage :: method private ChatFixes()
 member VoxClip.App.Pages.EditorPage :: method private ChatModel(VoxClip.App.Services.ProviderEntry)
 member VoxClip.App.Pages.EditorPage :: method private ChatOfferReason(VoxClip.Core.Domain.Editing.AgentOffer)
@@ -3916,7 +3914,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: field private session
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private steps
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private stopRequested
 member VoxClip.App.ViewModels.AgentChatViewModel :: field private transcribing
-member VoxClip.App.ViewModels.AgentChatViewModel :: method internal .ctor(System.Func`1<VoxClip.Core.Domain.Shared.Project>,System.Func`3<VoxClip.Core.Domain.Shared.Project,string,bool>,System.Func`1<string>,System.Func`2<VoxClip.Core.Domain.Editing.AgentOffer,string>,System.Func`3<VoxClip.Core.Domain.Editing.AgentOffer,System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Func`1<int>,System.Func`1<VoxClip.Core.Domain.Editing.AgentSuggestions+Transcription>,System.Func`1<System.Nullable`1<System.ValueTuple`2<System.Decimal,System.Decimal>>>,System.Func`1<string>,System.Func`2<System.Decimal,bool>)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal .ctor(System.Func`1<VoxClip.Core.Domain.Shared.Project>,System.Func`3<VoxClip.Core.Domain.Shared.Project,string,bool>,System.Func`1<string>,System.Func`2<VoxClip.Core.Domain.Editing.AgentOffer,string>,System.Func`3<VoxClip.Core.Domain.Editing.AgentOffer,System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Func`1<int>,System.Func`1<VoxClip.Core.Domain.Editing.AgentSuggestions+Transcription>,System.Func`1<VoxClip.App.ViewModels.MakeItBudget>,System.Func`1<string>,System.Func`2<System.Decimal,bool>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Attach(VoxClip.Core.Domain.Editing.AgentContext)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal AttachSelection(System.Collections.Generic.IEnumerable`1<VoxClip.Core.Domain.Editing.AgentContext>,bool)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal AttachSession(VoxClip.Core.Services.LLM.AgentChatSession)
@@ -3940,7 +3938,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Mentions()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ModeTitle(VoxClip.Core.Domain.Editing.AgentMode)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PlayTurn(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PreviewProject()
-member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PurchaseOfferAsync(VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Services.LLM.AgentOffers+Receipt>>,System.Threading.CancellationToken,System.Action`1<System.Decimal>,bool)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PurchaseOfferAsync(VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Services.LLM.AgentOffers+Receipt>>,System.Threading.CancellationToken,bool)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Redo(string,string)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Refresh()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Remove(VoxClip.Core.Domain.Editing.AgentContext)
@@ -5053,6 +5051,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private summarize
 member VoxClip.App.ViewModels.EditorViewModel :: field private trimTargetCache
 member VoxClip.App.ViewModels.EditorViewModel :: field private undo
 member VoxClip.App.ViewModels.EditorViewModel :: field private undoGroup
+member VoxClip.App.ViewModels.EditorViewModel :: field private videoSpendBudget
 member VoxClip.App.ViewModels.EditorViewModel :: field private voiceLabEdits
 member VoxClip.App.ViewModels.EditorViewModel :: field private voiceLabLabelPosition
 member VoxClip.App.ViewModels.EditorViewModel :: field public AsSaidId
@@ -5311,6 +5310,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_TranscriptP
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_TranscriptRecordingView()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_UnappliedRewrites()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_UndoGroupName()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_VideoSpendBudget()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_CutEdgesChanged(System.EventHandler)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_ExportStatesChanged(System.EventHandler)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_RewriteRestoredByUndo(System.Action`1<VoxClip.App.ViewModels.RewriteSession>)
@@ -6271,11 +6271,13 @@ member VoxClip.App.ViewModels.LocalTranscriptionRoute :: method public set_Messa
 member VoxClip.App.ViewModels.LocalTranscriptionRoute :: method public set_OfferCloud(bool)
 member VoxClip.App.ViewModels.LocalTranscriptionRoute :: method public set_Plan(VoxClip.Core.Domain.Transcript.TranscriptionPlan)
 member VoxClip.App.ViewModels.MakeItBudget :: field private Changed
+member VoxClip.App.ViewModels.MakeItBudget :: field private addedApproval
+member VoxClip.App.ViewModels.MakeItBudget :: field private reserved
 member VoxClip.App.ViewModels.MakeItBudget :: field private waiting
-member VoxClip.App.ViewModels.MakeItBudget :: method private set_Approved(System.Decimal)
+member VoxClip.App.ViewModels.MakeItBudget :: method internal ReservePurchase(System.Decimal)
 member VoxClip.App.ViewModels.MakeItBudget :: method private set_Needed(System.Nullable`1<System.Decimal>)
 member VoxClip.App.ViewModels.MakeItBudget :: method private set_Spent(System.Decimal)
-member VoxClip.App.ViewModels.MakeItBudget :: method public .ctor(System.Decimal,bool)
+member VoxClip.App.ViewModels.MakeItBudget :: method public .ctor(System.Decimal,bool,System.Func`1<System.Decimal>)
 member VoxClip.App.ViewModels.MakeItBudget :: method public ApproveNeeded()
 member VoxClip.App.ViewModels.MakeItBudget :: method public AskAsync(System.Decimal)
 member VoxClip.App.ViewModels.MakeItBudget :: method public Charge(System.Decimal)
@@ -6288,6 +6290,10 @@ member VoxClip.App.ViewModels.MakeItBudget :: method public get_PaidAllowed()
 member VoxClip.App.ViewModels.MakeItBudget :: method public get_Remaining()
 member VoxClip.App.ViewModels.MakeItBudget :: method public get_Spent()
 member VoxClip.App.ViewModels.MakeItBudget :: method public remove_Changed(System.EventHandler)
+member VoxClip.App.ViewModels.MakeItBudget+Purchase :: field private held
+member VoxClip.App.ViewModels.MakeItBudget+Purchase :: method internal Settle(System.Decimal)
+member VoxClip.App.ViewModels.MakeItBudget+Purchase :: method public .ctor(VoxClip.App.ViewModels.MakeItBudget,System.Decimal)
+member VoxClip.App.ViewModels.MakeItBudget+Purchase :: method public Dispose()
 member VoxClip.App.ViewModels.MakeItChange :: field public Captions
 member VoxClip.App.ViewModels.MakeItChange :: field public Cover
 member VoxClip.App.ViewModels.MakeItChange :: field public Hook
@@ -6879,7 +6885,7 @@ member VoxClip.App.ViewModels.MakeItRun :: method internal set_Task(System.Threa
 member VoxClip.App.ViewModels.MakeItRun :: method internal set_VoiceSpent(System.Decimal)
 member VoxClip.App.ViewModels.MakeItRun :: method private set_PurchasedAssetId(string)
 member VoxClip.App.ViewModels.MakeItRun :: method private set_Spent(System.Decimal)
-member VoxClip.App.ViewModels.MakeItRun :: method public .ctor(string,System.Nullable`1<System.Decimal>,VoxClip.App.ViewModels.MakeItBudget)
+member VoxClip.App.ViewModels.MakeItRun :: method public .ctor(string,System.Nullable`1<System.Decimal>,VoxClip.App.ViewModels.MakeItBudget,VoxClip.App.ViewModels.MakeItBudget)
 member VoxClip.App.ViewModels.MakeItRun :: method public Charge(System.Decimal,string)
 member VoxClip.App.ViewModels.MakeItRun :: method public Line(string)
 member VoxClip.App.ViewModels.MakeItRun :: method public get_Budget()
@@ -12189,6 +12195,7 @@ type VoxClip.App.ViewModels.LocalModelRowState
 type VoxClip.App.ViewModels.LocalRuntimeGuard
 type VoxClip.App.ViewModels.LocalTranscriptionRoute
 type VoxClip.App.ViewModels.MakeItBudget
+type VoxClip.App.ViewModels.MakeItBudget+Purchase
 type VoxClip.App.ViewModels.MakeItChange
 type VoxClip.App.ViewModels.MakeItController
 type VoxClip.App.ViewModels.MakeItDeferredLook
