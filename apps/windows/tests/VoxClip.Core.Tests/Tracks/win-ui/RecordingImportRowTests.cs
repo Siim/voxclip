@@ -99,8 +99,12 @@ public sealed class RecordingImportRowTests : IDisposable
         var editor = new EditorViewModel(reopened.Project);
 
         Assert.Equal(["word1", "word2", "word3", "word4", "word5"], editor.Project.Edits.CutWordIds);
-        Assert.False(editor.ShowsSpokenRetakeReview);
+        Assert.True(editor.ShowsSpokenRetakeReview);
         Assert.False(editor.CanUndo);
+        Assert.True(editor.CanUndoSpokenRetakes);
+        editor.UndoSpokenRetakes();
+        Assert.Empty(editor.Project.Edits.CutWordIds);
+        Assert.Null(editor.Project.PendingSpokenRetakes);
     }
 
     [Theory]
@@ -132,7 +136,7 @@ public sealed class RecordingImportRowTests : IDisposable
         editor.RestoreFolderImportRetakeReview(folderImport?.Retakes);
 
         Assert.Null(folderImport);
-        Assert.False(editor.ShowsSpokenRetakeReview);
+        Assert.True(editor.ShowsSpokenRetakeReview);
         Assert.False(editor.CanUndo);
         Assert.Same(reopened.Project, editor.Project);
     }
@@ -151,8 +155,8 @@ public sealed class RecordingImportRowTests : IDisposable
         editor.RestoreFolderImportRetakeReview(saved.ForOpen(opened)?.Retakes);
         editor.RestoreFolderImportRetakeReview(saved.ForOpen(opened)?.Retakes);
 
-        Assert.Same(loaded, editor.Project);
-        Assert.False(editor.IsDirty);
+        if (!claudeMode) Assert.Same(loaded, editor.Project);
+        Assert.Equal(claudeMode, editor.IsDirty);
         Assert.Equal(!claudeMode, editor.ShowsSpokenRetakeReview);
         Assert.Equal("Cut spoken retakes", editor.UndoActionName);
         editor.Undo();
@@ -162,7 +166,7 @@ public sealed class RecordingImportRowTests : IDisposable
         Assert.Equal(!claudeMode, editor.ShowsSpokenRetakeUndoReason);
         editor.Redo();
         Assert.Equal(loaded.Edits.CutWordIds, editor.Project.Edits.CutWordIds);
-        Assert.False(editor.IsDirty);
+        Assert.True(editor.IsDirty);
         if (claudeMode) return;
 
         Assert.True(editor.Apply(new EditOperation.SetWordCuts(["word0"], true)));

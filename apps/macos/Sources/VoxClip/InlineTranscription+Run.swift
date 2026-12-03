@@ -318,7 +318,7 @@ extension EditorModel {
         replace(next, name: name)
         manager?.endUndoGrouping()
         guard project.transcript == transcript else { return }
-        spokenRetakeReview = nil
+        keepSpokenRetakes()
         guard awaitsImportedRetakes else { return }
         awaitsImportedRetakes = false
         if previous == nil {

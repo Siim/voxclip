@@ -36,7 +36,8 @@ public sealed class SpokenRetakeReviewTests
         var edited = editor.Project;
         editor.KeepSpokenRetakes();
         Assert.Null(editor.SpokenRetakeReviewTitle);
-        Assert.Same(edited, editor.Project);
+        Assert.Null(editor.Project.PendingSpokenRetakes);
+        Assert.Equal(edited.Edits, editor.Project.Edits);
         editor.Undo();
         Assert.Empty(editor.Project.Edits.CutWordIds);
         Assert.False(editor.CanUndo);

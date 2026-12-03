@@ -563,7 +563,7 @@ private extension URL {
             let seed = try ContextDemoProject.upgradeToV4(Project(id: UUID().uuidString.lowercased(), title: title,
                 createdAt: date, modifiedAt: date, savedBy: first.savedBy, media: ProjectMedia(source: first.media.source),
                 captions: first.captions, export: first.export))
-            let project = try await combinedProject(seed, from: recordings, primary: first)
+            var project = try await combinedProject(seed, from: recordings, primary: first)
             var url = destination.appendingPathComponent(title).appendingPathExtension("voxclip")
             var suffix = 2
             while FileManager.default.fileExists(atPath: url.path) {
@@ -572,6 +572,9 @@ private extension URL {
             }
             let receipt = RetakeReceipt()
             for recording in recordings { receipt.sources.merge(recording.retakeReceipt.sources) { first, _ in first } }
+            if recordings.contains(where: { $0.model?.spokenRetakeReview != nil }) {
+                project.pendingSpokenRetakes = receipt.mapped(to: project)
+            }
             receipt.didSave(try await saveFirstSnapshot(project, to: url))
             if !receipt.sources.isEmpty { importedFiles[url.cardFileKey]?.retakes = receipt }
             combinedURL = url
@@ -592,7 +595,10 @@ private extension URL {
             editor.findClips(preset: .bestTakes, instruction: "One clip from the best take of each line.")
             await editor.findTask?.value
             if let clip = editor.suggestedClips.first {
-                let final = try await rebasedProposal(editor.project, clip: clip, recordings: recordings)
+                var final = try await rebasedProposal(editor.project, clip: clip, recordings: recordings)
+                if editor.project.pendingSpokenRetakes != nil {
+                    final.pendingSpokenRetakes = receipt.mapped(to: final)
+                }
                 if final != editor.project {
                     receipt.didSave(try await JSONProjectStore().saveSnapshot(final, to: url))
                     editor.document.replaceProject(final)

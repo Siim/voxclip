@@ -35,7 +35,11 @@ public sealed partial class EditorViewModel
         if (proposal.CutWordIds.Count == 0) return false;
         var cutIds = transcript.Words.Select(word => word.Id).Where(proposal.CutWordIds.Contains).ToArray();
         if (!ApplyBatch([new EditOperation.SetWordCuts(cutIds, true)], "Cut spoken retakes")) return false;
-        if (!ClaudeModeOn) SetSpokenRetakeReview(proposal);
+        if (!ClaudeModeOn)
+        {
+            SetSpokenRetakeReview(proposal);
+            Refresh();
+        }
         return true;
     }
 
@@ -49,7 +53,7 @@ public sealed partial class EditorViewModel
         undo.Push(new(beforeState, beforeProject, true, "Cut spoken retakes"));
         OnPropertyChanged(nameof(CanUndo));
         OnPropertyChanged(nameof(UndoActionName));
-        if (!ClaudeModeOn) SetSpokenRetakeReview(proposal);
+        if (ClaudeModeOn) KeepSpokenRetakes();
     }
 
     private ProjectEdits EditsForStoryTranscript(Transcript transcript)
@@ -61,7 +65,12 @@ public sealed partial class EditorViewModel
         return edits with { CutWordIds = cuts.Order(StringComparer.Ordinal).ToArray() };
     }
 
-    internal void KeepSpokenRetakes() => SetSpokenRetakeReview(null);
+    internal void KeepSpokenRetakes()
+    {
+        if (spokenRetakeReview is null || IsReadOnly || IsLeaving) return;
+        SetSpokenRetakeReview(null);
+        Refresh();
+    }
 
     internal void UndoSpokenRetakes()
     {

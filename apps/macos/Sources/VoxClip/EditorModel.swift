@@ -821,6 +821,7 @@ struct EditorRenderSnapshot {
         self.document = document
         self.app = app
         awaitsImportedRetakes = document.importClock != nil && document.project.transcript == nil && !document.isVersion
+        spokenRetakeReview = document.isVersion ? nil : document.project.pendingSpokenRetakes
         self.exporter = exporter ?? ExportQueue(exporter: AVExporter(cleanupRegistry: app.locations.root.appendingPathComponent("Scratch", isDirectory: true)))
         mediaResolved = document.demo
         if let preview { self.preview = preview; nativePreview = preview as? PreviewPlayerController }
@@ -1033,6 +1034,7 @@ struct EditorRenderSnapshot {
         cacheLease?.release(); cacheLease = nil
     }
     func reloadFromDocument(previousProjectID: String) {
+        spokenRetakeReview = document.isVersion ? nil : project.pendingSpokenRetakes
         resetTimelineEditor()
         motionCueEditing = nil
         musicPanel.reset()
@@ -1291,6 +1293,8 @@ struct EditorRenderSnapshot {
             }
         }
         var changed = newProject
+        dropRestoredSpokenRetakeCuts(keeping: changed.edits.cutWordIds)
+        changed.pendingSpokenRetakes = spokenRetakeReview
         if !restoringSnapshot {
         #if DEBUG
         changed.modifiedAt = editTimestampForTests ?? Date()
@@ -1330,7 +1334,7 @@ struct EditorRenderSnapshot {
     func waitForPendingPreviewForAudit() async { await updateTask?.value }
     func markMediaCheckedForAudit() { mediaChecked = true }
     #endif
-    private func recordDocumentChange() {
+    func recordDocumentChange() {
         document.updateChangeCount(undoManager?.isUndoing == true ? .changeUndone : undoManager?.isRedoing == true ? .changeRedone : .changeDone)
     }
     private func onlyCaptionPositionChanged(_ candidate: Project) -> Bool {

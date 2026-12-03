@@ -16,6 +16,30 @@ public sealed record Project(string Format, int SchemaVersion, string Id, DateTi
     /// <summary>Optional persistent agent thread; only written in schema v8.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AgentThread? AgentThread { get; init; }
+    /// <summary>The unreviewed spoken retake cuts, if any.</summary>
+    [JsonIgnore]
+    public SpokenRetakeReceipt? PendingSpokenRetakes
+    {
+        get
+        {
+            if (Extensions?.TryGetValue("voxclip.spoken-retakes", out var value) != true) return null;
+            try
+            {
+                var receipt = value.Deserialize(ProjectJsonContext.Default.SpokenRetakeReceipt);
+                return receipt is { CommandCount: > 0, CutWordIds: not null } && receipt.CutWordIds.All(id => id is not null) ? receipt : null;
+            }
+            catch (JsonException) { return null; }
+        }
+        init
+        {
+            const string key = "voxclip.spoken-retakes";
+            if (value is null && Extensions?.ContainsKey(key) != true) return;
+            var extensions = new Dictionary<string, JsonElement>(Extensions ?? new Dictionary<string, JsonElement>(), StringComparer.Ordinal);
+            if (value is null) extensions.Remove(key);
+            else extensions[key] = JsonSerializer.SerializeToElement(value, ProjectJsonContext.Default.SpokenRetakeReceipt);
+            Extensions = extensions.Count == 0 ? null : extensions;
+        }
+    }
     /// <summary>Optional project title, absent rather than null; project schema.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Title { get; init; }
@@ -189,6 +213,11 @@ public sealed record ProjectExport(ExportAspect Aspect, ExportQuality Quality, b
 
 /// <summary>Share text keyed by full or an existing clip id; project schema $defs/share and editing §10.</summary>
 public sealed record ProjectShare(IReadOnlyDictionary<string, string> Captions);
+
+/// <summary>Restores Keep/Undo without detecting spoken commands again.</summary>
+/// <param name="CommandCount">The number of detected commands.</param>
+/// <param name="CutWordIds">The word cuts still eligible for review Undo.</param>
+public sealed record SpokenRetakeReceipt(int CommandCount, IReadOnlyList<string> CutWordIds);
 
 /// <summary>Cached clip-finding runs; editing §10.6.</summary>
 public sealed record ProjectAi(IReadOnlyList<AiResult> Results);

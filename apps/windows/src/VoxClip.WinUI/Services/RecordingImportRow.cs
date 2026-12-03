@@ -26,7 +26,7 @@ internal static class RecordingImportRow
             if (proposal.CutWordIds.Count > 0)
             {
                 retakes = proposal;
-                project = project with { Edits = project.Edits with
+                project = project with { PendingSpokenRetakes = new(proposal.CommandCount, proposal.CutWordIds.Order(StringComparer.Ordinal).ToArray()), Edits = project.Edits with
                 {
                     CutWordIds = transcript.Words.Select(word => word.Id).Where(proposal.CutWordIds.Contains).ToArray()
                 } };

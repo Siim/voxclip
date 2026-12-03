@@ -331,7 +331,8 @@ private actor CardPreviewTranscriber: Transcriber {
         let replacement = try nativeDocument(at: replacedURL)
         try #require(await replacementShell.replaceProject(with: replacement))
         await replacementShell.started?.value
-        #expect(replacementShell.editor?.spokenRetakeReview == nil && replacement.undoManager?.canUndo == false)
+        #expect(replacementShell.editor?.spokenRetakeReview?.commandCount == (mode == .pick ? 1 : nil))
+        #expect(replacement.undoManager?.canUndo == false)
         replacementShell.editor?.close()
         try original.write(to: replacedURL, options: .atomic)
         for (url, count) in [(combinedURL, 2), (rowURL, 1), (replacedURL, 1)] {
@@ -371,7 +372,15 @@ private actor CardPreviewTranscriber: Transcriber {
             let reopened = try VoxClipDocument(data: data)
             reopened.fileURL = url
             await shell.attachForTesting(reopened)
-            #expect(shell.editor?.spokenRetakeReview == nil && reopened.undoManager?.canUndo == false)
+            #expect(shell.editor?.spokenRetakeReview?.commandCount == (mode == .pick ? count : nil))
+            #expect(reopened.undoManager?.canUndo == false)
+            if mode == .pick {
+                let reopenedEditor = try #require(shell.editor)
+                #expect(reopenedEditor.spokenRetakeUndoReason == nil)
+                reopenedEditor.undoSpokenRetakes()
+                #expect(reopenedEditor.project.edits.cutWordIds.isEmpty)
+                #expect(reopenedEditor.project.pendingSpokenRetakes == nil)
+            }
             shell.editor?.close()
         }
     }

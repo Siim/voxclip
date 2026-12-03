@@ -9,8 +9,8 @@ extension EditorModel {
         guard !proposal.cutWordIds.isEmpty else { return }
         onImportedRetakes?(proposal)
         next.edits.cutWordIds = cutWordIds.union(proposal.cutWordIds).sorted()
-        replace(next, name: "Cut spoken retakes")
         if !claudeModeOn { spokenRetakeReview = proposal }
+        replace(next, name: "Cut spoken retakes")
     }
 
     func restoreImportedRetakes(_ proposal: SpokenEditCommands.Proposal) {
@@ -22,7 +22,6 @@ extension EditorModel {
         undoManager.beginUndoGrouping()
         registerUndo(EditorUndoSnapshot(project: normalized, history: nil), name: "Cut spoken retakes")
         undoManager.endUndoGrouping()
-        if !claudeModeOn { spokenRetakeReview = proposal }
     }
 
     var spokenRetakeUndoReason: String? {
@@ -39,14 +38,21 @@ extension EditorModel {
         spokenRetakeReview = .init(commandCount: review.commandCount, cutWordIds: remaining)
     }
 
-    func keepSpokenRetakes() { spokenRetakeReview = nil }
+    func keepSpokenRetakes() {
+        guard spokenRetakeReview != nil, capabilities.writable else { return }
+        spokenRetakeReview = nil
+        var next = project
+        next.pendingSpokenRetakes = nil
+        document.replaceProject(next)
+        if let onCardProjectChange { onCardProjectChange(next) } else { recordDocumentChange() }
+    }
 
     func undoSpokenRetakes() {
         guard let review = spokenRetakeReview, spokenRetakeUndoReason == nil else { return }
         var next = project
         next.edits.cutWordIds.removeAll { review.cutWordIds.contains($0) }
         replace(next, name: "Undo spoken retake cuts")
-        spokenRetakeReview = nil
+        keepSpokenRetakes()
     }
 }
 

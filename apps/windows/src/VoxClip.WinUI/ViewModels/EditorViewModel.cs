@@ -149,6 +149,8 @@ public sealed partial class EditorViewModel : ObservableObject
         Func<EditState, EditSummary>? summarize = null, Func<DateTimeOffset>? now = null, bool newVideoImport = false)
     {
         this.project = project;
+        if (project.PendingSpokenRetakes is { } receipt)
+            spokenRetakeReview = (receipt.CommandCount, receipt.CutWordIds.ToHashSet(StringComparer.Ordinal));
         awaitsImportedRetakes = newVideoImport;
         savedProject = project;
         savedJson = DirtyIdentity(project);
@@ -989,6 +991,13 @@ public sealed partial class EditorViewModel : ObservableObject
     {
         if (spokenRetakeReview is { } review && state is { } current)
             review.CutWordIds.RemoveWhere(id => !current.CutWordIds.Contains(id));
+        if (spokenRetakeReview is { } pending)
+        {
+            if (project.PendingSpokenRetakes is not { } receipt || receipt.CommandCount != pending.CommandCount ||
+                !pending.CutWordIds.SetEquals(receipt.CutWordIds))
+                project = project with { PendingSpokenRetakes = new(pending.CommandCount, pending.CutWordIds.Order(StringComparer.Ordinal).ToArray()) };
+        }
+        else if (project.PendingSpokenRetakes is not null) project = project with { PendingSpokenRetakes = null };
         // Another scope, or another transcript, leaves the exact range behind (issue #41).
         if (exactRange is not null && (state is null || state.ActiveClipId != exactRangeScope)) DropExactRange();
         RefreshClipParts();
