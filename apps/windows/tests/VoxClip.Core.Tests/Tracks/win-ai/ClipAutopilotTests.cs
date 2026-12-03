@@ -206,7 +206,7 @@ public sealed class ClipAutopilotTests
 
     [Theory]
     [InlineData("Add a number graphic (counter) whenever a part's key claim is a number")]
-    [InlineData("Until face-safe placement is available, use a top title for numbers instead of a counter.")]
+    [InlineData("Leave template.position empty for face-safe placement")]
     [InlineData("Add a title over the hook that carries the challenge or stakes in at most 6 words.")]
     [InlineData("Use at most one title per 15 s.")]
     [InlineData("Never stack a title with a counter at the same time.")]
@@ -216,10 +216,20 @@ public sealed class ClipAutopilotTests
     }
 
     [Fact]
+    public void PlannerUsesFaceSafeCountersInsteadOfTopTitlesForNumbers()
+    {
+        var prompt = ClipAutopilotPrompt.Load(Root);
+        Assert.DoesNotContain("use a top title for numbers", prompt.System, StringComparison.Ordinal);
+        var template = prompt.Schema["properties"]!["effects"]!["items"]!["properties"]!["template"]!;
+        Assert.Equal(["", "top", "center", "bottom"], template["properties"]?["position"]?["enum"]?.AsArray()
+            .Select(value => value!.GetValue<string>()).ToArray() ?? []);
+    }
+
+    [Fact]
     public void PromptFileFillsItsLimitsAndEveryFixturePinsIt()
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
-        Assert.Equal(17, prompt.PromptVersion);
+        Assert.Equal(18, prompt.PromptVersion);
         foreach (var system in new[] { prompt.System, prompt.MomentsSystem })
         {
             Assert.DoesNotContain("{", system, StringComparison.Ordinal);
@@ -897,7 +907,7 @@ public sealed class ClipAutopilotTests
         var stub = Stub("not json", Sendable(Reply("overlaps")).ToJsonString());
         var result = await Service().PlanAsync(new(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture", ct: TestContext.Current.CancellationToken);
         Assert.Equal((1, 2), (result.Plan!.Rewrites.Count, result.Plan.Cuts.Count));
-        Assert.Equal((17, 64), (result.PromptVersion, result.PromptSha256.Length));
+        Assert.Equal((18, 64), (result.PromptVersion, result.PromptSha256.Length));
         Assert.Equal(2, stub.Requests.Count);
         Assert.All(stub.Requests, request => Assert.Equal((Effort.XHigh, LlmFeature.ClipAutopilot), (request.Effort!.Value, request.Feature)));
         Assert.Contains("Your previous reply was not valid JSON", stub.Requests[1].Instruction, StringComparison.Ordinal);
@@ -974,14 +984,19 @@ public sealed class ClipAutopilotTests
             const string pacingRule = "\n- For a story or showreel, the app tightens pauses of 0.4 s or longer inside each part, keeping 0.12 s. Honor the creator’s pause edits. Estimate the expected edited length from the kept words and the Pace line after tightening, not the recorded span.";
             var sourcePrompt = File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
             var graphics = JsonNode.Parse(sourcePrompt)!["sections"]!["graphics"]!.GetValue<string>();
+            const string placementRule = "Leave template.position empty for face-safe placement of counters, kinetic captions and logo stings, or set it to top, center or bottom to override. Leave it empty for titleCard. With any other effect use empty name, text and position and zero from/to.";
+            const string legacyTemplateRule = "With any other effect use empty name and text and zero from/to.";
             const string hookLimit = "hook: the on-screen text for the first 2 seconds, at most ";
             var version12 = string.Join('\n', sourcePrompt.Split('\n').Where(line =>
                 !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)
                 && !line.StartsWith("    \"graphics\":", StringComparison.Ordinal) && line != "      \"graphics\","))
-                .Replace("\"promptVersion\": 17", "\"promptVersion\": 12", StringComparison.Ordinal)
+                .Replace("\"promptVersion\": 18", "\"promptVersion\": 12", StringComparison.Ordinal)
                 .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal)
                 .Replace(storyFirstRules.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
-                .Replace(pacingRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal);
+                .Replace(pacingRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
+                .Replace(placementRule, legacyTemplateRule, StringComparison.Ordinal)
+                .Replace("[\"name\", \"text\", \"from\", \"to\", \"position\"]", "[\"name\", \"text\", \"from\", \"to\"]", StringComparison.Ordinal)
+                .Replace(",\n              \"position\": {\"type\": \"string\", \"enum\": [\"\", \"top\", \"center\", \"bottom\"]}", "", StringComparison.Ordinal);
             File.WriteAllText(path, version12);
             Assert.Equal("e4389159e11d5b47d5d3dd553dea12bc85637f8a493248d904641c89ec3b8ab3", ClipAutopilotPrompt.Load(temporary.FullName).Sha256);
             var catalog = AiTestSupport.Catalog();
@@ -997,9 +1012,17 @@ public sealed class ClipAutopilotTests
                 var after = current.Request(input, ConnectorId.ClaudeCode);
                 var legacySystem = after.System.Replace(storyFirstRules, "", StringComparison.Ordinal).Replace(pacingRule, "", StringComparison.Ordinal)
                     .Replace(graphics + "\n\n", "", StringComparison.Ordinal)
+                    .Replace(placementRule, legacyTemplateRule, StringComparison.Ordinal)
                     .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal);
+                var legacySchema = after.Schema.DeepClone().AsObject();
+                if (legacySchema["properties"]?["effects"]?["items"]?["properties"]?["template"] is { } template)
+                {
+                    template["properties"]!.AsObject().Remove("position");
+                    var required = template["required"]!.AsArray();
+                    required.Remove(required.Single(key => key!.GetValue<string>() == "position"));
+                }
                 Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(old.Request(input, ConnectorId.ClaudeCode)),
-                    JsonSerializer.SerializeToUtf8Bytes(after with { System = legacySystem }));
+                    JsonSerializer.SerializeToUtf8Bytes(after with { System = legacySystem, Schema = legacySchema }));
             }
         }
         finally { temporary.Delete(recursive: true); }

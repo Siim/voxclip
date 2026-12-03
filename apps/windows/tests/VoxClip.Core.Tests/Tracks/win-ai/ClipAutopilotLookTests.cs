@@ -30,7 +30,7 @@ public sealed class ClipAutopilotLookTests
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
         var library = ClipLookLibrary.Load(Root);
-        Assert.Equal(17, prompt.PromptVersion);
+        Assert.Equal(18, prompt.PromptVersion);
         Assert.Equal(library.Visible.Select(look => look.Id), prompt.Looks);
         var document = JsonNode.Parse(File.ReadAllText(Path.Combine(Root, ClipAutopilotPrompt.Path)))!.AsObject();
         Assert.Equal(3, document["schemaVersion"]!.GetValue<int>());

@@ -30,7 +30,7 @@ import Testing
         let shared = try ClipAutopilotTests.shared()
         let prompt = try ClipAutopilotPrompt(shared: shared)
         let library = try ClipLookLibrary.load(shared: shared)
-        #expect(prompt.promptVersion == 17)
+        #expect(prompt.promptVersion == 18)
         #expect(prompt.looks.map(\.rawValue) == library.visible.map(\.id))
         let document = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data(ClipAutopilotPrompt.path))
         #expect(document[ai: "schemaVersion"].aiInt == 3)
