@@ -816,6 +816,18 @@ public sealed class MakeItPostableTests
     }
 
     [Fact]
+    public void ClipBarReviewRevealsAndFocusesTheExistingPostableJob()
+    {
+        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");
+        var page = File.ReadAllText(Path.Combine(app, "Pages", "EditorPage.MakeIt.cs"));
+        var column = File.ReadAllText(Path.Combine(app, "Controls", "RightColumn.cs"));
+        Assert.Contains("ShowMakeItPanel(reveal: true)", page);
+        Assert.Contains("RightColumn.RevealJob(ViewModel, makeItPanel)", page);
+        Assert.Contains("ReferenceEquals(host.job, panel) && host.Select(panel.JobLabel)", column);
+        Assert.Contains("panel.FocusTarget.Focus(FocusState.Programmatic)", column);
+    }
+
+    [Fact]
     public void TheClipRowsMenuBarAndPaletteOfferMakeItPostable()
     {
         var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");

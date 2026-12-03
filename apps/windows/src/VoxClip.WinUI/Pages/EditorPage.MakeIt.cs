@@ -125,7 +125,12 @@ public sealed partial class EditorPage
     private void OpenMakeItFromClipBar()
     {
         if (ViewModel.State?.ActiveClipId is not { } active) return;
-        if (ViewModel.MakeIt.Run(active) is { Running: false }) { ViewModel.MakeIt.ShownClipId = active; ShowMakeItPanel(); return; }
+        if (ViewModel.MakeIt.Run(active) is { Running: false })
+        {
+            ViewModel.MakeIt.ShownClipId = active;
+            ShowMakeItPanel(reveal: true);
+            return;
+        }
         MakeItPostable(active);
     }
 
@@ -140,15 +145,23 @@ public sealed partial class EditorPage
     /// <summary>"✦ Make top 3 postable" under Suggested.</summary>
     internal bool MakeTopPostable() => ShellReady && ViewModel.MakeTopPostable();
 
-    private void ShowMakeItPanel()
+    private void ShowMakeItPanel(bool reveal = false)
     {
-        if (makeItPanel is not null) return;
-        var panel = new MakeItPanel(ViewModel);
-        panel.Dismissed += (_, _) => { if (ReferenceEquals(makeItPanel, panel)) makeItPanel = null; };
-        if (!Controls.RightColumn.TryShow(ViewModel, panel)) return;
-        makeItPanel = panel;
+        if (makeItPanel is null)
+        {
+            var panel = new MakeItPanel(ViewModel);
+            panel.Dismissed += (_, _) => { if (ReferenceEquals(makeItPanel, panel)) makeItPanel = null; };
+            if (!Controls.RightColumn.TryShow(ViewModel, panel)) return;
+            makeItPanel = panel;
+        }
+        else if (!reveal) return;
         SetViewerVisible(true);
         SizeStage();
+        if (reveal)
+        {
+            makeItPanel.RefreshReview();
+            Controls.RightColumn.RevealJob(ViewModel, makeItPanel);
+        }
     }
 
     private async Task PlayMakeItAsync(double time)

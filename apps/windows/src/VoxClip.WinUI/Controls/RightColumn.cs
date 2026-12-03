@@ -179,6 +179,12 @@ internal sealed class RightColumn : Grid
         return true;
     }
 
+    internal static void RevealJob(EditorViewModel editor, InlineEditorJob panel)
+    {
+        if (hosts.TryGetValue(editor, out var host) && ReferenceEquals(host.job, panel) && host.Select(panel.JobLabel))
+            panel.FocusTarget.Focus(FocusState.Programmatic);
+    }
+
     private void JobDismissed(object? sender, EventArgs args)
     {
         if (sender is not InlineEditorJob previous) return;
