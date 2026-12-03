@@ -418,6 +418,34 @@ public sealed class RewritePanelTests
     }
 
     [Fact]
+    public async Task UndoOfTextFixesReopensTheEarlierReviewAfterLeavingNewWordsOut()
+    {
+        using var draft = new DraftFixture("WORD10 word11 hit word13 word14");
+        draft.Editor.SetCutEdgePaidRoot(draft.Root);
+        using var session = draft.Open(draft.MakeClip());
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        session.StopWordingFit();
+        Assert.True(session.ApplyTextFixesOnly());
+        Assert.True(session.IsOpen);
+        Assert.Equal(0, session.TextFixCount);
+        session.AskToLeaveNewWords();
+        Assert.True(session.ConfirmLeaveNewWords());
+        RewriteSession? reopened = null;
+        draft.Editor.RewriteRestoredByUndo += restored => reopened = restored;
+
+        draft.Editor.Undo();
+
+        using var restored = Assert.IsType<RewriteSession>(reopened);
+        Assert.Equal("word10", draft.Editor.DisplayText(draft.Editor.Words[10]));
+        Assert.Equal(1, restored.TextFixCount);
+        Assert.Contains("hit", restored.NewWords);
+        Assert.Null(restored.LeaveNewWordsChoice);
+        draft.Editor.Redo();
+        Assert.False(restored.IsOpen);
+        Assert.Single(draft.Editor.UnappliedRewrites);
+    }
+
+    [Fact]
     public void UndoOfWholeClipUseRestoresThePaidReview()
     {
         var fixture = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Shared, "fixtures", "voice-lab", "whole-clip-revoice-project.voxclip")));

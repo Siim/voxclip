@@ -7,16 +7,23 @@ namespace VoxClip.App.ViewModels;
 internal sealed partial class RewriteSession
 {
     internal sealed class Finish(SavedRewriteProposalStore? drafts, SavedRewriteProposal? review,
-        string? clip, string scope, Func<RewriteSession?> reopen)
+        string? clip, string scope, Func<RewriteSession?> reopen, bool isFinished)
     {
         private WeakReference<RewriteSession>? reopened;
         private SavedRewriteProposal? postFinishDraft;
 
-        internal void RememberPostFinishDraft(Project project) =>
+        internal void Complete(Project project)
+        {
+            isFinished = true;
+            RememberPostFinishDraft(project);
+        }
+
+        private void RememberPostFinishDraft(Project project) =>
             postFinishDraft = drafts?.Load(project, DateTimeOffset.UtcNow);
 
         internal void Restore(EditorViewModel editor)
         {
+            if (!isFinished) return;
             reopened = null;
             if (review is not null && drafts is not null)
             {
@@ -39,6 +46,7 @@ internal sealed partial class RewriteSession
 
         internal void Reapply(EditorViewModel editor)
         {
+            if (!isFinished) return;
             if (reopened?.TryGetTarget(out var session) == true && session.IsOpen)
             {
                 session.suppressProposalWrite = true;
@@ -64,7 +72,7 @@ internal sealed partial class RewriteSession
         }
     }
 
-    private Finish? CaptureFinish(Action<RewriteSession>? restoreWholeClip = null)
+    private Finish? CaptureFinish(Action<RewriteSession>? restoreWholeClip = null, bool isFinished = true)
     {
         var saved = takePlanReview is { Diff.Hunks.Count: > 0 } review ? CaptureReview(review) : null;
         if (saved is null && restoreWholeClip is null) return null;
@@ -96,6 +104,6 @@ internal sealed partial class RewriteSession
             session.Changed += session.SaveOnChanged;
             restoreWholeClip?.Invoke(session);
             return session;
-        });
+        }, isFinished);
     }
 }

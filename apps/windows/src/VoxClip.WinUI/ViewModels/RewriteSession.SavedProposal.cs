@@ -30,7 +30,7 @@ internal sealed partial class RewriteSession
     private bool HasSessionTakes => generationWindows.Any(window => window.HasPaidTakes);
 
     private sealed record TextFixApplication(Project BeforeProject, SavedRewriteProposal Before, SavedRewriteProposal After,
-        int Count, int Revision, bool Applied);
+        int Count, int Revision, bool Applied, Finish? Finish);
     private TextFixApplication? textFixApplication;
     private bool applyingMixedTextFixes;
 
@@ -54,6 +54,7 @@ internal sealed partial class RewriteSession
     private bool ApplyMixedTextFixes(RewriteReview review, SavedRewritePhraseWording[] typedWording, bool announce = true)
     {
         var beforeProject = Project;
+        var finish = CaptureFinish(isFinished: false);
         var count = TextFixCount;
         var id = draftId ?? Guid.NewGuid();
         var before = new SavedRewriteProposal(DraftInputs(beforeProject), answeredInstruction ?? Instruction, SavedChanges(review),
@@ -63,7 +64,7 @@ internal sealed partial class RewriteSession
         applyingMixedTextFixes = true;
         try
         {
-            if (!Editor.ApplyBatch(LocalOperations())) return false;
+            if (!Editor.ApplyRewriteFinish(finish, () => Editor.ApplyBatch(LocalOperations()))) return false;
             if (RebaseRemainingVoiceDraft(Editor.Project, remaining, typedWording, id) is not { } after || !RestoreMixedDraft(Editor.Project, after))
             {
                 Editor.Undo();
@@ -71,7 +72,7 @@ internal sealed partial class RewriteSession
                 Changed?.Invoke(this, EventArgs.Empty);
                 return false;
             }
-            textFixApplication = new(beforeProject, before, after, count, ProposalRevision, Applied: true);
+            textFixApplication = new(beforeProject, before, after, count, ProposalRevision, Applied: true, finish);
             Changed?.Invoke(this, EventArgs.Empty);
             if (announce && TextFixesHeadline is { } headline) Editor.Announce(headline);
             return true;
