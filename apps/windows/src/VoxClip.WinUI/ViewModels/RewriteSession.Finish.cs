@@ -31,11 +31,12 @@ internal sealed partial class RewriteSession
             else RememberPostFinishDraft(project, review);
         }
 
-        internal void RetainTakes(RewriteSession session)
+        internal void RetainTakes(RewriteSession session, IReadOnlyList<RewriteGeneration> unusedWindows)
         {
             retainedTakes = session;
             retainedSelections = session.generationWindows.Select(window => (window, window.ReviewedSelection)).ToArray();
             session.SuspendTakeReview();
+            foreach (var window in unusedWindows) window.ReleaseJournalClaims();
         }
 
         internal void ReleaseTakes()

@@ -12,6 +12,9 @@ using VoxClip.Core.Services.VoiceLab;
 using VoxClip.Core.Tests.Tracks.WinUi;
 using Xunit;
 #if DEBUG || VOXCLIP_REWRITE_FIXTURE_RUNNER
+using System.Buffers.Binary;
+using System.Net.Http.Json;
+using VoxClip.Core.Services.Speech;
 using VoxClip.Media.Audio;
 using VoxClip.Media.VoiceLab;
 #endif
@@ -275,6 +278,25 @@ public sealed class IntegratedRewriteTests
     }
 
     [Fact]
+    public async Task BringBackQuotesOnlyWordChecksForThePaidTakeStillInUndoHistory()
+    {
+        await using var test = new Harness(scriptedProposal: true, paidRecovery: true);
+        await test.LeavePaidRemainderAsync();
+        Assert.True(test.Editor.CanUndo);
+        Assert.True(test.Editor.BringBackRewrite(Assert.Single(test.Editor.UnappliedRewrites)));
+        using var reopened = test.OpenSavedProposal();
+        test.ConfigureGeneration(reopened);
+
+        await reopened.DiscoverWindowsAsync();
+
+        var window = Assert.Single(reopened.GenerationWindows);
+        Assert.True(window.Quote is not null, window.Problem);
+        var quote = window.Quote;
+        Assert.Contains(quote.Takes, take => take.AdoptedAsset is not null &&
+            take.PricedActions.SequenceEqual([take.Qa]));
+    }
+
+    [Fact]
     public async Task UndoPartialUseReplacesAnUnchangedRemainderWithTheOriginalTakeReview()
     {
         await using var test = new Harness(scriptedProposal: true, takeState: "length-changed");
@@ -436,12 +458,13 @@ public sealed class IntegratedRewriteTests
         private readonly RewriteConnector? connector;
         internal EditorViewModel Editor { get; }
         internal RewriteSession Session { get; }
+        internal PaidTakeFixture? PaidFixture { get; }
         internal List<DebugRewriteTakeRunner> Runners { get; } = [];
         internal int ProposalCalls => ((RewritePanelTests.RecordingConnector)connector!.Connector).Requests.Count;
         /// <param name="unusable">Phrases whose take the recipe refuses at Use (Mac S-render-recipe): publishing it throws.</param>
         /// <param name="blocked">Phrases the use-time guard refuses before anything is sent (ADR-R40).</param>
         internal Harness(string scope = "passage", Func<int, bool>? unusable = null, Func<int, bool>? blocked = null, bool scriptedProposal = false,
-            string takeState = "three-ready")
+            string takeState = "three-ready", bool paidRecovery = false)
         {
             var fixture = HomeViewModelTests.Fixture("clip-from-long-take.voxclip");
             var words = Enumerable.Range(0, 100).Select(index => new TimedWord("w" + index, "word" + index, WordKind.Word,
@@ -469,6 +492,7 @@ public sealed class IntegratedRewriteTests
                 Session.ConfigureSavedProposal(root);
             }
             else Session.Edit(wording);
+            if (paidRecovery) PaidFixture = new(root, Editor.Project.Id);
             ConfigureGeneration(Session, takeState, blocked, unusable);
         }
 
@@ -477,6 +501,8 @@ public sealed class IntegratedRewriteTests
         {
             session.ConfigureGenerationFactory(index =>
             {
+                if (PaidFixture is { } paid && (ReferenceEquals(Session, session) ? index == 1 : index == 0))
+                    return paid.CreateGeneration(session);
                 var runner = new DebugRewriteTakeRunner(Path.Combine(SharedResources.ResolveRoot(), "fixtures/voice-lab/take-run-cases.json"),
                     storage: new(Editor.Project.Id, Path.Combine(root, "paid"), Path.Combine(root, "scratch"))) { State = blocked?.Invoke(index) == true ? "blocked" : takeState };
                 Runners.Add(runner);
@@ -511,11 +537,130 @@ public sealed class IntegratedRewriteTests
             Session.MarkBatchEstimateShown(batch);
             Assert.True(Session.CanGenerateAll);
         }
+        internal async Task LeavePaidRemainderAsync()
+        {
+            Assert.True(await RewriteAutoFixTests.ProposeAsync(Session), Session.Problem);
+            await Session.DiscoverWindowsAsync();
+            foreach (var window in Session.GenerationWindows)
+            {
+                var quote = Assert.IsType<VoiceLabTakeRunQuote>(window.Quote);
+                window.MarkEstimateShown(quote);
+                await window.GenerateAsync((_, _) => Task.FromResult(true), quote, autoplay: false);
+                Assert.True(window.Rows.Any(row => row.Selectable), window.Problem);
+            }
+            Assert.True(Session.KeepOriginal(1));
+            Assert.True(await Session.ApplyTakeAsync());
+        }
         public async ValueTask DisposeAsync()
         {
             Session.Dispose(); await Session.GenerationCleanup;
             foreach (var runner in Runners) runner.Dispose();
+            PaidFixture?.Dispose();
             if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
+
+    private sealed class PaidTakeFixture : IDisposable
+    {
+        private readonly VoiceConsentStore store;
+        private readonly VoiceConsentRecord consent;
+        private readonly ElevenLabsVoiceLab client;
+        private readonly VoiceLabTakeStorage storage;
+        private readonly VoiceLabTakeInput input;
+        internal string RecordId => consent.RecordId;
+
+        internal PaidTakeFixture(string root, string projectId)
+        {
+            var data = new DataLocations(root, Path.Combine(root, "settings.json"), Path.Combine(root, "Models"),
+                Path.Combine(root, "Cache"), Path.Combine(root, "Autosave"), Path.Combine(root, "Secrets"), Path.Combine(root, "Logs"));
+            store = new(data);
+            var fixture = Path.Combine(SharedResources.ResolveRoot(), "fixtures/voice-lab/consent-record.json");
+            var record = JsonSerializer.Deserialize(File.ReadAllText(fixture), VoiceConsentJson.Default.VoiceConsentRecord)!;
+            var samples = Samples(24000, 8);
+            var statement = VoiceTrainingAudio.Wav(Samples(48000, 6));
+            consent = record with { RecordId = Guid.NewGuid().ToString("D"),
+                Speaker = record.Speaker with { Embedding = VoiceConsentRecord.EncodeEmbedding([1f, 0f]) },
+                Statement = record.Statement! with { AudioSha256 = VoiceConsentStore.Hash(statement) } };
+            store.SaveStatement(statement, RecordId);
+            store.Save(consent);
+            client = ElevenLabsVoiceLab.ForTesting(new FixtureKeys(), new TakeRemote(consent.VoiceId), ElevenLabsRegion.Default);
+            storage = new(projectId, root, Path.Combine(root, "recovery-scratch"));
+            var window = new VoiceLabWindow("old", "old", [], [], 2, 6, 48000, 144000,
+                new(VoiceLabSeamKind.Hard, 2, 48000, 288), new(VoiceLabSeamKind.Hard, 6, 144000, 288));
+            input = new("better", VoiceLabWordingFit.ModelId, RecordId, "en", 7, "synthetic-source", samples, 24000,
+                [Word("before", 0, 1.9), Word("old", 2.1, 5.9), Word("after", 6.1, 6.5)], new HashSet<string>(), window,
+                null, null, false, true, HardJoinSmoothing: false);
+        }
+
+        internal RewriteGeneration CreateGeneration(RewriteSession session)
+        {
+            var checks = new VoiceLabTakeRunChecks(_ => { }, (record, _, quote, binding, model, _) =>
+                Task.FromResult(new OwnVoicePolicy(record.RecordId, record.VoiceId, true, true, true, true, true)
+                {
+                    DispatchPermit = new(store, record.RecordId, quote.Review.RequestId, () => store.ValidateUse(record), binding),
+                    ValidateDispatch = _ => Task.CompletedTask, ModelRevision = model
+                }), (_, _, _) => Task.FromResult(new float[48000]), (_, _) => Task.FromResult(new[] { 1f, 0f }));
+            var runner = new VoiceLabTakeRun(client, store, storage, new(), _ => Task.FromResult(true), checks);
+            runner.PaidAudioSaved = (request, record, usd) => { session.PaidTakeSaved(request, record, usd); return Task.CompletedTask; };
+            var generation = new RewriteGeneration(runner, async token =>
+                {
+                    var models = await client.DiscoverModelsAsync(token);
+                    await client.DiscoverVoicesAsync(token);
+                    return new([new(RecordId, "Fixture voice")], models);
+                }, (_, _, _, _) => Task.FromResult<VoiceLabTakeInput?>(input), _ => Task.FromResult(true),
+                _ => Task.FromResult<decimal?>(null), () => session.GenerationIsCurrent);
+            var audition = new VoiceLabAudition(() => new SilentEndpoint(), _ => Task.CompletedTask);
+            _ = generation.ConfigureTakesAsync(new(audition, runner.Scratch, runner.RejectAsync,
+                (_, _, _) => throw new InvalidOperationException("The remainder must not be published.")));
+            return generation;
+        }
+
+        private static TimedWord Word(string text, double start, double end) =>
+            new(text, text, WordKind.Word, start, end, null, null, 1, "one", TimingSource.Native);
+
+        private static float[] Samples(int rate, int seconds) => Enumerable.Range(0, rate * seconds)
+            .Select(index => (float)(0.1 * Math.Sin(2 * Math.PI * 100 * index / rate))).ToArray();
+
+        public void Dispose() => client.Dispose();
+
+        private sealed class FixtureKeys : IKeyProvider
+        {
+            public Task<string?> GetKeyAsync(string account, CancellationToken ct) => Task.FromResult<string?>("fixture-key");
+        }
+
+        private sealed class TakeRemote(string voice) : HttpMessageHandler
+        {
+            protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+            {
+                const double duration = 4;
+                var path = request.RequestUri!.AbsolutePath;
+                object body = path switch
+                {
+                    "/v1/models" => new[] { new { model_id = VoiceLabWordingFit.ModelId, name = "Fixture", can_do_text_to_speech = true,
+                        languages = new[] { new { language_id = "en" } }, model_rates = new { character_cost_multiplier = 1 } } },
+                    "/v2/voices" => new { voices = new[] { new { voice_id = voice, name = "Fixture", category = "cloned", is_owner = true } }, has_more = false },
+                    "/v1/speech-to-text" => new { language_code = "eng", words = new[] { new { type = "word", text = "better", start = 0.65, end = 3.8 } } },
+                    "/v1/text-to-dialogue/with-timestamps" => Speech(),
+                    _ => throw new InvalidOperationException($"Unexpected request: {path}")
+                };
+                return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = JsonContent.Create(body) });
+
+                object Speech()
+                {
+                    var samples = Samples(24000, (int)duration);
+                    var pcm = new byte[samples.Length * 2];
+                    for (var index = 0; index < samples.Length; index++)
+                        BinaryPrimitives.WriteInt16LittleEndian(pcm.AsSpan(index * 2), (short)(samples[index] * short.MaxValue));
+                    var text = "better";
+                    return new { audio_base64 = Convert.ToBase64String(pcm), alignment = new
+                    {
+                        characters = text.Select(character => character.ToString()).ToArray(),
+                        character_start_times_seconds = Enumerable.Range(0, text.Length).Select(index => 0.1 + index * 0.6).ToArray(),
+                        character_end_times_seconds = Enumerable.Range(0, text.Length).Select(index => 0.7 + index * 0.6).ToArray()
+                    }, voice_segments = new[] { new { voice_id = voice, dialogue_input_index = 0, character_start_index = 0,
+                        character_end_index = text.Length, start_time_seconds = 0, end_time_seconds = duration } } };
+                }
+            }
         }
     }
 

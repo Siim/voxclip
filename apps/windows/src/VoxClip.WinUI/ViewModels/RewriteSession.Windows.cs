@@ -542,7 +542,7 @@ internal sealed partial class RewriteSession
                 if (paidFinish is not null)
                 {
                     ForgetSavedProposal(forgetDraft: false);
-                    paidFinish.RetainTakes(this);
+                    paidFinish.RetainTakes(this, unusedWindows);
                 }
                 return true;
             }
