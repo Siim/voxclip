@@ -38,9 +38,13 @@ internal static class TranscriptParagraphPresentation
             pieces.Add(new(TranscriptPieceKind.Source, presented.Text + " ", index, presented.LastSourceIndex, outside,
                 !outside && (cut || changes && !bridge), presented.AiModified, change, [word.Id], [], EditingAlgorithms.IsFillerText(presented.Text), part?.Number ?? 0));
             if (!outside) AddInsertions(index, false);
-            if (!outside && showPauses && (part is null || presented.LastSourceIndex < part.Last) && pauses.TryGetValue(presented.LastSourceIndex, out var pause))
-                pieces.Add(new(TranscriptPieceKind.Pause, TranscriptWordDecoration.VisiblePause(pause.Label), index,
-                    presented.LastSourceIndex, Removed: cutPauses.Contains(pause.Id), PauseIds: [pause.Id], Part: part?.Number ?? 0));
+            if (!outside && (part is null || presented.LastSourceIndex < part.Last) && pauses.TryGetValue(presented.LastSourceIndex, out var pause))
+            {
+                var pauseCut = cutPauses.Contains(pause.Id);
+                if (showPauses || pauseCut)
+                    pieces.Add(new(TranscriptPieceKind.Pause, TranscriptWordDecoration.VisiblePause(pause.Label), index,
+                        presented.LastSourceIndex, Removed: pauseCut, PauseIds: [pause.Id], Part: part?.Number ?? 0));
+            }
 
             void AddInsertions(int sourceIndex, bool before)
             {
