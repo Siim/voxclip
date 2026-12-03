@@ -2178,6 +2178,8 @@ A suggestion is kept first, in the same undo step as everything the run applies.
 
 **Pacing.** Claude mode and Make it postable tighten pauses of 0.4 s or longer within each story or showreel part to 0.12 s, leaving single stretches and the creator’s pause edits alone. Turning a story or showreel into one stretch disables its pacing cuts. A pause restored in the full take or a single stretch stays restored when a story or showreel uses it. The Pace line and duration checks count restored pauses at their full length. One Undo reverts the plan and its pacing cuts together.
 
+The active story or showreel shows its paced pauses inline, even below the project’s pause threshold. Restore an individual pause from its transcript marker.
+
 **Stop** ends at the next safe point and keeps what is done. ⌘Z during a run stops it too.
 
 **Undo.** The whole run, the keep included, is **one undo step** named "Make it postable". Each decision also has its own Undo in the review, which takes back only that one as its own step: cuts restore, the clip and title go back, captions return to before, the look or the speed goes back to the clip's before the run (the other clip controls stay), the zoom and post text go, the hook's title card goes (the post text keeps the hook), the music goes back to the previous track, and a voiced rewrite's segment is turned off, its paid take kept. **Undo All** takes back every decision still applied as one step.

@@ -12,7 +12,7 @@ extension EditorModel {
     /// comma that came with a filler.
     func foldItems(_ ids: [String]) -> [FoldItem] {
         ids.compactMap { id in
-            if let pause = pauseIndex[id] { return .pause(pause.duration) }
+            if let pause = transcriptPauseIndex[id] { return .pause(pause.duration) }
             guard let position = index(id) else { return nil }
             return .word(DisplayPunctuation.withoutComma(text(words[position])))
         }
@@ -33,7 +33,7 @@ extension EditorModel {
     func expandFold(_ ids: [String]) {
         guard !ids.isEmpty else { return }
         selectedWordIDs = Set(ids.filter { wordIndex[$0] != nil })
-        selectedPauseIDs = Set(ids.filter { pauseIndex[$0] != nil })
+        selectedPauseIDs = Set(ids.filter { transcriptPauseIndex[$0] != nil })
     }
     /// The popover's Restore: the fold's words and pauses come back as one undo step.
     func restoreFold(_ ids: [String]) {
@@ -49,9 +49,9 @@ extension EditorModel {
     /// over it. Outside the open clip there are no folds to open.
     var openFoldEnds: [String] {
         selectionEnds.filter { id in
-            guard cutWordIDs.contains(id) || cutPauseIDs.contains(id) else { return false }
+            guard cutWordIDs.contains(id) || transcriptCutPauseIDs.contains(id) else { return false }
             guard let scope = scopeBounds else { return true }
-            return (wordIndex[id] ?? pauseIndex[id]?.afterIndex).map(scope.contains) ?? false
+            return (wordIndex[id] ?? transcriptPauseIndex[id]?.afterIndex).map(scope.contains) ?? false
         }
     }
 }

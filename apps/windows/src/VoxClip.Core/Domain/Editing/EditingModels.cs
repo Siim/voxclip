@@ -66,6 +66,19 @@ public sealed record EditState(TranscriptModel Transcript, IReadOnlyList<Pause> 
     IReadOnlyDictionary<string, string> Corrections, IReadOnlyList<ClipRange> Clips, string? ActiveClipId)
 {
     internal IReadOnlySet<string> KeptPauseIds { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>Inline markers and effective cut IDs for the open transcript.</summary>
+    public (IReadOnlyList<Pause> Pauses, IReadOnlySet<string> CutIds) TranscriptPauseMarkers()
+    {
+        var clip = Clips.FirstOrDefault(clip => clip.Id == ActiveClipId);
+        if (clip?.Parts is not { Count: > 1 } || clip.PacingPauseCuts is not { Count: > 0 } pacing ||
+            clip.PlayPartIndices(Transcript.Words) is not { } parts) return (Pauses, CutPauseIds);
+        var paced = StoryClips.PacingPauses(Transcript.Words, ProjectClock).Where(pause =>
+            pacing.ContainsKey(pause.Id) && parts.Any(part => pause.AfterIndex >= part.Start && pause.AfterIndex < part.End)).ToArray();
+        var detected = Pauses.Select(pause => pause.Id).ToHashSet(StringComparer.Ordinal);
+        var cuts = paced.Where(pause => pacing[pause.Id] && !KeptPauseIds.Contains(pause.Id)).Select(pause => pause.Id);
+        return (Pauses.Concat(paced.Where(pause => !detected.Contains(pause.Id))).ToArray(), CutPauseIds.Concat(cuts).ToHashSet(StringComparer.Ordinal));
+    }
     /// <summary>Present when the editor snapshot uses the joined recording clock.</summary>
     [JsonIgnore] public ProjectClock? ProjectClock { get; internal init; }
     /// <summary>Stored cut edges (editing §5.10): later word id to that recording's local seconds; the planner reads them.</summary>

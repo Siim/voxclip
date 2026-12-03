@@ -261,6 +261,9 @@ internal static class EditingSession
                 }
                 else if (!cut && clipIndex < 0 && cutPauses.Contains(id)) keptPauses.Add(id);
                 if (pauseIds.Contains(id)) Set(cutPauses, id, cut);
+                else if (cut && clipIndex >= 0 && clips[clipIndex].PacingPauseCuts is { } pacing &&
+                    pacing.TryGetValue(id, out var paced) && !paced)
+                    clips[clipIndex] = clips[clipIndex] with { PacingPauseCuts = new Dictionary<string, bool>(pacing, StringComparer.Ordinal) { [id] = true } };
                 else if (!pauseOnly && wordIds.Contains(id)) Set(cutWords, id, cut);
             }
         }

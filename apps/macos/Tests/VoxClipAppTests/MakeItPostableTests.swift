@@ -271,6 +271,12 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(fixture.editor.undoSteps == steps + 1)
         fixture.undo.undo()
         #expect(fixture.editor.project.edits == before)
+        fixture.undo.redo()
+        let shortPause = try #require(fixture.editor.transcriptPauseByAfterIndex[1])
+        #expect(fixture.editor.transcriptCutPauseIDs.contains(shortPause.id))
+        step(fixture.undo) { fixture.editor.apply(.toggle(id: shortPause.id), name: "Restore pause") }
+        #expect(fixture.editor.transcriptPauseByAfterIndex[1]?.id == shortPause.id)
+        #expect(!fixture.editor.transcriptCutPauseIDs.contains(shortPause.id))
     }
 
     @Test func theWholeRunIsOneUndoStepAndEachDecisionUndoesOnItsOwn() async throws {

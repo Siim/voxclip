@@ -212,6 +212,12 @@ public sealed class MakeItPostableTests
         editor.Undo();
         Assert.False(editor.CanUndo);
         Assert.Equal(before, editor.Project.Edits);
+        editor.Redo();
+        var shortPause = Assert.Single(editor.TranscriptPauseMarkers.Pauses, pause => pause.AfterIndex == 1);
+        Assert.Contains(shortPause.Id, editor.TranscriptPauseMarkers.CutIds);
+        editor.Apply(new EditOperation.Toggle(shortPause.Id));
+        Assert.Contains(editor.TranscriptPauseMarkers.Pauses, pause => pause.Id == shortPause.Id);
+        Assert.DoesNotContain(shortPause.Id, editor.TranscriptPauseMarkers.CutIds);
     }
 
     [Fact]

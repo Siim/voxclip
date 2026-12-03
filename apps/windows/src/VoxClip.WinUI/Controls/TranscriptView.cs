@@ -319,7 +319,7 @@ public sealed partial class TranscriptView : UserControl
         var after = model.Clips.Any(clip => model.Index(clip.Clip.StartWordId) <= model.SelectionEnd + 1 && model.Index(clip.Clip.EndWordId) > model.SelectionEnd);
         if (SelectionBarLayout.Below(top, bottom, ActualHeight, before, after) is not { } below) return;
         var cut = model.Words.Skip(model.SelectionStart).Take(model.SelectionEnd - model.SelectionStart + 1).Any(word => model.State!.CutWordIds.Contains(word.Id))
-            || model.State!.Pauses.Any(pause => pause.AfterIndex >= model.SelectionStart && pause.AfterIndex < model.SelectionEnd && model.State.CutPauseIds.Contains(pause.Id));
+            || pausesByIndex.Values.Any(pause => pause.AfterIndex >= model.SelectionStart && pause.AfterIndex < model.SelectionEnd && transcriptCutPauseIds.Contains(pause.Id));
         selectionFlyout.AddRecordingPart = () => model.AddSelectionAsPart();
         selectionFlyout.Show(new(first.X, top, Math.Max(1, first.Width), bottom - top), below, keyboard, !model.IsReadOnly && !model.Busy,
             cut, RewriteRequested is not null, CanRewrite,
@@ -373,7 +373,9 @@ public sealed partial class TranscriptView : UserControl
             presentationState = state;
             presentationProject = model.Project;
             pendingWords = AgentProposalChange.Words(model.Project);
-            pausesByIndex = state.Pauses.ToDictionary(pause => pause.AfterIndex);
+            var markers = model.TranscriptPauseMarkers;
+            pausesByIndex = markers.Pauses.ToDictionary(pause => pause.AfterIndex);
+            transcriptCutPauseIds = markers.CutIds;
             CloseInlineEditor(false);
             if (proposalSession is { IsOpen: false } || !ReferenceEquals(proposalProject, model.Project)) DetachProposal();
             RebuildRealized();

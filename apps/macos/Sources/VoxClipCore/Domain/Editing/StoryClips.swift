@@ -7,6 +7,19 @@ extension ClipRange {
     }
 }
 
+extension EditState {
+    public func transcriptPauseMarkers() -> (pauses: [Pause], cutIDs: Set<String>) {
+        guard let clip = activeClip, clip.playParts.count > 1, let pacing = clip.pacingPauseCuts, !pacing.isEmpty,
+              let parts = clip.playPartIndices(in: transcript.words) else { return (pauses, cutPauseIds) }
+        let paced = StoryClips.pacingPauses(transcript.words, clock: projectClock).filter { pause in
+            pacing[pause.id] != nil && parts.contains { $0.contains(pause.afterIndex) && pause.afterIndex < $0.upperBound }
+        }
+        let detected = Set(pauses.map(\.id))
+        let cuts = paced.filter { pacing[$0.id] == true && !keptPauseIds.contains($0.id) }.map(\.id)
+        return (pauses + paced.filter { !detected.contains($0.id) }, cutPauseIds.union(cuts))
+    }
+}
+
 enum StoryClips {
     static let pacingThreshold = 0.4
     static let pacingKeepSeconds = 0.12

@@ -72,6 +72,8 @@ func reduceEditingState(_ state: EditState, command: EditCommand, aiResults: [Pr
         }
         if pauseIDs.contains(id) {
             if cut { result.cutPauseIds.insert(id) } else { result.cutPauseIds.remove(id) }
+        } else if cut, let index = activeStoryIndex, result.clips[index].pacingPauseCuts?[id] == false {
+            result.clips[index].pacingPauseCuts?[id] = true
         } else if wordIDs.contains(id) {
             if cut { result.cutWordIds.insert(id) } else { result.cutWordIds.remove(id) }
         }
