@@ -7439,6 +7439,22 @@ member VoxClip.Core.Domain.Editing.EditOperation+ReplaceTranscript :: method pub
 member VoxClip.Core.Domain.Editing.EditOperation+ReplaceTranscript :: method public op_Equality(VoxClip.Core.Domain.Editing.EditOperation+ReplaceTranscript,VoxClip.Core.Domain.Editing.EditOperation+ReplaceTranscript)
 member VoxClip.Core.Domain.Editing.EditOperation+ReplaceTranscript :: method public op_Inequality(VoxClip.Core.Domain.Editing.EditOperation+ReplaceTranscript,VoxClip.Core.Domain.Editing.EditOperation+ReplaceTranscript)
 member VoxClip.Core.Domain.Editing.EditOperation+ReplaceTranscript :: method public set_Transcript(VoxClip.Core.Domain.Transcript.Transcript)
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method private .ctor(VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts)
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method protected PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method protected get_EqualityContract()
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method public .ctor(string,System.Collections.Generic.IReadOnlyDictionary`2<string,System.ValueTuple`2<System.Nullable`1<bool>,System.Nullable`1<bool>>>)
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method public Deconstruct(string&,System.Collections.Generic.IReadOnlyDictionary`2<string,System.ValueTuple`2<System.Nullable`1<bool>,System.Nullable`1<bool>>>&)
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method public Equals(VoxClip.Core.Domain.Editing.EditOperation)
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method public Equals(VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts)
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method public ToString()
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method public get_Changes()
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method public get_Id()
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method public op_Equality(VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts,VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts)
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method public op_Inequality(VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts,VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts)
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method public set_Changes(System.Collections.Generic.IReadOnlyDictionary`2<string,System.ValueTuple`2<System.Nullable`1<bool>,System.Nullable`1<bool>>>)
+member VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts :: method public set_Id(string)
 member VoxClip.Core.Domain.Editing.EditOperation+RestoreCuts :: method private .ctor(VoxClip.Core.Domain.Editing.EditOperation+RestoreCuts)
 member VoxClip.Core.Domain.Editing.EditOperation+RestoreCuts :: method protected PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.EditOperation+RestoreCuts :: method protected get_EqualityContract()
@@ -7738,6 +7754,7 @@ member VoxClip.Core.Domain.Editing.EditState :: method public Equals(VoxClip.Cor
 member VoxClip.Core.Domain.Editing.EditState :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.EditState :: method public GetHashCode()
 member VoxClip.Core.Domain.Editing.EditState :: method public ToString()
+member VoxClip.Core.Domain.Editing.EditState :: method public TranscriptPauseMarkers()
 member VoxClip.Core.Domain.Editing.EditState :: method public get_ActiveClipId()
 member VoxClip.Core.Domain.Editing.EditState :: method public get_Clips()
 member VoxClip.Core.Domain.Editing.EditState :: method public get_Corrections()
@@ -23705,6 +23722,7 @@ type VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart
 type VoxClip.Core.Domain.Editing.EditOperation+RemoveClip
 type VoxClip.Core.Domain.Editing.EditOperation+RenameClip
 type VoxClip.Core.Domain.Editing.EditOperation+ReplaceTranscript
+type VoxClip.Core.Domain.Editing.EditOperation+RestoreClipPacingPauseCuts
 type VoxClip.Core.Domain.Editing.EditOperation+RestoreCuts
 type VoxClip.Core.Domain.Editing.EditOperation+RestoreSelection
 type VoxClip.Core.Domain.Editing.EditOperation+SetActiveClip
