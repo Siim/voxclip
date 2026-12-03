@@ -618,6 +618,7 @@ Until 2026-11-21 a Rewrite's proposal, and a whole clip's voice, ledger and plan
    - `changes[]`, the changes as they stand after the wording fit: each one's `hunk` (`kind`, `sourceWordIds`, `newTokens`, `correctedTexts`, `absorbedItemIds`, `bridgeWordIds`, `sourceStartIndex`, `sourceEndIndex`, `anchorSeconds?`, `audioTags`), `insertionAfterItemID?`, `checkThis`, `lines`, `reasons` and `state` (`pending`, `kept` or `excluded`, its inclusion as the creator left it);
    - `kept`, the ordinals the wording fit kept as recorded, and `pricedAnyway`, the ordinals priced anyway;
    - `voiceRecordID?`, the voice chosen;
+   - `partialUseRemainingPhrases?`, the number of phrases left in the saved draft after a partial Use on Mac;
    - `patchTakes`, `patchUSD` and `patchRequests`: the patch's paid takes, what they cost, and their journal `requestID`s;
    - `wholeClip?`: `script` and `baseScript` (`sentences[{tokens, sourceWordIds, start, end}]`); `voices[{key {script, recordId, model}, usd}]` and `lipsyncs[{key {voice, retime, model}, usd}]`, what each paid voice and lip sync cost; `billed`, fal.ai's charges for failed lip-sync attempts by request; `parts` and `partRequests`, the voice's part count and the journal request of each part's paid take in part order (`""` for a part with none), so each part can be priced on its own (item 9);
    - `savedAt`.

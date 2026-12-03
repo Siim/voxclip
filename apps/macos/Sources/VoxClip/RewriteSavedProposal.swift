@@ -91,6 +91,7 @@ struct RewriteSavedProposal: Codable, Equatable {
     var patchRequests: [String]
     var wholeClip: WholeClip?
     var savedAt: Date
+    var partialUseRemainingPhrases: Int? = nil
 }
 
 extension RewriteSavedProposal.Change {
@@ -121,6 +122,11 @@ extension RewriteSavedProposal.Change {
 /// moment it exists (0600 in a 0700 folder), written atomically and fsynced. The Voice Lab's asset retention reads only
 /// audio and video files there, so it never takes one. A launch sweeps the records 60 days unused (`sweepStale`).
 enum RewriteSavedProposalStore {
+    struct DraftNotice: Equatable {
+        let scope: String
+        let partialUseRemainingPhrases: Int?
+    }
+
     static let folderName = "rewrite"
     private static let draftSuffix = ".draft"
 
@@ -130,7 +136,7 @@ enum RewriteSavedProposalStore {
             .appendingPathComponent(VoiceLabFingerprint.bytes(Data(scope.utf8)) + (draft ? draftSuffix : ".json"))
     }
 
-    static func draftScopes(paidRoot: URL, projectId: String) -> [String] {
+    static func draftNotices(paidRoot: URL, projectId: String) -> [DraftNotice] {
         guard let folder = url(paidRoot: paidRoot, projectId: projectId, scope: "full", draft: true)?.deletingLastPathComponent(),
               let files = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey],
                                                                       options: [.skipsHiddenFiles]) else { return [] }
@@ -140,8 +146,8 @@ enum RewriteSavedProposalStore {
                   let saved = load(file), saved.projectId == projectId, !saved.changes.isEmpty || saved.wholeClip != nil,
                   url(paidRoot: paidRoot, projectId: projectId, scope: saved.scope, draft: true)?.lastPathComponent == file.lastPathComponent
             else { return nil }
-            return saved.scope
-        }.sorted()
+            return DraftNotice(scope: saved.scope, partialUseRemainingPhrases: saved.partialUseRemainingPhrases)
+        }.sorted { $0.scope < $1.scope }
     }
 
     static func forgetDraft(paidRoot: URL, projectId: String, scope: String) {
@@ -265,9 +271,10 @@ extension RewriteSession {
 
     @discardableResult func persistDraft(_ found: [RewriteChange], proposal: TranscriptProposal? = nil,
                                          in finishedProject: Project? = nil, omitting applied: Set<Int> = [],
-                                         retaining takes: [VoiceLabTakeRow] = []) -> RewriteSavedProposal? {
+                                         retaining takes: [VoiceLabTakeRow] = [], partialUseRemainingPhrases: Int? = nil) -> RewriteSavedProposal? {
         guard let url = draftProposalURL,
               var record = draftSnapshot(found, proposal: proposal, in: finishedProject, omitting: applied) else { return nil }
+        if let partialUseRemainingPhrases { record.partialUseRemainingPhrases = partialUseRemainingPhrases }
         if !takes.isEmpty {
             record.patchRequests = Set(takes.compactMap { $0.receipt?.requestID.uuidString.lowercased() }).sorted()
             record.patchTakes = record.patchRequests.count
@@ -304,7 +311,8 @@ extension RewriteSession {
             instruction: draftInstruction ?? restoredProposal?.instruction ?? instruction,
             changes: remaining.map { .init(found[$0], state: states[$0 + 1] ?? .pending) },
             kept: remap(wordingFit.kept), pricedAnyway: remap(pricedAnyway), voiceRecordID: nil,
-            patchTakes: 0, patchUSD: 0, patchRequests: [], wholeClip: nil, savedAt: Date())
+            patchTakes: 0, patchUSD: 0, patchRequests: [], wholeClip: nil, savedAt: Date(),
+            partialUseRemainingPhrases: draftPartialUseRemainingPhrases)
     }
 
     func finishProposalSnapshot() -> RewriteSavedProposal? {
@@ -317,6 +325,7 @@ extension RewriteSession {
                                               projectId: project.id, scope: savedProposalScope)
         setAsideDraft = nil
         draftProposalData = nil
+        draftPartialUseRemainingPhrases = nil
     }
 
     func forgetMatchingDraft() {
@@ -456,7 +465,8 @@ extension RewriteSession {
         return RewriteSavedProposal(projectId: project.id, scope: savedProposalScope, inputs: inputs, instruction: restoredProposal?.instruction ?? instruction,
             changes: changes.enumerated().map { .init($0.element, state: states[$0.offset + 1] ?? .pending) },
             kept: wordingFit.kept.sorted(), pricedAnyway: pricedAnyway.sorted(), voiceRecordID: generation?.selectedVoiceID ?? restoredProposal?.voiceRecordID,
-            patchTakes: patchTakes, patchUSD: patchUSD, patchRequests: patchRequests, wholeClip: whole, savedAt: Date(timeIntervalSince1970: 0))
+            patchTakes: patchTakes, patchUSD: patchUSD, patchRequests: patchRequests, wholeClip: whole, savedAt: Date(timeIntervalSince1970: 0),
+            partialUseRemainingPhrases: draftPartialUseRemainingPhrases)
     }
 
     /// The paid work is gone from this Rewrite (used, discarded on the user's word, or replaced by a new run): its record

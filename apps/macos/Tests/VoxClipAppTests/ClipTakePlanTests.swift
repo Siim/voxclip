@@ -2512,20 +2512,25 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         return session
     }
 
-    @Test func partialUseClosesAndBringsBackTheRemainingPaidPhrase() async throws {
-        let fixture = try await fixture(indices: [3, 10]); defer { try? FileManager.default.removeItem(at: fixture.root) }
+    @Test(arguments: [1, 2]) func partialUseClosesAndBringsBackTheRemainingPaidPhrases(remaining: Int) async throws {
+        let fixture = try await fixture(indices: remaining == 1 ? [3, 10] : [3, 10, 17])
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
         let script = draftScript()
         let scope = RewriteScope.clip("c1")
         let (editor, session) = try await productionSession(fixture, scope: scope, script: script) { project in
             project.edits.clips = [ClipRange(id: "c1", startWordId: "w0", endWordId: "w19")]
             project.transcript?.words[3].text = "third"
             project.transcript?.words[10].text = "tenth"
+            if remaining == 2 { project.transcript?.words[17].text = "seventeenth" }
         }
         defer { editor.close() }
         let plan = try await makeTakes(session)
-        try #require(plan.phrases.count == 2)
-        let receipt = try #require(plan.phrases[1].takes.first?.row.receipt)
-        plan.leaveOut(phrase: plan.phrases[1].id)
+        try #require(plan.phrases.count == remaining + 1)
+        let unused = Array(plan.phrases.dropFirst())
+        let requests = try unused.map { phrase in
+            try #require(phrase.takes.first?.row.receipt).requestID.uuidString.lowercased()
+        }.sorted()
+        for phrase in unused { plan.leaveOut(phrase: phrase.id) }
         _ = plan.chooseVideo(.source, phrase: plan.phrases[0].id)
         session.showProposal()
         let use = try #require(session.task.footer.primary)
@@ -2535,15 +2540,18 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
 
         #expect(editor.openRewrite == nil && editor.project.voiceLab.segments.count == 1)
         let notice = try #require(editor.unappliedRewriteNotices.first)
-        #expect(notice.text == "Claude's rewrite of clip 1 wasn't applied.")
+        #expect(notice.text == (remaining == 1 ? "1 phrase of Claude's rewrite of clip 1 wasn't applied."
+            : "2 phrases of Claude's rewrite of clip 1 weren't applied."))
+        #expect(editor.announcements.contains(remaining == 1 ? "Used 1. Bring back the other phrase from the transcript."
+            : "Used 1. Bring back the other 2 from the transcript."))
         let sends = await script.requests.count
         let providerRequests = ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa, $0.gets] }
         notice.bringBack.perform()
         await editor.rewriteOpenTask?.value
         let reopened = try #require(editor.openRewrite)
-        #expect(reopened.changes.map(\.hunk.newTokens) == [["fresh"]])
-        #expect(reopened.restoredProposal?.patchRequests == [receipt.requestID.uuidString.lowercased()])
-        #expect(reopened.restoredPendingTakes == 1)
+        #expect(reopened.changes.map(\.hunk.newTokens) == (remaining == 1 ? [["fresh"]] : [["fresh"], ["latest"]]))
+        #expect(reopened.restoredProposal?.patchRequests == requests)
+        #expect(reopened.restoredPendingTakes == remaining)
         #expect(await script.requests.count == sends)
         #expect(ClipTakeHTTP.state.withLock { [$0.texts.count, $0.qa, $0.gets] } == providerRequests)
     }
@@ -2609,6 +2617,7 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
                     switch word {
                     case "third": "first"
                     case "tenth": "fresh"
+                    case "seventeenth": "latest"
                     default: word
                     }
                 }.joined(separator: " "), "Clarify")

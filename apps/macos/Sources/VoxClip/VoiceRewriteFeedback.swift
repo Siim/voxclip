@@ -34,7 +34,7 @@ extension EditorModel {
         return capabilities.edit && undoManager.canUndo && undoManager.undoActionName == feedback.undoName
     }
     func finishVoiceRewrite(phrases: [ClipTakePlan.Phrase], segments: [VoiceLabSegment], voice: VoiceLabVoiceReference?,
-                            spent: CostEstimate, scope: DirectorScope, cuts: Int, fixes: Int) {
+                            spent: CostEstimate, scope: DirectorScope, cuts: Int, fixes: Int, remainingPhrases: Int = 0) {
         guard !segments.isEmpty, segments.allSatisfy({ project.voiceLab.segments.contains($0) }),
               phrases.count == segments.count else { return }
         let label = scope.name.prefix(1).uppercased() + scope.name.dropFirst()
@@ -53,7 +53,12 @@ extension EditorModel {
             guard let self, projectRevision == revision else { return }
             voiceRewriteToastVisible = false
         }
-        announce(message)
+        if remainingPhrases > 0 {
+            let other = remainingPhrases == 1 ? "phrase" : String(remainingPhrases)
+            announce("Used \(segments.count). Bring back the other \(other) from the transcript.")
+        } else {
+            announce(message)
+        }
     }
     @discardableResult func undoVoiceRewrite() -> Bool {
         guard canUndoVoiceRewrite else { return false }

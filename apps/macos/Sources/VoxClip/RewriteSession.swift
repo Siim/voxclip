@@ -292,6 +292,7 @@ struct RewriteChange: Equatable, Sendable {
     @ObservationIgnored var restoringDraftScope: String?
     @ObservationIgnored private weak var wholeFinishUndo: RewriteFinishUndo?
     @ObservationIgnored var draftInstruction: String?
+    @ObservationIgnored var draftPartialUseRemainingPhrases: Int?
     /// The transcript proposal this session made from the reply (`EditorModel.proposal`), which its change list reviews.
     @ObservationIgnored private(set) var proposalID: UUID?
     /// Each change's parts as the reply made them; a change whose parts differ was edited in the popover.
@@ -585,6 +586,7 @@ struct RewriteChange: Equatable, Sendable {
             }) else { return false }
             guard acceptReply(expected: expected) else { return false }
             draftInstruction = nil
+            draftPartialUseRemainingPhrases = nil
             if !current {
                 guard case .success = checked.review, !checked.changes.isEmpty else { return false }
                 setAsideDraft = persistDraft(checked.changes)
@@ -785,6 +787,7 @@ struct RewriteChange: Equatable, Sendable {
         // proposal asked: the proposal and its paid work come back first, and a line says the instruction waits.
         let waiting = Self.waitingInstruction(instruction, saved: saved.instruction, defaultInstruction: editor.defaultRewriteItem?.instruction)
         if waiting == nil { instruction = saved.instruction }
+        draftPartialUseRemainingPhrases = saved.partialUseRemainingPhrases
         if paid {
             restoredProposal = saved
             if let draft = RewriteSavedProposalStore.load(draftProposalURL),
@@ -1349,9 +1352,13 @@ struct RewriteChange: Equatable, Sendable {
                 let cuts = pendingFree.filter { $0.kind == .cut }.count
                 let fixes = pendingFree.filter { $0.kind == .fix }.count
                 let used = takePlan.phrases.filter { $0.selected?.row.selectable == true }
-                let usedOrdinals = Set(takePlan.phrases.filter { made.phraseIDs.contains($0.id) }.flatMap(\.indices)
-                    .compactMap { takePlanOrdinals.indices.contains($0) ? takePlanOrdinals[$0] : nil })
-                let unusedTakes = takePlan.phrases.filter { !made.phraseIDs.contains($0.id) }.flatMap { phrase in
+                let usedPhraseIDs = Set(made.phraseIDs)
+                func ordinals(for indices: [Int]) -> [Int] {
+                    indices.compactMap { takePlanOrdinals.indices.contains($0) ? takePlanOrdinals[$0] : nil }
+                }
+                let usedOrdinals = Set(ordinals(for: takePlan.phrases.filter { usedPhraseIDs.contains($0.id) }.flatMap(\.indices)))
+                let unused = takePlan.phrases.filter { !usedPhraseIDs.contains($0.id) }
+                let unusedTakes = unused.flatMap { phrase in
                     phrase.takes.filter { $0.source == .clonedVoice && $0.row.receipt != nil }.map(\.row)
                 }
                 let first = (pendingFree.compactMap(\.span.first) + made.segments.compactMap(\.replace.firstWordId))
@@ -1364,25 +1371,38 @@ struct RewriteChange: Equatable, Sendable {
                 // The paid work is in the project now: closing Rewrite drops nothing paid.
                 paidWorkUsed = true
                 forgetSavedProposal()
-                editor.finishVoiceRewrite(phrases: used, segments: made.segments, voice: made.voice,
-                    spent: takePlan.spent, scope: task.words, cuts: cuts, fixes: fixes)
-                if let proposal = ownProposal, !unappliedDraftVoice(in: proposal).subtracting(usedOrdinals).isEmpty {
-                    var remaining = proposal
+                var remainingPhrases = 0
+                var remainingOrdinals = ownProposal.map { unappliedDraftVoice(in: $0).subtracting(usedOrdinals) } ?? []
+                if var remaining = ownProposal, !remainingOrdinals.isEmpty {
+                    if !usedOrdinals.isEmpty {
+                        for phrase in unused {
+                            let phraseOrdinals = ordinals(for: phrase.indices)
+                            if !remainingOrdinals.isDisjoint(with: phraseOrdinals) {
+                                remainingPhrases += 1
+                                remainingOrdinals.subtract(phraseOrdinals)
+                            }
+                        }
+                        remainingPhrases += remainingOrdinals.count
+                    }
                     for index in remaining.changes.indices where remaining.changes[index].isFree {
                         if remaining.changes[index].state == .pending { remaining.changes[index].state = .kept }
                     }
-                    persistDraft(changes, proposal: remaining, in: editor.project, omitting: usedOrdinals, retaining: unusedTakes)
+                    persistDraft(changes, proposal: remaining, in: editor.project, omitting: usedOrdinals, retaining: unusedTakes,
+                        partialUseRemainingPhrases: remainingPhrases > 0 ? remainingPhrases : nil)
                 } else {
                     forgetDraft()
                 }
+                editor.finishVoiceRewrite(phrases: used, segments: made.segments, voice: made.voice,
+                    spent: takePlan.spent, scope: task.words, cuts: cuts, fixes: fixes, remainingPhrases: remainingPhrases)
                 finish?.captureFinishedDraft(from: self)
                 skipDraftOnClose = true
                 if finish != nil {
-                    takePlan.releaseUnusedJournalClaims(usedPhraseIDs: Set(made.phraseIDs))
+                    takePlan.releaseUnusedJournalClaims(usedPhraseIDs: usedPhraseIDs)
                     editor.suspendFinishedReview(self)
                     focusTranscript(in: editor.window)
                 } else { editor.closeRewrite() }
                 if let first { editor.select(first) }
+                if remainingPhrases > 0 { editor.announcedRewriteDraftScopes.insert(savedProposalScope) }
                 return true
             } catch {
                 // MVP32 Clip 7: this failure wrote nothing to the log, so its case could not be read afterwards.

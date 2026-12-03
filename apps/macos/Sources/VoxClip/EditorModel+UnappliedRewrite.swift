@@ -19,9 +19,17 @@ extension EditorModel {
     var unappliedRewriteNotices: [UnappliedRewriteNotice] {
         let openKey = openRewrite.flatMap { $0.isOpen ? $0.restoringDraftScope ?? $0.savedProposalScope : nil }
         let projectID = project.id
-        return savedRewriteDraftScopes.compactMap { key in
+        return savedRewriteDrafts.compactMap { draft in
+            let key = draft.scope
             guard key != openKey, let (scope, tabClipID, label) = unappliedRewriteScope(key) else { return nil }
-            return UnappliedRewriteNotice(id: key, scope: scope, tabClipID: tabClipID, text: "Claude's rewrite of \(label) wasn't applied.",
+            let rewrite = "Claude's rewrite of \(label)"
+            let text: String
+            switch draft.partialUseRemainingPhrases {
+            case 1: text = "1 phrase of \(rewrite) wasn't applied."
+            case let count? where count > 1: text = "\(count) phrases of \(rewrite) weren't applied."
+            default: text = "\(rewrite) wasn't applied."
+            }
+            return UnappliedRewriteNotice(id: key, scope: scope, tabClipID: tabClipID, text: text,
                 bringBack: PanelAction(id: "bringBack", title: "Bring back") { [weak self] in
                     guard let self, project.id == projectID, unappliedRewriteNotices.contains(where: { $0.id == key }),
                           capabilities.edit, setScope(tabClipID) else { return }
@@ -67,9 +75,9 @@ extension EditorModel {
     var rewritePaidRoot: URL { app.locations.root.appendingPathComponent("VoiceLab", isDirectory: true) }
 
     func refreshSavedRewriteDrafts() {
-        let keys = RewriteSavedProposalStore.draftScopes(paidRoot: rewritePaidRoot, projectId: project.id)
-        if savedRewriteDraftScopes != keys { savedRewriteDraftScopes = keys }
-        announcedRewriteDraftScopes.formIntersection(keys)
+        let drafts = RewriteSavedProposalStore.draftNotices(paidRoot: rewritePaidRoot, projectId: project.id)
+        if savedRewriteDrafts != drafts { savedRewriteDrafts = drafts }
+        announcedRewriteDraftScopes.formIntersection(drafts.map(\.scope))
         if let openRewrite, openRewrite.isOpen { announcedRewriteDraftScopes.remove(openRewrite.restoringDraftScope ?? openRewrite.savedProposalScope) }
     }
 
