@@ -74,10 +74,7 @@ internal sealed class MakeItSeriesMusic
     internal static string? Mood(ClipAutopilotPlan plan) => plan.PickedMusic is { } pick ? Key(pick.Mood) : null;
     internal void Collect(IEnumerable<ClipAutopilotPlan?> plans) => moods = plans.Select(plan => plan is null ? null : Mood(plan)).OfType<string>().ToHashSet(StringComparer.Ordinal);
     internal bool CanGenerate(string mood) => moods.Contains(mood) && !Attempted.Contains(mood);
-    internal void Remember(ProjectMusic track, string mood)
-    {
-        if (moods.Contains(mood)) Beds.TryAdd(mood, track);
-    }
+    internal void Remember(ProjectMusic track, string mood) => Beds.TryAdd(mood, track);
 }
 
 internal sealed class MakeItSeriesLookHistory

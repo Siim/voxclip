@@ -706,7 +706,8 @@ public sealed class MakeItPostableTests
     [InlineData("same", 1)]
     [InlineData("two", 2)]
     [InlineData("saved", 0)]
-    public async Task SeriesSharesGeneratedMusicByMood(string scenario, int expected)
+    [InlineData("free", 1)]
+    public async Task SeriesSharesMusicByMood(string scenario, int expected)
     {
         var editor = RewriteAutoFixTests.Editor();
         var starts = new[] { 0, 20, 40 };
@@ -728,6 +729,8 @@ public sealed class MakeItPostableTests
             {
                 Prompt = "Instrumental piano", Estimate = new("elevenlabs", "musicCompose", 10, "second", 0.10m, null, "catalog")
             };
+            if (scenario == "free") piano = new("piano", MusicSource.Library, "Calm piano", MusicLicense.Cc0, "mp3")
+            { SourceUrl = "https://example.com/piano" };
             var drums = piano with { Id = "drums", Title = "Light drums" };
             var fetched = new List<string>();
             editor.Music.Services = new(
@@ -762,7 +765,7 @@ public sealed class MakeItPostableTests
                 }
             };
             editor.MakeIt.Services = stub.Services();
-            var budget = new MakeItBudget(2);
+            var budget = new MakeItBudget(scenario == "free" ? 0 : 2);
             Assert.True(editor.MakeTopPostable(3, budget));
             await editor.MakeIt.WaitForSeriesAsync();
 
@@ -773,7 +776,7 @@ public sealed class MakeItPostableTests
                 Assert.Contains("0.15", description);
             }
             Assert.Equal(expected, fetched.Count);
-            Assert.Equal(expected / 10m, budget.Spent);
+            Assert.Equal(scenario == "free" ? 0 : expected / 10m, budget.Spent);
             var beds = editor.MakeIt.Series.Select(id => Assert.Single(editor.Project.Music, track => track.ClipId == id)).ToArray();
             Assert.Equal(beds[0].Asset.Sha256, beds[1].Asset.Sha256);
             Assert.Equal(scenario == "two", beds[0].Asset.Sha256 != beds[2].Asset.Sha256);

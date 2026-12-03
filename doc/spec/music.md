@@ -139,6 +139,7 @@ the source's key or price note; otherwise it explains why generation wasn't atte
 
 On both platforms, each series clip plan can pick a saved track or a generated track indexed in `Music/<projectId>/` by ID, mood and duration; a short bed loops with the existing crossfade instead of costing another generation.
 Stories and showreels use a continuous bed for both saved and new tracks, even when planned on their own.
+Free-only series reuse a successful pick as soon as it is placed; paid generation still waits for all plans.
 
 ## 4. Mix
 

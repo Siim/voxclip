@@ -1311,8 +1311,8 @@ extension ClaudeModeTests {
                           captions: MakeItPostableTestsPlan.captions, postText: "Early.", score: 9, verdict: .postFirst)
     }
 
-    @Test(arguments: ["same", "two", "saved"])
-    func seriesSharesGeneratedMusicByMood(_ scenario: String) async throws {
+    @Test(arguments: ["same", "two", "saved", "free"])
+    func seriesSharesMusicByMood(_ scenario: String) async throws {
         let fixture = try fixture()
         defer { close(fixture) }
         let editor = fixture.editor
@@ -1323,7 +1323,7 @@ extension ClaudeModeTests {
         editor.replace(project, name: "Find clips")
         fixture.undo.endUndoGrouping()
 
-        let piano = MakeItPostableTests.generated("0.10")
+        let piano = scenario == "free" ? MakeItPostableTests.library : MakeItPostableTests.generated("0.10")
         var drums = piano
         drums.title = "Light drums"
         drums.id = "eleven-drums"
@@ -1343,9 +1343,9 @@ extension ClaudeModeTests {
         editor.musicPanel.services = MusicPanelServices(suggest: { brief, _ in
             MusicSuggestionResult(candidates: [brief.mood.lowercased().contains("drums") ? drumCandidate : piano])
         }, fetch: { candidate in
-            calls.record("generate \(candidate.id)")
+            calls.record("fetch bed \(candidate.id)")
             var bytes = candidate.id == piano.id ? pianoAudio : drumAudio
-            bytes[bytes.index(before: bytes.endIndex)] = UInt8(calls.all.filter { $0.hasPrefix("generate ") }.count)
+            bytes[bytes.index(before: bytes.endIndex)] = UInt8(calls.all.filter { $0.hasPrefix("fetch bed ") }.count)
             return bytes
         }, folder: { nil })
 
@@ -1370,15 +1370,15 @@ extension ClaudeModeTests {
             for (index, plan) in plans.enumerated().reversed() { progress(.ready(clip: index, of: plans.count, plan)) }
             return ClipAutopilotSeries(plans: plans)
         }
-        let budget = MakeItBudget(cap: 2)
+        let budget = MakeItBudget(cap: scenario == "free" ? 0 : 2)
         editor.makeTopPostable(3, budget: budget)
         let task = editor.makeIt.run(for: "clip-main")?.task
         await task?.value
 
         let beds = editor.makeIt.series.compactMap { MusicProject.entry(for: $0, in: editor.project) }
         let expected = scenario == "saved" ? 0 : scenario == "two" ? 2 : 1
-        #expect(calls.all.filter { $0.hasPrefix("generate ") }.count == expected)
-        #expect(budget.spent == Decimal(expected) / 10)
+        #expect(calls.all.filter { $0.hasPrefix("fetch bed ") }.count == expected)
+        #expect(budget.spent == (scenario == "free" ? 0 : Decimal(expected) / 10))
         try #require(beds.count == 3)
         #expect(beds[0].asset.sha256 == beds[1].asset.sha256)
         #expect((beds[0].asset.sha256 != beds[2].asset.sha256) == (scenario == "two"))

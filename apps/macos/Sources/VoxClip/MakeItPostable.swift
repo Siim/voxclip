@@ -1917,7 +1917,7 @@ extension Array {
     func canGenerate(_ mood: String) -> Bool { moods.contains(mood) && !attempted.contains(mood) }
 
     func remember(_ track: ProjectMusic, mood: String) {
-        if moods.contains(mood) { beds[mood] = track }
+        if beds[mood] == nil { beds[mood] = track }
     }
 }
 
