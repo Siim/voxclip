@@ -277,7 +277,6 @@ public sealed class IntegratedRewriteTests
         await test.Session.GenerateWindowsAsync((_, _, current, _) => Task.FromResult(current()), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
         var windows = test.Session.GenerationWindows;
         Assert.True(windows[0].WaitsOnBlock);
-        var reason = Assert.IsType<string>(windows[0].Blocked);
         Assert.Equal(0, test.Runners[0].PaidRequests);
         Assert.True(test.Session.CanAcceptAll);
         var footer = test.Session.FooterStep;
@@ -289,21 +288,10 @@ public sealed class IntegratedRewriteTests
         Assert.Contains("better", segment.Text!.New);
         Assert.Equal("WORD15", test.Editor.Project.Edits.Corrections["w15"]);
         Assert.Contains("w18", test.Editor.Project.Edits.CutWordIds);
-        Assert.True(test.Session.IsOpen);
-        Assert.Equal("1 phrase voiced. 1 left: it needs a take.", test.Session.AppliedTakesHeadline);
-        Assert.Equal(reason, test.Session.RemainingTakeReason(1));
-        Assert.Contains("clearer", test.Session.NewWords);
-        Assert.DoesNotContain("better", test.Session.NewWords);
-        Assert.Equal(0, test.Session.TextFixCount);
-        Assert.True(test.Session.CanLeaveNewWords);
-        Assert.True(test.Session.CanUndoAppliedTakes);
-
-        RewriteSession? reopened = null;
-        test.Editor.RewriteRestoredByUndo += restored => reopened = restored;
-        test.Session.UndoAppliedTakes();
-        using var restored = Assert.IsType<RewriteSession>(reopened);
-        Assert.Empty(test.Editor.Project.VoiceLab.Segments);
-        Assert.Contains("better", restored.NewWords);
+        using var reopened = test.OpenSavedProposal();
+        Assert.Contains("clearer", reopened.NewWords);
+        Assert.DoesNotContain("better", reopened.NewWords);
+        Assert.Equal(0, reopened.TextFixCount);
     }
 
     [Fact]

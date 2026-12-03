@@ -531,9 +531,8 @@ internal sealed partial class RewriteSession : IDisposable
     }
     internal async Task<bool> ApplyTakeAsync()
     {
-        var previous = appliedTakes;
         var applied = await ApplyReviewedWindowsAsync();
-        if (applied && IsOpen && appliedTakes == previous) { ForgetSavedProposal(forgetDraft: false); Dispose(); }
+        if (applied && IsOpen) { ForgetSavedProposal(forgetDraft: false); Dispose(); }
         return applied;
     }
 

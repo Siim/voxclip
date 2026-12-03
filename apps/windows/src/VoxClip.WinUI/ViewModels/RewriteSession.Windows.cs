@@ -32,25 +32,6 @@ internal sealed partial class RewriteSession
     private RewriteHunkReview[] generatedVoiceHunks = [];
     private bool applyingBatch;
     private bool committingReviewedTakes;
-    private (int Count, int Revision, Project Before)? appliedTakes;
-    private IReadOnlyDictionary<int, string> remainingTakeReasons = new Dictionary<int, string>();
-
-    internal string? AppliedTakesHeadline => wordingInputsCurrent && appliedTakes is { } result && result.Revision == ProposalRevision
-        && PendingNewWords is { Length: > 0 } phrases
-        ? (result.Count == 1 ? "1 phrase voiced." : $"{result.Count} phrases voiced.") + " " +
-            (phrases.Length == 1 ? "1 left: it needs a take." : $"{phrases.Length} left: they need a take.")
-        : null;
-
-    internal bool CanUndoAppliedTakes => CanDiscardPaidProposal && !HoldsPaidWork && !Editor.Busy && !Editor.IsReadOnly && !Editor.IsLeaving &&
-        AppliedTakesHeadline is not null && appliedTakes is { } result && Editor.CanUndoTo(result.Before);
-
-    internal void UndoAppliedTakes()
-    {
-        if (CanUndoAppliedTakes) Editor.Undo();
-    }
-
-    internal string? RemainingTakeReason(int ordinal) => appliedTakes?.Revision == ProposalRevision
-        ? remainingTakeReasons.GetValueOrDefault(ordinal) : null;
     internal IReadOnlyList<RewriteGeneration> GenerationWindows => generationWindows;
     internal int ActiveWindow { get; private set; }
     internal bool IsGeneratingBatch { get; private set; }
@@ -543,7 +524,6 @@ internal sealed partial class RewriteSession
             if (assets.GroupBy(asset => asset.Id).Any(group => group.Distinct().Count() != 1)) return false;
             var wording = DraftOwnWords();
             var paidFinish = CaptureFinish();
-            var before = Project;
             committingReviewedTakes = true;
             bool applied;
             try
@@ -556,12 +536,6 @@ internal sealed partial class RewriteSession
             {
                 var remainder = FinishApplyingDraft(wording, finished);
                 paidFinish?.Complete(Editor.Project, remainder);
-                if (remainder is not null && ContinueAfterUsingTakes(remainder, finished, windows, prepared.Count, before))
-                {
-                    PersistSavedProposal();
-                    paidFinish?.TrackContinuation(this, remainder);
-                    return true;
-                }
                 if (paidFinish is not null)
                 {
                     ForgetSavedProposal(forgetDraft: false);
@@ -580,39 +554,6 @@ internal sealed partial class RewriteSession
             return any ? null : false;
         }
         finally { applyingBatch = false; Changed?.Invoke(this, EventArgs.Empty); }
-    }
-
-    private bool ContinueAfterUsingTakes(SavedRewriteProposal remainder, IReadOnlySet<int> finished,
-        IReadOnlyList<RewriteGeneration> windows, int count, Project before)
-    {
-        if (takePlanReview is not { } review) return false;
-        var remaining = RemainingVoiceChanges(review, finished).Select((item, index) => (item.Ordinal, Rebased: index + 1))
-            .ToDictionary(item => item.Ordinal, item => item.Rebased);
-        var reasons = new Dictionary<int, string>();
-        var blocks = new Dictionary<int, string>();
-        for (var index = 0; index < generatedVoiceHunks.Length; index++)
-        {
-            foreach (var ordinal in generatedVoiceHunks[index].Ordinals)
-            {
-                if (!remaining.TryGetValue(ordinal, out var rebased)) continue;
-                if (guardBlocked.GetValueOrDefault(ordinal) is { } block) blocks[rebased] = block;
-                if (windows[index].Blocked is { } blocked) reasons[rebased] = blocked;
-                else if (windows[index].LeftOut) reasons[rebased] = UnusableNote(rebased);
-            }
-        }
-        var total = count + (AppliedTakesHeadline is not null ? appliedTakes!.Value.Count : 0);
-        var notes = AutoFix.Notes.ToArray();
-        ForgetSavedProposal(forgetDraft: false);
-        RetireGenerationWindows();
-        guardBlocked.Clear();
-        foreach (var (ordinal, reason) in blocks) guardBlocked[ordinal] = reason;
-        if (!RestoreMixedDraft(Editor.Project, remainder)) return false;
-        suppressProposalWrite = false;
-        appliedTakes = (total, ProposalRevision, before);
-        remainingTakeReasons = reasons;
-        AutoFix.Notes.AddRange(notes);
-        if (AppliedTakesHeadline is { } headline) Editor.Announce(headline);
-        return true;
     }
 
     /// <summary>Phrase <paramref name="index"/> keeps its original audio because its take can't be made part of the video (Mac

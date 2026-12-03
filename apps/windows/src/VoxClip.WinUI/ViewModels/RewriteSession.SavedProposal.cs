@@ -296,11 +296,10 @@ internal sealed partial class RewriteSession
     private SavedRewriteProposal? FinishApplyingDraft(SavedRewritePhraseWording[] typedWording, IReadOnlySet<int>? finishedVoiceOrdinals = null)
     {
         suppressProposalWrite = true;
-        if (ProposalRevision == 0 || takePlanReview is not { } review) return null;
+        if (draftStore is not { } store || ProposalRevision == 0 || takePlanReview is not { } review) return null;
         var remaining = RemainingVoiceChanges(review, finishedVoiceOrdinals);
         if (remaining.Length == 0) { ForgetDraft(); return null; }
         if (RebaseRemainingVoiceDraft(Editor.Project, remaining, typedWording, Guid.NewGuid()) is not { } draft) return null;
-        if (draftStore is not { } store) return draft;
         try
         {
             var now = DateTimeOffset.UtcNow;
