@@ -22757,6 +22757,7 @@ member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method privat
 member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public .ctor(string,string,VoxClip.Core.Domain.VoiceLab.RewriteScope,string,bool)
 member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public DiscardWording(System.DateTimeOffset)
 member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public Inputs(VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public IsSameSnapshot(VoxClip.Core.Services.VoiceLab.SavedRewriteProposal,VoxClip.Core.Services.VoiceLab.SavedRewriteProposal)
 member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public Load(VoxClip.Core.Domain.Shared.Project,System.DateTimeOffset,bool)
 member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public PaidScopes(string,string,System.DateTimeOffset)
 member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public Remove()
