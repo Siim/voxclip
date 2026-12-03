@@ -110,7 +110,7 @@ private final class ClaudeCalls: Sendable {
 @Suite("Claude does it all", .serialized, .offlineFixtures)
 @MainActor struct ClaudeModeTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false])
-    func spokenRetakesAreOneUndoableEditOnImportOnly(_ imported: Bool) throws {
+    func spokenRetakesApplyOnImportAndReviewUndoPreservesManualRecuts(_ imported: Bool) throws {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())
         #expect(app.set(ClipsMode.key, .string(ClipsMode.pick.rawValue)))
@@ -130,9 +130,12 @@ private final class ClaudeCalls: Sendable {
         #expect(editor.undoSteps == (imported ? 2 : 1))
         #expect(editor.spokenRetakeReview?.commandCount == (imported ? 1 : nil))
         if imported {
+            editor.apply(.toggle(id: "w4"), name: "Restore word")
+            #expect(!editor.project.edits.cutWordIds.contains("w4"))
+            editor.apply(.toggle(id: "w4"), name: "Cut word")
             editor.apply(.toggle(id: "w7"), name: "Cut word")
             editor.undoSpokenRetakes()
-            #expect(editor.project.edits.cutWordIds == ["w7"])
+            #expect(editor.project.edits.cutWordIds == ["w4", "w7"])
             #expect(editor.spokenRetakeReview == nil)
             editor.replaceTranscript(transcript)
             #expect(editor.project.edits.cutWordIds.isEmpty)

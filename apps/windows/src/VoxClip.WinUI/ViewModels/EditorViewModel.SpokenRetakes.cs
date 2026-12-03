@@ -8,7 +8,7 @@ namespace VoxClip.App.ViewModels;
 public sealed partial class EditorViewModel
 {
     private bool awaitsImportedRetakes;
-    private SpokenEditCommands.Proposal? spokenRetakeReview;
+    private (int CommandCount, HashSet<string> CutWordIds)? spokenRetakeReview;
 
     public string? SpokenRetakeReviewTitle => spokenRetakeReview?.CommandCount switch
     {
@@ -71,8 +71,8 @@ public sealed partial class EditorViewModel
 
     private void SetSpokenRetakeReview(SpokenEditCommands.Proposal? proposal)
     {
-        if (ReferenceEquals(spokenRetakeReview, proposal)) return;
-        spokenRetakeReview = proposal;
+        if (spokenRetakeReview is null && proposal is null) return;
+        spokenRetakeReview = proposal is null ? null : (proposal.CommandCount, proposal.CutWordIds.ToHashSet(StringComparer.Ordinal));
         OnPropertyChanged(nameof(SpokenRetakeReviewTitle));
         OnPropertyChanged(nameof(ShowsSpokenRetakeReview));
         NotifySpokenRetakeUndo();

@@ -365,7 +365,8 @@ private actor CardPreviewTranscriber: Transcriber {
                 visible.replace(change, name: "Cut another word")
                 visible.undoSpokenRetakes()
                 document.undoManager?.endUndoGrouping()
-                #expect(visible.project.edits.cutWordIds == ["w1"])
+                #expect(Set(visible.project.edits.cutWordIds) == Set(cuts).union(["w1"]))
+                #expect(visible.spokenRetakeUndoReason == "These cuts have already been undone.")
             }
             let reopened = try VoxClipDocument(data: data)
             reopened.fileURL = url
@@ -431,11 +432,16 @@ private actor CardPreviewTranscriber: Transcriber {
             let (label, fixture, original) = take
             var transcript = original
             if withRetakes && label != "0007" {
-                let count = transcript.words.count, end = transcript.durationSeconds
+                let count = transcript.words.count, start = transcript.durationSeconds
+                let timingScale = (start - 1.1) / start
+                for index in transcript.words.indices {
+                    transcript.words[index].start *= timingScale
+                    transcript.words[index].end *= timingScale
+                }
                 transcript.words[count - 1].text.removeLast()
-                transcript.words += [TimedWord(id: "w\(count + 1)", text: "Cut", start: end, end: end + 0.2),
-                                     TimedWord(id: "w\(count + 2)", text: "this.", start: end + 0.2, end: end + 0.4)]
-                transcript.durationSeconds = end + 0.4
+                transcript.words += [TimedWord(id: "w\(count + 1)", text: "Cut", start: start, end: start + 0.2),
+                                     TimedWord(id: "w\(count + 2)", text: "this.", start: start + 0.2, end: start + 0.4)]
+                transcript.durationSeconds = start + 0.4
             }
             let url = folder.appendingPathComponent("recording-\(label).mp4")
             var media = try Data(contentsOf: shared.root.appendingPathComponent("fixtures/media/recording-\(fixture).mp4"))

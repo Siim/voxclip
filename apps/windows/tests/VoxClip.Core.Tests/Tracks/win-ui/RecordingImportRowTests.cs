@@ -168,13 +168,16 @@ public sealed class RecordingImportRowTests : IDisposable
         Assert.True(editor.Apply(new EditOperation.SetWordCuts(["word0"], true)));
         Assert.True(editor.Apply(new EditOperation.Correct("word8", "better ending.")));
         editor.UndoSpokenRetakes();
-        Assert.Equal(["word0"], editor.Project.Edits.CutWordIds);
+        string[] remaining = ["word0", .. loaded.Edits.CutWordIds];
+        Assert.Equivalent(remaining, editor.Project.Edits.CutWordIds, strict: true);
         Assert.Equal("better ending.", editor.Project.Edits.Corrections["word8"]);
+        Assert.Equal("These cuts have already been undone.", editor.SpokenRetakeUndoReason);
+        editor.KeepSpokenRetakes();
         Assert.False(editor.ShowsSpokenRetakeReview);
 
         await projects.SaveAsync(editor.Project, saved.Path, Ct);
         var reopened = new EditorViewModel((await new ProjectStore().LoadAsync(saved.Path, Ct)).Project);
-        Assert.Equal(["word0"], reopened.Project.Edits.CutWordIds);
+        Assert.Equivalent(remaining, reopened.Project.Edits.CutWordIds, strict: true);
         Assert.False(reopened.ShowsSpokenRetakeReview);
         Assert.False(reopened.CanUndo);
     }

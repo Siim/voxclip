@@ -79,7 +79,24 @@ public sealed class SpokenRetakeReviewTests
     }
 
     [Fact]
-    public void GlobalUndoLeavesTheReviewVisibleButDisablesItsUndoUntilRedone()
+    public void ReviewUndoDoesNotRestoreAManuallyRecutWord()
+    {
+        var (project, transcript) = Take();
+        var editor = new EditorViewModel(project, newVideoImport: true);
+        editor.SetTranscript(transcript);
+        Assert.Contains("word5", editor.Project.Edits.CutWordIds);
+        Assert.True(editor.Apply(new EditOperation.SetWordCuts(["word5"], false)));
+        Assert.DoesNotContain("word5", editor.Project.Edits.CutWordIds);
+        Assert.True(editor.Apply(new EditOperation.SetWordCuts(["word5"], true)));
+
+        editor.UndoSpokenRetakes();
+
+        Assert.Equal(["word5"], editor.Project.Edits.CutWordIds);
+        Assert.False(editor.ShowsSpokenRetakeReview);
+    }
+
+    [Fact]
+    public void GlobalUndoLeavesTheReviewVisibleWithoutReclaimingRedoneCuts()
     {
         var (project, transcript) = Take();
         var editor = new EditorViewModel(project, newVideoImport: true);
@@ -93,8 +110,9 @@ public sealed class SpokenRetakeReviewTests
         editor.UndoSpokenRetakes();
         Assert.False(editor.CanUndo);
         editor.Redo();
-        Assert.True(editor.CanUndoSpokenRetakes);
-        Assert.Null(editor.SpokenRetakeUndoReason);
+        Assert.Equal(RetakeIds, editor.Project.Edits.CutWordIds);
+        Assert.False(editor.CanUndoSpokenRetakes);
+        Assert.Equal("These cuts have already been undone.", editor.SpokenRetakeUndoReason);
         editor.SetTranscript(transcript with { RawKey = "replacement" });
         Assert.Null(editor.SpokenRetakeReviewTitle);
         Assert.False(editor.CanUndo);

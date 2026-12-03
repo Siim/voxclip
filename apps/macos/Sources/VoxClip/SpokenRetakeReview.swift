@@ -32,6 +32,13 @@ extension EditorModel {
         return nil
     }
 
+    func dropRestoredSpokenRetakeCuts(keeping cutWordIds: [String]) {
+        guard let review = spokenRetakeReview, !review.cutWordIds.isEmpty else { return }
+        let remaining = review.cutWordIds.intersection(cutWordIds)
+        guard remaining != review.cutWordIds else { return }
+        spokenRetakeReview = .init(commandCount: review.commandCount, cutWordIds: remaining)
+    }
+
     func keepSpokenRetakes() { spokenRetakeReview = nil }
 
     func undoSpokenRetakes() {

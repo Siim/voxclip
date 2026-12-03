@@ -987,6 +987,8 @@ public sealed partial class EditorViewModel : ObservableObject
 
     private void Refresh()
     {
+        if (spokenRetakeReview is { } review && state is { } current)
+            review.CutWordIds.RemoveWhere(id => !current.CutWordIds.Contains(id));
         // Another scope, or another transcript, leaves the exact range behind (issue #41).
         if (exactRange is not null && (state is null || state.ActiveClipId != exactRangeScope)) DropExactRange();
         RefreshClipParts();
