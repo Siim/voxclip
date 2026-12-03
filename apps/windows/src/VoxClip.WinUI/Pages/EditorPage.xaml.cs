@@ -746,6 +746,13 @@ public sealed partial class EditorPage : Page
     {
         await RunAsync(() => OpenShellJobAsync(ShellJob.Rewrite, ShellAsk.Text), "Rewrite");
     }
+    private void ShowRewriteRestoredByUndo(RewriteSession session)
+    {
+        rewriteOpenRevision++;
+        if (App.Services.VoiceLabEnabled) ConfigureRewriteGeneration(session);
+        ShowRewriteSession(session, session.Instruction);
+    }
+
     private async Task OpenRewriteAsync(bool insertion, string? instruction = null, WholeClipIntent? wholeClipIntent = null, UnappliedRewriteNotice? savedNotice = null)
     {
         var restoreOnly = savedNotice is not null;
@@ -826,13 +833,6 @@ public sealed partial class EditorPage : Page
         return true;
     }
     /// <summary>Shows <paramref name="rewrite"/> in the Rewrite panel: a new one, or Make it postable's with paid takes.</summary>
-    private void ShowRewriteRestoredByUndo(RewriteSession session)
-    {
-        rewriteOpenRevision++;
-        if (App.Services.VoiceLabEnabled) ConfigureRewriteGeneration(session);
-        ShowRewriteSession(session, session.Instruction);
-    }
-
     private void ShowRewriteSession(RewriteSession rewrite, string? instruction)
     {
         if (rightContent is null) return;
