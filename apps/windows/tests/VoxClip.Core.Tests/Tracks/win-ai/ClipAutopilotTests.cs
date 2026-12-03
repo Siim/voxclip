@@ -514,6 +514,55 @@ public sealed class ClipAutopilotTests
 
     // MARK: Mapping
 
+    private static (JsonObject Fixture, Project Project) PacingFixture()
+    {
+        var fixture = Fixture("story-pacing.json");
+        var project = Project(clips: []);
+        var duration = fixture["wordDuration"]!.GetValue<double>();
+        var words = fixture["starts"]!.AsArray().Select((value, index) =>
+        {
+            var start = value!.GetValue<double>();
+            return new TimedWord($"w{index}", "synthetic", WordKind.Word, start, start + duration, null, null, null, null, TimingSource.Native);
+        }).ToArray();
+        return (fixture, project with { Transcript = project.Transcript! with { Words = words }, Edits = project.Edits with { PauseThresholdSeconds = .8 } });
+    }
+
+    [Fact]
+    public void StoryPlanTightensOnlyItsOwnLongPauses()
+    {
+        var (fixture, project) = PacingFixture();
+        var fonts = ClipAutopilotFonts.Load(Root);
+        var plan = ClipAutopilotValidator.Plan(Reply("valid-clip"), Context(new(0, 29)))! with
+        {
+            StartWord = 0, EndWord = 4, Cuts = [], PauseCuts = [], Corrections = [], Rewrites = [], Zooms = [], MusicChoices = [], MusicPick = null
+        };
+        var words = project.Transcript!.Words;
+        int[] Gaps(ClipAutopilotPlan candidate, Project source)
+        {
+            var operations = ClipAutopilotMapping.Operations(candidate, "pacing", source, fonts);
+            var applied = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(ClipAutopilotMapping.Apply(operations.Where(operation => operation.Action is ClipAutopilotAction.Edit).ToArray(), source).Project));
+            var state = EditingEngine.FromProject(applied)! with { ActiveClipId = "pacing" };
+            var output = EditingEngine.BuildPlan(state, 12, 1_000);
+            return Enumerable.Range(0, 3).Select(index =>
+            {
+                var start = (long)Math.Round(words[index].End * 1_000);
+                var end = (long)Math.Round(words[index + 1].Start * 1_000);
+                return (int)output.Kept.Sum(interval => Math.Max(0, Math.Min(end, interval.EndSample) - Math.Max(start, interval.StartSample)));
+            }).ToArray();
+        }
+        int[] Expected(string key) => fixture[key]!.AsArray().Select(value => value!.GetValue<int>()).ToArray();
+        Assert.Equal(Expected("stretchGaps"), Gaps(plan, project));
+        plan = plan with { OrderedParts = [new(0, 3), new(4, 4)] };
+        Assert.Equal(Expected("storyGaps"), Gaps(plan, project));
+        Assert.Equal(fixture["editedSeconds"]!.GetValue<double>(), ClipAutopilotMapping.EditedSeconds(plan, EditingEngine.FromProject(project)!), 3);
+        var manual = project with { Edits = project.Edits with { CutPauseIds = ["pause-after-w2"] } };
+        Assert.Equal([300, 120, 300], Gaps(plan, manual));
+        var edits = ClipAutopilotMapping.Operations(plan, "pacing", manual, fonts).Where(operation => operation.Action is ClipAutopilotAction.Edit).ToArray();
+        manual = ClipAutopilotMapping.Apply(edits, manual).Project;
+        manual = EditingEngine.ApplyEditing(manual with { Edits = manual.Edits with { ActiveClipId = "pacing" } }, new EditOperation.RestoreSelection(["pause-after-w2"]));
+        Assert.Equal([300, 120, 900], Gaps(plan, manual));
+    }
+
     [Fact]
     public void PlanMapsToTheEditorsOperationsAndAppliesWhatWindowsRenders()
     {

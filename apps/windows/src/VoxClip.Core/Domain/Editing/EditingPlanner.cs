@@ -259,7 +259,8 @@ internal static class EditingPlanner
         {
             var before = speech.Before(segment.Start + 1e-6);
             var after = speech.After(segment.End - 1e-6);
-            return new(segment.Start + (before is { Cut: false } ? pauseKeep : 0), segment.End - (after is { Cut: false } ? pauseKeep : 0));
+            return new(segment.CutStart ?? (segment.Start + (before is { Cut: false } ? pauseKeep : 0)),
+                segment.CutEnd ?? (segment.End - (after is { Cut: false } ? pauseKeep : 0)));
         }
         var position = speech.Positions[index];
         if (position < 0) throw new ArgumentException("Word segment must have valid timings.", nameof(segment));

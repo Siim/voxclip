@@ -7,10 +7,12 @@ using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Services.Music;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Core.Services.Project;
 using VoxClip.Core.Services.Settings;
+using VoxClip.Tests.Support;
 using Xunit;
 
 namespace VoxClip.Core.Tests.Tracks.WinUi;
@@ -168,6 +170,48 @@ public sealed class MakeItPostableTests
         Assert.Equal(new WordSpan(10, 40), Assert.IsType<ClipAutopilotMode.Clip>(request.Mode).Span);
         Assert.Equal("Reword only what sounds wrong or what the tone needs.", request.Note);
         Assert.IsType<ClipAutopilotTone.Auto>(request.Tone);
+    }
+
+    [Fact]
+    public async Task StoryPacingPersistsAndUndoesWithTheWholePlan()
+    {
+        var fixture = System.Text.Json.Nodes.JsonNode.Parse(FixtureLoader.ReadText("fixtures/autopilot/story-pacing.json"))!;
+        var duration = fixture["wordDuration"]!.GetValue<double>();
+        var words = fixture["starts"]!.AsArray().Select((value, index) =>
+        {
+            var start = value!.GetValue<double>();
+            return new TimedWord($"w{index}", "synthetic", WordKind.Word, start, start + duration, null, null, null, null, TimingSource.Native);
+        }).ToArray();
+        var basis = Editor().Project;
+        var clip = new ClipRange("c1", "w0", "w4", "Old", ClipOrigin.Manual, null, null, true,
+            Parts: [new("a", "w0", "w3"), new("b", "w4", "w4")], Kind: StoryClipKind.Story);
+        var before = basis.Edits with { Clips = [clip], ActiveClipId = "c1", PauseThresholdSeconds = .8 };
+        var editor = new EditorViewModel(basis with { Edits = before, Transcript = basis.Transcript! with { Words = words } });
+        var plan = Plan(0, 4) with { OrderedParts = [new(0, 3), new(4, 4)], Cuts = [], PauseCuts = [], Corrections = [],
+            Rewrites = [], Zooms = [], MusicChoices = [], MusicPick = null, Hook = "" };
+        var run = await RunAsync(editor, new Stub { Series = _ => new([plan], [], []) });
+        Assert.True(run.Phase == MakeItPhase.Ready, $"{run.Phase}: {run.Failure}");
+        Assert.Contains(run.Rows, row => row.Id == "story-pacing");
+        var project = editor.Project;
+        var activeClip = Assert.Single(project.Edits.Clips, candidate => candidate.Id == project.Edits.ActiveClipId);
+        var cuts = Assert.IsAssignableFrom<IReadOnlyDictionary<string, bool>>(activeClip.PacingPauseCuts);
+        Assert.Equal(2, cuts.Count);
+        Assert.All(cuts.Values, cut => Assert.True(cut));
+        var data = Directory.CreateTempSubdirectory("voxclip-story-pacing-");
+        try
+        {
+            var store = new ProjectStore();
+            var path = Path.Combine(data.FullName, "story-pacing.voxclip");
+            await store.SaveAsync(project, path, CancellationToken.None);
+            var reopened = await store.LoadAsync(path, CancellationToken.None);
+            var reopenedClip = Assert.Single(reopened.Project.Edits.Clips, candidate => candidate.Id == activeClip.Id);
+            var reopenedCuts = Assert.IsAssignableFrom<IReadOnlyDictionary<string, bool>>(reopenedClip.PacingPauseCuts);
+            Assert.Equal(cuts.OrderBy(pair => pair.Key), reopenedCuts.OrderBy(pair => pair.Key));
+        }
+        finally { data.Delete(true); }
+        editor.Undo();
+        Assert.False(editor.CanUndo);
+        Assert.Equal(before, editor.Project.Edits);
     }
 
     [Fact]

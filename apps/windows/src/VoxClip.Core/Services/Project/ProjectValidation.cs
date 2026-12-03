@@ -147,7 +147,8 @@ internal static class ProjectValidation
                 throw Problem(path, "story clip needs schemaVersion 5");
             var optional = supportsStories ? "leadInSeconds parts kind" : supportsContext ? "leadInSeconds" : "";
             if (supportsSpokenSources) optional += " displacedVersions";
-            Object(clip, "id startWordId endWordId title origin aiResultId aiClipIndex selected", optional, path: path);
+            Object(clip, "id startWordId endWordId title origin aiResultId aiClipIndex selected", optional + " pacingPauseCuts", path: path);
+            if (clip.TryGetProperty("pacingPauseCuts", out var pacing)) Dictionary(pacing, path + "/pacingPauseCuts", (_, value, entry) => Boolean(value, entry), "pause-after-" + Id);
             if (clip.TryGetProperty("displacedVersions", out var displaced)) Array(displaced, path + "/displacedVersions", (range, rangePath) =>
             {
                 Object(range, "startWordId endWordId", path: rangePath);

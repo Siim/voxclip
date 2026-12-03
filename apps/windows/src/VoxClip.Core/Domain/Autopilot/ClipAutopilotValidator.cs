@@ -77,8 +77,9 @@ public static partial class ClipAutopilotValidator
         var tightened = pauseCuts.Select(pause => pause.AfterWord).ToHashSet();
         var tightenedAfter = tightened.Concat(corrected.Pauses.Where(pause => corrected.CutPauseIds.Contains(pause.Id)).Select(pause => pause.AfterIndex)).ToHashSet();
         var effects = Effects(AiJson.Get(checkedValue, "effects"), span, corrected, cutIds, tightenedAfter, log);
+        var pacing = parts.Count > 1 ? StoryClips.PacingPauses(corrected.Words).Where(pause => !corrected.CutPauseIds.Contains(pause.Id)).ToArray() : [];
         var durations = parts.Select(part => ClipAutopilotMapping.EditedSeconds(part, corrected.Words, cutIds, corrected.Pauses, tightened,
-            corrected.CutPauseIds, corrected.PauseKeepSeconds) / (speed?.Rate ?? 1)).ToArray();
+            corrected.CutPauseIds, corrected.PauseKeepSeconds, pacing) / (speed?.Rate ?? 1)).ToArray();
         var seconds = durations.Sum();
         var trackId = AiJson.String(AiJson.Get(value, "musicTrackId")) is { } track && corrected.MusicTrackIds.Contains(track) ? track : null;
         if (kind == "showreel")

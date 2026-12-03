@@ -47,6 +47,8 @@ public sealed record ClipRange(string Id, string StartWordId, string EndWordId, 
 {
     /// <summary>Exact bounds displaced by a line version change, kept for switching back.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<ClipWordRange>? DisplacedVersions { get; init; }
+    /// <summary>Clip-local pacing cuts and creator restorations, keyed by pause ID.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyDictionary<string, bool>? PacingPauseCuts { get; init; }
 
     /// <summary>Ordered playback ranges; synthesizes one part for an ordinary clip.</summary>
     [JsonIgnore] public IReadOnlyList<ClipPart> PlayParts => Parts is { Count: > 0 } ? Parts : [new(Id, StartWordId, EndWordId)];
@@ -265,6 +267,8 @@ public abstract record EditOperation
     public sealed record SetWordCuts(IReadOnlyList<string> Ids, bool Cut) : EditOperation;
     /// <summary>Set cut state of pauses.</summary>
     public sealed record SetPauseCuts(IReadOnlyList<string> Ids, bool Cut) : EditOperation;
+    /// <summary>Replace a clip's pacing cuts as one edit.</summary>
+    public sealed record SetClipPacingPauseCuts(string Id, IReadOnlyDictionary<string, bool>? Cuts) : EditOperation;
     /// <summary>Apply caption correction without moving timings.</summary>
     public sealed record Correct(string Id, string Text) : EditOperation;
     /// <summary>Cut fillers using current corrected text.</summary>

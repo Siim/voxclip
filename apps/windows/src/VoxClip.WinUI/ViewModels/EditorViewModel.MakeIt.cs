@@ -888,6 +888,10 @@ public sealed partial class EditorViewModel
                     case EditOperation.SetClipParts parts when beforeState.Clips.FirstOrDefault(clip => clip.Id == parts.Id) is { } original:
                         return (new MakeItInverse.Edits([new EditOperation.SetClipParts(parts.Id, original.PlayParts)]),
                             new(operation.Id, "Updated the clip parts") { Play = ClipPlay(parts.Id, next), Undoable = true });
+                    case EditOperation.SetClipPacingPauseCuts pacing:
+                        var previousPacing = beforeState.Clips.FirstOrDefault(clip => clip.Id == pacing.Id)?.PacingPauseCuts;
+                        return (new MakeItInverse.Edits([new EditOperation.SetClipPacingPauseCuts(pacing.Id, previousPacing)]),
+                            new(operation.Id, "Tightened pauses in the clip") { Undoable = true });
                     case EditOperation.AddClip add:
                         return (new MakeItInverse.Edits([new EditOperation.RemoveClip(add.Clip.Id)]), new(operation.Id, "Added the clip") { Undoable = true });
                     default:
