@@ -5,6 +5,7 @@ using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Effects;
 using VoxClip.Core.Domain.Music;
+using VoxClip.Core.Services.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
@@ -709,6 +710,7 @@ public sealed class MakeItPostableTests
     [InlineData("free", 1)]
     [InlineData("missing", 1)]
     [InlineData("deleted", 1)]
+    [InlineData("legacy", 0)]
     public async Task SeriesSharesMusicByMood(string scenario, int expected)
     {
         var editor = RewriteAutoFixTests.Editor();
@@ -738,15 +740,22 @@ public sealed class MakeItPostableTests
             editor.Music.Services = new(
                 (brief, _, _) => Task.FromResult(new MusicSuggestionResult([brief.Mood.Contains("drums", StringComparison.OrdinalIgnoreCase) ? drums : piano], new Dictionary<MusicSource, string>())),
                 (candidate, _) => { fetched.Add(candidate.Id); return Task.FromResult<byte[]>([1, 2, (byte)fetched.Count]); },
-                () => null, (_, _) => Task.FromResult(0.15), data.FullName);
+                () => null, (path, _) => Path.GetFileName(path).StartsWith("music-unreadable-", StringComparison.Ordinal)
+                    ? Task.FromException<double>(new InvalidDataException("Invalid audio")) : Task.FromResult(0.15), data.FullName);
             ProjectMusic? saved = null;
-            if (scenario is "saved" or "missing" or "deleted")
+            if (scenario is "saved" or "missing" or "deleted" or "legacy")
             {
                 await editor.Music.UseAsync(drums, forClipId: "s0");
                 saved = Assert.Single(editor.Project.Music);
                 editor.Undo();
-                if (scenario != "saved") Assert.True(editor.SetMusic(saved with { ClipId = null }, null, "Save music"));
+                if (scenario is "missing" or "deleted") Assert.True(editor.SetMusic(saved with { ClipId = null }, null, "Save music"));
                 if (scenario == "missing") File.Delete(MusicRenderInput.PathFor(saved.Asset, data.FullName));
+                if (scenario == "legacy")
+                {
+                    File.Delete(MusicRenderInput.PathFor(saved.Asset, data.FullName) + ".generated.json");
+                    MusicAssetStore.Store([4, 5, 6], "Another project", "mp3", Guid.NewGuid().ToString(), data.FullName);
+                    MusicAssetStore.Store([7, 8, 9], "Unreadable", "mp3", project.Id, data.FullName);
+                }
                 fetched.Clear();
             }
             var stub = new Stub
@@ -776,6 +785,9 @@ public sealed class MakeItPostableTests
 
             if (saved is not null && scenario == "missing")
                 Assert.DoesNotContain(saved.Id, Assert.Single(stub.Requests).MusicTracks.Keys);
+            else if (saved is not null && scenario == "legacy")
+                Assert.Equal(new KeyValuePair<string, string>(saved.Id, "Earlier track 1 · 0.15 s · Mood: Earlier track 1"),
+                    Assert.Single(Assert.Single(stub.Requests).MusicTracks));
             else if (saved is not null)
             {
                 Assert.True(Assert.Single(stub.Requests).MusicTracks.TryGetValue(saved.Id, out var description));
@@ -787,7 +799,7 @@ public sealed class MakeItPostableTests
             var beds = editor.MakeIt.Series.Select(id => Assert.Single(editor.Project.Music, track => track.ClipId == id)).ToArray();
             Assert.Equal(beds[0].Asset.Sha256, beds[1].Asset.Sha256);
             Assert.Equal(scenario == "two", beds[0].Asset.Sha256 != beds[2].Asset.Sha256);
-            if (saved is not null && scenario == "saved") Assert.All(beds, bed => Assert.Equal(saved.Asset.Sha256, bed.Asset.Sha256));
+            if (saved is not null && scenario is "saved" or "legacy") Assert.All(beds, bed => Assert.Equal(saved.Asset.Sha256, bed.Asset.Sha256));
             if (scenario == "same") Assert.Equal("Music: “Calm piano” for 3 clips", editor.MakeItMusicSummary(editor.MakeIt.Series));
             var story = beds[1];
             Assert.Null(story.Segments);

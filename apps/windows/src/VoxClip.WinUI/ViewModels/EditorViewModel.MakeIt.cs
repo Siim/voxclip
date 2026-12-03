@@ -55,11 +55,11 @@ internal sealed class MakeItSeriesMusic
     internal Dictionary<string, ProjectMusic> Beds { get; } = new(StringComparer.Ordinal);
     internal HashSet<string> Attempted { get; } = new(StringComparer.Ordinal);
 
-    internal MakeItSeriesMusic(Project project, string? dataRoot, bool offerTracks)
+    internal MakeItSeriesMusic(Project project, string? dataRoot, bool offerTracks, IReadOnlyList<MusicAssetStore.StoredTrack> stored)
     {
-        var generated = offerTracks && dataRoot is not null ? MusicAssetStore.GeneratedTracks(project.Id, dataRoot) : [];
-        var generatedMoods = generated.DistinctBy(item => item.Track.Asset.Sha256).ToDictionary(item => item.Track.Asset.Sha256, item => item.Mood);
-        SavedTracks = (offerTracks ? project.Music : []).Where(track => HasFile(track, dataRoot)).Concat(generated.Select(item => item.Track))
+        var generatedMoods = stored.Where(item => item.Track.Source == MusicSource.Generated)
+            .DistinctBy(item => item.Track.Asset.Sha256).ToDictionary(item => item.Track.Asset.Sha256, item => item.Mood);
+        SavedTracks = (offerTracks ? project.Music : []).Where(track => HasFile(track, dataRoot)).Concat(stored.Select(item => item.Track))
             .DistinctBy(track => track.Id).ToDictionary(track => track.Id, StringComparer.Ordinal);
         static string Short(string text) => text.Length <= 60 ? text : text[..60];
         Offers = SavedTracks.ToDictionary(pair => pair.Key, pair =>
@@ -360,14 +360,13 @@ public sealed partial class EditorViewModel
         foreach (var run in runs.Reverse()) { MakeIt.Insert(run); run.Line("Waiting for Claude…"); }
         MakeItShown?.Invoke(this, EventArgs.Empty);
         MakeItNotify();
-        var music = new MakeItSeriesMusic(project, Music.Services?.DataRoot,
-            MakeItStyle.Music || ranked.Any(item => item.Moment.Kind == "showreel"));
+        var offerTracks = MakeItStyle.Music || ranked.Any(item => item.Moment.Kind == "showreel");
         var request = MakeStoryRequest(transcript) with
         {
             Mode = storyFirst ? new ClipAutopilotMode.Series(null) : new ClipAutopilotMode.Clips(spans),
-            Moments = ranked.Select(item => item.Moment).ToArray(), MusicTracks = music.Offers
+            Moments = ranked.Select(item => item.Moment).ToArray()
         };
-        var task = PerformSeriesAsync(runs, spans, request, services, clock, music);
+        var task = PerformSeriesAsync(runs, spans, request, services, clock, project, offerTracks);
         foreach (var run in runs) run.Task = task;
         MakeIt.SeriesTask = task;
         return true;
@@ -376,7 +375,7 @@ public sealed partial class EditorViewModel
     /// <summary>Applies ready plans as they arrive, except plans that may buy music wait for the full series. A failed plan does not
     /// stop the other clips. Stop cancels planning and stops the clip being applied at its next safe point.</summary>
     private async Task PerformSeriesAsync(MakeItRun[] runs, WordSpan[] spans, ClipAutopilotRequest request, MakeItServices services, ClaudeModeClock? clock,
-        MakeItSeriesMusic music)
+        Project musicProject, bool offerTracks)
     {
         var applied = new HashSet<int>();
         var lookHistory = seriesLookHistory ??= new MakeItSeriesLookHistory();
@@ -388,6 +387,12 @@ public sealed partial class EditorViewModel
         try
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(runs.Select(run => run.Cancellation.Token).ToArray());
+            var musicServices = Music.Services;
+            var stored = offerTracks && musicServices is not null
+                ? await MusicAssetStore.ReusableTracksAsync(musicProject.Id, musicServices.DataRoot, musicServices.Duration, linked.Token) : [];
+            if (linked.IsCancellationRequested) return;
+            var music = new MakeItSeriesMusic(musicProject, musicServices?.DataRoot, offerTracks, stored);
+            request = request with { MusicTracks = music.Offers };
             // The planner reports from its own threads; the ready plans and failures come back here, on the editor's thread, in order.
             var events = System.Threading.Channels.Channel.CreateUnbounded<(int Clip, ClipAutopilotPlan? Plan)>();
             var lines = Progress(runs);

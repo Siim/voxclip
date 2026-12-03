@@ -529,10 +529,12 @@ extension EditorModel {
         if !storyFirst { request.mode = .clips(ranked.map(\.span)) }
         request.moments = ranked.map(\.moment)
         request.creativeShapes = true
-        let music = MakeItSeriesMusic(project: project, dataRoot: app.locations.root,
-                                      offerTracks: makeItStyle.music || ranked.contains { $0.moment.kind == .showreel })
-        request.musicTracks = music.offers
-        let task = Task { [weak self] () -> Void in await self?.performSeries(runs, spans: ranked.map(\.span), request: request, clock: clock, music: music) }
+        let musicProject = project
+        let offerTracks = makeItStyle.music || ranked.contains { $0.moment.kind == .showreel }
+        let task = Task { [weak self] () -> Void in
+            await self?.performSeries(runs, spans: ranked.map(\.span), request: request, clock: clock,
+                                      musicProject: musicProject, offerTracks: offerTracks)
+        }
         for run in runs { run.task = task }
         makeIt.holdQueue(task)
     }
@@ -547,7 +549,7 @@ extension EditorModel {
     /// Applies ready plans as they arrive, except plans that may buy music wait for the full series. A failed plan does not
     /// stop the other clips. Stop cancels planning and stops the clip being applied at its next safe point.
     private func performSeries(_ runs: [MakeItRun], spans: [ClosedRange<Int>], request: ClipAutopilotRequest, clock: ClaudeModeClock?,
-                               music: MakeItSeriesMusic) async {
+                               musicProject: Project, offerTracks: Bool) async {
         let services = makeIt.services ?? .live
         let lookHistory = seriesLookHistory ?? MakeItSeriesLookHistory()
         seriesLookHistory = lookHistory
@@ -558,6 +560,12 @@ extension EditorModel {
             }
             makeIt.finishQueue()
         }
+        let dataRoot = app.locations.root
+        let stored = offerTracks ? await MusicAssetStore.reusableTracks(projectId: musicProject.id, dataRoot: dataRoot) : []
+        guard !Task.isCancelled else { return }
+        let music = MakeItSeriesMusic(project: musicProject, dataRoot: dataRoot, offerTracks: offerTracks, stored: stored)
+        var request = request
+        request.musicTracks = music.offers
         let (ready, plans) = AsyncStream.makeStream(of: (Int, ClipAutopilotPlan).self)
         let lines = progress(runs)
         let report: @Sendable (ClipAutopilotProgress) -> Void = { event in
@@ -1908,11 +1916,11 @@ extension Array {
     private(set) var beds: [String: ProjectMusic] = [:]
     var attempted: Set<String> = []
 
-    init(project: Project, dataRoot: URL, offerTracks: Bool) {
-        let generated = offerTracks ? MusicAssetStore.generatedTracks(projectId: project.id, dataRoot: dataRoot) : []
-        let generatedMoods = Dictionary(generated.map { ($0.track.asset.sha256, $0.mood) }, uniquingKeysWith: { first, _ in first })
+    init(project: Project, dataRoot: URL, offerTracks: Bool, stored: [MusicAssetStore.StoredTrack]) {
+        let generatedMoods = Dictionary(stored.filter { $0.track.source == .generated }.map { ($0.track.asset.sha256, $0.mood) },
+                                        uniquingKeysWith: { first, _ in first })
         let local = (offerTracks ? project.music : []).filter { Self.hasFile($0, dataRoot: dataRoot) }
-        savedTracks = Dictionary((local + generated.map(\.track)).map { ($0.id, $0) },
+        savedTracks = Dictionary((local + stored.map(\.track)).map { ($0.id, $0) },
                                  uniquingKeysWith: { first, _ in first })
         offers = savedTracks.mapValues { track in
             let mood = generatedMoods[track.asset.sha256] ?? track.title

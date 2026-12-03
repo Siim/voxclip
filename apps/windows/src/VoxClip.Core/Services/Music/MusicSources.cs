@@ -327,31 +327,61 @@ public static class MusicLibraryFolder
 /// the content hash, so a track is stored once and an existing file is never overwritten.</summary>
 public static class MusicAssetStore
 {
-    /// <summary>Source metadata for a generated file, independent of any placement on a clip.</summary>
+    /// <summary>Metadata for a reusable audio file, independent of any placement on a clip.</summary>
     /// <param name="Track">The stored audio and its source details.</param>
-    /// <param name="Mood">The mood used for this generation.</param>
-    public sealed record GeneratedTrack(ProjectMusic Track, string Mood);
+    /// <param name="Mood">The known mood or fallback label.</param>
+    public sealed record StoredTrack(ProjectMusic Track, string Mood);
 
-    /// <summary>Reads generated-track metadata for audio still present in this project's Music folder.</summary>
-    public static IReadOnlyList<GeneratedTrack> GeneratedTracks(string projectId, string dataRoot)
+    /// <summary>Finds reusable tracks in this project's Music folder, probing files without metadata.</summary>
+    public static async Task<IReadOnlyList<StoredTrack>> ReusableTracksAsync(string projectId, string dataRoot,
+        Func<string, CancellationToken, Task<double>> duration, CancellationToken ct)
     {
+        if (!Guid.TryParseExact(projectId, "D", out _)) return [];
         var folder = Path.Combine(MusicRenderInput.Root(dataRoot), projectId);
         string[] paths;
-        try { paths = Directory.GetFiles(folder, "*.generated.json"); }
+        try
+        {
+            if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return [];
+            paths = Directory.GetFileSystemEntries(folder);
+        }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return []; }
-        List<GeneratedTrack> tracks = [];
+        var names = paths.ToHashSet(StringComparer.Ordinal);
+        List<StoredTrack> tracks = [];
+        var earlier = 0;
         foreach (var path in paths.Order(StringComparer.Ordinal))
         {
+            if (ct.IsCancellationRequested) break;
             try
             {
-                if (new FileInfo(path).Length > 16_384 ||
-                    JsonSerializer.Deserialize(File.ReadAllBytes(path), GeneratedMusicJsonContext.Default.GeneratedTrack) is not { Track.Source: MusicSource.Generated } item ||
-                    item.Track.Asset is null) continue;
-                MusicProject.Validate(item.Track, projectId);
-                var audio = Path.Combine(MusicRenderInput.Root(dataRoot), item.Track.Asset.File);
-                if (Path.GetFullPath(path) == Path.GetFullPath(audio + ".generated.json") && File.Exists(audio)) tracks.Add(item);
+                var name = Path.GetFileName(path);
+                var extension = Path.GetExtension(name);
+                if (!name.StartsWith("music-", StringComparison.Ordinal) || extension is not (".mp3" or ".m4a" or ".wav" or ".aif" or ".aiff" or ".flac")) continue;
+                var audio = new FileInfo(path);
+                if ((audio.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || audio.Length is <= 0 or > 200 * 1024 * 1024) continue;
+                var file = projectId + "/" + name;
+                var sidecar = path + ".generated.json";
+                if (names.Contains(sidecar))
+                {
+                    var metadata = new FileInfo(sidecar);
+                    if ((metadata.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || metadata.Length > 16_384 ||
+                        JsonSerializer.Deserialize(File.ReadAllBytes(sidecar), GeneratedMusicJsonContext.Default.StoredTrack) is not { Track.Source: MusicSource.Generated } item ||
+                        item.Track.Asset?.File != file) continue;
+                    MusicProject.Validate(item.Track, projectId);
+                    tracks.Add(item);
+                    continue;
+                }
+                var seconds = await duration(path, ct).ConfigureAwait(false);
+                using var stream = File.OpenRead(path);
+                var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, ct).ConfigureAwait(false));
+                var label = $"Earlier track {earlier + 1}";
+                var candidate = new MusicCandidate(Id(hash), MusicSource.File, label, MusicLicense.Own, extension[1..]);
+                var track = Entry(candidate, (file, hash, path), seconds, null);
+                MusicProject.Validate(track, projectId);
+                tracks.Add(new(track, label));
+                earlier++;
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or VoxClipException or ArgumentException) { }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or VoxClipException or ArgumentException or InvalidDataException) { }
         }
         return tracks;
     }
@@ -364,8 +394,8 @@ public static class MusicAssetStore
         var partial = path + "." + Guid.NewGuid().ToString("N") + ".partial";
         try
         {
-            File.WriteAllBytes(partial, JsonSerializer.SerializeToUtf8Bytes(new GeneratedTrack(track with { ClipId = null }, mood ?? track.Title),
-                GeneratedMusicJsonContext.Default.GeneratedTrack));
+            File.WriteAllBytes(partial, JsonSerializer.SerializeToUtf8Bytes(new StoredTrack(track with { ClipId = null }, mood ?? track.Title),
+                GeneratedMusicJsonContext.Default.StoredTrack));
             File.Move(partial, path, overwrite: true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
@@ -433,7 +463,7 @@ public static class MusicAssetStore
 }
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
-[JsonSerializable(typeof(MusicAssetStore.GeneratedTrack))]
+[JsonSerializable(typeof(MusicAssetStore.StoredTrack))]
 internal sealed partial class GeneratedMusicJsonContext : JsonSerializerContext;
 
 /// <summary>Claude's best three across sources for one brief (music.md §3.4), the twin of Mac MusicSuggestionService: one free library

@@ -9,24 +9,50 @@ import VoxClipCore
 public enum MusicAssetStore {
     public static let maximumBytes = 200 * 1_024 * 1_024
 
-    public struct GeneratedTrack: Codable, Sendable {
+    public struct StoredTrack: Codable, Sendable {
         public let track: ProjectMusic
         public let mood: String
     }
 
-    public static func generatedTracks(projectId: String, dataRoot: URL) -> [GeneratedTrack] {
+    public static func reusableTracks(projectId: String, dataRoot: URL) async -> [StoredTrack] {
+        guard UUID(uuidString: projectId) != nil else { return [] }
         let folder = MusicRenderInput.root(dataRoot: dataRoot).appendingPathComponent(projectId, isDirectory: true)
-        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey],
+        guard (try? folder.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false else { return [] }
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: Array(keys),
                                                                   options: .skipsHiddenFiles)) ?? []
-        return files.filter { $0.lastPathComponent.hasSuffix(".generated.json") }.sorted { $0.path < $1.path }.compactMap { url in
-            guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 16_384,
-                  let data = try? Data(contentsOf: url), let item = try? JSONDecoder().decode(GeneratedTrack.self, from: data),
-                  item.track.source == .generated, (try? MusicProject.validate(item.track, projectId: projectId)) != nil else { return nil }
-            let audio = MusicRenderInput.url(for: item.track.asset, dataRoot: dataRoot)
-            guard url.standardizedFileURL.path == audio.appendingPathExtension("generated.json").standardizedFileURL.path,
-                  FileManager.default.fileExists(atPath: audio.path) else { return nil }
-            return item
+        let names = Set(files.map(\.lastPathComponent))
+        var tracks: [StoredTrack] = []
+        var earlier = 0
+        for audio in files.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            if Task.isCancelled { break }
+            let name = audio.lastPathComponent
+            guard name.hasPrefix("music-"), MusicAsset.extensions.contains(audio.pathExtension),
+                  let values = try? audio.resourceValues(forKeys: keys), values.isRegularFile == true,
+                  values.isSymbolicLink == false, let size = values.fileSize, (1...maximumBytes).contains(size) else { continue }
+            let file = projectId + "/" + name
+            let sidecar = audio.appendingPathExtension("generated.json")
+            if names.contains(sidecar.lastPathComponent) {
+                guard let metadata = try? sidecar.resourceValues(forKeys: keys), metadata.isRegularFile == true,
+                      metadata.isSymbolicLink == false, let size = metadata.fileSize, size <= 16_384,
+                      let data = try? Data(contentsOf: sidecar), let item = try? JSONDecoder().decode(StoredTrack.self, from: data),
+                      item.track.source == .generated, item.track.asset.file == file,
+                      (try? MusicProject.validate(item.track, projectId: projectId)) != nil else { continue }
+                tracks.append(item)
+                continue
+            }
+            guard let duration = try? await MusicBedRenderer.durationSeconds(audio),
+                  let data = try? Data(contentsOf: audio, options: .mappedIfSafe) else { continue }
+            let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            let label = "Earlier track \(earlier + 1)"
+            let track = ProjectMusic(id: "music-" + hash.prefix(12), clipId: nil,
+                                     asset: MusicAsset(file: file, sha256: hash, durationSeconds: duration),
+                                     source: .file, title: label, license: .own)
+            guard (try? MusicProject.validate(track, projectId: projectId)) != nil else { continue }
+            tracks.append(StoredTrack(track: track, mood: label))
+            earlier += 1
         }
+        return tracks
     }
 
     public static func store(_ data: Data, title: String, fileExtension: String, projectId: String, dataRoot: URL) throws -> MusicAsset.Stored {
@@ -88,7 +114,7 @@ public enum MusicAssetStore {
         let stored = try store(data, title: candidate.title, fileExtension: candidate.fileExtension, projectId: projectId, dataRoot: dataRoot)
         let seconds = try await MusicBedRenderer.durationSeconds(stored.url)
         let track = try entry(for: candidate, stored: stored, durationSeconds: seconds, clipId: nil)
-        if track.source == .generated, let data = try? JSONEncoder().encode(GeneratedTrack(track: track, mood: mood ?? track.title)) {
+        if track.source == .generated, let data = try? JSONEncoder().encode(StoredTrack(track: track, mood: mood ?? track.title)) {
             try? data.write(to: stored.url.appendingPathExtension("generated.json"), options: .atomic)
         }
         var placed = track

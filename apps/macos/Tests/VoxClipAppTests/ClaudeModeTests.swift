@@ -1311,7 +1311,7 @@ extension ClaudeModeTests {
                           captions: MakeItPostableTestsPlan.captions, postText: "Early.", score: 9, verdict: .postFirst)
     }
 
-    @Test(arguments: ["same", "two", "saved", "free", "missing", "deleted"])
+    @Test(arguments: ["same", "two", "saved", "free", "missing", "deleted", "legacy"])
     func seriesSharesMusicByMood(_ scenario: String) async throws {
         let fixture = try fixture()
         defer { close(fixture) }
@@ -1336,17 +1336,24 @@ extension ClaudeModeTests {
             return try Data(contentsOf: url)
         }
         let pianoAudio = try audio(4_800), drumAudio = try audio(7_200)
-        let saved = ["saved", "missing", "deleted"].contains(scenario) ? try await MusicAssetStore.importing(drumAudio, candidate: drumCandidate,
+        let saved = ["saved", "missing", "deleted", "legacy"].contains(scenario) ? try await MusicAssetStore.importing(drumAudio, candidate: drumCandidate,
             projectId: project.id, clipId: nil, dataRoot: fixture.root) : nil
         if let saved { try MusicProject.validate(saved, projectId: project.id) }
         let savedFile = saved.map { MusicRenderInput.url(for: $0.asset, dataRoot: fixture.root) }
-        if let saved, scenario != "saved" {
+        if let saved, scenario == "missing" || scenario == "deleted" {
             let withMusic = try MusicProject.setting(saved, clipId: nil, in: editor.project)
             fixture.undo.beginUndoGrouping()
             editor.replace(withMusic, name: "Save music")
             fixture.undo.endUndoGrouping()
         }
         if scenario == "missing", let savedFile { try FileManager.default.removeItem(at: savedFile) }
+        if scenario == "legacy", let savedFile {
+            try FileManager.default.removeItem(at: savedFile.appendingPathExtension("generated.json"))
+            _ = try MusicAssetStore.store(pianoAudio, title: "Another project", fileExtension: "wav",
+                                          projectId: UUID().uuidString.lowercased(), dataRoot: fixture.root)
+            _ = try MusicAssetStore.store(Data([1, 2, 3]), title: "Unreadable", fileExtension: "wav",
+                                          projectId: project.id, dataRoot: fixture.root)
+        }
         let calls = fixture.calls
         editor.musicPanel.services = MusicPanelServices(suggest: { brief, _ in
             MusicSuggestionResult(candidates: [brief.mood.lowercased().contains("drums") ? drumCandidate : piano])
@@ -1360,6 +1367,8 @@ extension ClaudeModeTests {
         editor.makeIt.services?.plan = { request, _, _, progress in
             if let saved, scenario == "missing" {
                 #expect(request.musicTracks[saved.id] == nil)
+            } else if let saved, scenario == "legacy" {
+                #expect(request.musicTracks == [saved.id: "Earlier track 1 · 0.15 s · Mood: Earlier track 1"])
             } else if let saved {
                 #expect(request.musicTracks[saved.id]?.contains(saved.title) == true)
                 #expect(request.musicTracks[saved.id]?.contains("0.15") == true)
@@ -1387,13 +1396,13 @@ extension ClaudeModeTests {
         await task?.value
 
         let beds = editor.makeIt.series.compactMap { MusicProject.entry(for: $0, in: editor.project) }
-        let expected = scenario == "saved" ? 0 : scenario == "two" ? 2 : 1
+        let expected = ["saved", "legacy"].contains(scenario) ? 0 : scenario == "two" ? 2 : 1
         #expect(calls.all.filter { $0.hasPrefix("fetch bed ") }.count == expected)
         #expect(budget.spent == (scenario == "free" ? 0 : Decimal(expected) / 10))
         try #require(beds.count == 3)
         #expect(beds[0].asset.sha256 == beds[1].asset.sha256)
         #expect((beds[0].asset.sha256 != beds[2].asset.sha256) == (scenario == "two"))
-        if let saved, scenario == "saved" { #expect(beds.allSatisfy { $0.asset.sha256 == saved.asset.sha256 }) }
+        if let saved, ["saved", "legacy"].contains(scenario) { #expect(beds.allSatisfy { $0.asset.sha256 == saved.asset.sha256 }) }
         if scenario == "same" { #expect(editor.makeItMusicSummary(editor.makeIt.series) == "Music: “Calm piano” for 3 clips") }
         let story = beds[1]
         #expect(story.segments == nil)

@@ -141,6 +141,7 @@ On both platforms, each series clip plan can pick a saved track or a generated t
 Stories and showreels use a continuous bed for both saved and new tracks, even when planned on their own.
 Free-only series reuse a successful pick as soon as it is placed; paid generation still waits for all plans.
 Only tracks with a local audio file are offered; if a selected file goes missing, the usual music choices apply.
+Older audio in the same project folder without a metadata sidecar is offered with its measured duration and a label such as “Earlier track 1”.
 
 ## 4. Mix
 
