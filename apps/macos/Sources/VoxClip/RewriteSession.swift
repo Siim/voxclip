@@ -101,8 +101,6 @@ struct RewriteChange: Equatable, Sendable {
         let finish: RewriteFinishUndo?
     }
     private var textFixApplication: TextFixApplication?
-    private(set) var appliedTakeCount = 0
-    private(set) var remainingTakeReasons: [Int: String] = [:]
     /// The scope's items in order: the selection's, a clip's from its first to its last word, or the take's.
     private(set) var source: [TimedWord]
     /// Where voice changes are placed (`VoiceLabWindowPlanner`): the clip of a clip, or of a selection inside the tab's
@@ -730,7 +728,6 @@ struct RewriteChange: Equatable, Sendable {
             voiceCalibration: voiceCalibration)
     }
     private func receive(_ checked: Checked) {
-        appliedTakeCount = 0; remainingTakeReasons = [:]
         stopWordingFit(refresh: false)
         wordingFit.round = 0; wordingFit.completed = false; wordingFit.stopped = false
         wordingFit.initialEstimates = [:]; wordingFit.frozen = []; wordingFit.kept = []; wordingFit.problem = ""
@@ -1331,7 +1328,7 @@ struct RewriteChange: Equatable, Sendable {
         focusTranscript(in: editor.window)
         return true
     }
-    /// Uses the selected takes with the free changes still pending as one undo step (Use Takes). It waits
+    /// Uses the selected take with the free changes still pending, one undo step (Use Takes), and closes Rewrite. It waits
     /// for a review being built again: when that moved a window, the takes no longer fit and are not used. A phrase whose
     /// take can't go into the video keeps the speaker's audio, says why once, and Use goes on with the rest (MVP32 Clip 7:
     /// the Review card's only button repeated the failure).
@@ -1356,9 +1353,7 @@ struct RewriteChange: Equatable, Sendable {
                     .compactMap { takePlanOrdinals.indices.contains($0) ? takePlanOrdinals[$0] : nil })
                 let first = (pendingFree.compactMap(\.span.first) + made.segments.compactMap(\.replace.firstWordId))
                     .min { (editor.index($0) ?? 0) < (editor.index($1) ?? 0) }
-                let remainingOrdinals = ownProposal.map { unappliedDraftVoice(in: $0).subtracting(usedOrdinals) } ?? []
-                let continuesReview = !usedOrdinals.isEmpty && !remainingOrdinals.isEmpty
-                let finish = RewriteFinishUndo(self, review: .takes, continuesReview: continuesReview)
+                let finish = RewriteFinishUndo(self, review: .takes)
                 try editor.withRewriteFinish(finish) {
                     try ownEdit { try editor.applyVoiceLab(made.segments, assets: made.assets, voice: made.voice,
                         scope: rewriteScope, localCommands: localCommands, videoAssets: made.videoAssets) }
@@ -1368,17 +1363,12 @@ struct RewriteChange: Equatable, Sendable {
                 forgetSavedProposal()
                 editor.finishVoiceRewrite(phrases: used, segments: made.segments, voice: made.voice,
                     spent: takePlan.spent, scope: task.words, cuts: cuts, fixes: fixes)
-                if let proposal = ownProposal, !remainingOrdinals.isEmpty {
+                if let proposal = ownProposal, !unappliedDraftVoice(in: proposal).subtracting(usedOrdinals).isEmpty {
                     var remaining = proposal
                     for index in remaining.changes.indices where remaining.changes[index].isFree {
                         if remaining.changes[index].state == .pending { remaining.changes[index].state = .kept }
                     }
-                    let draft = persistDraft(changes, proposal: remaining, in: editor.project, omitting: usedOrdinals)
-                    if continuesReview, let draft {
-                        continueAfterUsingTakes(draft, plan: takePlan, usedOrdinals: usedOrdinals, count: used.count)
-                        finish?.captureFinishedDraft(from: self)
-                        return true
-                    }
+                    persistDraft(changes, proposal: remaining, in: editor.project, omitting: usedOrdinals)
                 } else {
                     forgetDraft()
                 }
@@ -1415,30 +1405,6 @@ struct RewriteChange: Equatable, Sendable {
             }
         }
         return false
-    }
-
-    private func continueAfterUsingTakes(_ draft: RewriteSavedProposal, plan: ClipTakePlan, usedOrdinals: Set<Int>, count: Int) {
-        let total = appliedTakeCount + count
-        let remaining = changes.indices.map { $0 + 1 }.filter { !usedOrdinals.contains($0) }
-        var reasons: [Int: String] = [:]
-        var blocks: [Int: String] = [:]
-        for phrase in plan.phrases {
-            for ordinal in takePhraseOrdinals(phrase) {
-                guard let index = remaining.firstIndex(of: ordinal) else { continue }
-                reasons[index + 1] = phrase.blocked ?? phrase.takeDetail
-                blocks[index + 1] = guardBlocked[ordinal]
-            }
-        }
-        let notes = autoFix.notes
-        takePlan = nil; takePlanBasis = nil; takePlanReview = nil; takePlanOrdinals = []
-        leftOutUnavailable = []
-        project = editor.project.scoped(to: project.edits.activeClipId)
-        derive()
-        _ = restore(draft, paid: false, announce: false)
-        appliedTakeCount = total; remainingTakeReasons = reasons; guardBlocked = blocks
-        autoFix.notes = notes
-        showProposal()
-        editor.announce(task.headline.text)
     }
     /// The phrases whose takes keep Use from going on: the one the recipe builder refused, or, when the project refused
     /// the set, each phrase whose leaving out lets the others in (one phrase at a time, then each alone). Every used phrase

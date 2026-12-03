@@ -2534,7 +2534,6 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
             project.transcript?.words[10].text = "tenth"
         }
         defer { editor.close() }
-        let undo = UndoManager(); editor.undoManager = undo
         let plan = try await makeTakes(session)
         try #require(plan.phrases.count == 2)
         plan.leaveOut(phrase: plan.phrases[1].id)
@@ -2544,15 +2543,11 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         try #require(use.id == "useTakes")
         use.perform()
         await session.takesTask?.value
-        #expect(editor.openRewrite === session && editor.project.voiceLab.segments.count == 1, "\(session.problem); \(plan.problem); \(session.task.footer)")
-        if case .proposal(let set) = session.task.state {
-            #expect(session.pendingNewWords(in: set).map(\.newWords) == [["fresh"]])
-        } else {
-            Issue.record("Expected the remaining proposal")
-        }
-        #expect(session.task.headline.text == "1 phrase voiced. 1 left: it needs a take.")
-        #expect(session.task.footer.link?.title == "Undo")
-        #expect(session.task.footer.detailLink?.id == "leaveNewWordsOut")
+        try #require(editor.openRewrite == nil && editor.project.voiceLab.segments.count == 1, "\(session.problem); \(plan.problem); \(session.task.footer)")
+        let sendsBeforeReopen = await script.requests.count
+        let reopened = try await scriptedRewrite(editor, scope: session.rewriteScope)
+        let sends = await script.requests.count
+        #expect(reopened.changes.map(\.hunk.newTokens) == [["fresh"]] && sends == sendsBeforeReopen)
     }
 
     @Test(arguments: [false, true]) func discardingAnOlderPaidProposalDoesNotDiscardTheNewerDraft(rewriteAgain: Bool) async throws {

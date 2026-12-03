@@ -320,16 +320,6 @@ extension RewriteSession {
             footer = PanelFooter(note: note, link: voiceStep,
                                  primary: PanelAction(id: "apply", title: title) { [weak self] in self?.applyTextFixesKeepingVoice() },
                                  noteBelowActions: true, detailLink: leaveNewWordsAction(applyingTextFixes: true))
-        } else if appliedTakeCount > 0, !voices.isEmpty {
-            let applied = appliedTakeCount == 1 ? "1 phrase voiced." : "\(appliedTakeCount) phrases voiced."
-            let left = voices.count == 1 ? "1 left: it needs a take." : "\(voices.count) left: they need a take."
-            headline.text = applied + " " + left
-            headline.sub = nil
-            if !hasPaidWork { footer.detailLink = leaveNewWordsAction(applyingTextFixes: false) }
-            if editor.canUndoVoiceRewrite {
-                footer.primary = footer.primary ?? footer.link
-                footer.link = PanelAction(id: "undoVoiceRewrite", title: "Undo") { [weak self] in self?.editor.undoVoiceRewrite() }
-            }
         } else if appliedTextFixCount > 0 {
             if !voices.isEmpty {
                 let applied = appliedTextFixCount == 1 ? "1 text fix applied." : "\(appliedTextFixCount) text fixes applied."
@@ -399,9 +389,6 @@ extension RewriteSession {
         if unavailable != nil && !leftOutUnavailable.contains(change.ordinal) { state = .excluded }
         let checkThis = changes.indices.contains(change.ordinal - 1) && changes[change.ordinal - 1].checkThis
         var note = unavailable?.text ?? (checkThis ? "Check this: it adds something you didn't say." : nil)
-        if takePlan == nil, let reason = remainingTakeReasons[change.ordinal] {
-            note = [note, reason].compactMap { $0 }.joined(separator: "\n")
-        }
         if wordingFit.kept.contains(change.ordinal) {
             let slot = toFixed1(voiceReview(change.ordinal)?.timing?.slotSeconds ?? 0)
             note = voiceReview(change.ordinal)?.timing?.tooLong == true
