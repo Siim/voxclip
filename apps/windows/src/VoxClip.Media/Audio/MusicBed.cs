@@ -213,7 +213,12 @@ public static class MusicFiles
             var wave = VoiceLabWavePcm.Parse(await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false));
             seconds = wave.Frames / (double)wave.Rate;
         }
-        else seconds = (await new Pipeline.FfmpegMediaProbe().ProbeAsync(path, ct).ConfigureAwait(false)).DurationSeconds;
+        else
+        {
+            var media = await new Pipeline.FfmpegMediaProbe().ProbeAsync(path, ct).ConfigureAwait(false);
+            if (media.Audio is null) throw new VoxClipException(VoxClipErrorCode.NoAudioTrack, "The music file has no audio track.");
+            seconds = media.DurationSeconds;
+        }
         if (!double.IsFinite(seconds) || seconds <= 0) throw new VoxClipException(VoxClipErrorCode.DecodeFailed, "The music file has no length.");
         return seconds;
     }

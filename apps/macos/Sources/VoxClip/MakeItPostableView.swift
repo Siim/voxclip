@@ -378,6 +378,10 @@ import VoxClipCore
                 .accessibilityElement(children: .combine)
                 .accessibilityAddTraits(.isButton)
             }
+            let music = model.makeItMusicSummary(model.makeIt.series)
+            if !music.isEmpty {
+                Text(music).font(VCType.small.font()).foregroundStyle(DesignValues.color("text.secondary"))
+            }
         }
         .columnLayoutEvidence("makeIt.series")
     }

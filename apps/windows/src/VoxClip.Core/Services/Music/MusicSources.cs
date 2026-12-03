@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
@@ -326,6 +327,70 @@ public static class MusicLibraryFolder
 /// the content hash, so a track is stored once and an existing file is never overwritten.</summary>
 public static class MusicAssetStore
 {
+    /// <summary>Metadata for a reusable audio file, independent of any placement on a clip.</summary>
+    /// <param name="Track">The stored audio and its source details.</param>
+    /// <param name="Mood">The known mood or fallback label.</param>
+    public sealed record StoredTrack(ProjectMusic Track, string Mood);
+
+    /// <summary>Finds reusable tracks in this project's Music folder, probing files without metadata.</summary>
+    public static async Task<IReadOnlyList<StoredTrack>> ReusableTracksAsync(string projectId, string dataRoot, CancellationToken ct)
+    {
+        if (!Guid.TryParseExact(projectId, "D", out _)) return [];
+        var folder = Path.Combine(MusicRenderInput.Root(dataRoot), projectId);
+        string[] paths;
+        try
+        {
+            if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return [];
+            paths = Directory.GetFileSystemEntries(folder);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { return []; }
+        var names = paths.ToHashSet(StringComparer.Ordinal);
+        List<StoredTrack> tracks = [];
+        foreach (var path in paths.Order(StringComparer.Ordinal))
+        {
+            if (ct.IsCancellationRequested) break;
+            try
+            {
+                var name = Path.GetFileName(path);
+                var extension = Path.GetExtension(name);
+                if (!name.StartsWith("music-", StringComparison.Ordinal) || extension is not (".mp3" or ".m4a" or ".wav" or ".aif" or ".aiff" or ".flac")) continue;
+                var audio = new FileInfo(path);
+                if ((audio.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || audio.Length is <= 0 or > 200 * 1024 * 1024) continue;
+                var file = projectId + "/" + name;
+                var sidecar = path + ".generated.json";
+                if (!names.Contains(sidecar)) continue;
+                var metadata = new FileInfo(sidecar);
+                if ((metadata.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 || metadata.Length > 16_384 ||
+                    JsonSerializer.Deserialize(await File.ReadAllBytesAsync(sidecar, ct).ConfigureAwait(false), GeneratedMusicJsonContext.Default.StoredTrack)
+                        is not { Track.Source: MusicSource.Generated } item || item.Track.Asset?.File != file) continue;
+                MusicProject.Validate(item.Track, projectId);
+                tracks.Add(item);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or VoxClipException or ArgumentException or InvalidDataException) { }
+        }
+        return tracks;
+    }
+
+    /// <summary>Records a generated track beside the audio so it can be reused after its placement is removed.</summary>
+    public static void RememberGenerated(ProjectMusic track, string audioPath, string? mood)
+    {
+        if (track.Source != MusicSource.Generated) return;
+        var path = audioPath + ".generated.json";
+        var partial = path + "." + Guid.NewGuid().ToString("N") + ".partial";
+        try
+        {
+            File.WriteAllBytes(partial, JsonSerializer.SerializeToUtf8Bytes(new StoredTrack(track with { ClipId = null }, mood ?? track.Title),
+                GeneratedMusicJsonContext.Default.StoredTrack));
+            File.Move(partial, path, overwrite: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        finally
+        {
+            try { File.Delete(partial); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+    }
     /// <summary>Stores <paramref name="data"/>; returns the project-relative file, its SHA-256 and its full path.</summary>
     public static (string File, string Sha256, string Path) Store(byte[] data, string title, string extension, string projectId, string dataRoot)
     {
@@ -382,6 +447,10 @@ public static class MusicAssetStore
     /// <summary>The project asset ID of a stored music file.</summary>
     public static string Id(string sha256) => "music-" + sha256[..12];
 }
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(MusicAssetStore.StoredTrack))]
+internal sealed partial class GeneratedMusicJsonContext : JsonSerializerContext;
 
 /// <summary>Claude's best three across sources for one brief (music.md §3.4), the twin of Mac MusicSuggestionService: one free library
 /// match, one Eleven Music track priced but not yet made, and the user's own file when one fits by name. A source that cannot

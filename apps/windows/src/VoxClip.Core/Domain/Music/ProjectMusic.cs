@@ -86,7 +86,7 @@ public static class MusicProject
         }
     }
 
-    private static void Validate(ProjectMusic entry, string projectId)
+    internal static void Validate(ProjectMusic entry, string projectId)
     {
         static bool Text(string? value, int maximum) => value is null || (value.Length is >= 1 && value.Length <= maximum && !value.Contains('\0'));
         var allowed = entry.Source switch

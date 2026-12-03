@@ -15,6 +15,8 @@ public struct ClipPlanMusicShape: Codable, Sendable, Equatable {
     let fadeOut: Double?
     let duckDb: Double?
     let segments: [Segment]?
+
+    public var wholeBed: Self { .init(fadeIn: fadeIn, fadeOut: fadeOut, duckDb: duckDb, segments: nil) }
     static let keys: Set<String> = ["fadeIn", "fadeOut", "duckDb", "segments"]
 
     static func read(_ value: JSONValue, provider: Bool = false) throws -> Self? {

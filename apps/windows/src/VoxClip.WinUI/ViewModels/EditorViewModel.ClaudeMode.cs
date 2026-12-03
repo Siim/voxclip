@@ -325,7 +325,8 @@ public sealed partial class EditorViewModel
         get
         {
             var voiced = ClaudeModeRuns.SelectMany(run => run.Rows).Count(row => row.Id.StartsWith("rewrite-", StringComparison.Ordinal) && row.Undoable && !row.Undone);
-            return string.Join(" · ", new[] { ClaudeModeSpent, voiced == 0 ? "your own words" : $"{voiced} {(voiced == 1 ? "phrase" : "phrases")} in your voice" }.Where(part => part.Length > 0));
+            return string.Join(" · ", new[] { ClaudeModeSpent, voiced == 0 ? "your own words" : $"{voiced} {(voiced == 1 ? "phrase" : "phrases")} in your voice",
+                MakeItMusicSummary(ClaudeMode.ClipIds) }.Where(part => part.Length > 0));
         }
     }
 

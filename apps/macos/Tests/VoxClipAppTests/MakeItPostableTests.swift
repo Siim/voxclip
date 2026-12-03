@@ -135,6 +135,19 @@ private struct RefusingAssetHTTP: MusicHTTP {
         return run
     }
 
+    @Test(arguments: [ClipProposal.NewClip.Kind.story, .showreel])
+    func standaloneStoryMusicUsesAWholeBed(kind: ClipProposal.NewClip.Kind) async throws {
+        var plan = Self.plan(rewrite: false)
+        plan.shape = kind
+        plan.music[0].segments = [.init(startWord: 6, endWord: 7, songFrom: nil, loop: nil,
+                                       gainDb: nil, fadeIn: nil, fadeOut: nil)]
+        let fixture = try fixture(plan: plan)
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        _ = try await run(fixture)
+        let bed = try #require(fixture.editor.currentMusic)
+        #expect(bed.segments == nil)
+    }
+
     @Test func changingMusicOpensThePlannerAlternativesWithoutFetchingOrReplacingTheTrack() throws {
         let fixture = try fixture()
         defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
@@ -301,7 +314,7 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(result.rows.first { $0.id == "music" }?.undoable == true)
         #expect(!calls.all.contains("fetch eleven-1"))
         editor.claudeMode.clipIDs = ["clip-main"]
-        #expect(editor.claudeModeSummary.contains("music from your folder") && !editor.claudeModeSummary.contains("free library"))
+        #expect(editor.claudeModeSummary.contains("Music: “My bed” for 1 clip"))
     }
 
     @Test func anOmittedCueDoesNotAuthorizeEvenAnAffordableGeneration() async throws {
