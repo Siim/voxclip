@@ -65,8 +65,17 @@ public sealed class RewritePanelTests
             }
         }
         var audio = path is null ? null : File.ReadAllBytes(path);
+        var recovery = new SavedRewriteProposalStore(draft.Root, draft.Editor.Project.Id, RewriteScope.Selection(10, 14), null);
+        var paidBefore = recovery.Load(draft.Editor.Project, DateTimeOffset.UtcNow);
         Assert.True(draft.Editor.DiscardRewrite(Assert.Single(draft.Editor.UnappliedRewrites)));
         Assert.Empty(draft.Editor.UnappliedRewrites);
+        if (paid)
+        {
+            var retained = Assert.IsType<SavedRewriteProposal>(recovery.Load(draft.Editor.Project, DateTimeOffset.UtcNow));
+            Assert.Equal(Assert.IsType<SavedRewriteProposal>(paidBefore).PatchRequests, retained.PatchRequests);
+            Assert.Empty(retained.Changes);
+            Assert.Null(retained.NewWords);
+        }
         using var reopened = draft.Open();
         Assert.False(reopened.HasRestoredProposal);
         Assert.True(await RewriteAutoFixTests.ProposeAsync(reopened), reopened.Problem);

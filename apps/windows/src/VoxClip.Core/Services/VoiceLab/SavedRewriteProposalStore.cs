@@ -110,6 +110,15 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
         if (PathFor is { } path && !Links(Path.GetDirectoryName(path)!) && !IsLink(path)) File.Delete(path);
     }
 
+    /// <summary>Forgets the review without removing the record of paid work.</summary>
+    public void DiscardWording(DateTimeOffset now)
+    {
+        if (draft || PathFor is not { } path || Read(path, now) is not { Changes.Count: > 0 } record ||
+            record.ProjectId != projectId || record.Scope != Scope) return;
+        Save(record with { Instruction = "", Changes = [], Kept = [], PricedAnyway = [], NewWords = null,
+            OwnWords = null, OwnWordsByPhrase = null, DraftId = null, Edited = null }, record.SavedAt);
+    }
+
     /// <summary>Expires old or invalid sidecars and old temporary files from interrupted writes.</summary>
     public static void SweepStale(string paidRoot, DateTimeOffset now)
     {
@@ -179,7 +188,7 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
                 var name = Path.GetFileName(path);
                 var suffix = Path.GetExtension(name);
                 if (suffix is not (DraftSuffix or ".json") || name.StartsWith('.')) continue;
-                if (Read(path, now, removeInvalid: false) is { Scope.Length: > 0 } saved && saved.ProjectId == projectId &&
+                if (Read(path, now, removeInvalid: false) is { Scope.Length: > 0, Changes.Count: > 0 } saved && saved.ProjectId == projectId &&
                     name == Hash(saved.Scope) + suffix) scopes.Add(saved.Scope);
             }
         }
@@ -198,8 +207,9 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
             {
                 using var stream = File.OpenRead(path);
                 var record = JsonSerializer.Deserialize(stream, Context.SavedRewriteProposal);
-                if (record is { Schema: Schema, Instruction: not null, Changes.Count: > 0, PatchRequests: not null, Kept: not null, PricedAnyway: not null } &&
-                    (path.EndsWith(DraftSuffix, StringComparison.Ordinal) ? record.PatchTakes == 0 : record.PatchTakes > 0 && now - record.SavedAt < Lifetime) &&
+                if (record is { Schema: Schema, Instruction: not null, Changes: not null, PatchRequests: not null, Kept: not null, PricedAnyway: not null } &&
+                    (path.EndsWith(DraftSuffix, StringComparison.Ordinal) ? record.PatchTakes == 0 && record.Changes.Count > 0
+                        : record.PatchTakes > 0 && now - record.SavedAt < Lifetime) &&
                     record.Changes.All(change => change is
                     { Hunk.SourceWordIds: not null, Hunk.NewTokens: not null, Hunk.CorrectedTexts: not null, Hunk.AbsorbedItemIds: not null,
                         Hunk.BridgeWordIds: not null, Hunk.AudioTags: not null, Lines: not null, Reasons: not null, State: "pending" or "kept" or "excluded" })) return record;

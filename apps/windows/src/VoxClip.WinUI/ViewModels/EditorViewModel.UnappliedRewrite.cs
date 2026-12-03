@@ -64,7 +64,7 @@ public sealed partial class EditorViewModel
         try
         {
             new SavedRewriteProposalStore(root, Project.Id, notice.Scope, notice.ClipId, draft: true).Remove();
-            new SavedRewriteProposalStore(root, Project.Id, notice.Scope, notice.ClipId).Remove();
+            new SavedRewriteProposalStore(root, Project.Id, notice.Scope, notice.ClipId).DiscardWording(DateTimeOffset.UtcNow);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

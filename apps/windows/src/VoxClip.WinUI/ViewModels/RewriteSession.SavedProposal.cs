@@ -123,7 +123,7 @@ internal sealed partial class RewriteSession
         Changed += SaveOnChanged;
         if (!restore || ProposalRevision != 0) return false;
         var now = DateTimeOffset.UtcNow;
-        if (proposalStore.Load(Project, now) is { } paid && RestoreProposal(paid))
+        if (proposalStore.Load(Project, now) is { Changes.Count: > 0 } paid && RestoreProposal(paid))
         {
             ReadRecoverableTakes(paid);
             return true;
