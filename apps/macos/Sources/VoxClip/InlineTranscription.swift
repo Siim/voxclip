@@ -78,8 +78,10 @@ import VoxClipMedia
         else { mode = preferred }
         return ClaudeTranscriptionChoice(mode: mode, apple: availability)
     }
-    var isVisible: Bool { phase != .hidden || cancelledNote != nil }
-    var isRunning: Bool { phase == .running }
+    var isVisible: Bool { phase != .hidden || cancelledNote != nil || spotNotice != nil || (spotRunActive && model.progress != nil) }
+    var spotRunActive = false
+    var spotNotice: String?
+    var isRunning: Bool { phase == .running || spotRunActive }
     var retryingAlignment: Bool { isRunning && pendingAlignment != nil }
     var alignmentRetryCopy: String { "Retry aligns the saved words on this computer. Nothing is uploaded or billed." }
     var isDownloading: Bool { installing != nil || systemDownloading }
@@ -202,6 +204,7 @@ import VoxClipMedia
     }
     func open(automatic: Bool = false, again: Bool = false, onThisMac: Bool = false) async {
         guard !isRunning else { return }
+        spotNotice = nil
         if pendingAlignment?.project == model.project {
             phase = .choosing; cancelledNote = nil
             return
@@ -319,7 +322,7 @@ import VoxClipMedia
                 return await ElevenLabsTranscriber(keys: model.app.secrets, settings: model.app.settings, session: scribeSession, catalog: BundledModelCatalog(shared: shared), logger: model.app.log)
             }
             return await ElevenLabsTranscriber(keys: model.app.secrets, settings: model.app.settings, logger: model.app.log)
-        default:
+        case .whispercpp:
             if let shared = model.app.shared {
                 return WhisperCppTranscriber(catalog: BundledModelCatalog(shared: shared), locations: model.app.locations, logger: model.app.log)
             }
@@ -446,6 +449,7 @@ import VoxClipMedia
     }
     func close() {
         downloadBaseline = nil
+        spotNotice = nil
         pendingAlignment = nil
         activeRun?.cancelled = true
         if let activeRun { settleRewrite(activeRun, restore: false) }

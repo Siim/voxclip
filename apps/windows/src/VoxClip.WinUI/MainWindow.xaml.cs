@@ -14,6 +14,7 @@ using Windows.System;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.Transcript;
 using VoxClip.Media.Pipeline;
 namespace VoxClip.App;
 
@@ -842,6 +843,21 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         else App.OpenSettings("Providers & Keys");
     }
     private void CalloutTipActionClicked(TeachingTip sender, object args) => CalloutActionClicked(sender, new RoutedEventArgs());
+
+    private async void TranscribeSpotsClicked(object sender, RoutedEventArgs args)
+    {
+        if (editor is { } current) await current.RetryTranscriptionSpotsAsync();
+    }
+
+    private async void TranscribeSpotsLocallyClicked(object sender, RoutedEventArgs args)
+    {
+        if (editor is { } current) await current.RetryTranscriptionSpotsAsync(choice: TranscriptEngine.Whispercpp);
+    }
+
+    private async void TranscribeSpotsWithElevenLabsClicked(object sender, RoutedEventArgs args)
+    {
+        if (editor is { } current) await current.RetryTranscriptionSpotsAsync(choice: TranscriptEngine.Elevenlabs);
+    }
 
     private async void ContinueFindClicked(object sender, RoutedEventArgs args)
     {

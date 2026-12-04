@@ -1,0 +1,32 @@
+{
+  "schema": "voxclip-editing-fixture/1",
+  "id": "speech-quality/retranscribe-keeps-pause-cut",
+  "kind": "retranscribe-spots",
+  "origin": "voxclip",
+  "source": "doc/spec/editing.md",
+  "description": "Splitting a marker preserves the saved pause decisions after it.",
+  "input": {
+    "words": [
+      {"id": "before", "text": "Orchards", "start": 0.4, "end": 0.8},
+      {"id": "spot", "text": "…", "kind": "unlabeledSpeech", "start": 1, "end": 2.4},
+      {"id": "after", "text": "spring.", "start": 3.8, "end": 4}
+    ],
+    "candidate": {"words": [{"text": "bloom", "start": 1.15, "end": 1.6}, {"text": "in", "start": 1.85, "end": 2.1}]},
+    "cut": false,
+    "boundary": true,
+    "cutPause": true
+  },
+  "expected": {
+    "text": ["Orchards", "bloom", "in", "spring."],
+    "unclear": false,
+    "cutText": ["spring."],
+    "unchangedWords": true,
+    "unchangedCorrection": true,
+    "unchangedClipTimes": true,
+    "uniqueIds": true,
+    "pauseId": "pause-after-spot-spot-2",
+    "pauseIndex": 2,
+    "keptPause": "pause-after-spot-spot-2",
+    "clipPause": "pause-after-spot-spot-2"
+  }
+}

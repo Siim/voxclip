@@ -782,6 +782,59 @@ for (const [name, words, thin] of [
     description: 'Gate on fewer than 45 words per speech minute or more than 35% unclear speech.', input: { words }, expected: { thin } })
 }
 
+const spotWords = [
+  { id: 'before', text: 'Orchards', start: 0.4, end: 0.8 },
+  { id: 'spot', text: '…', kind: 'unlabeledSpeech', start: 1, end: 2.4 },
+  { id: 'after', text: 'spring.', start: 2.6, end: 3 },
+]
+const recoveredSpot = [
+  { id: 'before', text: 'padding', start: 0.7, end: 0.9 },
+  { id: 'spot', text: 'bloom', start: 1.15, end: 1.6 },
+  { id: 'spot', text: 'in', start: 1.85, end: 2.1 },
+  { id: 'after', text: 'padding', start: 2.5, end: 2.7 },
+]
+for (const [name, recovered, cut, boundary] of [
+  ['recovered', recoveredSpot, false, false],
+  ['empty', [], false, false],
+  ['inside-cut', recoveredSpot, true, false],
+  ['at-clip-boundary', recoveredSpot, false, true],
+]) {
+  add({ id: `speech-quality/retranscribe-${name}`, kind: 'retranscribe-spots', origin: 'voxclip', source: 'doc/spec/editing.md',
+    description: 'Recover unclear speech without moving existing words or edits.',
+    input: { words: spotWords, candidate: { words: recovered }, cut, boundary, spotPaddingSeconds: 0.15 },
+    expected: { text: recovered.length ? ['Orchards', 'bloom', 'in', 'spring.'] : ['Orchards', '…', 'spring.'],
+      unclear: recovered.length === 0, cutText: cut ? ['bloom', 'in', 'spring.'] : ['spring.'],
+      unchangedWords: true, unchangedCorrection: true, unchangedClipTimes: true, uniqueIds: true } })
+}
+
+const spotEdits = { unclear: false, cutText: ['spring.'], unchangedWords: true, unchangedCorrection: true,
+  unchangedClipTimes: true, uniqueIds: true }
+const recoveredBloom = { text: 'bloom', start: 2.25, end: 2.35 }
+add({ id: 'speech-quality/retranscribe-overlapping-excerpts', kind: 'retranscribe-spots', origin: 'voxclip', source: 'doc/spec/editing.md',
+  description: 'Assign a recovered word to one marker even when padded excerpts overlap.',
+  input: { words: [spotWords[0], spotWords[1], { id: 'second', text: '…', kind: 'unlabeledSpeech', start: 2.2, end: 3.3 },
+    { ...spotWords[2], start: 3.5, end: 4 }], candidate: { words: [{ text: 'padding', start: 0.85, end: 0.95 },
+    recoveredBloom, { text: 'in', start: 2.42, end: 2.5 }] }, secondCandidate: { words: [recoveredBloom] }, cut: false, boundary: true },
+  expected: { text: ['Orchards', 'bloom', 'in', 'spring.'], ...spotEdits } })
+
+const pauseAfterSplit = (id, index) => ({ pauseId: id, pauseIndex: index, keptPause: id, clipPause: id })
+add({ id: 'speech-quality/retranscribe-keeps-pause-cut', kind: 'retranscribe-spots', origin: 'voxclip', source: 'doc/spec/editing.md',
+  description: 'Splitting a marker preserves the saved pause decisions after it.',
+  input: { words: [spotWords[0], spotWords[1], { ...spotWords[2], start: 3.8, end: 4 }],
+    candidate: { words: recoveredSpot.slice(1, 3).map(({ text, start, end }) => ({ text, start, end })) }, cut: false, boundary: true, cutPause: true },
+  expected: { text: ['Orchards', 'bloom', 'in', 'spring.'], ...spotEdits, ...pauseAfterSplit('pause-after-spot-spot-2', 2) } })
+
+const recoveredIn = { text: 'in', start: 2.4, end: 2.55 }
+add({ id: 'speech-quality/retranscribe-interleaved-overlapping-markers', kind: 'retranscribe-spots', origin: 'voxclip', source: 'doc/spec/editing.md',
+  description: 'Overlapping markers recover interleaved words in saveable order without moving clip, story part, cut or pause boundaries.',
+  input: { words: [spotWords[0], { ...spotWords[1], end: 3 }, { id: 'second', text: '…', kind: 'unlabeledSpeech', start: 2, end: 4 },
+    { ...spotWords[2], start: 5.2, end: 5.5 }], candidate: { words: [{ text: 'bloom', start: 1.4, end: 1.6 }, recoveredIn,
+    { text: 'late', start: 3.02, end: 3.13 }] }, secondCandidate: { words: [recoveredIn, { text: 'April', start: 3.4, end: 3.6 }] },
+    cut: false, boundary: true, cutPause: true, pauseMarker: 'second', validateSave: true,
+    overlapBoundaries: { clip: ['second', 'second'], storyParts: [['before', 'spot'], ['after', 'after']], cutWordId: 'second' } },
+  expected: { text: ['Orchards', 'bloom', 'in', 'late', 'April', 'spring.'], ...spotEdits,
+    ...pauseAfterSplit('pause-after-second-spot-3', 4), unchangedCutRanges: true } })
+
 // ---------- write or check ----------
 const voiceInputs = JSON.parse(readFileSync(new URL('./voice-take-identity-inputs.json', import.meta.url), 'utf8'))
 const voiceProject = JSON.parse(readFileSync(new URL(`shared/${voiceInputs.project}`, ROOT), 'utf8'))

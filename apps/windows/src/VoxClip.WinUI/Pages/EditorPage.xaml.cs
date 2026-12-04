@@ -138,6 +138,7 @@ public sealed partial class EditorPage : Page
         Transcript.LocateRecordingRequested = LocateRecording;
         Transcript.TranscribingRecordingLabel = () => TranscribingRecordingLabel;
         Transcript.RewriteRequested += (_, _) => _ = RunAsync(() => OpenShellJobAsync(ShellJob.Rewrite, ShellAsk.Text), "Rewrite");
+        Transcript.RetryTranscriptionSpotRequested += (ids, choice) => _ = RetryTranscriptionSpotsAsync(ids, choice);
         Timeline.Attach(ViewModel);
         CaptionDrag.Attach(ViewModel);
         Transcript.SeekRequested += (_, _) => _ = RunAsync(() => SeekSourceAsync(ViewModel.SourceTime), "Preview");

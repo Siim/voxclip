@@ -64,6 +64,7 @@ internal static class EditingSession
     internal static EditState Reduce(EditState state, EditOperation operation, IReadOnlyList<AiResult>? aiResults = null,
         Project? project = null, string copySuffix = "story")
     {
+        if (operation is EditOperation.MergeTranscribedSpots spots) return TranscriptionSpot.Merge(state, spots.Recovered);
         if (operation is EditOperation.ReplaceTranscript replacement)
         {
             var newThreshold = replacement.Transcript.Refined ? 0.8 : 1.0;

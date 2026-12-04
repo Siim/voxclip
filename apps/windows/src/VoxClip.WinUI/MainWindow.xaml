@@ -205,7 +205,20 @@
                         </InfoBar.ActionButton>
                         <!-- ActionButton takes one button, so the thin-transcript note's second action sits in the content. -->
                         <InfoBar.Content>
-                            <Button Content="Continue anyway" Margin="0,0,0,8" Click="ContinueFindClicked" Visibility="{x:Bind CanContinueFind, Mode=OneWay}"/>
+                            <StackPanel Spacing="8" Margin="0,0,0,8">
+                                <Button Style="{StaticResource AccentButtonStyle}" AutomationProperties.Name="{x:Bind SpotAction, Mode=OneWay}" Click="TranscribeSpotsClicked" Visibility="{x:Bind HasSpotAction, Mode=OneWay}" IsEnabled="{x:Bind CanRetrySpots, Mode=OneWay}">
+                                    <TextBlock Text="{x:Bind SpotAction, Mode=OneWay}" TextWrapping="Wrap"/>
+                                </Button>
+                                <DropDownButton Content="Choose an engine…" Visibility="{x:Bind HasSpotEngineChoices, Mode=OneWay}">
+                                    <DropDownButton.Flyout>
+                                        <MenuFlyout>
+                                            <MenuFlyoutItem Text="{x:Bind LocalSpotAction, Mode=OneWay}" Click="TranscribeSpotsLocallyClicked"/>
+                                            <MenuFlyoutItem Text="{x:Bind PaidSpotAction, Mode=OneWay}" Click="TranscribeSpotsWithElevenLabsClicked"/>
+                                        </MenuFlyout>
+                                    </DropDownButton.Flyout>
+                                </DropDownButton>
+                                <Button Content="Continue anyway" Click="ContinueFindClicked" Visibility="{x:Bind CanContinueFind, Mode=OneWay}"/>
+                            </StackPanel>
                         </InfoBar.Content>
                     </InfoBar>
                 </ContentControl>

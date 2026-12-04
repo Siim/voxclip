@@ -98,6 +98,8 @@ func reduceEditingState(_ state: EditState, command: EditCommand, aiResults: [Pr
         return clip.aiClipIndex.map { result.clips.indices.contains($0) } ?? true
     }
     switch command {
+    case .mergeTranscribedSpots(let recovered):
+        return TranscriptionSpot.merge(recovered, into: state)
     case .toggle(let id): setCut(id, !isCut(id))
     case .cutSelection(let ids):
         let cut = !ids.allSatisfy(isCut)

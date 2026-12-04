@@ -5,6 +5,7 @@ using VoxClip.App.ViewModels;
 using VoxClip.Core.Tests.Tracks.WinAi;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
@@ -20,6 +21,159 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 /// card D exports every ready clip with its post text beside it. Stub services only: nothing is sent or paid.</summary>
 public sealed class ClaudeModeTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TargetedTranscriptionQuotesAndOnlyMergesApprovedSpots(bool paid)
+    {
+        var project = RewriteAutoFixTests.Editor().Project;
+        TimedWord[] original = [new("spot", "", WordKind.UnlabeledSpeech, 1, 2, null, null, null, null, TimingSource.Native),
+                                new("other", "", WordKind.UnlabeledSpeech, 3, 4, null, null, null, null, TimingSource.Native)];
+        var transcript = project.Transcript! with { Engine = project.Transcript.Engine with { Id = paid ? TranscriptEngine.Elevenlabs : TranscriptEngine.Whispercpp }, Words = original };
+        var editor = new EditorViewModel(project with { Transcript = transcript });
+        using var vector = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, "fixtures", "editing", "speech-quality", "retranscribe-recovered.json")));
+        var padding = vector.RootElement.GetProperty("input").GetProperty("spotPaddingSeconds").GetDouble();
+        var requested = new List<double>();
+        Task<IReadOnlyList<TimedWord>> Recognize(TranscriptionSpot spot, CancellationToken token)
+        {
+            requested.AddRange([spot.Start, spot.End]);
+            return Task.FromResult<IReadOnlyList<TimedWord>>([original[0] with { Id = "new", Kind = WordKind.Word, Text = "orchard", Start = 1.2, End = 1.8 }]);
+        }
+        var ct = TestContext.Current.CancellationToken;
+        await editor.TranscribeSpotsAsync(new HashSet<string> { "spot" }, false, Recognize, ct);
+        var beforeApproval = requested.Count;
+        if (paid) await editor.TranscribeSpotsAsync(new HashSet<string> { "spot" }, true, Recognize, ct);
+        var words = editor.Project.Transcript!.Words;
+        editor.Undo();
+        Assert.Equal((paid ? "≈ $0.24" : "Free on this PC", paid ? 0 : 2, 2, 1 - padding, 2 + padding, "orchard", original[1], true),
+            (editor.TranscriptionSpotPriceLabel(0.24m), beforeApproval, requested.Count, requested.FirstOrDefault(), requested.LastOrDefault(),
+                words[0].Text, words[^1], editor.Project.Transcript!.Words.SequenceEqual(original)));
+    }
+
+    [Fact]
+    public async Task TargetedRetryKeepsRecordingsLocalAndUndoesTogether()
+    {
+        var project = RewriteAutoFixTests.Editor().Project;
+        var marker = new TimedWord("spot", "…", WordKind.UnlabeledSpeech, 1, 2, null, null, null, null, TimingSource.Native);
+        var anchor = marker with { Id = "anchor", Text = "spring", Kind = WordKind.Word, Start = 3.000_001, End = 3.4 };
+        var transcript = project.Transcript! with { Words = [marker, anchor], Engine = project.Transcript.Engine with { Id = TranscriptEngine.Whispercpp } };
+        var companion = project.Media.Source with { ContentKey = new string('b', 64), AbsolutePath = "/synthetic/companion.mov" };
+        project = project with { Transcript = transcript, Media = project.Media with { AdditionalSources = [companion] } };
+        project = Assert.IsType<RecordingEditResult.Applied>(RecordingEdits.Apply(new RecordingEdit.AddSpokenSource(companion.ContentKey, transcript), project)).Project;
+        var editor = new EditorViewModel(project);
+        var requested = new List<string>();
+        await editor.TranscribeSpotsAsync(null, false, (spot, _) =>
+        {
+            requested.Add(spot.Id);
+            Assert.Equal((0.85, 2.15), (spot.Start, spot.End));
+            return Task.FromResult<IReadOnlyList<TimedWord>>([anchor with { Text = spot.Id == "spot" ? "primary" : "companion", Start = 1.2, End = 1.8 }]);
+        }, TestContext.Current.CancellationToken);
+        var merged = editor.Project;
+        Assert.Equal(["spot", "r2.spot"], requested);
+        Assert.Equal(["primary", "spring"], merged.Transcript!.Words.Select(word => word.Text));
+        Assert.Equal(["companion", "spring"], merged.Media.SpokenSources!.Single().Transcript.Words.Select(word => word.Text));
+        Assert.Equal(anchor, merged.Media.SpokenSources!.Single().Transcript.Words[^1]);
+        Assert.Equal(["spot", "anchor", "r2.spot", "r2.anchor"], ProjectClock.Build(merged).Words.Select(word => word.Id));
+        _ = ProjectSerialization.Serialize(merged);
+        editor.Undo();
+        Assert.Equal(project.Transcript, editor.Project.Transcript);
+        Assert.Equal(project.Media.SpokenSources, editor.Project.Media.SpokenSources);
+        Assert.False(editor.CanUndo);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PaidRetryAppliesOnlyMarkersStillInTheSameContext(bool onlyChangedSpot)
+    {
+        var project = RewriteAutoFixTests.Editor().Project;
+        var marker = new TimedWord("first", "…", WordKind.UnlabeledSpeech, 1, 2, null, null, null, null, TimingSource.Native);
+        var middle = marker with { Id = "middle", Text = "orchards", Kind = WordKind.Word, Start = 2.2, End = 2.5 };
+        var second = marker with { Id = "second", Start = 3, End = 4 };
+        var last = middle with { Id = "last", Text = "spring", Start = 4.2, End = 4.5 };
+        var transcript = project.Transcript! with { Words = [marker, middle, second, last], Engine = project.Transcript.Engine with { Id = TranscriptEngine.Elevenlabs } };
+        var editor = new EditorViewModel(project with { Transcript = transcript });
+        var count = await editor.TranscribeSpotsAsync(onlyChangedSpot ? new HashSet<string> { "second" } : null, true, (spot, _) =>
+        {
+            if (spot.Id == "second")
+                Assert.True(editor.ReplaceProject(editor.Project with
+                {
+                    Transcript = transcript with { Words = [marker, middle, second, last with { Id = "replacement" }] },
+                    Edits = editor.Project.Edits with { CutWordIds = ["middle"] },
+                }, "Edit during retry"));
+            return Task.FromResult<IReadOnlyList<TimedWord>>([middle with { Text = "bloom", Start = spot.Start + 0.3, End = spot.End - 0.3 }]);
+        }, TestContext.Current.CancellationToken);
+        Assert.Equal(onlyChangedSpot ? 0 : 1, count);
+        Assert.Equal((onlyChangedSpot ? "" : "Recovered words in 1 unclear spot. ") + "Some results weren’t applied because the transcript changed.", editor.Notice);
+        Assert.Equal(onlyChangedSpot ? "…" : "bloom", editor.Project.Transcript!.Words[0].Text);
+        Assert.True(editor.Project.Transcript!.Words[2].IsUnclearSpeech);
+        Assert.Equal("replacement", editor.Project.Transcript!.Words[^1].Id);
+        Assert.Equal(["middle"], editor.Project.Edits.CutWordIds);
+    }
+
+    [Theory]
+    [InlineData("cut")]
+    [InlineData("restore")]
+    [InlineData("edge")]
+    public async Task PaidRetryPreservesMarkerEditsMadeDuringRecognition(string edit)
+    {
+        var project = RewriteAutoFixTests.Editor().Project;
+        var first = new TimedWord("first", "…", WordKind.UnlabeledSpeech, 1, 2, null, null, null, null, TimingSource.Native);
+        var middle = first with { Id = "middle", Text = "orchards", Kind = WordKind.Word, Start = 2.2, End = 2.9 };
+        var marker = first with { Id = "second", Start = 3, End = 4 };
+        var last = middle with { Id = "last", Text = "spring", Start = 4.2, End = 4.5 };
+        var transcript = project.Transcript! with { Words = [first, middle, marker, last], Engine = project.Transcript.Engine with { Id = TranscriptEngine.Elevenlabs } };
+        var editor = new EditorViewModel(project with { Transcript = transcript, Edits = project.Edits with { CutWordIds = edit == "cut" ? [] : [marker.Id] } });
+        var count = await editor.TranscribeSpotsAsync(null, true, (spot, _) =>
+        {
+            if (spot.Id == marker.Id)
+                Assert.True(edit switch
+                {
+                    "cut" => editor.Apply(new EditOperation.CutSelection([marker.Id])),
+                    "restore" => editor.Apply(new EditOperation.RestoreSelection([marker.Id])),
+                    _ => editor.ReplaceProject(editor.Project with
+                    {
+                        Edits = editor.Project.Edits with { CutEdges = new Dictionary<string, double> { [marker.Id] = 2.95 } },
+                    }, "Adjust marker cut edge"),
+                });
+            return Task.FromResult<IReadOnlyList<TimedWord>>([middle with { Text = "bloom", Start = spot.Start + 0.3, End = spot.End - 0.3 }]);
+        }, TestContext.Current.CancellationToken);
+        Assert.Equal(1, count);
+        Assert.Equal("bloom", editor.Project.Transcript!.Words[0].Text);
+        Assert.Equal(marker, editor.Project.Transcript.Words[2]);
+        Assert.Equal(edit != "restore", editor.Project.Edits.CutWordIds.Contains(marker.Id));
+        if (edit == "edge") Assert.Equal(2.95, editor.Project.Edits.CutEdges![marker.Id]);
+        Assert.Equal("Recovered words in 1 unclear spot. Some results weren’t applied because the transcript changed.", editor.Notice);
+    }
+
+    [Fact]
+    public async Task AppleSpeechSpotRetryRequiresAnExplicitWindowsEngine()
+    {
+        var project = RewriteAutoFixTests.Editor().Project;
+        var marker = new TimedWord("spot", "…", WordKind.UnlabeledSpeech, 1, 2, null, null, null, null, TimingSource.Native);
+        var transcript = project.Transcript! with { Words = [marker], Engine = project.Transcript.Engine with { Id = TranscriptEngine.AppleSpeech } };
+        var editor = new EditorViewModel(project with { Transcript = transcript });
+        var calls = 0;
+        Task<IReadOnlyList<TimedWord>> Recognize(TranscriptionSpot spot, CancellationToken token)
+        {
+            calls++;
+            return Task.FromResult<IReadOnlyList<TimedWord>>([marker with { Text = "orchard", Kind = WordKind.Word }]);
+        }
+        var title = editor.TranscriptionSpotsAction();
+        var ct = TestContext.Current.CancellationToken;
+        await editor.TranscribeSpotsAsync(null, true, Recognize, ct);
+        Assert.Equal(("Transcribe these spots again · Apple Speech isn't available on Windows", 0), (title, calls));
+        Assert.True(editor.SpotEngineUnavailable);
+        Assert.Equal("Whisper · Free on this PC", editor.TranscriptionSpotsAction(choice: TranscriptEngine.Whispercpp));
+        Assert.StartsWith("ElevenLabs · ", editor.TranscriptionSpotsAction(choice: TranscriptEngine.Elevenlabs));
+        Assert.Contains("$", editor.TranscriptionSpotsAction(choice: TranscriptEngine.Elevenlabs));
+        await editor.TranscribeSpotsAsync(null, false, Recognize, ct, TranscriptEngine.Elevenlabs);
+        Assert.Equal(0, calls);
+        Assert.Equal(1, await editor.TranscribeSpotsAsync(null, false, Recognize, ct, TranscriptEngine.Whispercpp));
+        Assert.Equal(1, calls);
+        Assert.Equal(TranscriptEngine.AppleSpeech, editor.Project.Transcript!.Engine.Id);
+    }
+
     /// <summary>In-memory settings and a stub Find Clips that adds four suggestions once its gate opens.</summary>
     internal sealed class Claude
     {
