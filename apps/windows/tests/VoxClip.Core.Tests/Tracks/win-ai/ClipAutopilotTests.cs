@@ -21,6 +21,36 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 /// plan-v2-cases.json and plan-tone-cases.json. No send leaves the process: every connector is a stub.</summary>
 public sealed class ClipAutopilotTests
 {
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("refusal")]
+    [InlineData("dropped")]
+    [InlineData("blank")]
+    [InlineData("metered")]
+    [InlineData("pass")]
+    public async Task ListenThroughOutcomes(string scenario)
+    {
+        ScriptedConnector.Reply reply = (_, model, _) => scenario switch
+        {
+            "timeout" => throw LlmErrors.Create(LlmErrorKind.Timeout, "fixture"),
+            "refusal" => Task.FromResult(new RawCompletion(null, null, model, new StopKind.Refused("fixture"), null, null)),
+            _ => Task.FromResult(new RawCompletion(scenario switch
+            {
+                "dropped" => """{"problems":[{"kind":"unknown","reason":"Missing context"}]}""",
+                "blank" => """{"problems":[{"kind":"missing_setup","reason":"  "}]}""",
+                _ => """{"problems":[]}"""
+            }, null, model, new StopKind.Complete(), null, null))
+        };
+        var connector = new ScriptedConnector(new[] { reply }, authMethod: scenario == "metered" ? "api_key" : "plan");
+        var runner = new LlmRunner(new MemoryKeys(null), AiTestSupport.Catalog(), new Redactor());
+        var verdict = await ClipListenThrough.Load(Root)!.CheckAsync(["The lantern fell."], LlmFeature.ClipAutopilot,
+            runner, connector, "fixture", TimeSpan.FromMinutes(6), null, TestContext.Current.CancellationToken);
+        var expected = scenario == "pass" ? "Holds together" : scenario == "metered"
+            ? "Not checked: the connector is billed per request" : "Check unavailable";
+        Assert.Equal(expected, verdict?.Label);
+        Assert.Equal(scenario == "metered" ? [] : new[] { TimeSpan.FromSeconds(60) }, connector.Requests.Select(request => request.Timeout));
+    }
+
     [Fact]
     public void ListenThroughContract()
     {

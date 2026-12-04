@@ -8,7 +8,29 @@ namespace VoxClip.Core.Domain.Clips;
 public sealed record ClipListenThroughVerdict(bool HoldsTogether,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason)
 {
+    /// <summary>Why a proposed clip has no coherence verdict.</summary>
+    [JsonConverter(typeof(JsonStringEnumConverter<SkipReason>))]
+    public enum SkipReason
+    {
+        /// <summary>The check could not complete.</summary>
+        [JsonStringEnumMemberName("unavailable")] Unavailable,
+        /// <summary>An automatic check would incur a per-request charge.</summary>
+        [JsonStringEnumMemberName("metered")] Metered,
+    }
+
+    /// <summary>The saved reason no verdict was obtained, if applicable.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SkipReason? NotChecked { get; init; }
+    /// <summary>Whether the check returned problems that may be repaired.</summary>
+    [JsonIgnore]
+    public bool HasProblems => !HoldsTogether && NotChecked is null;
+
     /// <summary>Plain text for the clip row.</summary>
     [JsonIgnore]
-    public string Label => HoldsTogether ? "Holds together" : $"Doesn’t hold together: {Reason ?? "Check the transitions."}";
+    public string Label => NotChecked switch
+    {
+        SkipReason.Unavailable => "Check unavailable",
+        SkipReason.Metered => "Not checked: the connector is billed per request",
+        _ => HoldsTogether ? "Holds together" : $"Doesn’t hold together: {Reason ?? "Check the transitions."}",
+    };
 }

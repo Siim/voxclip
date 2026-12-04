@@ -5,8 +5,10 @@ struct ClipListenThrough: Decodable, Sendable {
     let schemaName: String
     let schema: JSONValue
     let maxOutputTokens: Int
+    let timeoutSeconds: Int
     let repairInstruction: String
     let repairContextWords: Int
+    var timeLimit: Duration { .seconds(timeoutSeconds) }
 
     func feedback(heard: [String], verdict: ClipListenThroughVerdict) throws -> String {
         let report = try JSONValue.object([
@@ -32,26 +34,44 @@ struct ClipListenThrough: Decodable, Sendable {
         }
     }
 
+    static func skipped(on connector: any LLMConnector) async -> ClipListenThroughVerdict? {
+        let signIn = CLISignIn.agentChatBilling(await connector.knownCLIAuthMethod(), connector: connector.id)
+        if case .inline = VoiceLabCostPresentation.kind(forLLMSendTo: connector.id, signIn: signIn, providerName: connector.id.rawValue) { return nil }
+        let unknownCLI = (connector.id == .claudeCode || connector.id == .codex) && signIn == nil
+        return .init(notChecked: unknownCLI ? .unavailable : .metered)
+    }
+
     func check(_ parts: [String], feature: LLMFeature, runner: LLMRunner, connector: any LLMConnector,
                model: String, timeout: Duration, language: String?) async throws -> ClipListenThroughVerdict? {
+        if let skipped = await Self.skipped(on: connector) { return skipped }
+        let limit = min(timeLimit, timeout)
+        guard limit > .zero else { return .init(notChecked: .unavailable) }
         let instruction = parts.enumerated().map { "Part \($0.offset + 1): \($0.element)" }.joined(separator: "\n")
         let request = LLMRequest(feature: feature, system: system, instruction: instruction, schemaName: schemaName,
-                                 schema: schema, maxOutputTokens: maxOutputTokens, timeout: timeout, language: language, tag: "clip-listen-through")
+                                 schema: schema, maxOutputTokens: maxOutputTokens, timeout: limit, language: language, tag: "clip-listen-through")
         do {
-            let reply = try await runner.run(request, on: connector, model: model)
+            let reply = try await withThrowingTaskGroup(of: LLMResult.self) { tasks in
+                tasks.addTask { try await runner.run(request, on: connector, model: model, captureOnce: { _ in }) }
+                tasks.addTask { try await Task.sleep(for: limit); throw LLMError.timeout }
+                defer { tasks.cancelAll() }
+                guard let result = try await tasks.next() else { throw LLMError.timeout }
+                return result
+            }
+            guard reply.droppedItems == 0 else { return .init(notChecked: .unavailable) }
             let problems = reply.object[ai: "problems"].aiArray
             if problems.isEmpty { return .init(holdsTogether: true, reason: nil) }
-            let reasons = problems.prefix(3).compactMap { problem -> String? in
+            let reasons = problems.compactMap { problem -> String? in
                 guard let reason = problem[ai: "reason"].aiString else { return nil }
                 let clean = reason.split(whereSeparator: \.isWhitespace).joined(separator: " ")
                 return clean.isEmpty ? nil : String(clean.prefix(160))
             }
-            return .init(holdsTogether: false, reason: reasons.isEmpty ? nil : reasons.joined(separator: " · "))
+            guard reasons.count == problems.count, reasons.count <= 3 else { return .init(notChecked: .unavailable) }
+            return .init(holdsTogether: false, reason: reasons.joined(separator: " · "))
         } catch LLMError.cancelled {
             throw LLMError.cancelled
         } catch {
             try Task.checkCancellation()
-            return nil
+            return .init(notChecked: .unavailable)
         }
     }
 }

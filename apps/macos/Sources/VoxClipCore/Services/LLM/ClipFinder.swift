@@ -125,7 +125,7 @@ extension ClipFinder {
                     limits: prompt.document[ai: "limits"]), corrections: request.corrections, recordings: request.recordings)
         }
         var suggestions = try validated(candidates)
-        var verdicts = [ClipListenThroughVerdict?](repeating: nil, count: suggestions.count)
+        var verdicts = [ClipListenThroughVerdict?](repeating: .init(notChecked: .unavailable), count: suggestions.count)
         if let check = ClipListenThrough.load(shared) {
             let timeout = catalog.timeout(for: connector.id, feature: .clipFinder)
             func heard(_ clip: ClipSuggestion) -> [String] {
@@ -142,7 +142,7 @@ extension ClipFinder {
                 verdicts[position] = try await verdict(playback)
                 let start = clip.playParts.map(\.lowerBound).min() ?? clip.startWord
                 let end = clip.playParts.map(\.upperBound).max() ?? clip.endWord
-                guard let failure = verdicts[position], !failure.holdsTogether,
+                guard let failure = verdicts[position], failure.hasProblems, await ClipListenThrough.skipped(on: connector) == nil,
                       let windowIndex = windows.firstIndex(where: { window in
                           (window.lines.first?.firstIndex ?? Int.max) <= start && end <= (window.lines.last?.lastIndex ?? -1)
                       }) else { continue }
@@ -155,7 +155,7 @@ extension ClipFinder {
                     let items = try JSONDecoder().decode([ClipLineCandidate].self, from: reply.object[ai: "clips"].aiEncoded())
                     guard items.count == 1, var revised = try validated(items.map { $0.candidate(lines: lines.lines) }).first,
                           revised.playParts.allSatisfy({ $0.lowerBound >= start - check.repairContextWords && $0.upperBound <= end + check.repairContextWords }),
-                          let checked = try await verdict(heard(revised)) else { continue }
+                          let checked = try await verdict(heard(revised)), checked.notChecked == nil else { continue }
                     revised.score = clip.score
                     suggestions[position] = revised
                     verdicts[position] = checked

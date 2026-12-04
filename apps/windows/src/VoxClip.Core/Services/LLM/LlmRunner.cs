@@ -2,7 +2,7 @@ namespace VoxClip.Core.Services.LLM;
 
 public sealed partial class LlmRunner
 {
-    internal async Task<LlmResult> RunCoreAsync(LlmRequest request, ILlmConnector connector, string model, CancellationToken ct, bool reportErrors = true)
+    internal async Task<LlmResult> RunCoreAsync(LlmRequest request, ILlmConnector connector, string model, CancellationToken ct, bool reportErrors = true, bool allowRetries = true)
     {
         try
         {
@@ -21,11 +21,11 @@ public sealed partial class LlmRunner
                         if (raw.Stop is StopKind.Refused refused) throw LlmErrors.Create(LlmErrorKind.Refused, label, chosen, request.Feature, detail: refused.Category, redactor: log);
                         var validated = LlmOutput.Validate(raw, request.Schema);
                         if (validated.Object is { } result) return new(result, validated.Dropped, raw.Model, fallbackUsed || (connector.Id == ConnectorId.ClaudeCode && chosen != "default" && !ClaudeModelMatches(chosen, raw.Model)), raw.Usage, raw.RequestId);
-                        if (correction > 0) throw LlmErrors.Create(LlmErrorKind.InvalidOutput, label, chosen, request.Feature, detail: validated.Reason, redactor: log);
+                        if (!allowRetries || correction > 0) throw LlmErrors.Create(LlmErrorKind.InvalidOutput, label, chosen, request.Feature, detail: validated.Reason, redactor: log);
                         currentRequest = request with { Instruction = request.Instruction + $"\n\nYour previous reply was not valid JSON for the required schema ({validated.Reason}). Reply with only the JSON object." };
                     }
                 }
-                catch (LlmException exception) when (fallbackAttempt == 0 && connector.Id != ConnectorId.ClaudeCode &&
+                catch (LlmException exception) when (allowRetries && fallbackAttempt == 0 && connector.Id != ConnectorId.ClaudeCode &&
                     (exception.Error.Kind is LlmErrorKind.RateLimited or LlmErrorKind.Overloaded || connector.Id == ConnectorId.Codex && exception.Error.Kind == LlmErrorKind.PlanLimit))
                 {
                     var fallback = catalog.Fallback(connector.Id, chosen);

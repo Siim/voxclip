@@ -125,6 +125,7 @@ public sealed class ClipFinder : IClipFinder
             input.Words, rules, transcriptLines, input.CutWordIds, windows.Count, input.Snap, input.Corrections, input.Recordings), limits).Clips;
         var suggestions = Validated(candidates).ToArray();
         var verdicts = new ClipListenThroughVerdict?[suggestions.Length];
+        if (!input.DryRun) Array.Fill(verdicts, ClipListenThrough.Unavailable);
         if (!input.DryRun && ClipListenThrough.Load(catalog.SharedRoot) is { } check)
         {
             IReadOnlyList<string> Heard(ClipCandidate clip) => ClipListenThrough.HeardParts(clip.PlayParts.Select(part => (part.Start, part.End)),
@@ -139,7 +140,7 @@ public sealed class ClipFinder : IClipFinder
                 progress?.Report(new("Checking…", (double)position / suggestions.Length, position + 1, suggestions.Length));
                 var playback = Heard(clip);
                 verdicts[position] = await Verdict(playback).ConfigureAwait(false);
-                if (verdicts[position] is not { HoldsTogether: false } failure) continue;
+                if (verdicts[position] is not { HasProblems: true } failure || ClipListenThrough.Skipped(connector) is not null) continue;
                 var start = clip.PlayParts.Min(part => part.Start);
                 var end = clip.PlayParts.Max(part => part.End);
                 var windowIndex = Enumerable.Range(0, windows.Count).FirstOrDefault(index =>
@@ -156,7 +157,7 @@ public sealed class ClipFinder : IClipFinder
                     var items = ReadCandidates(reply.Object, lines);
                     if (items.Length != 1 || Validated(items).FirstOrDefault() is not { } revised ||
                         revised.PlayParts.Any(part => part.Start < start - check.RepairContextWords || part.End > end + check.RepairContextWords)) continue;
-                    if (await Verdict(Heard(revised)).ConfigureAwait(false) is not { } confirmed) continue;
+                    if (await Verdict(Heard(revised)).ConfigureAwait(false) is not { NotChecked: null } confirmed) continue;
                     suggestions[position] = revised with { Score = clip.Score };
                     verdicts[position] = confirmed;
                 }

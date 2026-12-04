@@ -6,6 +6,18 @@ import Testing
 /// operation mapping and pricing. Shared vectors: shared/fixtures/autopilot/plan-validation-cases.json. No send leaves
 /// the process: every connector here is a stub.
 @Suite struct ClipAutopilotTests {
+    @Test(arguments: ["timeout", "refusal", "dropped", "blank", "metered", "pass"])
+    func listenThroughOutcomes(_ scenario: String) async throws {
+        let check = try #require(ClipListenThrough.load(Self.shared()))
+        let connector = ListenThroughStub(scenario: scenario)
+        let verdict = try await check.check(["The lantern fell."], feature: .clipAutopilot, runner: Self.runner(),
+            connector: connector, model: "fixture", timeout: .seconds(360), language: nil)
+        let expected = scenario == "pass" ? "Holds together" : scenario == "metered"
+            ? "Not checked: the connector is billed per request" : "Check unavailable"
+        #expect(verdict?.label == expected)
+        #expect(await connector.requests.map(\.timeout) == (scenario == "metered" ? [] : [.seconds(60)]))
+    }
+
     @Test func listenThroughContract() throws {
         let url = try FixtureLoader.sharedRoot().appendingPathComponent("prompts/clip-listen-through.json")
         let document = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
@@ -758,6 +770,28 @@ private actor AutopilotLog: Redacting {
     func write(_ entry: LogEntry) {}
     func register(secret: String) {}
     func redact(_ message: String) -> String { message }
+}
+
+private actor ListenThroughStub: LLMConnector {
+    nonisolated let id = ConnectorID.claudeCode
+    let scenario: String
+    private(set) var requests: [LLMRequest] = []
+
+    init(scenario: String) { self.scenario = scenario }
+    func status() -> ConnectorStatus { .ready }
+    func knownCLIAuthMethod() async -> String? { scenario == "metered" ? "api_key" : "plan" }
+    func models(refresh: Bool) -> [LLMModel] { [] }
+    func contextTokens(model: String) -> Int? { nil }
+    func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
+        requests.append(request)
+        switch scenario {
+        case "timeout": throw LLMError.timeout
+        case "refusal": return RawCompletion(text: "", model: model, stop: .refused(category: "fixture"))
+        case "dropped": return RawCompletion(text: #"{"problems":[{"kind":"unknown","reason":"Missing context"}]}"#, model: model, stop: .complete)
+        case "blank": return RawCompletion(text: #"{"problems":[{"kind":"missing_setup","reason":"  "}]}"#, model: model, stop: .complete)
+        default: return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
+        }
+    }
 }
 
 private actor AutopilotStub: LLMConnector {

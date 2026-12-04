@@ -280,7 +280,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
     private async Task<ClipAutopilotPlan> ListenThroughAsync(ClipAutopilotPlan plan, Prepared prepared, ILlmConnector connector,
         string model, Resources resources, CancellationToken ct)
     {
-        if (resources.ListenThrough is not { } check) return plan;
+        if (resources.ListenThrough is not { } check) return plan with { ListenThrough = ClipListenThrough.Unavailable };
         static IReadOnlyList<string> Heard(ClipAutopilotPlan candidate, ClipAutopilotContext source)
         {
             var context = source.Correcting(candidate.Corrections);
@@ -293,7 +293,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
 
         var playback = Heard(plan, prepared.Context);
         plan = plan with { ListenThrough = await Verdict(playback).ConfigureAwait(false) };
-        if (plan.ListenThrough is not { HoldsTogether: false } failure) return plan;
+        if (plan.ListenThrough is not { HasProblems: true } failure || ClipListenThrough.Skipped(connector) is not null) return plan;
         try
         {
             var scope = prepared.Context.Scope;
@@ -306,7 +306,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             var reply = await runner.RunAsync(request, connector, model, ct).ConfigureAwait(false);
             if (ClipAutopilotValidator.Plan(reply.Object, context, out _) is not { } revised) return plan;
             var result = await Verdict(Heard(revised, context)).ConfigureAwait(false);
-            return result is null ? plan : revised with { ListenThrough = result };
+            return result is not { NotChecked: null } ? plan : revised with { ListenThrough = result };
         }
         catch (LlmException error) when (error.Error.Kind != LlmErrorKind.Cancelled && !ct.IsCancellationRequested) { return plan; }
     }

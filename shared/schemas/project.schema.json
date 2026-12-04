@@ -1482,6 +1482,9 @@
         "holdsTogether": {
           "type": "boolean"
         },
+        "notChecked": {
+          "enum": ["unavailable", "metered"]
+        },
         "reason": {
           "type": "string",
           "minLength": 1,
