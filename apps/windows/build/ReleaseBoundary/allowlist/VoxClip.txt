@@ -1201,8 +1201,10 @@ member VoxClip.App.Controls.RightColumn :: field private tabScroll
 member VoxClip.App.Controls.RightColumn :: field private tabs
 member VoxClip.App.Controls.RightColumn :: field private titleAccessory
 member VoxClip.App.Controls.RightColumn :: field private transcript
+member VoxClip.App.Controls.RightColumn :: field private transcriptBodyAllowed
 member VoxClip.App.Controls.RightColumn :: field private voice
 member VoxClip.App.Controls.RightColumn :: method internal .ctor(VoxClip.App.Controls.CaptionsPanel,VoxClip.App.Controls.MusicSection,Microsoft.UI.Xaml.FrameworkElement,System.Func`1<System.Threading.Tasks.Task>)
+member VoxClip.App.Controls.RightColumn :: method internal AllowTranscriptBody(bool)
 member VoxClip.App.Controls.RightColumn :: method internal CloseRewrite()
 member VoxClip.App.Controls.RightColumn :: method internal ConstrainActivePanel()
 member VoxClip.App.Controls.RightColumn :: method internal RequestSourcePlayback(VoxClip.App.ViewModels.EditorViewModel)
@@ -2631,6 +2633,8 @@ member VoxClip.App.Pages.EditorPage :: field private autosave
 member VoxClip.App.Pages.EditorPage :: field private cacheLease
 member VoxClip.App.Pages.EditorPage :: field private canDiscardUnappliedRewrite
 member VoxClip.App.Pages.EditorPage :: field private canvasTab
+member VoxClip.App.Pages.EditorPage :: field private canvasTimelineMaximized
+member VoxClip.App.Pages.EditorPage :: field private canvasTimelineVisible
 member VoxClip.App.Pages.EditorPage :: field private captions
 member VoxClip.App.Pages.EditorPage :: field private chatAvailability
 member VoxClip.App.Pages.EditorPage :: field private chatProbeKey
@@ -3033,6 +3037,7 @@ member VoxClip.App.Pages.EditorPage :: method private TimelineClicked(object,Mic
 member VoxClip.App.Pages.EditorPage :: method private ToggleChatClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private TogglePictureCompare()
 member VoxClip.App.Pages.EditorPage :: method private TogglePlaybackAsync()
+member VoxClip.App.Pages.EditorPage :: method private ToggleTimelineMaximized()
 member VoxClip.App.Pages.EditorPage :: method private Token(string)
 member VoxClip.App.Pages.EditorPage :: method private ToneMenuOpening(object,object)
 member VoxClip.App.Pages.EditorPage :: method private TranscribeAgainClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
@@ -12433,7 +12438,6 @@ member VoxClip.App.ViewModels.WholeClipSelection :: method public set_RecoveryBa
 member VoxClip.App.ViewModels.WholeClipSelection :: method public set_Revision(int)
 member VoxClip.App.ViewModels.WorkflowProgress`1 :: method public .ctor(System.Action`1<!0>,System.Action`1<!0>,System.Action`1<System.Action>)
 member VoxClip.App.ViewModels.WorkflowProgress`1 :: method public Report(!0)
-member VoxClip.App.ViewModels.WorkspaceCanvasTab :: field public Timeline
 member VoxClip.App.ViewModels.WorkspaceCanvasTab :: field public Transcript
 member VoxClip.App.ViewModels.WorkspaceCanvasTab :: field public Viewer
 member VoxClip.App.ViewModels.WorkspaceCanvasTab :: field public value__
