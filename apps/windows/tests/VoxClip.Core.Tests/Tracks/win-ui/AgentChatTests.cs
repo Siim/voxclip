@@ -15,6 +15,72 @@ namespace VoxClip.Core.Tests;
 public sealed class AgentChatTests
 {
     [Fact]
+    public async Task RewriteRetryQuotesAndBuysOnlyTheUnfinishedPhrase()
+    {
+        var basis = Basis();
+        var offer = new AgentOffer("voice", AgentOfferKind.Revoice, "Voice offer in Rewrite", "0.01", AgentOfferState.Offered,
+            Target: basis.Edits.Clips[0].Id);
+        var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
+        var reply = string.Join(" ", Enumerable.Range(10, 17).Select(index => RewriteSmokeTests.LongRunWords.Contains(index)
+            ? "a much clearer phrasing" : "word" + index));
+        var connector = new RewriteAutoFixTests.Connector(reply, (_, _) => new JsonArray());
+        using var session = RewriteAutoFixTests.Session(connector, last: 26);
+        var runners = Enumerable.Range(0, 3).Select(index => new RewriteAutoFixTests.Runner((_, _) =>
+        {
+            session.RecordChatVoiceAsset("take-" + index);
+            return (0, RewriteAutoFixTests.Passed);
+        })
+        {
+            Fails = (send, _) =>
+            {
+                session.RecordChatVoiceCharge(Guid.NewGuid(), 0.01m);
+                return index == 2 && send == 1 ? (new VoiceLabException(VoiceLabErrorKind.InvalidAudio), true) : null;
+            }
+        }).ToArray();
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session));
+        RewriteOwnTakeTests.ConfigureWithSource(session, index => runners[index]);
+        Assert.Equal(3, session.GenerationWindows.Count);
+        var budget = new MakeItBudget(0.50m);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
+            cap: () => budget, openOffer: (_, _) => Task.CompletedTask);
+        session.ConfigureChatOffer(offer, chat);
+
+        decimal remainingAtApproval = 0;
+        async Task<VoiceLabTakeRunParts> QuoteAndGenerate()
+        {
+            await session.DiscoverWindowsAsync();
+            var quote = Assert.IsType<VoiceLabTakeRunParts>(session.PreparedBatch);
+            session.MarkBatchEstimateShown(quote);
+            await session.GenerateWindowsAsync((_, _, _, _) => { remainingAtApproval = budget.Remaining; return Task.FromResult(true); },
+                _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+            return quote;
+        }
+
+        var first = await QuoteAndGenerate();
+        Assert.Equal(3, first.Windows.Count);
+        var firstTake = Assert.Single(session.GenerationWindows[0].Rows, row => row.Selectable).Id;
+        var secondTake = Assert.Single(session.GenerationWindows[1].Rows, row => row.Selectable).Id;
+        Assert.DoesNotContain(session.GenerationWindows[2].Rows, row => row.Selectable);
+        var firstPrepareCount = runners[0].Prepares;
+        var secondPrepareCount = runners[1].Prepares;
+        var retryTitle = session.GetPriceTitle;
+
+        var retry = await QuoteAndGenerate();
+
+        Assert.Equal((Phrases: 1, Quote: 0.06m, RemainingDuringApproval: 0.41m, Spent: 0.04m,
+                Sends: (1, 1, 2), RepricedFinished: false, Kept: (true, true), FinishedRetry: true),
+            (Phrases: retry.Windows.Count, Quote: retry.Estimate.Usd!.Value, RemainingDuringApproval: remainingAtApproval, Spent: AgentOffers.Spent(project),
+                Sends: (runners[0].Sends, runners[1].Sends, runners[2].Sends),
+                RepricedFinished: runners[0].Prepares != firstPrepareCount || runners[1].Prepares != secondPrepareCount,
+                Kept: (session.GenerationWindows[0].Rows.Any(row => row.Id == firstTake && row.Selectable),
+                    session.GenerationWindows[1].Rows.Any(row => row.Id == secondTake && row.Selectable)),
+                FinishedRetry: session.GenerationWindows[2].Rows.Any(row => row.Selectable)));
+        Assert.Multiple(
+            () => Assert.Equal("Get Price · 1 phrase", retryTitle),
+            () => Assert.False(session.HasPhrasesToPrice));
+    }
+
+    [Fact]
     public async Task BilledRewriteWithoutATakeCanRetryWithFreshCapApproval()
     {
         var basis = Basis();
