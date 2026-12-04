@@ -588,8 +588,6 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         chat.keepClip(pending)
         let kept = try #require(chat.clipCards(for: turn).first)
         #expect(kept.meta.hasSuffix("Kept"))
-        chat.playClip(kept)
-        #expect(editor.activeClip?.id == first.id)
         let target = ExportTarget.clip(first.id)
         let exported = editor.project
         try editor.app.exportLedger.record(.init(projectID: exported.id, targetID: first.id, exportedAt: Date(),
@@ -598,6 +596,8 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(chat.clipCards(for: turn).first?.meta.hasSuffix("Exported") == true)
         chat.askAboutClip(first.id)
         #expect(chat.attachments.contains { $0.clipId == first.id })
+        let undo = UndoManager()
+        editor.undoManager = undo
         chat.undoClip(kept)
         let removed = try #require(chat.clipCards(for: turn).first)
         #expect(removed.id == first.id)
@@ -607,6 +607,9 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         defer { reopened.close() }
         let restoredTurn = try #require(reopened.agentChat.turns.last)
         #expect(reopened.agentChat.clipCards(for: restoredTurn).first?.actionReason == removed.actionReason)
+        undo.undo()
+        let restored = try #require(chat.clipCards(for: turn).first)
+        #expect(restored.id == first.id && restored.actionReason == nil && restored.meta.hasSuffix("Exported"))
     }
 
     @Test func keepingOneCardLeavesItsSiblingPending() async throws {
@@ -619,12 +622,18 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         let cards = chat.clipCards(for: turn)
         try #require(cards.count == 2)
         #expect(cards.allSatisfy { $0.keepReason == nil && $0.meta.hasSuffix("Pending") })
+        let undo = UndoManager()
+        editor.undoManager = undo
 
         chat.keepClip(cards[0])
 
         let updated = chat.clipCards(for: turn)
         #expect(updated[0].meta.hasSuffix("Kept") && updated[0].keepReason != nil)
         #expect(updated[1].meta.hasSuffix("Pending") && updated[1].keepReason == nil)
+        undo.undo()
+        #expect(chat.clipCards(for: turn).map(\.meta) == cards.map(\.meta))
+        #expect(chat.clipCards(for: turn).allSatisfy { $0.keepReason == nil })
+        undo.redo()
         let snapshot = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
         let reopened = EditorModel(document: VoxClipDocument(project: snapshot, demo: true), app: editor.app, preview: DemoPreviewEngine())
         defer { reopened.close() }
@@ -651,6 +660,7 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         chat.playClip(card)
 
         #expect(await TestDeadline.until { editor.preview.isPlaying && editor.preview.installedTimeline == edited })
+        #expect(editor.activeClip?.id == card.id)
         #expect(editor.agentPreviewMode == .proposed)
     }
 

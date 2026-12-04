@@ -1106,6 +1106,11 @@ public sealed class AgentChatTests
         Assert.NotNull(updated[0].KeepReason);
         Assert.EndsWith("Pending", updated[1].Meta);
         Assert.Null(updated[1].KeepReason);
+        editor.Undo();
+        var undone = Assert.Single(chat.Turns).ClipCards;
+        Assert.Equal(turn.ClipCards.Select(card => card.Meta), undone.Select(card => card.Meta));
+        Assert.All(undone, card => Assert.Null(card.KeepReason));
+        editor.Redo();
         var snapshot = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project));
         var reopened = new EditorViewModel(snapshot);
         var reopenedChat = new AgentChatViewModel(() => reopened.Project, reopened.ReplaceChatProject) { WorkspaceEditor = reopened };
@@ -1137,15 +1142,11 @@ public sealed class AgentChatTests
         Assert.Empty(card.Outline);
         Assert.Equal("Not checked", card.Verdict);
         var focus = 0;
-        string? played = null;
         chat.ComposerFocusRequested += () => focus++;
-        chat.ClipPlayRequested += id => played = id;
         chat.AskAboutClip(card.Id);
-        chat.PlayClip(card.Id);
         Assert.Equal(card.Id, Assert.Single(chat.Attachments).ClipId);
         Assert.Equal(1, focus);
-        Assert.Equal(card.Id, played);
-        Assert.True(editor.SetScope(card.Id));
+        editor.SetScope(null);
         chat.SetBefore(true);
         Assert.True(chat.ComparingBefore);
         var proposed = RenderCallerInputs.PlacementPlan(editor.Project, card.Id);
@@ -1163,7 +1164,17 @@ public sealed class AgentChatTests
         }
         await LoadPreview();
         Assert.NotEqual(proposed.Duration, loaded!.Duration);
-        await chat.PlayClipAsync(card.Id, () => { }, id => editor.SetScope(id), LoadPreview, () => true, play => play(preview, token));
+        var canInstall = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task? playback = null;
+        chat.ClipPlayRequested += id => playback = chat.PlayClipAsync(id, () => { }, clip => editor.SetScope(clip),
+            async () => { await canInstall.Task; await LoadPreview(); }, () => true, play => play(preview, token));
+        chat.PlayClip(card.Id);
+        Assert.NotNull(playback);
+        Assert.False(playback.IsCompleted);
+        Assert.False(preview.Position.IsPlaying);
+        canInstall.SetResult();
+        await playback;
+        Assert.Equal(card.Id, editor.State?.ActiveClipId);
         Assert.True(preview.Position.IsPlaying);
         Assert.Equal(proposed.Duration, loaded!.Duration);
         Assert.InRange(preview.Position.SourceTime, proposed.SourceTime(0), proposed.SourceTime(0) + 0.25);
@@ -1213,6 +1224,11 @@ public sealed class AgentChatTests
         var reopenedEditor = new EditorViewModel(reopened);
         var reopenedChat = new AgentChatViewModel(() => reopenedEditor.Project, reopenedEditor.ReplaceChatProject) { WorkspaceEditor = reopenedEditor };
         Assert.Equal(card.Id, Assert.Single(Assert.Single(reopenedChat.Turns).ClipCards).Id);
+        editor.Undo();
+        var restored = Assert.Single(Assert.Single(chat.Turns).ClipCards);
+        Assert.Equal(card.Id, restored.Id);
+        Assert.Null(restored.ActionReason);
+        Assert.EndsWith("Exported", restored.Meta);
     }
 
     [Fact]
