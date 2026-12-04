@@ -429,6 +429,7 @@ internal sealed partial class RewriteSession : IDisposable
                 nextActions = result.NextActions;
             }
             changeStates.Clear();
+            automaticallyUnavailable.Clear();
             priceOverrides.Clear();
             ResetWordingFit();
             AutoFix.Reset();
@@ -498,6 +499,7 @@ internal sealed partial class RewriteSession : IDisposable
         try
         {
             Review = RewriteReview.Build(this, prices, synthesisModel);
+            automaticallyUnavailable.IntersectWith(takePlanReview!.Diff.Hunks.Select(UnavailableKey));
             // A change that can't be joined to the recording keeps its original words, and the rest are placed again without it.
             for (var pass = 0; pass < takePlanReview!.Diff.Hunks.Count && KeepUnplaceable(); pass++) Review = RewriteReview.Build(this, prices, synthesisModel);
         }

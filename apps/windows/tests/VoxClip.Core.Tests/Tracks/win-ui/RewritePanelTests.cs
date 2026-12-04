@@ -617,6 +617,65 @@ public sealed class RewritePanelTests
         Assert.Empty(draft.Editor.UnappliedRewrites);
     }
 
+    [Fact]
+    public async Task WholeClipUseKeepsOnlyTheAutomaticallyUnavailableDraft()
+    {
+        using var root = new DraftFixture();
+        var fixture = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Shared, "fixtures", "voice-lab", "whole-clip-revoice-project.voxclip")));
+        var kept = Assert.Single(fixture.VoiceLab.WholeClipRevoices!);
+        var voice = Assert.Single(fixture.VoiceLab.Voices!) with { Status = VoiceLabVoiceStatus.Active };
+        var project = fixture with { Edits = fixture.Edits with { ActiveClipId = kept.ClipId },
+            Media = fixture.Media with { Source = fixture.Media.Source with { Audio = new(48000, 1) } },
+            VoiceLab = fixture.VoiceLab with { Segments = [], WholeClipRevoices = null, Voices = [voice] } };
+        var editor = new EditorViewModel(project);
+        var envelope = new AudioEnvelope(48000, .01, Enumerable.Repeat(.01f, 700).ToArray());
+        var fake = new RecordingConnector { Rewrite = "today extra we ship uh the recorder." };
+        var connector = new RewriteConnector(fake, "chosen", "Claude", "local", "");
+        using var session = new RewriteSession(editor, 2, 7, envelope, connector);
+        session.ConfigureSavedProposal(root.Root);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        Assert.Single(session.ChangeStates, pair => pair.Value == TranscriptChangeState.Excluded);
+        session.StopWordingFit();
+        Assert.True(session.GenerationIsCurrent, $"current voice inputs: {session.VoiceSpendCurrent}; timing fit locked: {session.WordingIsLocked}");
+        using var runner = new DebugRewriteTakeRunner(Path.Combine(Shared, "fixtures/voice-lab/take-run-cases.json"));
+        var generation = new RewriteGeneration(runner, async token => new([new(kept.ConsentRecordId, "Fixture voice")],
+            (await runner.DiscoverAsync(token)).Models), (_, _, _, _) => Task.FromResult<VoiceLabTakeInput?>(null),
+            _ => Task.FromResult(true), _ => Task.FromResult<decimal?>(null), () => session.GenerationIsCurrent);
+        session.ConfigureGeneration(generation);
+        await generation.DiscoverAsync();
+        await generation.ChooseVoiceAsync(kept.ConsentRecordId);
+        Assert.True(generation.VoiceId == kept.ConsentRecordId, generation.Problem);
+        var selection = Assert.IsType<WholeClipSelection>(session.BuildWholeClipSelection(WholeClipIntent.Revoice));
+        Assert.DoesNotContain("extra", selection.Recovery.Script);
+        Assert.Contains("recorder", selection.Recovery.Script);
+        var segment = fixture.VoiceLab.Segments[0];
+        var candidate = segment.Candidates[segment.SelectedCandidateIndex];
+        var recipe = candidate.Recipe!;
+        const int rateScale = 48;
+        static VoiceLabSeam ScaleSeam(VoiceLabSeam seam) => seam with {
+            FadeSamples = seam.FadeSamples * rateScale, SourceHandleSamples = seam.SourceHandleSamples * rateScale };
+        var video = VoiceLabLipsync.Base(recipe.Video) with {
+            SourceStartSample = recipe.Video.SourceStartSample * rateScale, SourceEndSample = recipe.Video.SourceEndSample * rateScale,
+            OutputSamples = recipe.Video.OutputSamples * rateScale };
+        var scaledRecipe = recipe with { Video = video, Seams = new(ScaleSeam(recipe.Seams.In), ScaleSeam(recipe.Seams.Out)),
+            RoomTone = recipe.RoomTone! with { SourceStartSample = recipe.RoomTone.SourceStartSample * rateScale,
+                SourceEndSample = recipe.RoomTone.SourceEndSample * rateScale },
+            Chunks = recipe.Chunks.Select(chunk => chunk with { SourceStartSample = chunk.SourceStartSample * rateScale,
+                SourceEndSample = chunk.SourceEndSample * rateScale }).ToArray() };
+        var source = segment with { Candidates = [candidate with { Recipe = scaledRecipe }], SelectedCandidateIndex = 0 };
+        var paid = WholeClipRevoiceDraft.Voice(project, kept.ClipId, new([source], [], voice));
+        session.KeepWholeClipVoice(selection, new SavedWholeClipVoice(paid, [source.Id], 0m) { Recovery = selection.Recovery });
+        Assert.True(session.WholeClipReviewCurrent);
+        session.ApplyWholeClip(voiceOnly: true);
+        Assert.False(session.IsOpen, editor.Notice);
+
+        using var reopened = new RewriteSession(editor, 2, 7, envelope, connector);
+        reopened.ConfigureSavedProposal(root.Root);
+        Assert.True(reopened.HasRestoredProposal);
+        Assert.Contains("extra", reopened.NewWords);
+        Assert.DoesNotContain("recorder", reopened.NewWords);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

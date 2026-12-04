@@ -340,6 +340,13 @@ internal sealed partial class RewriteSession
         var saved = WholeClipVoice;
         var intent = SelectedWholeClipIntent;
         var status = WholeClipStatus;
+        var finishesProposal = selection.Plan is not null && ProposalRevision != 0 && takePlanReview is not null;
+        var remaining = finishesProposal && takePlanReview is { } proposal
+            ? SavedChanges(proposal).Select((change, index) => (Change: change, Ordinal: index + 1))
+                .Where(item => item.Change.State == "excluded" && automaticallyUnavailable.Contains(UnavailableKey(item.Change.Hunk)))
+                .Select(item => (Change: item.Change with { State = "pending" }, item.Ordinal)).ToArray()
+            : [];
+        var typedWording = finishesProposal ? DraftOwnWords() : [];
         var finish = CaptureFinish(session =>
         {
             session.wholeClipSelection = selection with { Revision = session.revision };
@@ -348,10 +355,29 @@ internal sealed partial class RewriteSession
             session.WholeClipVoice = saved;
             session.WholeClipStatus = status;
         });
-        var applied = Editor.ApplyRewriteFinish(finish, () => !voiceOnly && review is not null
-            ? Editor.ApplyVoiceLab(review, Editor.Project, selection.Operations)
-            : saved is not null && Editor.ApplyVoiceLab(new VoiceLabEditCommand.AcceptWholeClipVoice(saved.Voice(selection.RecordId), clipId), Editor.Project, selection.Operations));
-        if (applied) { Dispose(); finish?.Complete(Editor.Project); WholeClipApplied?.Invoke(); }
+        bool applied;
+        committingReviewedTakes = true;
+        try
+        {
+            applied = Editor.ApplyRewriteFinish(finish, () => !voiceOnly && review is not null
+                ? Editor.ApplyVoiceLab(review, Editor.Project, selection.Operations)
+                : saved is not null && Editor.ApplyVoiceLab(new VoiceLabEditCommand.AcceptWholeClipVoice(saved.Voice(selection.RecordId), clipId), Editor.Project, selection.Operations));
+        }
+        finally { committingReviewedTakes = false; }
+        if (applied)
+        {
+            SavedRewriteProposal? remainder = null;
+            if (finishesProposal)
+            {
+                suppressProposalWrite = true;
+                if (remaining.Length == 0) ForgetDraft();
+                else if (RebaseRemainingVoiceDraft(Editor.Project, remaining, typedWording, Guid.NewGuid()) is { } draft)
+                    remainder = SaveRebasedDraft(draft);
+            }
+            Dispose();
+            finish?.Complete(Editor.Project, remainder);
+            WholeClipApplied?.Invoke();
+        }
         else { WholeClipStatus = "This take can't go into the clip as edited. Your paid work is saved."; Changed?.Invoke(this, EventArgs.Empty); }
     }
 

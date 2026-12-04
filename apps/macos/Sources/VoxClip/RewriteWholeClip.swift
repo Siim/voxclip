@@ -521,10 +521,23 @@ extension RewriteSession {
     /// recorded because they ran long (`wordingFit.kept`), and those whose slot can't hold them. The whole clip lays the
     /// picture out under its voice, which is what carries a wording too long for its slot. Only the user's own exclusions
     /// stay out.
-    var wholeClipVoiceHunks: [VoiceLabDiffHunk] {
+    private var wholeClipVoiceOrdinals: Set<Int> {
         let unfit = reviewedVoiceOrdinals.filter { voiceReview($0)?.timing?.fits == false }
-        let said = Set(includedVoice).union(wordingFit.kept).union(unfit)
+        return Set(includedVoice).union(wordingFit.kept).union(unfit)
+    }
+
+    var wholeClipVoiceHunks: [VoiceLabDiffHunk] {
+        let said = wholeClipVoiceOrdinals
         return changes.enumerated().filter { $0.element.hunk.kind == .voice && said.contains($0.offset + 1) }.map(\.element.hunk)
+    }
+
+    private func finishWholeClipDraft(_ proposal: TranscriptProposal?, using used: Set<Int>) {
+        let skipped = leftOutUnavailable.subtracting(used)
+        discardDraft()
+        if let proposal, !skipped.isEmpty {
+            let finished = Set(changes.indices.map { $0 + 1 }).subtracting(skipped)
+            persistDraft(changes, proposal: proposal, in: editor.project, omitting: finished)
+        }
     }
 
     /// The rule's inputs here: the clip's spoken words after its cuts, the words the whole clip re-voices, and the phrases
@@ -1289,12 +1302,14 @@ extension RewriteSession {
             segmentIds: made.segments.map(\.id), script: voice.key.script, consentRecordId: made.voice?.consentRecordId ?? voice.key.recordId,
             videoRetime: synced.factor, lipsyncModel: synced.model.rawValue, usd: usd, match: match,
             createdAt: Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded(.down)))
+        let proposal = ownProposal
+        let usedOrdinals = wholeClipVoiceOrdinals
         // Rewrite's own commit: the card shows it used (no R3), and ⌘Z puts the card back on Review (`commitOwnEdit`).
         try commitOwnEdit {
             try editor.applyVoiceLab(made.segments, assets: made.assets, voice: made.voice, scope: rewriteScope,
                                      localCommands: localCommands, videoAssets: made.videoAssets, wholeClip: record, replacing: wholeClipReplacement)
         }
-        discardDraft()
+        finishWholeClipDraft(proposal, using: usedOrdinals)
         wholeClipUsedPlanIdentity = wholeClipIdentity(editor.project)
         editor.announce("Whole clip revoiced. Undo takes it back.")
         return record
@@ -1308,11 +1323,13 @@ extension RewriteSession {
         guard wholeClipPlanScript?.text == voice.key.script else { throw wholeClipInputsChanged(plan) }
         for phrase in Array(plan.lipsync.applied.keys) { plan.lipsync.undo(phrase) }
         let made = try await plan.acceptance()
+        let proposal = ownProposal
+        let usedOrdinals = wholeClipVoiceOrdinals
         try commitOwnEdit {
             try editor.applyVoiceLab(made.segments, assets: made.assets, voice: made.voice, scope: rewriteScope,
                                      localCommands: localCommands, videoAssets: made.videoAssets, replacing: wholeClipReplacement)
         }
-        discardDraft()
+        finishWholeClipDraft(proposal, using: usedOrdinals)
         editor.announce("Whole-clip voice put in without lip sync. Undo takes it back.")
     }
 }

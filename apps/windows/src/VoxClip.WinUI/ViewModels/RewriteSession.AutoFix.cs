@@ -510,6 +510,7 @@ internal sealed partial class RewriteSession
             .Where(pair => changeStates.GetValueOrDefault(pair.Ordinal) != TranscriptChangeState.Excluded).ToArray();
         foreach (var (ordinal, error) in refused)
         {
+            automaticallyUnavailable.Add(UnavailableKey(review.Diff.Hunks[ordinal - 1]));
             changeStates[ordinal] = TranscriptChangeState.Excluded;
             threads.Remove(ordinal);
             var copy = $"Change {ordinal} keeps your original words: {UnplaceableReason(error)}";
@@ -519,6 +520,11 @@ internal sealed partial class RewriteSession
         }
         return refused.Length > 0;
     }
+
+    private readonly HashSet<(int Start, int End, string Words)> automaticallyUnavailable = [];
+
+    private static (int Start, int End, string Words) UnavailableKey(VoiceLabDiffHunk hunk) =>
+        (hunk.SourceStartIndex, hunk.SourceEndIndex, string.Join(" ", hunk.NewTokens));
     /// <summary>Why a change can't be placed, in plain words (Mac <c>unplaceableReason</c>).</summary>
     internal static string UnplaceableReason(VoiceLabGeometryException error) => error switch
     {

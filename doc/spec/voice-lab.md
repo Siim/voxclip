@@ -601,6 +601,8 @@ Until 2026-11-21 a paid ElevenLabs take lived only in its take run's memory unti
 
 ### 3.5 Saved Rewrite proposals (Mac, 2026-11-21; Windows patch review in item 11)
 
+Using a whole-clip take clears the wording that went into the clip. A phrase automatically skipped because it could not be joined to the recording stays in the draft against the finished project, ready to revisit. This also applies to **Use Voice Only**; it does not bring back wording the creator explicitly left out.
+
 If Undo makes a saved draft current while Rewrite Again is sending, a failed send shows that draft in the same panel. A successful send keeps its own result.
 
 Applying a text correction inside a merged phrase keeps its **My words** draft when all of the voice changes in that phrase are still pending.
