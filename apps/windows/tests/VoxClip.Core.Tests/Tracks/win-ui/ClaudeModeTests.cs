@@ -174,6 +174,38 @@ public sealed class ClaudeModeTests
         Assert.Equal(TranscriptEngine.AppleSpeech, editor.Project.Transcript!.Engine.Id);
     }
 
+    [Fact]
+    public void PaidSpotRetryShowsAQuoteUntilConfirmedOrCancelled()
+    {
+        var project = RewriteAutoFixTests.Editor().Project;
+        var marker = new TimedWord("spot", "…", WordKind.UnlabeledSpeech, 1, 2, null, null, null, null, TimingSource.Native);
+        var transcript = project.Transcript! with { Words = [marker, marker with { Id = "other", Start = 3, End = 4 }] };
+        var editor = new EditorViewModel(project with { Transcript = transcript });
+        var spots = editor.TranscriptionSpots(new HashSet<string>(StringComparer.Ordinal) { marker.Id });
+        var quote = editor.EstimateTranscriptionSpots(spots, TranscriptEngine.Elevenlabs);
+
+        Assert.Null(editor.ConfirmPaidSpotRetry());
+        Assert.True(editor.OfferPaidSpotRetry(spots));
+        Assert.Contains("Only these unclear spots", editor.PaidSpotRetryMessage, StringComparison.Ordinal);
+        Assert.Contains("$", editor.PaidSpotRetryMessage, StringComparison.Ordinal);
+        Assert.False(editor.Busy);
+        editor.CancelPaidSpotRetry();
+        Assert.Null(editor.PaidSpotRetryMessage);
+        Assert.Null(editor.ConfirmPaidSpotRetry());
+
+        Assert.True(editor.OfferPaidSpotRetry(spots));
+        var confirmed = Assert.IsType<EditorViewModel.PaidSpotRetry>(editor.ConfirmPaidSpotRetry());
+        Assert.Equal(marker.Id, Assert.Single(confirmed.Ids));
+        Assert.Equal(quote, confirmed.Quote);
+        Assert.Null(editor.PaidSpotRetryMessage);
+        Assert.Null(editor.ConfirmPaidSpotRetry());
+
+        Assert.True(editor.OfferPaidSpotRetry(spots));
+        Assert.True(editor.Apply(new EditOperation.CutSelection([marker.Id])));
+        Assert.Null(editor.ConfirmPaidSpotRetry());
+        Assert.Null(editor.PaidSpotRetryMessage);
+    }
+
     /// <summary>In-memory settings and a stub Find Clips that adds four suggestions once its gate opens.</summary>
     internal sealed class Claude
     {

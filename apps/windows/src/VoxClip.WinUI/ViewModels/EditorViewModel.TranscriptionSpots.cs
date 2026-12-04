@@ -9,6 +9,38 @@ namespace VoxClip.App.ViewModels;
 
 public sealed partial class EditorViewModel
 {
+    internal sealed record PaidSpotRetry(Project Baseline, IReadOnlySet<string> Ids, decimal Quote);
+    private PaidSpotRetry? pendingPaidSpotRetry;
+
+    public string? PaidSpotRetryMessage => pendingPaidSpotRetry is { } pending
+        ? $"Only these unclear spots and a little surrounding audio are sent to ElevenLabs. Estimated cost: {TranscriptionSpotPriceLabel(pending.Quote, TranscriptEngine.Elevenlabs)}."
+        : null;
+
+    internal bool OfferPaidSpotRetry(IReadOnlyList<TranscriptionSpot> spots)
+    {
+        if (Busy || isLeaving || IsReadOnly || spots.Count == 0 || EstimateTranscriptionSpots(spots, TranscriptEngine.Elevenlabs) is not { } quote)
+            return false;
+        SetPaidSpotRetry(new(Project, spots.Select(spot => spot.Id).ToHashSet(StringComparer.Ordinal), quote));
+        return true;
+    }
+
+    internal void CancelPaidSpotRetry() => SetPaidSpotRetry(null);
+
+    private void SetPaidSpotRetry(PaidSpotRetry? pending)
+    {
+        if (SetProperty(ref pendingPaidSpotRetry, pending, nameof(PaidSpotRetryMessage))) OnPropertyChanged(nameof(HasEditorNotice));
+    }
+
+    internal PaidSpotRetry? ConfirmPaidSpotRetry()
+    {
+        var pending = pendingPaidSpotRetry;
+        CancelPaidSpotRetry();
+        if (pending is null || Busy || isLeaving || IsReadOnly) return null;
+        if (ReferenceEquals(Project, pending.Baseline)) return pending;
+        Notice = "The project changed. Request a new estimate before transcribing these spots.";
+        return null;
+    }
+
     internal const string AppleSpeechSpotsReason = "Apple Speech isn't available on Windows";
     internal bool SpotEngineUnavailable => Project.Transcript?.Engine.Id == TranscriptEngine.AppleSpeech;
     internal static bool SupportsSpotEngine(TranscriptEngine? engine) => engine is TranscriptEngine.Whispercpp or TranscriptEngine.Elevenlabs;

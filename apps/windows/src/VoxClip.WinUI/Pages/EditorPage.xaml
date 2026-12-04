@@ -218,8 +218,19 @@
                 </controls:MeasuredRow>
                 <Grid x:Name="CaptionsHost" Grid.Row="2" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0">
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                    <InfoBar x:Name="EditorNotice" IsOpen="{x:Bind local:EditorPage.HasText(ViewModel.Notice), Mode=OneWay}" Message="{x:Bind ViewModel.Notice, Mode=OneWay}" Severity="Warning">
+                    <InfoBar x:Name="EditorNotice" IsOpen="{x:Bind ViewModel.HasEditorNotice, Mode=OneWay}" Message="{x:Bind ViewModel.Notice, Mode=OneWay}"
+                             Severity="Warning" CloseButtonClick="EditorNoticeClosed">
                         <InfoBar.ActionButton><HyperlinkButton x:Name="LocateMedia" Content="Locate…" Click="LocateClicked" Visibility="Collapsed"/></InfoBar.ActionButton>
+                        <InfoBar.Content>
+                            <StackPanel Spacing="{StaticResource VcSpacing2}" Visibility="{x:Bind local:EditorPage.HasText(ViewModel.PaidSpotRetryMessage), Mode=OneWay}">
+                                <TextBlock Text="Transcribe these spots again?" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                <TextBlock Text="{x:Bind ViewModel.PaidSpotRetryMessage, Mode=OneWay}" TextWrapping="Wrap"/>
+                                <StackPanel Orientation="Horizontal" Spacing="{StaticResource VcSpacing2}">
+                                    <Button Content="Upload and Transcribe" Click="ConfirmPaidSpotRetryClicked"/>
+                                    <Button Content="Cancel" Click="CancelPaidSpotRetryClicked"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </InfoBar.Content>
                     </InfoBar>
                     <Grid x:Name="TranscriptPane" Grid.Row="1" RowSpacing="{StaticResource VcSpacingRowGap}">
                         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>

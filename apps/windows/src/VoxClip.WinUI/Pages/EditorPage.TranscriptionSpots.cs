@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Shared;
@@ -12,9 +13,23 @@ namespace VoxClip.App.Pages;
 
 public sealed partial class EditorPage
 {
-    internal Task RetryTranscriptionSpotsAsync(IReadOnlySet<string>? ids = null, TranscriptEngine? choice = null) => RunAsync(async () =>
+    internal Task RetryTranscriptionSpotsAsync(IReadOnlySet<string>? ids = null, TranscriptEngine? choice = null) =>
+        RetryTranscriptionSpotsAsync(ids, choice, null);
+
+    private async void ConfirmPaidSpotRetryClicked(object sender, RoutedEventArgs args)
+    {
+        if (ViewModel.ConfirmPaidSpotRetry() is { } approved)
+            await RetryTranscriptionSpotsAsync(approved.Ids, TranscriptEngine.Elevenlabs, approved);
+    }
+
+    private void CancelPaidSpotRetryClicked(object sender, RoutedEventArgs args) => ViewModel.CancelPaidSpotRetry();
+
+    private void EditorNoticeClosed(InfoBar sender, object args) => ViewModel.CancelPaidSpotRetry();
+
+    private Task RetryTranscriptionSpotsAsync(IReadOnlySet<string>? ids, TranscriptEngine? choice, EditorViewModel.PaidSpotRetry? approved) => RunAsync(async () =>
     {
         if (ViewModel.Busy || ViewModel.IsReadOnly || MediaPath is not { } path || ViewModel.Project.Transcript is not { } transcript) return;
+        ViewModel.CancelPaidSpotRetry();
         var engine = choice ?? transcript.Engine.Id;
         if (!EditorViewModel.SupportsSpotEngine(engine)) { ViewModel.Notice = EditorViewModel.AppleSpeechSpotsReason; return; }
         var spots = ViewModel.TranscriptionSpots(ids);
@@ -30,23 +45,17 @@ public sealed partial class EditorPage
             paths.Add(key, recordingPath);
         }
         var paid = engine == TranscriptEngine.Elevenlabs;
-        var quote = ViewModel.EstimateTranscriptionSpots(spots, engine);
-        if (paid && quote is null) { ViewModel.Notice = "Price unavailable. No audio was sent."; return; }
+        if (paid && approved is null)
+        {
+            if (!ViewModel.OfferPaidSpotRetry(spots)) ViewModel.Notice = "Price unavailable. No audio was sent.";
+            return;
+        }
+        var quote = approved?.Quote;
         var ct = lifetime.Token;
         ViewModel.Busy = true;
         App.Services.BusyOperations++;
         try
         {
-            if (paid)
-            {
-                var confirmation = new ContentDialog
-                {
-                    XamlRoot = XamlRoot, Title = "Transcribe these spots again?",
-                    Content = $"Only these unclear spots and a little surrounding audio are sent to ElevenLabs. Estimated cost: {ViewModel.TranscriptionSpotPriceLabel(quote, engine)}.",
-                    PrimaryButtonText = "Upload and Transcribe", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close,
-                };
-                if (await confirmation.ShowAsync() != ContentDialogResult.Primary) return;
-            }
             void RequireCurrent()
             {
                 ct.ThrowIfCancellationRequested();
@@ -68,7 +77,7 @@ public sealed partial class EditorPage
             ViewModel.Notice = "Transcribing unclear spots…";
             var day = DateOnly.FromDateTime(DateTime.Now);
             var duration = spots.Sum(spot => spot.End - spot.Start);
-            await ViewModel.TranscribeSpotsAsync(spots.Select(spot => spot.Id).ToHashSet(StringComparer.Ordinal), paid, async (spot, token) =>
+            await ViewModel.TranscribeSpotsAsync(spots.Select(spot => spot.Id).ToHashSet(StringComparer.Ordinal), approved is not null, async (spot, token) =>
             {
                 var source = sources[spot.SourceKey!];
                 var recordingPath = paths[source.ContentKey];

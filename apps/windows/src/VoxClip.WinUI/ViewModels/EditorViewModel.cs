@@ -272,7 +272,8 @@ public sealed partial class EditorViewModel : ObservableObject
     public EditSummary Summary { get; private set; } = new(0, 0, 0, 0, false, false, false, true);
     /// <summary>Edited length of the whole take, whatever clip is active; the Full take row's duration.</summary>
     public double FullTakeDuration { get; private set; }
-    public string Notice { get => notice; set => SetProperty(ref notice, value); }
+    public bool HasEditorNotice => !string.IsNullOrEmpty(Notice) || pendingPaidSpotRetry is not null;
+    public string Notice { get => notice; set { if (SetProperty(ref notice, value)) OnPropertyChanged(nameof(HasEditorNotice)); } }
     public bool Busy { get => busy || LlmRuns.IsBusy; set { if (SetProperty(ref busy, value)) { OnPropertyChanged(nameof(CanFindClips)); OnPropertyChanged(nameof(CanExport)); } } }
     public bool CanFindClips => HasTranscript && !Busy && !IsLeaving;
     public bool HasTranscript => state is not null;
