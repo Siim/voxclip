@@ -2303,6 +2303,7 @@ member VoxClip.App.Controls.VoiceLabSettingsPane :: method private SessionChange
 member VoxClip.App.Controls.WindowsRuntimeTermsDialog :: method internal ShowAsync(VoxClip.Core.Services.Project.WindowsRuntimeAgreement)
 member VoxClip.App.Controls.WindowsRuntimeTermsDialog :: method private GetDpiForWindow(nint)
 member VoxClip.App.Controls.WindowsRuntimeTermsDialog :: method private ShowDialogAsync(Microsoft.UI.Xaml.Controls.ContentDialog)
+member VoxClip.App.MainWindow :: field private GroupDragFormat
 member VoxClip.App.MainWindow :: field private claudeModeCard
 member VoxClip.App.MainWindow :: field private clipStrip
 member VoxClip.App.MainWindow :: field private clipStyleCard
@@ -2312,16 +2313,23 @@ member VoxClip.App.MainWindow :: field private clipTiles
 member VoxClip.App.MainWindow :: field private clipToolsButton
 member VoxClip.App.MainWindow :: field private closingApproved
 member VoxClip.App.MainWindow :: field private closingInProgress
+member VoxClip.App.MainWindow :: field private collapsedProjectGroups
 member VoxClip.App.MainWindow :: field private dropName
 member VoxClip.App.MainWindow :: field private editor
 member VoxClip.App.MainWindow :: field private effects
 member VoxClip.App.MainWindow :: field private folderImports
+member VoxClip.App.MainWindow :: field private groupSuggestionRequest
 member VoxClip.App.MainWindow :: field private home
 member VoxClip.App.MainWindow :: field private importingRecordingFolder
 member VoxClip.App.MainWindow :: field private lifetime
 member VoxClip.App.MainWindow :: field private navigation
 member VoxClip.App.MainWindow :: field private paletteReturnFocus
 member VoxClip.App.MainWindow :: field private partDrag
+member VoxClip.App.MainWindow :: field private projectGroupName
+member VoxClip.App.MainWindow :: field private projectGroupOffer
+member VoxClip.App.MainWindow :: field private projectGroupWrites
+member VoxClip.App.MainWindow :: field private projectGroupsSnapshot
+member VoxClip.App.MainWindow :: field private projectWaitingForGroupSuggestion
 member VoxClip.App.MainWindow :: field private projectsRail
 member VoxClip.App.MainWindow :: field private renameCompositionJustEnded
 member VoxClip.App.MainWindow :: field private renameInput
@@ -2338,6 +2346,7 @@ member VoxClip.App.MainWindow :: field private takeLoads
 member VoxClip.App.MainWindow :: field private takeRefresh
 member VoxClip.App.MainWindow :: field private textFocus
 member VoxClip.App.MainWindow :: field private updateRestart
+member VoxClip.App.MainWindow :: field private watchedProjectGroupRecents
 member VoxClip.App.MainWindow :: method internal Accelerator(Windows.System.VirtualKey,Windows.System.VirtualKeyModifiers,System.Action)
 member VoxClip.App.MainWindow :: method internal BindClipStrip(Microsoft.UI.Xaml.Controls.ContentControl)
 member VoxClip.App.MainWindow :: method internal CancelStartImport()
@@ -2368,6 +2377,7 @@ member VoxClip.App.MainWindow :: method internal get_ProjectPath()
 member VoxClip.App.MainWindow :: method internal get_Shell()
 member VoxClip.App.MainWindow :: method internal get_VoiceEnrollmentLanguage()
 member VoxClip.App.MainWindow :: method internal get_VoiceTrainingProject()
+member VoxClip.App.MainWindow :: method private .cctor()
 member VoxClip.App.MainWindow :: method private AddPartClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private ApplyTake()
 member VoxClip.App.MainWindow :: method private AskClaudeClipClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
@@ -2380,6 +2390,7 @@ member VoxClip.App.MainWindow :: method private CancelFindingClicked(object,Micr
 member VoxClip.App.MainWindow :: method private CancelRecentTranscriptionClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private CancelTakeTranscriptionClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private CaptionsClipClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.MainWindow :: method private ChangeProjectGroups(System.Func`2<VoxClip.App.ViewModels.ProjectGroups,bool>)
 member VoxClip.App.MainWindow :: method private ClaudeModeChangedAsync(System.Func`2<VoxClip.App.ViewModels.EditorViewModel,System.Threading.Tasks.Task>)
 member VoxClip.App.MainWindow :: method private ClearFileDrag()
 member VoxClip.App.MainWindow :: method private ClipCommand(string,System.Func`2<VoxClip.App.ViewModels.EditorViewModel,bool>)
@@ -2424,6 +2435,11 @@ member VoxClip.App.MainWindow :: method private FocusRow(VoxClip.App.ViewModels.
 member VoxClip.App.MainWindow :: method private FocusStayingRow(object,VoxClip.App.ViewModels.SidebarRow)
 member VoxClip.App.MainWindow :: method private FocusedRow(Microsoft.UI.Xaml.Controls.ListView,Microsoft.UI.Xaml.DependencyObject)
 member VoxClip.App.MainWindow :: method private GetDpiForWindow(nint)
+member VoxClip.App.MainWindow :: method private GroupButton(string,System.Action)
+member VoxClip.App.MainWindow :: method private GroupDropTarget(Microsoft.UI.Xaml.UIElement,bool,System.Func`3<VoxClip.App.ViewModels.ProjectGroups,VoxClip.App.MainWindow+GroupDrag,bool>)
+member VoxClip.App.MainWindow :: method private GroupProjectRow(VoxClip.App.ViewModels.ProjectGroupReference,string)
+member VoxClip.App.MainWindow :: method private GroupRecentChanged(object,System.ComponentModel.PropertyChangedEventArgs)
+member VoxClip.App.MainWindow :: method private GroupSection(VoxClip.App.ViewModels.ProjectGroup,int,VoxClip.App.ViewModels.ProjectGroups)
 member VoxClip.App.MainWindow :: method private HandlePartKey(VoxClip.App.ViewModels.SidebarRow,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs,VoxClip.App.ViewModels.EditorViewModel,Microsoft.UI.Xaml.Controls.ListView)
 member VoxClip.App.MainWindow :: method private ImportSelectedRecordingsAsync(System.Collections.Generic.IEnumerable`1<VoxClip.Media.Pipeline.FolderRecording>,string)
 member VoxClip.App.MainWindow :: method private InvokeRowAsync(VoxClip.App.ViewModels.SidebarRow)
@@ -2458,6 +2474,8 @@ member VoxClip.App.MainWindow :: method private ProjectsHomeClicked(object,Micro
 member VoxClip.App.MainWindow :: method private ProjectsVideoDragOver(object,Microsoft.UI.Xaml.DragEventArgs)
 member VoxClip.App.MainWindow :: method private ProjectsVideoDropped(object,Microsoft.UI.Xaml.DragEventArgs)
 member VoxClip.App.MainWindow :: method private PutBackRecordingLineClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.MainWindow :: method private RecentGroupDragStarting(Microsoft.UI.Xaml.UIElement,Microsoft.UI.Xaml.DragStartingEventArgs)
+member VoxClip.App.MainWindow :: method private RecentGroupMenuRequested(Microsoft.UI.Xaml.UIElement,Microsoft.UI.Xaml.Input.ContextRequestedEventArgs)
 member VoxClip.App.MainWindow :: method private RefreshClaudeModeCard(VoxClip.App.ViewModels.EditorViewModel)
 member VoxClip.App.MainWindow :: method private RefreshClipStyle()
 member VoxClip.App.MainWindow :: method private RefreshProjectsChrome()
@@ -2476,6 +2494,7 @@ member VoxClip.App.MainWindow :: method private RenameKeyDown(object,Microsoft.U
 member VoxClip.App.MainWindow :: method private RenameSaveClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private ReopenClipStyleCard()
 member VoxClip.App.MainWindow :: method private RequestCloseAsync(VoxClip.App.ViewModels.ShellPath)
+member VoxClip.App.MainWindow :: method private ResetProjectGroupSuggestion(string)
 member VoxClip.App.MainWindow :: method private RetryExportClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private RewriteClipClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private RootSizeChanged(object,Microsoft.UI.Xaml.SizeChangedEventArgs)
@@ -2488,19 +2507,25 @@ member VoxClip.App.MainWindow :: method private SaveRightColumnWidthAsync(double
 member VoxClip.App.MainWindow :: method private SavedClipStyle()
 member VoxClip.App.MainWindow :: method private ScopeRowKeys(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private SelectOutlineRow(VoxClip.App.ViewModels.SidebarRow)
+member VoxClip.App.MainWindow :: method private SetGroupAction(Microsoft.UI.Xaml.Controls.Button,bool,string)
 member VoxClip.App.MainWindow :: method private SettingsChanged(object,System.EventArgs)
 member VoxClip.App.MainWindow :: method private SettingsClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private ShowContent(Microsoft.UI.Xaml.Controls.Page)
+member VoxClip.App.MainWindow :: method private ShowGroupMenu(Microsoft.UI.Xaml.FrameworkElement,Microsoft.UI.Xaml.Input.ContextRequestedEventArgs,VoxClip.App.ViewModels.ProjectGroupReference)
 member VoxClip.App.MainWindow :: method private ShowOpenProject()
 member VoxClip.App.MainWindow :: method private ShowRefusedLeave(VoxClip.App.Pages.EditorPage)
 member VoxClip.App.MainWindow :: method private SingleRecordingActionsLoaded(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.MainWindow :: method private StartGroupDrag(Microsoft.UI.Xaml.DragStartingEventArgs,VoxClip.App.ViewModels.ProjectGroupReference,string)
+member VoxClip.App.MainWindow :: method private StopWatchingProjectGroups()
 member VoxClip.App.MainWindow :: method private SuggestionsFound(object,string)
+member VoxClip.App.MainWindow :: method private SyncProjectGroups()
 member VoxClip.App.MainWindow :: method private SyncSelection()
 member VoxClip.App.MainWindow :: method private ToggleExplorer()
 member VoxClip.App.MainWindow :: method private TranscribeSpotsClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private TranscribeSpotsLocallyClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private TranscribeSpotsWithElevenLabsClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private TranscriptionChanged(object,System.EventArgs)
+member VoxClip.App.MainWindow :: method private TryProjectGroupSuggestion()
 member VoxClip.App.MainWindow :: method private UpdateShell()
 member VoxClip.App.MainWindow :: method private UpdateShellChrome()
 member VoxClip.App.MainWindow :: method private VoxClip.App.Services.IUpdateRestartWindow.PrepareForRestartAsync()
@@ -2510,6 +2535,7 @@ member VoxClip.App.MainWindow :: method private Watch(VoxClip.App.Pages.EditorPa
 member VoxClip.App.MainWindow :: method private WindowClosed(object,Microsoft.UI.Xaml.WindowEventArgs)
 member VoxClip.App.MainWindow :: method private WindowNoticeClosed(Microsoft.UI.Xaml.Controls.InfoBar,object)
 member VoxClip.App.MainWindow :: method private WorkspaceRowContainer(VoxClip.App.ViewModels.SidebarRow)
+member VoxClip.App.MainWindow :: method private get_CurrentGroupedProject()
 member VoxClip.App.MainWindow :: method private get_ShowingHome()
 member VoxClip.App.MainWindow :: method private set_ProjectPath(string)
 member VoxClip.App.MainWindow :: method public .ctor()
@@ -2517,6 +2543,38 @@ member VoxClip.App.MainWindow+FolderImportChoice :: field public Cancel
 member VoxClip.App.MainWindow+FolderImportChoice :: field public Copy
 member VoxClip.App.MainWindow+FolderImportChoice :: field public OpenInPlace
 member VoxClip.App.MainWindow+FolderImportChoice :: field public value__
+member VoxClip.App.MainWindow+GroupDrag :: method private .ctor(VoxClip.App.MainWindow+GroupDrag)
+member VoxClip.App.MainWindow+GroupDrag :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.MainWindow+GroupDrag :: method private get_EqualityContract()
+member VoxClip.App.MainWindow+GroupDrag :: method public .ctor(VoxClip.App.ViewModels.ProjectGroupReference,string)
+member VoxClip.App.MainWindow+GroupDrag :: method public Deconstruct(VoxClip.App.ViewModels.ProjectGroupReference&,string&)
+member VoxClip.App.MainWindow+GroupDrag :: method public Equals(VoxClip.App.MainWindow+GroupDrag)
+member VoxClip.App.MainWindow+GroupDrag :: method public Equals(object)
+member VoxClip.App.MainWindow+GroupDrag :: method public GetHashCode()
+member VoxClip.App.MainWindow+GroupDrag :: method public ToString()
+member VoxClip.App.MainWindow+GroupDrag :: method public get_GroupId()
+member VoxClip.App.MainWindow+GroupDrag :: method public get_Project()
+member VoxClip.App.MainWindow+GroupDrag :: method public op_Equality(VoxClip.App.MainWindow+GroupDrag,VoxClip.App.MainWindow+GroupDrag)
+member VoxClip.App.MainWindow+GroupDrag :: method public op_Inequality(VoxClip.App.MainWindow+GroupDrag,VoxClip.App.MainWindow+GroupDrag)
+member VoxClip.App.MainWindow+GroupDrag :: method public set_GroupId(string)
+member VoxClip.App.MainWindow+GroupDrag :: method public set_Project(VoxClip.App.ViewModels.ProjectGroupReference)
+member VoxClip.App.MainWindow+GroupOffer :: method private .ctor(VoxClip.App.MainWindow+GroupOffer)
+member VoxClip.App.MainWindow+GroupOffer :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.MainWindow+GroupOffer :: method private get_EqualityContract()
+member VoxClip.App.MainWindow+GroupOffer :: method public .ctor(string,string,string)
+member VoxClip.App.MainWindow+GroupOffer :: method public Deconstruct(string&,string&,string&)
+member VoxClip.App.MainWindow+GroupOffer :: method public Equals(VoxClip.App.MainWindow+GroupOffer)
+member VoxClip.App.MainWindow+GroupOffer :: method public Equals(object)
+member VoxClip.App.MainWindow+GroupOffer :: method public GetHashCode()
+member VoxClip.App.MainWindow+GroupOffer :: method public ToString()
+member VoxClip.App.MainWindow+GroupOffer :: method public get_ConnectorId()
+member VoxClip.App.MainWindow+GroupOffer :: method public get_Name()
+member VoxClip.App.MainWindow+GroupOffer :: method public get_ProjectId()
+member VoxClip.App.MainWindow+GroupOffer :: method public op_Equality(VoxClip.App.MainWindow+GroupOffer,VoxClip.App.MainWindow+GroupOffer)
+member VoxClip.App.MainWindow+GroupOffer :: method public op_Inequality(VoxClip.App.MainWindow+GroupOffer,VoxClip.App.MainWindow+GroupOffer)
+member VoxClip.App.MainWindow+GroupOffer :: method public set_ConnectorId(string)
+member VoxClip.App.MainWindow+GroupOffer :: method public set_Name(string)
+member VoxClip.App.MainWindow+GroupOffer :: method public set_ProjectId(string)
 member VoxClip.App.Pages.EditorPage :: field private Backslash
 member VoxClip.App.Pages.EditorPage :: field private RecordingExtensions
 member VoxClip.App.Pages.EditorPage :: field private agentChat
@@ -6306,6 +6364,23 @@ member VoxClip.App.ViewModels.IVoiceStatementCapture :: method public StartTrain
 member VoxClip.App.ViewModels.IVoiceStatementCapture :: method public Stop()
 member VoxClip.App.ViewModels.IVoiceStatementCapture :: method public get_Completion()
 member VoxClip.App.ViewModels.IVoiceStatementCapture :: method public get_Snapshot()
+member VoxClip.App.ViewModels.ImportedProject :: method private .ctor(VoxClip.App.ViewModels.ImportedProject)
+member VoxClip.App.ViewModels.ImportedProject :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.ImportedProject :: method private get_EqualityContract()
+member VoxClip.App.ViewModels.ImportedProject :: method public .ctor(VoxClip.App.ViewModels.ProjectGroupReference,System.DateTimeOffset,string)
+member VoxClip.App.ViewModels.ImportedProject :: method public Deconstruct(VoxClip.App.ViewModels.ProjectGroupReference&,System.DateTimeOffset&,string&)
+member VoxClip.App.ViewModels.ImportedProject :: method public Equals(VoxClip.App.ViewModels.ImportedProject)
+member VoxClip.App.ViewModels.ImportedProject :: method public Equals(object)
+member VoxClip.App.ViewModels.ImportedProject :: method public GetHashCode()
+member VoxClip.App.ViewModels.ImportedProject :: method public ToString()
+member VoxClip.App.ViewModels.ImportedProject :: method public get_Created()
+member VoxClip.App.ViewModels.ImportedProject :: method public get_Folder()
+member VoxClip.App.ViewModels.ImportedProject :: method public get_Reference()
+member VoxClip.App.ViewModels.ImportedProject :: method public op_Equality(VoxClip.App.ViewModels.ImportedProject,VoxClip.App.ViewModels.ImportedProject)
+member VoxClip.App.ViewModels.ImportedProject :: method public op_Inequality(VoxClip.App.ViewModels.ImportedProject,VoxClip.App.ViewModels.ImportedProject)
+member VoxClip.App.ViewModels.ImportedProject :: method public set_Created(System.DateTimeOffset)
+member VoxClip.App.ViewModels.ImportedProject :: method public set_Folder(string)
+member VoxClip.App.ViewModels.ImportedProject :: method public set_Reference(VoxClip.App.ViewModels.ProjectGroupReference)
 member VoxClip.App.ViewModels.InlineActivation :: field public ControlReturn
 member VoxClip.App.ViewModels.InlineActivation :: field public Pointer
 member VoxClip.App.ViewModels.InlineActivation :: field public Return
@@ -7774,6 +7849,58 @@ member VoxClip.App.ViewModels.PreviewTransportCoordinator :: method internal Sou
 member VoxClip.App.ViewModels.PreviewTransportCoordinator :: method private TransitionAsync(bool,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.PreviewTransportCoordinator :: method public .ctor(System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.PreviewTransportCoordinator :: method public DisposeAsync()
+member VoxClip.App.ViewModels.ProjectGroup :: method private .ctor(VoxClip.App.ViewModels.ProjectGroup)
+member VoxClip.App.ViewModels.ProjectGroup :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.ProjectGroup :: method private get_EqualityContract()
+member VoxClip.App.ViewModels.ProjectGroup :: method public .ctor(string,string,System.Collections.Generic.List`1<VoxClip.App.ViewModels.ProjectGroupReference>)
+member VoxClip.App.ViewModels.ProjectGroup :: method public Deconstruct(string&,string&,System.Collections.Generic.List`1<VoxClip.App.ViewModels.ProjectGroupReference>&)
+member VoxClip.App.ViewModels.ProjectGroup :: method public Equals(VoxClip.App.ViewModels.ProjectGroup)
+member VoxClip.App.ViewModels.ProjectGroup :: method public Equals(object)
+member VoxClip.App.ViewModels.ProjectGroup :: method public GetHashCode()
+member VoxClip.App.ViewModels.ProjectGroup :: method public ToString()
+member VoxClip.App.ViewModels.ProjectGroup :: method public get_Id()
+member VoxClip.App.ViewModels.ProjectGroup :: method public get_Name()
+member VoxClip.App.ViewModels.ProjectGroup :: method public get_Projects()
+member VoxClip.App.ViewModels.ProjectGroup :: method public op_Equality(VoxClip.App.ViewModels.ProjectGroup,VoxClip.App.ViewModels.ProjectGroup)
+member VoxClip.App.ViewModels.ProjectGroup :: method public op_Inequality(VoxClip.App.ViewModels.ProjectGroup,VoxClip.App.ViewModels.ProjectGroup)
+member VoxClip.App.ViewModels.ProjectGroup :: method public set_Id(string)
+member VoxClip.App.ViewModels.ProjectGroup :: method public set_Name(string)
+member VoxClip.App.ViewModels.ProjectGroup :: method public set_Projects(System.Collections.Generic.List`1<VoxClip.App.ViewModels.ProjectGroupReference>)
+member VoxClip.App.ViewModels.ProjectGroupReference :: method private .ctor(VoxClip.App.ViewModels.ProjectGroupReference)
+member VoxClip.App.ViewModels.ProjectGroupReference :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.ProjectGroupReference :: method private get_EqualityContract()
+member VoxClip.App.ViewModels.ProjectGroupReference :: method public .ctor(string,string)
+member VoxClip.App.ViewModels.ProjectGroupReference :: method public Deconstruct(string&,string&)
+member VoxClip.App.ViewModels.ProjectGroupReference :: method public Equals(VoxClip.App.ViewModels.ProjectGroupReference)
+member VoxClip.App.ViewModels.ProjectGroupReference :: method public Equals(object)
+member VoxClip.App.ViewModels.ProjectGroupReference :: method public GetHashCode()
+member VoxClip.App.ViewModels.ProjectGroupReference :: method public ToString()
+member VoxClip.App.ViewModels.ProjectGroupReference :: method public get_Id()
+member VoxClip.App.ViewModels.ProjectGroupReference :: method public get_Path()
+member VoxClip.App.ViewModels.ProjectGroupReference :: method public op_Equality(VoxClip.App.ViewModels.ProjectGroupReference,VoxClip.App.ViewModels.ProjectGroupReference)
+member VoxClip.App.ViewModels.ProjectGroupReference :: method public op_Inequality(VoxClip.App.ViewModels.ProjectGroupReference,VoxClip.App.ViewModels.ProjectGroupReference)
+member VoxClip.App.ViewModels.ProjectGroupReference :: method public set_Id(string)
+member VoxClip.App.ViewModels.ProjectGroupReference :: method public set_Path(string)
+member VoxClip.App.ViewModels.ProjectGroups :: field private Json
+member VoxClip.App.ViewModels.ProjectGroups :: field private entries
+member VoxClip.App.ViewModels.ProjectGroups :: field public Key
+member VoxClip.App.ViewModels.ProjectGroups :: method private .cctor()
+member VoxClip.App.ViewModels.ProjectGroups :: method private .ctor(System.Collections.Generic.List`1<VoxClip.App.ViewModels.ProjectGroup>)
+member VoxClip.App.ViewModels.ProjectGroups :: method private Index(string)
+member VoxClip.App.ViewModels.ProjectGroups :: method public AcceptSuggestion(string,VoxClip.App.ViewModels.ProjectGroupReference)
+member VoxClip.App.ViewModels.ProjectGroups :: method public Add(string,VoxClip.App.ViewModels.ProjectGroupReference)
+member VoxClip.App.ViewModels.ProjectGroups :: method public Automatic(System.Collections.Generic.IEnumerable`1<VoxClip.App.ViewModels.ImportedProject>,System.DateTimeOffset,System.TimeZoneInfo)
+member VoxClip.App.ViewModels.ProjectGroups :: method public Create(string)
+member VoxClip.App.ViewModels.ProjectGroups :: method public Delete(string)
+member VoxClip.App.ViewModels.ProjectGroups :: method public Encode()
+member VoxClip.App.ViewModels.ProjectGroups :: method public Matches(VoxClip.App.ViewModels.ProjectGroupReference,VoxClip.App.ViewModels.ProjectGroupReference)
+member VoxClip.App.ViewModels.ProjectGroups :: method public Move(string,int)
+member VoxClip.App.ViewModels.ProjectGroups :: method public Read(VoxClip.Core.Services.Settings.AppSettings)
+member VoxClip.App.ViewModels.ProjectGroups :: method public Remove(string,string)
+member VoxClip.App.ViewModels.ProjectGroups :: method public Rename(string,string)
+member VoxClip.App.ViewModels.ProjectGroups :: method public UpdatePath(string,string)
+member VoxClip.App.ViewModels.ProjectGroups :: method public ValidName(string,string)
+member VoxClip.App.ViewModels.ProjectGroups :: method public get_Entries()
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method internal get_HasBusyWork()
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method internal get_HoldsPaidWork()
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method internal get_IsHeldByPaidTakes()
@@ -7868,9 +7995,12 @@ member VoxClip.App.ViewModels.RecentProject :: field private title
 member VoxClip.App.ViewModels.RecentProject :: field private transcription
 member VoxClip.App.ViewModels.RecentProject :: field private unavailable
 member VoxClip.App.ViewModels.RecentProject :: field private unreadable
+member VoxClip.App.ViewModels.RecentProject :: method internal get_GroupReference()
+member VoxClip.App.ViewModels.RecentProject :: method internal get_Import()
 member VoxClip.App.ViewModels.RecentProject :: method internal get_TranscriptLanguage()
 member VoxClip.App.ViewModels.RecentProject :: method internal set_CanOpen(bool)
 member VoxClip.App.ViewModels.RecentProject :: method private Changed()
+member VoxClip.App.ViewModels.RecentProject :: method private set_Import(VoxClip.App.ViewModels.ImportedProject)
 member VoxClip.App.ViewModels.RecentProject :: method private set_Title(string)
 member VoxClip.App.ViewModels.RecentProject :: method private set_TranscriptLanguage(string)
 member VoxClip.App.ViewModels.RecentProject :: method public .ctor(string,string)
@@ -12229,6 +12359,8 @@ type VoxClip.App.Controls.VoiceLabSettingsPane
 type VoxClip.App.Controls.WindowsRuntimeTermsDialog
 type VoxClip.App.MainWindow
 type VoxClip.App.MainWindow+FolderImportChoice
+type VoxClip.App.MainWindow+GroupDrag
+type VoxClip.App.MainWindow+GroupOffer
 type VoxClip.App.Pages.EditorPage
 type VoxClip.App.Pages.EditorPage+CueSpeaker
 type VoxClip.App.Pages.EditorPage+ImportPreviewDecoder
@@ -12394,6 +12526,7 @@ type VoxClip.App.ViewModels.IVoiceCreationBackend
 type VoxClip.App.ViewModels.IVoiceLabBackend
 type VoxClip.App.ViewModels.IVoiceStatementBackend
 type VoxClip.App.ViewModels.IVoiceStatementCapture
+type VoxClip.App.ViewModels.ImportedProject
 type VoxClip.App.ViewModels.InlineActivation
 type VoxClip.App.ViewModels.InlineApproval
 type VoxClip.App.ViewModels.InlineApprovalRequest
@@ -12484,6 +12617,9 @@ type VoxClip.App.ViewModels.PlayerDisplayWatch
 type VoxClip.App.ViewModels.PreviewClockLabel
 type VoxClip.App.ViewModels.PreviewStageState
 type VoxClip.App.ViewModels.PreviewTransportCoordinator
+type VoxClip.App.ViewModels.ProjectGroup
+type VoxClip.App.ViewModels.ProjectGroupReference
+type VoxClip.App.ViewModels.ProjectGroups
 type VoxClip.App.ViewModels.ProjectLeaveBoundary
 type VoxClip.App.ViewModels.ProjectLeaveHeldException
 type VoxClip.App.ViewModels.ProjectLlmRuns

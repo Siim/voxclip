@@ -20941,6 +20941,7 @@ member VoxClip.Core.Services.LLM.LlmFeature :: field public AskClaude
 member VoxClip.Core.Services.LLM.LlmFeature :: field public CaptionPick
 member VoxClip.Core.Services.LLM.LlmFeature :: field public ClipAutopilot
 member VoxClip.Core.Services.LLM.LlmFeature :: field public ClipFinder
+member VoxClip.Core.Services.LLM.LlmFeature :: field public ProjectGroupSuggestion
 member VoxClip.Core.Services.LLM.LlmFeature :: field public Test
 member VoxClip.Core.Services.LLM.LlmFeature :: field public VoiceRewrite
 member VoxClip.Core.Services.LLM.LlmFeature :: field public value__
@@ -21101,6 +21102,8 @@ member VoxClip.Core.Services.LLM.ModelSource :: field public Curated
 member VoxClip.Core.Services.LLM.ModelSource :: field public Custom
 member VoxClip.Core.Services.LLM.ModelSource :: field public Discovered
 member VoxClip.Core.Services.LLM.ModelSource :: field public value__
+member VoxClip.Core.Services.LLM.ProjectGroupSuggestion :: method private Prefix(string,int)
+member VoxClip.Core.Services.LLM.ProjectGroupSuggestion :: method public SuggestAsync(string,VoxClip.Core.Services.LLM.LlmRunner,VoxClip.Core.Services.LLM.ILlmConnector,string,string,System.Collections.Generic.IReadOnlyList`1<string>,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.PromptWindowPlan :: method private .ctor(VoxClip.Core.Services.LLM.PromptWindowPlan)
 member VoxClip.Core.Services.LLM.PromptWindowPlan :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.LLM.PromptWindowPlan :: method private get_EqualityContract()
@@ -24955,6 +24958,7 @@ type VoxClip.Core.Services.LLM.LlmRunner
 type VoxClip.Core.Services.LLM.LlmRuntime
 type VoxClip.Core.Services.LLM.LlmUsage
 type VoxClip.Core.Services.LLM.ModelSource
+type VoxClip.Core.Services.LLM.ProjectGroupSuggestion
 type VoxClip.Core.Services.LLM.PromptWindowPlan
 type VoxClip.Core.Services.LLM.RawCompletion
 type VoxClip.Core.Services.LLM.StopKind
