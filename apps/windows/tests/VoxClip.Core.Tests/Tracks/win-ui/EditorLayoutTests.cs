@@ -37,24 +37,33 @@ public sealed class EditorLayoutTests
     }
 
     [Theory]
-    [InlineData(1024, 768, 0, 228, 120)]
-    [InlineData(1024, 768, 320, 228, 120)]
-    [InlineData(760, 600, 0, 60, 120)]
-    public void ShortWindowsLeaveRoomForTheStagePanel(double windowWidth, double windowHeight, double extraLaneHeight, double expectedTimeline, double expectedViewer)
+    [InlineData(1024, 768, 0, 1, 228, 120)]
+    [InlineData(1024, 768, 0, 3, 228, 120)]
+    [InlineData(1024, 768, 28, 1, 200, 120)]
+    [InlineData(1024, 768, 28, 3, 200, 120)]
+    [InlineData(760, 600, 0, 1, 104, 76)]
+    [InlineData(760, 600, 0, 3, 104, 76)]
+    [InlineData(760, 600, 28, 1, 104, 48)]
+    [InlineData(760, 600, 28, 3, 104, 48)]
+    public void ShortWindowsLeaveRoomForTheStagePanelAndTimeline(double windowWidth, double windowHeight, double noticeHeight, int recordings,
+        double expectedTimeline, double expectedViewer)
     {
         var editorWidth = windowWidth - EditorLayout.WorkspaceLayout(windowWidth).ProjectsWidth;
         var minimumStageWidth = Math.Min(300, editorWidth - 420 - 12);
         var stageWidth = EditorLayout.WorkspaceStageWidth(editorWidth, 420, 12, minimumStageWidth,
             EditorLayout.RightColumnWidth(windowWidth, 300, 560));
         const double windowChromeAndClipStrip = 140;
-        const double stageChrome = 120;
+        var stageChrome = 120 + noticeHeight;
         var availableHeight = windowHeight - windowChromeAndClipStrip;
-        var timelineHeight = TimelineLayout.ToolbarHeight + TimelineLayout.Tracks(1).Height + 1 + extraLaneHeight;
+        var tracks = TimelineLayout.Tracks(1);
+        var timelineHeight = TimelineLayout.ToolbarHeight + tracks.Height + 1 + recordings * 18;
 
-        var layout = EditorLayout.WorkspaceStageHeights(stageWidth - 32, availableHeight, stageChrome, timelineHeight);
+        var minimumTimelineHeight = TimelineLayout.ToolbarHeight + tracks.MinimumViewportHeight + 1;
+        var layout = EditorLayout.WorkspaceStageHeights(stageWidth - 32, availableHeight, stageChrome, timelineHeight, minimumTimelineHeight);
 
         var panelHeight = availableHeight - stageChrome - layout.TimelineHeight - layout.ViewerHeight;
         Assert.Equal((expectedTimeline, expectedViewer, 160d), (layout.TimelineHeight, layout.ViewerHeight, panelHeight));
+        Assert.True(layout.TimelineHeight - TimelineLayout.ToolbarHeight - 1 >= tracks.CaptionTop + tracks.CaptionHeight);
     }
 
     [Fact]

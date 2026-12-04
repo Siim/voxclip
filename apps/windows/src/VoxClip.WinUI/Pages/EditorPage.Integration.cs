@@ -109,7 +109,7 @@ public sealed partial class EditorPage
         var timelineHeight = Timeline.PreferredPanelHeight + TimelineHost.BorderThickness.Top;
         if (timelineMaximized) timelineHeight = Math.Max(timelineHeight, EditorRoot.ActualHeight * 0.6);
         var layout = EditorLayout.WorkspaceStageHeights(innerWidth, WorkArea.ActualHeight - ClipStripHost.ActualHeight,
-            chromeHeight, timelineVisible ? timelineHeight : 0, timelineMaximized);
+            chromeHeight, timelineVisible ? timelineHeight : 0, Timeline.MinimumPanelHeight + TimelineHost.BorderThickness.Top, timelineMaximized);
 
         TimelineRow.Height = new(layout.TimelineHeight);
         viewerHost.Width = innerWidth;

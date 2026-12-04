@@ -185,6 +185,8 @@ public sealed partial class TimelineView : UserControl
     private string shownSourceElapsed = "";
     private string shownSourceFrames = "";
     public double PreferredPanelHeight => TimelineLayout.ToolbarHeight + metrics.Height + itemBarHeight + RecordingOverviewHeight;
+    internal double MinimumLaneViewportHeight => metrics.MinimumViewportHeight;
+    internal double MinimumPanelHeight => TimelineLayout.ToolbarHeight + MinimumLaneViewportHeight + itemBarHeight;
     private double RecordingOverviewHeight => (story?.RecordingOverview.Count ?? 0) * 18;
     private double SourceDuration => model?.ProjectClockDuration ?? 1;
     public event EventHandler<double>? PreferredPanelHeightChanged;
@@ -291,9 +293,12 @@ public sealed partial class TimelineView : UserControl
         Grid.SetColumn(tools, 3); toolbar.Children.Add(tools);
         layout.Children.Add(toolbar);
         var body = new Grid();
+        body.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new() { Height = GridLength.Auto });
         body.ColumnDefinitions.Add(new() { Width = new(TimelineLayout.HeaderWidth) }); body.ColumnDefinitions.Add(new());
         body.Children.Add(headers);
         Grid.SetColumn(track, 1); body.Children.Add(track);
+        Grid.SetRow(recordingOverview, 1); Grid.SetColumnSpan(recordingOverview, 2); body.Children.Add(recordingOverview);
         laneScroll.Content = body;
         Grid.SetRow(laneScroll, 1); layout.Children.Add(laneScroll);
         laneDrawing.RenderTransform = laneTransform;
@@ -323,8 +328,6 @@ public sealed partial class TimelineView : UserControl
         track.Children.Add(canvas); track.Children.Add(slider); track.Children.Add(overview); track.Children.Add(scrollRange); track.Children.Add(handles); track.Children.Add(stateMessage);
         handles.Children.Add(startHandle); handles.Children.Add(endHandle);
         InitializeItemEditing(layout);
-        Grid.SetRow(recordingOverview, layout.RowDefinitions.Count - 1);
-        layout.Children.Add(recordingOverview);
         Content = layout;
         for (var index = 0; index < headerNames.Length; index++)
         {

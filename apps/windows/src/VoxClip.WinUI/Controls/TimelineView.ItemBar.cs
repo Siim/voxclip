@@ -120,7 +120,6 @@ public sealed partial class TimelineView
         itemBar.Children.Add(itemActions);
         itemBar.Children.Add(itemDip);
         itemBar.Children.Add(itemReason);
-        layout.RowDefinitions.Add(new() { Height = GridLength.Auto });
         Grid.SetRow(itemBar, 2); layout.Children.Add(itemBar);
     }
 
