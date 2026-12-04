@@ -759,11 +759,12 @@ function edgeProject({ id, description, base, ops, clip, commit }) {
 add({ id: 'speech-quality/untranscribed', kind: 'untranscribed-speech', origin: 'voxclip', source: 'doc/spec/editing.md',
   description: 'Cut fillers keeps longer untranscribed speech and the clip finder sees its marker.',
   input: { words: [
-    { id: 'short', text: '…', kind: 'unlabeledSpeech', start: 0, end: 0.4 },
-    { id: 'boundary', text: '…', kind: 'unlabeledSpeech', start: 1, end: 1.6 },
-    { id: 'long', text: '…', kind: 'unlabeledSpeech', start: 2, end: 3.2 },
+    { id: 'boundary', text: '…', kind: 'unlabeledSpeech', start: 30 * 0.01, end: 90 * 0.01, timing: 'detected' },
+    { id: 'short', text: '…', kind: 'unlabeledSpeech', start: 1, end: 1.59, timing: 'detected' },
+    { id: 'over-boundary', text: '…', kind: 'unlabeledSpeech', start: 1.7, end: 2.31, timing: 'detected' },
+    { id: 'long', text: '…', kind: 'unlabeledSpeech', start: 2.5, end: 3.7 },
     { id: 'spoken', text: 'Orchards bloom.', start: 4, end: 5 },
-  ] }, expected: { cut: [true, true, false, false], clipText: ['…', '…', '[unclear]', 'Orchards bloom.'] } })
+  ] }, expected: { cut: [true, true, false, false, false], clipText: ['…', '…', '[unclear]', '[unclear]', 'Orchards bloom.'] } })
 
 const qualityWords = (ranges) => ranges.map(([start, end], index) => ({ text: ['Clouds', 'bring', 'rain.'][index], start, end }))
 const unclearRange = (start, end) => ({ text: '…', kind: 'unlabeledSpeech', start, end })

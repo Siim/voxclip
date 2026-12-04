@@ -8,11 +8,12 @@ public sealed record TimedWord(
     string Id, string Text, WordKind Kind, double Start, double End,
     double? RawStart, double? RawEnd, double? Conf, string? Speaker, TimingSource Timing)
 {
-    private const double MaximumUnlabeledFillerSeconds = 0.6;
+    private const double MaximumUnlabeledFillerCentiseconds = 60;
 
     /// <summary>Whether this unlabeled span is too long to treat as a filler.</summary>
     [JsonIgnore]
-    public bool IsUnclearSpeech => Kind == WordKind.UnlabeledSpeech && End > Start + MaximumUnlabeledFillerSeconds;
+    public bool IsUnclearSpeech => Kind == WordKind.UnlabeledSpeech &&
+        Math.Round((End - Start) * 100, MidpointRounding.AwayFromZero) > MaximumUnlabeledFillerCentiseconds;
 
     /// <summary>Display label for a span the transcriber could not write down.</summary>
     [JsonIgnore]
