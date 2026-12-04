@@ -392,8 +392,10 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
     private void RecordCharge(decimal usd, string? assetId)
     {
         Spent += usd;
-        if (usd > 0 && assetId is not null) PurchasedAssetId = assetId;
+        if (usd > 0 && assetId is not null) AttachPurchasedAsset(assetId);
     }
+
+    internal void AttachPurchasedAsset(string assetId) => PurchasedAssetId = assetId;
 
     internal Spend? ReserveSpend(decimal usd)
     {
@@ -430,7 +432,7 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
 
         internal void AttachAsset(string assetId)
         {
-            if (charged) run.PurchasedAssetId = assetId;
+            if (charged) run.AttachPurchasedAsset(assetId);
         }
 
         public void Dispose()

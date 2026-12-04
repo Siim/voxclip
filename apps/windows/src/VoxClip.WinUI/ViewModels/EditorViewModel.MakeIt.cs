@@ -1180,6 +1180,11 @@ public sealed partial class EditorViewModel
             var observed = 0m;
             void Save(string? assetId, decimal amount)
             {
+                if (amount == 0)
+                {
+                    if (observed > 0 && assetId is not null) run.AttachPurchasedAsset(assetId);
+                    return;
+                }
                 observed += amount;
                 if (spend is null) run.Charge(amount, assetId);
                 else spend.Capture(amount, assetId);

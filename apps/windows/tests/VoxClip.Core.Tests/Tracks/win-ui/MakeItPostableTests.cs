@@ -345,6 +345,7 @@ public sealed class MakeItPostableTests
         {
             request.PurchaseSaved?.Invoke(null, 0.02m);
             request.PurchaseSaved?.Invoke(null, 0.03m);
+            request.PurchaseSaved?.Invoke("saved-take", 0m);
             remainingWhileRunning = budget.Remaining;
             throw new OperationCanceledException();
         } };
@@ -356,6 +357,7 @@ public sealed class MakeItPostableTests
 
         Assert.Equal(0m, remainingWhileRunning);
         Assert.Equal(0.95m, budget.Remaining);
+        Assert.Equal("saved-take", editor.MakeIt.Run("c1")?.PurchasedAssetId);
     }
 
     [Fact]
