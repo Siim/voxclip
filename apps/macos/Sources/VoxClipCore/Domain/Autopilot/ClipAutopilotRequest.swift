@@ -177,7 +177,7 @@ public struct ClipAutopilotContext: Sendable {
                                     pauseKeepSeconds: pauseKeepSeconds, scope: scope, styleIDs: styleIDs, fonts: fonts,
                                     preference: preference, prompt: prompt, tone: tone, frames: frames, footageSources: footageSources)
         copy.offeredParts = offeredParts; copy.kind = kind; copy.musicTrackIDs = musicTrackIDs; copy.missingFromTake = missingFromTake
-        copy.recordings = recordings; copy.pacingKeepIDs = pacingKeepIDs
+        copy.recordings = recordings; copy.pacingKeepIDs = pacingKeepIDs; copy.keepsOfferedShape = keepsOfferedShape
         return copy
     }
 
@@ -187,7 +187,7 @@ public struct ClipAutopilotContext: Sendable {
                              pauseKeepSeconds: pauseKeepSeconds, scope: scope, styleIDs: styleIDs, fonts: fonts, preference: preference,
                              prompt: prompt, tone: tone, frames: frames, footageSources: footageSources)
         copy.offeredParts = offeredParts; copy.kind = kind; copy.musicTrackIDs = musicTrackIDs; copy.missingFromTake = missingFromTake
-        copy.recordings = recordings; copy.pacingKeepIDs = pacingKeepIDs
+        copy.recordings = recordings; copy.pacingKeepIDs = pacingKeepIDs; copy.keepsOfferedShape = keepsOfferedShape
         return copy
     }
 }

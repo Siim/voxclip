@@ -118,6 +118,15 @@ import Testing
         try expectMinimumPartSize(fixture[ai: "shapeMinimumCase"], words: input.transcript.words, recordings: input.recordings)
     }
 
+    @Test func correctedAndFramedContextsKeepTheUnchangedOffer() throws {
+        let prompt = try ClipAutopilotPrompt(shared: ClipAutopilotTests.shared())
+        let words = [TimedWord(id: "w0", text: "Hi.", kind: .word, start: 0, end: 1)]
+        var context = ClipAutopilotContext(words: words, scope: 0...0, styleIDs: [prompt.defaults.styleID], fonts: [:], prompt: prompt)
+        context.keepsOfferedShape = true
+        #expect(context.correcting([.init(word: 0, heard: "Hi.", text: "Hello.", reason: "name")]).keepsOfferedShape)
+        #expect(context.showing(nil).keepsOfferedShape)
+    }
+
     private func expectMinimumPartSize(_ vector: JSONValue, words: [TimedWord], recordings: RecordingProposalContext? = nil) throws {
         var words = words
         for (index, text) in vector[ai: "wordText"].aiObject ?? [:] {
