@@ -31,7 +31,8 @@ public sealed partial class EditorPage
             ViewModel.ReplaceChatProject,
             editReason: () => ViewModel.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null,
             offerReason: ChatOfferReason, openOffer: OpenChatOfferAsync,
-            duration: () => (int)Math.Round(ViewModel.ProjectClockDuration), cap: () => ChatDisplayCap(), sendReason: ChatSendReason, approveTopUp: ApproveChatTopUp);
+            duration: () => (int)Math.Round(ViewModel.ProjectClockDuration), cap: () => ChatDisplayCap(), sendReason: ChatSendReason, approveTopUp: ApproveChatTopUp,
+            saveProposal: ViewModel.SaveChatProposal);
         if (Enum.TryParse<AgentChatSteps>(App.Services.Get("ui.chat.steps", ""), out var steps)) chat.Steps = steps;
         chat.DefaultMode = () => ViewModel.ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose;
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;

@@ -21,6 +21,17 @@ namespace VoxClip.Media.Tests;
 /// synthetic frames. The Mac's decisions come from shared/fixtures/clip-render and its goldens from shared/fixtures/media/effects.</summary>
 public sealed class ClipRenderMediaTests(ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData(6)]
+    [InlineData(60)]
+    public void CounterUsesTitleTextSize(int digits)
+    {
+        using var frames = new EffectFrames(Effects(), FixtureLoader.SharedRoot);
+        var text = new string('9', digits);
+        var counter = frames.TitleLayout(text, "top", 1080, 1920, templateName: "counter")!;
+        Assert.Equal(frames.TitleLayout(text, "top", 1080, 1920)!.Size, counter.Size);
+    }
+
     private const int Rate = 48_000;
     private static JsonElement Cases() => FixtureLoader.ReadJson("fixtures/clip-render/clip-render-cases.json").RootElement.Clone();
 

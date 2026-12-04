@@ -137,8 +137,8 @@ import VoxClipCore
             let title = Self.rowTitle(operation)
             if let text = effect.text { return "\(title) “\(text)”" }
             switch effect.template {
-            case .titleCard(let text), .kineticCaption(let text), .logoSting(let text): return "\(title) “\(text)”"
-            case .counter(let from, let to): return "\(title) \(from) → \(to)"
+            case .titleCard(let text), .kineticCaption(let text, _), .logoSting(let text, _): return "\(title) “\(text)”"
+            case .counter(let from, let to, _): return "\(title) \(from) → \(to)"
             case nil: return title
             }
         case .motion(let cue): return cue.keyframes.allSatisfy { $0.scale == cue.keyframes.first?.scale } ? "Punch-in" : applied?.text ?? "Zoom"

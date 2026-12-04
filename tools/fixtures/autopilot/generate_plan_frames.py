@@ -198,10 +198,52 @@ def parts_vectors():
     }
 
 
+def graphics_vectors():
+    def effect(kind, start, end=None, **payload):
+        return {'kind': kind, 'startWord': start, 'endWord': start if end is None else end, 'reason': 'Support the claim.', **payload}
+
+    def title(start, end=None, text='Make the stakes clear'):
+        return effect('motionTitle', start, end, text=text)
+
+    def card(start, text='The result'):
+        return effect('motionTemplate', start, template={'name': 'titleCard', 'text': text})
+
+    def counter(start, end=None):
+        return effect('motionTemplate', start, end, template={'name': 'counter', 'from': 100, 'to': 200})
+
+    def case(identifier, effects, kept, repairs, hook='', kept_hook=None, **reply):
+        return {'id': identifier, 'reply': {'startWord': 0, 'endWord': 39, 'effects': effects, 'hook': hook, **reply},
+                'expect': {'effectStarts': kept, 'hook': hook if kept_hook is None else kept_hook, 'repairs': repairs}}
+
+    too_soon = 'less than 15 seconds after the previous title'
+    overlap = 'a title overlaps the counter'
+    too_long = 'hook title exceeds 6 words'
+    long_title = 'Can we do this in only six weeks?'
+    return {'id': 'voxclip-autopilot-graphics/1', 'transcript': {'words': [
+                {'id': f'w{index}', 'text': 'word', 'start': index, 'end': index + 1} for index in range(40)]},
+            'cases': [
+                case('hook-word-limit', [], [], [['hook', 'repaired', 'cut to 6 words']],
+                     hook='Can we\n do this in only six weeks?', kept_hook='Can we\n do this in only'),
+                case('opening-motion-title-word-limit', [title(0, text=long_title)], [], [['effects[0]', 'dropped', too_long]]),
+                case('opening-title-card-word-limit', [card(0, long_title)], [], [['effects[0]', 'dropped', too_long]]),
+                case('sliding-window-keeps-first-in-playback-order', [title(16), title(2), card(17)], [2, 17],
+                     [['effects[0]', 'dropped', too_soon]]),
+                case('counter-overlap-keeps-title-and-allows-touching', [counter(4, 5), title(5), counter(6)], [5, 6],
+                     [['effects[0]', 'dropped', overlap]]),
+                case('hook-reserves-time-and-its-own-overlay', [title(14), title(15), counter(1), counter(2)], [15, 2],
+                     [['effects[0]', 'dropped', too_soon], ['effects[2]', 'dropped', overlap]], hook='Can we do this?'),
+                case('reordered-parts-use-edited-time', [title(2), title(28)], [28], [['effects[0]', 'dropped', too_soon]],
+                     parts=[{'startWord': 25, 'endWord': 34}, {'startWord': 0, 'endWord': 9}]),
+                case('part-speed-uses-rendered-time', [title(2), effect('speedForPart', 8, 11, rate=2), title(18)], [2, 8],
+                     [['effects[2]', 'dropped', too_soon]]),
+            ]}
+
+
 def main():
     prompt = json.loads(PROMPT.read_text())
     (FIXTURES / 'plan-frames-cases.json').write_text(json.dumps(generated(prompt), indent=2, ensure_ascii=False) + '\n')
     (FIXTURES / 'plan-parts-cases.json').write_text(json.dumps(parts_vectors(), indent=2, ensure_ascii=False) + '\n')
+    (FIXTURES / 'plan-graphics-cases.json').write_text(json.dumps(graphics_vectors(), indent=2, ensure_ascii=False) + '\n')
     sha = prompt_sha()
     for name in HAND_DERIVED:
         path = FIXTURES / name

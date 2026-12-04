@@ -12,11 +12,27 @@ import VoxClipCore
 public final class EffectFrames: Sendable {
     public let input: ClipEffectsRenderInput
     private let shared: SharedResources?
+    private let templateFaces: [String: ClipEffect.Rect]
     private let cache = Mutex<[String: CIImage]>([:])
     private let templateTextCache = Mutex<[String: (text: String, image: CIImage)]>([:])
 
     public init(input: ClipEffectsRenderInput, shared: SharedResources? = try? SharedResources.locate()) {
         self.input = input; self.shared = shared
+        let automatic = input.picture.filter { $0.template?.usesFaceSafePlacement == true }
+        if !automatic.isEmpty, let source = input.frameCacheSource {
+            let cache = FrameAnalysisCache(locations: .init(environment: ["VOXCLIP_DATA_DIR": source.dataRoot.path]))
+            let observations = cache.placementObservations(contentKey: source.contentKey)
+            var faces: [String: ClipEffect.Rect] = [:]
+            for effect in automatic {
+                let center = (effect.start + effect.end) / 2
+                if let nearest = observations.min(by: { abs($0.time - center) < abs($1.time - center) }), abs(nearest.time - center) <= 3 {
+                    faces[effect.id] = nearest.face?.rect
+                }
+            }
+            templateFaces = faces
+        } else {
+            templateFaces = [:]
+        }
     }
 
     /// The accent of pointers and the progress bar: VoxClip yellow.
@@ -148,13 +164,22 @@ public final class EffectFrames: Sendable {
     /// `outputTime`; `mapTime` maps source to output seconds for the progress bar. An overlay that can't be drawn is left
     /// out and `overlayFailed` runs (a sticker with no bundled emoji is not a failure).
     public func frame(_ image: CIImage, output: CGSize, time: Double, outputTime: Double, mapTime: (Double) -> Double,
-                      mapEndTime: ((Double) -> Double)? = nil, overlayFailed: () -> Void = {}) -> CIImage {
+                      mapEndTime: ((Double) -> Double)? = nil, source: CGRect = .zero, crop: CGRect = .zero,
+                      controls: ProjectClipControls? = nil, motionCrop: ClipEffect.Rect? = nil,
+                      caption: ClipEffect.Rect? = nil, overlayFailed: () -> Void = {}) -> CIImage {
         var result = image
         for effect in input.picture where (effect.kind.usesPosition || effect.kind == .motionTemplate) && time >= effect.start && time < effect.end {
             let opacity = effect.opacity(at: time)
             guard opacity > 0 else { continue }
             if effect.kind == .motionTemplate {
-                guard let graphic = motionTemplate(effect, output: output, time: time) else { overlayFailed(); continue }
+                let window: ClipEffect.Rect? = source.width > 0 && source.height > 0
+                    ? .init(x: (crop.minX - source.minX) / source.width, y: (source.maxY - crop.maxY) / source.height,
+                            width: crop.width / source.width, height: crop.height / source.height) : nil
+                let face = templateFaces[effect.id].map { controls?.mapRect($0) ?? $0 }
+                guard let graphic = motionTemplate(effect, output: output, time: time, crop: window, face: face,
+                                                   motionCrop: motionCrop, caption: caption) else {
+                    overlayFailed(); continue
+                }
                 result = Self.faded(graphic, opacity).composited(over: result)
             } else if effect.kind == .progress {
                 let start = mapTime(effect.start), end = mapEndTime?(effect.end) ?? mapTime(effect.end)
@@ -174,21 +199,22 @@ public final class EffectFrames: Sendable {
         return result
     }
 
-    private func motionTemplate(_ effect: ClipEffect, output: CGSize, time: Double) -> CIImage? {
+    private func motionTemplate(_ effect: ClipEffect, output: CGSize, time: Double, crop: ClipEffect.Rect?, face: ClipEffect.Rect?,
+                                motionCrop: ClipEffect.Rect?, caption: ClipEffect.Rect?) -> CIImage? {
         guard let template = effect.template, effect.end > effect.start else { return nil }
         let progress = (time - effect.start) / (effect.end - effect.start)
         let sample = template.presentation(progress: progress)
-        let position: ClipEffect.Position
+        let placement = template.placement(in: crop, face: face, motionCrop: motionCrop, caption: caption)
         let ink: CGColor, paper: CGColor
         switch template {
         case .titleCard:
-            position = .center; ink = CGColor(gray: 1, alpha: 1); paper = CGColor(gray: 0, alpha: 0)
+            ink = CGColor(gray: 1, alpha: 1); paper = CGColor(gray: 0, alpha: 0)
         case .kineticCaption:
-            position = .bottom; ink = CGColor(gray: 1, alpha: 1); paper = CGColor(gray: 0, alpha: 0.82)
+            ink = CGColor(gray: 1, alpha: 1); paper = CGColor(gray: 0, alpha: 0.82)
         case .logoSting:
-            position = .center; ink = CGColor(gray: 0, alpha: 1); paper = Self.accent
+            ink = CGColor(gray: 0, alpha: 1); paper = Self.accent
         case .counter:
-            position = .center; ink = Self.accent; paper = CGColor(gray: 0, alpha: 0.82)
+            ink = Self.accent; paper = CGColor(gray: 0, alpha: 0.82)
         }
         let key = "\(effect.id)|\(output.width)x\(output.height)"
         let cached = templateTextCache.withLock { $0[key] }
@@ -196,14 +222,17 @@ public final class EffectFrames: Sendable {
         if let cached, cached.text == sample.text {
             textImage = cached.image
         } else {
-            guard let drawn = title(sample.text, position: position, output: output, ink: ink, paper: paper,
-                                    minimumFontFraction: 0.012) else { return nil }
+            guard let drawn = title(sample.text, position: placement.position, output: output, ink: ink, paper: paper,
+                                    template: template) else { return nil }
             textImage = drawn
             templateTextCache.withLock { $0[key] = (sample.text, drawn) }
         }
         let extent = textImage.extent
+        let height = extent.height * sample.scale / output.height
+        let top = (output.height - extent.midY) / output.height + sample.down - height / 2
+        let safeTop = placement.topEdge(top, height: height)
         let transformed = textImage.transformed(by: CGAffineTransform(a: sample.scale, b: 0, c: 0, d: sample.scale,
-            tx: extent.midX * (1 - sample.scale), ty: extent.midY * (1 - sample.scale) - output.height * sample.down))
+            tx: extent.midX * (1 - sample.scale), ty: extent.midY * (1 - sample.scale) + output.height * (top - safeTop - sample.down)))
         guard case .titleCard = template else { return transformed }
         let frame = CGRect(origin: .zero, size: output)
         let fill = CIImage(color: CIColor(red: 0.047, green: 0.059, blue: 0.086)).cropped(to: frame)
@@ -266,7 +295,8 @@ public final class EffectFrames: Sendable {
     /// The box keeps the single line's edge nearest the frame's edge (its top at the top, its bottom at the bottom) and
     /// grows inwards.
     func titleLayout(_ text: String, position: ClipEffect.Position, output: CGSize,
-                     ink: CGColor = CGColor(gray: 1, alpha: 1), minimumFontFraction: CGFloat = 0.05) -> TitleLayout {
+                     ink: CGColor = CGColor(gray: 1, alpha: 1), template: MotionTemplate? = nil) -> TitleLayout {
+        let minimumFontFraction: CGFloat = switch template { case nil, .counter: 0.05; default: 0.012 }
         let short = min(output.width, output.height)
         let largest = (short * 0.075).rounded(), smallest = max(1, (short * minimumFontFraction).rounded())
         func set(_ size: CGFloat) -> (face: CTFont, padX: CGFloat, limit: CGFloat) {
@@ -342,8 +372,8 @@ public final class EffectFrames: Sendable {
 
     /// Big centred text on a dark rounded box: top, centre or bottom of the frame (`titleLayout`).
     func title(_ text: String, position: ClipEffect.Position, output: CGSize, ink: CGColor = CGColor(gray: 1, alpha: 1),
-               paper: CGColor = CGColor(gray: 0, alpha: 0.62), minimumFontFraction: CGFloat = 0.05) -> CIImage? {
-        let layout = titleLayout(text, position: position, output: output, ink: ink, minimumFontFraction: minimumFontFraction)
+               paper: CGColor = CGColor(gray: 0, alpha: 0.62), template: MotionTemplate? = nil) -> CIImage? {
+        let layout = titleLayout(text, position: position, output: output, ink: ink, template: template)
         let box = layout.box
         let radius = (layout.lineHeight + layout.padY * 2) * 0.22
         return Self.raster(bounds: box, output: output, flipped: false) { context in

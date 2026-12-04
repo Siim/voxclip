@@ -25,18 +25,94 @@ public static partial class ClipAutopilotValidator
         internal void Repair(string field, string detail) => Repairs.Add(new(field, false, detail));
     }
 
-    private static IReadOnlyList<ClipPlanEffect>? Effects(JsonNode? value, WordSpan span, ClipAutopilotContext context,
+    private const int HookTitleWordLimit = 6;
+    private const double TitleSpacing = 15;
+
+    private static IReadOnlyList<(int Index, ClipPlanEffect Effect)>? Effects(JsonNode? value, WordSpan span, ClipAutopilotContext context,
         IReadOnlySet<string> cut, IReadOnlySet<int> tightenedAfter, Log log)
     {
         if (value is null) return null;
         var entries = AiJson.Array(value);
         if (entries.Count > ClipPlanEffect.MaximumEntries) log.Drop("effects", "too many effects");
-        var accepted = new List<ClipPlanEffect>();
+        var accepted = new List<(int, ClipPlanEffect)>();
         for (var index = 0; index < Math.Min(entries.Count, ClipPlanEffect.MaximumEntries); index++)
         {
             if (ClipPlanEffect.ProviderEntry(entries[index]) is { } entry && entry.Operation("validate", "clip", span, context.Words, cut,
-                    tightenedAfter, context.Prompt.Stickers, context.FootageSources) is not null) accepted.Add(entry);
+                    tightenedAfter, context.Prompt.Stickers, context.FootageSources) is not null) accepted.Add((index, entry));
             else log.Drop($"effects[{N(index)}]", "invalid effect or not on a kept phrase");
+        }
+        return accepted;
+    }
+
+    private static IReadOnlyList<ClipPlanEffect>? StoryGraphics(IReadOnlyList<(int Index, ClipPlanEffect Effect)>? entries,
+        IReadOnlyList<WordSpan> parts, IReadOnlyList<double> partDurations, Func<WordSpan, double> editedSeconds, double rate,
+        bool useHook, ref string hook, Log log)
+    {
+        if (entries is null) return null;
+        (double Start, double End)? EditedRange(ClipPlanEffect entry)
+        {
+            var offset = 0.0;
+            for (var index = 0; index < parts.Count; index++)
+            {
+                var part = parts[index];
+                if (part.Start <= entry.StartWord && entry.EndWord <= part.End)
+                {
+                    var start = offset + Math.Max(0, editedSeconds(new(part.Start, entry.StartWord)) - editedSeconds(new(entry.StartWord, entry.StartWord)));
+                    var end = offset + editedSeconds(new(part.Start, entry.EndWord));
+                    return start < end ? (start, end) : null;
+                }
+                offset += partDurations[index];
+            }
+            return null;
+        }
+        var overrides = new List<ClipSpeedTiming.Span>();
+        foreach (var (_, effect) in entries)
+            if (effect.PartSpeed is { } partSpeed && EditedRange(effect) is { } range) overrides.Add(new(range.Start, range.End, partSpeed));
+        var timing = new ClipSpeedTiming(rate, overrides);
+        var titles = new List<(int Index, double Start, double End, string Text)>();
+        var counters = new List<(int Index, double Start, double End)>();
+        foreach (var (index, effect) in entries)
+        {
+            var text = effect.TitleText;
+            var counter = effect.TemplateName == "counter";
+            if ((!counter && text is null) || EditedRange(effect) is not { } range) continue;
+            var start = timing.Rendered(range.Start);
+            var end = timing.Rendered(range.End);
+            if (counter) counters.Add((index, start, end));
+            else if (text is not null) titles.Add((index, start, end, text));
+        }
+        var drops = new Dictionary<int, string>();
+        var validTitles = new List<(int Index, double Start, double End)>();
+        foreach (var title in titles.OrderBy(title => title.Start).ThenBy(title => title.Index))
+        {
+            if (title.Start < ClipHookTitle.Seconds && Regex.Matches(title.Text, @"\S+").Count > HookTitleWordLimit)
+                drops[title.Index] = $"hook title exceeds {N(HookTitleWordLimit)} words";
+            else validTitles.Add((title.Index, title.Start, title.End));
+        }
+        var kept = new List<(double Start, double End)>();
+        if (useHook && hook.Length > 0)
+        {
+            if (validTitles.Count > 0 && validTitles[0].Start < ClipHookTitle.Seconds)
+            {
+                hook = "";
+                log.Drop("hook", "an opening title already covers the hook");
+            }
+            else kept.Add((0, ClipHookTitle.Seconds));
+        }
+        foreach (var title in validTitles)
+        {
+            if (kept.Count > 0 && title.Start - kept[^1].Start < TitleSpacing)
+                drops[title.Index] = "less than 15 seconds after the previous title";
+            else kept.Add((title.Start, title.End));
+        }
+        foreach (var counter in counters)
+            if (kept.Any(title => title.Start < counter.End && counter.Start < title.End))
+                drops[counter.Index] = "a title overlaps the counter";
+        var accepted = new List<ClipPlanEffect>();
+        foreach (var (index, effect) in entries)
+        {
+            if (drops.TryGetValue(index, out var reason)) log.Drop($"effects[{N(index)}]", reason);
+            else accepted.Add(effect);
         }
         return accepted;
     }
@@ -78,24 +154,35 @@ public static partial class ClipAutopilotValidator
             .ToHashSet(StringComparer.Ordinal);
         var tightened = pauseCuts.Select(pause => pause.AfterWord).ToHashSet();
         var tightenedAfter = tightened.Concat(corrected.Pauses.Where(pause => corrected.CutPauseIds.Contains(pause.Id)).Select(pause => pause.AfterIndex)).ToHashSet();
-        var effects = Effects(AiJson.Get(checkedValue, "effects"), span, corrected, cutIds, tightenedAfter, log);
+        var entries = Effects(AiJson.Get(checkedValue, "effects"), span, corrected, cutIds, tightenedAfter, log);
         var pacing = parts.Count > 1 ? StoryClips.PacingPauses(corrected.Words).Where(pause =>
             !corrected.CutPauseIds.Contains(pause.Id) && !pacingKeepIds.Contains(pause.Id)).ToArray() : [];
-        var durations = parts.Select(part => ClipAutopilotMapping.EditedSeconds(part, corrected.Words, cutIds, corrected.Pauses, tightened,
-            corrected.CutPauseIds, corrected.PauseKeepSeconds, pacing) / (speed?.Rate ?? 1)).ToArray();
+        double EditedSeconds(WordSpan part) => ClipAutopilotMapping.EditedSeconds(part, corrected.Words, cutIds, corrected.Pauses, tightened,
+            corrected.CutPauseIds, corrected.PauseKeepSeconds, pacing);
+        var rate = speed?.Rate ?? 1;
+        var editedDurations = parts.Select(EditedSeconds).ToArray();
+        var durations = editedDurations.Select(duration => duration / rate).ToArray();
         var seconds = durations.Sum();
+        var hook = Text(AiJson.Get(value, "hook"), limits.MaxHookScalars, "hook", log);
+        var hookWords = Regex.Matches(hook, @"\S+");
+        if (hookWords.Count > HookTitleWordLimit)
+        {
+            var lastWord = hookWords[HookTitleWordLimit - 1];
+            hook = hook[..(lastWord.Index + lastWord.Length)];
+            log.Repair("hook", $"cut to {N(HookTitleWordLimit)} words");
+        }
+        var effects = StoryGraphics(entries, parts, editedDurations, EditedSeconds, rate, kind != "showreel", ref hook, log);
         var trackId = AiJson.String(AiJson.Get(value, "musicTrackId")) is { } track && corrected.MusicTrackIds.Contains(track) ? track : null;
         if (kind == "showreel")
         {
             var opening = parts[0].Indices.FirstOrDefault(index => corrected.IsListedWord(index) && !cutIds.Contains(corrected.Words[index].Id), -1);
             if (!ValidShowreel(durations) || (trackId is null && pick is null) || effects?.Any(entry => entry.StartWord == opening &&
-                entry.Kind == "motionTemplate" && AiJson.String(entry.ToJson()["template"]?["name"]) is "titleCard" or "logoSting") != true) return null;
+                entry.TemplateName is "titleCard" or "logoSting") != true) return null;
         }
         if (parts.Count > 1 && parts.Any(part => !part.Indices.Any(index => corrected.IsListedWord(index) && !cutIds.Contains(corrected.Words[index].Id)))) return null;
         var lengthReason = Text(AiJson.Get(value, "lengthReason"), limits.MaxReasonScalars, "lengthReason", log);
         var tone = Tone(value, corrected, log);
         var frames = Frames(value, corrected, log);
-        var hook = Text(AiJson.Get(value, "hook"), limits.MaxHookScalars, "hook", log);
         var postText = Text(AiJson.Get(value, "postText"), limits.MaxPostScalars, "postText", log);
         var scoreReason = Text(AiJson.Get(value, "scoreReason"), limits.MaxReasonScalars, "scoreReason", log);
         var questions = Questions(AiJson.Get(value, "questions"), corrected, log);

@@ -1,0 +1,5 @@
+[
+  {"id":"legacy-caption","clipId":"clip-main","kind":"motionTemplate","start":0.3,"end":0.8,"template":{"name":"kineticCaption","text":"A beat"}},
+  {"id":"legacy-logo","clipId":"clip-main","kind":"motionTemplate","start":0.8,"end":1.3,"template":{"name":"logoSting","text":"Vox"}},
+  {"id":"legacy-counter","clipId":"clip-main","kind":"motionTemplate","start":1.3,"end":1.8,"template":{"name":"counter","from":0,"to":60}}
+]

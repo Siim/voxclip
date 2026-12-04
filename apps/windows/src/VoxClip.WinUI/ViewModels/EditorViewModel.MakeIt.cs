@@ -164,8 +164,8 @@ public sealed partial class EditorViewModel
 
     internal bool ReplaceChatProject(Project next, string name)
     {
-        if (name != "Chat purchase") return ReplaceProject(next, name, joinsEarlierUndo: name == "Chat update",
-            allowsUntranscribed: true, rebasesHistory: name == "Chat proposal");
+        if (name == "Chat proposal") return SaveChatProposal(next) is not null;
+        if (name != "Chat purchase") return ReplaceProject(next, name, joinsEarlierUndo: name == "Chat update", allowsUntranscribed: true);
         if (IsReadOnly || next.Id != project.Id || !ReferenceEquals(next.Edits, project.Edits)) return false;
         var modifiedAt = now();
         project = project with { AgentThread = next.AgentThread, ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
@@ -178,11 +178,16 @@ public sealed partial class EditorViewModel
 
     /// <summary>Replaces the project as one step named <paramref name="name"/> (or the open group's), rebuilding the edit state.</summary>
     internal bool ReplaceProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool rebasesHistory = false)
+        => CommitProject(next, name, joinsEarlierUndo, allowsUntranscribed, rebasesHistory) is not null;
+
+    internal Project? SaveChatProposal(Project next) => CommitProject(next, "Chat proposal", allowsUntranscribed: true, rebasesHistory: true);
+
+    private Project? CommitProject(Project next, string name, bool joinsEarlierUndo = false, bool allowsUntranscribed = false, bool rebasesHistory = false)
     {
-        if (isLeaving || IsReadOnly || (state is null && !allowsUntranscribed) || ReferenceEquals(next, project)) return false;
+        if (isLeaving || IsReadOnly || (state is null && !allowsUntranscribed) || ReferenceEquals(next, project)) return null;
         next = CommittingCutEdges(project, next);
         var nextState = EditingEngine.FromProject(next);
-        if (nextState is null && (!allowsUntranscribed || state is not null)) return false;
+        if (nextState is null && (!allowsUntranscribed || state is not null)) return null;
         var modifiedAt = now();
         next = LogHandEdit(next, name, modifiedAt);
         CaptionDrag.Cancel();
@@ -198,9 +203,10 @@ public sealed partial class EditorViewModel
         }
         else if (!joinsEarlierUndo) PushHistory(name, ReferenceEquals(next.AgentThread, project.AgentThread) ? null : next.AgentThread);
         state = nextState;
-        project = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
+        var saved = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
+        project = saved;
         Refresh();
-        return true;
+        return saved;
     }
 
     // MARK: Price

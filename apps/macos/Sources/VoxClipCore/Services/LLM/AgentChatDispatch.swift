@@ -15,16 +15,19 @@ extension AgentChatSession {
             && snapshot.share.captions == current.share.captions && snapshot.voiceLab == current.voiceLab
     }
 
-    func perform(_ call: AgentChatReply.Call, run: inout Run, stale: Bool) async throws {
+    func perform(_ call: AgentChatReply.Call, run: inout Run, expectedProposalInputs: Project) async throws -> Project? {
         let start = ContinuousClock.now
         let snapshot = project
         var candidate = snapshot
         var turn = run.turn
         let output: JSONValue
+        var appliedProposal = false
         var ok = false
         do {
             guard let tool = HarnessTool(rawValue: call.tool) else { throw HarnessError.invalid("Unknown tool: \(call.tool)") }
-            if tool == .proposeTimeline, stale { throw HarnessError.invalid("stale: the words changed") }
+            if tool == .proposeTimeline, !Self.proposalInputsMatch(expectedProposalInputs, snapshot) {
+                throw HarnessError.invalid("stale: the words changed")
+            }
             if tool == .proposeTimeline, mode == .askFirst { throw HarnessError.invalid("Waiting for Go.") }
             let revision = tool == .proposeTimeline ? try HarnessChatTools.timeline(call.args).1 : nil
             if let revision {
@@ -35,11 +38,12 @@ extension AgentChatSession {
             let result = try await HarnessTools.call(tool, arguments: call.args, project: snapshot, shared: shared,
                                                      projectURL: projectURL, decodeFrames: decodeFrames,
                                                      music: music, check: check, postableCap: context.capLeft)
-            guard !stopping, !Task.isCancelled else { return }
-            guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, project) else {
+            guard !stopping, !Task.isCancelled else { return nil }
+            let live = project
+            guard tool != .proposeTimeline || Self.proposalInputsMatch(snapshot, live) else {
                 throw HarnessError.invalid("stale: the words changed")
             }
-            candidate = project
+            candidate = live
             let firstOffer = turn.offers.count
             var fields = result.fields
             if let proposal = result.proposal {
@@ -84,8 +88,9 @@ extension AgentChatSession {
                 run.refusedTool = refusal == nil ? nil : call.tool
             }
             ok = refusal == nil
+            appliedProposal = result.proposal != nil && candidate != live
         } catch {
-            guard !stopping, !Task.isCancelled else { return }
+            guard !stopping, !Task.isCancelled else { return nil }
             candidate = project
             turn = run.turn
             let refusal = (error as? LocalizedError)?.errorDescription ?? "The change was refused."
@@ -98,8 +103,9 @@ extension AgentChatSession {
         let linkLabel = ok && call.tool == HarnessTool.pointTo.rawValue ? output[ai: "label"].aiString : nil
         turn.steps.append(.init(tool: call.tool, ok: ok, digest: linkLabel ?? String(AgentChatPrompt.text(output).prefix(240)), ms: duration))
         run.results.append(.object(["tool": .string(call.tool), "args": call.args, "result": output, "ok": .bool(ok)]))
-        try save(turn, in: candidate)
+        let savedProposal = try save(turn, in: candidate, appliedProposal: appliedProposal)
         run.turn = turn
+        return savedProposal
     }
 
     private func apply(_ proposal: HarnessProposal, result: HarnessResult, to live: Project,

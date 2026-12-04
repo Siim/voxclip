@@ -480,7 +480,10 @@ extension RenderRequest {
     public var withoutClipControls: RenderRequest {
         var result = self
         result.clipControls = nil
-        if let effects { result.effects = .init(effects: effects.effects.filter { $0.kind != .speedForPart }, soundURLs: effects.soundURLs, imageURLs: effects.imageURLs) }
+        if let effects {
+            result.effects = .init(effects: effects.effects.filter { $0.kind != .speedForPart }, soundURLs: effects.soundURLs,
+                                   imageURLs: effects.imageURLs, frameCacheSource: effects.frameCacheSource)
+        }
         return result
     }
 }

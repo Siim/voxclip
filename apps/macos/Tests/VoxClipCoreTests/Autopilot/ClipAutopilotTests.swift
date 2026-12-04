@@ -12,13 +12,13 @@ import Testing
         try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/plan-validation-cases.json"))
     }
 
-    static func transcript() throws -> Transcript {
-        let words = try fixture()[ai: "transcript"][ai: "words"].aiArray.map { item in
+    static func transcript(_ source: JSONValue? = nil, duration: Double = 12) throws -> Transcript {
+        let words = try (source ?? fixture())[ai: "transcript"][ai: "words"].aiArray.map { item in
             TimedWord(id: try #require(item[ai: "id"].aiString), text: try #require(item[ai: "text"].aiString),
                       kind: item[ai: "kind"].aiString == "event" ? .event : .word,
                       start: try #require(item[ai: "start"].aiDouble), end: try #require(item[ai: "end"].aiDouble))
         }
-        return Transcript(words: words, language: "en", durationSeconds: 12, engine: EngineRef(id: .whispercpp, engineVersion: "fixture"),
+        return Transcript(words: words, language: "en", durationSeconds: duration, engine: EngineRef(id: .whispercpp, engineVersion: "fixture"),
                           verbatim: false, refined: false, rawKey: String(repeating: "0", count: 64), createdAt: Date(timeIntervalSince1970: 0))
     }
 
@@ -29,9 +29,9 @@ import Testing
     }
 
     static func context(scope: ClosedRange<Int>, edits: ProjectEdits = ProjectEdits(pauseThresholdSeconds: 1),
-                        preference: ClipAutopilotCaptionPreference? = nil) throws -> ClipAutopilotContext {
+                        preference: ClipAutopilotCaptionPreference? = nil, transcript suppliedTranscript: Transcript? = nil) throws -> ClipAutopilotContext {
         let shared = try shared()
-        let transcript = try transcript()
+        let transcript = try suppliedTranscript ?? transcript()
         let state = try EditState(transcript: transcript, edits: edits)
         return ClipAutopilotContext(words: transcript.words, corrections: edits.corrections, cutWordIDs: Set(edits.cutWordIds),
             pauses: state.pauses, cutPauseIDs: Set(edits.cutPauseIds), scope: scope,
@@ -75,9 +75,31 @@ import Testing
 
     // MARK: Prompt file
 
+    @Test(arguments: [
+        "For decimals, money with units, or values outside that range, use a top title (motionTitle) with the exact wording.",
+        "Leave template.position empty for face-safe placement",
+        "Write the challenge or stakes title in the hook field itself, in at most 6 words. Do not add a second title over the hook.",
+        "Use at most one title per 15 s.",
+        "Never stack a title with a counter at the same time.",
+    ]) func plannerPromptAsksForStoryGraphics(rule: String) throws {
+        let prompt = try ClipAutopilotPrompt(shared: Self.shared())
+        #expect(prompt.system.contains(rule))
+    }
+
+    @Test func plannerCounterContractMatchesRendererRange() throws {
+        let prompt = try ClipAutopilotPrompt(shared: Self.shared())
+        #expect(prompt.system.contains("Use a number graphic (counter) for a key claim only if both endpoints are whole numbers from -999999 to 999999, inclusive."))
+        let fields = prompt.schema[ai: "properties"][ai: "effects"][ai: "items"][ai: "properties"][ai: "template"][ai: "properties"]
+        #expect(fields[ai: "position"][ai: "enum"].aiArray.compactMap(\.aiString) == ["", "top", "center", "bottom"])
+        #expect(["from", "to"].allSatisfy { fields[ai: $0][ai: "type"].aiString == "integer" })
+        #expect(MotionTemplate.counter(from: -999_999, to: 999_999).isValid)
+        #expect(!MotionTemplate.counter(from: -1_000_000, to: 999_999).isValid)
+        #expect(!MotionTemplate.counter(from: -999_999, to: 1_000_000).isValid)
+    }
+
     @Test func promptFileFillsItsLimitsAndKeepsBothStagesInStep() throws {
         let prompt = try ClipAutopilotPrompt(shared: Self.shared())
-        #expect(prompt.promptVersion == 16)
+        #expect(prompt.promptVersion == 19)
         for system in [prompt.system, prompt.momentsSystem] {
             #expect(!system.contains("{") && !system.contains("}"))
             #expect(system.contains("Length: 20 to 45 seconds after cuts. Up to 60 s only when the idea cannot land in less"))
@@ -199,6 +221,24 @@ import Testing
     }
 
     // MARK: Validation
+
+    @Test(arguments: ["hook-word-limit", "opening-motion-title-word-limit", "opening-title-card-word-limit",
+                      "sliding-window-keeps-first-in-playback-order", "counter-overlap-keeps-title-and-allows-touching",
+                      "hook-reserves-time-and-its-own-overlay", "reordered-parts-use-edited-time", "part-speed-uses-rendered-time"])
+    func validatorChecksStoryGraphics(_ id: String) throws {
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/plan-graphics-cases.json"))
+        let vector = try #require(fixture[ai: "cases"].aiArray.first { $0[ai: "id"].aiString == id })
+        let transcript = try Self.transcript(fixture, duration: 40)
+        let context = try Self.context(scope: 0...39, transcript: transcript)
+        let plan = try #require(ClipAutopilotValidator.plan(vector[ai: "reply"], context: context))
+        let notes = plan.repairs.filter { $0.field == "hook" || $0.field.hasPrefix("effects[") }
+        let actual: JSONValue = .object([
+            "effectStarts": .array((plan.effects ?? []).map { .number(Double($0.startWord)) }),
+            "hook": .string(plan.hook),
+            "repairs": .array(notes.map { .array([.string($0.field), .string($0.action.rawValue), .string($0.detail)]) }),
+        ])
+        #expect(actual == vector[ai: "expect"])
+    }
 
     @Test(arguments: ["valid-clip", "out-of-range", "overlaps", "unknown-style", "off-style-bundled-font", "bridge-words", "rewrite-limit",
                       "malformed", "cut-everything", "span-tightened-no-music"])
@@ -323,7 +363,7 @@ import Testing
                                                                  mode: .clip(0...29)), connector: stub, model: "fixture")
         let plan = try #require(result.plan)
         #expect(plan.rewrites.count == 1 && plan.cuts.count == 2)
-        #expect(result.promptVersion == 16 && result.promptSHA256.count == 64)
+        #expect(result.promptVersion == 19 && result.promptSHA256.count == 64)
         let sent = await stub.requests
         #expect(sent.count == 2)
         #expect(sent.allSatisfy { $0.effort == .xhigh && $0.feature == .clipAutopilot })
@@ -435,11 +475,20 @@ import Testing
         let current = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "\r\n", with: "\n")
         let storyFirstRules = "\n- When the take has one through-line spread over minutes, the first clip is a story of its strongest beats, in the order that lands best. Bookend when the opening tension pays off later.\n- Prefer one strong story to five single stretches that each hold a fragment of it."
         let pacingRule = "\n- For a story or showreel, the app tightens pauses of 0.4 s or longer inside each part, keeping 0.12 s. Honor the creator’s pause edits. Estimate the expected edited length from the kept words and the Pace line after tightening, not the recorded span."
+        let graphics = try #require(JSONDecoder().decode(JSONValue.self, from: Data(current.utf8))[ai: "sections"][ai: "graphics"].aiString)
+        let placementRule = "Leave template.position empty for face-safe placement of counters, kinetic captions and logo stings, or set it to top, center or bottom to override. Leave it empty for titleCard. With any other effect use empty name, text and position and zero from/to."
+        let legacyTemplateRule = "With any other effect use empty name and text and zero from/to."
+        let hookLimit = "hook: the on-screen text for the first 2 seconds, at most "
         let version12 = current.components(separatedBy: "\n").filter { line in
             !line.hasPrefix("    \"takes\":") && !line.hasPrefix("  \"takeReason\":")
-        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 16", with: "\"promptVersion\": 12")
+                && !line.hasPrefix("    \"graphics\":") && line != "      \"graphics\","
+        }.joined(separator: "\n").replacingOccurrences(of: "\"promptVersion\": 19", with: "\"promptVersion\": 12")
+            .replacingOccurrences(of: hookLimit + "6 words", with: hookLimit + "8 words")
             .replacingOccurrences(of: storyFirstRules.replacingOccurrences(of: "\n", with: "\\n"), with: "")
             .replacingOccurrences(of: pacingRule.replacingOccurrences(of: "\n", with: "\\n"), with: "")
+            .replacingOccurrences(of: placementRule, with: legacyTemplateRule)
+            .replacingOccurrences(of: "[\"name\", \"text\", \"from\", \"to\", \"position\"]", with: "[\"name\", \"text\", \"from\", \"to\"]")
+            .replacingOccurrences(of: ",\n              \"position\": {\"type\": \"string\", \"enum\": [\"\", \"top\", \"center\", \"bottom\"]}", with: "")
         try version12.write(to: url, atomically: true, encoding: .utf8)
         let legacy = SharedResources(root: root)
         #expect(try ClipAutopilotPrompt(shared: legacy).sha256 == "e4389159e11d5b47d5d3dd553dea12bc85637f8a493248d904641c89ec3b8ab3")
@@ -453,9 +502,28 @@ import Testing
             var after = try await new.request(input, connector: .claudeCode)
             after.system = after.system.replacingOccurrences(of: storyFirstRules, with: "")
                 .replacingOccurrences(of: pacingRule, with: "")
+                .replacingOccurrences(of: graphics + "\n\n", with: "")
+                .replacingOccurrences(of: placementRule, with: legacyTemplateRule)
+                .replacingOccurrences(of: hookLimit + "6 words", with: hookLimit + "8 words")
+            if after.schema[ai: "properties"][ai: "effects"] != .null {
+                after.schema = try withoutTemplatePosition(after.schema, at: ["properties", "effects", "items", "properties", "template"])
+            }
             #expect(before == after)
             #expect(try before.schema.aiEncoded() == after.schema.aiEncoded())
         }
+    }
+
+    private func withoutTemplatePosition(_ value: JSONValue, at path: ArraySlice<String>) throws -> JSONValue {
+        var fields = try #require(value.aiObject)
+        if let key = path.first {
+            fields[key] = try withoutTemplatePosition(value[ai: key], at: path.dropFirst())
+        } else {
+            var properties = try #require(fields["properties"]?.aiObject)
+            properties.removeValue(forKey: "position")
+            fields["properties"] = .object(properties)
+            fields["required"] = .array(value[ai: "required"].aiArray.filter { $0.aiString != "position" })
+        }
+        return .object(fields)
     }
 
     @Test func serviceFailsOnlyWhenTheReplyIsNeverJSON() async throws {
