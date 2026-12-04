@@ -81,6 +81,58 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task RewriteRetryQuotesAndBuysBothPhrasesAfterVoiceChange()
+    {
+        var reply = string.Join(" ", Enumerable.Range(10, 12).Select(index => RewriteSmokeTests.LongRunWords.Contains(index)
+            ? "a much clearer phrasing" : "word" + index));
+        var connector = new RewriteAutoFixTests.Connector(reply, (_, _) => new JsonArray());
+        using var session = RewriteAutoFixTests.Session(connector, last: 21);
+        var voicesSent = new List<string>[] { [], [] };
+        var runners = Enumerable.Range(0, 2).Select(index => new RewriteAutoFixTests.Runner((_, _) => (0, RewriteAutoFixTests.Passed))
+        {
+            Fails = (send, input) =>
+            {
+                voicesSent[index].Add(input.RecordId);
+                return index == 1 && send == 1 ? (new VoiceLabException(VoiceLabErrorKind.InvalidAudio), true) : null;
+            }
+        }).ToArray();
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session));
+        session.ConfigureGenerationFactory(index => new(runners[index],
+            _ => Task.FromResult(new RewriteGenerationChoices([new("record-a", "Voice A"), new("record-b", "Voice B")],
+                [new("eleven_v4", "Eleven v4", ["en"], true, false, 5000, 1)])),
+            (voice, model, seed, ct) => session.GenerationInputAsync(voice, model, seed, true,
+                (_, _) => Task.FromResult((RewriteOwnTakeTests.Source, session.Envelope!)), ct, index),
+            _ => Task.FromResult(true), _ => Task.FromResult<decimal?>(null), () => session.GenerationIsCurrent));
+        Assert.Equal(2, session.GenerationWindows.Count);
+
+        async Task<VoiceLabTakeRunParts> QuoteAndGenerate()
+        {
+            await session.DiscoverWindowsAsync();
+            var quote = Assert.IsType<VoiceLabTakeRunParts>(session.PreparedBatch);
+            session.MarkBatchEstimateShown(quote);
+            await session.GenerateWindowsAsync((_, _, _, _) => Task.FromResult(true), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+            return quote;
+        }
+
+        var first = await QuoteAndGenerate();
+        Assert.Equal(2, first.Windows.Count);
+        var firstWindow = session.GenerationWindows[0];
+        var firstTake = Assert.Single(firstWindow.Rows, row => row.Receipt is not null && row.Audio is not null);
+        Assert.DoesNotContain(session.GenerationWindows[1].Rows, row => row.Selectable);
+        Assert.True(firstWindow.ReviewedInputsCurrent);
+        await session.ChooseVoiceForWindowsAsync("record-b");
+        Assert.False(firstWindow.ReviewedInputsCurrent);
+
+        var retry = await QuoteAndGenerate();
+
+        Assert.Equal((Phrases: 2, Price: first.Estimate.Usd, FirstVoiceHistory: "record-a,record-b",
+                SecondVoiceHistory: "record-a,record-b", KeptAudio: true),
+            (Phrases: retry.Windows.Count, Price: retry.Estimate.Usd, FirstVoiceHistory: string.Join(",", voicesSent[0]),
+                SecondVoiceHistory: string.Join(",", voicesSent[1]),
+                KeptAudio: ReferenceEquals(firstWindow.Rows.SingleOrDefault(row => row.Id == firstTake.Id)?.Audio, firstTake.Audio)));
+    }
+
+    [Fact]
     public async Task BilledRewriteWithoutATakeCanRetryWithFreshCapApproval()
     {
         var basis = Basis();

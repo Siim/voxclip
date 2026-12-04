@@ -201,7 +201,7 @@ internal sealed partial class RewriteGeneration
             Score: row.Score ?? 0))
         .OrderByDescending(item => item.Usable).ThenBy(item => item.Usable ? -item.Score : item.Distance)
         .ThenBy(item => item.Usable ? item.Distance : -item.Score).ThenBy(item => item.Row.Index).Select(item => item.Row).ToArray();
-    internal bool HasUsablePaidTake => Rows.Any(row => (row.Receipt is not null || row.AdoptedAsset is not null) &&
+    internal bool HasUsablePaidTake => ReviewedInputsCurrent && Rows.Any(row => (row.Receipt is not null || row.AdoptedAsset is not null) &&
         (!beforeExpression.Contains(row.Id) || row.Id == SelectedTakeId) && DurationAvailable(row) && AdvisoryCanBeAccepted(row));
 
     /// <summary>The take chosen automatically (Mac <c>ClipTakePlan.automaticTake</c>): passing selected-voice or measured

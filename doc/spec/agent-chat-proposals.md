@@ -8,7 +8,7 @@ A provider-confirmed charge counts once, even above the hold and even if later d
 
 Spend and holds belong to the project that started the work. Switching projects in the editor uses the new project's cap and recorded spend; late receipts still settle against the original project budget.
 
-Rewrite records a bill without marking an offer bought until it has saved an asset. Unfinished work can be retried from the open Rewrite with a fresh approval against the remaining video cap. A phrase with a usable paid take keeps that take and is left out of the retry quote, cap hold, and generation. If the video cap refuses another attempt, Rewrite shows the refusal inline; nothing new is sent or charged.
+Rewrite records a bill without marking an offer bought until it has saved an asset. Unfinished work can be retried from the open Rewrite with a fresh approval against the remaining video cap. A phrase with a usable, current paid take is left out of the retry quote, cap hold, and generation. On Windows, changing the voice makes the earlier takes stale: the retry includes those phrases, but the paid audio is kept. If the video cap refuses another attempt, Rewrite shows the refusal inline; nothing new is sent or charged.
 
 ## Proposal bar
 
