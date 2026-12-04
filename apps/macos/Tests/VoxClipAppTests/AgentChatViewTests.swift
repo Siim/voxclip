@@ -353,13 +353,13 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         let editor = try open()
         defer { editor.close() }
         let undo = UndoManager()
-        editor.undoManager = undo
         editor.setScope(nil)
         let selected = editor.words[0].id, outside = editor.words[2].id
         editor.apply(.correct(id: selected, text: "um"), name: "Fixture filler")
         editor.apply(.correct(id: outside, text: "um"), name: "Fixture filler")
         editor.select(selected)
         let before = editor.project.edits
+        editor.undoManager = undo
         let chat = editor.agentChat
         let chip = try #require(chat.chips.first { $0.id == "cut-fillers" })
         #expect(chat.chipReason(chip) == nil)
@@ -368,6 +368,7 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(chat.turns.isEmpty)
         undo.undo()
         #expect(editor.project.edits.cutWordIds == before.cutWordIds)
+        #expect(editor.project.edits.corrections == before.corrections)
         editor.select(selected)
         editor.runWorkspaceEdit(.cutFillers, selection: true)
         #expect(editor.cutWordIDs == Set(before.cutWordIds).union([selected]))
