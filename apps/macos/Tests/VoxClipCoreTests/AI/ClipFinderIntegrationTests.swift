@@ -14,6 +14,7 @@ private actor AIIntegrationConnector: LLMConnector, LLMTokenCounting {
     let countFactor: Double
     let delay: Bool
     let answeringModels: [String]
+    var respond: (@Sendable (LLMRequest) -> JSONValue)?
     var requests: [LLMRequest] = []
     var tokenCounts = 0
 
@@ -30,13 +31,35 @@ private actor AIIntegrationConnector: LLMConnector, LLMTokenCounting {
     func models(refresh: Bool) -> [LLMModel] { [] }
     func contextTokens(model: String) -> Int? { context }
     func tokenCount(for prompt: String) -> Int { tokenCounts += 1; return Int(ceil(Double(AIText.estimate(prompt)) * countFactor)) }
+    func setResponse(_ response: @escaping @Sendable (LLMRequest) -> JSONValue) { respond = response }
     func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
         let index = requests.count
         requests.append(request)
         if delay { try await Task.sleep(for: .seconds(30)) }
         if let failure = failures.removeValue(forKey: index) { throw failure }
+        if let respond { return RawCompletion(object: respond(request), model: model, stop: .complete) }
         return RawCompletion(object: replies.indices.contains(index) ? replies[index] : .object(["clips": .array([])]), model: answeringModels.indices.contains(index) ? answeringModels[index] : "answered", stop: .complete)
     }
+}
+
+@Test func aiFinderKeepsOriginalWhenRepairOverlapsAnotherSuggestion() async throws {
+    let (finder, _) = try aiIntegrationSetup()
+    let request = try aiIntegrationRequest(count: 105, preset: .topics)
+    let connector = AIIntegrationConnector(id: .ollama)
+    await connector.setResponse { request in
+        if request.schemaName == "clip_listen_through" {
+            let problems: [JSONValue] = request.instruction.hasPrefix("Part 1: w0 ")
+                ? [.object(["kind": .string("missing_setup"), "reason": .string("Introduce the lantern.")])] : []
+            return .object(["problems": .array(problems)])
+        }
+        if request.instruction.contains("Introduce the lantern.") { return aiIntegrationReply(start: 2, end: 4, title: "Conflict") }
+        return .object(["clips": .array(aiIntegrationReply(start: 1, end: 3, title: "Original")[ai: "clips"].aiArray
+            + aiIntegrationReply(start: 4, end: 6, title: "Other")[ai: "clips"].aiArray)])
+    }
+    let result = try await finder.find(request, connector: connector, model: "fixture")
+    #expect(result.clips.map(\.title) == ["Original", "Other"])
+    #expect(result.clips.first?.listenThrough?.reason == "Introduce the lantern.")
+    #expect(await connector.requests.filter { $0.instruction.contains("Introduce the lantern.") }.count == 1)
 }
 
 private func aiIntegrationSetup() throws -> (ClipFinder, ClipRequestBuilder) {

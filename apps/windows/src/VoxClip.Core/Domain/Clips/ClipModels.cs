@@ -144,21 +144,22 @@ public static class ClipValidation
         {
             if (chosen.Count >= request.Preset.MaxClips) break;
             var clip = item.Clip;
-            var left = clip.PlayParts;
-            if (chosen.Any(other =>
-            {
-                var right = other.PlayParts;
-                if (left.SequenceEqual(right)) return true;
-                var intersection = left.Sum(part => right.Sum(part.Intersection));
-                var union = left.Sum(part => part.Length) + right.Sum(part => part.Length) - intersection;
-                return (request.Preset.NoOverlap && intersection > 0) ||
-                    (request.WindowCount > 1 && (double)intersection / union >= limits.NearDuplicateOverlap);
-            })) continue;
+            if (chosen.Any(other => ClipsConflict(clip, other, request.Preset, request.WindowCount, limits))) continue;
             chosen.Add(clip);
         }
         var ordered = chosen.Select((clip, selection) => (clip, selection)).OrderBy(item => item.clip.Start)
             .ThenBy(item => item.selection).Select(item => item.clip).ToArray();
         return new(ordered, request.Candidates.Count - ordered.Length);
+    }
+
+    internal static bool ClipsConflict(ClipCandidate clip, ClipCandidate other, ClipPresetRules preset, int windowCount, ClipValidationLimits limits)
+    {
+        var left = clip.PlayParts;
+        var right = other.PlayParts;
+        if (left.SequenceEqual(right)) return true;
+        var intersection = left.Sum(part => right.Sum(part.Intersection));
+        var union = left.Sum(part => part.Length) + right.Sum(part => part.Length) - intersection;
+        return (preset.NoOverlap && intersection > 0) || (windowCount > 1 && (double)intersection / union >= limits.NearDuplicateOverlap);
     }
 
     private static readonly Regex ReasonQuotes = new("“([^”]*)”|\"([^\"]*)\"", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));

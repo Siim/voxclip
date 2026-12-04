@@ -156,7 +156,8 @@ public sealed class ClipFinder : IClipFinder
                     var reply = await runner.RunCoreAsync(repair, connector, input.Model, ct, reportErrors: false).ConfigureAwait(false);
                     var items = ReadCandidates(reply.Object, lines);
                     if (items.Length != 1 || Validated(items).FirstOrDefault() is not { } revised ||
-                        revised.PlayParts.Any(part => part.Start < start - check.RepairContextWords || part.End > end + check.RepairContextWords)) continue;
+                        revised.PlayParts.Any(part => part.Start < start - check.RepairContextWords || part.End > end + check.RepairContextWords) ||
+                        suggestions.Where((_, index) => position != index).Any(other => ClipValidation.ClipsConflict(revised, other, rules, windows.Count, limits))) continue;
                     if (await Verdict(Heard(revised)).ConfigureAwait(false) is not { NotChecked: null } confirmed) continue;
                     suggestions[position] = revised with { Score = clip.Score };
                     verdicts[position] = confirmed;

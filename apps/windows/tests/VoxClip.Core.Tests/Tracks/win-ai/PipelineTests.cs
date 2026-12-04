@@ -12,6 +12,30 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 [Trait("Track", "win-ai")]
 public sealed class PipelineTests
 {
+    [Fact]
+    public async Task FindClipsKeepsOriginalWhenRepairOverlapsAnotherSuggestion()
+    {
+        var words = Words(105).Select((word, index) => word with { Text = $"w{index}" + (index % 15 == 14 ? "." : ""),
+            Start = index * .3, End = index * .3 + .25 }).ToArray();
+        var input = Input() with { Preset = ClipPreset.Topics, Words = words, Connector = ConnectorId.Ollama, Model = "fixture" };
+        var connector = new ScriptedConnector(ConnectorId.Ollama, (request, model, _) =>
+        {
+            if (request.SchemaName == "clip_listen_through")
+                return Task.FromResult(new RawCompletion(request.Instruction.StartsWith("Part 1: w0 ", StringComparison.Ordinal)
+                    ? """{"problems":[{"kind":"missing_setup","reason":"Introduce the lantern."}]}"""
+                    : """{"problems":[]}""", null, model, new StopKind.Complete(), null, null));
+            if (request.Instruction.Contains("Introduce the lantern.", StringComparison.Ordinal)) return Task.FromResult(Clips(model, 2, 4, "Conflict"));
+            var original = Clips(model, 1, 3, "Original");
+            original.Object!["clips"]!.AsArray().Add(Clips(model, 4, 6, "Other").Object!["clips"]![0]!.DeepClone());
+            return Task.FromResult(original);
+        });
+        var finder = new ClipFinder(Catalog(), new MemoryKeys(), new Redactor(), _ => connector);
+        var result = await finder.FindClipsAsync(input, null, TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { "Original", "Other" }, result.Clips.Select(clip => clip.Title));
+        Assert.Equal("Introduce the lantern.", result.Clips[0].ListenThrough?.Reason);
+        Assert.Single(connector.Requests, request => request.Instruction.Contains("Introduce the lantern.", StringComparison.Ordinal));
+    }
+
     private static ClipFinderRequest Input(int count = 100) => new(Words(count), new Dictionary<string, string>(), new HashSet<string>(), ClipPreset.Best, "  Funny bits  ", "en", ConnectorId.OpenAI, "gpt-5.6-terra", Snap: false);
     // Words(count) has 41 words a line, so line 1 is w0–w40.
     private static RawCompletion Clips(string model, int start = 1, int end = 1, string title = "Clip") => new(null,

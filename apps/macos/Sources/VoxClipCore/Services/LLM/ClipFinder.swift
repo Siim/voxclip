@@ -119,10 +119,11 @@ extension ClipFinder {
             index += 1
         }
         try Task.checkCancellation()
+        let validation = FinalizeClipsOptions(snap: request.snap, cutWordIds: request.cutWordIds, windowCount: windows.count,
+            limits: prompt.document[ai: "limits"])
         func validated(_ items: [ClipCandidate]) throws -> [ClipSuggestion] {
             try finalizeClips(items, words: request.transcript.words, preset: request.preset, lines: lines.lines,
-                options: FinalizeClipsOptions(snap: request.snap, cutWordIds: request.cutWordIds, windowCount: windows.count,
-                    limits: prompt.document[ai: "limits"]), corrections: request.corrections, recordings: request.recordings)
+                options: validation, corrections: request.corrections, recordings: request.recordings)
         }
         var suggestions = try validated(candidates)
         var verdicts = [ClipListenThroughVerdict?](repeating: .init(notChecked: .unavailable), count: suggestions.count)
@@ -155,6 +156,7 @@ extension ClipFinder {
                     let items = try JSONDecoder().decode([ClipLineCandidate].self, from: reply.object[ai: "clips"].aiEncoded())
                     guard items.count == 1, var revised = try validated(items.map { $0.candidate(lines: lines.lines) }).first,
                           revised.playParts.allSatisfy({ $0.lowerBound >= start - check.repairContextWords && $0.upperBound <= end + check.repairContextWords }),
+                          !suggestions.indices.contains(where: { $0 != position && clipsConflict(revised, suggestions[$0], preset: request.preset, options: validation) }),
                           let checked = try await verdict(heard(revised)), checked.notChecked == nil else { continue }
                     revised.score = clip.score
                     suggestions[position] = revised
