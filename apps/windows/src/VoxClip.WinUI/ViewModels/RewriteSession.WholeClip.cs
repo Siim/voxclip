@@ -359,6 +359,15 @@ internal sealed partial class RewriteSession
         var typedWording = finishesProposal ? DraftOwnWords() : recoveredDraft?.OwnWordsByPhrase?.ToArray() ?? [];
         var finish = CaptureFinish(session =>
         {
+            if (finishesProposal && remaining.Length > 0)
+            {
+                foreach (var (change, ordinal) in remaining)
+                {
+                    session.changeStates[ordinal] = TranscriptChangeState.Excluded;
+                    session.automaticallyUnavailable.Add(UnavailableKey(change.Hunk));
+                }
+                session.RefreshReview(preserveGenerations: true);
+            }
             session.wholeClipSelection = selection with { Revision = session.revision };
             session.SelectedWholeClipIntent = intent;
             session.WholeClipReview = review;

@@ -621,7 +621,9 @@ public sealed class RewritePanelTests
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task WholeClipUseKeepsOnlyTheAutomaticallyUnavailableDraft(bool recovered, bool newerDraft)
+    [InlineData(false, false, "Redo")]
+    [InlineData(false, false, "Apply again")]
+    public async Task WholeClipUseKeepsOnlyTheAutomaticallyUnavailableDraft(bool recovered, bool newerDraft, string? afterUndo = null)
     {
         using var root = new DraftFixture();
         var fixture = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Shared, "fixtures", "voice-lab", "whole-clip-revoice-project.voxclip")));
@@ -641,13 +643,19 @@ public sealed class RewritePanelTests
         session.StopWordingFit();
         Assert.True(session.GenerationIsCurrent, $"current voice inputs: {session.VoiceSpendCurrent}; timing fit locked: {session.WordingIsLocked}");
         using var runner = new DebugRewriteTakeRunner(Path.Combine(Shared, "fixtures/voice-lab/take-run-cases.json"));
-        var generation = new RewriteGeneration(runner, async token => new([new(voice.ConsentRecordId, "Fixture voice")],
-            (await runner.DiscoverAsync(token)).Models), (_, _, _, _) => Task.FromResult<VoiceLabTakeInput?>(null),
-            _ => Task.FromResult(true), _ => Task.FromResult<decimal?>(null), () => session.GenerationIsCurrent);
-        session.ConfigureGeneration(generation);
-        await generation.DiscoverAsync();
-        await generation.ChooseVoiceAsync(voice.ConsentRecordId);
-        Assert.True(generation.VoiceId == voice.ConsentRecordId, generation.Problem);
+        async Task PickVoice(RewriteSession review)
+        {
+            var generation = new RewriteGeneration(runner, async token => new([new(voice.ConsentRecordId, "Fixture voice")],
+                (await runner.DiscoverAsync(token)).Models), (_, _, _, _) => Task.FromResult<VoiceLabTakeInput?>(null),
+                _ => Task.FromResult(true), _ => Task.FromResult<decimal?>(null), () => review.GenerationIsCurrent);
+            review.ConfigureGeneration(generation);
+            await generation.DiscoverAsync();
+            await generation.ChooseVoiceAsync(voice.ConsentRecordId);
+            Assert.True(generation.VoiceId == voice.ConsentRecordId, generation.Problem);
+        }
+        await PickVoice(session);
+        var paidPhrase = afterUndo == "Apply again" ? Guid.NewGuid() : (Guid?)null;
+        if (paidPhrase is { } request) session.PaidTakeSaved(request, voice.ConsentRecordId, 0.01m);
         var selection = Assert.IsType<WholeClipSelection>(session.BuildWholeClipSelection(WholeClipIntent.Revoice));
         Assert.DoesNotContain("extra", selection.Recovery.Script);
         Assert.Contains("recorder", selection.Recovery.Script);
@@ -704,6 +712,31 @@ public sealed class RewritePanelTests
             Assert.True(SavedRewriteProposalStore.IsSameSnapshot(replacement,
                 store.Load(editor.Project, DateTimeOffset.UtcNow, includeSetAside: true)));
             return;
+        }
+        if (afterUndo is not null)
+        {
+            RewriteSession? undone = null;
+            editor.RewriteRestoredByUndo += restored => undone = restored;
+            editor.Undo();
+            using var restored = Assert.IsType<RewriteSession>(undone);
+            Assert.NotNull(restored.WholeClipVoice);
+            Assert.Contains("extra", restored.NewWords);
+            Assert.Contains("recorder", restored.NewWords);
+            if (afterUndo == "Redo") editor.Redo();
+            else
+            {
+                store.Remove();
+                await PickVoice(restored);
+                Assert.True(restored.WholeClipReviewCurrent, restored.WholeClipStatus);
+                restored.ApplyWholeClip(voiceOnly: true);
+            }
+            Assert.False(restored.IsOpen, editor.Notice);
+        }
+        if (paidPhrase is { } phrase)
+        {
+            var paidStore = new SavedRewriteProposalStore(root.Root, project.Id, session.IdentityScope, session.IdentityClipId);
+            var paidReview = Assert.IsType<SavedRewriteProposal>(paidStore.Load(editor.Project, DateTimeOffset.UtcNow, includeSetAside: true));
+            Assert.Contains(phrase, paidReview.PatchRequests);
         }
         using var reopened = new RewriteSession(editor, 2, 7, envelope, connector);
         reopened.ConfigureSavedProposal(root.Root);
