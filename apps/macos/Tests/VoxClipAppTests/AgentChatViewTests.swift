@@ -213,6 +213,7 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(renderer.attributes[word.id]?[.vcUnderlineColor] as? NSColor == pendingTint)
     }
 
+    #if DEBUG
     @Test(.timeLimit(.minutes(1))) func aProjectSwitchDoesNotStopChat() async throws {
         let (entered, start) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
@@ -268,6 +269,7 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(shell.notice == "Wait for the illustration to finish saving its result.")
         #expect(shell.editor === editor)
     }
+    #endif
 
     @Test func retriesARefusedProposalAfterTheEditorRefreshes() async throws {
         let (entered, start) = AsyncStream<Void>.makeStream()

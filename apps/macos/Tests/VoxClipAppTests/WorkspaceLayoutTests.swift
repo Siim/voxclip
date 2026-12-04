@@ -155,6 +155,7 @@ import Testing
         #expect(!shell.layout.rightVisible && shell.layout.timelineVisible)
     }
 
+    #if DEBUG
     @Test func compactProjectsRailRemainsAnF6Stop() {
         let shell = WorkspaceShell(app: AppModel(settingsStore: RegressionSettingsStore()))
         shell.layout.prefersChatWidth = { true }
@@ -163,6 +164,7 @@ import Testing
         #expect(shell.paneOrder.contains(.sidebar))
         #expect(shell.paneOrder.contains(.clipStrip))
     }
+    #endif
 
     @Test func aHiddenPaneIsNoF6Stop() {
         #expect(EditorPane.order(explorerVisible: true, viewerVisible: true, timelineVisible: true) == [.sidebar, .tabs, .chat, .viewer, .panel, .transcript, .clipStrip, .timeline, .status])
