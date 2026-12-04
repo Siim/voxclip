@@ -107,6 +107,21 @@ struct ProjectGroups: Equatable {
         first.id == second.id || (first.path != nil && first.path == second.path)
     }
 
+    static func resolvePath(_ project: ProjectGroupReference, known: [ProjectGroupReference], exists: (String) -> Bool) -> String? {
+        known.lazy.filter { $0.id == project.id }.compactMap(\.path).first(where: exists)
+            ?? project.path.flatMap { exists($0) ? $0 : nil }
+    }
+
+    mutating func repairPaths(from known: [ProjectGroupReference], exists: (String) -> Bool) -> Bool {
+        var changed = false
+        for id in Set(entries.flatMap(\.projects).map(\.id)) {
+            if let path = Self.resolvePath(.init(id: id, path: nil), known: known, exists: exists), updatePath(for: id, to: path) {
+                changed = true
+            }
+        }
+        return changed
+    }
+
     private func index(_ id: String) -> Int? { entries.firstIndex { $0.id == id } }
 
     struct Imported: Decodable, Equatable, Sendable {

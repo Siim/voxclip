@@ -107,6 +107,18 @@ internal sealed class ProjectGroups
     public static bool Matches(ProjectGroupReference first, ProjectGroupReference second) => first.Id == second.Id
         || (first.Path is not null && first.Path.Equals(second.Path, StringComparison.OrdinalIgnoreCase));
 
+    public static string? ResolvePath(ProjectGroupReference project, IEnumerable<ProjectGroupReference> known, Func<string, bool> exists) =>
+        known.Where(candidate => candidate.Id == project.Id).Select(candidate => candidate.Path)
+            .Append(project.Path).FirstOrDefault(path => path is not null && exists(path));
+
+    public bool RepairPaths(IReadOnlyList<ProjectGroupReference> known, Func<string, bool> exists)
+    {
+        var changed = false;
+        foreach (var id in entries.SelectMany(group => group.Projects).Select(project => project.Id).Distinct().ToArray())
+            if (ResolvePath(new(id, null), known, exists) is { } path) changed |= UpdatePath(id, path);
+        return changed;
+    }
+
     private int Index(string id) => entries.FindIndex(group => group.Id == id);
 
     public static IReadOnlyList<ProjectGroup> Automatic(IEnumerable<ImportedProject> projects, DateTimeOffset now, TimeZoneInfo timeZone)

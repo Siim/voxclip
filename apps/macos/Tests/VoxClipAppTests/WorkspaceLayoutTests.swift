@@ -8,6 +8,22 @@ import Testing
 /// that keeps its saves in memory.
 @Suite("v2 shell layout", .offlineFixtures)
 @MainActor struct WorkspaceLayoutTests {
+    @Test func groupedProjectResolvesMovedPathByIDAndRepairsMembership() throws {
+        var groups = ProjectGroups(nil)
+        let created = groups.create("Interviews")
+        let group = try #require(created)
+        let original = ProjectGroupReference(id: "first", path: "/old/first.voxclip")
+        let moved = ProjectGroupReference(id: "first", path: "/new/first.voxclip")
+        let unrelated = ProjectGroupReference(id: "other", path: "/new/other.voxclip")
+        let added = groups.add(original, to: group)
+        #expect(added)
+        #expect(ProjectGroups.resolvePath(original, known: [unrelated, moved], exists: { $0 == moved.path }) == moved.path)
+        let repaired = groups.repairPaths(from: [unrelated, moved], exists: { $0 == moved.path })
+        #expect(repaired)
+        #expect(groups.entries[0].projects == [moved])
+        #expect(ProjectGroups.resolvePath(original, known: [unrelated], exists: { _ in false }) == nil)
+    }
+
     @Test func projectGroupsRoundTripWithoutChangingOtherSettings() throws {
         let legacy = SettingsDocument(values: ["general.recentProjects": .array([.string("/takes/first.voxclip")])])
         var groups = ProjectGroups(legacy.values[ProjectGroups.key])

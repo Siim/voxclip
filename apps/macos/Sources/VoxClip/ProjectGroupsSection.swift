@@ -36,6 +36,11 @@ struct ProjectGroupDrag: Codable, Transferable {
     @State private var newName = ""
     @State private var collapsed: Set<String> = []
 
+    private var knownLocations: [ProjectGroupReference] {
+        [shell.currentGroupedProject?.reference].compactMap { $0 }
+            + shell.app.recent.compactMap { shell.app.recentProjects.items[$0]?.importedProject?.reference }
+    }
+
     private var automatic: [ProjectGroup] {
         let current = shell.currentGroupedProject
         let recent = shell.app.recent.compactMap { shell.app.recentProjects.items[$0]?.importedProject }
@@ -99,6 +104,9 @@ struct ProjectGroupDrag: Codable, Transferable {
         }
         .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
         .listRowSeparator(.hidden)
+        .onChange(of: knownLocations, initial: true) { _, known in
+            shell.editGroups { $0.repairPaths(from: known, exists: FileManager.default.fileExists(atPath:)) }
+        }
     }
 
     private func create() {
@@ -125,12 +133,14 @@ struct ProjectGroupDrag: Codable, Transferable {
                     .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(group.projects, id: \.id) { project in
-                let drag = ProjectGroupDrag(project: project, groupID: manual ? group.id : nil)
+                let path = ProjectGroups.resolvePath(project, known: knownLocations, exists: FileManager.default.fileExists(atPath:))
+                let resolved = ProjectGroupReference(id: project.id, path: path ?? project.path)
+                let drag = ProjectGroupDrag(project: resolved, groupID: manual ? group.id : nil)
                 Group {
                     if let current = shell.currentGroupedProject, ProjectGroups.matches(current.reference, project) {
                         Button(shell.projectTitle) { shell.choose(.fullTake) }
                             .buttonStyle(.plain).draggable(drag)
-                    } else if let path = project.path {
+                    } else if let path = resolved.path {
                         let url = URL(fileURLWithPath: path)
                         let recents = shell.app.recentProjects
                         RecentRow(url: url, item: recents.items[url], sources: recents.sources(url, row: true), status: recents.status(url),

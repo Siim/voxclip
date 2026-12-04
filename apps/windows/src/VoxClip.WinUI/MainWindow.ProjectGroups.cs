@@ -105,10 +105,13 @@ public sealed partial class MainWindow
         if (current is not null) imported.Add(current);
         var automatic = ProjectGroups.Automatic(imported, DateTimeOffset.Now, TimeZoneInfo.Local);
         var groups = ProjectGroups.Read(App.Services.Settings);
+        var known = GroupProjectLocations();
+        var repair = groups.RepairPaths(known, File.Exists);
         var offer = projectGroupOffer is { } suggestion && current?.Reference.Id == suggestion.ProjectId
             && App.Services.Get("llm.connector", "") == suggestion.ConnectorId ? suggestion : null;
         var snapshot = JsonSerializer.Serialize(new { manual = groups.Encode(), automatic, current, offer, title = editor?.ViewModel.Project.Title,
-            recents = recent.Select(item => item.Path) });
+            recents = recent.Select(item => item.Path), locations = groups.Entries.Concat(automatic)
+                .SelectMany(group => group.Projects).Select(project => ProjectGroups.ResolvePath(project, known, File.Exists)) });
         if (snapshot == projectGroupsSnapshot) return;
         projectGroupsSnapshot = snapshot;
         ProjectGroupsHost.Children.Clear();
@@ -159,7 +162,12 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(remove, groups.Entries.Count > 0 ? "Drag a project here from its group." : "Create a group in Projects first.");
         if (groups.Entries.Count > 0) GroupDropTarget(remove, removing: true, (updated, drag) => updated.Remove(drag.GroupId!, drag.Project.Id));
         ProjectGroupsHost.Children.Add(remove);
+        if (repair) ChangeProjectGroups(updated => updated.RepairPaths(GroupProjectLocations(), File.Exists));
     }
+
+    private ProjectGroupReference[] GroupProjectLocations() =>
+        new[] { CurrentGroupedProject?.Reference }.OfType<ProjectGroupReference>()
+            .Concat(home.ViewModel.RecentProjects.Select(item => item.GroupReference)).ToArray();
 
     private void GroupRecentChanged(object? sender, PropertyChangedEventArgs args)
     {
@@ -222,13 +230,15 @@ public sealed partial class MainWindow
 
     private FrameworkElement GroupProjectRow(ProjectGroupReference project, string? groupId)
     {
-        var recent = home.ViewModel.RecentProjects.FirstOrDefault(item => ProjectGroups.Matches(project, item.GroupReference));
+        var path = ProjectGroups.ResolvePath(project, GroupProjectLocations(), File.Exists);
+        var recent = path is null ? null : home.ViewModel.RecentProjects.FirstOrDefault(item => item.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
         var current = CurrentGroupedProject is { } active && ProjectGroups.Matches(project, active.Reference);
         var title = (current ? editor?.ViewModel.Project.Title : null) ?? recent?.Title ?? Path.GetFileNameWithoutExtension(project.Path) ?? "Unsaved project";
-        var row = GroupButton(title, async () => { if (project.Path is { } path) await OpenPathAsync(path, ShellPath.RecentRow); });
+        var missing = path is null && project.Path is not null;
+        var row = GroupButton(title, async () => { if (path is not null) await OpenPathAsync(path, ShellPath.RecentRow); });
         row.HorizontalAlignment = HorizontalAlignment.Stretch;
         row.HorizontalContentAlignment = HorizontalAlignment.Left;
-        row.Content = new TextBlock { Text = title, TextTrimming = TextTrimming.CharacterEllipsis };
+        row.Content = new TextBlock { Text = missing ? $"{title} · Missing project" : title, TextTrimming = TextTrimming.CharacterEllipsis };
         if (recent is not null)
         {
             var copy = new StackPanel();
@@ -248,9 +258,17 @@ public sealed partial class MainWindow
             layout.Children.Add(copy);
             row.Content = layout;
         }
-        SetGroupAction(row, project.Path is not null, "This project has not been saved.");
-        var host = new Border { Child = row, CanDrag = true, Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
-        host.DragStarting += (_, args) => StartGroupDrag(args, project, groupId);
+        SetGroupAction(row, path is not null, missing ? "The project file could not be found." : "This project has not been saved.");
+        FrameworkElement content = row;
+        if (missing && groupId is not null)
+        {
+            var actions = new StackPanel();
+            actions.Children.Add(row);
+            actions.Children.Add(GroupButton("Remove", () => ChangeProjectGroups(updated => updated.Remove(groupId, project.Id))));
+            content = actions;
+        }
+        var host = new Border { Child = content, CanDrag = true, Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        host.DragStarting += (_, args) => StartGroupDrag(args, project with { Path = path ?? project.Path }, groupId);
         host.ContextRequested += (sender, args) => ShowGroupMenu((FrameworkElement)sender, args, project);
         return host;
     }

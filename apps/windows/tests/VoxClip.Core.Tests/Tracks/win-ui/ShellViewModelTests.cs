@@ -18,6 +18,21 @@ namespace VoxClip.Ui.Tests;
 public sealed class ShellViewModelTests
 {
     [Fact]
+    public void GroupedProjectResolvesMovedPathByIdAndRepairsMembership()
+    {
+        var groups = ProjectGroups.Read(new AppSettings("voxclip-settings/1"));
+        var group = Assert.IsType<string>(groups.Create("Interviews"));
+        var original = new ProjectGroupReference("first", "/old/first.voxclip");
+        var moved = new ProjectGroupReference("first", "/new/first.voxclip");
+        var unrelated = new ProjectGroupReference("other", "/new/other.voxclip");
+        Assert.True(groups.Add(group, original));
+        Assert.Equal(moved.Path, ProjectGroups.ResolvePath(original, [unrelated, moved], path => path == moved.Path));
+        Assert.True(groups.RepairPaths([unrelated, moved], path => path == moved.Path));
+        Assert.Equal(moved, Assert.Single(Assert.Single(groups.Entries).Projects));
+        Assert.Null(ProjectGroups.ResolvePath(original, [unrelated], _ => false));
+    }
+
+    [Fact]
     public void ProjectGroupsRoundTripWithoutChangingOtherSettings()
     {
         var legacy = new AppSettings("voxclip-settings/1");
