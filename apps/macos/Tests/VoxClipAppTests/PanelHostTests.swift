@@ -92,6 +92,49 @@ import Testing
         }
     }
 
+    @Test func liveLayoutActionsAndStateSurviveSwitches() async throws {
+        let (shell, editor) = try await openShell()
+        let work = EditorWorkController(model: editor, shell: shell)
+        _ = work.view
+        let panel = work.rightColumnHost.view
+        shell.choosePanelJob(.music, for: editor)
+        editor.agentChat.draft = "Trim the invented pause."
+        editor.playhead = 1.25
+        let turns = editor.agentChat.turns.map(\.id)
+        for width in [960.0, 1280, 1440] {
+            shell.windowWidth = width
+            for variant in [WorkspaceVariant.stageCentre, .twoPaneFocus, .chatCentre] {
+                shell.selectWorkspaceVariant(variant)
+                let state = EditorShellState(shell: shell)
+                work.apply(rightVisible: state.rightVisible, timelineVisible: state.timelineVisible,
+                           rightOverlay: state.rightOverlay, variant: state.variant, canvasTab: state.canvasTab)
+                #expect(shell.editor === editor && work.rightColumnHost.view === panel)
+                #expect(shell.panelJob(for: editor) == .music)
+                #expect(editor.playhead == 1.25 && editor.agentChat.draft == "Trim the invented pause.")
+                #expect(editor.agentChat.turns.map(\.id) == turns)
+                #expect(shell.paneOrder.contains(.timeline) && shell.paneOrder.contains(.panel))
+                #expect(work.timelineToggle.isEnabled && work.timelineToggle.action != nil)
+                #expect(work.canvasSwitcher.isHidden != variant.timelineInCanvas)
+                if variant.timelineInCanvas {
+                    #expect(work.canvasSwitcher.accessibilityLabel() == "Canvas view")
+                    #expect(work.canvasSwitcher.action != nil)
+                    shell.toggleTimeline()
+                    work.apply(rightVisible: state.rightVisible, timelineVisible: shell.timelineShown,
+                               rightOverlay: state.rightOverlay, variant: variant, canvasTab: shell.layout.canvasTab)
+                    #expect(shell.layout.canvasTab == .viewer && shell.paneOrder.contains(.viewer))
+                    #expect(!shell.paneOrder.contains(.timeline))
+                    #expect(work.timelineToggle.accessibilityLabel() == "Show Timeline")
+                    #expect(shell.panelJob(for: editor) == .music)
+                    shell.toggleTimeline()
+                    work.apply(rightVisible: state.rightVisible, timelineVisible: shell.timelineShown,
+                               rightOverlay: state.rightOverlay, variant: variant, canvasTab: shell.layout.canvasTab)
+                    #expect(shell.paneOrder.contains(.timeline))
+                    #expect(work.timelineToggle.accessibilityLabel() == "Hide Timeline")
+                }
+            }
+        }
+    }
+
     private func openShell() async throws -> (WorkspaceShell, EditorModel) {
         _ = NSApplication.shared
         let shell = WorkspaceShell(app: AppModel())

@@ -23,6 +23,7 @@ public sealed partial class EditorPage
     private bool timelineVisible = true;
     private WorkspaceVariant workspaceVariant;
     private WorkspaceCanvasTab canvasTab;
+    private bool canvasTimelineVisible = true;
     private bool viewerBeforeCanvas;
 
     private RadioButton SelectedCanvasButton => canvasTab switch
@@ -31,7 +32,7 @@ public sealed partial class EditorPage
         _ => CanvasViewer
     };
 
-    private bool TimelineShown => workspaceVariant.TimelineInCanvas() ? canvasTab == WorkspaceCanvasTab.Viewer : timelineVisible;
+    private bool TimelineShown => workspaceVariant.TimelineInCanvas() ? canvasTab == WorkspaceCanvasTab.Viewer && canvasTimelineVisible : timelineVisible;
 
     internal void ApplyWorkspaceLayout(WorkspaceVariant variant)
     {
@@ -357,7 +358,16 @@ public sealed partial class EditorPage
         var inside = InputState.DescendsFrom(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject, TimelineHost);
         if (workspaceVariant.TimelineInCanvas())
         {
-            SelectCanvasTab(TimelineShown ? WorkspaceCanvasTab.Transcript : WorkspaceCanvasTab.Viewer);
+            if (canvasTab == WorkspaceCanvasTab.Viewer)
+            {
+                canvasTimelineVisible = !canvasTimelineVisible;
+                UpdateCanvasPresentation();
+            }
+            else
+            {
+                canvasTimelineVisible = true;
+                SelectCanvasTab(WorkspaceCanvasTab.Viewer);
+            }
             if (inside) SelectedCanvasButton.Focus(FocusState.Programmatic);
             owner.RefreshShellChrome();
             return;

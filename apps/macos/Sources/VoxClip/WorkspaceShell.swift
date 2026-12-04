@@ -101,6 +101,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     var usesCompactPanelMenu: Bool { windowWidth < Self.chatWideBreakpoint && prefersChatWidth() }
     var variant: WorkspaceVariant { WorkspaceVariant(rawValue: app.string(Self.variantKey)) ?? .chatCentre }
     var canvasTab: WorkspaceCanvasTab = .viewer
+    var canvasTimelineVisible = true
     var projectsRailThickness: Double {
         !explorerVisible && (usesCompactPanelMenu || (variant.timelineInCanvas && prefersChatWidth())) ? Self.projectsRailWidth : 0
     }
@@ -675,17 +676,17 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         return job != .transcript || !chatViewerHidden
     }
     var viewerPaneShown: Bool { viewerShown && (editor.map { showsViewerPane(for: panelJob(for: $0)) } ?? true) }
+    var timelineShown: Bool { layout.variant.timelineInCanvas ? layout.canvasTab == .viewer && layout.canvasTimelineVisible : layout.timelineVisible }
     var canHideTimeline: Bool { layout.variant.timelineInCanvas || layout.rightVisible && viewerPaneShown }
     /// This window's F6 stops (impl-plan §3.2): a hidden Explorer, right column or timeline is none.
     var paneOrder: [EditorPane] {
         let canvas = layout.variant.timelineInCanvas
         let ordered = EditorPane.order(explorerVisible: sidebarShown || layout.projectsRailThickness > 0,
-                                       viewerVisible: viewerShown, timelineVisible: canvas ? viewerShown : layout.timelineVisible,
+                                       viewerVisible: viewerShown, timelineVisible: timelineShown,
                                        variant: layout.variant)
         return ordered
             .filter { $0 != .viewer || viewerPaneShown }
             .filter { $0 != .chat || layout.chatVisible }
-            .filter { $0 != .timeline || !canvas || layout.canvasTab == .viewer }
             .filter { $0 != .transcript || viewerShown && (!canvas || layout.canvasTab == .transcript) && editor.map { panelJob(for: $0) == .transcript } == true }
     }
     /// A row the user chose in the sidebar list. A click on a row also hides the overlay
@@ -726,7 +727,14 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     /// and while it is hidden the viewer's hover transport does (impl-plan V4). With the right
     /// column hidden too nothing would, so the panel does not hide then.
     func toggleTimeline() {
-        if layout.variant.timelineInCanvas { toggleViewerPane(); return }
+        if layout.variant.timelineInCanvas {
+            if layout.canvasTab == .viewer { layout.canvasTimelineVisible.toggle() }
+            else {
+                layout.canvasTimelineVisible = true
+                selectCanvasTab(.viewer)
+            }
+            return
+        }
         guard canHideTimeline || !layout.timelineVisible else { return }
         layout.timelineVisible.toggle()
     }

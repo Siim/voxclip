@@ -530,7 +530,7 @@ struct EditorShellState: Equatable {
         sidebarOverlay = shell.sidebarOverlay
         rightVisible = shell.stageColumnShown
         rightOverlay = shell.stageOverlayShown
-        timelineVisible = shell.layout.timelineVisible
+        timelineVisible = shell.timelineShown
         homeQuery = shell.homeQuery
     }
 }
@@ -1045,21 +1045,21 @@ struct EditorShellState: Equatable {
     /// edge can hide it then (notes.md §1).
     func apply(rightVisible: Bool, timelineVisible: Bool, rightOverlay: Bool = false,
                variant: WorkspaceVariant = .chatCentre, canvasTab: WorkspaceCanvasTab = .viewer) {
-        applyArrangement(variant, canvasTab: canvasTab)
+        applyArrangement(variant, canvasTab: canvasTab, timelineVisible: timelineVisible)
         rightShown = rightVisible
         Self.setCollapsed(rightItem, !rightVisible)
         timelineShown = timelineVisible && !variant.timelineInCanvas
         Self.setCollapsed(timelineItem, !timelineShown)
         showRightOverlay(rightOverlay && !rightVisible)
         stageStack.setBottom(timelineContent, height: timelineInStage ? CGFloat(shell.layout.timelineHeight) : 0)
-        timelineToggle.describe(((variant.timelineInCanvas ? canvasTab == .viewer : timelineVisible) ? EditorIconAction.hideTimeline : .showTimeline).name)
+        timelineToggle.describe((timelineVisible ? EditorIconAction.hideTimeline : .showTimeline).name)
         placeTabRow(explorerToggle: explorerToggle)
         renderChatToolbar()
         renderViewerControls()
     }
 
-    private func applyArrangement(_ next: WorkspaceVariant, canvasTab: WorkspaceCanvasTab) {
-        let nextTimelineInStage = next.timelineInCanvas && canvasTab == .viewer
+    private func applyArrangement(_ next: WorkspaceVariant, canvasTab: WorkspaceCanvasTab, timelineVisible: Bool) {
+        let nextTimelineInStage = next.timelineInCanvas && timelineVisible
         canvasSwitcher.selectedSegment = WorkspaceCanvasTab.allCases.firstIndex(of: canvasTab) ?? 0
         guard variant != next || timelineInStage != nextTimelineInStage else { return }
         let window = view.window
