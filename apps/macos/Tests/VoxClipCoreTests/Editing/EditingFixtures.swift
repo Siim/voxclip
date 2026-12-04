@@ -122,6 +122,25 @@ struct FixtureValue {
             }
         case "thin-transcript":
             #expect(TranscriptSpeechQuality.isThin(words(input["words"])) == expected["thin"].bool)
+        case "retranscribe-spots":
+            let original = words(input["words"])
+            var before = EditState(transcript: transcript(original, duration: 5), pauses: [], pauseThresholdSeconds: 1)
+            before.corrections = ["before": "Orchard"]
+            before.cutWordIds = input["cut"].bool ? ["spot", "after"] : ["after"]
+            before.clips = [ClipRange(id: "clip", startWordId: "before", endWordId: input["boundary"].bool ? "spot" : "before")]
+            let after = EditReducer.reduce(before, command: .mergeTranscribedSpots(["spot": words(input["candidate"]["words"])]))
+            let merged = after.transcript.words
+            func bounds(_ state: EditState) throws -> TimeRange? {
+                guard let part = state.clips.first?.playPartIndices(in: state.transcript.words)?.first else { return nil }
+                return try clipTimes(state.transcript.words, startIndex: part.lowerBound, endIndex: part.upperBound)
+            }
+            #expect(merged.map(\.text) == expected["text"].array.map(\.string))
+            #expect(merged.contains(where: \.isUnclearSpeech) == expected["unclear"].bool)
+            #expect(merged.filter { after.cutWordIds.contains($0.id) }.map(\.text) == expected["cutText"].array.map(\.string))
+            #expect((merged.filter { $0.id == "before" || $0.id == "after" } == [original[0], original[2]]) == expected["unchangedWords"].bool)
+            #expect((after.corrections == before.corrections) == expected["unchangedCorrection"].bool)
+            #expect((try bounds(before) == bounds(after)) == expected["unchangedClipTimes"].bool)
+            #expect((Set(merged.map(\.id)).count == merged.count) == expected["uniqueIds"].bool)
         default: Issue.record("Unknown editing fixture kind: \(fixture["kind"].string)")
         }
     }

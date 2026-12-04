@@ -174,6 +174,7 @@ public sealed class EditingFixtureTests
             "cut-edge-project" => CutEdgeProject(input, expected),
             "untranscribed-speech" => UntranscribedSpeech(input),
             "thin-transcript" => new { thin = TranscriptSpeechQuality.IsThin(Words(input)) },
+            "retranscribe-spots" => RetranscribeSpots(input),
             _ => throw new InvalidOperationException("Unknown editing fixture kind: " + fixture.GetProperty("kind").GetString())
         };
         Compare(expected, JsonSerializer.SerializeToElement(actual, JsonOptions), tolerance);
@@ -361,6 +362,30 @@ public sealed class EditingFixtureTests
     }
 
     /// <summary>Toggles on a project with one loaded envelope, each committed through <see cref="CutEdges.Finalize"/> as the editor does.</summary>
+    private static object RetranscribeSpots(JsonElement input)
+    {
+        var original = Words(input);
+        var before = State(original) with
+        {
+            CutWordIds = input.GetProperty("cut").GetBoolean() ? new HashSet<string> { "spot", "after" } : new HashSet<string> { "after" },
+            Corrections = new Dictionary<string, string> { ["before"] = "Orchard" },
+            Clips = [new("clip", "before", input.GetProperty("boundary").GetBoolean() ? "spot" : "before", null, ClipOrigin.Manual, null, null, true)],
+        };
+        var after = EditingEngine.Reduce(before, new EditOperation.MergeTranscribedSpots(
+            new Dictionary<string, IReadOnlyList<TimedWord>> { ["spot"] = Words(input.GetProperty("candidate")) }));
+        var merged = after.Transcript.Words;
+        static TimeRange? Bounds(EditState state) => state.Clips[0].PlayPartIndices(state.Transcript.Words) is { } parts
+            ? EditingAlgorithms.ClipTimes(state.Transcript.Words, parts[0].Start, parts[0].End) : null;
+        return new
+        {
+            text = merged.Select(word => word.Text), unclear = merged.Any(word => word.IsUnclearSpeech),
+            cutText = merged.Where(word => after.CutWordIds.Contains(word.Id)).Select(word => word.Text),
+            unchangedWords = merged.Where(word => word.Id is "before" or "after").SequenceEqual([original[0], original[2]]),
+            unchangedCorrection = after.Corrections.SequenceEqual(before.Corrections), unchangedClipTimes = Bounds(before) == Bounds(after),
+            uniqueIds = merged.Select(word => word.Id).Distinct().Count() == merged.Count,
+        };
+    }
+
     private static object CutEdgeSession(JsonElement input, JsonElement expected)
     {
         var words = Words(input);

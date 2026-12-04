@@ -321,6 +321,8 @@ public abstract record EditOperation
     public sealed record SetPauseThreshold(double Seconds) : EditOperation;
     /// <summary>Replace imported source words and clear transcript-dependent edits, editing §10.5.</summary>
     public sealed record ReplaceTranscript(TranscriptModel Transcript) : EditOperation;
+    /// <summary>Replace unclear stretches with newly transcribed words in source time.</summary>
+    public sealed record MergeTranscribedSpots(IReadOnlyDictionary<string, IReadOnlyList<TimedWord>> Recovered) : EditOperation;
 }
 
 /// <summary>Scoped counts and action gates, without product copy; editing §6.4.</summary>

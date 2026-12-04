@@ -1,0 +1,70 @@
+using VoxClip.Core.Domain.Shared;
+using TranscriptModel = VoxClip.Core.Domain.Transcript.Transcript;
+
+namespace VoxClip.Core.Domain.Editing;
+
+/// <summary>A padded source-time range for re-transcribing an unclear marker.</summary>
+/// <param name="Id">The marker's word ID.</param>
+/// <param name="Start">The padded start in seconds.</param>
+/// <param name="End">The padded end in seconds.</param>
+public sealed record TranscriptionSpot(string Id, double Start, double End)
+{
+    /// <summary>Find the unclear markers eligible for a targeted transcription request.</summary>
+    public static IReadOnlyList<TranscriptionSpot> Targets(TranscriptModel transcript, IReadOnlySet<string>? ids = null) =>
+        transcript.Words.Where(word => word.IsUnclearSpeech && (ids?.Contains(word.Id) ?? true))
+            .Select(word => new TranscriptionSpot(word.Id, Math.Max(0, word.Start - 0.15), Math.Min(transcript.DurationSeconds, word.End + 0.15)))
+            .Where(spot => spot.End > spot.Start).ToArray();
+
+    internal static EditState Merge(EditState state, IReadOnlyDictionary<string, IReadOnlyList<TimedWord>> recovered)
+    {
+        var usedIds = state.Transcript.Words.Select(word => word.Id).ToHashSet(StringComparer.Ordinal);
+        var cut = state.CutWordIds.ToHashSet(StringComparer.Ordinal);
+        var endIds = new Dictionary<string, string>(StringComparer.Ordinal);
+        var words = new List<TimedWord>();
+        foreach (var marker in state.Transcript.Words)
+        {
+            if (!marker.IsUnclearSpeech || state.Corrections.ContainsKey(marker.Id) || !recovered.TryGetValue(marker.Id, out var candidates))
+            {
+                words.Add(marker);
+                continue;
+            }
+            var accepted = new List<TimedWord>();
+            var lastEnd = marker.Start;
+            var suffix = 2;
+            foreach (var word in candidates.OrderBy(word => word.Start))
+            {
+                if (word.Kind != WordKind.Word || string.IsNullOrWhiteSpace(word.Text) || !double.IsFinite(word.Start) ||
+                    !double.IsFinite(word.End) || word.Start < marker.Start || word.End > marker.End ||
+                    word.Start < lastEnd || word.Start >= word.End) continue;
+                lastEnd = word.End;
+                var id = marker.Id;
+                if (accepted.Count != 0)
+                {
+                    do
+                    {
+                        var ending = $"-spot-{suffix++}";
+                        id = marker.Id[..Math.Min(marker.Id.Length, 64 - ending.Length)] + ending;
+                    } while (!usedIds.Add(id));
+                }
+                if (state.CutWordIds.Contains(marker.Id)) cut.Add(id);
+                accepted.Add(word with { Id = id });
+            }
+            if (accepted.Count == 0)
+            {
+                words.Add(marker);
+                continue;
+            }
+            accepted[0] = accepted[0] with { Start = marker.Start };
+            accepted[^1] = accepted[^1] with { End = marker.End };
+            endIds[marker.Id] = accepted[^1].Id;
+            words.AddRange(accepted);
+        }
+        if (endIds.Count == 0) return state;
+        var clips = state.Clips.Select(clip => clip with
+        {
+            EndWordId = endIds.GetValueOrDefault(clip.EndWordId, clip.EndWordId),
+            Parts = clip.Parts?.Select(part => part with { EndWordId = endIds.GetValueOrDefault(part.EndWordId, part.EndWordId) }).ToArray(),
+        }).ToArray();
+        return state with { Transcript = state.Transcript with { Words = words }, CutWordIds = cut, Clips = clips };
+    }
+}

@@ -621,6 +621,7 @@ public struct EditSummary: Codable, Sendable, Equatable {
 
 /// Reducer commands; editing §6.3. IDs are caller-supplied so Domain never generates randomness.
 public enum EditCommand: Sendable, Equatable {
+    case mergeTranscribedSpots([String: [TimedWord]])
     case toggle(id: String)
     case cutSelection(ids: [String])
     case restoreSelection(ids: [String])

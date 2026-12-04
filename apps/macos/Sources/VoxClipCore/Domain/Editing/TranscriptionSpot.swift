@@ -1,0 +1,60 @@
+import Foundation
+
+public struct TranscriptionSpot: Equatable, Sendable {
+    public let id: String
+    public let start: Double
+    public let end: Double
+
+    public static func targets(in transcript: Transcript, ids: Set<String>? = nil) -> [Self] {
+        transcript.words.compactMap { word in
+            guard word.isUnclearSpeech, ids?.contains(word.id) != false else { return nil }
+            let start = max(0, word.start - 0.15)
+            let end = min(transcript.durationSeconds, word.end + 0.15)
+            guard end > start else { return nil }
+            return Self(id: word.id, start: start, end: end)
+        }
+    }
+
+    static func merge(_ recovered: [String: [TimedWord]], into state: EditState) -> EditState {
+        var result = state
+        var usedIds = Set(state.transcript.words.map(\.id))
+        var endIds: [String: String] = [:]
+        result.transcript.words = state.transcript.words.flatMap { marker -> [TimedWord] in
+            guard marker.isUnclearSpeech, state.corrections[marker.id] == nil, let candidates = recovered[marker.id] else { return [marker] }
+            var accepted: [TimedWord] = []
+            var lastEnd = marker.start
+            var suffix = 2
+            for var word in candidates.sorted(by: { $0.start < $1.start }) {
+                guard word.kind == .word, !word.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      word.start.isFinite, word.end.isFinite, word.start >= marker.start, word.end <= marker.end,
+                      word.start >= lastEnd, word.start < word.end else { continue }
+                lastEnd = word.end
+                if accepted.isEmpty { word.id = marker.id } else {
+                    repeat {
+                        let ending = "-spot-\(suffix)"
+                        word.id = String(marker.id.prefix(64 - ending.count)) + ending
+                        suffix += 1
+                    } while !usedIds.insert(word.id).inserted
+                }
+                if state.cutWordIds.contains(marker.id) { result.cutWordIds.insert(word.id) }
+                accepted.append(word)
+            }
+            guard !accepted.isEmpty else { return [marker] }
+            accepted[0].start = marker.start
+            accepted[accepted.count - 1].end = marker.end
+            endIds[marker.id] = accepted.last?.id
+            return accepted
+        }
+        guard !endIds.isEmpty else { return state }
+        for index in result.clips.indices {
+            if let end = endIds[result.clips[index].endWordId] { result.clips[index].endWordId = end }
+            if var parts = result.clips[index].parts {
+                for part in parts.indices {
+                    if let end = endIds[parts[part].endWordId] { parts[part].endWordId = end }
+                }
+                result.clips[index].parts = parts
+            }
+        }
+        return result
+    }
+}
