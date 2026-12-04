@@ -4,7 +4,7 @@ import SwiftUI
 /// panel → timeline → status bar. A hidden Explorer, right column or timeline panel is no
 /// stop; an Explorer or right column shown over the editor is.
 enum EditorPane: CaseIterable {
-    case sidebar, tabs, chat, transcript, viewer, panel, timeline, status
+    case sidebar, tabs, chat, viewer, panel, transcript, timeline, status
     static func order(explorerVisible: Bool, viewerVisible: Bool, timelineVisible: Bool) -> [Self] {
         allCases.filter { pane in
             switch pane {

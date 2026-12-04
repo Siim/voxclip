@@ -391,9 +391,9 @@ import VoxClipCore
             else { editor.cutSelection() }
         case 2: editor.cutSelection(restore: true)
         case 3: editor.beginCorrection()
-        case 4: editor.findVisible = true
-        case 5: editor.findNext()
-        case 6: editor.findNext(backward: true)
+        case 4: shell.revealTranscript(for: editor, find: true)
+        case 5: shell.revealTranscript(for: editor); editor.findNext()
+        case 6: shell.revealTranscript(for: editor); editor.findNext(backward: true)
         case 7: editor.apply(.cutFillers, name: "Cut fillers")
         case 8: editor.apply(.tightenPauses, name: "Tighten pauses")
         case 9: editor.apply(.restoreCuts, name: "Restore cuts")

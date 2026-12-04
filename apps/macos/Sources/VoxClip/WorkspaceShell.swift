@@ -135,7 +135,7 @@ enum SidebarItem: Hashable {
     var panelChoice: PanelJobChoice?
     /// The job the Export job was opened from, where its Done goes back to (VX); with
     /// `panelChoice`, the right panel's whole host state.
-    var exportReturnJob = PanelJob.chat
+    var exportReturnJob = PanelJob.transcript
     /// Below `explorerCollapseWidth` (1,128) the Explorer shows over the editor on request
     /// (impl-plan §3.5): the Explorer toggle, View > Show Sidebar and Find Clips. Escape or
     /// a click on a row hides it again.
@@ -215,7 +215,7 @@ enum SidebarItem: Hashable {
         layout = WorkspaceLayout(app: app)
         layout.prefersChatWidth = { [weak self] in
             guard let self, let editor else { return false }
-            return panelJob(for: editor) == .chat
+            return panelJob(for: editor) == .transcript
         }
         tabs.hasWork = { [weak self] tab in
             guard let self else { return false }
@@ -502,14 +502,15 @@ enum SidebarItem: Hashable {
     var sidebarShown: Bool { layout.explorerVisible || sidebarOverlay }
     /// The right column shows, in its column or over the editor.
     var viewerShown: Bool { layout.rightVisible || rightOverlay }
-    func showsViewerPane(for job: PanelJob) -> Bool { job != .chat || !chatViewerHidden }
+    func showsViewerPane(for job: PanelJob) -> Bool { job != .transcript || !chatViewerHidden }
     var viewerPaneShown: Bool { viewerShown && (editor.map { showsViewerPane(for: panelJob(for: $0)) } ?? true) }
     var canHideTimeline: Bool { layout.rightVisible && viewerPaneShown }
     /// This window's F6 stops (impl-plan §3.2): a hidden Explorer, right column or timeline is none.
     var paneOrder: [EditorPane] {
         EditorPane.order(explorerVisible: sidebarShown, viewerVisible: viewerShown, timelineVisible: layout.timelineVisible)
             .filter { $0 != .viewer || viewerPaneShown }
-            .filter { $0 != (layout.chatVisible ? .transcript : .chat) }
+            .filter { $0 != .chat || layout.chatVisible }
+            .filter { $0 != .transcript || viewerShown && editor.map { panelJob(for: $0) == .transcript } == true }
     }
     /// A row the user chose in the sidebar list. A click on a row also hides the overlay
     /// sidebar (design §3.7); the arrow keys leave it open.
@@ -522,7 +523,7 @@ enum SidebarItem: Hashable {
         if byClick { sidebarOverlay = false }
     }
     func toggleViewerPane() {
-        if let editor, panelJob(for: editor) == .chat {
+        if let editor, panelJob(for: editor) == .transcript {
             if viewerShown {
                 chatViewerHidden.toggle()
                 if chatViewerHidden { layout.timelineVisible = true }

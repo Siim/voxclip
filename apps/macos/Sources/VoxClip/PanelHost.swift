@@ -7,15 +7,15 @@ import VoxClipCore
 
 /// A job of the right column's one panel (notes.md §7).
 enum PanelJob: String, CaseIterable, Sendable {
-    case chat, captions, music, picture, rewrite, voice, takes, director, demo, motion, export, makeIt, askClaude, timelineEdit
+    case transcript, captions, music, picture, rewrite, voice, takes, director, demo, motion, export, makeIt, askClaude, timelineEdit
 
     var title: String {
         switch self {
-        case .chat: "Chat"
+        case .transcript: "Transcript"
         case .export: "Export"
         case .captions: "Captions"
         case .music: "Music"
-        case .picture: "Picture"
+        case .picture: "Look"
         case .rewrite: "Rewrite"
         case .voice: "Voice"
         case .takes: "Takes"
@@ -30,7 +30,7 @@ enum PanelJob: String, CaseIterable, Sendable {
     /// The switcher's glyph, in the mockup's order: captions, pencil, waveform, chat.
     var symbol: String {
         switch self {
-        case .chat: "bubble.left.and.bubble.right"
+        case .transcript: "text.alignleft"
         case .export: "square.and.arrow.up"
         case .captions: "captions.bubble"
         case .music: "music.note"
@@ -52,7 +52,7 @@ enum PanelJob: String, CaseIterable, Sendable {
     /// tab (Rewrite; Voice and Takes with V16–V18, Director with Phase 1), and Export while
     /// its job is open (VX), which a render keeps open on any tab.
     @MainActor static func available(in model: EditorModel) -> [PanelJob] {
-        var jobs: [PanelJob] = [.chat, .captions, .music]
+        var jobs: [PanelJob] = [.transcript, .captions, .music]
         if model.project.media.source.video != nil { jobs.append(.picture) }
         if let task = model.panelTask { jobs.append(task.job) }
         if (model.hasVoiceJob || model.currentVoiceFeedback != nil), !jobs.contains(.voice) { jobs.append(.voice) }
@@ -104,6 +104,17 @@ extension EditorModel {
 }
 
 extension WorkspaceShell {
+    func revealTranscript(for editor: EditorModel, find: Bool = false) {
+        if !viewerShown { toggleViewer() }
+        choosePanelJob(.transcript, for: editor)
+        if find {
+            editor.wantsTranscriptFocus = false
+            editor.findVisible = true
+        } else {
+            editor.wantsTranscriptFocus = !editor.findVisible
+        }
+    }
+
     func focusChat(for editor: EditorModel, includeSelection: Bool = true) {
         layout.chatVisible = true
         editor.agentChat.focusComposer(includeSelection: includeSelection)
@@ -148,7 +159,7 @@ extension WorkspaceShell {
         if let selected { return selected.job }
         if model.hasVoiceJob, flow.originTask === task, flow.originTurn == (task?.turn ?? 0) { return .voice }
         if task == nil, model.currentVoiceFeedback != nil { return .voice }
-        return model.panelTask?.job ?? .chat
+        return model.panelTask?.job ?? .transcript
     }
     /// The timeline can be the only visible pane. Reveal the inspector on the same window.
     func showMusic(for model: EditorModel) {
@@ -164,6 +175,7 @@ extension WorkspaceShell {
     func choosePanelJob(_ job: PanelJob, for model: EditorModel) {
         guard PanelJob.available(in: model).contains(job) else { return }
         guard job != .timelineEdit else { return }
+        if job == .transcript { model.wantsTranscriptFocus = !model.findVisible }
         if model.timelineEditor != nil { model.resetTimelineEditor() }
         let current = panelJob(for: model)
         model.askClaude.inView = job == .askClaude
@@ -184,7 +196,7 @@ extension WorkspaceShell {
     }
     /// The Export job's Done: back to the job it was opened from while that can act, else Captions.
     func leaveExportJob(for model: EditorModel) {
-        choosePanelJob(PanelJob.available(in: model).contains(exportReturnJob) ? exportReturnJob : .chat, for: model)
+        choosePanelJob(PanelJob.available(in: model).contains(exportReturnJob) ? exportReturnJob : .transcript, for: model)
     }
 }
 
@@ -217,13 +229,12 @@ extension WorkspaceShell {
     }
 
     var body: some View {
-        let selected = shell.panelJob(for: model)
-        let job: PanelJob = selected == .chat ? .captions : selected
+        let job = shell.panelJob(for: model)
         let showsTask = (job == .rewrite || job == .voice) && !(job == .voice && (model.hasVoiceJob || model.currentVoiceFeedback != nil))
         // A story clip's Voice panel shows its disabled options instead of the task, unless a question is open.
         let storyVoice: ClipRange? = job == .voice && model.voiceChange == nil ? model.storyClip(for: nil) : nil
         VStack(spacing: 0) {
-            if shell.showsViewerPane(for: selected) {
+            if shell.showsViewerPane(for: job) {
                 viewer.modifier(EditorPaneFocus(model: model, pane: .viewer))
             }
             PanelHeader(model: model, shell: shell, job: job, lookInTitle: job == .picture && !pictureHeaderPinned)
@@ -239,6 +250,10 @@ extension WorkspaceShell {
                 }
                 else if job == .voice, model.hasVoiceJob { DirectorVoiceSteps(session: model.app.voiceLabSession, model: model) }
                 else if job == .voice, let feedback = model.currentVoiceFeedback { VoiceRewriteDone(model: model, feedback: feedback) }
+                else if job == .transcript {
+                    TranscriptColumn(model: model, shell: shell)
+                        .background(TranscriptFocusOnShow(model: model))
+                }
                 else if job == .picture { picture }
                 else if job == .music {
                     ScrollView { MusicSection(model: model).padding(.horizontal, 14).padding(.bottom, 12) }
@@ -355,7 +370,7 @@ extension WorkspaceShell {
     /// Picture in a short body (mockup frame 5): "Picture ▾ · Warm Print, edited · 70%" and Compare. The switcher folds into
     /// the job's menu so the look's name keeps its room.
     private func lookRow(_ look: ClipLookPanel, context: String) -> some View {
-        let jobs = PanelJob.available(in: model).filter { $0 != .chat }
+        let jobs = PanelJob.available(in: model)
         return HStack(spacing: 7) {
             Menu {
                 ForEach(jobs, id: \.self) { item in
@@ -384,7 +399,7 @@ extension WorkspaceShell {
     }
 
     private func row(_ context: String) -> some View {
-        let jobs = PanelJob.available(in: model).filter { $0 != .chat }
+        let jobs = PanelJob.available(in: model)
         return Group {
             if job != .export, model.clipSpeedBadge != nil {
                 ViewThatFits(in: .horizontal) {
@@ -444,14 +459,14 @@ extension WorkspaceShell {
     }
 
     private func fullSwitcher(_ jobs: [PanelJob]) -> some View {
-        jobButtons(jobs, labelCaptions: jobs.count > 4 && job == .chat).fixedSize()
+        jobButtons(jobs, labelCaptions: jobs.count > 4 && job == .transcript).fixedSize()
     }
 
     @ViewBuilder private func compactSwitcher(_ jobs: [PanelJob]) -> some View {
         if jobs.count <= 4 {
             jobButtons(jobs, compactChat: true)
         } else {
-            let pinned = jobs.filter { $0 == .chat || $0 == .captions || $0 == .music || $0 == .picture || $0 == job }
+            let pinned = jobs.filter { $0 == .transcript || $0 == .captions || $0 == .music || $0 == .picture || $0 == job }
             HStack(spacing: 2) {
                 jobButtons(pinned, compactChat: true)
                 Menu {
@@ -492,7 +507,7 @@ extension WorkspaceShell {
         Button(action: action) {
             HStack(spacing: 3) {
                 if !textOnly { Image(systemName: job.symbol).font(.system(size: 13)) }
-                if (job == .chat && !compactChat) || job == .music || job == .picture || (job == .captions && showsCaptionsTitle) {
+                if (job == .transcript && !compactChat) || job == .music || job == .picture || (job == .captions && showsCaptionsTitle) {
                     Text(job.title).font(VCType.callout.font(.medium))
                 }
             }

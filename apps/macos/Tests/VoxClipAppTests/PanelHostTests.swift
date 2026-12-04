@@ -140,6 +140,18 @@ import Testing
         #expect(work.columns.splitViewItems.first?.minimumThickness == 420)
     }
 
+    @Test func transcriptIsTheDefaultStageTabAndAVisibleFocusStop() async throws {
+        let (shell, editor) = try await openShell()
+        defer { editor.close() }
+        #expect(shell.panelJob(for: editor).title == "Transcript")
+        #expect(shell.paneOrder.contains(.transcript))
+        shell.choosePanelJob(.captions, for: editor)
+        #expect(!shell.paneOrder.contains(.transcript))
+        #expect(shell.paneOrder.contains(.chat))
+        shell.revealTranscript(for: editor, find: true)
+        #expect(shell.panelJob(for: editor) == .transcript && editor.findVisible)
+    }
+
     @Test func theViewerAndPanelRowsAreTheNotesRegionsAt1280() async throws {
         let (shell, editor) = try await openShell()
         defer { shell.editor?.close() }
@@ -347,15 +359,15 @@ import Testing
         }
         let initialJob = shell.panelJob(for: editor)
         #expect(initialJob == job)
-        shell.choosePanelJob(.chat, for: editor)
+        shell.choosePanelJob(.transcript, for: editor)
         let selectedTab = shell.panelJob(for: editor)
-        #expect(selectedTab == .chat)
+        #expect(selectedTab == .transcript)
         shell.choosePanelJob(job, for: editor)
         let restoredJob = shell.panelJob(for: editor)
         #expect(restoredJob == job)
         shell.focusChat(for: editor)
         let focusedTab = shell.panelJob(for: editor)
-        #expect(focusedTab == .chat)
+        #expect(focusedTab == .transcript)
         if job == .rewrite {
             #expect(rewrite.isOpen && rewrite.task.confirm?.question == "Discard changes?")
         } else {
@@ -372,26 +384,26 @@ import Testing
         editor.app.settings.values["voiceLab.enabled"] = .bool(true)
         editor.app.settings.values["voiceLab.betaNoticeAccepted"] = .bool(true)
         #expect(editor.project.agentThread == nil)
-        #expect(PanelJob.available(in: editor) == [.chat, .captions, .music, .picture, .demo] && shell.panelJob(for: editor) == .chat)
+        #expect(PanelJob.available(in: editor) == [.transcript, .captions, .music, .picture, .demo] && shell.panelJob(for: editor) == .transcript)
         shell.choosePanelJob(.music, for: editor)
         #expect(shell.panelJob(for: editor) == .music)
-        shell.choosePanelJob(.chat, for: editor)
+        shell.choosePanelJob(.transcript, for: editor)
         // Rewrite can't be picked while no session can show it.
         shell.choosePanelJob(.rewrite, for: editor)
-        #expect(shell.panelJob(for: editor) == .chat)
+        #expect(shell.panelJob(for: editor) == .transcript)
 
         shell.selection = .clip("five-1")
         let lower = try #require(editor.activeClip.flatMap { editor.index($0.startWordId) })
         let session = RewriteSession(editor: editor, scope: .selection(lower...(lower + 2)), envelope: nil, connector: nil)
         editor.rewrite = session
-        #expect(PanelJob.available(in: editor) == [.chat, .captions, .music, .picture, .rewrite, .demo] && shell.panelJob(for: editor) == .rewrite)
+        #expect(PanelJob.available(in: editor) == [.transcript, .captions, .music, .picture, .rewrite, .demo] && shell.panelJob(for: editor) == .rewrite)
         // The switcher shows Captions beside the open session, with no undo step and no document change.
         shell.choosePanelJob(.captions, for: editor)
         #expect(shell.panelJob(for: editor) == .captions && session.isOpen)
         #expect(!undo.canUndo && !editor.document.isDocumentEdited && !editor.document.hasUnautosavedChanges)
         // The pick holds across a tab switch and back.
         shell.selection = .clip("five-2")
-        #expect(PanelJob.available(in: editor) == [.chat, .captions, .music, .picture, .demo] && shell.panelJob(for: editor) == .captions)
+        #expect(PanelJob.available(in: editor) == [.transcript, .captions, .music, .picture, .demo] && shell.panelJob(for: editor) == .captions)
         shell.selectTab(.clip("five-1"))
         #expect(editor.rewrite === session && shell.panelJob(for: editor) == .captions)
         shell.choosePanelJob(.rewrite, for: editor)
@@ -399,13 +411,13 @@ import Testing
         shell.choosePanelJob(.captions, for: editor)
         // A new session shows Rewrite again, as opening one always has.
         editor.closeRewrite(returnFocus: false)
-        #expect(shell.panelJob(for: editor) == .chat)
+        #expect(shell.panelJob(for: editor) == .transcript)
         let next = RewriteSession(editor: editor, scope: .selection(lower...(lower + 1)), envelope: nil, connector: nil)
         editor.rewrite = next
         #expect(shell.panelJob(for: editor) == .rewrite)
         // Text Rewrite needs no Voice Lab (impl-plan V13): with it off the job stays.
         editor.app.settings.values["voiceLab.enabled"] = .bool(false)
-        #expect(PanelJob.available(in: editor) == [.chat, .captions, .music, .picture, .rewrite, .demo] && shell.panelJob(for: editor) == .rewrite)
+        #expect(PanelJob.available(in: editor) == [.transcript, .captions, .music, .picture, .rewrite, .demo] && shell.panelJob(for: editor) == .rewrite)
         #expect(!undo.canUndo && !editor.document.isDocumentEdited)
     }
 
@@ -467,7 +479,7 @@ import Testing
         #expect(abs(header.width - width) <= 0.5, Comment(rawValue: "\(width) pt: \(frames)"))
         let texts = DebugRightColumn.texts(in: host)
         #expect(texts["panel.speed"] == "1.25×")
-        var items = ["title", "speed", "job.chat", "job.captions", "job.music", "job.picture", "job.rewrite"]
+        var items = ["title", "speed", "job.transcript", "job.captions", "job.music", "job.picture", "job.rewrite"]
         if width >= 360 {
             #expect(texts["panel.context"] == "Clip 1")
             let context = try #require(frames["panel.context"])
@@ -491,7 +503,7 @@ import Testing
     @Test func theHeaderNamesTheJobAndTheOpenTab() async throws {
         let (shell, editor) = try await openShell()
         defer { editor.close() }
-        #expect(PanelJob.allCases.map(\.title) == ["Chat", "Captions", "Music", "Picture", "Rewrite", "Voice", "Takes", "Director", "Context demo", "Motion", "Export", "Make it postable", "Ask Claude", "Timeline edit"])
+        #expect(PanelJob.allCases.map(\.title) == ["Transcript", "Captions", "Music", "Look", "Rewrite", "Voice", "Takes", "Director", "Context demo", "Motion", "Export", "Make it postable", "Ask Claude", "Timeline edit"])
         // Music and Picture are already labelled in the switcher. Keep Full Take readable
         // at the narrow inspector size, with both entry points still fully inside the header.
         for job in [PanelJob.music, .picture] {
@@ -502,7 +514,7 @@ import Testing
             #expect(context.width >= 45 && context.maxX <= music.minX && picture.maxX <= 300)
         }
         let narrow = markers(PanelHeader(model: editor, shell: shell, job: .captions).frame(width: 300), size: CGSize(width: 300, height: 30))
-        let narrowChat = try #require(narrow["panel.job.chat"])
+        let narrowChat = try #require(narrow["panel.job.transcript"])
         let narrowTitle = try #require(narrow["panel.title"])
         #expect(narrowTitle.minX >= 0 && narrowTitle.maxX <= narrowChat.minX)
         #expect(narrow.filter { $0.key.hasPrefix("panel.job.") || $0.key == "panel.more" }.values.allSatisfy { $0.maxX <= 300 })
@@ -514,18 +526,18 @@ import Testing
         #expect(found["panel.job.captions"].map { $0.maxX < music.minX } == true)
         let picture = try #require(found["panel.job.picture"])
         #expect(music.maxX < picture.minX && picture.maxX <= 398)
-        #expect(found["panel.job.chat"].map { $0.maxX < music.minX } == true)
+        #expect(found["panel.job.transcript"].map { $0.maxX < music.minX } == true)
         #expect(found["panel.job.demo"] != nil || found["panel.more"] != nil)
 
         let size = CGSize(width: 404, height: 522)
         let host = NSHostingView(rootView: PanelHost(model: editor, shell: shell, width: size.width, height: size.height))
         host.frame = CGRect(origin: .zero, size: size)
         func shown() -> [String?] { let texts = DebugRightColumn.texts(in: host); return [texts["panel.title"], texts["panel.context"]] }
-        await settle(host) { shown() == ["Chat", "Full Take"] }
-        #expect(shown() == ["Chat", "Full Take"])
+        await settle(host) { shown() == ["Transcript", "Full Take"] }
+        #expect(shown() == ["Transcript", "Full Take"])
         shell.selection = .clip("five-1")
-        await settle(host) { shown() == ["Chat", "Clip 1"] }
-        #expect(shown() == ["Chat", "Clip 1"])
+        await settle(host) { shown() == ["Transcript", "Clip 1"] }
+        #expect(shown() == ["Transcript", "Clip 1"])
         editor.app.settings.values["voiceLab.enabled"] = .bool(true)
         editor.app.settings.values["voiceLab.betaNoticeAccepted"] = .bool(true)
         let lower = try #require(editor.activeClip.flatMap { editor.index($0.startWordId) })
@@ -535,7 +547,7 @@ import Testing
         let rewrite = markers(PanelHeader(model: editor, shell: shell, job: .rewrite), size: CGSize(width: 300, height: 30))
         let rewriteHeader = try #require(rewrite["panel.header"])
         #expect(abs(rewriteHeader.width - 300) <= 0.5)
-        for item in ["title", "job.chat", "job.captions", "job.music", "job.picture", "job.rewrite", "more"] {
+        for item in ["title", "job.transcript", "job.captions", "job.music", "job.picture", "job.rewrite", "more"] {
             let frame = try #require(rewrite["panel.\(item)"])
             #expect(frame.width > 0 && frame.minX >= 0 && frame.maxX <= 300)
         }

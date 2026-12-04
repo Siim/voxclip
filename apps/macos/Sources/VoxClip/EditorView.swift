@@ -105,17 +105,21 @@ import VoxClipCore
     let shell: WorkspaceShell
 
     var body: some View {
-        if shell.layout.chatVisible {
-            let chat = model.agentChat
-            AgentChatView(chat: chat, shell: shell)
-                .modifier(EditorPaneFocus(model: model, pane: .chat, focusNative: {
-                    guard chat.disabledReason == nil else { return false }
-                    chat.focusComposer(includeSelection: false)
-                    return true
-                }))
-        } else {
-            TranscriptColumn(model: model, shell: shell)
-                .background(TranscriptFocusOnShow(model: model))
+        VStack(spacing: 0) {
+            ConnectorConfirmationView(confirmation: model.sendConfirmation, model: model)
+            HarnessReview(model: model, shell: shell)
+            if shell.layout.chatVisible {
+                let chat = model.agentChat
+                AgentChatView(chat: chat, shell: shell)
+                    .modifier(EditorPaneFocus(model: model, pane: .chat, focusNative: {
+                        guard chat.disabledReason == nil else { return false }
+                        chat.focusComposer(includeSelection: false)
+                        return true
+                    }))
+            } else {
+                Button("Show Chat") { shell.focusChat(for: model, includeSelection: false) }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
     }
 }
@@ -130,7 +134,8 @@ import VoxClipCore
         required init?(coder: NSCoder) { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard let window, let model, model.wantsTranscriptFocus || !(window.firstResponder is NSTableView) else { return }
+            guard let window, let model, !model.findVisible,
+                  model.wantsTranscriptFocus || !(window.firstResponder is NSTableView) else { return }
             // An untranscribed take keeps asking until its transcript arrives.
             model.wantsTranscriptFocus = true
             Task { @MainActor [weak self] in
@@ -198,8 +203,6 @@ import VoxClipCore
                     }
                 }.font(VCType.small.font()).padding(.horizontal, 12).padding(.vertical, 4)
             }
-            ConnectorConfirmationView(confirmation: model.sendConfirmation, model: model)
-            HarnessReview(model: model, shell: shell)
             if model.document.demo {
                 Label { Text("Demo project with no video. ").fontWeight(.semibold) + Text("Changes aren't saved to the fixture.") } icon: { Image(systemName: "info.circle") }
                     .font(.system(size: 13)).foregroundStyle(DesignValues.color("text.primary"))

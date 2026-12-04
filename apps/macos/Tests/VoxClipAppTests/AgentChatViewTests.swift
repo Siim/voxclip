@@ -95,7 +95,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let clip = try #require(editor.project.edits.clips.first)
         editor.openAskClaude(clip: clip.id)
-        #expect(editor.app.shell.panelJob(for: editor) == .chat && !editor.askClaude.inView)
+        #expect(editor.app.shell.panelJob(for: editor) == .transcript && !editor.askClaude.inView)
         #expect(editor.agentChat.attachments == [.init(kind: .clip, clipId: clip.id)])
         #expect(editor.agentChat.focusRevision == 1)
         let first = try #require(editor.project.transcript?.words.first)
@@ -729,7 +729,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         session.showProposal()
         let proposal = try #require(editor.proposal?.id)
         let shell = editor.app.shell
-        shell.choosePanelJob(.chat, for: editor)
+        shell.choosePanelJob(.transcript, for: editor)
         editor.agentChat.follow(.init(panel: "rewrite", label: "Open Rewrite", target: "clip-2f1c"), in: shell)
         #expect(editor.rewriteOpenTask == nil)
         #expect(editor.openRewrite === session)

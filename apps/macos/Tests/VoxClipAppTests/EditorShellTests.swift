@@ -30,7 +30,7 @@ private final class FullScreenStandIn: NSWindow {
         #expect(!shell.layout.timelineVisible)
         work.rightToggle.performClick(nil)
         #expect(shell.layout.rightVisible)
-        #expect(shell.panelJob(for: model) == .chat)
+        #expect(shell.panelJob(for: model) == .transcript)
         #expect(!shell.paneOrder.contains(.viewer))
         #expect(shell.paneOrder.contains(.panel))
         #expect(shell.layout.timelineVisible)
