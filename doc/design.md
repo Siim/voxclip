@@ -358,7 +358,7 @@ Groups follow a moved project by ID when its new path is known and save that pat
 
 New imports remember their source folder and project location under `ui.projectImports` in local settings, even after they leave Recent. A folder import keeps the selected folder name when its footage is copied elsewhere. Older settings can omit these records.
 
-After import, a configured connector may suggest a group once the first words are available. The request sends only the title and up to 24 opening words. It uses the listen-through billing guard, so unknown billing and metered connectors don't send a suggestion. The **Add to …** chip creates or reuses the named group only on click; without a connector or a suggestion there is no chip.
+After import, a configured connector may suggest a group once the first words are available. The request sends only the title and up to 24 opening words. It uses the listen-through billing guard, so unknown billing and metered connectors don't send a suggestion. The **Add to …** chip creates or reuses the named group only on click; without a connector or a suggestion there is no chip. A new suggestion does not interrupt a group rename in progress.
 
 For a Mac story clip with parts from several recordings, the Outline reads **Clip 1 · 5 parts · from 0007 and 0010**. A part carries a numbered band, a recording dot and label, its first words, and the time inside its recording. Neighbours from the same recording alternate shades. A story from one recording keeps its existing part colours. Part edits use **Add part**, **Move part**, **Remove part**, and **Trim part** as the undo names.
 

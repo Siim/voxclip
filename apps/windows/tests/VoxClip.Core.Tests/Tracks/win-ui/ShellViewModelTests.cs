@@ -50,16 +50,38 @@ public sealed class ShellViewModelTests
     [Fact]
     public void RecentMembershipMenuIsInstalledByTheListOnFocusableContainers()
     {
-        const string relativePath = "apps/windows/src/VoxClip.WinUI/MainWindow.xaml";
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        while (!File.Exists(Path.Combine(directory.FullName, relativePath)))
-            directory = directory.Parent ?? throw new FileNotFoundException(relativePath);
-        var xaml = XDocument.Load(Path.Combine(directory.FullName, relativePath));
+        var xaml = XDocument.Load(WinUiSource("MainWindow.xaml"));
         XNamespace markup = "http://schemas.microsoft.com/winfx/2006/xaml";
         var nav = Assert.Single(xaml.Descendants(), node => (string?)node.Attribute(markup + "Name") == "Nav");
         var recent = Assert.Single(xaml.Descendants(), node => (string?)node.Attribute(markup + "Key") == "RecentRow");
         Assert.Equal("ProjectContainerChanging", (string?)nav.Attribute("ContainerContentChanging"));
         Assert.DoesNotContain(recent.Descendants(), node => node.Attribute("ContextRequested") is not null);
+    }
+
+    [Fact]
+    public void ArrivingSuggestionUpdatesItsOwnHostWithoutRebuildingTheRenameFields()
+    {
+        var source = File.ReadAllText(WinUiSource("MainWindow.ProjectGroups.cs"));
+        var start = source.IndexOf("projectGroupOffer = new(project.Id, selected, name);", StringComparison.Ordinal);
+        var end = source.IndexOf("catch (Exception)", start, StringComparison.Ordinal);
+        Assert.Contains("SyncProjectGroupOffer(", source[start..end], StringComparison.Ordinal);
+        Assert.DoesNotContain("SyncProjectGroups(", source[start..end], StringComparison.Ordinal);
+
+        XNamespace markup = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var xaml = XDocument.Load(WinUiSource("MainWindow.xaml"));
+        var offer = Assert.Single(xaml.Descendants(), node => (string?)node.Attribute(markup + "Name") == "ProjectGroupOfferHost");
+        var groups = Assert.Single(xaml.Descendants(), node => (string?)node.Attribute(markup + "Name") == "ProjectGroupsHost");
+        Assert.Same(groups.Parent, offer.Parent);
+    }
+
+    private static string WinUiSource(string file)
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
+        {
+            var path = Path.Combine(directory.FullName, "apps", "windows", "src", "VoxClip.WinUI", file);
+            if (File.Exists(path)) return path;
+        }
+        throw new FileNotFoundException("WinUI source not found.", file);
     }
 
     [Fact]

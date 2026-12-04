@@ -25,9 +25,13 @@ public sealed partial class MainWindow
     private readonly HashSet<RecentProject> watchedProjectGroupRecents = [];
     private string? projectGroupsSnapshot;
     private string projectGroupName = "";
+    private readonly Dictionary<string, string> projectRenameDrafts = [];
+    private readonly Dictionary<string, TextBox> projectRenameFields = [];
+    private GroupRenameFocus? pendingGroupRenameFocus;
     private string? projectWaitingForGroupSuggestion;
     private CancellationTokenSource? groupSuggestionRequest;
     private GroupOffer? projectGroupOffer;
+    private GroupOfferView? shownGroupOffer;
     private DispatcherQueueTimer? projectCalendarTimer;
     private GroupCalendarWindowProc? projectCalendarHook;
 
@@ -72,6 +76,8 @@ public sealed partial class MainWindow
 
     private sealed record GroupDrag(ProjectGroupReference Project, string? GroupId);
     private sealed record GroupOffer(string ProjectId, string ConnectorId, string Name);
+    private sealed record GroupOfferView(GroupOffer Offer, ProjectGroupReference Project, bool IsMember);
+    private sealed record GroupRenameFocus(string GroupId, int Start, int Length, FocusState State);
 
     private ImportedProject? CurrentGroupedProject => editor is { IsDemo: false } current && ProjectPath is { } path
         ? new(new(current.ViewModel.Project.Id, path), current.ViewModel.Project.CreatedAt, Path.GetDirectoryName(current.ViewModel.Project.Media.Source.AbsolutePath)) : null;
@@ -108,7 +114,7 @@ public sealed partial class MainWindow
             var name = await ProjectGroupSuggestion.SuggestAsync(root, runner, connector, model, title, words, request.Token);
             if (name is null || request.IsCancellationRequested || !ReferenceEquals(current, editor) || App.Services.Get("llm.connector", "") != selected) return;
             projectGroupOffer = new(project.Id, selected, name);
-            SyncProjectGroups();
+            SyncProjectGroupOffer(ProjectGroups.Read(App.Services.Settings));
         }
         catch (Exception) { }
         finally { if (ReferenceEquals(groupSuggestionRequest, request)) groupSuggestionRequest = null; }
@@ -187,13 +193,18 @@ public sealed partial class MainWindow
         var groups = ProjectGroups.Read(App.Services.Settings);
         var known = GroupProjectLocations();
         var repair = groups.RepairPaths(known, File.Exists);
-        var offer = projectGroupOffer is { } suggestion && current?.Reference.Id == suggestion.ProjectId
-            && App.Services.Get("llm.connector", "") == suggestion.ConnectorId ? suggestion : null;
-        var snapshot = JsonSerializer.Serialize(new { manual = groups.Encode(), automatic, current, offer, title = editor?.ViewModel.Project.Title,
+        SyncProjectGroupOffer(groups);
+        var snapshot = JsonSerializer.Serialize(new { manual = groups.Encode(), automatic, current, title = editor?.ViewModel.Project.Title,
             recents = recent.Select(item => item.Path), locations = groups.Entries.Concat(automatic)
                 .SelectMany(group => group.Projects).Select(project => ProjectGroups.ResolvePath(project, known, File.Exists)) });
         if (snapshot == projectGroupsSnapshot) return;
         projectGroupsSnapshot = snapshot;
+        foreach (var (groupId, field) in projectRenameFields)
+            if (field.FocusState != FocusState.Unfocused)
+                pendingGroupRenameFocus = new(groupId, field.SelectionStart, field.SelectionLength, field.FocusState);
+        projectRenameFields.Clear();
+        var groupIds = groups.Entries.Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var id in projectRenameDrafts.Keys.Where(id => !groupIds.Contains(id)).ToArray()) projectRenameDrafts.Remove(id);
         ProjectGroupsHost.Children.Clear();
         var name = new TextBox { Header = "Group name", Text = projectGroupName, MinWidth = 0 };
         void CreateGroup() => ChangeProjectGroups(updated =>
@@ -216,17 +227,6 @@ public sealed partial class MainWindow
             args.Handled = true;
         };
         CheckName();
-        if (offer is not null && current is not null)
-        {
-            var project = current.Reference;
-            var add = GroupButton($"＋ Add to {offer.Name}", () => ChangeProjectGroups(updated =>
-                offer == projectGroupOffer && CurrentGroupedProject?.Reference is { } active && ProjectGroups.Matches(project, active)
-                && App.Services.Get("llm.connector", "") == offer.ConnectorId && updated.AcceptSuggestion(offer.Name, active)));
-            var present = groups.Entries.Any(group => group.Name.Equals(offer.Name, StringComparison.OrdinalIgnoreCase)
-                && group.Projects.Any(member => ProjectGroups.Matches(member, project)));
-            SetGroupAction(add, !present, "This project is already in the group.");
-            ProjectGroupsHost.Children.Add(add);
-        }
         ProjectGroupsHost.Children.Add(name);
         ProjectGroupsHost.Children.Add(create);
         ProjectGroupsHost.Children.Add(GroupSection(automatic[0], -1, groups));
@@ -242,7 +242,52 @@ public sealed partial class MainWindow
         ToolTipService.SetToolTip(remove, groups.Entries.Count > 0 ? "Drag a project here from its group." : "Create a group in Projects first.");
         if (groups.Entries.Count > 0) GroupDropTarget(remove, removing: true, (updated, drag) => updated.Remove(drag.GroupId!, drag.Project.Id));
         ProjectGroupsHost.Children.Add(remove);
+        RestoreGroupRenameFocus();
         if (repair) ChangeProjectGroups(updated => updated.RepairPaths(GroupProjectLocations(), File.Exists));
+    }
+
+    private void SyncProjectGroupOffer(ProjectGroups groups)
+    {
+        GroupOfferView? next = null;
+        if (projectGroupOffer is { } offer && CurrentGroupedProject?.Reference is { } project && project.Id == offer.ProjectId
+            && App.Services.Get("llm.connector", "") == offer.ConnectorId)
+            next = new(offer, project, groups.Entries.Any(group => group.Name.Equals(offer.Name, StringComparison.OrdinalIgnoreCase)
+                && group.Projects.Any(member => ProjectGroups.Matches(member, project))));
+        if (next == shownGroupOffer) return;
+        shownGroupOffer = next;
+        ProjectGroupOfferHost.Visibility = next is null ? Visibility.Collapsed : Visibility.Visible;
+        ProjectGroupOfferHost.Content = null;
+        if (next is not { Offer: var suggestion, Project: var offeredProject }) return;
+        var add = GroupButton($"＋ Add to {suggestion.Name}", () => ChangeProjectGroups(updated =>
+            suggestion == projectGroupOffer && CurrentGroupedProject?.Reference is { } active && ProjectGroups.Matches(offeredProject, active)
+            && App.Services.Get("llm.connector", "") == suggestion.ConnectorId && updated.AcceptSuggestion(suggestion.Name, active)));
+        SetGroupAction(add, !next.IsMember, "This project is already in the group.");
+        ProjectGroupOfferHost.Content = add;
+    }
+
+    private void RestoreGroupRenameFocus()
+    {
+        if (pendingGroupRenameFocus is not { } focus) return;
+        if (!projectRenameFields.TryGetValue(focus.GroupId, out var field) || collapsedProjectGroups.Contains(focus.GroupId))
+        {
+            pendingGroupRenameFocus = null;
+            return;
+        }
+        void ApplyFocus()
+        {
+            if (pendingGroupRenameFocus != focus || projectRenameFields.GetValueOrDefault(focus.GroupId) != field) return;
+            pendingGroupRenameFocus = null;
+            if (!field.Focus(focus.State)) return;
+            var start = Math.Min(focus.Start, field.Text.Length);
+            field.Select(start, Math.Min(focus.Length, field.Text.Length - start));
+        }
+        void Restore(object sender, RoutedEventArgs args)
+        {
+            field.Loaded -= Restore;
+            ApplyFocus();
+        }
+        if (field.IsLoaded) ApplyFocus();
+        else field.Loaded += Restore;
     }
 
     private ProjectGroupReference[] GroupProjectLocations() =>
@@ -283,12 +328,23 @@ public sealed partial class MainWindow
         if (index >= 0)
         {
             GroupDropTarget(header, removing: false, (updated, drag) => updated.Add(group.Id, drag.Project));
-            var name = new TextBox { Text = group.Name, MinWidth = 0 };
+            if (projectRenameDrafts.GetValueOrDefault(group.Id)?.Trim() == group.Name) projectRenameDrafts.Remove(group.Id);
+            var name = new TextBox { Text = projectRenameDrafts.GetValueOrDefault(group.Id, group.Name), MinWidth = 0 };
+            projectRenameFields[group.Id] = name;
             AutomationProperties.SetName(name, $"Name for {group.Name}");
-            var rename = GroupButton("Rename group", () => ChangeProjectGroups(updated => updated.Rename(group.Id, name.Text)));
+            var rename = GroupButton("Rename group", () =>
+            {
+                var submitted = name.Text;
+                ChangeProjectGroups(updated => updated.Rename(group.Id, submitted));
+            });
             void CheckRename() => SetGroupAction(rename, groups.ValidName(name.Text, group.Id) is { } valid && valid != group.Name,
                 "Enter a different, unique group name.");
-            name.TextChanged += (_, _) => CheckRename();
+            name.TextChanged += (_, _) =>
+            {
+                if (name.Text == group.Name) projectRenameDrafts.Remove(group.Id);
+                else projectRenameDrafts[group.Id] = name.Text;
+                CheckRename();
+            };
             CheckRename();
             var earlier = GroupButton("↑", () => ChangeProjectGroups(updated => updated.Move(group.Id, -1)));
             var later = GroupButton("↓", () => ChangeProjectGroups(updated => updated.Move(group.Id, 1)));
