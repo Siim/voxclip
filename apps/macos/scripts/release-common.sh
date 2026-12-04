@@ -88,6 +88,9 @@ copy_shared_resources() {
             "$REPO_ROOT/" "$APP_BUNDLE/Contents/Resources/")
         [ -z "$changes" ] || die "Bundled shared/$directory differs from its tracked source files."
     done
+    local step_labels=shared/fixtures/agent-activity/step-labels.json
+    git -C "$REPO_ROOT" ls-files --error-unmatch -- "$step_labels" >/dev/null
+    rsync -a --relative "$REPO_ROOT/./$step_labels" "$APP_BUNDLE/Contents/Resources/"
 }
 
 compile_asset_catalog() {

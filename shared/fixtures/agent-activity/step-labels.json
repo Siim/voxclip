@@ -1,0 +1,12 @@
+{
+  "read_transcript": "Reading the transcript",
+  "read_clips": "Reading the clips",
+  "read_takes": "Reading the takes",
+  "read_decisions": "Reading editing decisions",
+  "read_frames": "Looking at frames",
+  "propose_timeline": "Proposing {target}",
+  "check": "Checking the edit",
+  "find_music": "Looking for music",
+  "offer": "Preparing an offer",
+  "point_to": "Finding a control"
+}
