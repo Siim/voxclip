@@ -281,14 +281,21 @@
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <!-- The clip style card sits above the clip list (design §6.6; MainWindow.ClipStyle.cs). -->
             <Grid x:Name="ExplorerColumn">
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                 <!-- Claude mode's cards (design §6.7; MainWindow.ClipStyle.cs): who makes the clips, the run, and Export all. -->
                 <ContentControl x:Name="ClaudeModeHost" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
                     BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
                 <ContentControl x:Name="ClipStyleHost" Grid.Row="1" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
                     BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
                 <controls:ExplorerPane x:Name="Nav" Grid.Row="2" Width="224" ItemsSource="{x:Bind Shell.ProjectRows}" ItemTemplateSelector="{StaticResource SidebarTemplates}"
-                    SelectionChanged="NavSelectionChanged" ItemClick="NavItemInvoked" AutomationProperties.Name="Explorer" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
+                    SelectionChanged="NavSelectionChanged" ItemClick="NavItemInvoked" AutomationProperties.Name="Projects" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
+                <Grid x:Name="ProjectsFooter" Grid.Row="3" Visibility="Collapsed">
+                    <Button x:Name="ProjectsDropTarget" AutomationProperties.Name="Drop a video to start a project" Click="ProjectsDropTargetClicked"
+                        Margin="8" Padding="8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
+                        Visibility="{Binding Visibility, ElementName=Nav}">
+                        <TextBlock Text="Drop a video to start a project" TextWrapping="Wrap" TextAlignment="Center"/>
+                    </Button>
+                </Grid>
             </Grid>
             <Grid x:Name="ContentLayer" Grid.Column="1" Background="{ThemeResource VcBgSurfaceBrush}">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>

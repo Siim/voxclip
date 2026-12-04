@@ -415,7 +415,11 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             }
             if (!demo)
             {
-                try { await App.Services.RememberAsync(fullPath, lifetime.Token); }
+                try
+                {
+                    await App.Services.RememberAsync(fullPath, lifetime.Token);
+                    home.RefreshRecents();
+                }
                 catch (Exception exception) { ShowError(exception, "Recent projects"); }
                 if (newVideoImport)
                 {
@@ -508,7 +512,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (fromHome && !fromPane) current.FocusTranscript();
     }
     private bool FocusInPane() => FocusManager.GetFocusedElement(Root.XamlRoot) is DependencyObject focused
-        && InputState.DescendsFrom(focused, Nav) && !InputState.DescendsFrom(focused, ContentLayer);
+        && (InputState.DescendsFrom(focused, Nav) || InputState.DescendsFrom(focused, ProjectsDropTarget)) && !InputState.DescendsFrom(focused, ContentLayer);
     /// <summary>A refused leave keeps the project open and editable. From Home its editor comes back, so the explanation it
     /// shows is seen and heard (design §2).</summary>
     private void ShowRefusedLeave(EditorPage open)
@@ -550,6 +554,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Shell.NoneFound = editor?.FindClips.NoneFound;
         home.ViewModel.HasOpenProject = editor is not null;
         Shell.Update(editor?.ViewModel, ShowingHome, home.ViewModel.RecentProjects, ProjectPath);
+        ProjectsFooter.Visibility = ShowingHome ? Visibility.Collapsed : Visibility.Visible;
         if (Shell.Callout is null || ShowingHome) CalloutTip.IsOpen = false;
         SyncSelection();
         UpdateShellChrome();
@@ -1001,6 +1006,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void WindowNoticeClosed(InfoBar sender, object args) => RefreshShellStatus();
     private void CommandPaletteClicked(object sender, RoutedEventArgs args) => OpenCommandPalette();
     private void ExplorerClicked(object sender, RoutedEventArgs args) => ToggleExplorer();
+
+    private async void ProjectsDropTargetClicked(object sender, RoutedEventArgs args) => await ChooseAsync(false);
     internal void ShowError(Exception exception, string action)
     {
         var message = UiError.Message(exception, action);

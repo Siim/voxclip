@@ -33,7 +33,12 @@ public sealed partial class MainWindow
     private async void ClipToolInvoked(object sender, ItemClickEventArgs args)
     {
         if (args.ClickedItem is not SidebarRow row || !row.IsEnabled) return;
-        if (row.Kind == SidebarKind.Outline)
+        if (row.Kind == SidebarKind.FullTake)
+        {
+            clipToolsButton?.Flyout?.Hide();
+            ShowScope(null);
+        }
+        else if (row.Kind == SidebarKind.Outline)
         {
             clipToolsButton?.Flyout?.Hide();
             editor?.RevealOutline(row.WordIndex);
@@ -78,7 +83,7 @@ public sealed partial class MainWindow
         var restore = FocusInPane();
         Nav.IsPaneOpen = !Nav.IsPaneOpen;
         if (!Nav.IsPaneOpen && restore) editor?.FocusTranscript();
-        if (Nav.IsPaneOpen) FocusRow(ShowingHome ? Shell.Home : Shell.ScopeRow(editor?.ViewModel.State?.ActiveClipId));
+        if (Nav.IsPaneOpen) FocusRow(Shell.Home);
     }
 
     private void CloseShellTab()

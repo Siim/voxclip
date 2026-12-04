@@ -420,30 +420,29 @@ public sealed class ShellViewModel
                 }
             }
         }
-        if (showingHome)
+        var recentProjects = showingHome
+            ? recent.Where(item => !item.Path.Equals(openPath, StringComparison.OrdinalIgnoreCase)).Take(RecentLimit).ToArray()
+            : recent.ToArray();
+        if (recentProjects.Length > 0)
         {
-            var others = recent.Where(item => openPath is null || !item.Path.Equals(openPath, StringComparison.OrdinalIgnoreCase)).Take(RecentLimit).ToArray();
-            if (others.Length > 0)
+            next.Add(Row(SidebarKind.Separator, "separator:recent"));
+            var header = Row(SidebarKind.RecentHeader, "recent");
+            header.Title = "Recent";
+            header.AccessibleName = "Recent";
+            next.Add(header);
+            foreach (var item in recentProjects)
             {
-                next.Add(Row(SidebarKind.Separator, "separator:recent"));
-                var header = Row(SidebarKind.RecentHeader, "recent");
-                header.Title = "Recent";
-                header.AccessibleName = "Recent";
-                next.Add(header);
-                foreach (var item in others)
-                {
-                    var row = Row(SidebarKind.Recent, "recent:" + item.Path.ToUpperInvariant(), recent: item);
-                    // The row template reads the card's title, meta and missing state directly, so they follow its lazy load.
-                    row.Title = item.Title;
-                    row.AccessibleName = item.AccessibleName;
-                    next.Add(row);
-                }
+                var row = Row(SidebarKind.Recent, "recent:" + item.Path.ToUpperInvariant(), recent: item);
+                row.Title = item.Title;
+                row.AccessibleName = item.AccessibleName;
+                next.Add(row);
             }
         }
         Reconcile(next);
-        ReconcileRows(ProjectRows, next.Where(row => row.Kind is SidebarKind.Home or SidebarKind.Project or SidebarKind.FullTake or SidebarKind.RecentHeader or SidebarKind.Recent).ToArray());
+        ReconcileRows(ProjectRows, next.Where(row => row.Kind is SidebarKind.Home or SidebarKind.RecentHeader or SidebarKind.Recent
+            || showingHome && row.Kind is SidebarKind.Project or SidebarKind.FullTake).ToArray());
         ReconcileRows(ClipStripRows, next.Where(row => row.Kind is SidebarKind.Clip or SidebarKind.Suggestion).ToArray());
-        ReconcileRows(ClipToolRows, next.Where(row => row.Kind is SidebarKind.OutlineHeader or SidebarKind.Outline or SidebarKind.OmittedRecordingLine or SidebarKind.Action
+        ReconcileRows(ClipToolRows, next.Where(row => row.Kind is SidebarKind.FullTake or SidebarKind.OutlineHeader or SidebarKind.Outline or SidebarKind.OmittedRecordingLine or SidebarKind.Action
             or SidebarKind.SuggestedHeader or SidebarKind.Empty or SidebarKind.Finding or SidebarKind.NoneFound or SidebarKind.Callout).ToArray());
     }
 
