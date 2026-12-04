@@ -601,6 +601,8 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         chat.undoClip(kept)
         let removed = try #require(chat.clipCards(for: turn).first)
         #expect(removed.id == first.id)
+        #expect(removed.title == "First")
+        #expect(removed.spokenLabel == "First, removed")
         #expect(removed.actionReason == "This clip was removed.")
         let snapshot = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
         let reopened = EditorModel(document: VoxClipDocument(project: snapshot, demo: true), app: editor.app, preview: DemoPreviewEngine())

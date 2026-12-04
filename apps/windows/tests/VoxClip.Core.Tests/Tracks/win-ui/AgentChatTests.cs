@@ -1219,6 +1219,8 @@ public sealed class AgentChatTests
         chat.UndoClip(card.Id);
         var removed = Assert.Single(Assert.Single(chat.Turns).ClipCards);
         Assert.Equal(card.Id, removed.Id);
+        Assert.Equal("A clip", removed.Title);
+        Assert.Equal("A clip, removed", removed.SpokenLabel);
         Assert.Equal("This clip was removed.", removed.ActionReason);
         var reopened = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project));
         var reopenedEditor = new EditorViewModel(reopened);

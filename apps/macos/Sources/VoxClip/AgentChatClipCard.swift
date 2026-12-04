@@ -19,7 +19,7 @@ extension AgentChatViewModel {
         let turn = turns.first(where: { $0.id == turn.id }) ?? turn
         return (turn.proposedClips ?? []).map { reference in
             guard let clip = editor.project.edits.clips.first(where: { $0.id == reference.id }) else {
-                let title = "Clip \(reference.number) · \(reference.title)"
+                let title = reference.title
                 let reason = "This clip was removed."
                 return .init(id: reference.id, title: title, meta: "Removed", verdict: nil, outline: [],
                              spokenLabel: "\(title), removed", actionReason: reason, keepReason: reason, undoReason: reason, playReason: reason)

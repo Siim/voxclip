@@ -24,7 +24,7 @@ internal sealed partial class AgentChatViewModel
             var clip = current.Edits.Clips.FirstOrDefault(clip => clip.Id == reference.Id);
             if (clip is null)
             {
-                var removedTitle = $"Clip {reference.Number} · {reference.Title}";
+                var removedTitle = reference.Title;
                 const string reason = "This clip was removed.";
                 return new AgentChatClipCard(reference.Id, removedTitle, "Removed", null, [], $"{removedTitle}, removed", reason, reason, reason, reason);
             }
