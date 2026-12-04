@@ -3,6 +3,23 @@ import Testing
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct EditingProperties {
+    @Test func listenThroughClearsOnlyWhenHeardPartsChange() throws {
+        var transcript = try #require(EditingPersistence().project("clip-from-long-take").transcript)
+        transcript.words = ["Copper", "lanterns", "glowed", "brightly", "outside"].enumerated().map { index, text in
+            .init(id: "w\(index)", text: text, kind: .word, start: Double(index), end: Double(index + 1))
+        }
+        var clip = ClipRange(id: "checked", startWordId: "w0", endWordId: "w3")
+        clip.listenThrough = .init(holdsTogether: true, reason: nil)
+        let state = try EditState(transcript: transcript, edits: ProjectEdits(clips: [clip]))
+        let changes: [EditCommand] = [.updateClip(id: "checked", startIndex: 1, endIndex: 3), .cutSelection(ids: ["w0"]),
+            .correct(id: "w1", text: "lights"), .setClipParts(id: "checked", parts: [
+                .init(id: "first", startWordId: "w0", endWordId: "w1"), .init(id: "last", startWordId: "w3", endWordId: "w3")])]
+        for edit in changes { #expect(try reduceEditingState(state, command: edit).clips.first?.listenThrough == nil) }
+        for edit in [EditCommand.renameClip(id: "checked", title: "Lights"), .correct(id: "w4", text: "indoors")] {
+            #expect(try reduceEditingState(state, command: edit).clips.first?.listenThrough == clip.listenThrough)
+        }
+    }
+
     @Test func reducerRejectsUnsavableTextAndClipIDs() throws {
         var project = try EditingPersistence().project("clip-from-long-take")
         project.edits.clips = []

@@ -1,6 +1,7 @@
 using System.Text;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
 
 namespace VoxClip.Core.Domain.Editing;
 
@@ -203,6 +204,8 @@ internal static class EditingSession
                 if (state.ProjectClock is { } clock && !changed.PlayParts.All(part => clock.ContainsRange(part.StartWordId, part.EndWordId)))
                     throw new VoxClipException(VoxClipErrorCode.ProjectUnreadable, "A part comes from one recording.");
                 if (!StoryClips.Valid(changed, words) || original.PlayParts.SequenceEqual(changed.PlayParts) && (original.Parts is null) == (changed.Parts is null)) return state;
+                if (changed.ListenThrough is not null && !Heard(original, state.CutWordIds, state.Corrections).SequenceEqual(Heard(changed, cutWords, corrections)))
+                    changed = changed with { ListenThrough = null };
                 if (project is not null)
                 {
                     var before = StoryClips.Times(original, words);
@@ -257,8 +260,22 @@ internal static class EditingSession
                 break;
             default: throw new ArgumentException("Unknown edit operation.", nameof(operation));
         }
+        var textChanged = !cutWords.SetEquals(state.CutWordIds) || !corrections.SequenceEqual(state.Corrections);
+        for (var index = 0; index < clips.Count; index++)
+        {
+            var clip = clips[index];
+            if (clip.ListenThrough is null || state.Clips.FirstOrDefault(prior => prior.Id == clip.Id) is not { } original ||
+                !textChanged && clip.PlayParts.Select(Bounds).SequenceEqual(original.PlayParts.Select(Bounds))) continue;
+            if (!Heard(original, state.CutWordIds, state.Corrections).SequenceEqual(Heard(clip, cutWords, corrections)))
+                clips[index] = clip with { ListenThrough = null };
+        }
         return PreserveNoOp(state, state with { CutWordIds = cutWords, CutPauseIds = cutPauses, Corrections = corrections, Clips = clips.ToArray(), ActiveClipId = active,
             Pauses = pauses, KeptPauseIds = keptPauses, PauseKeepSeconds = keep, PauseThresholdSeconds = threshold });
+
+        static (string Start, string End) Bounds(ClipPart part) => (part.StartWordId, part.EndWordId);
+        string[] Heard(ClipRange clip, IReadOnlySet<string> cuts, IReadOnlyDictionary<string, string> texts) =>
+            ClipListenThrough.HeardParts(clip.PlayPartIndices(words) ?? [], words,
+                index => cuts.Contains(words[index].Id), index => texts.GetValueOrDefault(words[index].Id, words[index].Text));
 
         bool IsCut(string id) => cutPauses.Contains(id) || (!keptPauses.Contains(id) && clips.FirstOrDefault(clip => clip.Id == active)?.PlaybackPacingPauseCuts?.GetValueOrDefault(id) == true) || cutWords.Contains(id);
         static string? NormalizeTitle(string? title)

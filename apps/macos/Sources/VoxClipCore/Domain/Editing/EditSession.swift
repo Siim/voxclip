@@ -58,6 +58,11 @@ func reduceEditingState(_ state: EditState, command: EditCommand, aiResults: [Pr
     let bounds = state.activeClip?.playPartIndices(in: words)
     let wordIDs = Set(words.map(\.id)), pauseIDs = Set(state.pauses.map(\.id))
     let activeStoryIndex = result.clips.firstIndex { $0.id == state.activeClipId && $0.playParts.count > 1 }
+    func heard(_ clip: ClipRange, in edits: EditState) -> [String]? {
+        guard let parts = clip.playPartIndices(in: words) else { return nil }
+        return ClipListenThrough.heardParts(parts, words: words,
+            excluded: { edits.cutWordIds.contains(words[$0].id) }, text: { edits.textOf(words[$0]) })
+    }
     func isCut(_ id: String) -> Bool {
         result.cutPauseIds.contains(id) || (!result.keptPauseIds.contains(id) && activeStoryIndex.flatMap { result.clips[$0].pacingPauseCuts?[id] } == true) || result.cutWordIds.contains(id)
     }
@@ -166,6 +171,7 @@ func reduceEditingState(_ state: EditState, command: EditCommand, aiResults: [Pr
             throw VoxClipError.projectUnreadable("A part comes from one recording.")
         }
         guard clip != original, validClip(clip) else { return state }
+        if clip.listenThrough != nil, heard(original, in: state) != heard(clip, in: result) { clip.listenThrough = nil }
         if let project {
             let before = StoryClips.times(original, words: words), after = StoryClips.times(clip, words: words)
             let keyed = project.voiceLab.wholeClipRevoices?.contains { $0.clipId == id } == true
@@ -213,6 +219,13 @@ func reduceEditingState(_ state: EditState, command: EditCommand, aiResults: [Pr
            let pauses = try? (state.projectClock?.pauses(thresholdSeconds: seconds) ?? detectPauses(words, thresholdSeconds: seconds)) {
             result.pauseThresholdSeconds = seconds; result.pauses = pauses; result.cutPauseIds.formIntersection(pauses.map(\.id))
         }
+    }
+    let textChanged = state.cutWordIds != result.cutWordIds || state.corrections != result.corrections
+    for (index, clip) in result.clips.enumerated() where clip.listenThrough != nil {
+        guard let original = state.clips.first(where: { $0.id == clip.id }),
+              textChanged || clip.playParts.map(\.startWordId) != original.playParts.map(\.startWordId)
+                || clip.playParts.map(\.endWordId) != original.playParts.map(\.endWordId) else { continue }
+        if heard(original, in: state) != heard(clip, in: result) { result.clips[index].listenThrough = nil }
     }
     return result
 

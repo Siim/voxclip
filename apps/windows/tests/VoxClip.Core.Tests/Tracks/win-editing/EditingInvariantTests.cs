@@ -168,6 +168,20 @@ public sealed class EditingInvariantTests
     }
 
     [Fact]
+    public void ListenThroughClearsOnlyWhenHeardPartsChange()
+    {
+        var state = State([Word("w0", "Copper", 0, 1), Word("w1", "lanterns", 1, 2), Word("w2", "glowed", 2, 3),
+            Word("w3", "brightly", 3, 4), Word("w4", "outside", 4, 5)]);
+        var clip = new ClipRange("checked", "w0", "w3", null, ClipOrigin.Manual, null, null, false) { ListenThrough = new(true, null) };
+        state = state with { Clips = [clip] };
+        EditOperation[] changes = [new EditOperation.UpdateClip("checked", 1, 3), new EditOperation.CutSelection(["w0"]),
+            new EditOperation.Correct("w1", "lights"), new EditOperation.SetClipParts("checked", [new("first", "w0", "w1"), new("last", "w3", "w3")])];
+        foreach (var edit in changes) Assert.Null(Assert.Single(EditingEngine.Reduce(state, edit).Clips).ListenThrough);
+        EditOperation[] unchanged = [new EditOperation.RenameClip("checked", "Lights"), new EditOperation.Correct("w4", "indoors")];
+        foreach (var edit in unchanged) Assert.Equal(clip.ListenThrough, Assert.Single(EditingEngine.Reduce(state, edit).Clips).ListenThrough);
+    }
+
+    [Fact]
     public void ClipsRemainRangeLayersThroughNudgesRenamesAndAiDeduplication()
     {
         var state = State([Word("a", "um", 0, 0.2), Word("b", "middle", 2, 2.2), Word("c", "end", 4, 4.2)]);
