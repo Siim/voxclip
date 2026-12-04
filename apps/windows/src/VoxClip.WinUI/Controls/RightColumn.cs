@@ -102,11 +102,13 @@ internal sealed class RightColumn : Grid
             }
         };
         SetRow(panelMenu, 1); Children.Add(panelMenu);
+        foreach (var element in new FrameworkElement[] { header, tabScroll, panelMenu })
+            element.SizeChanged += (_, _) => ChromeSizeChanged?.Invoke(this, EventArgs.Empty);
         Attach(transcript); Attach(captions); Attach(director); Attach(voice);
         if (music is not null) Attach(music);
         SetRow(surface, 2); SetRow(fade, 2);
         Children.Add(surface);
-        surface.SizeChanged += (_, _) => { if (tabs.Selected == RightColumnTabs.Captions) captions.ConstrainHeight(surface.ActualHeight); };
+        surface.SizeChanged += (_, _) => ConstrainActivePanel();
         Children.Add(fade);
         Loaded += (_, _) =>
         {
@@ -121,6 +123,14 @@ internal sealed class RightColumn : Grid
         };
         ActualThemeChanged += (_, _) => UpdateFade();
         UpdateFade();
+    }
+
+    internal double ChromeHeight => RowDefinitions[0].ActualHeight + RowDefinitions[1].ActualHeight;
+    internal event EventHandler? ChromeSizeChanged;
+
+    internal void ConstrainActivePanel()
+    {
+        if (tabs.Selected == RightColumnTabs.Captions) captions.ConstrainHeight(surface.ActualHeight);
     }
 
     private void Attach(UIElement panel) { panel.Visibility = Visibility.Collapsed; surface.Children.Add(panel); }
@@ -193,7 +203,7 @@ internal sealed class RightColumn : Grid
             "Voice" => voice, "Rewrite" => director, "Picture" => Picture, _ => job,
         };
         foreach (var child in surface.Children) child.Visibility = child == active ? Visibility.Visible : Visibility.Collapsed;
-        if (active == captions) captions.ConstrainHeight(surface.ActualHeight);
+        ConstrainActivePanel();
         heading.Text = PanelLabel(tabs.Selected);
         startRewrite.IsEnabled = captions.Editor.HasTranscript && !captions.Editor.IsStoryClip && !captions.Editor.IsReadOnly && !captions.Editor.Busy;
         var look = ShowsPicture ? picture!.TitleLook : null;

@@ -97,7 +97,7 @@
             </Border>
         </Grid>
         <Grid x:Name="WorkArea" Grid.Row="1">
-            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition x:Name="TimelineRow" Height="Auto" MinHeight="0"/></Grid.RowDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition x:Name="TimelineRow" Height="0"/></Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="ChatColumn" Width="*" MinWidth="420"/>
                 <ColumnDefinition Width="Auto"/>

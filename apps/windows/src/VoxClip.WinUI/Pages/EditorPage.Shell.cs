@@ -265,7 +265,7 @@ public sealed partial class EditorPage
         var inside = InputState.DescendsFrom(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject, TimelineHost);
         timelineVisible = !timelineVisible;
         TimelineHost.Visibility = timelineVisible ? Visibility.Visible : Visibility.Collapsed;
-        UpdateTimelineHeight();
+        SizeStageLayout();
         viewerHost?.SetPlayback(ViewModel.SourceTime, preview?.Position.IsPlaying == true, timelineVisible);
         if (!timelineVisible && inside) FocusTranscript();
         owner.RefreshShellChrome();

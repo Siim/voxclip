@@ -1,7 +1,6 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using VoxClip.App.ViewModels;
 
 namespace VoxClip.App.Controls;
 
@@ -20,7 +19,6 @@ internal sealed class PreviewPane : Grid
         {
             pointerInside = false; UpdateTransport();
         };
-        SizeChanged += (_, _) => Height = EditorLayout.Viewer(ActualWidth).Height;
     }
     internal void Attach(FrameworkElement surface, FrameworkElement controls)
     {

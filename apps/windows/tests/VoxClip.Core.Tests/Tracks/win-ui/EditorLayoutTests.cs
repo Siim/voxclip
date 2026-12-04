@@ -36,6 +36,26 @@ public sealed class EditorLayoutTests
         Assert.True(editorWidth - stage - 12 >= 420);
     }
 
+    [Theory]
+    [InlineData(1024, 768, 333, 15)]
+    [InlineData(760, 600, 180, 0)]
+    public void ShortWindowsLeaveRoomForTheStagePanel(double windowWidth, double windowHeight, double expectedTimeline, double expectedViewer)
+    {
+        var editorWidth = windowWidth - EditorLayout.WorkspaceLayout(windowWidth).ProjectsWidth;
+        var minimumStageWidth = Math.Min(300, editorWidth - 420 - 12);
+        var stageWidth = EditorLayout.WorkspaceStageWidth(editorWidth, 420, 12, minimumStageWidth,
+            EditorLayout.RightColumnWidth(windowWidth, 300, 560));
+        const double windowChromeAndClipStrip = 140;
+        const double stageChrome = 120;
+        var availableHeight = windowHeight - windowChromeAndClipStrip;
+        var timelineHeight = TimelineLayout.ToolbarHeight + TimelineLayout.Tracks(1).Height + 1;
+
+        var layout = EditorLayout.WorkspaceStageHeights(stageWidth - 32, availableHeight, stageChrome, timelineHeight);
+
+        var panelHeight = availableHeight - stageChrome - layout.TimelineHeight - layout.ViewerHeight;
+        Assert.Equal((expectedTimeline, expectedViewer, 160d), (layout.TimelineHeight, layout.ViewerHeight, panelHeight));
+    }
+
     [Fact]
     public void ChatAndStageShareTheTimeline()
     {
@@ -88,7 +108,6 @@ public sealed class EditorLayoutTests
         Assert.Contains("PreviewPane.Children.Remove(TransportRow)", page);
         Assert.Contains("viewerHost.Attach(PreviewStage, TransportRow)", page);
         Assert.Equal(1, page.Split("viewerHost.Attach(", StringSplitOptions.None).Length - 1);
-        Assert.Contains("Height = EditorLayout.Viewer(ActualWidth).Height", pane);
         Assert.Contains("controls.VerticalAlignment = VerticalAlignment.Bottom", pane);
     }
 

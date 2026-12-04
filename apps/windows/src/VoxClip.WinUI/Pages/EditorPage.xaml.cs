@@ -73,8 +73,9 @@ public sealed partial class EditorPage : Page
         Aspect.Loaded += AspectLoaded;
         SearchText.GotFocus += (_, _) => Transcript.HideSelectionFlyout();
         PreviewStandIn.SizeChanged += (_, _) => PositionStageMessage();
-        FrameRow.SizeChanged += (_, _) => { if (ready) SizeStage(); };
-        TransportRow.SizeChanged += (_, _) => { if (ready) SizeStage(); };
+        FrameRow.SizeChanged += (_, _) => SizeStageLayout();
+        WorkArea.SizeChanged += (_, _) => SizeStageLayout();
+        ClipStripHost.SizeChanged += (_, _) => SizeStageLayout();
     }
     public static bool HasText(string? text) => !string.IsNullOrEmpty(text);
     private void AspectLoaded(object sender, RoutedEventArgs args)
@@ -202,6 +203,7 @@ public sealed partial class EditorPage : Page
         captions.FitChanged += (_, _) => SizeStage();
         CaptionsHost.Children.Remove(TranscriptPane);
         rightContent = new(captions, timelineMusicSection, TranscriptPane, () => OpenRewriteAsync(insertion: false));
+        rightContent.ChromeSizeChanged += (_, _) => SizeStageLayout();
         InitializeAgentChat();
         CaptionsHost.Children.Add(rightContent);
         InitializeIntegratedEditor();
@@ -1392,6 +1394,7 @@ public sealed partial class EditorPage : Page
     {
         Viewer.IsChecked = visible;
         PreviewPane.Visibility = FrameRow.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        SizeStageLayout();
         FitViewer(ActualWidth);
         SyncChatLayout(EditorLayout.ChatLayout(XamlRoot?.Size.Width ?? 1280).Compact);
         Timeline.ShowsTransport = true;
@@ -1437,16 +1440,8 @@ public sealed partial class EditorPage : Page
     /// <summary>Size the stage for the frame and the column (delta §5.1) and name it for the scope.</summary>
     private void SizeStage()
     {
-        var oriented = media?.OrientedSize ?? MediaFromProject(ViewModel.Project).OrientedSize;
-        var inner = RightPane.ActualWidth - RightPane.BorderThickness.Left - 32;
-        var viewerWidth = Math.Max(0, inner);
-        if (viewerHost is not null) { viewerHost.Width = viewerWidth; viewerHost.Height = viewerWidth * 9 / 16; }
-        PreviewStage.Width = viewerWidth;
-        PreviewStage.Height = viewerWidth * 9 / 16;
-        TransportRow.Width = double.NaN;
-        TransportRow.Margin = new(4);
-        var chrome = PreviewPane.Padding.Top + PreviewPane.Padding.Bottom + FrameRow.Margin.Top + FrameRow.Margin.Bottom;
-        captions?.ConstrainHeight(RightPane.ActualHeight - FrameRow.ActualHeight - chrome - PreviewStage.Height);
+        SizeStageLayout();
+        rightContent?.ConstrainActivePanel();
         var clip = ViewModel.Clips.FirstOrDefault(clip => clip.Id == ViewModel.State?.ActiveClipId);
         var name = EditorMediaPresentation.Accessible(mediaState, clip?.Number, ViewModel.ContainsAiSpeech(ViewModel.State?.ActiveClipId));
         AutomationProperties.SetName(PreviewStage, name); AutomationProperties.SetName(PreviewImage, name);

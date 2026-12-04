@@ -27,6 +27,7 @@ public sealed partial class EditorPage
         PreviewPane.Children.Remove(TransportRow);
         Grid.SetRow(PreviewStage, 0); Grid.SetColumn(PreviewStage, 0);
         Grid.SetRow(TransportRow, 0); Grid.SetColumn(TransportRow, 0);
+        TransportRow.Margin = new(4);
         viewerHost.Attach(PreviewStage, TransportRow);
         PreviewPane.Children.Add(viewerHost);
         relinkBanner.VerticalAlignment = VerticalAlignment.Top;
@@ -44,15 +45,15 @@ public sealed partial class EditorPage
             Timeline.ShowsCuts = Transcript.ShowCuts;
         };
         Transcript.ChangeFocused += ordinal => rewrite?.FocusChange(ordinal);
-        Timeline.PreferredPanelHeightChanged += (_, _) => UpdateTimelineHeight();
+        Timeline.PreferredPanelHeightChanged += (_, _) => SizeStageLayout();
         Timeline.TrackSize = Math.Clamp(App.Services.Get("ui.timelineTrackSize", 1), 0, 2);
         Timeline.TrackSizeChanged += (_, size) => _ = RunAsync(() => App.Services.SetAsync("ui.timelineTrackSize", size, lifetime.Token), "Timeline");
         Timeline.SetPanelCommands(ToggleShellTimeline, () =>
         {
             timelineMaximized = !timelineMaximized;
-            UpdateTimelineHeight();
+            SizeStageLayout();
         });
-        UpdateTimelineHeight();
+        SizeStageLayout();
         ConfigureShellJobs(new(IntegratedJobAvailable, OpenIntegratedJobAsync, IntegratedStatus));
         TranscriptionSpendState.Shared.Changed += WorkflowStatusChanged;
         WorkflowSpendCache.Changed += WorkflowStatusChanged;
@@ -96,11 +97,27 @@ public sealed partial class EditorPage
         if (!disposed) owner.RefreshShellChrome();
     });
 
-    private void UpdateTimelineHeight()
+    private void SizeStageLayout()
     {
-        TimelineRow.MinHeight = timelineVisible ? Timeline.PreferredPanelHeight : 0;
-        TimelineRow.Height = new(timelineVisible ? timelineMaximized
-            ? Math.Max(Timeline.PreferredPanelHeight, EditorRoot.ActualHeight * 0.6) : Timeline.PreferredPanelHeight : 0);
+        if (rightContent is null || viewerHost is null) return;
+        var showViewer = PreviewPane.Visibility == Visibility.Visible;
+        var padding = PreviewPane.Padding;
+        var innerWidth = showViewer ? Math.Max(0, RightPane.ActualWidth - padding.Left - padding.Right) : 0;
+        var chromeHeight = rightContent.ChromeHeight + CaptionsHost.BorderThickness.Top;
+        if (showViewer)
+            chromeHeight += padding.Top + padding.Bottom + PreviewPane.RowSpacing + FrameRow.ActualHeight + FrameRow.Margin.Top + FrameRow.Margin.Bottom;
+        var timelineHeight = Timeline.PreferredPanelHeight + TimelineHost.BorderThickness.Top;
+        if (timelineMaximized) timelineHeight = Math.Max(timelineHeight, EditorRoot.ActualHeight * 0.6);
+        var layout = EditorLayout.WorkspaceStageHeights(innerWidth, WorkArea.ActualHeight - ClipStripHost.ActualHeight,
+            chromeHeight, timelineVisible ? timelineHeight : 0);
+
+        TimelineRow.Height = new(layout.TimelineHeight);
+        viewerHost.Width = innerWidth;
+        viewerHost.Height = layout.ViewerHeight;
+        viewerHost.Visibility = layout.ViewerHeight > 0 ? Visibility.Visible : Visibility.Collapsed;
+        PreviewStage.Width = layout.ViewerHeight * 16 / 9;
+        PreviewStage.Height = layout.ViewerHeight;
+        PositionStageMessage();
     }
 
     private void SourcePlaybackRequested(object? sender, EventArgs args) => _ = RunAsync(TogglePlaybackAsync, "Preview");
