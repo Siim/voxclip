@@ -13,10 +13,15 @@ extension AgentTurn {
     }
 
     public func isIndividuallyKept(_ change: AgentChange) -> Bool {
-        proposedClips?.contains { clip in
+        !change.patch.isEmpty && change.patch.allSatisfy { isIndividuallyKept($0) }
+    }
+
+    func isIndividuallyKept(_ patch: AgentPatch) -> Bool {
+        guard patch.beforeMissing == true else { return false }
+        return proposedClips?.contains { clip in
             guard clip.wasKept == true else { return false }
             let path = "/edits/clips[id=\(AgentPatchPath.escape(clip.id))]"
-            return change.patch.contains { $0.beforeMissing == true && $0.path == path }
+            return patch.path == path
         } == true
     }
 

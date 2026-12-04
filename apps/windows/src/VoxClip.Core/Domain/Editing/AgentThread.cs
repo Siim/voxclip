@@ -38,8 +38,10 @@ public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset Cre
     public bool IsPending => State == AgentTurnState.Pending ||
         ((State is AgentTurnState.Partial or AgentTurnState.Stopped) && WasKept != true && Changes.Any(change => change.State == AgentChangeState.Applied));
 
-    public bool IsIndividuallyKept(AgentChange change) => ProposedClips?.Any(clip => clip.WasKept && change.Patch.Any(patch =>
-        patch.BeforeMissing == true && patch.Path == $"/edits/clips[id={AgentPatchPath.Escape(clip.Id)}]")) == true;
+    public bool IsIndividuallyKept(AgentChange change) => change.Patch.Count != 0 && change.Patch.All(IsIndividuallyKept);
+
+    internal bool IsIndividuallyKept(AgentPatch patch) => patch.BeforeMissing == true && ProposedClips?.Any(clip =>
+        clip.WasKept && patch.Path == $"/edits/clips[id={AgentPatchPath.Escape(clip.Id)}]") == true;
 }
 
 public sealed record AgentRequest(string Text, IReadOnlyList<AgentContext> Context);

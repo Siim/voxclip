@@ -614,13 +614,19 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(restored.id == first.id && restored.actionReason == nil && restored.meta.hasSuffix("Exported"))
     }
 
-    @Test func keepingOneCardLeavesItsSiblingPending() async throws {
+    @Test(arguments: [false, true]) func keepingOneCardLeavesItsSiblingPending(revised: Bool) async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Copper", word: 14), proposal("Lantern", word: 9)])]), syntheticWords: true)
         defer { editor.close() }
         let chat = editor.agentChat
         await chat.send("Make two clips")
         let turn = try #require(chat.turns.last)
         #expect(turn.isPending)
+        if revised {
+            let grouped = try AgentTurns.revise(editor.project, proposed: editor.project, turnId: turn.id,
+                                                revisionId: "revision", changeId: "grouped", label: "Two clips", undoName: "Revise clips")
+            _ = editor.replace(grouped, name: "Revise clips", fromAgentChat: true)
+            #expect(chat.turns.last?.changes.count == 1)
+        }
         let cards = chat.clipCards(for: turn)
         try #require(cards.count == 2)
         #expect(cards.allSatisfy { $0.keepReason == nil && $0.meta.hasSuffix("Pending") })

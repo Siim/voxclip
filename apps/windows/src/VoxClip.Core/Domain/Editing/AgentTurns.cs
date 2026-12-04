@@ -203,7 +203,9 @@ public static class AgentTurns
             && (!pendingOnly || !target.IsIndividuallyKept(item.Item))).ToArray();
         if (selected.Length == 0) throw new AgentTurnException(AgentTurnError.UnknownChange);
         if (selected.Any(item => item.Item.Patch.Count == 0)) throw new AgentTurnException(AgentTurnError.Unavailable, PrunedReason);
-        var paths = selected.SelectMany(item => item.Item.Patch).ToList();
+        IReadOnlyList<AgentPatch> TargetPatch(AgentChange change) => pendingOnly
+            ? change.Patch.Where(patch => !target.IsIndividuallyKept(patch)).ToArray() : change.Patch;
+        var paths = selected.SelectMany(item => TargetPatch(item.Item)).ToList();
         var actions = new List<UndoAction>();
         for (var turnIndex = start; turnIndex < thread.Turns.Count; turnIndex++)
         {
@@ -218,7 +220,7 @@ public static class AgentTurns
                     var own = turnIndex == start && selected.Any(item => item.Index == index);
                     started |= own;
                     if (!started || change.State != AgentChangeState.Applied || (!own && !change.Patch.Any(item => paths.Any(other => AgentPatchPath.Overlaps(item, other))))) continue;
-                    actions.Add(new(turnIndex, index, true, change.Patch, own ? null : new(turn.Id, change.Id, change.UndoName, null)));
+                    actions.Add(new(turnIndex, index, true, own ? TargetPatch(change) : change.Patch, own ? null : new(turn.Id, change.Id, change.UndoName, null)));
                     if (!own) paths.AddRange(change.Patch);
                     continue;
                 }
@@ -248,7 +250,9 @@ public static class AgentTurns
             if (action.Change)
             {
                 var changes = turn.Changes.ToArray();
-                changes[action.Index] = changes[action.Index] with { State = AgentChangeState.Undone };
+                var change = changes[action.Index];
+                var remaining = change.Patch.Except(action.Patch).ToArray();
+                changes[action.Index] = remaining.Length == 0 ? change with { State = AgentChangeState.Undone } : change with { Patch = remaining };
                 turns[action.Turn] = turn with { Changes = changes, WasKept = turn.State == AgentTurnState.Kept ? true : turn.WasKept };
             }
             else

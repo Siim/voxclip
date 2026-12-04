@@ -221,7 +221,10 @@ public enum AgentTurns {
         }
         guard !selected.isEmpty else { throw Refusal.unknownChange }
         guard selected.allSatisfy({ !target.changes[$0].patch.isEmpty }) else { throw Refusal.unavailable(prunedReason) }
-        var paths = selected.flatMap { target.changes[$0].patch }
+        func targetPatch(_ change: AgentChange) -> [AgentPatch] {
+            pendingOnly ? change.patch.filter { !target.isIndividuallyKept($0) } : change.patch
+        }
+        var paths = selected.flatMap { targetPatch(target.changes[$0]) }
         var actions: [Action] = []
         for turnIndex in start..<thread.turns.count {
             let turn = thread.turns[turnIndex]
@@ -235,7 +238,7 @@ public enum AgentTurns {
                     guard started, change.state == .applied,
                           own || change.patch.contains(where: { item in paths.contains { AgentPatchPath.overlaps($0, item) } }) else { continue }
                     let dependency = own ? nil : Dependency(turnId: turn.id, changeId: change.id, undoName: change.undoName, target: nil)
-                    actions.append(Action(turn: turnIndex, index: index, change: true, patch: change.patch, dependency: dependency))
+                    actions.append(Action(turn: turnIndex, index: index, change: true, patch: own ? targetPatch(change) : change.patch, dependency: dependency))
                     if !own { paths.append(contentsOf: change.patch) }
                     continue
                 }
@@ -261,7 +264,9 @@ public enum AgentTurns {
             }
             if action.change {
                 if thread.turns[action.turn].state == .kept { thread.turns[action.turn].wasKept = true }
-                thread.turns[action.turn].changes[action.index].state = .undone
+                let remaining = thread.turns[action.turn].changes[action.index].patch.filter { !action.patch.contains($0) }
+                if remaining.isEmpty { thread.turns[action.turn].changes[action.index].state = .undone }
+                else { thread.turns[action.turn].changes[action.index].patch = remaining }
             } else {
                 let remaining = thread.turns[action.turn].events[action.index].patch?.filter { !action.patch.contains($0) } ?? []
                 if remaining.isEmpty { thread.turns[action.turn].events.remove(at: action.index) }

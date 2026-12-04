@@ -1080,8 +1080,10 @@ public sealed class AgentChatTests
         chat.Redo("turn", "change"); Assert.Equal(["w2"], editor.Project.Edits.CutWordIds);
     }
 
-    [Fact]
-    public async Task KeepingOneCardLeavesItsSiblingPending()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task KeepingOneCardLeavesItsSiblingPending(bool revised)
     {
         var editor = new EditorViewModel(Basis());
         var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
@@ -1095,6 +1097,12 @@ public sealed class AgentChatTests
         chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
         await chat.SendAsync("Make two clips", TestContext.Current.CancellationToken);
         var turn = Assert.Single(chat.Turns);
+        if (revised)
+        {
+            var grouped = AgentTurns.Revise(editor.Project, editor.Project, turn.Turn.Id, "revision", "grouped", "Two clips", "Revise clips");
+            Assert.True(editor.ReplaceChatProject(grouped, "Revise clips"));
+            Assert.Single(Assert.Single(editor.Project.AgentThread!.Turns).Changes);
+        }
         Assert.True(turn.Turn.IsPending);
         Assert.Equal(2, turn.ClipCards.Count);
         Assert.All(turn.ClipCards, card => { Assert.Null(card.KeepReason); Assert.EndsWith("Pending", card.Meta); });
