@@ -73,12 +73,17 @@ private actor LatencyStub: LLMConnector {
     /// Each plan's request by rank: how many images it carried and whether it named its frames.
     private(set) var shown: [Int: (images: Int, frames: Bool)] = [:]
     private(set) var findImages = 0
+    private(set) var checkRequests: [LLMFeature: Int] = [:]
     init(timeline: Timeline, shape: LatencyShape, findReply: String) { self.timeline = timeline; self.shape = shape; self.findReply = findReply }
     func status() -> ConnectorStatus { .ready }
     func supportsImages() -> Bool { true }
     func models(refresh: Bool) -> [LLMModel] { [.init(id: "fixture", name: "Fixture", contextTokens: 200_000, source: .curated)] }
     func contextTokens(model: String) -> Int? { 200_000 }
     func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
+        if request.schemaName == "clip_listen_through" {
+            checkRequests[request.feature, default: 0] += 1
+            return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
+        }
         if request.feature == .clipFinder {
             findImages += request.images.count
             await timeline.sleep(shape.seconds(shape.findTokens), tag: "find")
@@ -259,6 +264,9 @@ struct CLIAutopilotTests {
         }
         let made = try await run.value
         let finished = await timeline.finished
+        var checks: [LLMFeature: Int] = [:]
+        for stub in [main] + lanes { checks.merge(await stub.checkRequests, uniquingKeysWith: +) }
+        #expect(finished.filter { $0.tag.hasPrefix("plan") }.count == 3 && checks == [.clipFinder: 5, .clipAutopilot: 3])
         let plans = (1...3).map { rank in finished.first { $0.tag == "plan\(rank)" }?.at ?? -1 }
         var shown: [Int: (images: Int, frames: Bool)] = [:]
         for stub in [main] + lanes { for (rank, value) in await stub.shown { shown[rank] = value } }

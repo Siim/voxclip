@@ -7,6 +7,9 @@ import Testing
 /// its flags, the moments stage, ranking, and the two-stage service with parallel clip plans. Shared vectors:
 /// shared/fixtures/autopilot/plan-v2-cases.json. Every connector is a stub; nothing waits on a clock.
 @Suite struct ClipAutopilotV2Tests {
+    static let listenThroughSchema = "clip_listen_through"
+    static let listenThroughPass = #"{"problems":[]}"#
+
     static func pacingFixture() throws -> (JSONValue, Project) {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/story-pacing.json"))
         let duration = try #require(fixture[ai: "wordDuration"].aiDouble)
@@ -399,6 +402,9 @@ import Testing
         #expect(sent.first?.schemaName == "clip_autopilot_moments" && sent.first?.effort == .high)
         sent = Array(sent.dropFirst())
         for lane in lanes { sent += await lane.requests }
+        #expect(sent.filter { $0.schemaName == Self.listenThroughSchema }.count == 4 &&
+                result.series.plans.map { $0.listenThrough?.holdsTogether } == [true, true, true, true])
+        sent.removeAll { $0.schemaName == Self.listenThroughSchema }
         #expect(sent.count == 4 && sent.allSatisfy { $0.effort == .xhigh && $0.schemaName == "clip_autopilot_plan" && $0.tag == "clip-autopilot-series-clip" })
         let first = try #require(sent.first { $0.instruction.contains("from word 0 to word 29") })
         #expect(first.instruction.hasPrefix("This clip is moment 1 of 4 picked from a longer video for a series: “Moment 1”. Idea 1.\n"
@@ -440,6 +446,8 @@ import Testing
         let input = ClipAutopilotRequest(transcript: try Self.transcript(), edits: ProjectEdits(pauseThresholdSeconds: 1), mode: .series(nil))
         let result = try await service.plan(input, connector: one, model: "fixture", progress: { log.add($0) })
         #expect(result.series.plans.map(\.startWord) == [0])
+        #expect(await one.requests.filter { $0.schemaName == Self.listenThroughSchema }.count == 1 &&
+                result.series.plans.first?.listenThrough?.holdsTogether == true)
         #expect(result.series.repairs == [.init(field: "plans[1]", action: .dropped, detail: "the plan failed: timeout")])
         #expect(log.events.contains(.failed(clip: 1, of: 2)))
         let none = PlanStub(gate: nil) { request in
@@ -457,7 +465,10 @@ import Testing
         let service = ClipAutopilotService(runner: try ClipAutopilotTests.runner(), shared: try ClipAutopilotTests.shared())
         let input = ClipAutopilotRequest(transcript: try Self.transcript(), edits: ProjectEdits(pauseThresholdSeconds: 1), mode: .clips([0...29, 30...59]))
         let result = try await service.plan(input, connector: stub, model: "fixture")
-        let sent = await stub.requests
+        let requests = await stub.requests
+        let sent = requests.filter { $0.schemaName != Self.listenThroughSchema }
+        #expect(requests.filter { $0.schemaName == Self.listenThroughSchema }.count == 2 &&
+                result.series.plans.map { $0.listenThrough?.holdsTogether } == [true, true])
         #expect(sent.map(\.schemaName) == ["clip_autopilot_plan", "clip_autopilot_plan"])
         #expect(sent.allSatisfy { $0.tag == "clip-autopilot" && $0.instruction.hasPrefix("Plan the clip from word ") })
         #expect(result.series.plans.map(\.startWord) == [30, 0] && result.series.plans.map(\.verdict) == [.postFirst, .post])
@@ -503,6 +514,9 @@ private actor PlanStub: LLMConnector {
     func contextTokens(model: String) -> Int? { 256_000 }
     func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
         requests.append(request)
+        if request.schemaName == ClipAutopilotV2Tests.listenThroughSchema {
+            return RawCompletion(text: ClipAutopilotV2Tests.listenThroughPass, model: model, stop: .complete)
+        }
         let gated = request.schemaName == "clip_autopilot_plan" ? gate : nil
         await gated?.enter()
         let text: String
