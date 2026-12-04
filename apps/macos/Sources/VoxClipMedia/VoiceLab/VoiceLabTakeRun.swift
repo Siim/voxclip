@@ -54,6 +54,7 @@ public actor VoiceLabTakeRun {
     private var journalAssets: Set<String> = []
     private nonisolated let claimOwner = UUID()
     private let dispatchIfCurrent: VoiceLabTakeDispatchBoundary
+    private let acceptedCharge: @Sendable (Decimal) async -> Void
     private nonisolated let dispatchRevision = Mutex(0)
     private var pending: Pending?
     private var task: Task<VoiceLabTakeRunResult, Never>?
@@ -70,10 +71,11 @@ public actor VoiceLabTakeRun {
     public init(client: ElevenLabsVoiceLab, store: VoiceConsentStore, speaker: VoiceSpeakerCheck,
                 storage: VoiceLabTakeStorage,
                 dispatchIfCurrent: @escaping VoiceLabTakeDispatchBoundary,
-                localTiming: VoiceLabLocalTiming? = nil,
+                localTiming: VoiceLabLocalTiming? = nil, acceptedCharge: @escaping @Sendable (Decimal) async -> Void = { _ in },
                 inputsAreCurrent: @escaping @Sendable () async -> Bool) {
         self.client = client; self.store = store; self.speaker = speaker; useGuard = VoiceUseGuard(store: store, check: speaker)
         self.localTiming = localTiming
+        self.acceptedCharge = acceptedCharge
         self.inputsAreCurrent = inputsAreCurrent
         self.dispatchIfCurrent = dispatchIfCurrent
         self.storage = storage
@@ -373,7 +375,8 @@ public actor VoiceLabTakeRun {
             var qaReceipt: VoiceLabReceipt?
             var generated: VoiceLabAudioResult?
             var audio: VoiceLabTakeAudio?
-            let synthesisAccepted = VoiceLabRequestAcceptance(), qaAccepted = VoiceLabRequestAcceptance()
+            let synthesisAccepted = acceptance(for: take.synthesis.estimate.usd)
+            let qaAccepted = acceptance(for: take.qa.estimate.usd)
             // An adopted take's zero-priced synthesis request counts as made, so the set's progress and spend add up.
             let adoptedRequest: Set<UUID> = take.adoptedAsset == nil ? [] : [take.synthesis.requestID]
             do {
@@ -678,6 +681,12 @@ public actor VoiceLabTakeRun {
         guard let error = error as? VoiceConsentError else { return false }
         return error == .voiceOwnerMismatch || error == .speakerMismatch
     }
+    private func acceptance(for amount: Decimal?) -> VoiceLabRequestAcceptance {
+        VoiceLabRequestAcceptance { [acceptedCharge] in
+            if let amount { await acceptedCharge(amount) }
+        }
+    }
+
     private func fatal(_ error: any Error) -> Bool {
         if error is VoiceConsentError || error is CancellationError || error is Abort || Task.isCancelled { return true }
         guard let error = error as? VoiceLabError else { return false }

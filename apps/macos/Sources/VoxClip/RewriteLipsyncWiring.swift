@@ -52,7 +52,9 @@ extension RewriteSession {
     }
 
     func configureLipsync(_ plan: ClipTakePlan) {
+        plan.lipsync.reserveChatPurchase = reserveChatPurchase
         plan.lipsync.onPaidResult = onChatPurchase
+        plan.lipsync.onPaidAsset = onChatPurchaseAsset
         let redoVersion = usedWholeClip.map { "voice-\($0.id)" }
         plan.lipsync.backend = lipsyncBackend(redoVersion: redoVersion, wholeClip: { [weak self, weak plan] in
             guard let self, let plan, wholeClipPlan === plan else { return nil }
@@ -84,7 +86,7 @@ extension RewriteSession {
             guard let spent = await VoiceLabSpendLedger(locations: app.locations).total(provider: "fal", at: Date()),
                   spent.unknownCount == 0 else { throw ClipTakePlan.Failure.unknownSpend }
             return VoiceLabMonthlyCap(limit: limit, spent: spent.usd)
-        }, run: { [weak self] request, window, recordID, model, mayPay, progress in
+        }, run: { [weak self] request, window, recordID, model, mayPay, accepted, progress in
             let checkpoint: @MainActor @Sendable (LipsyncQuote) -> Void = { [weak self] quote in
                 guard let self, let whole = wholeClip(),
                       let voice = whole.voice, let picture = whole.picture else { return }
@@ -106,6 +108,7 @@ extension RewriteSession {
             #endif
             var run = LipsyncRun(provider: provider, consentStore: VoiceConsentStore(locations: app.locations), paidRoot: paid, scratchRoot: scratch)
             run.beforeSubmit = checkpoint
+            run.accepted = accepted
             run.redoVersion = redoVersion
             return try await run.execute(request: request, window: window, recordID: recordID, model: model.lipsyncModel, mayPay: mayPay, onProgress: progress)
         }, changed: { [weak self] in

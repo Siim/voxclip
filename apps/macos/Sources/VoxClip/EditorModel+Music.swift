@@ -329,8 +329,8 @@ struct MusicPanelServices: Sendable {
         guard !isBusy else { return }
         let scope = QuoteScope(model)
         let importer: MusicPanelServices
+        var chatPurchase: (AgentTurn.Offer, Decimal, MakeItBudget.Purchase)?
         if candidate.source == .generated {
-            if let reason = model.agentChat.musicQuoteReason(candidate) { generationNote = reason; return }
             guard let choice = pricedChoice, choice.scope == scope, choice.candidate == candidate else {
                 phase = .failed("Get a new price for this clip and brief."); return
             }
@@ -343,16 +343,35 @@ struct MusicPanelServices: Sendable {
             guard let available = services ?? model.defaultMusicServices() else { return }
             importer = available
         }
+        if candidate.source == .generated, let offer = model.agentChat.matchingMusicOffer {
+            guard model.agentChat.musicQuoteReason(candidate) == nil, let price = candidate.estimate?.usd,
+                  let purchase = model.agentChat.reservePurchase(offer.id, amount: price) else {
+                generationNote = "The price changed. The free track stays. Ask Chat for a new offer."
+                return
+            }
+            chatPurchase = (offer, price, purchase)
+        }
         stopAudition()
         phase = .using(candidate.id)
         let projectId = model.project.id, clipId = model.renderedActiveClipID, dataRoot = model.app.locations.root
         work?.cancel()
-        work = Task { [weak self] in
+        work = Task { [weak self, chatPurchase] in
+            defer { chatPurchase?.2.release() }
             do {
                 guard !Task.isCancelled else { return }
                 guard QuoteScope(model) == scope else { self?.phase = .idle; return }
-                var entry = try await importer.importTrack(candidate, projectId: projectId, clipId: clipId, dataRoot: dataRoot)
-                guard let self, !Task.isCancelled else { return }
+                var usedExtra: Decimal?
+                var assetID: String?
+                defer {
+                    if let (offer, price, _) = chatPurchase, let usedExtra, model.project.id == projectId {
+                        model.agentChat.recordMusicPurchase(offer, assetID: assetID, title: candidate.title, price: price, usedExtra: usedExtra)
+                    }
+                }
+                var entry = try await importer.importTrack(candidate, projectId: projectId, clipId: clipId, dataRoot: dataRoot) { @MainActor in
+                    if let (_, price, purchase) = chatPurchase, usedExtra == nil { usedExtra = purchase.capture(price) }
+                }
+                assetID = entry.id
+                guard let self, chatPurchase != nil || !Task.isCancelled else { return }
                 guard QuoteScope(model) == scope else {
                     self.phase = .failed("The clip changed. The downloaded track was not added to it."); return
                 }
@@ -362,7 +381,6 @@ struct MusicPanelServices: Sendable {
                 }
                 if let timelineShape, let shaped = try? timelineShape.placing(entry, in: model.project, clipID: clipId) { entry = shaped }
                 try self.apply(entry, clipId: clipId, model: model, name: "Add music")
-                model.agentChat.recordMusicPurchase(candidate, asset: entry)
                 self.phase = .idle
             } catch is CancellationError {
                 guard !Task.isCancelled else { return }

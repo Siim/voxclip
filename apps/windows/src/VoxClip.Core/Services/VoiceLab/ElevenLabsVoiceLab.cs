@@ -768,8 +768,8 @@ public sealed class ElevenLabsVoiceLab : IDisposable
             // The provider has billed once it answers 2xx: a cancelled, broken or oversized body is still recorded.
             if (billing is not null && response.IsSuccessStatusCode)
             {
-                acceptance?.MarkAccepted();
                 recording = Record(billing, start);
+                if (acceptance is not null) await acceptance.MarkAcceptedAsync().ConfigureAwait(false);
             }
             if (response.Content.Headers.ContentLength is { } length && length > limit) throw new VoiceLabException(VoiceLabErrorKind.ResponseTooLarge);
             await using var stream = await response.Content.ReadAsStreamAsync(deadline.Token).ConfigureAwait(false);

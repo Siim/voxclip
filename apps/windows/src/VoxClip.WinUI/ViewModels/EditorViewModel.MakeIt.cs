@@ -205,8 +205,10 @@ public sealed partial class EditorViewModel
         }
         else if (!joinsEarlierUndo) PushHistory(name, ReferenceEquals(next.AgentThread, project.AgentThread) ? null : next.AgentThread);
         state = nextState;
+        var switchedProject = next.Id != project.Id;
         var saved = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
         project = saved;
+        if (switchedProject) DetachClaudeSpendBudget();
         Refresh();
         return saved;
     }
@@ -281,6 +283,21 @@ public sealed partial class EditorViewModel
     /// which took the clip's decisions back first), so the whole change is one step.</summary>
     internal bool MakeItPostable(string clipId, bool beginsGroup) => StartMakeIt(clipId, beginsGroup) is not null;
 
+    internal async Task<bool> PurchaseMakeItPostableAsync(AgentOffer offer, decimal approved, AgentChatViewModel chat,
+        CancellationToken ct, Action? starting = null)
+    {
+        if (offer.Target is not { } clipId) return false;
+        using var hold = TryHoldProjectWork();
+        if (hold is null) return false;
+        var settled = await chat.PurchaseOfferAsync(offer, approved, token =>
+        {
+            starting?.Invoke();
+            return BuyMakeItPostableAsync(clipId, approved, token);
+        }, ct);
+        if (settled) await SaveProjectWorkAsync();
+        return settled;
+    }
+
     internal async Task<AgentOffers.Receipt?> BuyMakeItPostableAsync(string clipId, decimal approved, CancellationToken ct)
     {
         if (ct.IsCancellationRequested || StartMakeIt(clipId, true, new(approved, allowsTopUp: false)) is not { } run) return null;
@@ -293,16 +310,33 @@ public sealed partial class EditorViewModel
     private MakeItRun? StartMakeIt(string clipId, bool beginsGroup, MakeItBudget? approved = null)
     {
         if (!CanMakeItPostable(clipId) || MakeIt.Services is not { } services) return null;
-        var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved) { ChatApproved = approved is not null };
-        MakeIt.Insert(run);
-        if (beginsGroup || undoGroup is null) BeginUndoGroup("Make it postable");
-        if (Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested == true) KeepForRowAction(clipId);
-        undoGroup!.OwnsEdits = false;
-        SetScope(clipId);
-        MakeItShown?.Invoke(this, EventArgs.Empty);
-        MakeItNotify();
-        run.Task = PerformAsync(run, services);
+        // Build the run before holding the project, so a setup failure can never leave the leave guard held.
+        var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved,
+            videoBudget: approved is null ? VideoSpendBudget : null) { ChatApproved = approved is not null };
+        var hold = TryHoldProjectWork();
+        if (hold is null) return null;
+        run.Task = PerformAndSaveMakeItAsync(hold, () =>
+        {
+            MakeIt.Insert(run);
+            if (beginsGroup || undoGroup is null) BeginUndoGroup("Make it postable");
+            if (Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested == true) KeepForRowAction(clipId);
+            undoGroup!.OwnsEdits = false;
+            SetScope(clipId);
+            MakeItShown?.Invoke(this, EventArgs.Empty);
+            MakeItNotify();
+            return PerformAsync(run, services);
+        });
         return run;
+    }
+
+    private async Task PerformAndSaveMakeItAsync(IDisposable hold, Func<Task> work)
+    {
+        using (hold)
+        {
+            var before = project;
+            try { await work(); }
+            finally { if (!ReferenceEquals(project, before)) await SaveProjectWorkAsync(); }
+        }
     }
 
     /// <summary>The suggestions "✦ Make top 3" takes, best first: the planner's score, else Find Clips' score, then their order.</summary>
@@ -372,18 +406,24 @@ public sealed partial class EditorViewModel
     {
         if (ranked.Count == 0 || MakeIt.Services is not { } services || project.Transcript is not { } transcript) return false;
         var spans = ranked.Select(item => new WordSpan(item.Moment.StartWord, item.Moment.EndWord)).ToArray();
-        MakeIt.SetSeries(ranked.Select(item => item.Id).ToArray(), budget);
-        var runs = ranked.Select(item => new MakeItRun(item.Id, budget?.Cap ?? MakeItCap(item.Id), budget)).ToArray();
-        foreach (var run in runs.Reverse()) { MakeIt.Insert(run); run.Line("Waiting for Claude…"); }
-        MakeItShown?.Invoke(this, EventArgs.Empty);
-        MakeItNotify();
-        var offerTracks = MakeItStyle.Music || ranked.Any(item => item.Moment.Kind == "showreel");
-        var request = MakeStoryRequest(transcript) with
+        var runs = ranked.Select(item => new MakeItRun(item.Id, budget?.Cap ?? MakeItCap(item.Id), budget,
+            videoBudget: budget is null ? VideoSpendBudget : null)).ToArray();
+        var hold = TryHoldProjectWork();
+        if (hold is null) return false;
+        var task = PerformAndSaveMakeItAsync(hold, () =>
         {
-            Mode = storyFirst ? new ClipAutopilotMode.Series(null) : new ClipAutopilotMode.Clips(spans),
-            Moments = ranked.Select(item => item.Moment).ToArray()
-        };
-        var task = PerformSeriesAsync(runs, spans, request, services, clock, project, offerTracks);
+            MakeIt.SetSeries(ranked.Select(item => item.Id).ToArray(), budget);
+            foreach (var run in runs.Reverse()) { MakeIt.Insert(run); run.Line("Waiting for Claude…"); }
+            MakeItShown?.Invoke(this, EventArgs.Empty);
+            MakeItNotify();
+            var offerTracks = MakeItStyle.Music || ranked.Any(item => item.Moment.Kind == "showreel");
+            var request = MakeStoryRequest(transcript) with
+            {
+                Mode = storyFirst ? new ClipAutopilotMode.Series(null) : new ClipAutopilotMode.Clips(spans),
+                Moments = ranked.Select(item => item.Moment).ToArray()
+            };
+            return PerformSeriesAsync(runs, spans, request, services, clock, project, offerTracks);
+        });
         foreach (var run in runs) run.Task = task;
         MakeIt.SeriesTask = task;
         return true;
@@ -1093,13 +1133,15 @@ public sealed partial class EditorViewModel
             if (run.Remaining is { } remaining && usd <= remaining) candidate = made;
             else if (run.Budget is { } budget && !MakeItStopped(run) && await WaitAtCapAsync(run, budget, usd - budget.Remaining) && usd <= budget.Remaining) candidate = made;
         }
-        if (candidate is null || MakeItStopped(run))
+        using var spend = !MakeItStopped(run) && candidate is { NeedsGeneration: true, Estimate.Usd: { } price }
+            ? run.ReserveSpend(price) : null;
+        if (candidate is null || MakeItStopped(run) || (candidate.NeedsGeneration && spend is null))
             return row with { Kind = MakeItRowKind.Note, Text = $"No free track fit “{brief.Mood}”",
                 Detail = pick is null ? "The plan had no music cue, so only free tracks were tried. Change to pick one." :
                     panel.Notes.Count > 0 ? panel.Notes[0] + " Change to pick one." : "A generated track would pass this clip's cap. Change to pick one." };
         if (candidate.NeedsGeneration && mood is not null) series?.Attempted.Add(mood);
         await panel.UseAsync(candidate, gain, run.ClipId, shape,
-            receipt => run.Charge(receipt.ChargeUSD, receipt.AssetId), pick?.Mood, length);
+            amount => spend?.Settle(amount), pick?.Mood, length, asset => spend?.AttachAsset(asset));
         if (Core.Domain.Music.MusicProject.Entry(run.ClipId, project) is not { } entry || entry == previous)
         {
             var reason = panel.Failure ?? "";
@@ -1182,21 +1224,30 @@ public sealed partial class EditorViewModel
 
         async Task<MakeItRewriteOutcome> VoiceAsync()
         {
+            var allowance = run.Remaining;
+            using var spend = run.ChatApproved ? null : run.ReserveSpend(allowance ?? 0);
+            if (!run.ChatApproved && spend is null) return new(new MakeItRewriteResult.OverCap(allowance));
             MakeItRewriteOutcome result;
             var observed = 0m;
             void Save(string? assetId, decimal amount)
             {
+                if (amount == 0)
+                {
+                    if (observed > 0 && assetId is not null) run.AttachPurchasedAsset(assetId);
+                    return;
+                }
                 observed += amount;
-                run.Charge(amount, assetId);
+                if (spend is null) run.Charge(amount, assetId);
+                else spend.Capture(amount, assetId);
                 run.VoiceSpent += amount;
             }
-            var request = new MakeItRewriteRequest(rewrite.Words.Start, rewrite.Words.End, text, run.ClipId, run.Remaining)
-                { PurchaseSaved = run.ChatApproved ? Save : null };
+            var request = new MakeItRewriteRequest(rewrite.Words.Start, rewrite.Words.End, text, run.ClipId, allowance)
+                { PurchaseSaved = Save };
             try { result = await services.Voice(request, run.Cancellation.Token); }
             catch (Exception exception) when (Cancelled(exception)) { result = new(new MakeItRewriteResult.NeedsYou("Stopped before this fix was voiced.")); }
             // With live charges every accepted request reports itself, so none means nothing was charged; the
             // driver's estimate is only a fallback when charges aren't reported.
-            if (observed == 0 && request.PurchaseSaved is null)
+            if (observed == 0 && !run.ChatApproved)
                 Save((result.Result as MakeItRewriteResult.Voiced)?.Segments.FirstOrDefault(), result.Spent);
             return result;
         }
@@ -1462,12 +1513,14 @@ public sealed partial class EditorViewModel
     public async Task<bool> MakeItExportAsync(MakeItRun run)
     {
         if (run.Running || run.Exporting || MakeIt.Services?.Export is not { } export || MakeItExportBlocked(run) is not null) return false;
-        CopyMakeItPostText(run);
+        using var hold = TryHoldProjectWork();
+        if (hold is null) return false;
         run.Exporting = true;
-        run.Line("Exporting " + string.Join(" and ", MakeItStyle.Shapes.Select(ShapeName)) + "…");
-        MakeItNotify();
         try
         {
+            CopyMakeItPostText(run);
+            run.Line("Exporting " + string.Join(" and ", MakeItStyle.Shapes.Select(ShapeName)) + "…");
+            MakeItNotify();
             var files = await export(run.ClipId, MakeItStyle.Shapes, CancellationToken.None);
             var post = MakeItPost(run);
             foreach (var file in files)

@@ -100,6 +100,30 @@ import VoxClipCore
 /// … gets keyboard focus by default"): always when a project opens or imports, and when
 /// the selection leaves Home unless the user is moving through the sidebar's rows. Its
 /// view arrives in the window a pass or two after this one, or once transcription ends.
+@MainActor struct WorkspaceChatRegion: View {
+    let model: EditorModel
+    let shell: WorkspaceShell
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ConnectorConfirmationView(confirmation: model.sendConfirmation, model: model)
+            HarnessReview(model: model, shell: shell)
+            if shell.layout.chatVisible {
+                let chat = model.agentChat
+                AgentChatView(chat: chat, shell: shell)
+                    .modifier(EditorPaneFocus(model: model, pane: .chat, focusNative: {
+                        guard chat.disabledReason == nil else { return false }
+                        shell.focusChat(for: model, includeSelection: false)
+                        return true
+                    }))
+            } else {
+                Button("Show Chat") { shell.focusChat(for: model, includeSelection: false) }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+}
+
 @MainActor struct TranscriptFocusOnShow: NSViewRepresentable {
     let model: EditorModel
     func makeNSView(context: Context) -> FocusView { FocusView(model: model) }
@@ -110,9 +134,8 @@ import VoxClipCore
         required init?(coder: NSCoder) { nil }
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard let window, let model, model.wantsTranscriptFocus || !(window.firstResponder is NSTableView) else { return }
+            guard window != nil, let model, !model.findVisible, model.wantsTranscriptFocus else { return }
             // An untranscribed take keeps asking until its transcript arrives.
-            model.wantsTranscriptFocus = true
             Task { @MainActor [weak self] in
                 for _ in 0..<40 {
                     guard let window = self?.window, let model = self?.model, model.wantsTranscriptFocus else { return }
@@ -178,8 +201,6 @@ import VoxClipCore
                     }
                 }.font(VCType.small.font()).padding(.horizontal, 12).padding(.vertical, 4)
             }
-            ConnectorConfirmationView(confirmation: model.sendConfirmation, model: model)
-            HarnessReview(model: model, shell: shell)
             if model.document.demo {
                 Label { Text("Demo project with no video. ").fontWeight(.semibold) + Text("Changes aren't saved to the fixture.") } icon: { Image(systemName: "info.circle") }
                     .font(.system(size: 13)).foregroundStyle(DesignValues.color("text.primary"))
@@ -198,16 +219,7 @@ import VoxClipCore
                 }.padding(.horizontal, 20).padding(.vertical, 12)
                 .onAppear { findFocused = true }
             }
-            if let notice = shell.notice { InlineNotice(text: notice) }
-            if let notice = model.projectSaveNotice { InlineNotice(text: notice) }
-            if let error = model.error, !error.isEmpty { InlineNotice(text: error) }
-            // A preview failure over the player shows on the stage, with Reload Preview (design.md §5.4.4 g).
-            if let error = model.previewError, !error.isEmpty, model.stagePreviewError == nil { InlineNotice(text: error) }
             VoiceRewriteToast(model: model)
-            MediaRelinkBanner(model: model)
-            if !model.document.demo, model.mediaMissing {
-                Button("Locate…") { model.locateMedia() }
-            }
             if model.transcription.isVisible {
                 if model.transcribed { InlineTranscriptionView(transcription: model.transcription) }
                 else { ScrollView { InlineTranscriptionView(transcription: model.transcription) } }

@@ -38,6 +38,11 @@ public sealed partial class TimelineView : UserControl
     private TimelineWindow rendered = new(0, 1);
     private readonly Canvas handles = new();
     private readonly Grid track = new() { VerticalAlignment = VerticalAlignment.Top };
+    private readonly ScrollViewer laneScroll = new()
+    {
+        HorizontalScrollMode = ScrollMode.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        VerticalScrollMode = ScrollMode.Enabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, IsTabStop = false
+    };
     private readonly TimelineRangeControl slider = new("Playhead") { Height = TrackHeight, Margin = new Thickness(0, TrackTop, 0, 0), VerticalAlignment = VerticalAlignment.Top };
     private readonly TimelineRangeControl startHandle = new("Clip start") { Width = 32, Height = 32, Visibility = Visibility.Collapsed };
     private readonly TimelineRangeControl endHandle = new("Clip end") { Width = 32, Height = 32, Visibility = Visibility.Collapsed };
@@ -180,6 +185,8 @@ public sealed partial class TimelineView : UserControl
     private string shownSourceElapsed = "";
     private string shownSourceFrames = "";
     public double PreferredPanelHeight => TimelineLayout.ToolbarHeight + metrics.Height + itemBarHeight + RecordingOverviewHeight;
+    internal double MinimumLaneViewportHeight => metrics.MinimumViewportHeight;
+    internal double MinimumPanelHeight => TimelineLayout.ToolbarHeight + MinimumLaneViewportHeight + itemBarHeight;
     private double RecordingOverviewHeight => (story?.RecordingOverview.Count ?? 0) * 18;
     private double SourceDuration => model?.ProjectClockDuration ?? 1;
     public event EventHandler<double>? PreferredPanelHeightChanged;
@@ -286,10 +293,14 @@ public sealed partial class TimelineView : UserControl
         Grid.SetColumn(tools, 3); toolbar.Children.Add(tools);
         layout.Children.Add(toolbar);
         var body = new Grid();
+        body.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        body.RowDefinitions.Add(new() { Height = GridLength.Auto });
         body.ColumnDefinitions.Add(new() { Width = new(TimelineLayout.HeaderWidth) }); body.ColumnDefinitions.Add(new());
         body.Children.Add(headers);
         Grid.SetColumn(track, 1); body.Children.Add(track);
-        Grid.SetRow(body, 1); layout.Children.Add(body);
+        Grid.SetRow(recordingOverview, 1); Grid.SetColumnSpan(recordingOverview, 2); body.Children.Add(recordingOverview);
+        laneScroll.Content = body;
+        Grid.SetRow(laneScroll, 1); layout.Children.Add(laneScroll);
         laneDrawing.RenderTransform = laneTransform;
         audioDrawing.RenderTransform = audioTransform; videoDrawing.RenderTransform = videoTransform;
         foreach (var path in mediaPaths.Take(8)) audioDrawing.Children.Add(path);
@@ -317,8 +328,6 @@ public sealed partial class TimelineView : UserControl
         track.Children.Add(canvas); track.Children.Add(slider); track.Children.Add(overview); track.Children.Add(scrollRange); track.Children.Add(handles); track.Children.Add(stateMessage);
         handles.Children.Add(startHandle); handles.Children.Add(endHandle);
         InitializeItemEditing(layout);
-        Grid.SetRow(recordingOverview, layout.RowDefinitions.Count - 1);
-        layout.Children.Add(recordingOverview);
         Content = layout;
         for (var index = 0; index < headerNames.Length; index++)
         {
@@ -943,7 +952,7 @@ public sealed partial class TimelineView : UserControl
     {
         var height = PreferredPanelHeight;
         if (height == preferredHeight) return;
-        MinHeight = preferredHeight = height;
+        preferredHeight = height;
         PreferredPanelHeightChanged?.Invoke(this, height);
     }
     private TimelineMediaGeometry<PathGeometry> MediaGeometry(TimelineMediaTile tile)
@@ -1279,6 +1288,7 @@ public sealed partial class TimelineView : UserControl
             ChangeWindow(TimelineLayout.Zoom(view, AxisDuration, Math.Pow(1.2, delta / 120.0), Math.Clamp(point.Position.X / Math.Max(1, track.ActualWidth), 0, 1)));
         else
         {
+            if (laneScroll.ScrollableHeight > 0 && !point.Properties.IsHorizontalMouseWheel && !InputState.Down(VirtualKey.Shift)) return;
             var offset = -delta / 120.0 * view.Duration * .1;
             ChangeWindow(new(view.Start + offset, view.End + offset));
         }

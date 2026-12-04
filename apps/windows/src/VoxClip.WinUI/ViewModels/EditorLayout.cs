@@ -6,6 +6,25 @@ namespace VoxClip.App.ViewModels;
 /// Sizes come in from the page's tokens.</summary>
 public static class EditorLayout
 {
+    internal static (double ProjectsWidth, bool ProjectsRail, bool PanelMenu) WorkspaceLayout(double windowWidth) =>
+        (windowWidth < 1200 ? 48 : 224, windowWidth < 1200, windowWidth < 1040);
+
+    internal static double WorkspaceStageWidth(double pageWidth, double chatMinimum, double splitterWidth, double stageMinimum, double preferredWidth) =>
+        Math.Min(preferredWidth, Math.Max(stageMinimum, pageWidth - chatMinimum - splitterWidth));
+
+    internal static (double TimelineHeight, double ViewerHeight) WorkspaceStageHeights(double innerWidth, double availableHeight,
+        double chromeHeight, double preferredTimelineHeight, double minimumTimelineHeight, bool timelineMaximized = false)
+    {
+        const double panelBodyMinimum = 160;
+        const double viewerMinimum = 120;
+        var spaceAfterPanel = Math.Max(0, availableHeight - chromeHeight - panelBodyMinimum);
+        var preferredViewerHeight = Viewer(innerWidth).Height;
+        var reservedViewerHeight = timelineMaximized ? 0 : Math.Min(preferredViewerHeight, viewerMinimum);
+        var timelineBudget = Math.Min(spaceAfterPanel, Math.Max(minimumTimelineHeight, spaceAfterPanel - reservedViewerHeight));
+        var timelineHeight = Math.Min(preferredTimelineHeight, timelineBudget);
+        return (timelineHeight, Math.Min(preferredViewerHeight, spaceAfterPanel - timelineHeight));
+    }
+
     internal static (bool Overlay, bool Compact, double Width) ChatLayout(double windowWidth) =>
         (windowWidth < 1200, windowWidth < 1040, windowWidth < 1200 ? 360 : 380);
 

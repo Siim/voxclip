@@ -57,7 +57,7 @@ extension EditorModel {
     }
     var llmRuns: ProjectLlmRuns { app.projectLlmRuns(project.id) }
     var capabilities: EditorCapabilities {
-        EditorCapabilities(writable: !document.isVersion && !isLeaving, media: mediaUsable,
+        EditorCapabilities(writable: !document.isVersion && !isLeaving && !projectSwitchLocked, media: mediaUsable,
             transcript: editingAvailable, exporting: exporting, aiBusy: llmRuns.isBusy)
     }
 }

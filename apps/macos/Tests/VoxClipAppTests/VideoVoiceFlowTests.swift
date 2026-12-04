@@ -225,6 +225,48 @@ private struct VideoVoiceKeys: KeyProvider {
         #expect(VoiceLabSession.videoVoiceQuestion == "Make a matching voice from this video? Your takes will sound like this recording. The previous video's voice is removed.")
     }
 
+    @Test func projectSwitchWaitsForVideoVoiceToBeSavedAndChosen() async throws {
+        let harness = try await harness(); defer { try? FileManager.default.removeItem(at: harness.root) }
+        let video = try Self.video(harness.root, seconds: 40, hertz: 110, name: "match")
+        harness.app.settings.values["voiceLab.betaNoticeAccepted"] = .bool(true)
+        harness.app.settings.values["voiceLab.providerConsent.elevenlabs"] = .bool(true)
+        harness.app.voiceLabSession = harness.session
+        let shell = WorkspaceShell(app: harness.app)
+        await shell.attachForTesting(VoxClipDocument(project: video.project, demo: true), selection: .fullTake, preview: DemoPreviewEngine())
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        editor.mediaResolved = true; editor.refresh()
+        let rewrite = RewriteSession(editor: editor, scope: .fullTake, envelope: nil, connector: nil)
+        editor.rewrite = rewrite
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [VideoVoiceHTTP.self]
+        let client = ElevenLabsVoiceLab(keys: VideoVoiceKeys(), session: URLSession(configuration: configuration))
+        rewrite.configureGeneration(client: client, store: harness.store,
+                                    speaker: VoiceSpeakerCheck(embedder: VideoPitchEmbedder(), calibratedThreshold: 0.45, language: "en"))
+        try #require(rewrite.current)
+        let missing = harness.root.appendingPathComponent("Other.voxclip")
+        let busy = "Wait for the matching voice to finish saving before leaving this project."
+        let generation = try #require(rewrite.generation)
+        generation.discoverForTests = { [weak shell] _ in
+            let shell = try #require(shell)
+            #expect(await shell.openProject(at: missing) == false)
+            #expect(shell.notice == busy)
+            return ([], try await harness.store.records())
+        }
+
+        rewrite.matchThisVideo()
+        #expect(await shell.openProject(at: missing) == false)
+        #expect(shell.notice == busy)
+        #expect(shell.editor === editor)
+
+        await rewrite.takesTask?.value
+        let key = video.project.media.source.contentKey
+        let voice = try #require(harness.session.perVideoBook.video(key)?.recordId)
+        #expect(rewrite.generation?.selectedVoiceID == voice)
+        #expect(await shell.openProject(at: missing) == false)
+        #expect(shell.notice != busy)
+    }
+
     @Test func eachVideoGetsItsOwnVoiceAndThePreviousOneIsRemovedThroughTheDeletion() async throws {
         let h = try await harness(); defer { try? FileManager.default.removeItem(at: h.root) }
         let car = try Self.video(h.root, seconds: 40, hertz: 110, name: "car", hum: true)

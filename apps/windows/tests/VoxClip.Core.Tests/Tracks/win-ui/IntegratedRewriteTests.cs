@@ -251,6 +251,48 @@ public sealed class IntegratedRewriteTests
     }
 
     [Fact]
+    public async Task RetryAfterCancelOnlyBuysTheUnfinishedPhraseAndEnablesUseAll()
+    {
+        await using var test = new Harness(scope: "clip", scriptedProposal: true, extraPhrase: true);
+        var session = test.Session;
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session), session.Problem);
+        await test.PrepareAsync();
+        Assert.Equal(3, Assert.IsType<VoiceLabTakeRunParts>(session.PreparedBatch).Windows.Count);
+        var runners = test.Runners.TakeLast(3).ToArray();
+        var thirdStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        runners[2].BeforeTransport = async token =>
+        {
+            thirdStarted.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+        };
+
+        Task Generate() => session.GenerateWindowsAsync((_, _, current, _) => Task.FromResult(current()), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+
+        var batch = Generate();
+        await thirdStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var completed = session.GenerationWindows.Take(2).ToArray();
+        var keptSelections = completed.Select(window => window.SelectedTakeId).ToArray();
+        var paidBeforeCancel = runners.Select(runner => runner.PaidRequests).ToArray();
+        var readyBeforeCancel = completed.All(window => window.ReadyToAccept);
+        await session.CancelWindowsAsync();
+        await batch.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        Assert.Equal(new[] { 1, 1, 0 }, paidBeforeCancel);
+        Assert.True(readyBeforeCancel);
+        var readyAfterCancel = completed.All(window => window.ReadyToAccept);
+
+        runners[2].BeforeTransport = null;
+        await test.PrepareAsync();
+        Assert.Single(Assert.IsType<VoiceLabTakeRunParts>(session.PreparedBatch).Windows);
+        await Generate();
+
+        Assert.Equal(new[] { 1, 1, 1 }, runners.Select(runner => runner.PaidRequests));
+        Assert.Equal(keptSelections, completed.Select(window => window.SelectedTakeId));
+        Assert.Multiple(
+            () => Assert.True(readyAfterCancel),
+            () => Assert.True(session.CanAcceptAll, session.AcceptanceBlocker));
+    }
+
+    [Fact]
     public async Task PartialUseClosesAndBringsBackOnlyTheRemainingPaidPhrase()
     {
         await using var test = new Harness(scriptedProposal: true);

@@ -165,34 +165,24 @@ public sealed class RewriteAutoFixTests
         await session.GenerateWindowsAsync((_, _, _, _) => Task.FromResult(true), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
         await SettleAsync(session);
         var paidTakeIds = session.GenerationWindows.Select(window => Assert.Single(window.Rows).Id).ToArray();
-        var originalPrice = batch.Windows.Select(window => window.Input.Text).ToArray();
-        string[] PricedPhrases() => session.PreparedBatch?.Windows.Select(window => window.Input.Text).ToArray() ?? [];
         Assert.True(session.KeepOriginal(1));
-        var priceAfterOmission = PricedPhrases();
+        Assert.False(session.HasPhrasesToPrice);
         Assert.True(session.UndoKeepOriginal(1));
-        var priceAfterRestore = PricedPhrases();
+        Assert.False(session.HasPhrasesToPrice);
         Assert.True(session.KeepOriginal(1));
 
         Assert.True(session.Editor.Apply(new EditOperation.Correct("w15", "corrected")));
         Assert.True(session.VoiceSpendCurrent);
         Assert.True(session.GenerationIsCurrent);
 
-        var priceTitle = session.GetPriceTitle;
         var previousPrepares = runners.Select(runner => runner.Prepares).ToArray();
-        await session.DiscoverWindowsAsync();
-        var pricePrepares = runners.Select((runner, index) => runner.Prepares - previousPrepares[index]).ToArray();
-        var retry = Assert.IsType<VoiceLabTakeRunParts>(session.PreparedBatch);
-        session.MarkBatchEstimateShown(retry);
         var previousSends = runners.Select(runner => runner.Sends).ToArray();
+        await session.DiscoverWindowsAsync();
+        Assert.Null(session.PreparedBatch);
         await session.GenerateWindowsAsync((_, _, _, _) => Task.FromResult(true), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
         await SettleAsync(session);
-        Assert.Multiple(
-            () => Assert.Equal([originalPrice[0]], priceAfterOmission),
-            () => Assert.Equal(originalPrice, priceAfterRestore),
-            () => Assert.Equal("Get Price · 1 phrase", priceTitle),
-            () => Assert.Equal([1, 0], pricePrepares),
-            () => Assert.Equal([originalPrice[0]], retry.Windows.Select(window => window.Input.Text)),
-            () => Assert.Equal([1, 0], runners.Select((runner, index) => runner.Sends - previousSends[index])));
+        Assert.Equal(previousPrepares, runners.Select(runner => runner.Prepares));
+        Assert.Equal(previousSends, runners.Select(runner => runner.Sends));
 
         Assert.True(session.UndoKeepOriginal(1));
         Assert.True(session.TakeWindowsMoved);

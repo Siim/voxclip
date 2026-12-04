@@ -405,6 +405,31 @@ public sealed class MakeItPostableTests
     }
 
     [Fact]
+    public async Task AutomaticRewriteCountsEachAcceptedRequestEvenWhenCancelled()
+    {
+        var editor = Editor(suggested: true, score: 9);
+        var budget = new MakeItBudget(1m);
+        decimal? remainingWhileRunning = null;
+        var stub = new Stub { VoiceReady = true, Voice = request =>
+        {
+            request.PurchaseSaved?.Invoke(null, 0.02m);
+            request.PurchaseSaved?.Invoke(null, 0.03m);
+            request.PurchaseSaved?.Invoke("saved-take", 0m);
+            remainingWhileRunning = budget.Remaining;
+            throw new OperationCanceledException();
+        } };
+        stub.Series = _ => new([Plan() with { Rewrites = [new(20, 21, "much clearer", "a stumble")] }], [], []);
+        editor.MakeIt.Services = stub.Services();
+
+        Assert.True(editor.MakeTopPostable(1, budget));
+        await editor.MakeIt.WaitForSeriesAsync();
+
+        Assert.Equal(0m, remainingWhileRunning);
+        Assert.Equal(0.95m, budget.Remaining);
+        Assert.Equal("saved-take", editor.MakeIt.Run("c1")?.PurchasedAssetId);
+    }
+
+    [Fact]
     public async Task ChatPostableRecordsNothingWhenTheProviderChargedNothing()
     {
         var editor = Editor();
@@ -419,10 +444,9 @@ public sealed class MakeItPostableTests
         Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
         var video = new MakeItBudget(0.05m);
         video.Charge(0.02m);
-        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (video.Remaining, video.Cap));
-
-        Assert.False(await chat.PurchaseOfferAsync(offer, 0.03m, token => editor.BuyMakeItPostableAsync("c1", 0.03m, token),
-            TestContext.Current.CancellationToken, video.Charge));
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => video);
+        Assert.False(await editor.PurchaseMakeItPostableAsync(offer, 0.03m, chat,
+            TestContext.Current.CancellationToken));
 
         Assert.Equal(0.03m, video.Remaining);
         Assert.Equal(0m, AgentOffers.Spent(editor.Project));
@@ -446,16 +470,21 @@ public sealed class MakeItPostableTests
         Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
         var video = new MakeItBudget(0.05m);
         video.Charge(0.02m);
-        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (video.Remaining, video.Cap));
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => video);
 
-        Assert.True(await chat.PurchaseOfferAsync(offer, 0.03m, token => editor.BuyMakeItPostableAsync("c1", 0.03m, token),
-            TestContext.Current.CancellationToken, video.Charge));
+        var leave = new ProjectLeaveBoundary(editor);
+        var heldAtUpdate = new List<bool>();
+        chat.Changed += (_, _) => heldAtUpdate.Add(leave.HasBusyWork);
+        Assert.True(await editor.PurchaseMakeItPostableAsync(offer, 0.03m, chat,
+            TestContext.Current.CancellationToken));
 
         Assert.Equal([0.03m, 0.01m], stub.Voiced.Select(request => request.Budget).ToArray());
         Assert.Equal(0.01m, video.Remaining);
         Assert.Null(video.Needed);
         Assert.Equal(0.02m, AgentOffers.Spent(editor.Project));
         Assert.Equal("stored-take", Assert.Single(Assert.Single(editor.Project.AgentThread!.Turns).Offers).AssetId);
+        Assert.NotEmpty(heldAtUpdate);
+        Assert.All(heldAtUpdate, held => Assert.True(held));
     }
 
     [Fact]
@@ -521,6 +550,31 @@ public sealed class MakeItPostableTests
         editor.Undo();
         Assert.False(editor.CanUndo);
         Assert.Single(editor.SuggestedClips);
+    }
+
+    [Fact]
+    public async Task ProjectSwitchWaitsThroughPlanningAndVoiceApplication()
+    {
+        var editor = Editor();
+        var leave = new ProjectLeaveBoundary(editor);
+        var stub = new Stub { Gate = new(), VoiceReady = true };
+        var duringVoice = false;
+        stub.Voice = _ =>
+        {
+            duringVoice = leave.HasBusyWork;
+            return new(new MakeItRewriteResult.NeedsYou("fixture"));
+        };
+        editor.MakeIt.Services = stub.Services();
+
+        Assert.True(editor.MakeItPostable("c1"));
+        var refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+        leave.Resume();
+        stub.Gate.SetResult();
+        await editor.MakeIt.Run("c1")!.Task!;
+
+        Assert.IsType<ProjectLeaveHeldException>(refused);
+        Assert.True(duringVoice);
+        await leave.BeginAsync(() => Task.CompletedTask);
     }
 
     [Fact]
@@ -826,6 +880,24 @@ public sealed class MakeItPostableTests
     }
 
     [Fact]
+    public void ASeriesSetupFailureDoesNotHoldTheProjectOpen()
+    {
+        var fixture = RewriteAutoFixTests.Editor().Project;
+        var suggestion = new AiClip("One thought", "", 9, "w20", "w29");
+        var project = fixture with
+        {
+            Ai = new([Result([suggestion])]),
+            Edits = fixture.Edits with { Clips = [new("s1", "w20", "w29", null, ClipOrigin.Ai, "r1", 0, false)] },
+        };
+        var editor = new EditorViewModel(project);
+        var setupError = new InvalidOperationException("Can't read voice availability.");
+        editor.MakeIt.Services = new Stub().Services() with { VoiceAvailable = () => throw setupError };
+
+        Assert.Same(setupError, Record.Exception(() => editor.MakeTopPostable(1)));
+        Assert.False(editor.HasProjectWorkInFlight);
+    }
+
+    [Fact]
     public async Task MakeTopThreeIsOneClipsRequestAndOneStepPerClip()
     {
         var editor = RewriteAutoFixTests.Editor();
@@ -842,6 +914,7 @@ public sealed class MakeItPostableTests
         Assert.Equal(["s1", "s2", "s0", "s3"], editor.RankedSuggestions.Select(clip => clip.Id).ToArray());
         var stub = new Stub
         {
+            Gate = new(),
             Series = request => new(((ClipAutopilotMode.Clips)request.Mode).Spans.Select(range => Plan(range.Start, range.End) with { Rewrites = [], Cuts = [new(range.Start + 1, range.Start + 1, ClipAutopilotCutKind.Filler, "um")], Corrections = [], Zooms = [], Questions = [] }).ToArray(), [], [])
         };
         var services = stub.Services();
@@ -870,7 +943,12 @@ public sealed class MakeItPostableTests
         };
         Assert.True(editor.CanMakeTopPostable);
         Assert.True(editor.MakeTopPostable());
+        var leave = new ProjectLeaveBoundary(editor);
+        var refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+        leave.Resume();
+        stub.Gate.SetResult();
         await editor.MakeIt.WaitForSeriesAsync();
+        Assert.IsType<ProjectLeaveHeldException>(refused);
         var request = Assert.Single(stub.Requests);
         Assert.Equal([new WordSpan(20, 29), new WordSpan(40, 49), new WordSpan(0, 9)], ((ClipAutopilotMode.Clips)request.Mode).Spans);
         Assert.Equal(["s1", "s2", "s0"], editor.MakeIt.Series);
@@ -923,13 +1001,22 @@ public sealed class MakeItPostableTests
             };
             if (scenario == "free") piano = new("piano", MusicSource.Library, "Calm piano", MusicLicense.Cc0, "mp3")
             { SourceUrl = "https://example.com/piano" };
-            var drums = piano with { Id = "drums", Title = "Light drums" };
+            var drums = piano with { Id = "drums", Title = "Light drums", Prompt = "Instrumental drums" };
             var fetched = new List<string>();
+            Task<byte[]> Fetch(MusicCandidate candidate)
+            {
+                fetched.Add(candidate.Id);
+                return Task.FromResult<byte[]>([1, 2, (byte)fetched.Count]);
+            }
             editor.Music.Services = new(
                 (brief, _, _) => Task.FromResult(new MusicSuggestionResult([brief.Mood.Contains("drums", StringComparison.OrdinalIgnoreCase) ? drums : piano], new Dictionary<MusicSource, string>())),
-                (candidate, _) => { fetched.Add(candidate.Id); return Task.FromResult<byte[]>([1, 2, (byte)fetched.Count]); },
+                (candidate, _) => Fetch(candidate),
                 () => null, (path, _) => Path.GetFileName(path).StartsWith("music-unreadable-", StringComparison.Ordinal)
-                    ? Task.FromException<double>(new InvalidDataException("Invalid audio")) : Task.FromResult(0.15), data.FullName);
+                    ? Task.FromException<double>(new InvalidDataException("Invalid audio")) : Task.FromResult(0.15), data.FullName)
+            {
+                Quote = candidate => new(Guid.NewGuid(), candidate.Prompt!, 10, candidate.Estimate!, DateTimeOffset.UnixEpoch),
+                Compose = (quote, accepted, _) => { accepted(); return Fetch(quote.Prompt == drums.Prompt ? drums : piano); }
+            };
             ProjectMusic? saved = null;
             if (scenario is "saved" or "missing" or "deleted" or "legacy")
             {
@@ -1083,6 +1170,89 @@ public sealed class MakeItPostableTests
         finally { data.Delete(true); }
     }
 
+    [Theory]
+    [InlineData("success")]
+    [InlineData("failure")]
+    [InlineData("cancel")]
+    [InlineData("acceptedInvalid")]
+    public async Task AutomaticMusicHoldsTheVideoCap(string outcome)
+    {
+        var editor = Editor(suggested: true, score: 9);
+        var budget = new MakeItBudget(1m);
+        var data = Directory.CreateTempSubdirectory("voxclip-music-cap-");
+        try
+        {
+            var candidate = new MusicCandidate("piano", MusicSource.Generated, "Calm piano", MusicLicense.Generated, "mp3")
+            {
+                Prompt = "Instrumental piano", Estimate = new("elevenlabs", "musicCompose", 10, "second", 0.60m, null, "catalog")
+            };
+            decimal? chatRemaining = null;
+            bool? chatCouldBuy = null;
+            editor.Music.Services = new(
+                (_, _, _) => Task.FromResult(new MusicSuggestionResult([candidate], new Dictionary<MusicSource, string>())),
+                (_, _) =>
+                {
+                    chatRemaining = budget.Remaining;
+                    using var chat = budget.ReservePurchase(0.60m);
+                    chatCouldBuy = chat is not null;
+                    return outcome switch
+                    {
+                        "failure" => Task.FromException<byte[]>(new IOException("Provider failed")),
+                        "cancel" => Task.FromCanceled<byte[]>(new CancellationToken(true)),
+                        "acceptedInvalid" => Task.FromResult(Array.Empty<byte>()),
+                        _ => Task.FromResult<byte[]>([1, 2, 3])
+                    };
+                }, () => null, (_, _) => Task.FromResult(0.15), data.FullName)
+            {
+                Quote = _ => new(Guid.NewGuid(), candidate.Prompt!, 10, candidate.Estimate!, DateTimeOffset.UnixEpoch),
+                Compose = (_, accepted, _) =>
+                {
+                    chatRemaining = budget.Remaining;
+                    using var chat = budget.ReservePurchase(0.60m);
+                    chatCouldBuy = chat is not null;
+                    if (outcome is "success" or "acceptedInvalid") accepted();
+                    return outcome switch
+                    {
+                        "failure" => Task.FromException<byte[]>(new IOException("Provider failed")),
+                        "cancel" => Task.FromCanceled<byte[]>(new CancellationToken(true)),
+                        "acceptedInvalid" => Task.FromResult(Array.Empty<byte>()),
+                        _ => Task.FromResult<byte[]>([1, 2, 3])
+                    };
+                }
+            };
+            editor.MakeIt.Services = new Stub { Series = _ => new([Plan() with { Rewrites = [] }], [], []) }.Services();
+            Assert.True(editor.MakeTopPostable(1, budget));
+            await editor.MakeIt.WaitForSeriesAsync();
+            Assert.Equal(0.40m, chatRemaining);
+            Assert.False(chatCouldBuy);
+            Assert.Equal(outcome is "success" or "acceptedInvalid" ? 0.40m : 1m, budget.Remaining);
+        }
+        finally { data.Delete(true); }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReplacingAProjectKeepsLateSpendWithTheOriginal(bool claudeActive)
+    {
+        var editor = Editor();
+        var oldBudget = editor.VideoSpendBudget;
+        if (claudeActive) editor.ClaudeMode.Budget = oldBudget;
+        oldBudget.Charge(0.20m);
+        using var purchase = oldBudget.ReservePurchase(0.60m)!;
+        Assert.NotNull(purchase);
+
+        Assert.True(editor.ReplaceProject(editor.Project with { Id = Guid.NewGuid().ToString() }, "Replace project"));
+
+        Assert.Null(editor.ClaudeMode.Budget);
+        var newBudget = editor.VideoSpendBudget;
+        Assert.Equal(newBudget.Approved, newBudget.Remaining);
+        purchase.Settle(0.50m);
+        Assert.Equal(0.70m, oldBudget.Spent);
+        Assert.Equal(0m, newBudget.Spent);
+        Assert.Equal(newBudget.Approved, newBudget.Remaining);
+    }
+
     [Fact]
     public async Task ClaudeModesPoolWaitsAtTheCapForExactlyTheShortfall()
     {
@@ -1139,9 +1309,23 @@ public sealed class MakeItPostableTests
         Assert.True(editor.CopyMakeItPostText(run));
         Assert.Equal("Sleep beats coffee\n\nSleep first. #sleep", stub.Copied);
         Assert.Equal("Export · 16:9 + 9:16", editor.MakeItExportTitle);
+        var leave = new ProjectLeaveBoundary(editor);
+        Exception? refused = null;
+        var services = editor.MakeIt.Services!;
+        editor.MakeIt.Services = services with
+        {
+            Export = async (clip, shapes, ct) =>
+            {
+                var files = await services.Export!(clip, shapes, ct);
+                refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+                leave.Resume();
+                return files;
+            }
+        };
         try
         {
             Assert.True(await editor.MakeItExportAsync(run));
+            Assert.IsType<ProjectLeaveHeldException>(refused);
             var export = Assert.Single(stub.Exports);
             Assert.Equal("c1", export.Clip);
             Assert.Equal([ExportAspect.Landscape, ExportAspect.Portrait], export.Shapes);
@@ -1250,8 +1434,7 @@ public sealed class MakeItPostableTests
         foreach (var key in new[] { "ClipRow", "SuggestionRow" })
         {
             var template = window.Split($"x:Key=\"{key}\"")[1].Split("</DataTemplate>")[0];
-            Assert.Contains("Click=\"MakeItClipClicked\" Tapped=\"RowButtonTapped\"", template);
-            Assert.Contains("AutomationProperties.Name=\"{x:Bind MakeItName, Mode=OneWay}\"", template);
+            Assert.Contains("<ContentControl.ContextFlyout>", template);
             var menu = template.Split("</MenuFlyout>")[0];
             Assert.Contains("Text=\"{x:Bind MakeItName, Mode=OneWay}\" Tag=\"{x:Bind ClipId}\" Click=\"MakeItClipClicked\"", menu);
             Assert.Contains("Click=\"RewriteClipClicked\"", menu);

@@ -252,7 +252,18 @@ import Testing
         #expect(editor.canClaudeExportAll == !blocked)
         #expect(editor.claudeExportAllUnavailable == (blocked ? "Captions reach into the 9:16 bottom band." : nil))
         editor.claudeExportAll()
+        let missing = folder.appendingPathComponent("Other.voxclip")
+        let busy = "Wait for the export to finish saving, or cancel it before leaving this project."
+        if !blocked {
+            try #require(editor.claudeModeExportRunning)
+            #expect(await shell.openProject(at: missing) == false)
+            #expect(shell.notice == busy)
+        }
         await editor.exportTask?.value
+        if !blocked {
+            #expect(await shell.openProject(at: missing) == false)
+            #expect(shell.notice != busy)
+        }
         #expect(copied == (blocked ? [] : [run.postText]))
         #expect(editor.project.agentThread?.turns.first?.isPending == blocked)
         #expect(await exporter.jobs.count == (blocked ? 0 : 1))
@@ -357,7 +368,7 @@ import Testing
         #expect(editor.mediaRelinkCandidate != nil && dimmed() && refused() && editor.rewrite == nil)
         #expect(editor.statusReadOnly?.text == "Read-only until you confirm the video" && editor.exportUnavailable == "Confirm the video to export.")
         editor.runRewrite(); editor.presentExport()
-        #expect(editor.rewrite == nil && !editor.exportJob.isOpen && shell.panelJob(for: editor) == .chat)
+        #expect(editor.rewrite == nil && !editor.exportJob.isOpen && shell.panelJob(for: editor) == .transcript)
         // Use It: the editor edits again.
         await editor.confirmMediaRelink(); lay()
         #expect(editor.mediaRelinkCandidate == nil && editor.capabilities.edit && editor.mediaExportable && editor.statusReadOnly == nil)
@@ -582,7 +593,7 @@ import Testing
         await exporter.releaseFirstTarget(); await editor.exportTask?.value
         #expect(!editor.exporting && editor.exports.count == 1 && editor.statusExport.text == "Exported")
         editor.finishExportJob()
-        #expect(shell.panelJob(for: editor) == .chat && !PanelJob.available(in: editor).contains(.export))
+        #expect(shell.panelJob(for: editor) == .transcript && !PanelJob.available(in: editor).contains(.export))
     }
     /// Every Export entry opens the right panel's Export job on its own target, over an open Rewrite, which stays in
     /// the switcher: the title row's Export (File › Export… calls the same `presentExport`) on the active tab, and an
@@ -601,7 +612,7 @@ import Testing
         defer { window.contentView = nil; window.close() }
         controller.export.performClick(nil)
         #expect(shell.panelJob(for: editor) == .export && editor.exportJob.requestedIDs == ["five-1"] && shell.viewerShown)
-        #expect(PanelJob.available(in: editor) == [.chat, .captions, .music, .picture, .rewrite, .export, .demo] && window.attachedSheet == nil)
+        #expect(PanelJob.available(in: editor) == [.transcript, .captions, .music, .picture, .rewrite, .export, .demo] && window.attachedSheet == nil)
         editor.finishExportJob()
         #expect(shell.panelJob(for: editor) == .rewrite && !editor.exportJob.isOpen)
         let failed = ExportRecord(projectID: editor.project.id, targetID: "five-2", exportedAt: Date(timeIntervalSince1970: 1),
@@ -710,7 +721,7 @@ import Testing
         defer { editor.close() }
         #expect(!shell.app.bool("ui.export.shareExpanded"))
         editor.presentExport(); editor.finishExportJob()
-        #expect(!editor.exportJob.isOpen && shell.panelJob(for: editor) == .chat)
+        #expect(!editor.exportJob.isOpen && shell.panelJob(for: editor) == .transcript)
         #expect(shell.app.boolBinding("ui.export.shareExpanded").wrappedValue == false)
         shell.app.boolBinding("ui.export.shareExpanded").wrappedValue = true
         editor.presentExport(); editor.finishExportJob(); editor.presentExport()

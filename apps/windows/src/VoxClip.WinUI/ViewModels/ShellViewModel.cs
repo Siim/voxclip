@@ -5,6 +5,7 @@ using VoxClip.Core.Domain.Transcript;
 namespace VoxClip.App.ViewModels;
 
 public enum SidebarKind { Home, Separator, Project, FullTake, Clip, SuggestedHeader, Suggestion, Action, RecentHeader, Recent, Empty, Finding, Callout, NoneFound, ClipsHeader, OutlineHeader, Outline, OmittedRecordingLine }
+public enum ClipStripState { Pending, Kept, Exported, NotHoldingTogether }
 
 /// <summary>A callout under the sidebar actions (design §13): no connector, or a problem finding clips. See <see cref="ClipCallouts"/>.</summary>
 public sealed record SidebarCallout(string Title, string Message, string Action);
@@ -16,6 +17,7 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     private string detail = "";
     private string metaTime = "";
     private string metaStatus = "";
+    private ClipStripState stripState;
     private string action = "";
     private string number = "";
     private string accessibleName = "";
@@ -34,7 +36,7 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     private bool showsKeepAll;
     private bool showsCancel;
     private IReadOnlyList<string> recordingReasons = [];
-    public IReadOnlyList<string> RecordingReasons { get => recordingReasons; set => SetProperty(ref recordingReasons, value); }
+    public IReadOnlyList<string> RecordingReasons { get => recordingReasons; set { if (SetProperty(ref recordingReasons, value)) OnPropertyChanged(nameof(StripDescription)); } }
     private string cancelName = "";
     private ClipExportState exportState;
     private double? exportProgress;
@@ -49,6 +51,13 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     }
     public double? ExportProgress { get => exportProgress; set => SetProperty(ref exportProgress, value); }
     public bool IsExporting => ExportState == ClipExportState.Exporting;
+    public ClipStripState StripState
+    {
+        get => stripState;
+        set { if (SetProperty(ref stripState, value)) OnPropertyChanged(nameof(StripStatus)); }
+    }
+    public string StripStatus => StripState == ClipStripState.NotHoldingTogether ? "Not holding together" : StripState.ToString();
+    public string StripDescription => RecordingReasons.Count == 0 ? ToolTip : $"{ToolTip}\n{string.Join("\n", RecordingReasons)}";
     public string ExportDetail => ExportState is ClipExportState.ChangedSinceExport or ClipExportState.Failed ? new ExportRowState(ExportState).Label : "";
     public bool HasExportDetail => ExportDetail.Length > 0;
     public bool ShowsRetry => ExportState == ClipExportState.Failed && Edits;
@@ -136,7 +145,7 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
         OnPropertyChanged(nameof(ShowsDuration));
     }
     public string AccessibleName { get => accessibleName; set => SetProperty(ref accessibleName, value); }
-    public string ToolTip { get => toolTip; set => SetProperty(ref toolTip, value); }
+    public string ToolTip { get => toolTip; set { if (SetProperty(ref toolTip, value)) OnPropertyChanged(nameof(StripDescription)); } }
     /// <summary>The row's clip is the active clip: its badge takes the accent fill.</summary>
     public bool IsActive { get => isActive; set { if (SetProperty(ref isActive, value)) OnPropertyChanged(nameof(IsNeutral)); } }
     public bool IsNeutral => !isActive;
@@ -170,6 +179,9 @@ public sealed class ShellViewModel
     public const int RecentLimit = 12;
     private readonly Dictionary<string, SidebarRow> known = new(StringComparer.Ordinal);
     public ObservableCollection<SidebarRow> Rows { get; } = [];
+    public ObservableCollection<SidebarRow> ProjectRows { get; } = [];
+    public ObservableCollection<SidebarRow> ClipStripRows { get; } = [];
+    public ObservableCollection<SidebarRow> ClipToolRows { get; } = [];
     public SidebarRow Home => Row(SidebarKind.Home, "home");
     /// <summary>The open take's thumbnail for the Full take row; the window sets it as the frame and card arrive.</summary>
     public MediaTile? TakeMedia { get; set; }
@@ -263,6 +275,8 @@ public sealed class ShellViewModel
                 row.MetaStatus = suggestion ? " · Suggested" : "";
                 var export = suggestion ? new ExportRowState(ClipExportState.None) : editor.ExportStatus(clip.Id);
                 row.ExportState = export.State; row.ExportProgress = export.Progress;
+                row.StripState = clip.Clip.ListenThrough?.HasProblems == true ? ClipStripState.NotHoldingTogether
+                    : suggestion ? ClipStripState.Pending : export.State == ClipExportState.Exported ? ClipStripState.Exported : ClipStripState.Kept;
                 if (export.State is ClipExportState.Exported or ClipExportState.Exporting) row.MetaStatus += " · " + export.Label;
                 // Claude mode's pill while it makes the clip (design §6.7): Ready, Making…, Waiting.
                 var claude = editor.ClaudeClipStateFor(clip.Id);
@@ -425,27 +439,30 @@ public sealed class ShellViewModel
                 }
             }
         }
-        if (showingHome)
+        var recentProjects = showingHome
+            ? recent.Where(item => !item.Path.Equals(openPath, StringComparison.OrdinalIgnoreCase)).Take(RecentLimit).ToArray()
+            : recent.ToArray();
+        if (recentProjects.Length > 0)
         {
-            var others = recent.Where(item => openPath is null || !item.Path.Equals(openPath, StringComparison.OrdinalIgnoreCase)).Take(RecentLimit).ToArray();
-            if (others.Length > 0)
+            next.Add(Row(SidebarKind.Separator, "separator:recent"));
+            var header = Row(SidebarKind.RecentHeader, "recent");
+            header.Title = "Recent";
+            header.AccessibleName = "Recent";
+            next.Add(header);
+            foreach (var item in recentProjects)
             {
-                next.Add(Row(SidebarKind.Separator, "separator:recent"));
-                var header = Row(SidebarKind.RecentHeader, "recent");
-                header.Title = "Recent";
-                header.AccessibleName = "Recent";
-                next.Add(header);
-                foreach (var item in others)
-                {
-                    var row = Row(SidebarKind.Recent, "recent:" + item.Path.ToUpperInvariant(), recent: item);
-                    // The row template reads the card's title, meta and missing state directly, so they follow its lazy load.
-                    row.Title = item.Title;
-                    row.AccessibleName = item.AccessibleName;
-                    next.Add(row);
-                }
+                var row = Row(SidebarKind.Recent, "recent:" + item.Path.ToUpperInvariant(), recent: item);
+                row.Title = item.Title;
+                row.AccessibleName = item.AccessibleName;
+                next.Add(row);
             }
         }
         Reconcile(next);
+        ReconcileRows(ProjectRows, next.Where(row => row.Kind is SidebarKind.Home or SidebarKind.RecentHeader or SidebarKind.Recent
+            || showingHome && row.Kind is SidebarKind.Project or SidebarKind.FullTake).ToArray());
+        ReconcileRows(ClipStripRows, next.Where(row => row.Kind is SidebarKind.Clip or SidebarKind.Suggestion).ToArray());
+        ReconcileRows(ClipToolRows, next.Where(row => row.Kind is SidebarKind.FullTake or SidebarKind.OutlineHeader or SidebarKind.Outline or SidebarKind.OmittedRecordingLine or SidebarKind.Action
+            or SidebarKind.SuggestedHeader or SidebarKind.Empty or SidebarKind.Finding or SidebarKind.NoneFound or SidebarKind.Callout).ToArray());
     }
 
     /// <summary>"Suggested", or "Suggested (N)" with Keep all from two suggestions up (design §3.4); Keep all is disabled on
@@ -491,15 +508,21 @@ public sealed class ShellViewModel
     private void Reconcile(List<SidebarRow> next)
     {
         var wanted = next.ToHashSet();
-        for (var index = Rows.Count - 1; index >= 0; index--)
-            if (!wanted.Contains(Rows[index])) Rows.RemoveAt(index);
+        ReconcileRows(Rows, next);
+        foreach (var key in known.Keys.Where(key => !wanted.Contains(known[key])).ToArray()) known.Remove(key);
+    }
+
+    private static void ReconcileRows(ObservableCollection<SidebarRow> rows, IReadOnlyList<SidebarRow> next)
+    {
+        var wanted = next.ToHashSet();
+        for (var index = rows.Count - 1; index >= 0; index--)
+            if (!wanted.Contains(rows[index])) rows.RemoveAt(index);
         for (var index = 0; index < next.Count; index++)
         {
-            if (index < Rows.Count && ReferenceEquals(Rows[index], next[index])) continue;
-            var current = Rows.IndexOf(next[index]);
-            if (current >= 0) Rows.Move(current, index);
-            else Rows.Insert(index, next[index]);
+            if (index < rows.Count && ReferenceEquals(rows[index], next[index])) continue;
+            var current = rows.IndexOf(next[index]);
+            if (current >= 0) rows.Move(current, index);
+            else rows.Insert(index, next[index]);
         }
-        foreach (var key in known.Keys.Where(key => !wanted.Contains(known[key])).ToArray()) known.Remove(key);
     }
 }

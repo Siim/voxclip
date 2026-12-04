@@ -23,6 +23,33 @@ public sealed class TranscriptV2Tests
             proposal ?? TranscriptProposalPresentation.Empty, selectedFirst, selectedLast);
 
     [Fact]
+    public void StageStartsOnTranscriptAndCanReturnFromAnotherPanel()
+    {
+        var tabs = new RightColumnTabs();
+        Assert.Equal("Transcript", tabs.Selected);
+        Assert.True(tabs.Select("Captions"));
+        Assert.True(tabs.Select("Transcript"));
+        Assert.Equal("Transcript", tabs.Selected);
+    }
+
+    [Fact]
+    public void StageTranscriptKeepsTheEditorAndRevealsItBeforeFindTakesFocus()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var pages = Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages");
+        var page = System.Xml.Linq.XDocument.Load(Path.Combine(pages, "EditorPage.xaml"));
+        var names = System.Xml.Linq.XNamespace.Get("http://schemas.microsoft.com/winfx/2006/xaml");
+        System.Xml.Linq.XElement Find(string name) => Assert.Single(page.Descendants(), element => (string?)element.Attribute(names + "Name") == name);
+        var transcript = Find("TranscriptPane");
+        Assert.Contains(Find("RightPane"), transcript.Ancestors());
+        Assert.Contains(transcript, Find("Transcript").Ancestors());
+        Assert.Contains(transcript, Find("FindBar").Ancestors());
+        var source = File.ReadAllText(Path.Combine(pages, "EditorPage.xaml.cs"));
+        var find = source[source.IndexOf("private void FindClicked", StringComparison.Ordinal)..source.IndexOf("private void CloseFindClicked", StringComparison.Ordinal)];
+        Assert.Matches(@"RevealTranscript\(\);[\s\S]+SearchText\.Focus", find);
+    }
+
+    [Fact]
     public void StoryTranscriptMarksPartsInSourceOrderUsingTheirPlayOrderNumbers()
     {
         var model = ClipSemanticsTests.Story();

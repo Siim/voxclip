@@ -142,12 +142,16 @@ extension EditorModel {
             run.wholeClipOffer = request
             return WholeClipStep(offer: makeItWholeClipOfferRow(price: price, reason: quote.reason))
         case .revoice:
+            let allowance = run.remaining
+            guard let spend = run.reserveSpend(allowance ?? 0) else { return nil }
+            defer { spend.release() }
             run.line("Revoicing the whole clip…")
-            let outcome = await services.revoiceWholeClip(request, self)
+            let approved = WholeClipAutoRequest(clipID: request.clipID, range: request.range, rewrites: request.rewrites, budget: allowance)
+            let outcome = await services.revoiceWholeClip(approved, self)
             if case .revoiced(let record, let spent) = outcome, spent > 0 {
                 run.paidWholeClips[passage] = MakeItPaidWholeClip(inputs: inputs, record: record, spent: spent)
             }
-            return WholeClipStep(row: makeItWholeClipRow(outcome, request: request, run: run, reason: quote.reason), revoiced: outcome.isRevoiced,
+            return WholeClipStep(row: makeItWholeClipRow(outcome, request: request, run: run, reason: quote.reason, spend: spend), revoiced: outcome.isRevoiced,
                                  holdsPaidWork: outcome.holdsPaidWork, patchFollows: outcome.patches)
         }
     }
@@ -171,11 +175,15 @@ extension EditorModel {
                          change: .wholeClip, actionTitle: title)
     }
 
-    private func makeItWholeClipRow(_ outcome: WholeClipAutoOutcome, request: WholeClipAutoRequest, run: MakeItRun, reason: WholeClipRevoice.Reason?) -> MakeItRow {
+    private func makeItWholeClipRow(_ outcome: WholeClipAutoOutcome, request: WholeClipAutoRequest, run: MakeItRun,
+                                    reason: WholeClipRevoice.Reason?, spend: MakeItRun.Spend? = nil) -> MakeItRow {
+        func charge(_ amount: Decimal) {
+            if let spend { spend.settle(amount) } else { run.charge(amount) }
+            run.voiceSpent += amount
+        }
         switch outcome {
         case .revoiced(let record, let spent):
-            run.charge(spent)
-            run.voiceSpent += spent
+            charge(spent)
             run.inverses["wholeClip"] = .wholeClip(record)
             let model = WholeClipRevoice.Lipsync(rawValue: record.lipsyncModel)?.name ?? "lip sync"
             return MakeItRow(id: "wholeClip", text: "Revoiced the whole clip in your voice, lip synced",
@@ -184,23 +192,20 @@ extension EditorModel {
                              play: nil, undoable: true)
         case .submissionUnconfirmed(let line, let spent):
             // The per-video budget cannot authorize more work while the charge for this job is unknown.
-            run.charge(spent); run.voiceSpent += spent; run.cancelled = true
+            charge(spent); run.cancelled = true
             return MakeItRow(id: "wholeClip", kind: .note, text: "Stopped to check the lip-sync charge", detail: line)
         case .failed(let line, let spent):
-            run.charge(spent)
-            run.voiceSpent += spent
+            charge(spent)
             return MakeItRow(id: "wholeClip", kind: .note, text: "Voiced only the changed phrases: the whole clip didn't finish", detail: line)
         case .needsYou(let line, let spent):
             // Its paid voice (and any lip sync) stays in Rewrite; Change shows it there, and nothing is voiced on top.
-            run.charge(spent)
-            run.voiceSpent += spent
+            charge(spent)
             let log = app.log
             Task { await log.write(LogEntry(level: .info, category: "voice-lab", message: "make-it whole clip kept in rewrite for the creator")) }
             return MakeItRow(id: "wholeClip", kind: .note, text: "Finish the whole clip in Rewrite: its paid voice is kept", detail: line,
                              change: .phrase(request.range), actionTitle: "Show in Rewrite")
         case .patchInstead(let line, let spent):
-            run.charge(spent)
-            run.voiceSpent += spent
+            charge(spent)
             let log = app.log
             Task { await log.write(LogEntry(level: .info, category: "voice-lab", message: "make-it whole clip fell back to the changed phrases")) }
             return MakeItRow(id: "wholeClip", kind: .note, text: "Voiced only the changed phrases: the whole clip couldn't be revoiced here", detail: line)

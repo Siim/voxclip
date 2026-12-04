@@ -18,6 +18,14 @@ namespace VoxClip.Ui.Tests;
 public sealed class TimelineTests
 {
     [Fact]
+    public void TimelineCanShrinkToItsLaneScrollViewport()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var control = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Controls/TimelineView.cs"));
+        Assert.DoesNotContain("MinHeight = preferredHeight", control);
+    }
+
+    [Fact]
     public void CanSeekAndPreviewACutInTheSecondRecording()
     {
         var model = ClipSemanticsTests.RecordingOpening();

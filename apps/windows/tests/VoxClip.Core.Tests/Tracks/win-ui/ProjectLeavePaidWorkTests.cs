@@ -20,6 +20,20 @@ public sealed class ProjectLeavePaidWorkTests
     }
 
     [Fact]
+    public async Task ALeaveOverAnActiveProjectAiRequestNeverStarts()
+    {
+        var editor = new EditorViewModel(Fixture());
+        var boundary = new ProjectLeaveBoundary(editor);
+        using (Assert.IsAssignableFrom<IDisposable>(editor.LlmRuns.TryAcquire()))
+        {
+            await Assert.ThrowsAsync<ProjectLeaveHeldException>(() => boundary.BeginAsync(() => Task.CompletedTask));
+            Assert.False(editor.IsLeaving);
+        }
+        await boundary.BeginAsync(() => Task.CompletedTask);
+        Assert.True(editor.IsLeaving);
+    }
+
+    [Fact]
     public async Task ALeaveOverPaidTakesNeverStarts()
     {
         var model = new EditorViewModel(Fixture());

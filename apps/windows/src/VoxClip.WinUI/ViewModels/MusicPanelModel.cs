@@ -20,7 +20,7 @@ public interface IMusicAudition
 
 /// <summary>What the Music section asks of the outside world; tests pass stubs, the page builds them from its own services.</summary>
 /// <param name="Suggest">Claude's best three for a brief under a clip of the given rendered length.</param>
-/// <param name="Fetch">The bytes behind a library candidate (downloaded) or a generated one (composed, paid; its button is the approval).</param>
+/// <param name="Fetch">The bytes downloaded for a library candidate.</param>
 /// <param name="Folder">The user's Music folder, or null.</param>
 /// <param name="Duration">A stored file's length in seconds.</param>
 /// <param name="DataRoot">The data folder whose Music folder holds used tracks.</param>
@@ -32,7 +32,7 @@ public sealed record MusicPanelServices(
     string DataRoot)
 {
     public Func<MusicCandidate, MusicQuote?>? Quote { get; init; }
-    public Func<MusicQuote, CancellationToken, Task<byte[]>>? Compose { get; init; }
+    public Func<MusicQuote, Action, CancellationToken, Task<byte[]>>? Compose { get; init; }
 }
 
 /// <summary>What the Music section is doing.</summary>
@@ -156,9 +156,27 @@ public sealed class MusicPanelModel(EditorViewModel editor)
     /// <summary>Use: stores the track in the project's music folder and sets it under the open clip (or the full video) as one undo
     /// step. A generated candidate is made first; its priced button is the approval and a failure is never retried.</summary>
     public Task UseAsync(MusicCandidate candidate, double? gainDb = null, string? forClipId = null, ClipPlanMusicShape? timelineShape = null,
-        Action<AgentOffers.Receipt>? purchaseSaved = null, string? mood = null, double? seriesLength = null)
+        Action<decimal>? purchaseAccepted = null, string? mood = null, double? seriesLength = null, Action<string>? purchaseAsset = null)
     {
         if (editor.IsReadOnly || Services is not { } services || (Phase == MusicPanelPhase.Using && UsingId == candidate.Id)) return Task.CompletedTask;
+        var hold = editor.TryHoldProjectWork();
+        if (hold is null) return Task.CompletedTask;
+        return current = UseAndSaveAsync(hold);
+
+        async Task UseAndSaveAsync(IDisposable projectWork)
+        {
+            using (projectWork)
+            {
+                var previous = editor.Project;
+                await UseTrackAsync(candidate, services, gainDb, forClipId, timelineShape, purchaseAccepted, mood, seriesLength, purchaseAsset);
+                if (!ReferenceEquals(previous, editor.Project)) await editor.SaveProjectWorkAsync();
+            }
+        }
+    }
+
+    private Task UseTrackAsync(MusicCandidate candidate, MusicPanelServices services, double? gainDb, string? forClipId,
+        ClipPlanMusicShape? timelineShape, Action<decimal>? purchaseAccepted, string? mood, double? seriesLength, Action<string>? purchaseAsset)
+    {
         StopAudition();
         Phase = MusicPanelPhase.Using; UsingId = candidate.Id; Failure = null;
         Notify();
@@ -166,22 +184,33 @@ public sealed class MusicPanelModel(EditorViewModel editor)
         var projectId = editor.Project.Id;
         chatReviews.TryGetValue(candidate, out var review);
         var clipId = review?.Offer.Target ?? forClipId ?? editor.Project.Edits.ActiveClipId;
-        return current = Run(async () =>
+        return Run(async () =>
         {
             (string File, string Sha256, string Path)? stored = null;
-            if (review is not null && candidate.NeedsGeneration)
+            if (candidate.NeedsGeneration)
             {
                 if (services.Quote?.Invoke(candidate) is not { Estimate.Usd: { } amount } quote ||
                     candidate.Estimate?.Usd != amount || services.Compose is not { } compose)
                     throw new VoxClipException(VoxClipErrorCode.ProviderError, "This price is out of date. Review the offer again.");
-                var ledger = editor.ClaudeMode.Budget;
-                if (!await review.Chat.PurchaseOfferAsync(review.Offer, amount, async approved =>
+                async Task<AgentOffers.Receipt> Generate(CancellationToken approved, Action<decimal> bill)
                 {
-                    var audio = await compose(quote, approved);
+                    var accepted = false;
+                    var audio = await compose(quote, () =>
+                    {
+                        if (accepted) return;
+                        accepted = true;
+                        bill(amount);
+                    }, approved);
                     var asset = MusicAssetStore.Store(audio, candidate.Title, candidate.FileExtension, projectId, services.DataRoot);
                     stored = asset;
                     return new(MusicAssetStore.Id(asset.Sha256), amount);
-                }, token, ledger is null ? null : ledger.Charge))
+                }
+                if (review is null)
+                {
+                    var receipt = await Generate(token, paid => purchaseAccepted?.Invoke(paid));
+                    if (receipt.AssetId is { } asset) purchaseAsset?.Invoke(asset);
+                }
+                else if (!await review.Chat.PurchaseOfferAsync(review.Offer, amount, async (approved, bill) => await Generate(approved, bill), token))
                 {
                     Phase = MusicPanelPhase.Idle; UsingId = null;
                     return;
@@ -192,11 +221,10 @@ public sealed class MusicPanelModel(EditorViewModel editor)
                 var data = candidate.Source == MusicSource.File && candidate.Audio is { } path
                     ? await File.ReadAllBytesAsync(path, token) : await services.Fetch(candidate, token);
                 stored = MusicAssetStore.Store(data, candidate.Title, candidate.FileExtension, projectId, services.DataRoot);
-                if (candidate.NeedsGeneration && candidate.Estimate?.Usd is { } amount && purchaseSaved is not null)
-                    purchaseSaved(new(MusicAssetStore.Id(stored.Value.Sha256), amount));
             }
             if (stored is not { } saved) return;
-            var seconds = await services.Duration(saved.Path, token);
+            var placementToken = candidate.NeedsGeneration ? CancellationToken.None : token;
+            var seconds = await services.Duration(saved.Path, placementToken);
             var entry = MusicAssetStore.Entry(candidate, saved, seconds, clipId);
             MusicAssetStore.RememberGenerated(entry, saved.Path, mood);
             if (seriesLength > seconds) timelineShape = timelineShape?.WholeBed;
@@ -206,7 +234,7 @@ public sealed class MusicPanelModel(EditorViewModel editor)
                 try { entry = timelineShape.Place(entry, editor.Project, clipId); }
                 catch (Exception exception) when (exception is HarnessException or VoxClipException) { }
             }
-            token.ThrowIfCancellationRequested();
+            placementToken.ThrowIfCancellationRequested();
             editor.SetMusic(entry, clipId, "Add music");
             Phase = MusicPanelPhase.Idle; UsingId = null;
         });

@@ -28,6 +28,8 @@ internal sealed partial class RewriteSession
 {
     internal bool HasPaidTakes => RestoredTakesPending > 0 || HasSessionTakes;
     internal bool HoldsPaidWork => HasPaidTakes || HoldsWholeClipWork;
+    internal bool HasWorkInFlight => IsProposing || WordingFitRunning || Reasking is not null || Thread.Sending is not null || WholeClipBusy ||
+        IsGeneratingBatch || AutoFix.Work is not null || generationWindows.Any(window => window.IsRunning || window.IsPreparing);
     /// <summary>The paid takes a change of the review discards; 0 while the first ones are still being made.</summary>
     internal int PaidTakeCount => Math.Max(RestoredTakesPending, generationWindows.Sum(window => window.PaidTakeCount));
     /// <summary>Closing Rewrite (the panel's X, Esc) asked first because it holds paid takes (Mac <c>confirmDiscardPaidWork(.close)</c>,
@@ -133,13 +135,13 @@ internal sealed partial class RewriteSession
     internal string ReviewFooter => HasPaidTakes ? "" : WordingFitCompleted && BlockedVoiceHunks.Count == 0 && PricedVoiceHunks.Count > 0 ? FitFittedFooter : FitFooter;
     /// <summary>Ask for longer: refit this phrase, with the same consent rules as a reply.</summary>
     internal Task AskForLongerAsync(int ordinal) => BeginAutomaticWordingFitAsync(ordinal);
-    internal bool HasPhrasesToPrice => PricedVoiceHunks.Count > 0 && IncludedWindows.Any() && !EveryPhraseSettled;
+    internal bool HasPhrasesToPrice => PricedVoiceHunks.Count > 0 && PricedWindows.Count > 0;
     internal string GetPriceTitle
     {
         get
         {
             var count = PricedVoiceHunks.Count;
-            if (generationWindows.Count == count) count = IncludedWindows.Count();
+            if (generationWindows.Count == count) count = PricedWindows.Count;
             return $"Get Price · {count} " + (count == 1 ? "phrase" : "phrases");
         }
     }

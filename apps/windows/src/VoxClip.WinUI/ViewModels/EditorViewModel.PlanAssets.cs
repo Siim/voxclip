@@ -12,9 +12,10 @@ internal sealed record PlanAssetServices(
     Func<CancellationToken, Task<string?>> Key,
     Func<ClipAutopilotAction.Asset, string, JsonElement?> Saved,
     Func<ClipAutopilotAction.Asset, string, CancellationToken, Task<JsonElement?>> Sound,
-    Func<ClipAutopilotAction.Asset, string, string, CancellationToken, Task<JsonElement>> Illustrate)
+    Func<ClipAutopilotAction.Asset, string, string, Action, CancellationToken, Task<JsonElement>> Illustrate)
 {
-    internal async Task<JsonElement?> CollectAsync(ClipAutopilotAction.Asset asset, string project, Func<decimal, bool> approve, CancellationToken ct)
+    internal async Task<JsonElement?> CollectAsync(ClipAutopilotAction.Asset asset, string project, Func<decimal, bool> approve, CancellationToken ct,
+        Action<decimal>? accepted = null)
     {
         ct.ThrowIfCancellationRequested();
         if (asset.Kind == "soundEffect") return await Sound(asset, project, ct);
@@ -22,7 +23,14 @@ internal sealed record PlanAssetServices(
         if (Saved(asset, project) is { } saved) return saved;
         if (Price is not { } price || await Key(ct) is not { Length: > 0 } key) return null;
         ct.ThrowIfCancellationRequested();
-        return approve(price) ? await Illustrate(asset, project, key, ct) : null;
+        if (!approve(price)) return null;
+        var billed = false;
+        return await Illustrate(asset, project, key, () =>
+        {
+            if (billed) return;
+            billed = true;
+            accepted?.Invoke(price);
+        }, ct);
     }
 }
 
@@ -41,18 +49,20 @@ public sealed partial class EditorViewModel
         run.Line(illustration ? "Making an illustration…" : "Finding a sound effect…");
         MakeItNotify();
         decimal charged = 0;
+        MakeItRun.Spend? spend = null;
         try
         {
             var result = await assets.CollectAsync(asset, snapshot.Id, quote =>
             {
-                if (MakeItStopped(run) || !ReferenceEquals(snapshot, project) || (run.Remaining ?? 0) < quote) return false;
+                if (MakeItStopped(run) || !ReferenceEquals(snapshot, project) || run.ReserveSpend(quote) is not { } hold) return false;
+                spend = hold;
                 charged = quote;
                 return true;
-            }, run.Cancellation.Token);
+            }, run.Cancellation.Token, price => spend?.Settle(price));
             if (result is not { } value)
                 return new(operation.Id, illustration ? "No illustration was placed" : "No licensed sound fit this beat")
                     { Detail = illustration && charged == 0 ? "Add a fal.ai key in Settings to generate an illustration." : "" };
-            run.Charge(charged, IllustrationAssetId(value, asset.Id));
+            spend?.AttachAsset(IllustrationAssetId(value, asset.Id));
             if (MakeItStopped(run) || !ReferenceEquals(snapshot, project) || !ReplaceProject(ClipEffects.Adding([value], project), "Make it postable"))
                 return new(operation.Id, title + " saved, not placed");
             var previous = snapshot.ClipEffects.FirstOrDefault(item => item.GetProperty("id").GetString() == asset.Id);
@@ -64,6 +74,7 @@ public sealed partial class EditorViewModel
         {
             return new(operation.Id, title + " wasn't placed");
         }
+        finally { spend?.Dispose(); }
     }
 
     private static string AssetPrice(decimal usd) => MakeItController.Dollars(decimal.Ceiling(usd * 100) / 100);
@@ -74,31 +85,55 @@ public sealed partial class EditorViewModel
         bool Current() => !ct.IsCancellationRequested && ReferenceEquals(snapshot, project) && HarnessKeepBlocked is null;
         if (!Current() || offer.Kind != AgentOfferKind.Illustration || request.Kind != "illustration" ||
             request.Id != offer.Id || request.ClipId != offer.Target || AskClaudeServices?.Assets is not { Price: { } amount } assets) return false;
+        using var hold = TryHoldProjectWork();
+        if (hold is null) return false;
 
         JsonElement? effect = null;
         var canPlace = false;
-        var ledger = ClaudeMode.Budget;
-        var settled = await chat.PurchaseOfferAsync(offer, amount, async token =>
+        var recorded = false;
+        var operationFailed = false;
+        bool placed;
+        try
         {
-            decimal charged = 0;
-            effect = await assets.CollectAsync(request, snapshot.Id, quote =>
+            var settled = await chat.PurchaseOfferAsync(offer, amount, async (token, bill) =>
             {
-                if (quote != amount || !Current()) return false;
-                charged = quote;
-                return true;
-            }, token);
-            canPlace = Current();
-            if (effect is not { } saved)
-            {
-                if (canPlace) chat.SetNotice("No illustration was generated. Check your fal.ai key in Settings.");
-                return null;
-            }
-            return new(IllustrationAssetId(saved, request.Id), charged);
-        }, ct, ledger is null ? null : ledger.Charge);
+                decimal charged = 0;
+                effect = await assets.CollectAsync(request, snapshot.Id, quote =>
+                {
+                    if (quote != amount || !Current()) return false;
+                    charged = quote;
+                    return true;
+                }, token, bill);
+                canPlace = Current();
+                if (effect is not { } saved)
+                {
+                    if (canPlace) chat.SetNotice("No illustration was generated. Check your fal.ai key in Settings.");
+                    return null;
+                }
+                return new(IllustrationAssetId(saved, request.Id), charged);
+            }, ct, onRecorded: () => recorded = true);
 
-        if (!settled) return false;
-        if (canPlace && !ct.IsCancellationRequested && HarnessKeepBlocked is null && ReferenceEquals(snapshot.Edits, project.Edits) &&
-            effect is { } value && ReplaceProject(ClipEffects.Adding([value], project), "Place timeline asset")) return true;
+            if (!settled) return false;
+            placed = canPlace && !ct.IsCancellationRequested && HarnessKeepBlocked is null && ReferenceEquals(snapshot.Edits, project.Edits) &&
+                effect is { } value && ReplaceProject(ClipEffects.Adding([value], project), "Place timeline asset");
+        }
+        catch
+        {
+            operationFailed = true;
+            throw;
+        }
+        finally
+        {
+            if (recorded)
+            {
+                try { await SaveProjectWorkAsync(); }
+                catch (Exception) when (operationFailed)
+                {
+                    Notice = "Couldn't save this project. Your edits are still open. Check the folder or use Save project as…, then try again.";
+                }
+            }
+        }
+        if (placed) return true;
         chat.SetNotice("No illustration was placed. Your project and paid output are intact.");
         return false;
     }
@@ -136,6 +171,8 @@ public sealed partial class EditorViewModel
         if (AskClaude.Run is not { } run || AskClaudeServices?.Assets is not { } assets ||
             run.Rows.FirstOrDefault(row => row.Id == id) is not { Status: AskClaudeRowStatus.Asset, Operation.Action: ClipAutopilotAction.Asset asset } row ||
             AskAssetAction(asset).Blocked is not null || isLeaving || IsReadOnly) return;
+        using var hold = TryHoldProjectWork();
+        if (hold is null) return;
         var snapshot = project;
         AskClaude.AssetWorking = id;
         using var cancellation = new CancellationTokenSource();
@@ -148,6 +185,7 @@ public sealed partial class EditorViewModel
             if (effect is { } value && Current() && ReplaceProject(ClipEffects.Adding([value], project), "Ask Claude"))
             {
                 row.Status = AskClaudeRowStatus.Applied;
+                await SaveProjectWorkAsync();
                 Announcement?.Invoke(this, "Placed the " + row.Title.ToLowerInvariant());
             }
             else row.Detail = effect is not null ? "Saved, but the clip changed. Ask again to place it." :

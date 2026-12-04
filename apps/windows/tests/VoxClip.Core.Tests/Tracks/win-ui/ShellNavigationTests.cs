@@ -25,6 +25,7 @@ public sealed class ShellNavigationTests
         (ShellPath.ImportVideo, ShellRoute.Open, ShellRoute.LeaveThenOpen, ShellRoute.ShowHoldingWindow),
         (ShellPath.OpenProject, ShellRoute.Open, ShellRoute.LeaveThenOpen, ShellRoute.ShowHoldingWindow),
         (ShellPath.Drop, ShellRoute.Open, ShellRoute.LeaveThenOpen, ShellRoute.ShowHoldingWindow),
+        (ShellPath.ProjectsVideoDrop, ShellRoute.Open, ShellRoute.LeaveThenOpen, ShellRoute.ShowHoldingWindow),
         (ShellPath.FileActivation, ShellRoute.Open, ShellRoute.LeaveThenOpen, ShellRoute.ShowHoldingWindow),
         (ShellPath.Launch, ShellRoute.Open, ShellRoute.LeaveThenOpen, ShellRoute.ShowHoldingWindow),
         (ShellPath.CloseWindow, ShellRoute.Close, ShellRoute.LeaveThenClose, ShellRoute.LeaveThenClose),
@@ -55,7 +56,7 @@ public sealed class ShellNavigationTests
     public async Task OnlyOpeningAndClosingRunTheLeaveBoundary(ShellPath via)
     {
         ShellPath[] leaving = [ShellPath.RecentRow, ShellPath.HomeTile, ShellPath.HomeTileOpen, ShellPath.ImportVideo, ShellPath.OpenProject,
-            ShellPath.Drop, ShellPath.FileActivation, ShellPath.Launch, ShellPath.CloseWindow, ShellPath.CloseShortcut];
+            ShellPath.Drop, ShellPath.ProjectsVideoDrop, ShellPath.FileActivation, ShellPath.Launch, ShellPath.CloseWindow, ShellPath.CloseShortcut];
         foreach (var (saves, showingHome, expected) in new[]
         {
             (true, false, LeaveResult.Proceed), (true, true, LeaveResult.Proceed),
@@ -99,6 +100,14 @@ public sealed class ShellNavigationTests
     [InlineData(@"C:\Takes\interview.avi", ShellRoute.Unsupported)]
     [InlineData(@"C:\Takes\notes.txt", ShellRoute.Unsupported)]
     public void DropsOpenOnlyWhatVoxClipCanOpen(string path, ShellRoute expected) => Assert.Equal(expected, ShellNavigation.Route(ShellPath.Drop, false, true, path));
+
+    [Theory]
+    [InlineData("take.MOV", ShellRoute.LeaveThenOpen)]
+    [InlineData("take.voxclip", ShellRoute.Unsupported)]
+    [InlineData("recording-folder", ShellRoute.Unsupported)]
+    [InlineData("script.txt", ShellRoute.Unsupported)]
+    public void ProjectsDropsOnlyRouteVideos(string path, ShellRoute expected) =>
+        Assert.Equal(expected, ShellNavigation.Route(ShellPath.ProjectsVideoDrop, false, true, path));
 
     [Fact]
     public void AnUnsupportedDropIsExplainedWithTheDesignCopy()

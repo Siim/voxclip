@@ -16,7 +16,7 @@ public sealed class ClipPlanAssetTests : IDisposable
     private const string Openverse = "fixtures/clip-effects/openverse-sound.json";
     private const string Fal = "fixtures/clip-effects/fal-illustration.json";
 
-    private sealed class FixtureHttp(Action? completed = null) : IMusicHttp
+    private sealed class FixtureHttp(Action? completed = null, byte[]? illustrationBody = null) : IMusicHttp
     {
         internal List<Uri> Requests { get; } = [];
 
@@ -32,7 +32,8 @@ public sealed class ClipPlanAssetTests : IDisposable
                 ("fal.run", "/fal-ai/flux/schnell") => (Fal, "application/json"),
                 _ => throw new InvalidOperationException("Unexpected fixture request: " + uri)
             };
-            var reply = new MusicHttpReply(200, File.ReadAllBytes(Path.Combine(FixtureLoader.SharedRoot, file)), content);
+            var reply = new MusicHttpReply(200, file == Fal && illustrationBody is not null
+                ? illustrationBody : File.ReadAllBytes(Path.Combine(FixtureLoader.SharedRoot, file)), content);
             completed?.Invoke();
             return Task.FromResult(reply);
         }
@@ -75,6 +76,23 @@ public sealed class ClipPlanAssetTests : IDisposable
         Assert.Equal(new byte[] { 137, 80, 78, 71 }, (await File.ReadAllBytesAsync(file, TestContext.Current.CancellationToken))[..4]);
         Assert.Equal(placed.GetRawText(), client.SavedIllustration(asset, Project, root, quote)?.GetRawText());
         Assert.Single(http.Requests);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PaidIllustrationChargesEvenWhenItsPayloadIsRejected(bool oversized)
+    {
+        var body = oversized ? new byte[16 * 1024 * 1024 + 1] : "{\"images\":[{\"url\":\"data:image/png;base64,AAAA\"}]}"u8.ToArray();
+        var client = new ClipPlanAssets(new FixtureHttp(illustrationBody: body));
+        var quote = ClipIllustrationQuote.Load(FixtureLoader.SharedRoot);
+        var asset = new ClipAutopilotAction.Asset("image", "illustration", "clip", 1, 2, "a paper boat");
+        var charges = 0;
+        var error = await Record.ExceptionAsync(() => client.IllustrationAsync(asset, Project, root, quote, "offline-fixture",
+            TestContext.Current.CancellationToken, () => { charges++; return Task.CompletedTask; }));
+        Assert.NotNull(error);
+        Assert.Equal(1, charges);
+        Assert.Null(client.SavedIllustration(asset, Project, root, quote));
     }
 
     public void Dispose() => Directory.Delete(root, true);

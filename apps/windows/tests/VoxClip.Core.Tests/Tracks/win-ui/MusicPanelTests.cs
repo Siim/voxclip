@@ -54,12 +54,26 @@ public sealed class MusicPanelTests : IDisposable
         var editor = MakeItPostableTests.Editor(suggested, score: suggested ? 9 : null);
         var sources = new Sources();
         var audition = new Audition();
+        MusicCandidate? quoted = null;
+        Task<byte[]> Fetch(MusicCandidate candidate)
+        {
+            sources.Fetched.Add(candidate);
+            return Task.FromResult(sources.Bytes(candidate));
+        }
         editor.Music.Services = new MusicPanelServices(
             (brief, _, _) => { sources.Briefs.Add(brief); return Task.FromResult(sources.Result(brief)); },
-            (candidate, _) => { sources.Fetched.Add(candidate); return Task.FromResult(sources.Bytes(candidate)); },
+            (candidate, _) => Fetch(candidate),
             () => withFolder == "" ? folder : withFolder,
             (_, _) => Task.FromResult(95.0),
-            data);
+            data)
+        {
+            Quote = candidate =>
+            {
+                quoted = candidate;
+                return new(Guid.NewGuid(), candidate.Prompt!, 42, candidate.Estimate!, DateTimeOffset.UnixEpoch);
+            },
+            Compose = (_, accepted, _) => { accepted(); return Fetch(quoted!); }
+        };
         editor.Music.Audition = audition;
         Assert.True(editor.SetScope("c1"));
         return (editor, sources, audition);
@@ -119,8 +133,9 @@ public sealed class MusicPanelTests : IDisposable
         var turn = new AgentTurn("turn", AgentTurnKind.Agent, DateTimeOffset.UnixEpoch, new("Edit this", []),
             "claude-code", "fixture", "Offered music", [], AgentTurnState.Pending, [], [offer], []);
         Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
-        var remaining = 0.20m;
-        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (remaining, 0.40m),
+        var budget = new MakeItBudget(0.40m);
+        budget.Charge(0.20m);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => budget,
             offerReason: _ => editor.Music.Phase == MusicPanelPhase.Using ? "Finish the current music task first." : null);
         var candidate = Generated(0.35m);
         var quote = new MusicQuote(Guid.NewGuid(), "Quiet percussion", 95, candidate.Estimate!, DateTimeOffset.UnixEpoch);
@@ -129,7 +144,7 @@ public sealed class MusicPanelTests : IDisposable
         editor.Music.Services = editor.Music.Services! with
         {
             Quote = _ => quote,
-            Compose = (_, _) => { compositions++; return Task.FromResult<byte[]>([1, 2, 3]); },
+            Compose = (_, accepted, _) => { compositions++; accepted(); return Task.FromResult<byte[]>([1, 2, 3]); },
             Duration = (_, _) => throw new InvalidOperationException("Placement failed")
         };
 
@@ -139,7 +154,7 @@ public sealed class MusicPanelTests : IDisposable
         Assert.Empty(sources.Fetched);
         Assert.Equal(0, AgentOffers.Spent(editor.Project));
 
-        remaining = 0.40m;
+        budget = new MakeItBudget(0.40m);
         await editor.Music.UseAsync(candidate);
         Assert.Equal(1, compositions);
         Assert.Empty(sources.Fetched);
@@ -148,6 +163,42 @@ public sealed class MusicPanelTests : IDisposable
         Assert.NotNull(bought.AssetId);
         Assert.Equal(0.35m, AgentOffers.Spent(editor.Project));
         Assert.Null(editor.Music.Current);
+    }
+
+    [Fact]
+    public async Task ProjectSwitchWaitsForGeneratedMusicToBeAttachedAndSaved()
+    {
+        var (editor, _, _) = Open();
+        var leave = new ProjectLeaveBoundary(editor);
+        var audio = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var saving = new TaskCompletionSource<Project>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        editor.Music.Services = editor.Music.Services! with { Fetch = (_, _) => audio.Task };
+        editor.SaveProjectWork = () => { saving.SetResult(editor.Project); return written.Task; };
+
+        var purchase = editor.Music.UseAsync(Generated(0.35m));
+        var refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+        audio.SetResult([1, 2, 3]);
+        var snapshot = await saving.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var refusedDuringSave = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+        written.SetResult();
+        await purchase;
+
+        Assert.IsType<ProjectLeaveHeldException>(refused);
+        Assert.IsType<ProjectLeaveHeldException>(refusedDuringSave);
+        Assert.Equal("c1", Assert.Single(snapshot.Music).ClipId);
+        await leave.BeginAsync(() => Task.CompletedTask);
+    }
+
+    [Fact]
+    public async Task GeneratedMusicDoesNotStartAfterProjectLeaveBegins()
+    {
+        var (editor, sources, _) = Open();
+        await new ProjectLeaveBoundary(editor).BeginAsync(() => Task.CompletedTask);
+
+        await editor.Music.UseAsync(Generated(0.35m));
+
+        Assert.Empty(sources.Fetched);
     }
 
     [Fact]

@@ -26,13 +26,13 @@ public sealed partial class EditorPage
     private bool probingChat;
     private bool sendingChat;
 
-    private void InitializeAgentChat(Controls.RightColumn column)
+    private void InitializeAgentChat()
     {
         var chat = agentChat = new AgentChatViewModel(() => ViewModel.Project,
             ViewModel.ReplaceChatProject,
             editReason: () => ViewModel.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null,
             offerReason: ChatOfferReason, openOffer: OpenChatOfferAsync,
-            duration: () => (int)Math.Round(ViewModel.ProjectClockDuration), cap: () => ChatDisplayCap(), sendReason: ChatSendReason, approveTopUp: ApproveChatTopUp,
+            duration: () => (int)Math.Round(ViewModel.ProjectClockDuration), cap: () => ViewModel.VideoSpendBudget, sendReason: ChatSendReason, approveTopUp: ApproveChatTopUp,
             saveProposal: ViewModel.SaveChatProposal);
         if (Enum.TryParse<AgentChatSteps>(App.Services.Get("ui.chat.steps", ""), out var steps)) chat.Steps = steps;
         chat.DefaultMode = () => ViewModel.ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose;
@@ -45,7 +45,7 @@ public sealed partial class EditorPage
         ViewModel.OpenAskClaudeInChat = AskInChat;
         chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
-        column.SetChat(chatView);
+        ChatHost.Content = chatView;
         chat.Changed += (_, _) => RefreshProposalBar();
         chat.ReviewRequested += (entry, play) => _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
         RefreshProposalBar();
@@ -200,7 +200,7 @@ public sealed partial class EditorPage
     private void UpdateChatContext(AgentChatViewModel chat)
     {
         if (chat.Session is { } session)
-            session.LiveContext = new(ViewModel.Project.Edits.ActiveClipId, ViewModel.SourceTime, CapLeft: ChatDisplayCap().Left);
+            session.LiveContext = new(ViewModel.Project.Edits.ActiveClipId, ViewModel.SourceTime, CapLeft: ViewModel.VideoSpendBudget.Remaining);
     }
 
     private async Task RunChatAsync(Func<AgentChatViewModel, CancellationToken, Task> action)
@@ -220,16 +220,6 @@ public sealed partial class EditorPage
             sendingChat = false;
             if (!disposed) { chat.Refresh(); _ = RefreshChatAgentsAsync(); }
         }
-    }
-
-    private (decimal Left, decimal Cap)? ChatCap() => ViewModel.ClaudeMode.Budget is { } budget ? (budget.Remaining, budget.Cap) : null;
-
-    private (decimal Left, decimal Cap) ChatDisplayCap()
-    {
-        if (ChatCap() is { } active) return active;
-        var cap = ViewModel.ClipsAutopilot.CapUsd;
-        var spent = AgentOffers.Spent(ViewModel.Project);
-        return (Math.Max(0, cap - spent), cap);
     }
 
     private async Task SelectChatAgentAsync(ConnectorId id, bool setup = false)
@@ -273,9 +263,8 @@ public sealed partial class EditorPage
 
     private bool RevealChat(bool mode = false)
     {
-        if (rightContent is null || chatView is null) return false;
+        if (chatView is null) return false;
         if (!ChatOn) ShowChatColumn(true);
-        if (!rightContent.Select(RightColumnTabs.Chat)) return false;
         if (mode) chatView.FocusMode(); else chatView.FocusComposer();
         return true;
     }
@@ -315,12 +304,7 @@ public sealed partial class EditorPage
                 break;
             case AgentOfferKind.MakeItPostable when ShellReady && agentChat is { } postable &&
                 decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var approved):
-                var ledger = ViewModel.ClaudeMode.Budget;
-                await postable.PurchaseOfferAsync(offer, approved, token =>
-                {
-                    Tabs.PinActive();
-                    return ViewModel.BuyMakeItPostableAsync(clip, approved, token);
-                }, ct, ledger is null ? null : ledger.Charge);
+                await ViewModel.PurchaseMakeItPostableAsync(offer, approved, postable, ct, () => Tabs.PinActive());
                 break;
             case AgentOfferKind.Illustration:
                 await ApplyChatIllustrationAsync(offer, clip, ct);

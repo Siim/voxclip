@@ -56,7 +56,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     internal void DebugSelect(SidebarRow row) => Nav.SelectedItem = row;
     internal Task DebugInvokeAsync(SidebarRow row) => InvokeRowAsync(row);
     internal Task DebugRequestCloseAsync() => RequestCloseAsync(ShellPath.CloseWindow);
-    internal FrameworkElement? DebugContainer(SidebarRow row) => Nav.ContainerFromMenuItem(row) as FrameworkElement;
+    internal FrameworkElement? DebugContainer(SidebarRow row) => WorkspaceRowContainer(row);
     internal bool DebugCalloutTipOpen => CalloutTip.IsOpen;
     internal Exception? DebugOpenError { get; private set; }
 #endif
@@ -122,12 +122,16 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Closed += WindowClosed;
         Closed += (_, _) => textFocus.Dispose();
         Root.SizeChanged += RootSizeChanged;
+        Nav.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) =>
+        {
+            RefreshProjectsChrome();
+            if (Nav.IsPaneOpen) RefreshClipStyle();
+        });
         // F6 is the window's, wherever focus is; a page that handles the key first doesn't stop the cycle.
         Root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(RegionKeyDown), true);
         // The editor's accelerators are scoped to its page, so the ones design §11.1 keeps working from the sidebar pane are
-        // window accelerators that hand the key to the attached editor; [ and ] act on the Full take, clip and suggestion rows.
+        // window accelerators that hand the key to the attached editor.
         foreach (var gesture in ShortcutPolicy.PaneGestures.Concat(ShortcutPolicy.RecordingGestures)) Root.KeyboardAccelerators.Add(PaneAccelerator(gesture));
-        Nav.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(PaneRowKeyDown), false);
         takeRefresh = DispatcherQueue.CreateTimer();
         takeRefresh.IsRepeating = false;
         takeRefresh.Interval = TimeSpan.FromMilliseconds(500);
@@ -171,7 +175,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         catch (Exception exception) { editor?.ResumeAfterFailedLeave(); ShowError(exception, "Close project"); }
         finally { closingInProgress = false; }
     }
-    bool IUpdateRestartWindow.IsBusyForRestart => editor?.ViewModel?.Busy == true || App.Services.IsBusy;
+    bool IUpdateRestartWindow.IsBusyForRestart => editor?.HasBusyWorkToLeave == true || App.Services.IsBusy;
     async Task<RestartPreparation> IUpdateRestartWindow.PrepareForRestartAsync()
     {
         if (!navigation.Wait(0)) return RestartPreparation.TransitionActive;
@@ -180,7 +184,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             if (closingInProgress) return RestartPreparation.TransitionActive;
             if (editor is { } current)
             {
-                if (current.ViewModel.Busy) return RestartPreparation.Busy;
+                if (current.HasBusyWorkToLeave) return RestartPreparation.Busy;
                 // Paid takes in the open Rewrite hold the leave before it starts: nothing was saved, so nothing failed to save.
                 if (!await current.TrySaveBeforeLeavingAsync()) return current.LeaveHeldByPaidWork ? RestartPreparation.HeldByPaidWork : RestartPreparation.SaveFailed;
             }
@@ -227,22 +231,27 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     }
     /// <summary>[ and ] on the Full take, a clip or a suggestion row step through the kept clips, and focus follows to the new
     /// scope's row.</summary>
-    private void PaneRowKeyDown(object sender, KeyRoutedEventArgs args)
+    private void ClipListKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (editor is not { } page || ShowingHome || !FocusInPane() || FocusedRow() is not { } row) return;
-        if (HandlePartKey(row, args, page.ViewModel)) { args.Handled = true; return; }
+        if (sender is not ListView list || editor is not { IsEnabled: true } page || ShowingHome) return;
+        var inFlyout = !ReferenceEquals(list, clipStrip);
+        if (inFlyout && args.Key == VirtualKey.F6) { RegionKeyDown(sender, args); return; }
+        var focused = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
+        if (InputState.IsTextFocus(focused) || FocusedRow(list, focused) is not { } row) return;
+        if (HandlePartKey(row, args, page.ViewModel, list)) { args.Handled = true; return; }
         if (args.Key is not ((VirtualKey)219 or (VirtualKey)221)) return;
         var modifier = InputState.Down(VirtualKey.Control) || InputState.Down(VirtualKey.Menu) || InputState.Down(VirtualKey.Shift);
         var step = ShortcutPolicy.RowClipStep(args.Key == (VirtualKey)219 ? '[' : ']', row.Kind, modifier);
         if (step == 0) return;
         args.Handled = true;
         page.ViewModel.CycleClip(step);
-        if (Shell.ScopeRow(page.ViewModel.State?.ActiveClipId) is { } next && Nav.ContainerFromMenuItem(next) is Control container) container.Focus(FocusState.Keyboard);
+        if (inFlyout) clipToolsButton?.Flyout?.Hide();
+        FocusClipTileOrTools(Shell.ScopeRow(page.ViewModel.State?.ActiveClipId));
     }
-    private SidebarRow? FocusedRow()
+    private static SidebarRow? FocusedRow(ListView list, DependencyObject? focused)
     {
-        for (var element = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject; element is not null; element = VisualTreeHelper.GetParent(element))
-            if (element is ListViewItem item) return Nav.MenuItemFromContainer(item) as SidebarRow;
+        for (var element = focused; element is not null && !ReferenceEquals(element, list); element = VisualTreeHelper.GetParent(element))
+            if (element is ListViewItem item && list.ItemFromContainer(item) is SidebarRow row) return row;
         return null;
     }
     internal KeyboardAccelerator Accelerator(VirtualKey key, VirtualKeyModifiers modifiers, Action action)
@@ -416,7 +425,11 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             }
             if (!demo)
             {
-                try { await App.Services.RememberAsync(fullPath, lifetime.Token); }
+                try
+                {
+                    await App.Services.RememberAsync(fullPath, lifetime.Token);
+                    home.RefreshRecents();
+                }
                 catch (Exception exception) { ShowError(exception, "Recent projects"); }
                 if (newVideoImport)
                 {
@@ -509,7 +522,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (fromHome && !fromPane) current.FocusTranscript();
     }
     private bool FocusInPane() => FocusManager.GetFocusedElement(Root.XamlRoot) is DependencyObject focused
-        && InputState.DescendsFrom(focused, Nav) && !InputState.DescendsFrom(focused, ContentLayer);
+        && InputState.DescendsFrom(focused, ExplorerColumn);
     /// <summary>A refused leave keeps the project open and editable. From Home its editor comes back, so the explanation it
     /// shows is seen and heard (design §2).</summary>
     private void ShowRefusedLeave(EditorPage open)
@@ -522,7 +535,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     internal void RevealClip(string clipId)
     {
         ShowScope(clipId, keepSelection: true);
-        if (Shell.ScopeRow(clipId) is { ClipId: not null } row) DispatcherQueue.TryEnqueue(() => (Nav.ContainerFromMenuItem(row) as UIElement)?.StartBringIntoView());
+        if (Shell.ScopeRow(clipId) is { ClipId: not null } row) clipStrip?.ScrollIntoView(row);
     }
     /// <summary>Opening the project a window already holds returns to its editor at the current scope; Home keeps it open.</summary>
     private void ShowOpenProject()
@@ -551,6 +564,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Shell.NoneFound = editor?.FindClips.NoneFound;
         home.ViewModel.HasOpenProject = editor is not null;
         Shell.Update(editor?.ViewModel, ShowingHome, home.ViewModel.RecentProjects, ProjectPath);
+        ProjectsRailCurrent.DataContext = home.ViewModel.RecentProjects.FirstOrDefault(recent => recent.Path.Equals(ProjectPath, StringComparison.OrdinalIgnoreCase));
+        FitProjects(Root.ActualWidth);
         if (Shell.Callout is null || ShowingHome) CalloutTip.IsOpen = false;
         SyncSelection();
         UpdateShellChrome();
@@ -564,7 +579,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         syncingSelection = true;
         try
         {
-            Nav.SelectedItem = target;
+            Nav.SelectedItem = Shell.ProjectRows.Contains(target) ? target : null;
+            if (clipStrip is { } strip) strip.SelectedItem = Shell.ClipStripRows.Contains(target) ? target : null;
             foreach (var row in Shell.Rows) row.IsSelected = ReferenceEquals(row, target);
             if (Nav.ContainerFromMenuItem(target) is ListViewItem item) item.IsSelected = true;
         }
@@ -869,15 +885,10 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     /// asked for away from the pane, a tip points at it.</summary>
     private void CalloutShown(object? sender, FrameworkElement? anchor)
     {
-        var fromPane = anchor is not null && InputState.DescendsFrom(anchor, Nav) && !InputState.DescendsFrom(anchor, ContentLayer);
-        if (!Nav.IsPaneOpen) Nav.IsPaneOpen = true;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            Nav.UpdateLayout();
-            if (Shell.Rows.FirstOrDefault(row => row.Kind == SidebarKind.Callout) is not { } row || Nav.ContainerFromMenuItem(row) is not FrameworkElement container) return;
-            container.StartBringIntoView();
-            if (fromPane || row.Action == ClipCallouts.TranscribeAgain) return;
-            CalloutTip.Target = container;
+            if (ShowingHome || clipToolsButton is not { IsLoaded: true } button || Shell.Rows.FirstOrDefault(row => row.Kind == SidebarKind.Callout) is not { } row) return;
+            CalloutTip.Target = button;
             CalloutTip.Title = row.Title.Length > 0 ? row.Title : row.Detail;
             CalloutTip.ActionButtonContent = row.HasAction ? row.Action : null;
             CalloutTip.IsOpen = true;
@@ -956,20 +967,24 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         ClipCommand(id, model => command(model, id));
         return true;
     }
-    /// <summary>Run a Keep, Dismiss or Remove, then move focus to the next clip or suggestion row, or to Full take when there is
-    /// none (design §3.4).</summary>
+    /// <summary>Keep focus near a changed clip tile, or on Clips if the strip is empty.</summary>
     private void ClipCommand(string id, Func<EditorViewModel, bool> command)
     {
-        if (editor?.ViewModel is not { } model || !RowEdits(id)) return;
-        var after = Shell.Rows.SkipWhile(row => row.ClipId != id).Skip(1).Where(row => row.ClipId is not null).Select(row => row.ClipId).ToArray();
+        if (editor?.ViewModel is not { IsLeaving: false } model || !RowEdits(id)) return;
+        var tiles = Shell.ClipStripRows;
+        var previousIndex = tiles.ToList().FindIndex(row => row.ClipId == id);
         if (!command(model)) return;
-        var next = after.Select(clipId => Shell.Rows.FirstOrDefault(row => row.ClipId == clipId)).FirstOrDefault(row => row is not null);
-        FocusRow(next ?? Shell.Rows.FirstOrDefault(row => row.Kind == SidebarKind.FullTake));
+        var next = FocusCycle.ClipStripIndexAfterChange(previousIndex, tiles.Count);
+        FocusClipTileOrTools(next < 0 ? null : tiles[next]);
     }
     private void FocusRow(SidebarRow? row)
     {
         if (row is null) return;
-        DispatcherQueue.TryEnqueue(() => (Nav.ContainerFromMenuItem(row) as Control)?.Focus(FocusState.Keyboard));
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (Shell.ClipStripRows.Contains(row) && clipStrip is { } strip) { strip.ScrollIntoView(row); strip.UpdateLayout(); }
+            (WorkspaceRowContainer(row) as Control)?.Focus(FocusState.Keyboard);
+        });
     }
     /// <summary>A link that its own command hides or removes (Cancel, a callout's Close or Retry, an export's Retry) first
     /// hands focus that is on it to a row that stays, Full take unless given, so focus is not lost with it (design §15).</summary>
@@ -977,7 +992,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     {
         if (link is not DependencyObject owner || FocusManager.GetFocusedElement(Root.XamlRoot) is not Control focused || !InputState.DescendsFrom(focused, owner)
             || (row ?? Shell.Rows.FirstOrDefault(item => item.Kind == SidebarKind.FullTake)) is not { } target) return;
-        (Nav.ContainerFromMenuItem(target) as Control)?.Focus(focused.FocusState == FocusState.Keyboard ? FocusState.Keyboard : FocusState.Programmatic);
+        (WorkspaceRowContainer(target) as Control ?? clipToolsButton)?.Focus(focused.FocusState == FocusState.Keyboard ? FocusState.Keyboard : FocusState.Programmatic);
     }
     private void EditorPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
@@ -992,12 +1007,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             case SidebarKind.Home: ShowHome(ShellPath.SidebarHome); break;
             case SidebarKind.FullTake: ShowScope(null); break;
             case SidebarKind.Clip or SidebarKind.Suggestion: ShowScope(row.ClipId); break;
-            case SidebarKind.Outline:
-                ShowScope(editor?.ViewModel.State?.ActiveClipId, keepSelection: true);
-                if (row.PartId is { } partId) editor?.ViewModel.SelectPart(partId);
-                editor?.RevealOutline(row.WordIndex);
-                SyncSelection();
-                break;
+            case SidebarKind.Outline: SelectOutlineRow(row); break;
             default: SyncSelection(); break;
         }
     }
@@ -1011,18 +1021,44 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (!row.IsEnabled) return;
         if (row.Kind == SidebarKind.Recent && row.Recent is { } recent) await OpenPathAsync(recent.Path, ShellPath.RecentRow);
         else if (row.Key == "action:make") editor?.MakeClipFromPane();
-        else if (row.Key == "action:find") editor?.ShowFindClips(Nav.ContainerFromMenuItem(row) as FrameworkElement);
+        else if (row.Key == "action:find") editor?.ShowFindClips(clipToolsButton);
     }
     private void PaneToggleRequested(TitleBar sender, object args) => ToggleExplorer();
     private void RootSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        if (!chatOverlay && args.NewSize.Width < 1000 && args.PreviousSize.Width >= 1000) Nav.IsPaneOpen = false;
+        if (ShowingHome && args.NewSize.Width < 1000 && args.PreviousSize.Width >= 1000) Nav.IsPaneOpen = false;
+        FitProjects(args.NewSize.Width);
         if (Workspace.ActualHeight > 0) Palette.MaxHeight = Math.Max(120, Workspace.ActualHeight - 32);
     }
     private void SettingsClicked(object sender, RoutedEventArgs args) => App.OpenSettings();
     private void WindowNoticeClosed(InfoBar sender, object args) => RefreshShellStatus();
     private void CommandPaletteClicked(object sender, RoutedEventArgs args) => OpenCommandPalette();
     private void ExplorerClicked(object sender, RoutedEventArgs args) => ToggleExplorer();
+
+    private void ProjectsHomeClicked(object sender, RoutedEventArgs args) => ShowHome(ShellPath.SidebarHome);
+
+    private async void ProjectsDropTargetClicked(object sender, RoutedEventArgs args) => await ChooseAsync(false);
+    private async void ProjectsVideoDragOver(object sender, DragEventArgs args) => await RouteProjectsVideoDropAsync(args, open: false);
+    private async void ProjectsVideoDropped(object sender, DragEventArgs args) => await RouteProjectsVideoDropAsync(args, open: true);
+    private async Task RouteProjectsVideoDropAsync(DragEventArgs args, bool open)
+    {
+        args.Handled = true;
+        args.AcceptedOperation = DataPackageOperation.None;
+        ClearFileDrag();
+        if (Palette.Visibility == Visibility.Visible || !args.DataView.Contains(StandardDataFormats.StorageItems) || RejectBusyFileDrop(args)) return;
+        var deferral = args.GetDeferral();
+        try
+        {
+            var items = await args.DataView.GetStorageItemsAsync();
+            if (items.Count != 1 || items[0] is not Windows.Storage.StorageFile video || RejectBusyFileDrop(args) ||
+                ShellNavigation.Route(ShellPath.ProjectsVideoDrop, false, editor is not null, video.Path) == ShellRoute.Unsupported) return;
+            args.AcceptedOperation = DataPackageOperation.Copy;
+            if (open) await OpenPathAsync(video.Path, ShellPath.ProjectsVideoDrop);
+            else args.DragUIOverride.Caption = "Import video in this window";
+        }
+        catch (Exception exception) { if (open) ShowError(exception, "Import video"); }
+        finally { deferral.Complete(); }
+    }
     internal void ShowError(Exception exception, string action)
     {
         var message = UiError.Message(exception, action);
@@ -1110,12 +1146,14 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (Palette.Visibility == Visibility.Visible) return;
         if (args.Key != VirtualKey.F6 || textFocus.OwnsComposition || FocusInDialog() || InputState.Down(VirtualKey.Control) || InputState.Down(VirtualKey.Menu)) return;
         var regions = new List<(FrameworkElement[] Areas, Func<Control?> Target)>
-            { ([], () => Nav.SelectedItem is { } selected ? Nav.ContainerFromMenuItem(selected) as Control : null) };
+            { ([ExplorerColumn, AppTitleBar], ProjectsFocusTarget) };
         if (ContentFrame.Content is EditorPage page) regions.AddRange(page.FocusRegions());
         else if (ContentFrame.Content is HomePage shown) regions.Add(([shown], () => FocusManager.FindFirstFocusableElement(shown) as Control));
         regions.Add(([ShellStatusBar], () => FocusManager.FindFirstFocusableElement(ShellStatusBar) as Control));
-        var focused = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
+        var focused = sender is ListView && ContentFrame.Content is EditorPage clipPage
+            ? clipPage.ClipStripRegion : FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
         var current = Math.Max(0, regions.FindIndex(region => region.Areas.Any(area => InputState.DescendsFrom(focused, area))));
+        if (sender is ListView) clipToolsButton?.Flyout?.Hide();
         foreach (var index in FocusCycle.NextIndices(current, regions.Count, InputState.Down(VirtualKey.Shift)))
             if (regions[index].Target() is { IsEnabled: true, Visibility: Visibility.Visible } target && target.Focus(FocusState.Keyboard)) break;
         args.Handled = true;

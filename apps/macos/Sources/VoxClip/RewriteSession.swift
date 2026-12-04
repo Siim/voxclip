@@ -121,7 +121,10 @@ struct RewriteChange: Equatable, Sendable {
     private(set) var review: RewriteReview?
     private(set) var revision = 0
     private(set) var generation: RewriteGenerationSession?
-    @ObservationIgnored var onChatPurchase: (@MainActor (String, Decimal) -> Void)?
+    @ObservationIgnored var reserveChatPurchase: (@MainActor (Decimal) throws -> MakeItBudget.Purchase)?
+    @ObservationIgnored var onChatPurchase: (@MainActor (String?, Decimal, Decimal) -> Void)?
+    @ObservationIgnored var onChatPurchaseAsset: (@MainActor (String) -> Void)?
+    @ObservationIgnored var onAutomaticTakeCharge: (@MainActor (Decimal) -> Void)?
     var takePlan: ClipTakePlan? {
         didSet {
             guard takePlan !== oldValue else { return }
@@ -242,7 +245,9 @@ struct RewriteChange: Equatable, Sendable {
         takeBackend = { [weak self] count, dispatch in
             let runs = (0..<count).map { _ in
                 VoiceLabTakeRun(client: client, store: store, speaker: speaker, storage: storage, dispatchIfCurrent: dispatch,
-                                localTiming: localTiming) { [weak self] in
+                                 localTiming: localTiming, acceptedCharge: { [weak self] amount in
+                                     await self?.reportAutomaticTakeCharge(amount)
+                                 }) { [weak self] in
                     await self?.generationIsCurrent(region: region) ?? false
                 }
             }
@@ -1156,6 +1161,13 @@ struct RewriteChange: Equatable, Sendable {
     /// plan's takes while it is not retired (running or paid), the generation's takes, a phrase or whole-clip lip sync
     /// running or applied, and a whole clip's voice that is running or paid and not used. False once Use put it in.
     /// `hasPaidTakes` stays for the patch-only gates (`offersWholeClip`, a fresh takes plan).
+    /// `workInProgress` also covers a Wording Fit request in flight, so a project switch never strands its response.
+    var workInProgress: Bool {
+        isProposing || isReasking || task.state == .running || takesBusy || finishingTakeAcceptance || wordingFit.running
+            || generation?.workInProgress == true || takePlan?.lipsync.running == true
+            || wholeClip?.running == true || wholeClipPlan?.lipsync.running == true
+    }
+
     var hasPaidWork: Bool {
         guard !paidWorkUsed else { return false }
         return hasPaidPatchWork || wholeClipPlan?.lipsync.hasPaidWork == true

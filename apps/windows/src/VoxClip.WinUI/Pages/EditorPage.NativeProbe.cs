@@ -40,12 +40,12 @@ public sealed partial class EditorPage
                 var scale = XamlRoot.RasterizationScale;
                 window.AppWindow.Resize(new((int)(item.Item1 * scale), (int)(item.Item2 * scale)));
                 await Task.Delay(200);
-                viewerForced = item.Item1 == 760;
                 ShowViewer(item.Item3 > 0);
                 if (item.Item3 is 300 or 560) RightColumn.Width = new(item.Item3);
                 await Task.Delay(100);
                 UpdateLayout();
-                NativeRequire(Math.Abs(ClipBarHost.ActualHeight - Math.Max(Commands.DesiredSize.Height, ExportHost.DesiredSize.Height)) <= 4 && Math.Abs(TimelineHost.ActualHeight - Timeline.PreferredPanelHeight) <= 4,
+                NativeRequire(Math.Abs(ClipBarHost.ActualHeight - Math.Max(Commands.DesiredSize.Height, ExportHost.DesiredSize.Height)) <= 4 &&
+                    Math.Abs(TimelineHost.ActualHeight - Timeline.ActualHeight - TimelineHost.BorderThickness.Top) <= 4,
                     "Native command row/timeline differ from the mockups by more than 4 epx.");
                 var expectedRight = item.Item3;
                 if (expectedRight > 0)
@@ -73,13 +73,64 @@ public sealed partial class EditorPage
                     finally { TransportElapsed.Text = elapsed; TransportTotal.Text = total; AiModified.Visibility = ai; mediaState = state; SizeStage(); }
                 }
                 await NativeImageAsync(window, output, label);
+                if (item.Item1 == 760)
+                {
+                    await DebugClampedTimelineAsync();
+                    checks.Add("760×600 missing media keeps a full lane viewport and the bottom lane reachable");
+                }
             }
             await File.WriteAllTextAsync(Path.Combine(output, "layout-geometry.json"), JsonSerializer.Serialize(observations, new JsonSerializerOptions { WriteIndented = true }));
             if (failures.Count > 0) throw new AggregateException("Right-column matrix bounds failed.", failures);
             checks.Add("light/dark/1280/compact native geometry: command row, timeline and right column within 4 epx of mockup; compact viewer collapses first");
         }
-        finally { root.RequestedTheme = theme; window.AppWindow.Resize(initial); await Task.Delay(100); viewerForced = false; ShowViewer(true); }
+        finally { root.RequestedTheme = theme; window.AppWindow.Resize(initial); await Task.Delay(100); ShowViewer(true); }
     }
+    private async Task DebugClampedTimelineAsync()
+    {
+        var scroll = ((Grid)Timeline.Content).Children.OfType<ScrollViewer>().Single();
+        var originalMaxHeight = TimelineHost.MaxHeight;
+        var originalOffset = scroll.VerticalOffset;
+        var originalState = mediaState;
+        var originalNotice = ViewModel.Notice;
+        var originalReadOnly = ViewModel.IsReadOnly;
+        async Task ReachBottomAsync()
+        {
+            scroll.ChangeView(null, scroll.ScrollableHeight, null, disableAnimation: true);
+            await Task.Delay(100);
+            NativeRequire(scroll.VerticalOffset + scroll.ViewportHeight >= scroll.ExtentHeight - 1,
+                "The bottom lane is unreachable in the clamped timeline.");
+        }
+        try
+        {
+            TimelineHost.MaxHeight = TimelineLayout.ToolbarHeight + 48;
+            UpdateLayout();
+            NativeRequire(scroll.ViewportHeight > 0 && scroll.ScrollableHeight > 0, "The clamped timeline has no lane scroll viewport.");
+            await ReachBottomAsync();
+
+            TimelineHost.MaxHeight = originalMaxHeight;
+            mediaState = EditorMediaState.Missing;
+            ViewModel.SetMediaUnavailable(true);
+            ViewModel.Notice = EditorMediaPresentation.Notice(mediaState, EditorMediaPresentation.FileName(ViewModel.Project.Media.Source.AbsolutePath));
+            SizeStage();
+            await Task.Delay(100);
+            UpdateLayout();
+            NativeRequire(EditorNotice.IsOpen && EditorNotice.ActualHeight > 0, "The missing-media warning is not visible.");
+            NativeRequire(scroll.ViewportHeight + 1 >= Timeline.MinimumLaneViewportHeight && scroll.ScrollableHeight > 0,
+                "The missing-media warning leaves less than a full lane viewport.");
+            await ReachBottomAsync();
+        }
+        finally
+        {
+            TimelineHost.MaxHeight = originalMaxHeight;
+            mediaState = originalState;
+            ViewModel.SetMediaUnavailable(originalReadOnly);
+            ViewModel.Notice = originalNotice;
+            SizeStage();
+            UpdateLayout();
+            scroll.ChangeView(null, originalOffset, null, disableAnimation: true);
+        }
+    }
+
     internal async Task DebugCaptionGateAsync(MainWindow window, string output, List<string> checks)
     {
         var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);

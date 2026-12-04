@@ -147,6 +147,19 @@ public sealed class ShellViewModelTests
     }
 
     [Fact]
+    public void WorkspacePreservesHomeRecentOrderAndKeepsTheSameProjectMetadata()
+    {
+        var editor = WithSuggestion();
+        var shell = new ShellViewModel();
+        var current = new RecentProject(@"C:\Projects\Evening.voxclip", "Evening");
+        var other = new RecentProject(@"C:\Projects\Morning.voxclip", "Morning");
+        shell.Update(editor, false, [current, other], current.Path);
+        Assert.Equal([current, other], shell.ProjectRows.Where(row => row.Kind == SidebarKind.Recent).Select(row => row.Recent));
+        Assert.DoesNotContain(shell.ProjectRows, row => row.Kind == SidebarKind.FullTake);
+        Assert.Contains(shell.ClipToolRows, row => row.Kind == SidebarKind.FullTake);
+    }
+
+    [Fact]
     public void HomeKeepsTheProjectSectionWithoutActionsAndListsOtherRecents()
     {
         var editor = WithSuggestion();

@@ -1077,13 +1077,17 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
     func showSelectionBar(focus: Bool = false) {
         guard let model, !selecting, !liveScrolling, model.correctionID == nil, !model.findVisible else { return }
         if focus { barFocusRequest += 1; selectionDismissed = false }
-        let view = SelectionBar(model: model, focusRequest: barFocusRequest, editWord: canEditSelectedWord ? { [weak self] in self?.editSelectedWord() } : nil, rewriteAs: { [weak self] in self?.toggleSelectionStrip() },
+        var view = SelectionBar(model: model, focusRequest: barFocusRequest, editWord: canEditSelectedWord ? { [weak self] in self?.editSelectedWord() } : nil, rewriteAs: { [weak self] in self?.toggleSelectionStrip() },
                                 stripOpen: selectionStripOpen) { [weak self] in
             self?.hideSelectionBar(dismissed: true); self?.window?.makeFirstResponder(self)
         }
         let host: NSHostingView<SelectionBar>
         if let selectionBar { host = selectionBar; host.rootView = view } else {
             host = NSHostingView(rootView: view); host.isHidden = true; selectionBar = host; addSubview(host)
+        }
+        if host.fittingSize.width > visibleRect.width - 8 {
+            view.compact = true
+            host.rootView = view
         }
         let size = CGSize(width: host.fittingSize.width, height: 36)
         let frame = selectionBarFrame(lineRects: selectedLineRects(), visibleRect: visibleRect, barSize: size, toolbarInset: visibleRect.minY)
@@ -1108,7 +1112,7 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
     /// The strip sits right under the bar, or above it when the bar is near the bottom; it hides with the bar.
     private func placeSelectionStrip(under bar: CGRect) {
         guard selectionStripOpen, let model else { selectionStrip?.isHidden = true; return }
-        let view = SelectionRewriteStrip(model: model) { [weak self] in
+        let view = SelectionRewriteStrip(model: model, width: min(SelectionRewriteStrip.width, visibleRect.width - 8)) { [weak self] in
             self?.hideSelectionBar(dismissed: true)
         }
         let host: NSHostingView<SelectionRewriteStrip>

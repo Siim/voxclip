@@ -390,10 +390,10 @@ import VoxClipCore
             if !MenuCommandIndex.isInvoking, commandEvent?.type == .keyDown { editor.toggleSelectionCut() }
             else { editor.cutSelection() }
         case 2: editor.cutSelection(restore: true)
-        case 3: editor.beginCorrection()
-        case 4: editor.findVisible = true
-        case 5: editor.findNext()
-        case 6: editor.findNext(backward: true)
+        case 3: shell.revealTranscript(for: editor); editor.beginCorrection()
+        case 4: shell.revealTranscript(for: editor, find: true)
+        case 5: shell.revealTranscript(for: editor); editor.findNext()
+        case 6: shell.revealTranscript(for: editor); editor.findNext(backward: true)
         case 7: editor.apply(.cutFillers, name: "Cut fillers")
         case 8: editor.apply(.tightenPauses, name: "Tighten pauses")
         case 9: editor.apply(.restoreCuts, name: "Restore cuts")
@@ -920,6 +920,9 @@ Voice Lab (only when you turn it on; each provider action requires your approval
     return document
 }
 @MainActor final class FileOpenRouter {
+    static func supportsVideo(_ url: URL) -> Bool {
+        ["mov", "mp4", "m4v"].contains(url.pathExtension.lowercased())
+    }
     private var bufferedMovies: [URL] = []
     private var movieOpener: ((URL) -> Void)?
     var projectOpener: (URL) -> Void = { url in
@@ -938,7 +941,7 @@ Voice Lab (only when you turn it on; each provider action requires your approval
                 shell.selection = .home
                 shell.cardImport.offer(url)
             } else if url.pathExtension.lowercased() == "voxclip" { projectOpener(url) }
-            else if ["mov", "mp4", "m4v"].contains(url.pathExtension.lowercased()) {
+            else if Self.supportsVideo(url) {
                 if let movieOpener { movieOpener(url) } else { bufferedMovies.append(url) }
             } else { AppModel.sharedModel.shell.notice = "VoxClip can't open \(url.pathExtension.uppercased()) files on Mac yet. Export the video as MP4 or MOV and try again." }
         }
