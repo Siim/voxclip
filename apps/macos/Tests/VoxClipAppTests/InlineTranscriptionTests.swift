@@ -79,6 +79,40 @@ private actor InlineTranscriptionKeys: ProviderKeyStore {
                 model.project.transcript?.words == original)
     }
 
+    @Test func targetedRetryKeepsRecordingsLocalAndUndoesTogether() async throws {
+        let model = try editor(transcribed: true); defer { model.close() }
+        var project = model.project
+        var transcript = try #require(project.transcript)
+        transcript.engine.id = .whispercpp
+        transcript.words = [TimedWord(id: "spot", text: "…", kind: .unlabeledSpeech, start: 1, end: 2),
+                            TimedWord(id: "anchor", text: "spring", start: 3.000_001, end: 3.4)]
+        project.transcript = transcript; project.edits = ProjectEdits()
+        var companion = project.media.source
+        companion.contentKey = String(repeating: "b", count: 64)
+        companion.absolutePath = "/synthetic/companion.mov"
+        project.media.additionalSources = [companion]
+        project = try RecordingEdits.apply(.addSpokenSource(key: companion.contentKey, transcript: transcript), project: project).get().project
+        model.replace(project, name: "Fixture")
+        let undo = UndoManager(); model.undoManager = undo
+        var requested: [String] = []
+        try await model.transcription.transcribeSpots(ids: nil, paidApproved: false) { spot in
+            requested.append(spot.id)
+            #expect(spot.start == 0.85 && spot.end == 2.15)
+            return [TimedWord(id: "new", text: spot.id == "spot" ? "primary" : "companion", start: 1.2, end: 1.8)]
+        }
+        let merged = model.project
+        #expect(requested == ["spot", "r2.spot"])
+        #expect(merged.transcript?.words.map(\.text) == ["primary", "spring"])
+        #expect(merged.media.spokenSources?.first?.transcript.words.map(\.text) == ["companion", "spring"])
+        #expect(merged.media.spokenSources?.first?.transcript.words.last == transcript.words.last)
+        #expect(ProjectClock.build(merged).words.map(\.id) == ["spot", "anchor", "r2.spot", "r2.anchor"])
+        _ = try ProjectJSON.encode(merged)
+        undo.undo()
+        #expect(model.project.transcript == project.transcript)
+        #expect(model.project.media.spokenSources == project.media.spokenSources)
+        #expect(!undo.canUndo)
+    }
+
     @Test(arguments: ["missing", "unreadable", "relink", "version", "duration"])
     func integratedMediaGuardsRefuseTranscriptionAndKeepCurrentProject(reason: String) async throws {
         let model = try editor(); defer { model.close() }

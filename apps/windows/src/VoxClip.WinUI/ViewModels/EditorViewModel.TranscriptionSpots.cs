@@ -29,8 +29,7 @@ public sealed partial class EditorViewModel
         ? "Transcribe these spots again · " + TranscriptionSpotPriceLabel(EstimateTranscriptionSpots(spots)) : null;
 
     internal IReadOnlyList<TranscriptionSpot> TranscriptionSpots(IReadOnlySet<string>? ids = null) =>
-        Project.Transcript is { } transcript
-            ? TranscriptionSpot.Targets(transcript, ids).Where(spot => !Project.Edits.Corrections.ContainsKey(spot.Id)).ToArray() : [];
+        TranscriptionSpot.Targets(Project, ids);
 
     internal async Task<int> TranscribeSpotsAsync(IReadOnlySet<string>? ids, bool paidApproved,
         Func<TranscriptionSpot, CancellationToken, Task<IReadOnlyList<TimedWord>>> recognize, CancellationToken ct)
@@ -46,7 +45,7 @@ public sealed partial class EditorViewModel
         }
         ct.ThrowIfCancellationRequested();
         if (isLeaving || !ReferenceEquals(Project, baseline) || recovered.Count == 0) return 0;
-        if (!ApplyBatch([new EditOperation.MergeTranscribedSpots(recovered)], "Transcribe these spots again")) return 0;
+        if (!ReplaceProject(TranscriptionSpot.Merge(Project, recovered), "Transcribe these spots again")) return 0;
         var remaining = TranscriptionSpots(ids).Select(spot => spot.Id).ToHashSet(StringComparer.Ordinal);
         return recovered.Keys.Count(id => !remaining.Contains(id));
     }

@@ -16,6 +16,15 @@ public sealed partial class EditorPage
         var spots = ViewModel.TranscriptionSpots(ids);
         if (spots.Count == 0) return;
         var baseline = ViewModel.Project;
+        var sources = new[] { baseline.Media.Source }.Concat(baseline.Media.AdditionalSources ?? [])
+            .ToDictionary(source => source.ContentKey, StringComparer.Ordinal);
+        var paths = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var key in spots.Select(spot => spot.SourceKey!).Distinct(StringComparer.Ordinal))
+        {
+            var recordingPath = key == baseline.Media.Source.ContentKey ? path : ViewModel.ResolvedRecordingPath(sources[key]);
+            if (recordingPath is null) { ViewModel.Notice = "Locate the original recording before transcribing its spots. No audio was sent."; return; }
+            paths.Add(key, recordingPath);
+        }
         var paid = ViewModel.PaidTranscriptionSpots;
         var quote = ViewModel.EstimateTranscriptionSpots(spots);
         if (paid && quote is null) { ViewModel.Notice = "Price unavailable. No audio was sent."; return; }
@@ -42,21 +51,22 @@ public sealed partial class EditorPage
             }
             RequireCurrent();
             ViewModel.Notice = "Transcribing unclear spots…";
-            var source = baseline.Media.Source;
-            using var sourceRead = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            using var lease = await App.Services.CacheKeys.LeaseAsync(source.ContentKey, ct);
-            var media = await App.Services.Probe.ProbeAsync(path, ct);
-            if (media.Audio is null || Math.Abs(media.DurationSeconds - source.DurationSeconds) > 0.05 ||
-                await App.Services.Projects.ComputeContentKeyAsync(path, null, ct) != source.ContentKey)
-                throw new InvalidOperationException("This video changed or has no audio. Find the original video before transcribing. Your edits are saved.");
-            var audio = await App.Services.Cache.ExtractAudioAsync(App.Services.Audio, media, source.ContentKey, null, ct);
-            RequireCurrent();
+            var checkedSources = new HashSet<string>(StringComparer.Ordinal);
             LanguageChoice language = transcript.Language is null or "auto" or "" ? new LanguageChoice.Auto() : new LanguageChoice.Forced(transcript.Language);
             var plan = new TranscriptionPlan(transcript.Engine.Id, transcript.Engine.ModelId, language, new());
             var day = DateOnly.FromDateTime(DateTime.Now);
             var duration = spots.Sum(spot => spot.End - spot.Start);
             var count = await ViewModel.TranscribeSpotsAsync(spots.Select(spot => spot.Id).ToHashSet(StringComparer.Ordinal), paid, async (spot, token) =>
             {
+                var source = sources[spot.SourceKey!];
+                var recordingPath = paths[source.ContentKey];
+                using var sourceRead = new FileStream(recordingPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                using var lease = await App.Services.CacheKeys.LeaseAsync(source.ContentKey, token);
+                var media = await App.Services.Probe.ProbeAsync(recordingPath, token);
+                if (media.Audio is null || Math.Abs(media.DurationSeconds - source.DurationSeconds) > 0.05 ||
+                    checkedSources.Add(source.ContentKey) && await App.Services.Projects.ComputeContentKeyAsync(recordingPath, null, token) != source.ContentKey)
+                    throw new InvalidOperationException("This recording changed or has no audio. Find the original recording before transcribing. Your edits are saved.");
+                var audio = await App.Services.Cache.ExtractAudioAsync(App.Services.Audio, media, source.ContentKey, null, token);
                 var folder = Directory.CreateTempSubdirectory("voxclip-spot-");
                 try
                 {

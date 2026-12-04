@@ -50,6 +50,37 @@ public sealed class ClaudeModeTests
                 words[0].Text, words[^1], editor.Project.Transcript!.Words.SequenceEqual(original)));
     }
 
+    [Fact]
+    public async Task TargetedRetryKeepsRecordingsLocalAndUndoesTogether()
+    {
+        var project = RewriteAutoFixTests.Editor().Project;
+        var marker = new TimedWord("spot", "…", WordKind.UnlabeledSpeech, 1, 2, null, null, null, null, TimingSource.Native);
+        var anchor = marker with { Id = "anchor", Text = "spring", Kind = WordKind.Word, Start = 3.000_001, End = 3.4 };
+        var transcript = project.Transcript! with { Words = [marker, anchor], Engine = project.Transcript.Engine with { Id = TranscriptEngine.Whispercpp } };
+        var companion = project.Media.Source with { ContentKey = new string('b', 64), AbsolutePath = "/synthetic/companion.mov" };
+        project = project with { Transcript = transcript, Media = project.Media with { AdditionalSources = [companion] } };
+        project = Assert.IsType<RecordingEditResult.Applied>(RecordingEdits.Apply(new RecordingEdit.AddSpokenSource(companion.ContentKey, transcript), project)).Project;
+        var editor = new EditorViewModel(project);
+        var requested = new List<string>();
+        await editor.TranscribeSpotsAsync(null, false, (spot, _) =>
+        {
+            requested.Add(spot.Id);
+            Assert.Equal((0.85, 2.15), (spot.Start, spot.End));
+            return Task.FromResult<IReadOnlyList<TimedWord>>([anchor with { Text = spot.Id == "spot" ? "primary" : "companion", Start = 1.2, End = 1.8 }]);
+        }, TestContext.Current.CancellationToken);
+        var merged = editor.Project;
+        Assert.Equal(["spot", "r2.spot"], requested);
+        Assert.Equal(["primary", "spring"], merged.Transcript!.Words.Select(word => word.Text));
+        Assert.Equal(["companion", "spring"], merged.Media.SpokenSources!.Single().Transcript.Words.Select(word => word.Text));
+        Assert.Equal(anchor, merged.Media.SpokenSources!.Single().Transcript.Words[^1]);
+        Assert.Equal(["spot", "anchor", "r2.spot", "r2.anchor"], ProjectClock.Build(merged).Words.Select(word => word.Id));
+        _ = ProjectSerialization.Serialize(merged);
+        editor.Undo();
+        Assert.Equal(project.Transcript, editor.Project.Transcript);
+        Assert.Equal(project.Media.SpokenSources, editor.Project.Media.SpokenSources);
+        Assert.False(editor.CanUndo);
+    }
+
     /// <summary>In-memory settings and a stub Find Clips that adds four suggestions once its gate opens.</summary>
     internal sealed class Claude
     {

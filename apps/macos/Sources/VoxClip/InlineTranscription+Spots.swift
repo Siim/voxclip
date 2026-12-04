@@ -24,6 +24,14 @@ extension InlineTranscription {
         let spots = spotTargets(ids: ids)
         guard canTranscribeSpots, !spots.isEmpty, let transcript = model.project.transcript else { return }
         let baseline = model.project
+        let sources = [baseline.media.source] + baseline.media.additionalSources
+        let paths = Dictionary(model.verifiedRecordingFiles.map { ($0.key, $0.url) } +
+            [(baseline.media.source.contentKey, model.sourceURL)], uniquingKeysWith: { first, _ in first })
+        guard spots.allSatisfy({ $0.sourceKey.flatMap { paths[$0] } != nil }) else {
+            spotNotice = "Locate the original recording before transcribing its spots. No audio was sent."
+            model.announce(spotNotice ?? "")
+            return
+        }
         let paid = paidSpots
         let quote = spotEstimate(spots)
         guard !paid || (quote != nil && model.window != nil) else {
@@ -47,12 +55,6 @@ extension InlineTranscription {
             model.progress = "Transcribing unclear spots…"
             defer { model.progress = nil }
             do {
-                let source = baseline.media.source
-                let lease = await model.app.cacheKeys.lease(source.contentKey)
-                defer { lease.release() }
-                let audio = try await CacheStore(locations: model.app.locations).extractAudio(
-                    sourceURL: URL(fileURLWithPath: source.absolutePath), contentKey: source.contentKey,
-                    durationSeconds: source.durationSeconds, using: AVAudioExtractor()) { _ in }
                 let plan = TranscriptionPlan(engine: transcript.engine.id, model: transcript.engine.modelId,
                     language: transcript.language.flatMap { $0 == "auto" || $0.isEmpty ? nil : .forced($0) } ?? .auto)
                 let engine = await adapter(for: plan)
@@ -64,13 +66,20 @@ extension InlineTranscription {
                 defer { try? FileManager.default.removeItem(at: folder) }
                 let day = Date()
                 let recovered = try await transcribeSpots(ids: Set(spots.map(\.id)), paidApproved: paid) { spot in
+                    guard let key = spot.sourceKey, let source = sources.first(where: { $0.contentKey == key }),
+                          let url = paths[key] else { throw CancellationError() }
+                    let lease = await model.app.cacheKeys.lease(source.contentKey)
+                    defer { lease.release() }
+                    let audio = try await CacheStore(locations: model.app.locations).extractAudio(
+                        sourceURL: url, contentKey: source.contentKey, durationSeconds: source.durationSeconds, using: AVAudioExtractor()) { _ in }
+                    try validateSpotProject(baseline)
                     let path = folder.appendingPathComponent("spot.wav")
                     defer { try? FileManager.default.removeItem(at: path) }
                     let (slice, offset) = try await Self.sliceAudio(audio.audio, spot: spot, output: path)
                     let input = "\(source.contentKey)-spot-\(offset)-\(slice.sampleCount)"
-                    let key = SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
+                    let cacheKey = SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
                     let evidence = TranscriptionEvidence()
-                    let request = TranscriptionRequest(plan: plan, audio: slice, contentKey: key)
+                    let request = TranscriptionRequest(plan: plan, audio: slice, contentKey: cacheKey)
                     let cost = quote.map { $0 * (spot.end - spot.start) / spots.reduce(0) { $0 + $1.end - $1.start } }
                     do {
                         let result = try await service.transcribeResult(request, using: engine, envelope: nil, evidence: evidence,
@@ -135,8 +144,7 @@ extension InlineTranscription {
     }
 
     func spotTargets(ids: Set<String>? = nil) -> [TranscriptionSpot] {
-        guard let transcript = model.project.transcript else { return [] }
-        return TranscriptionSpot.targets(in: transcript, ids: ids).filter { model.project.edits.corrections[$0.id] == nil }
+        TranscriptionSpot.targets(in: model.project, ids: ids)
     }
 
     @discardableResult
@@ -152,7 +160,8 @@ extension InlineTranscription {
         }
         try Task.checkCancellation()
         guard model.project == project, !recovered.isEmpty else { return 0 }
-        model.apply(.mergeTranscribedSpots(recovered), name: "Transcribe these spots again")
+        let merged = try TranscriptionSpot.merge(recovered, into: model.project)
+        guard merged != model.project, model.replace(merged, name: "Transcribe these spots again") != nil else { return 0 }
         let remaining = Set(spotTargets(ids: ids).map(\.id))
         return recovered.keys.filter { !remaining.contains($0) }.count
     }
