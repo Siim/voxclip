@@ -1319,6 +1319,9 @@ struct EditorRenderSnapshot {
         // they were.
         if !restoringSnapshot, !fromAgentChat { newProject = committingCutEdges(from: project, to: newProject) }
         if !restoringSnapshot { newProject.clearListenThroughAfterVoiceEdit(from: project) }
+        if !restoringSnapshot, name == "Find clips" || name == "Make it postable" {
+            newProject.recordClipProposal(addedSince: project, title: name == "Find clips" ? "Find Clips" : name, mode: agentChat.mode)
+        }
         if !restoringSnapshot, !fromAgentChat, project.agentThread != nil,
            newProject.agentThread == project.agentThread, newProject != project {
             let target = trimmedPart.flatMap { trimmedPartTarget($0, in: newProject) } ?? scopeName(renderedActiveClipID)
@@ -1740,6 +1743,13 @@ struct EditorRenderSnapshot {
         return suggestedClips.firstIndex { $0.id == id }.map { kept.count + $0 + 1 }
     }
     func isSuggestion(_ id: String) -> Bool { suggestedClips.contains { $0.id == id } }
+    func workspaceClipIsPending(_ id: String) -> Bool { isSuggestion(id) || project.isPendingAgentClip(id) }
+    func workspaceClipKeepReason(_ id: String) -> String? {
+        // A running turn holds only its own proposals; other suggestions stay keepable (Rewrite and Export keep first).
+        if agentChat.isRunning, project.isPendingAgentClip(id) { return AgentChatViewModel.runningEditReason }
+        guard capabilities.edit else { return "This project can't be edited." }
+        return workspaceClipIsPending(id) ? nil : "This clip is already kept."
+    }
     /// The row after a clip in sidebar order: the next kept clip or suggestion, else Full
     /// take (nil).
     func clipAfter(_ id: String) -> String? {
@@ -1760,6 +1770,12 @@ struct EditorRenderSnapshot {
         if project.edits.activeClipId != active { seekToActiveClip() }
     }
     func keep(_ id: String) {
+        guard workspaceClipKeepReason(id) == nil else { return }
+        if let next = project.keepingPendingAgentClip(id) {
+            let message = keptAnnouncement(id)
+            if replace(next, name: "Keep clip", fromAgentChat: true) != nil { announce(message) }
+            return
+        }
         rowAction([.setClipSelected(id: id, selected: true)] + focusNext(after: id), name: "Keep clip", announcing: keptAnnouncement(id))
     }
     /// A suggestion row's Rewrite or Export (design §3.4): keeps the suggestion as one "Keep clip" undo step, with no
@@ -1931,6 +1947,21 @@ struct EditorRenderSnapshot {
                 let message = await app.safeError(error, context: .preview)
                 if isCurrentSeek(intent) { previewError = message }
             }
+        }
+    }
+
+    func playProposedClip(_ id: String) {
+        setAgentPreviewMode(.proposed)
+        guard setScope(id) else { return }
+        seekIntent &+= 1
+        let intent = seekIntent
+        let update = updateTask
+        Task { [weak self] in
+            await update?.value
+            guard let self, isCurrentSeek(intent), agentPreviewMode == .proposed,
+                  project.edits.activeClipId == id, beforePreviewTimeline == nil,
+                  let timeline = renderTimeline, preview.installedTimeline == timeline else { return }
+            seekPreview(edited: 0, source: timeline.sourceTime(0), on: timeline, stop: timeline.duration, play: true)
         }
     }
 

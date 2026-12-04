@@ -17,13 +17,14 @@ internal sealed record AgentChatOfferRow(AgentOffer Offer, string Label, string?
 internal sealed record AgentChatTurnRow(AgentTurn Turn, int Number, bool Collapsed, IReadOnlyList<AgentStep> VisibleSteps,
     IReadOnlyList<AgentStep> FoldedSteps, string? FoldedStepsLabel, IReadOnlyList<AgentChatOfferRow> Offers,
     string? EditReason, string? PlaybackReason, bool ShowBulkActions, IReadOnlyList<AgentChatViewModel.ReviewUndo> UndoActions,
-    IReadOnlyList<string?> HandUndoReasons)
+    IReadOnlyList<string?> HandUndoReasons, IReadOnlyList<AgentChatClipCard> ClipCards)
 {
     internal bool SameCard(AgentChatTurnRow other) => Turn == other.Turn && Number == other.Number && Collapsed == other.Collapsed &&
         FoldedStepsLabel == other.FoldedStepsLabel && VisibleSteps.SequenceEqual(other.VisibleSteps) && FoldedSteps.SequenceEqual(other.FoldedSteps) &&
         Offers.SequenceEqual(other.Offers) && EditReason == other.EditReason && PlaybackReason == other.PlaybackReason &&
         ShowBulkActions == other.ShowBulkActions && HandUndoReasons.SequenceEqual(other.HandUndoReasons) && UndoActions.Count == other.UndoActions.Count &&
-        UndoActions.Zip(other.UndoActions).All(pair => pair.First.Matches(pair.Second));
+        UndoActions.Zip(other.UndoActions).All(pair => pair.First.Matches(pair.Second)) &&
+        ClipCards.Count == other.ClipCards.Count && ClipCards.Zip(other.ClipCards).All(pair => pair.First.Matches(pair.Second));
 
     internal string Title => $"Turn {Number} · {(Turn.Summary.Length == 0 ? "Working…" : Turn.Summary)}";
     internal string? TurnPlaybackReason => AgentChatViewModel.FirstAppliedChange(Turn) is null ? "No applied changes remain." : PlaybackReason;
@@ -88,7 +89,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal AgentChatSession? Session => session;
     internal IReadOnlyList<AgentChatTurnRow> Turns { get; private set; } = [];
     internal IReadOnlyList<AgentSuggestions.Chip> Chips { get; private set; } = [];
-    internal EditorViewModel? WorkspaceEditor { get; init; }
+    internal EditorViewModel? WorkspaceEditor { get; init { field = value; Refresh(); } }
     internal Func<AgentSuggestions.WorkspaceAction, string?>? WorkspaceJobReason { get; init; }
     internal Func<AgentSuggestions.WorkspaceAction, Task>? RunWorkspaceJob { get; init; }
 
@@ -124,7 +125,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
     internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null && Question is null;
-    internal string? EditReason => editReason() ?? (IsRunning ? "Stop the running turn to change this proposal." : null);
+    internal const string RunningEditReason = "Stop the running turn to change this proposal.";
+    internal string? EditReason => editReason() ?? (IsRunning ? RunningEditReason : null);
     internal string? SendReason => sendReason() ?? (session?.Status switch
     {
         Status.ApprovalRequired => "Approve this key for the thread to send.",
@@ -184,6 +186,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal void Refresh()
     {
+        if (WorkspaceEditor is { } editor) editor.AgentChatRunning = IsRunning;
         var current = project();
         var sameProject = ReferenceEquals(presentedProject, current);
         RefreshReview(current);
@@ -225,13 +228,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         var visible = displaySteps == AgentChatSteps.Show ? turn.Steps : turn.Steps.Where(step => !step.Ok).ToArray();
         var folded = displaySteps == AgentChatSteps.HideSuccessful ? turn.Steps.Where(step => step.Ok).ToArray() : [];
         var label = folded.Length == 0 ? null : $"{folded.Length} {(folded.Length == 1 ? "step" : "steps")} · {folded.Sum(step => (long)step.Ms) / 1000d:0.#} s";
-        var collapsed = index < count - 1 && !turn.IsPending && turn.Steps.All(step => step.Ok) && turn.Offers.All(offer => offer.State != AgentOfferState.Offered);
+        var clipCards = ClipCardsFor(turn);
+        var collapsed = index < count - 1 && !turn.IsPending && clipCards.Length == 0 && turn.Steps.All(step => step.Ok) && turn.Offers.All(offer => offer.State != AgentOfferState.Offered);
         var edit = EditReason;
         var undo = sameProjectRow is not null && sameProjectRow.EditReason == edit ? sameProjectRow.UndoActions :
             [UndoAction(turn.Id), .. turn.Changes.Select(change => change.State == AgentChangeState.Undone ? new ReviewUndo("Redo", edit) : UndoAction(turn.Id, change.Id))];
         var handUndo = sameProjectRow is not null && sameProjectRow.EditReason == edit ? sameProjectRow.HandUndoReasons :
             turn.Events.Select((item, eventIndex) => item.Kind == AgentEventKind.Hand ? HandUndoReason(turn.Id, eventIndex, item) : null).ToArray();
-        return new(turn, index + 1, collapsed, visible, folded, label, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo);
+        return new(turn, index + 1, collapsed, visible, folded, label, turn.Offers.Select(PresentOffer).ToArray(), edit, PlaybackReason(), showBulkActions, undo, handUndo, clipCards);
     }
 
     private AgentChatOfferRow PresentOffer(AgentOffer offer)

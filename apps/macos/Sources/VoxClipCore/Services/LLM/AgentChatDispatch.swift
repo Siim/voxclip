@@ -144,6 +144,8 @@ extension AgentChatSession {
             }
             edited = review.project
         }
+        let existingClips = Set(live.edits.clips.map(\.id))
+        turn.addClipReferences(clipIDs.filter { !existingClips.contains($0) }, in: edited)
         if mode == .claude { turn.wasKept = true }
         guard let revision else { return (edited, clipIDs, Array(turn.changes.dropFirst(firstChange))) }
         guard edited != live else { return (live, clipIDs, []) }

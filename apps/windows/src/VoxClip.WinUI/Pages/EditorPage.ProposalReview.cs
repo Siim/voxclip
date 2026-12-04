@@ -64,6 +64,21 @@ public sealed partial class EditorPage
         chat.UndoReviewed(plan);
     }
 
+    private async Task PlayChatClipAsync(string id)
+    {
+        if (agentChat is not { } chat || media is null) return;
+        var request = ++reviewRequest;
+        await chat.PlayClipAsync(id, () => SetViewerVisible(true), clip => SelectScope(clip),
+            () => ReviewPreviewIsLoaded() ? Task.CompletedTask : UpdatePreviewAsync(),
+            () => request == reviewRequest && ReviewPreviewIsLoaded(),
+            play => SourceTransportAsync(async token =>
+            {
+                if (request != reviewRequest || preview is not { } engine || !ReviewPreviewIsLoaded() || RecordingPlaybackHold is not null) return;
+                previewStop = null;
+                await play(engine, token);
+            }));
+    }
+
     private async Task RevealProposalAsync(AgentProposalChange entry, bool play)
     {
         var request = ++reviewRequest;

@@ -1171,6 +1171,8 @@ Regenerate `shared/fixtures/recordings/command-cases.json` with `python3 tools/f
 
 ## 14. Agent turns
 
+A clip card in a pending turn can be kept independently. Its reference records `wasKept` only when kept separately; the other cards remain pending, and one editor Undo restores the card's previous state.
+
 [ADR-R55](../adr/R55-the-agent-thread-is-part-of-the-project.md) stores one `agentThread` in the same file as the edits. The writer promotes to v8 only when a thread or cut edges exist (§10.4); the thread is optional at v8, and v8 can have zero or more spoken companions. A v7 reader refuses a v8 file. Pending turns are persisted applied, so reopening does not replay them. The project loader marks interrupted running turns stopped and leaves any applied changes available to Keep or Undo.
 
 `AgentTurns.change` / `Change` captures one user-visible change from the before/after pair of an existing Core reducer. Call it for each independently undoable result, not for each field. `record` / `Record` stores the resulting change rows on the project that already contains the edits; it does not apply them a second time. A revision replaces a pending card using the original checkpoint as its basis. Writer metadata, source media and transcripts, caches, and paid Voice Lab asset catalogs are outside the patch surface. Removing a track or another placement does not delete its saved file.

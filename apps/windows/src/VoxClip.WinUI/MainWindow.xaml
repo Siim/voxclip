@@ -75,6 +75,7 @@
                             <MenuFlyoutItem Text="Captions" Tag="{x:Bind ClipId}" Click="CaptionsClipClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Find more clips" Tag="{x:Bind ClipId}" Click="FindMoreClipsClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Export clip…" Tag="{x:Bind ClipId}" Click="ExportClipClicked" IsEnabled="{x:Bind CanExportClip, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RecordingActionReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingActionReason, Mode=OneWay}"/>
+                            <MenuFlyoutItem Text="Keep clip" Tag="{x:Bind ClipId}" Click="KeepClicked" IsEnabled="{x:Bind CanKeep, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind KeepReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind KeepReason, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Rename…" KeyboardAcceleratorTextOverride="F2" Tag="{x:Bind ClipId}" Click="RenameClipClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Copy text" Tag="{x:Bind ClipId}" Click="CopyClipTextClicked"/>
                             <MenuFlyoutItem Text="Retry export" Tag="{x:Bind ClipId}" Click="RetryExportClicked" Visibility="{x:Bind ShowsRetry, Mode=OneWay}"/>
@@ -112,7 +113,7 @@
                             <MenuFlyoutItem Text="Find more clips" Tag="{x:Bind ClipId}" Click="FindMoreClipsClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Export clip…" Tag="{x:Bind ClipId}" Click="ExportClipClicked" IsEnabled="{x:Bind CanExportClip, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RecordingActionReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingActionReason, Mode=OneWay}"/>
                             <MenuFlyoutSeparator/>
-                            <MenuFlyoutItem Text="Keep clip" KeyboardAcceleratorTextOverride="Ctrl+Enter" Tag="{x:Bind ClipId}" Click="KeepClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
+                            <MenuFlyoutItem Text="Keep clip" KeyboardAcceleratorTextOverride="Ctrl+Enter" Tag="{x:Bind ClipId}" Click="KeepClicked" IsEnabled="{x:Bind CanKeep, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind KeepReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind KeepReason, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Dismiss" KeyboardAcceleratorTextOverride="Delete" Tag="{x:Bind ClipId}" Click="DismissClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
                         </MenuFlyout>
                     </ContentControl.ContextFlyout>

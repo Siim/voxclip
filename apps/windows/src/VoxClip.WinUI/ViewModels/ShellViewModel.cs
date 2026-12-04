@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Transcript;
 
 namespace VoxClip.App.ViewModels;
@@ -18,6 +19,7 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     private string metaTime = "";
     private string metaStatus = "";
     private ClipStripState stripState;
+    private string? keepReason = "This clip is already kept.";
     private string action = "";
     private string number = "";
     private string accessibleName = "";
@@ -56,7 +58,10 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
         get => stripState;
         set { if (SetProperty(ref stripState, value)) OnPropertyChanged(nameof(StripStatus)); }
     }
-    public string StripStatus => StripState == ClipStripState.NotHoldingTogether ? "Not holding together" : StripState.ToString();
+    public string StripStatus => StripStateLabel(StripState);
+    internal static string StripStateLabel(ClipStripState state) => state == ClipStripState.NotHoldingTogether ? "Not holding together" : state.ToString();
+    public string? KeepReason { get => keepReason; set { if (SetProperty(ref keepReason, value)) OnPropertyChanged(nameof(CanKeep)); } }
+    public bool CanKeep => KeepReason is null;
     public string StripDescription => RecordingReasons.Count == 0 ? ToolTip : $"{ToolTip}\n{string.Join("\n", RecordingReasons)}";
     public string ExportDetail => ExportState is ClipExportState.ChangedSinceExport or ClipExportState.Failed ? new ExportRowState(ExportState).Label : "";
     public bool HasExportDetail => ExportDetail.Length > 0;
@@ -266,6 +271,7 @@ public sealed class ShellViewModel
             {
                 number++;
                 var suggestion = IsSuggestion(clip);
+                var pending = AgentClipReference.IsPending(editor.Project, clip.Clip);
                 var row = Row(suggestion ? SidebarKind.Suggestion : SidebarKind.Clip, (suggestion ? "suggested:" : "clip:") + clip.Id, clip.Id);
                 row.Title = clip.Title;
                 row.Number = number.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -275,8 +281,8 @@ public sealed class ShellViewModel
                 row.MetaStatus = suggestion ? " · Suggested" : "";
                 var export = suggestion ? new ExportRowState(ClipExportState.None) : editor.ExportStatus(clip.Id);
                 row.ExportState = export.State; row.ExportProgress = export.Progress;
-                row.StripState = clip.Clip.ListenThrough?.HasProblems == true ? ClipStripState.NotHoldingTogether
-                    : suggestion ? ClipStripState.Pending : export.State == ClipExportState.Exported ? ClipStripState.Exported : ClipStripState.Kept;
+                row.StripState = ClipState(clip.Clip, pending, export.State == ClipExportState.Exported);
+                row.KeepReason = showingHome ? "This project can't be edited." : editor.WorkspaceClipKeepReason(clip.Clip);
                 if (export.State is ClipExportState.Exported or ClipExportState.Exporting) row.MetaStatus += " · " + export.Label;
                 // Claude mode's pill while it makes the clip (design §6.7): Ready, Making…, Waiting.
                 var claude = editor.ClaudeClipStateFor(clip.Id);
@@ -484,6 +490,9 @@ public sealed class ShellViewModel
     }
 
     /// <summary>Suggestions are AI clips that are not kept (design §2); manual clips are always kept.</summary>
+    internal static ClipStripState ClipState(ClipRange clip, bool pending, bool exported) => clip.ListenThrough?.HasProblems == true ? ClipStripState.NotHoldingTogether
+        : pending ? ClipStripState.Pending : exported ? ClipStripState.Exported : ClipStripState.Kept;
+
     public static bool IsSuggestion(ClipRow clip) => clip.Clip.Origin == Core.Domain.Editing.ClipOrigin.Ai && !clip.Selected;
 
     /// <summary>Spoken length for accessible names: "20 seconds", "2 minutes 10 seconds".</summary>

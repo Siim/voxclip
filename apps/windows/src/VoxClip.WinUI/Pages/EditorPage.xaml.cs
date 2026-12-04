@@ -1535,6 +1535,7 @@ public sealed partial class EditorPage : Page
         if (ViewModel is not null)
         {
             ViewModel.Changed -= ModelChanged;
+            ViewModel.ExportStatesChanged -= ChatExportStatesChanged;
             ViewModel.RewriteRestoredByUndo -= ShowRewriteRestoredByUndo;
             ViewModel.SelectionChanged -= SelectionChanged;
             ViewModel.SaveRequested -= SaveRequested;
