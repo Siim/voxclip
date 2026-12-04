@@ -111,6 +111,41 @@ public sealed class ClaudeModeTests
         Assert.Equal(["middle"], editor.Project.Edits.CutWordIds);
     }
 
+    [Theory]
+    [InlineData("cut")]
+    [InlineData("restore")]
+    [InlineData("edge")]
+    public async Task PaidRetryPreservesMarkerEditsMadeDuringRecognition(string edit)
+    {
+        var project = RewriteAutoFixTests.Editor().Project;
+        var first = new TimedWord("first", "…", WordKind.UnlabeledSpeech, 1, 2, null, null, null, null, TimingSource.Native);
+        var middle = first with { Id = "middle", Text = "orchards", Kind = WordKind.Word, Start = 2.2, End = 2.9 };
+        var marker = first with { Id = "second", Start = 3, End = 4 };
+        var last = middle with { Id = "last", Text = "spring", Start = 4.2, End = 4.5 };
+        var transcript = project.Transcript! with { Words = [first, middle, marker, last], Engine = project.Transcript.Engine with { Id = TranscriptEngine.Elevenlabs } };
+        var editor = new EditorViewModel(project with { Transcript = transcript, Edits = project.Edits with { CutWordIds = edit == "cut" ? [] : [marker.Id] } });
+        var count = await editor.TranscribeSpotsAsync(null, true, (spot, _) =>
+        {
+            if (spot.Id == marker.Id)
+                Assert.True(edit switch
+                {
+                    "cut" => editor.Apply(new EditOperation.CutSelection([marker.Id])),
+                    "restore" => editor.Apply(new EditOperation.RestoreSelection([marker.Id])),
+                    _ => editor.ReplaceProject(editor.Project with
+                    {
+                        Edits = editor.Project.Edits with { CutEdges = new Dictionary<string, double> { [marker.Id] = 2.95 } },
+                    }, "Adjust marker cut edge"),
+                });
+            return Task.FromResult<IReadOnlyList<TimedWord>>([middle with { Text = "bloom", Start = spot.Start + 0.3, End = spot.End - 0.3 }]);
+        }, TestContext.Current.CancellationToken);
+        Assert.Equal(1, count);
+        Assert.Equal("bloom", editor.Project.Transcript!.Words[0].Text);
+        Assert.Equal(marker, editor.Project.Transcript.Words[2]);
+        Assert.Equal(edit != "restore", editor.Project.Edits.CutWordIds.Contains(marker.Id));
+        if (edit == "edge") Assert.Equal(2.95, editor.Project.Edits.CutEdges![marker.Id]);
+        Assert.Equal("Recovered words in 1 unclear spot. Some results weren’t applied because the transcript changed.", editor.Notice);
+    }
+
     [Fact]
     public async Task AppleSpeechSpotRetryRequiresAnExplicitWindowsEngine()
     {

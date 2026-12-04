@@ -12,19 +12,31 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
     /// <summary>The recording containing the source-time range, when targeting a project.</summary>
     public string? SourceKey { get; init; }
     private (double Start, double End, string? Previous, string? Next) Marker { get; init; }
+    private bool IsCut { get; init; }
+    private double? CutEdge { get; init; }
 
-    /// <summary>Determine whether a result still belongs to the same unclear stretch and surrounding words.</summary>
-    public bool MatchesMarker(TranscriptionSpot other) => Id == other.Id && SourceKey == other.SourceKey && Marker == other.Marker;
+    /// <summary>Determine whether a result still belongs to the same unclear stretch, surrounding words, and marker edits.</summary>
+    public bool MatchesMarker(TranscriptionSpot other) => Id == other.Id && SourceKey == other.SourceKey && Marker == other.Marker
+        && IsCut == other.IsCut && CutEdge == other.CutEdge;
 
     /// <summary>Find the unclear markers eligible for a targeted transcription request.</summary>
     public static IReadOnlyList<TranscriptionSpot> Targets(TranscriptModel transcript, IReadOnlySet<string>? ids = null) =>
         Targets(transcript, ids, null, "").ToArray();
 
     /// <summary>Find target ranges in their own recordings, identified by their project word IDs.</summary>
-    public static IReadOnlyList<TranscriptionSpot> Targets(Project project, IReadOnlySet<string>? ids = null) =>
-        project.Transcript is not { } primary ? [] : Targets(primary, ids, project.Media.Source.ContentKey, "")
+    public static IReadOnlyList<TranscriptionSpot> Targets(Project project, IReadOnlySet<string>? ids = null)
+    {
+        if (project.Transcript is not { } primary) return [];
+        var cutWords = project.Edits.CutWordIds.ToHashSet(StringComparer.Ordinal);
+        return Targets(primary, ids, project.Media.Source.ContentKey, "")
             .Concat((project.Media.SpokenSources ?? []).SelectMany(source => Targets(source.Transcript, ids, source.SourceKey, source.WordIdPrefix)))
-            .Where(spot => !project.Edits.Corrections.ContainsKey(spot.Id)).ToArray();
+            .Where(spot => !project.Edits.Corrections.ContainsKey(spot.Id))
+            .Select(spot => spot with
+            {
+                IsCut = cutWords.Contains(spot.Id),
+                CutEdge = project.Edits.CutEdges is { } edges && edges.TryGetValue(spot.Id, out var edge) ? edge : null,
+            }).ToArray();
+    }
 
     private static IEnumerable<TranscriptionSpot> Targets(TranscriptModel transcript, IReadOnlySet<string>? ids, string? sourceKey, string prefix) =>
         transcript.Words.Select((word, index) => (word, index))

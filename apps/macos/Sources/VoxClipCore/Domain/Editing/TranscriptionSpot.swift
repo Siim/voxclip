@@ -9,10 +9,12 @@ public struct TranscriptionSpot: Equatable, Sendable {
     private let markerEnd: Double
     private let previousId: String?
     private let nextId: String?
+    private var isCut = false
+    private var cutEdge: Double?
 
     public func matchesMarker(_ other: Self) -> Bool {
         id == other.id && sourceKey == other.sourceKey && markerStart == other.markerStart && markerEnd == other.markerEnd
-            && previousId == other.previousId && nextId == other.nextId
+            && previousId == other.previousId && nextId == other.nextId && isCut == other.isCut && cutEdge == other.cutEdge
     }
 
     public static func targets(in transcript: Transcript, ids: Set<String>? = nil) -> [Self] {
@@ -25,7 +27,14 @@ public struct TranscriptionSpot: Equatable, Sendable {
         let companions = (project.media.spokenSources ?? []).flatMap {
             targets(in: $0.transcript, ids: ids, sourceKey: $0.sourceKey, prefix: $0.wordIdPrefix)
         }
-        return (primary + companions).filter { project.edits.corrections[$0.id] == nil }
+        let cutWords = Set(project.edits.cutWordIds)
+        return (primary + companions).compactMap { spot in
+            guard project.edits.corrections[spot.id] == nil else { return nil }
+            var target = spot
+            target.isCut = cutWords.contains(spot.id)
+            target.cutEdge = project.edits.cutEdges[spot.id]
+            return target
+        }
     }
 
     private static func targets(in transcript: Transcript, ids: Set<String>?, sourceKey: String?, prefix: String) -> [Self] {

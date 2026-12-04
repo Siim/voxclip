@@ -142,6 +142,41 @@ private actor InlineTranscriptionKeys: ProviderKeyStore {
         #expect(model.project.edits.cutWordIds == ["middle"])
     }
 
+    @Test(arguments: ["cut", "restore", "edge"])
+    func paidRetryPreservesMarkerEditsMadeDuringRecognition(edit: String) async throws {
+        let model = try editor(transcribed: true); defer { model.close() }
+        var project = model.project
+        var transcript = try #require(project.transcript)
+        transcript.engine.id = .elevenlabs
+        let marker = TimedWord(id: "second", text: "…", kind: .unlabeledSpeech, start: 3, end: 4)
+        transcript.words = [TimedWord(id: "first", text: "…", kind: .unlabeledSpeech, start: 1, end: 2),
+                            TimedWord(id: "middle", text: "orchards", start: 2.2, end: 2.9), marker,
+                            TimedWord(id: "last", text: "spring", start: 4.2, end: 4.5)]
+        project.transcript = transcript
+        project.edits = ProjectEdits(cutWordIds: edit == "cut" ? [] : [marker.id])
+        model.replace(project, name: "Fixture")
+        let count = try await model.transcription.transcribeSpots(ids: nil, paidApproved: true) { spot in
+            if spot.id == marker.id {
+                switch edit {
+                case "cut": model.apply(.cutSelection(ids: [marker.id]), name: "Cut marker")
+                case "restore": model.apply(.restoreSelection(ids: [marker.id]), name: "Restore marker")
+                default:
+                    var edited = model.project
+                    edited.edits.cutEdges[marker.id] = 2.95
+                    #expect(model.replace(edited, name: "Adjust marker cut edge") != nil)
+                    #expect(model.project.edits.cutEdges[marker.id] == 2.95)
+                }
+            }
+            return [TimedWord(id: "new", text: "bloom", start: spot.start + 0.3, end: spot.end - 0.3)]
+        }
+        #expect(count == 1)
+        #expect(model.project.transcript?.words[0].text == "bloom")
+        #expect(model.project.transcript?.words[2] == marker)
+        #expect(model.project.edits.cutWordIds.contains(marker.id) == (edit != "restore"))
+        if edit == "edge" { #expect(model.project.edits.cutEdges[marker.id] == 2.95) }
+        #expect(model.transcription.spotNotice == "Recovered words in 1 unclear spot. Some results weren’t applied because the transcript changed.")
+    }
+
     @Test(arguments: TranscriptEngine.allCases) func everyPortableSpotEngineHasAMacAdapter(engine: TranscriptEngine) async throws {
         let model = try editor(transcribed: true); defer { model.close() }
         let adapter = await model.transcription.adapter(for: TranscriptionPlan(engine: engine, model: nil, language: .auto))
