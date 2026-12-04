@@ -277,7 +277,7 @@ F6 includes the compact Projects rail and the clip strip. Arrow keys highlight R
 | Region | Mac | Role |
 |---|---|---|
 | Window | Default 1280×800; minimum 960×600 | Restores its size and position independently of the project. |
-| Projects | 224 pt by default, resizable and collapsible | Recent projects, Home, the active take and **Drop a video to start a project**. Recent rows reuse Home's thumbnail, title, source duration and date. Opening a project replaces the current one in place. Groups are deferred. |
+| Projects | 224 pt by default, resizable and collapsible | Recent projects, Home, the active take, project groups and **Drop a video to start a project**. Recent rows reuse Home's thumbnail, title, source duration and date. Opening a project replaces the current one in place. |
 | Chat | Flexible, minimum 420 pt | The existing project agent thread and composer. |
 | Stage | Viewer above the panel, 300–560 pt resizable | Transcript is the default Stage tab; Captions, Look, Music, Rewrite and other available jobs share its panel host. |
 | Clip strip | One 40 pt row above the timeline | Thumbnail, number, edited duration and Pending, Kept, Exported or Not holding together state. A listen-through verdict that reports a problem takes precedence over the normal state. If the check was skipped or an edit clears the verdict, the normal state shows. The strip announces its state to screen readers. The strip and its menus retain the outline, clip actions and suggestion actions. |
@@ -351,6 +351,8 @@ How it is built:
 ### 3.4 Sidebar rows
 
 On Mac, the Clips, Outline and Suggested navigation described here is available from the clip strip, its Outline and Clip actions buttons, and clip context menus. The Projects sidebar is for project navigation and import.
+
+**Project groups (Mac and Windows).** This week uses the project creation date (Monday to Sunday, local time). Import sections use the source's parent folder and the project's local creation day. Neither automatic section needs setup. Manual groups use an ordered list under `ui.projectGroups` in local app settings, with project IDs and paths; they don't change portable project files. Older settings can omit the list. Create, rename, move or delete a group inline. Use a project row's context menu to add or remove it, drag a project onto a group heading to add it, or drag a member onto **Drop here to remove from group**. Deleting a group leaves its projects and Recent unchanged.
 
 For a Mac story clip with parts from several recordings, the Outline reads **Clip 1 · 5 parts · from 0007 and 0010**. A part carries a numbered band, a recording dot and label, its first words, and the time inside its recording. Neighbours from the same recording alternate shades. A story from one recording keeps its existing part colours. Part edits use **Add part**, **Move part**, **Remove part**, and **Trim part** as the undo names.
 

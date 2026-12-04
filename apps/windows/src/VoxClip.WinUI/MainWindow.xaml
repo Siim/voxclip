@@ -190,7 +190,8 @@
                 <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" Content="{x:Bind Title}" AutomationProperties.Name="{x:Bind AccessibleName}"/>
             </DataTemplate>
             <DataTemplate x:Key="RecentRow" x:DataType="vm:SidebarRow">
-                <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" MinHeight="{StaticResource VcLayoutNavRowHeight}" AutomationProperties.Name="{x:Bind Recent.AccessibleName, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Recent.Path}">
+                <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" MinHeight="{StaticResource VcLayoutNavRowHeight}" AutomationProperties.Name="{x:Bind Recent.AccessibleName, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind Recent.Path}"
+                    Tag="{x:Bind Recent}" ContextRequested="RecentGroupMenuRequested" CanDrag="True" DragStarting="RecentGroupDragStarting">
                     <Grid ColumnSpacing="12">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                         <controls:MediaThumbnail Width="24" Height="24" CornerRadius="3" Surface="Sidebar" Media="{x:Bind Recent.Media, Mode=OneWay}"/>
@@ -309,7 +310,9 @@
                 <ContentControl x:Name="ClipStyleHost" Grid.Row="2" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
                     BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
                 <controls:ExplorerPane x:Name="Nav" Grid.Row="3" Width="224" ItemsSource="{x:Bind Shell.ProjectRows}" ItemTemplateSelector="{StaticResource SidebarTemplates}"
-                    SelectionChanged="NavSelectionChanged" ItemClick="NavItemInvoked" AutomationProperties.Name="Projects" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
+                    SelectionChanged="NavSelectionChanged" ItemClick="NavItemInvoked" AutomationProperties.Name="Projects" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}">
+                    <ListView.Footer><StackPanel x:Name="ProjectGroupsHost" Spacing="4" Padding="12,4,12,8"/></ListView.Footer>
+                </controls:ExplorerPane>
                 <StackPanel x:Name="ProjectsRailShortcuts" Grid.Row="3" Margin="4,0,4,0" Spacing="4" Visibility="Collapsed">
                     <Button Width="40" Style="{ThemeResource SubtleButtonStyle}" Click="ProjectsHomeClicked" AutomationProperties.Name="Home" ToolTipService.ToolTip="Home">
                         <SymbolIcon Symbol="Home"/>

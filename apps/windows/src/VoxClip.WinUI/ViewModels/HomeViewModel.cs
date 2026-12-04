@@ -211,6 +211,8 @@ public sealed class HomeViewModel : ObservableObject
 public sealed class RecentProject(string path, string name) : ObservableObject
 {
     public string Path { get; } = path;
+    internal ImportedProject? Import { get; private set; }
+    internal ProjectGroupReference GroupReference => Import?.Reference ?? new(Path, Path);
     private bool canOpen = true;
     public bool CanOpen { get => canOpen; internal set => SetProperty(ref canOpen, value); }
     /// <summary>The file name without its extension, shown until the project's own title loads.</summary>
@@ -293,6 +295,7 @@ public sealed class RecentProject(string path, string name) : ObservableObject
     /// <summary>Fill the tile from a project read off the UI thread. Kept clips are manual clips plus selected AI clips.</summary>
     public void Load(Project project, bool missingVideo, DateTimeOffset today, CaptionCard? captionCard = null)
     {
+        Import = new(new(project.Id, Path), project.CreatedAt, System.IO.Path.GetDirectoryName(project.Media.Source.AbsolutePath));
         loaded = true; unavailable = false; stalled = false; unreadable = false;
         TranscriptLanguage = project.Transcript?.Language;
         durationSeconds = project.Media.Source.DurationSeconds;

@@ -8,6 +8,55 @@ import Testing
 /// that keeps its saves in memory.
 @Suite("v2 shell layout", .offlineFixtures)
 @MainActor struct WorkspaceLayoutTests {
+    @Test func projectGroupsRoundTripWithoutChangingOtherSettings() throws {
+        let legacy = SettingsDocument(values: ["general.recentProjects": .array([.string("/takes/first.voxclip")])])
+        var groups = ProjectGroups(legacy.values[ProjectGroups.key])
+        #expect(groups.entries.isEmpty)
+        let createdFirst = groups.create(" Product tips ")
+        let createdSecond = groups.create("Interviews")
+        let first = try #require(createdFirst)
+        let second = try #require(createdSecond)
+        let duplicate = groups.create("product TIPS")
+        #expect(duplicate == nil)
+        let moved = groups.move(second, by: -1)
+        let renamed = groups.rename(second, to: "Weekly Q&A")
+        #expect(moved && renamed)
+        let take = ProjectGroupReference(id: "first", path: "/takes/first.voxclip")
+        let draft = ProjectGroupReference(id: "second", path: nil)
+        let added = groups.add(take, to: first)
+        let repeatAdd = groups.add(take, to: first)
+        let addedDraft = groups.add(draft, to: first)
+        let resolvedDraft = groups.updatePath(for: "second", to: "/takes/second.voxclip")
+        let addedToOther = groups.add(take, to: second)
+        #expect(added && !repeatAdd && addedDraft && resolvedDraft && addedToOther)
+        let app = AppModel(settingsStore: InMemoryTestSettings())
+        app.settings = legacy
+        app.projectGroups = groups
+        #expect(app.settings.values["general.recentProjects"] == legacy.values["general.recentProjects"])
+        #expect(app.projectGroups.entries.map(\.name) == ["Weekly Q&A", "Product tips"])
+        #expect(app.projectGroups.entries.last?.projects.map(\.path) == ["/takes/first.voxclip", "/takes/second.voxclip"])
+        let removed = groups.remove("second", from: first)
+        let deleted = groups.delete(first)
+        #expect(removed && deleted)
+        #expect(groups.entries.first?.projects == [take])
+    }
+
+    @Test func automaticProjectSectionsUseCreationWeekAndImportFolderDay() throws {
+        struct Vector: Decodable {
+            let now: Date
+            let projects: [ProjectGroups.Imported]
+            let names: [String]
+            let members: [[String]]
+        }
+        let url = try SharedResources.locate().root.appendingPathComponent("fixtures/project-groups/automatic-sections.json")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let vector = try decoder.decode(Vector.self, from: Data(contentsOf: url))
+        let sections = ProjectGroups.automatic(vector.projects, now: vector.now, timeZone: TimeZone(secondsFromGMT: 0)!)
+        #expect(sections.map { $0.projects.map(\.id) } == vector.members)
+        #expect(sections.map(\.name) == vector.names)
+    }
+
     @Test func projectsKeepsNavigationAt960AndDocksAt1280And1440() {
         let shell = WorkspaceShell(app: AppModel(settingsStore: InMemoryTestSettings()))
         shell.layout.prefersChatWidth = { true }

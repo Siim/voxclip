@@ -146,6 +146,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void SettingsChanged(object? sender, EventArgs args)
     {
         App.Services.ApplyTheme(Root);
+        SyncProjectGroups();
         if (editor is not null) takeRefresh.Start();
     }
     private void TranscriptionChanged(object? sender, EventArgs args) => ApplyTake();
@@ -463,7 +464,12 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         finally { navigation.Release(); }
     }
 
-    internal void SetProjectPath(string path) => ProjectPath = path;
+    internal void SetProjectPath(string path)
+    {
+        ProjectPath = path;
+        if (editor is { IsDemo: false } current)
+            ChangeProjectGroups(groups => groups.UpdatePath(current.ViewModel.Project.Id, path));
+    }
     internal async Task LocateProjectAsync(string path)
     {
         await OpenPathAsync(path, ShellPath.HomeTileOpen);
@@ -564,6 +570,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Shell.NoneFound = editor?.FindClips.NoneFound;
         home.ViewModel.HasOpenProject = editor is not null;
         Shell.Update(editor?.ViewModel, ShowingHome, home.ViewModel.RecentProjects, ProjectPath);
+        SyncProjectGroups();
         ProjectsRailCurrent.DataContext = home.ViewModel.RecentProjects.FirstOrDefault(recent => recent.Path.Equals(ProjectPath, StringComparison.OrdinalIgnoreCase));
         FitProjects(Root.ActualWidth);
         if (Shell.Callout is null || ShowingHome) CalloutTip.IsOpen = false;
@@ -1237,6 +1244,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         home.Detach();
         if (editor is not null) await editor.CloseAsync();
         App.Services.SettingsChanged -= SettingsChanged;
+        StopWatchingProjectGroups();
         App.Services.BusyChanged -= BusyChanged;
         App.Windows.Remove(this);
         if (App.Windows.Count == 0) { App.Settings?.Close(); await App.Services.DisposeAsync(); }

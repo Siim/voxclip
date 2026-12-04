@@ -1,5 +1,6 @@
 #if WIN_UI_TESTS
 using System.Collections.Specialized;
+using System.Text.Json;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
@@ -7,6 +8,8 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Settings;
+using VoxClip.Tests.Support;
 using Xunit;
 
 namespace VoxClip.Ui.Tests;
@@ -14,6 +17,43 @@ namespace VoxClip.Ui.Tests;
 /// <summary>The ADR-R29 sidebar: design §2 and §3.4.</summary>
 public sealed class ShellViewModelTests
 {
+    [Fact]
+    public void ProjectGroupsRoundTripWithoutChangingOtherSettings()
+    {
+        var legacy = new AppSettings("voxclip-settings/1");
+        legacy.Set("general.recentProjects", System.Text.Json.JsonSerializer.SerializeToElement(new[] { "/takes/first.voxclip" }));
+        var groups = ProjectGroups.Read(legacy);
+        Assert.Empty(groups.Entries);
+        var first = Assert.IsType<string>(groups.Create(" Product tips "));
+        var second = Assert.IsType<string>(groups.Create("Interviews"));
+        Assert.Null(groups.Create("product TIPS"));
+        Assert.True(groups.Move(second, -1));
+        Assert.True(groups.Rename(second, "Weekly Q&A"));
+        var take = new ProjectGroupReference("first", "/takes/first.voxclip");
+        Assert.True(groups.Add(first, take));
+        Assert.False(groups.Add(first, take));
+        Assert.True(groups.Add(first, new("second", null)));
+        Assert.True(groups.UpdatePath("second", "/takes/second.voxclip"));
+        Assert.True(groups.Add(second, take));
+        var restored = ProjectGroups.Read(legacy.With(ProjectGroups.Key, groups.Encode()));
+        Assert.Equal(new[] { "Weekly Q&A", "Product tips" }, restored.Entries.Select(group => group.Name));
+        Assert.Equal(new[] { "/takes/first.voxclip", "/takes/second.voxclip" }, restored.Entries.Last().Projects.Select(project => project.Path));
+        Assert.True(groups.Remove(first, "second"));
+        Assert.True(groups.Delete(first));
+        Assert.Equal(take, Assert.Single(Assert.Single(groups.Entries).Projects));
+    }
+
+    [Fact]
+    public void AutomaticProjectSectionsUseCreationWeekAndImportFolderDay()
+    {
+        using var fixture = FixtureLoader.ReadJson("fixtures/project-groups/automatic-sections.json");
+        var vector = fixture.RootElement;
+        var projects = vector.GetProperty("projects").Deserialize<ImportedProject[]>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var sections = ProjectGroups.Automatic(projects, vector.GetProperty("now").GetDateTimeOffset(), TimeZoneInfo.Utc);
+        Assert.Equal(vector.GetProperty("names").Deserialize<string[]>(), sections.Select(group => group.Name));
+        Assert.Equal(vector.GetProperty("members").Deserialize<string[][]>(), sections.Select(group => group.Projects.Select(project => project.Id).ToArray()).ToArray());
+    }
+
     [Theory]
     [InlineData(null, "Doesn’t hold together: Introduce the brass compass.", "Not holding together", "Not holding together")]
     [InlineData(ClipListenThroughVerdict.SkipReason.Unavailable, "Check unavailable", "Kept", "Pending")]

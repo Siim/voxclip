@@ -266,6 +266,9 @@ enum SidebarItem: Hashable {
     /// project's autosave and nothing for a saved one (design §2).
     func documentRestorationChanged(_ changed: VoxClipDocument) {
         guard changed === document else { return }
+        if let url = changed.fileURL {
+            editGroups { $0.updatePath(for: changed.project.id, to: url.standardizedFileURL.path) }
+        }
         (windowController as? MainWindowController)?.restorationDidChange()
     }
     /// Crash recovery (design §2): reopens a never-saved project's autosave in place of

@@ -1,0 +1,272 @@
+using System.ComponentModel;
+using System.Text.Json;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Data;
+using Microsoft.UI.Xaml.Input;
+using VoxClip.App.Controls;
+using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Captions;
+using Windows.ApplicationModel.DataTransfer;
+
+namespace VoxClip.App;
+
+public sealed partial class MainWindow
+{
+    private const string GroupDragFormat = "VoxClip.GroupProject";
+    private static readonly SemaphoreSlim projectGroupWrites = new(1);
+    private readonly HashSet<string> collapsedProjectGroups = [];
+    private readonly HashSet<RecentProject> watchedProjectGroupRecents = [];
+    private string? projectGroupsSnapshot;
+    private string projectGroupName = "";
+
+    private sealed record GroupDrag(ProjectGroupReference Project, string? GroupId);
+
+    private ImportedProject? CurrentGroupedProject => editor is { IsDemo: false } current && ProjectPath is { } path
+        ? new(new(current.ViewModel.Project.Id, path), current.ViewModel.Project.CreatedAt, Path.GetDirectoryName(current.ViewModel.Project.Media.Source.AbsolutePath)) : null;
+
+    private async void ChangeProjectGroups(Func<ProjectGroups, bool> change)
+    {
+        try
+        {
+            await projectGroupWrites.WaitAsync(lifetime.Token);
+            try
+            {
+                var groups = ProjectGroups.Read(App.Services.Settings);
+                if (change(groups)) await App.Services.SetAsync(ProjectGroups.Key, groups.Encode(), lifetime.Token);
+            }
+            finally { projectGroupWrites.Release(); }
+            SyncProjectGroups();
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception exception) { ShowError(exception, "Project groups"); }
+    }
+
+    private void SyncProjectGroups()
+    {
+        var recent = home.ViewModel.RecentProjects;
+        foreach (var removed in watchedProjectGroupRecents.Except(recent).ToArray())
+        {
+            removed.PropertyChanged -= GroupRecentChanged;
+            watchedProjectGroupRecents.Remove(removed);
+        }
+        foreach (var item in recent)
+            if (watchedProjectGroupRecents.Add(item)) item.PropertyChanged += GroupRecentChanged;
+
+        var current = CurrentGroupedProject;
+        var imported = recent.Select(item => item.Import).OfType<ImportedProject>()
+            .Where(item => current is null || !ProjectGroups.Matches(item.Reference, current.Reference)).ToList();
+        if (current is not null) imported.Add(current);
+        var automatic = ProjectGroups.Automatic(imported, DateTimeOffset.Now, TimeZoneInfo.Local);
+        var groups = ProjectGroups.Read(App.Services.Settings);
+        var snapshot = JsonSerializer.Serialize(new { manual = groups.Encode(), automatic, current, title = editor?.ViewModel.Project.Title,
+            recents = recent.Select(item => item.Path) });
+        if (snapshot == projectGroupsSnapshot) return;
+        projectGroupsSnapshot = snapshot;
+        ProjectGroupsHost.Children.Clear();
+        var name = new TextBox { Header = "Group name", Text = projectGroupName, MinWidth = 0 };
+        void CreateGroup() => ChangeProjectGroups(updated =>
+        {
+            if (updated.Create(name.Text) is null) return false;
+            projectGroupName = "";
+            return true;
+        });
+        var create = GroupButton("Create group", CreateGroup);
+        void CheckName()
+        {
+            projectGroupName = name.Text;
+            SetGroupAction(create, groups.ValidName(name.Text) is not null, "Enter a unique group name.");
+        }
+        name.TextChanged += (_, _) => CheckName();
+        name.KeyDown += (_, args) =>
+        {
+            if (args.Key != Windows.System.VirtualKey.Enter || !create.IsEnabled) return;
+            CreateGroup();
+            args.Handled = true;
+        };
+        CheckName();
+        ProjectGroupsHost.Children.Add(name);
+        ProjectGroupsHost.Children.Add(create);
+        ProjectGroupsHost.Children.Add(GroupSection(automatic[0], -1, groups));
+        for (var index = 0; index < groups.Entries.Count; index++)
+            ProjectGroupsHost.Children.Add(GroupSection(groups.Entries[index], index, groups));
+        foreach (var section in automatic.Skip(1)) ProjectGroupsHost.Children.Add(GroupSection(section, -1, groups));
+        var remove = new Border
+        {
+            Child = new TextBlock { Text = "Drop here to remove from group", TextWrapping = TextWrapping.Wrap },
+            Padding = new Thickness(6), Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent),
+            Opacity = groups.Entries.Count > 0 ? 1 : 0.5,
+        };
+        ToolTipService.SetToolTip(remove, groups.Entries.Count > 0 ? "Drag a project here from its group." : "Create a group in Projects first.");
+        if (groups.Entries.Count > 0) GroupDropTarget(remove, removing: true, (updated, drag) => updated.Remove(drag.GroupId!, drag.Project.Id));
+        ProjectGroupsHost.Children.Add(remove);
+    }
+
+    private void GroupRecentChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName == nameof(RecentProject.IsLoaded)) SyncProjectGroups();
+    }
+
+    private void StopWatchingProjectGroups()
+    {
+        foreach (var item in watchedProjectGroupRecents) item.PropertyChanged -= GroupRecentChanged;
+        watchedProjectGroupRecents.Clear();
+    }
+
+    private StackPanel GroupSection(ProjectGroup group, int index, ProjectGroups groups)
+    {
+        var section = new StackPanel { Spacing = 2 };
+        var body = new StackPanel { Spacing = 2, Visibility = collapsedProjectGroups.Contains(group.Id) ? Visibility.Collapsed : Visibility.Visible };
+        var header = GroupButton($"▸ {group.Name}", () =>
+        {
+            if (!collapsedProjectGroups.Remove(group.Id)) collapsedProjectGroups.Add(group.Id);
+            body.Visibility = collapsedProjectGroups.Contains(group.Id) ? Visibility.Collapsed : Visibility.Visible;
+        });
+        header.HorizontalAlignment = HorizontalAlignment.Stretch;
+        header.HorizontalContentAlignment = HorizontalAlignment.Left;
+        AutomationProperties.SetName(header, group.Name);
+        section.Children.Add(header);
+        section.Children.Add(body);
+        if (index >= 0)
+        {
+            GroupDropTarget(header, removing: false, (updated, drag) => updated.Add(group.Id, drag.Project));
+            var name = new TextBox { Text = group.Name, MinWidth = 0 };
+            AutomationProperties.SetName(name, $"Name for {group.Name}");
+            var rename = GroupButton("Rename group", () => ChangeProjectGroups(updated => updated.Rename(group.Id, name.Text)));
+            void CheckRename() => SetGroupAction(rename, groups.ValidName(name.Text, group.Id) is { } valid && valid != group.Name,
+                "Enter a different, unique group name.");
+            name.TextChanged += (_, _) => CheckRename();
+            CheckRename();
+            var earlier = GroupButton("↑", () => ChangeProjectGroups(updated => updated.Move(group.Id, -1)));
+            var later = GroupButton("↓", () => ChangeProjectGroups(updated => updated.Move(group.Id, 1)));
+            var delete = GroupButton("Delete", () => ChangeProjectGroups(updated => updated.Delete(group.Id)));
+            AutomationProperties.SetName(earlier, $"Move {group.Name} up");
+            AutomationProperties.SetName(later, $"Move {group.Name} down");
+            AutomationProperties.SetName(delete, $"Delete {group.Name}");
+            SetGroupAction(earlier, index > 0, "This is the first group.");
+            SetGroupAction(later, index + 1 < groups.Entries.Count, "This is the last group.");
+            ToolTipService.SetToolTip(delete, "Delete group only; projects are kept.");
+            body.Children.Add(name);
+            body.Children.Add(rename);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            actions.Children.Add(earlier);
+            actions.Children.Add(later);
+            actions.Children.Add(delete);
+            body.Children.Add(actions);
+        }
+        if (group.Projects.Count == 0)
+            body.Children.Add(new TextBlock { Text = index >= 0 ? "Drop a project here or use its context menu." : "No projects yet.", TextWrapping = TextWrapping.Wrap });
+        foreach (var project in group.Projects) body.Children.Add(GroupProjectRow(project, index >= 0 ? group.Id : null));
+        return section;
+    }
+
+    private FrameworkElement GroupProjectRow(ProjectGroupReference project, string? groupId)
+    {
+        var recent = home.ViewModel.RecentProjects.FirstOrDefault(item => ProjectGroups.Matches(project, item.GroupReference));
+        var current = CurrentGroupedProject is { } active && ProjectGroups.Matches(project, active.Reference);
+        var title = (current ? editor?.ViewModel.Project.Title : null) ?? recent?.Title ?? Path.GetFileNameWithoutExtension(project.Path) ?? "Unsaved project";
+        var row = GroupButton(title, async () => { if (project.Path is { } path) await OpenPathAsync(path, ShellPath.RecentRow); });
+        row.HorizontalAlignment = HorizontalAlignment.Stretch;
+        row.HorizontalContentAlignment = HorizontalAlignment.Left;
+        row.Content = new TextBlock { Text = title, TextTrimming = TextTrimming.CharacterEllipsis };
+        if (recent is not null)
+        {
+            var copy = new StackPanel();
+            var heading = new TextBlock { TextTrimming = TextTrimming.CharacterEllipsis };
+            heading.SetBinding(TextBlock.TextProperty, new Binding { Source = recent, Path = new PropertyPath(nameof(RecentProject.Title)) });
+            var duration = new TextBlock { FontSize = 11 };
+            duration.SetBinding(TextBlock.TextProperty, new Binding { Source = recent, Path = new PropertyPath(nameof(RecentProject.Duration)) });
+            copy.Children.Add(heading);
+            copy.Children.Add(duration);
+            var media = new MediaThumbnail { Width = 36, Height = 20, CornerRadius = new CornerRadius(3), Surface = CaptionCardSurface.Sidebar };
+            media.SetBinding(MediaThumbnail.MediaProperty, new Binding { Source = recent, Path = new PropertyPath(nameof(RecentProject.Media)) });
+            var layout = new Grid { ColumnSpacing = 6 };
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            layout.Children.Add(media);
+            Grid.SetColumn(copy, 1);
+            layout.Children.Add(copy);
+            row.Content = layout;
+        }
+        SetGroupAction(row, project.Path is not null, "This project has not been saved.");
+        var host = new Border { Child = row, CanDrag = true, Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+        host.DragStarting += (_, args) => StartGroupDrag(args, project, groupId);
+        host.ContextRequested += (sender, args) => ShowGroupMenu((FrameworkElement)sender, args, project);
+        return host;
+    }
+
+    private void RecentGroupMenuRequested(UIElement sender, ContextRequestedEventArgs args)
+    {
+        if (sender is FrameworkElement { Tag: RecentProject recent } target) ShowGroupMenu(target, args, recent.GroupReference);
+    }
+
+    private void RecentGroupDragStarting(UIElement sender, DragStartingEventArgs args)
+    {
+        if (sender is FrameworkElement { Tag: RecentProject recent }) StartGroupDrag(args, recent.GroupReference, null);
+        else args.Cancel = true;
+    }
+
+    private void ShowGroupMenu(FrameworkElement target, ContextRequestedEventArgs args, ProjectGroupReference project)
+    {
+        var menu = new MenuFlyout();
+        var groups = ProjectGroups.Read(App.Services.Settings).Entries;
+        if (groups.Count == 0) menu.Items.Add(new MenuFlyoutItem { Text = "Add to Group — create a group in Projects first", IsEnabled = false });
+        foreach (var group in groups)
+        {
+            var existing = group.Projects.FirstOrDefault(member => ProjectGroups.Matches(member, project));
+            var item = new MenuFlyoutItem { Text = existing is null ? $"Add to {group.Name}" : $"Remove from {group.Name}" };
+            item.Click += (_, _) => ChangeProjectGroups(updated => existing is null ? updated.Add(group.Id, project) : updated.Remove(group.Id, existing.Id));
+            menu.Items.Add(item);
+        }
+        menu.ShowAt(target);
+        args.Handled = true;
+    }
+
+    private static void StartGroupDrag(DragStartingEventArgs args, ProjectGroupReference project, string? groupId)
+    {
+        args.Data.RequestedOperation = DataPackageOperation.Copy;
+        args.Data.SetData(GroupDragFormat, JsonSerializer.Serialize(new GroupDrag(project, groupId)));
+        if (groupId is not null) args.Data.SetData(GroupDragFormat + ".member", groupId);
+    }
+
+    private void GroupDropTarget(UIElement target, bool removing, Func<ProjectGroups, GroupDrag, bool> change)
+    {
+        target.AllowDrop = true;
+        bool Accepts(DataPackageView data) => data.Contains(GroupDragFormat) && (!removing || data.Contains(GroupDragFormat + ".member"));
+        target.DragOver += (_, args) =>
+        {
+            if (!Accepts(args.DataView)) return;
+            args.AcceptedOperation = DataPackageOperation.Copy;
+            args.Handled = true;
+        };
+        target.Drop += async (_, args) =>
+        {
+            if (!Accepts(args.DataView)) return;
+            var deferral = args.GetDeferral();
+            args.Handled = true;
+            try
+            {
+                if (await args.DataView.GetDataAsync(GroupDragFormat) is string text
+                    && JsonSerializer.Deserialize<GroupDrag>(text) is { Project: not null } drag && (!removing || drag.GroupId is not null))
+                    ChangeProjectGroups(updated => change(updated, drag));
+            }
+            catch (Exception exception) { ShowError(exception, "Drop project"); }
+            finally { deferral.Complete(); }
+        };
+    }
+
+    private static Button GroupButton(string text, Action click)
+    {
+        var button = new Button { Content = text };
+        button.Click += (_, _) => click();
+        return button;
+    }
+
+    private static void SetGroupAction(Button button, bool enabled, string reason)
+    {
+        button.IsEnabled = enabled;
+        AutomationProperties.SetHelpText(button, enabled ? "" : reason);
+        ToolTipService.SetToolTip(button, enabled ? null : reason);
+    }
+}

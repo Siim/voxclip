@@ -1,0 +1,121 @@
+using System.Globalization;
+using System.Text.Json;
+using VoxClip.Core.Services.Settings;
+
+namespace VoxClip.App.ViewModels;
+
+internal sealed record ProjectGroupReference(string Id, string? Path);
+internal sealed record ProjectGroup(string Id, string Name, List<ProjectGroupReference> Projects);
+internal sealed record ImportedProject(ProjectGroupReference Reference, DateTimeOffset Created, string? Folder);
+
+internal sealed class ProjectGroups
+{
+    public const string Key = "ui.projectGroups";
+    private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+    private readonly List<ProjectGroup> entries;
+
+    private ProjectGroups(List<ProjectGroup> entries) => this.entries = entries;
+
+    public IReadOnlyList<ProjectGroup> Entries => entries;
+
+    public static ProjectGroups Read(AppSettings settings)
+    {
+        if (settings.Values.TryGetValue(Key, out var value))
+        {
+            try
+            {
+                var stored = value.Deserialize<List<ProjectGroup>>(Json) ?? [];
+                return new(stored.Where(group => group is { Id: not null, Name: not null, Projects: not null }).Select(group => group with
+                {
+                    Projects = group.Projects.Where(project => project is { Id: not null }).ToList(),
+                }).ToList());
+            }
+            catch (JsonException) { }
+        }
+        return new([]);
+    }
+
+    public JsonElement Encode() => JsonSerializer.SerializeToElement(entries, Json);
+
+    public string? ValidName(string input, string? excluding = null)
+    {
+        var name = input.Trim();
+        return name.Length == 0 || entries.Any(group => group.Id != excluding && group.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ? null : name;
+    }
+
+    public string? Create(string input)
+    {
+        if (ValidName(input) is not { } name) return null;
+        var id = Guid.NewGuid().ToString();
+        entries.Add(new(id, name, []));
+        return id;
+    }
+
+    public bool Rename(string id, string input)
+    {
+        var index = Index(id);
+        if (index < 0 || ValidName(input, id) is not { } name || entries[index].Name == name) return false;
+        entries[index] = entries[index] with { Name = name };
+        return true;
+    }
+
+    public bool Move(string id, int offset)
+    {
+        var index = Index(id);
+        if (index < 0 || offset == 0 || index + offset < 0 || index + offset >= entries.Count) return false;
+        var entry = entries[index];
+        entries.RemoveAt(index);
+        entries.Insert(index + offset, entry);
+        return true;
+    }
+
+    public bool Delete(string id) => entries.RemoveAll(group => group.Id == id) != 0;
+
+    public bool Add(string id, ProjectGroupReference project)
+    {
+        var index = Index(id);
+        if (index < 0 || entries[index].Projects.Any(existing => Matches(existing, project))) return false;
+        entries[index].Projects.Add(project);
+        return true;
+    }
+
+    public bool Remove(string id, string projectId)
+    {
+        var index = Index(id);
+        return index >= 0 && entries[index].Projects.RemoveAll(project => project.Id == projectId) != 0;
+    }
+
+    public bool UpdatePath(string projectId, string path)
+    {
+        var changed = false;
+        foreach (var group in entries)
+        {
+            var index = group.Projects.FindIndex(project => project.Id == projectId);
+            if (index < 0 || group.Projects[index].Path == path) continue;
+            group.Projects[index] = group.Projects[index] with { Path = path };
+            changed = true;
+        }
+        return changed;
+    }
+
+    public static bool Matches(ProjectGroupReference first, ProjectGroupReference second) => first.Id == second.Id
+        || (first.Path is not null && first.Path.Equals(second.Path, StringComparison.OrdinalIgnoreCase));
+
+    private int Index(string id) => entries.FindIndex(group => group.Id == id);
+
+    public static IReadOnlyList<ProjectGroup> Automatic(IEnumerable<ImportedProject> projects, DateTimeOffset now, TimeZoneInfo timeZone)
+    {
+        var today = TimeZoneInfo.ConvertTime(now, timeZone).Date;
+        var monday = today.AddDays(-((int)today.DayOfWeek + 6) % 7);
+        var ordered = projects.OrderByDescending(project => project.Created).ThenBy(project => project.Reference.Id, StringComparer.Ordinal).ToArray();
+        DateTime LocalDay(ImportedProject project) => TimeZoneInfo.ConvertTime(project.Created, timeZone).Date;
+        var sections = new List<ProjectGroup> { new("week", "This week", ordered.Where(project => LocalDay(project) >= monday && LocalDay(project) < monday.AddDays(7)).Select(project => project.Reference).ToList()) };
+        foreach (var folder in ordered.Where(project => !string.IsNullOrEmpty(project.Folder) && !string.IsNullOrEmpty(Path.GetFileName(project.Folder)))
+                     .GroupBy(project => (LocalDay(project), project.Folder)))
+        {
+            var (day, path) = folder.Key;
+            sections.Add(new($"{day:yyyy-MM-dd}|{path}", $"{Path.GetFileName(path)} · {day.ToString("MMM d", CultureInfo.InvariantCulture)}", folder.Select(project => project.Reference).ToList()));
+        }
+        return sections;
+    }
+}
