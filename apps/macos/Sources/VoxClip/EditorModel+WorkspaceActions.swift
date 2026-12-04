@@ -15,6 +15,7 @@ extension EditorModel {
             switch action {
             case .cutFillers: summary.canCutFillers
             case .tightenPauses: summary.canTighten
+            case .tightenScope: canTighten
             case .restoreCuts: summary.hasEdits
             case .findClips, .makeItPostable: false
             }
@@ -23,6 +24,7 @@ extension EditorModel {
         return switch action {
         case .cutFillers: "No uncut fillers here."
         case .tightenPauses: "No pauses to tighten here."
+        case .tightenScope: "No fillers or pauses to tighten here."
         default: "No cuts to restore here."
         }
     }
@@ -45,7 +47,7 @@ extension EditorModel {
         case .restoreCuts:
             let pauses = transcriptPauseIndex.values.filter { selects($0) && transcriptCutPauseIDs.contains($0.id) }
             targets = selectedIDs.filter { cutWordIDs.contains($0) } + pauses.map(\.id).sorted()
-        case .findClips, .makeItPostable:
+        case .tightenScope, .findClips, .makeItPostable:
             return nil
         }
         guard !targets.isEmpty else { return nil }
@@ -53,8 +55,12 @@ extension EditorModel {
     }
 
     func runWorkspaceEdit(_ action: AgentSuggestions.WorkspaceAction, selection: Bool = false) {
-        guard workspaceEditReason(action, selection: selection) == nil,
-              let command = selection ? workspaceSelectionEdit(action) : action.edit else { return }
+        guard workspaceEditReason(action, selection: selection) == nil else { return }
+        if action == .tightenScope {
+            tighten(scope: project.edits.activeClipId)
+            return
+        }
+        guard let command = selection ? workspaceSelectionEdit(action) : action.edit else { return }
         apply(command, name: action.label)
     }
 }

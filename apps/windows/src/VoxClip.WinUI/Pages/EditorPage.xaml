@@ -39,7 +39,6 @@
                 <AppBarButton x:Name="MakeItCommand" Label="✦ Make it postable" Click="MakeItCommandClicked" IsEnabled="False" DynamicOverflowOrder="6">
                     <AppBarButton.Icon><FontIcon Glyph="&#xE945;"/></AppBarButton.Icon>
                 </AppBarButton>
-                <AppBarButton x:Name="TightenCommand" Icon="Trim" Label="Tighten" Click="TightenClicked" ToolTipService.ToolTip="Cut fillers and tighten pauses in this scope (local, one Undo)" DynamicOverflowOrder="2"/>
                 <AppBarButton x:Name="HookCommand" Icon="Find" Label="Hook" Click="HookClicked" IsEnabled="False" DynamicOverflowOrder="3"/>
                 <AppBarElementContainer x:Name="AskHost" DynamicOverflowOrder="1">
                     <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">

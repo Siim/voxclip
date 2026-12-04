@@ -95,7 +95,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     private string? WorkspaceActionReason(AgentSuggestions.WorkspaceAction action)
     {
         if (WorkspaceEditor is not { } editor) return "Open an editable transcript first.";
-        if (action.Edit is not null) return editor.WorkspaceEditReason(action);
+        if (action.IsLocalEdit) return editor.WorkspaceEditReason(action);
         return WorkspaceJobReason is { } reason ? reason(action) : "This action isn't available here.";
     }
 
@@ -112,7 +112,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         if (ChipReason(chip) is not null) return;
         if (AgentSuggestions.WorkspaceActions.FirstOrDefault(action => action.Id == chip.Id) is not { } workspace)
             await send(new(chip.Prompt, []), false);
-        else if (workspace.Edit is not null)
+        else if (workspace.IsLocalEdit)
         {
             WorkspaceEditor?.RunWorkspaceEdit(workspace);
             Refresh();

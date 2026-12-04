@@ -226,7 +226,7 @@ import VoxClipCore
             return
         }
         switch action {
-        case .cutFillers, .tightenPauses, .restoreCuts: editor.runWorkspaceEdit(action)
+        case .cutFillers, .tightenPauses, .restoreCuts, .tightenScope: editor.runWorkspaceEdit(action)
         case .findClips: editor.requestFindClips(from: .clipBar)
         case .makeItPostable:
             if let clip = editor.renderedActiveClipID { editor.makeItPostable(clip) }
@@ -234,7 +234,7 @@ import VoxClipCore
     }
 
     private func workspaceActionReason(_ action: AgentSuggestions.WorkspaceAction) -> String? {
-        if action.edit != nil { return editor.workspaceEditReason(action) }
+        if action.isLocalEdit { return editor.workspaceEditReason(action) }
         if let reason = editor.workspaceEditBlock { return reason }
         if editor.capabilities.aiBusy || editor.finding { return "Wait for the current work to finish." }
         switch action {
@@ -242,7 +242,7 @@ import VoxClipCore
         case .makeItPostable:
             guard let clip = editor.renderedActiveClipID else { return "Open a clip to make it postable." }
             return editor.canMakeItPostable(clip) ? nil : editor.makeItRecordingReason(clip) ?? "Open a clip with words to keep, and finish the current task first."
-        case .cutFillers, .tightenPauses, .restoreCuts: return nil
+        case .cutFillers, .tightenPauses, .restoreCuts, .tightenScope: return nil
         }
     }
 

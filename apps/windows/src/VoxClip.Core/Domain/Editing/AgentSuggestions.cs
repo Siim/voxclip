@@ -13,15 +13,17 @@ public static class AgentSuggestions
 
     public sealed record WorkspaceAction(string Id, string Label, EditOperation? Edit = null)
     {
+        public bool IsLocalEdit => Edit is not null || this == TightenScope;
         public Chip Chip(string? reason) => new(Id, Label, "", reason is null, reason);
     }
 
     public static WorkspaceAction CutFillers { get; } = new("cut-fillers", "Cut Fillers", new EditOperation.CutFillers());
     public static WorkspaceAction TightenPauses { get; } = new("tighten-pauses", "Tighten Pauses", new EditOperation.TightenPauses());
     public static WorkspaceAction RestoreCuts { get; } = new("restore-cuts", "Restore Cuts", new EditOperation.RestoreCuts());
+    public static WorkspaceAction TightenScope { get; } = new("tighten-scope", "Tighten Scope");
     public static WorkspaceAction FindClips { get; } = new("find-clips", "Find Clips");
     public static WorkspaceAction MakeItPostable { get; } = new("make-it-postable", "Make it postable");
-    public static IReadOnlyList<WorkspaceAction> WorkspaceActions { get; } = Array.AsReadOnly(new[] { CutFillers, TightenPauses, RestoreCuts, FindClips, MakeItPostable });
+    public static IReadOnlyList<WorkspaceAction> WorkspaceActions { get; } = Array.AsReadOnly(new[] { CutFillers, TightenPauses, RestoreCuts, TightenScope, FindClips, MakeItPostable });
 
     public sealed record Transcription(string Label, int Percent);
 

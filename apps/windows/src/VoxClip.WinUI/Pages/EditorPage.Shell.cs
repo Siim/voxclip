@@ -90,7 +90,6 @@ public sealed partial class EditorPage
         }
         var clip = ViewModel.Clips.FirstOrDefault(clip => clip.Id == active);
         AutomationProperties.SetHelpText(Commands, clip is null ? "Full take" : $"Clip {clip.Number}: {clip.Title}");
-        TightenCommand.IsEnabled = ShellEditable && (ViewModel.Summary.CanCutFillers || ViewModel.Summary.CanTighten);
         MakeClipCommand.IsEnabled = ShellEditable && ViewModel.TimelineMakeClipReason is null;
         AskButton.IsEnabled = ShellJobAvailable(ShellJob.Rewrite);
         AutomationProperties.SetHelpText(AskButton, ViewModel.RecordingVoiceReason() ?? (ViewModel.IsStoryClip ? EditorViewModel.StoryRewriteReason : ""));
@@ -205,7 +204,7 @@ public sealed partial class EditorPage
                 ShellEditable && ViewModel.ExactRange is not null ? ViewModel.TimelineMakeClipReason : "Select transcript words in an editable project first."),
             Command("edit.undo", "Undo", "Ctrl+Z", () => ShellEditable && ViewModel.CanUndo, ViewModel.Undo),
             Command("edit.redo", "Redo", "Ctrl+Y", () => ShellEditable && ViewModel.CanRedo, ViewModel.Redo),
-            Command("edit.tighten", "Tighten scope (local)", "", () => ShellEditable && (ViewModel.Summary.CanCutFillers || ViewModel.Summary.CanTighten), TightenScope),
+            Command("edit.tighten", "Tighten scope (local)", ShortcutPolicy.TightenScopeGesture, () => ShellEditable && ViewModel.WorkspaceEditReason(AgentSuggestions.TightenScope) is null, TightenScope),
             Command("edit.fillers", "Cut fillers", "Ctrl+Shift+U", () => ShellEditable && ViewModel.Summary.CanCutFillers, () => FillersClicked(this, new())),
             Command("edit.pauses", "Tighten pauses", "Ctrl+Shift+P", () => ShellEditable && ViewModel.Summary.CanTighten, () => PausesClicked(this, new())),
             Command("edit.restore", "Restore cuts", "Ctrl+Shift+R", () => ShellEditable && ViewModel.Summary.HasEdits, () => RestoreClicked(this, new())),
@@ -250,7 +249,7 @@ public sealed partial class EditorPage
     private void TightenScope()
     {
         if (!ShellEditable) return;
-        if (ViewModel.ApplyBatch([new EditOperation.CutFillers(), new EditOperation.TightenPauses()]))
+        if (ViewModel.RunWorkspaceEdit(AgentSuggestions.TightenScope))
             Transcript.Announce("Tightened this scope. Undo restores the cuts.");
     }
     private void HandleShellAskKeyDown(object sender, KeyRoutedEventArgs args)

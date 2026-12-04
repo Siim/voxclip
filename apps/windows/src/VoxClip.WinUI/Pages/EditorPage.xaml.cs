@@ -747,7 +747,6 @@ public sealed partial class EditorPage : Page
         catch (Exception exception) { if (!disposed) ViewModel.Notice = UiError.Message(exception, label); }
     }
     private void FillersClicked(object sender, RoutedEventArgs args) => ViewModel.Apply(new EditOperation.CutFillers());
-    private void TightenClicked(object sender, RoutedEventArgs args) => TightenScope();
     private void TimelineClicked(object sender, RoutedEventArgs args) => ToggleShellTimeline();
     private void HookClicked(object sender, RoutedEventArgs args) => _ = RunAsync(() => OpenShellJobAsync(ShellJob.Hook), "Hook");
     private void ShellAskClicked(object sender, RoutedEventArgs args) => _ = RunAsync(() => OpenShellJobAsync(ShellJob.Rewrite, ShellAsk.Text), "Rewrite");
@@ -1299,6 +1298,7 @@ public sealed partial class EditorPage : Page
         });
         Add(VirtualKey.U, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => ViewModel.Apply(new EditOperation.CutFillers()));
         Add(VirtualKey.P, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => ViewModel.Apply(new EditOperation.TightenPauses()));
+        Add(VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, TightenScope);
         Add(VirtualKey.R, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => ViewModel.Apply(new EditOperation.RestoreCuts()));
         Add(VirtualKey.E, VirtualKeyModifiers.Control, () => ExportClicked(this, new()));
         Add(VirtualKey.F, VirtualKeyModifiers.Control, () => FindClicked(this, new()));

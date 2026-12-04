@@ -569,6 +569,8 @@ public sealed partial class EditorViewModel : ObservableObject
         if (Busy) return "Wait for the current work to finish.";
         if (!HasTranscript || state is null) return "Transcribe the video first.";
         if (selection && ExactRange is not null) return TimelineCutRangeReason;
+        if (action == AgentSuggestions.TightenScope && !selection)
+            return Summary.CanCutFillers || Summary.CanTighten ? null : "No fillers or pauses to tighten here.";
         var available = selection ? WorkspaceSelectionEdit(action) is not null : action.Edit switch
         {
             EditOperation.CutFillers => Summary.CanCutFillers,
@@ -605,8 +607,13 @@ public sealed partial class EditorViewModel : ObservableObject
         return action.Edit is EditOperation.RestoreCuts ? new EditOperation.RestoreSelection(targets) : new EditOperation.CutSelection(targets);
     }
 
-    internal bool RunWorkspaceEdit(AgentSuggestions.WorkspaceAction action, bool selection = false) =>
-        WorkspaceEditReason(action, selection) is null && (selection ? WorkspaceSelectionEdit(action) : action.Edit) is { } edit && Apply(edit);
+    internal bool RunWorkspaceEdit(AgentSuggestions.WorkspaceAction action, bool selection = false)
+    {
+        if (WorkspaceEditReason(action, selection) is not null) return false;
+        if (action == AgentSuggestions.TightenScope)
+            return ApplyBatch([new EditOperation.CutFillers(), new EditOperation.TightenPauses()]);
+        return (selection ? WorkspaceSelectionEdit(action) : action.Edit) is { } edit && Apply(edit);
+    }
 
     /// <summary>The word whose inline correction field is open (design §4.2), or null.</summary>
     public string? CorrectionWordId { get; private set; }

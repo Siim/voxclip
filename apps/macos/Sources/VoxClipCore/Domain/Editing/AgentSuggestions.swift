@@ -9,12 +9,14 @@ public enum AgentSuggestions {
 
     public enum WorkspaceAction: String, CaseIterable, Sendable {
         case cutFillers = "cut-fillers", tightenPauses = "tighten-pauses", restoreCuts = "restore-cuts"
+        case tightenScope = "tighten-scope"
         case findClips = "find-clips", makeItPostable = "make-it-postable"
 
         public var label: String {
             switch self {
             case .cutFillers: "Cut Fillers"
             case .tightenPauses: "Tighten Pauses"
+            case .tightenScope: "Tighten Scope"
             case .restoreCuts: "Restore Cuts"
             case .findClips: "Find Clips"
             case .makeItPostable: "Make it postable"
@@ -26,9 +28,11 @@ public enum AgentSuggestions {
             case .cutFillers: .cutFillers
             case .tightenPauses: .tightenPauses
             case .restoreCuts: .restoreCuts
-            case .findClips, .makeItPostable: nil
+            case .tightenScope, .findClips, .makeItPostable: nil
             }
         }
+
+        public var isLocalEdit: Bool { edit != nil || self == .tightenScope }
 
         public func chip(reason: String?) -> Chip {
             Chip(id: rawValue, label: label, prompt: "", enabled: reason == nil, reason: reason)
