@@ -468,6 +468,31 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(fixture.calls.all.filter { $0.hasPrefix("fetch") } == ["fetch eleven-1"])
     }
 
+    @Test(arguments: [true, false])
+    func voicedWordingInvalidatesListenThrough(_ changesWords: Bool) async throws {
+        var plan = Self.plan(music: false)
+        plan.listenThrough = .init(holdsTogether: true, reason: nil)
+        let fixture = try fixture(plan: plan)
+        let editor = fixture.editor
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        var project = editor.project
+        var segment = try #require(project.voiceLab.segments.first)
+        segment.enabled = false
+        if !changesWords, let original = segment.text?.original { segment.text?.new = original }
+        let segmentID = segment.id
+        project.voiceLab.segments = [segment]
+        editor.document.replaceProject(project)
+        editor.refresh()
+        editor.makeIt.services?.voice = { _, editor in
+            guard let next = try? VoiceLabProject.setEnabled(true, id: segmentID, in: editor.project),
+                  editor.replace(next, name: "Use take") != nil else { return .init(result: .unavailable("Fixture take failed")) }
+            return MakeItRewriteOutcome(result: .voiced(segments: [segmentID]), spent: 0)
+        }
+        _ = try await run(fixture)
+        #expect(editor.project.voiceLab.segments.first?.enabled == true)
+        #expect(editor.project.edits.clips.first?.listenThrough == (changesWords ? nil : plan.listenThrough))
+    }
+
     @Test func undoThenChangeReusesAnUnchangedPaidPhrase() async throws {
         let fixture = try fixture(plan: Self.plan(music: false))
         let editor = fixture.editor

@@ -1290,6 +1290,7 @@ struct EditorRenderSnapshot {
         // A new cut's edges move into the quiet in this same step (editing §5.10); Undo and Redo restore snapshots as
         // they were.
         if !restoringSnapshot, !fromAgentChat { newProject = committingCutEdges(from: project, to: newProject) }
+        if !restoringSnapshot { newProject.clearListenThroughAfterVoiceEdit(from: project) }
         if !restoringSnapshot, !fromAgentChat, project.agentThread != nil,
            newProject.agentThread == project.agentThread, newProject != project {
             let target = trimmedPart.flatMap { trimmedPartTarget($0, in: newProject) } ?? scopeName(renderedActiveClipID)

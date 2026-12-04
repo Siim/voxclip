@@ -187,6 +187,7 @@ public sealed partial class EditorViewModel
     {
         if (isLeaving || IsReadOnly || (state is null && !allowsUntranscribed) || ReferenceEquals(next, project)) return null;
         next = CommittingCutEdges(project, next);
+        next = ListenThroughEdits.AfterVoiceEdit(project, next);
         var nextState = EditingEngine.FromProject(next);
         if (nextState is null && (!allowsUntranscribed || state is not null)) return null;
         var modifiedAt = now();

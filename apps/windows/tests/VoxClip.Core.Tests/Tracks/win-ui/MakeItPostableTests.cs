@@ -332,6 +332,28 @@ public sealed class MakeItPostableTests
         Assert.False(editor.CanUndo);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VoicedWordingInvalidatesListenThrough(bool changesWords)
+    {
+        var project = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Root, "fixtures", "voice-lab", "passage-render-v3.voxclip")));
+        var original = Assert.Single(project.VoiceLab.Segments);
+        var segment = original with { Enabled = false, Text = changesWords ? original.Text : new(original.Text!.Original, original.Text.Original) };
+        var editor = new EditorViewModel(project with { VoiceLab = project.VoiceLab with { Segments = [segment] } });
+        var plan = Plan(2, 7) with { Cuts = [], Corrections = [], Rewrites = [new(3, 4, "new words", "Clearer wording")],
+            Questions = [], Zooms = [], MusicChoices = [], MusicPick = null, ListenThrough = new(true, null) };
+        var stub = new Stub { VoiceReady = true, Series = _ => new([plan], [], []), Voice = _ =>
+        {
+            var next = editor.Project;
+            Assert.True(editor.ReplaceProject(next with { VoiceLab = next.VoiceLab with { Segments = [segment with { Enabled = true }] } }, "Use take"));
+            return new(new MakeItRewriteResult.Voiced([segment.Id]), 0);
+        } };
+        await RunAsync(editor, stub, "clip-main");
+        Assert.True(Assert.Single(editor.Project.VoiceLab.Segments).Enabled);
+        Assert.Equal(changesWords ? null : plan.ListenThrough, Assert.Single(editor.Project.Edits.Clips).ListenThrough);
+    }
+
     [Fact]
     public async Task ThePriceIsTheCapAndEachRewriteGetsWhatIsLeft()
     {
