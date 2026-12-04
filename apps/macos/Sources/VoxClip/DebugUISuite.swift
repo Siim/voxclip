@@ -554,6 +554,18 @@ import ApplicationServices
             window.setContentSize(NSSize(width: 1024, height: 700))
             try await waitUntil { abs(shell.windowWidth - 1024) < 1 && !shell.layout.explorerVisible }
             check("1024 wide collapses the Explorer and keeps the viewer (impl-plan §3.5)", abs(shell.windowWidth - 1024) < 1 && shell.layout.rightVisible && !shell.layout.explorerVisible)
+            let originalLayout = shell.layout.variant
+            for variant in WorkspaceVariant.allCases {
+                shell.selectWorkspaceVariant(variant)
+                if variant.timelineInCanvas { shell.selectCanvasTab(.viewer) }
+                for width in [960.0, 1280, 1440] {
+                    window.setContentSize(NSSize(width: width, height: 800))
+                    try await waitUntil { abs(shell.windowWidth - width) < 1 }
+                    let room = shell.windowWidth - shell.layout.projectsNavigationWidth - shell.layout.rightWidth - 1
+                    check("\(variant.title) keeps the Projects and Chat minimums at \(Int(width))", room >= 420 && shell.layout.rightVisible && shell.layout.explorerVisible == (width >= 1200))
+                }
+            }
+            shell.selectWorkspaceVariant(originalLayout)
             app.set("general.appearance", .string("light"))
             try await Task.sleep(for: .milliseconds(250))
             app.set("general.appearance", .string(appearance))

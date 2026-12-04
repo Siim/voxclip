@@ -19,6 +19,25 @@ enum SidebarItem: Hashable {
 /// Per window. The sizes the user drags are kept for every project under `ui.layout.*`;
 /// showing, hiding and window resizes never store one. None of it is an undo step or a
 /// document change.
+enum WorkspaceVariant: String, CaseIterable {
+    case chatCentre, stageCentre, twoPaneFocus
+
+    var title: String {
+        switch self {
+        case .chatCentre: "Chat Centre"
+        case .stageCentre: "Stage Centre"
+        case .twoPaneFocus: "Two-Pane Focus"
+        }
+    }
+
+    var stageBeforeChat: Bool { self == .stageCentre }
+    var timelineInCanvas: Bool { self == .twoPaneFocus }
+}
+
+enum WorkspaceCanvasTab: String, CaseIterable {
+    case viewer = "Viewer", timeline = "Timeline", transcript = "Transcript"
+}
+
 @MainActor @Observable final class WorkspaceLayout {
     @ObservationIgnored var prefersChatWidth: () -> Bool = { false }
     @ObservationIgnored private let app: AppModel
@@ -36,6 +55,7 @@ enum SidebarItem: Hashable {
     init(app: AppModel) { self.app = app }
 
     static let explorerWidthKey = "ui.layout.explorerWidth"
+    static let variantKey = "ui.layout.variant"
     static let rightWidthKey = "ui.layout.rightWidth"
     static let timelineHeightKey = "ui.layout.timelineHeight"
     static let trackHeightKey = "ui.layout.trackHeight"
@@ -79,7 +99,11 @@ enum SidebarItem: Hashable {
     /// The Explorer pane's width: where the user last dragged its divider, else 224.
     var explorerWidth: Double { app.number(Self.explorerWidthKey, fallback: Double(VCTokens.sizeSidebarIdeal)).clamped(to: Self.explorerRange) }
     var usesCompactPanelMenu: Bool { windowWidth < Self.chatWideBreakpoint && prefersChatWidth() }
-    var projectsRailThickness: Double { !explorerVisible && usesCompactPanelMenu ? Self.projectsRailWidth : 0 }
+    var variant: WorkspaceVariant { WorkspaceVariant(rawValue: app.string(Self.variantKey)) ?? .chatCentre }
+    var canvasTab: WorkspaceCanvasTab = .viewer
+    var projectsRailThickness: Double {
+        !explorerVisible && (usesCompactPanelMenu || (variant.timelineInCanvas && prefersChatWidth())) ? Self.projectsRailWidth : 0
+    }
     var projectsNavigationWidth: Double { explorerVisible ? explorerWidth : projectsRailThickness }
     private var narrowChatWidth: Double? { usesCompactPanelMenu ? 360 : nil }
     var rightMinimumWidth: Double { narrowChatWidth ?? Self.rightRange.lowerBound }
@@ -88,6 +112,11 @@ enum SidebarItem: Hashable {
     /// width for this window. Either is narrowed so the editor keeps its minimum beside the
     /// Explorer while it shows; a wider window gives a dragged width back.
     var rightWidth: Double {
+        if variant != .chatCentre && prefersChatWidth() {
+            let room = windowWidth - projectsNavigationWidth - 1
+            let targetChat = variant.stageBeforeChat ? (usesCompactPanelMenu ? 435.0 : 484.0) : (room * 0.4475).rounded(.down)
+            return max(rightMinimumWidth, room - max(Self.chatMinimum, targetChat))
+        }
         if let narrowChatWidth { return narrowChatWidth }
         let explorer = explorerVisible ? explorerWidth : 0
         if prefersChatWidth() {
@@ -615,15 +644,43 @@ enum SidebarItem: Hashable {
     var sidebarShown: Bool { layout.explorerVisible || sidebarOverlay }
     /// The right column shows, in its column or over the editor.
     var viewerShown: Bool { layout.rightVisible || rightOverlay }
-    func showsViewerPane(for job: PanelJob) -> Bool { job != .transcript || !chatViewerHidden }
+    func selectWorkspaceVariant(_ variant: WorkspaceVariant) {
+        guard layout.variant != variant else { return }
+        if variant.timelineInCanvas {
+            switch editor?.focusedPane {
+            case .timeline: layout.canvasTab = .timeline
+            case .transcript: layout.canvasTab = .transcript
+            default: layout.canvasTab = .viewer
+            }
+        }
+        app.set(WorkspaceLayout.variantKey, .string(variant.rawValue))
+        fitColumns()
+    }
+
+    func selectCanvasTab(_ tab: WorkspaceCanvasTab) {
+        layout.canvasTab = tab
+        if !viewerShown { toggleViewer() }
+        if tab == .transcript, let editor { choosePanelJob(.transcript, for: editor) }
+    }
+
+    func showsViewerPane(for job: PanelJob) -> Bool {
+        if layout.variant.timelineInCanvas { return layout.canvasTab == .viewer }
+        return job != .transcript || !chatViewerHidden
+    }
     var viewerPaneShown: Bool { viewerShown && (editor.map { showsViewerPane(for: panelJob(for: $0)) } ?? true) }
-    var canHideTimeline: Bool { layout.rightVisible && viewerPaneShown }
+    var canHideTimeline: Bool { layout.variant.timelineInCanvas || layout.rightVisible && viewerPaneShown }
     /// This window's F6 stops (impl-plan §3.2): a hidden Explorer, right column or timeline is none.
     var paneOrder: [EditorPane] {
-        EditorPane.order(explorerVisible: sidebarShown || layout.projectsRailThickness > 0, viewerVisible: viewerShown, timelineVisible: layout.timelineVisible)
+        let canvas = layout.variant.timelineInCanvas
+        let ordered = EditorPane.order(explorerVisible: sidebarShown || layout.projectsRailThickness > 0,
+                                       viewerVisible: viewerShown, timelineVisible: canvas ? viewerShown : layout.timelineVisible,
+                                       variant: layout.variant)
+        return ordered
             .filter { $0 != .viewer || viewerPaneShown }
             .filter { $0 != .chat || layout.chatVisible }
-            .filter { $0 != .transcript || viewerShown && editor.map { panelJob(for: $0) == .transcript } == true }
+            .filter { $0 != .panel || !canvas || layout.canvasTab != .timeline }
+            .filter { $0 != .timeline || !canvas || layout.canvasTab == .timeline }
+            .filter { $0 != .transcript || viewerShown && (!canvas || layout.canvasTab == .transcript) && editor.map { panelJob(for: $0) == .transcript } == true }
     }
     /// A row the user chose in the sidebar list. A click on a row also hides the overlay
     /// sidebar (design §3.7); the arrow keys leave it open.
@@ -636,6 +693,7 @@ enum SidebarItem: Hashable {
         if byClick { sidebarOverlay = false }
     }
     func toggleViewerPane() {
+        if layout.variant.timelineInCanvas { selectCanvasTab(layout.canvasTab == .viewer ? .timeline : .viewer); return }
         if let editor, panelJob(for: editor) == .transcript {
             if viewerShown {
                 chatViewerHidden.toggle()
@@ -662,6 +720,7 @@ enum SidebarItem: Hashable {
     /// and while it is hidden the viewer's hover transport does (impl-plan V4). With the right
     /// column hidden too nothing would, so the panel does not hide then.
     func toggleTimeline() {
+        if layout.variant.timelineInCanvas { selectCanvasTab(layout.canvasTab == .timeline ? .viewer : .timeline); return }
         guard canHideTimeline || !layout.timelineVisible else { return }
         layout.timelineVisible.toggle()
     }

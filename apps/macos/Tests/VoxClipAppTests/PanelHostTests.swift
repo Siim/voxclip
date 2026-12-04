@@ -12,6 +12,28 @@ import Testing
 /// are never loaded, so nothing is written.
 @Suite("Right column: viewer and panel host", .serialized, .offlineFixtures)
 @MainActor struct PanelHostTests {
+    @Test func switchingLayoutsKeepsTheEditorAndSelectedJob() async throws {
+        let (shell, editor) = try await openShell()
+        shell.choosePanelJob(.music, for: editor)
+        editor.agentChat.draft = "Keep the last answer."
+        editor.playhead = 1.25
+        editor.focusedPane = .chat
+        for variant in [WorkspaceVariant.stageCentre, .twoPaneFocus, .chatCentre] {
+            shell.selectWorkspaceVariant(variant)
+            #expect(shell.editor === editor)
+            #expect(shell.panelJob(for: editor) == .music)
+            #expect(editor.agentChat.draft == "Keep the last answer.")
+            #expect(editor.playhead == 1.25)
+            #expect(editor.focusedPane == .chat)
+            #expect(shell.paneOrder.contains(.chat))
+        }
+        shell.selectWorkspaceVariant(.twoPaneFocus)
+        shell.selectCanvasTab(.timeline)
+        #expect(shell.paneOrder.contains(.timeline))
+        shell.selectCanvasTab(.transcript)
+        #expect(shell.paneOrder.contains(.transcript))
+        #expect(!shell.paneOrder.contains(.timeline))
+    }
     /// The "Five questions" fixture: four kept clips (five-1…five-4) and one suggestion (five-5), 16:9.
     private func project() throws -> Project {
         let shared = try SharedResources.locate()

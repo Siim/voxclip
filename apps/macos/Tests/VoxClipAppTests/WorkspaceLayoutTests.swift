@@ -8,6 +8,42 @@ import Testing
 /// that keeps its saves in memory.
 @Suite("v2 shell layout", .offlineFixtures)
 @MainActor struct WorkspaceLayoutTests {
+    @Test func workspaceVariantsRoundTripAndFitSharedWidths() throws {
+        struct Vector: Decodable {
+            let layout: String
+            let width: Double
+            let projectsRail: Bool
+            let panelMenu: Bool
+            let stageBeforeChat: Bool
+            let timelineInCanvas: Bool
+        }
+        let url = try SharedResources.locate().root.appendingPathComponent("fixtures/workspace/layouts.json")
+        let vectors = try JSONDecoder().decode([Vector].self, from: Data(contentsOf: url))
+        let app = AppModel(settingsStore: InMemoryTestSettings())
+        let shell = app.shell
+        shell.layout.prefersChatWidth = { true }
+        #expect(shell.layout.variant == .chatCentre)
+        for vector in vectors {
+            let variant = try #require(WorkspaceVariant(rawValue: vector.layout))
+            shell.selectWorkspaceVariant(variant)
+            shell.windowWidth = vector.width
+            #expect(shell.layout.variant == variant)
+            #expect((shell.layout.projectsRailThickness > 0) == vector.projectsRail)
+            #expect(shell.layout.usesCompactPanelMenu == vector.panelMenu)
+            #expect(variant.stageBeforeChat == vector.stageBeforeChat)
+            #expect(variant.timelineInCanvas == vector.timelineInCanvas)
+            let panes = shell.paneOrder
+            let viewer = try #require(panes.firstIndex(of: .viewer))
+            let chat = try #require(panes.firstIndex(of: .chat))
+            #expect((viewer < chat) == vector.stageBeforeChat)
+            #expect(vector.width - shell.layout.projectsNavigationWidth - shell.layout.rightWidth - 1 >= 420)
+            let saved = try JSONEncoder().encode(app.settings)
+            let reopened = AppModel(settingsStore: InMemoryTestSettings())
+            reopened.settings = try JSONDecoder().decode(SettingsDocument.self, from: saved)
+            #expect(reopened.shell.layout.variant == variant)
+        }
+    }
+
     @Test func importSectionsSurviveRecentEvictionAndSettingsRoundTrip() {
         let day = Date(timeIntervalSince1970: 1_780_000_000)
         let imports = (1...25).map { number in

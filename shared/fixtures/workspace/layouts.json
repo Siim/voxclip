@@ -1,0 +1,11 @@
+[
+  {"layout":"chatCentre","width":960,"projectsRail":true,"panelMenu":true,"stageBeforeChat":false,"timelineInCanvas":false},
+  {"layout":"chatCentre","width":1280,"projectsRail":false,"panelMenu":false,"stageBeforeChat":false,"timelineInCanvas":false},
+  {"layout":"chatCentre","width":1440,"projectsRail":false,"panelMenu":false,"stageBeforeChat":false,"timelineInCanvas":false},
+  {"layout":"stageCentre","width":960,"projectsRail":true,"panelMenu":true,"stageBeforeChat":true,"timelineInCanvas":false},
+  {"layout":"stageCentre","width":1280,"projectsRail":false,"panelMenu":false,"stageBeforeChat":true,"timelineInCanvas":false},
+  {"layout":"stageCentre","width":1440,"projectsRail":false,"panelMenu":false,"stageBeforeChat":true,"timelineInCanvas":false},
+  {"layout":"twoPaneFocus","width":960,"projectsRail":true,"panelMenu":true,"stageBeforeChat":false,"timelineInCanvas":true},
+  {"layout":"twoPaneFocus","width":1280,"projectsRail":false,"panelMenu":false,"stageBeforeChat":false,"timelineInCanvas":true},
+  {"layout":"twoPaneFocus","width":1440,"projectsRail":false,"panelMenu":false,"stageBeforeChat":false,"timelineInCanvas":true}
+]
