@@ -2851,6 +2851,7 @@ member VoxClip.App.Pages.EditorPage :: method private SaveAsAsync()
 member VoxClip.App.Pages.EditorPage :: method private SaveAsClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SaveAsync(System.Threading.CancellationToken)
 member VoxClip.App.Pages.EditorPage :: method private SaveFieldAsToneAsync()
+member VoxClip.App.Pages.EditorPage :: method private SaveProjectWorkAsync()
 member VoxClip.App.Pages.EditorPage :: method private SaveRequested(object,System.EventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SaveToneClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SaveToneKey(Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
@@ -5060,6 +5061,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: field private pendingShowCutsSe
 member VoxClip.App.ViewModels.EditorViewModel :: field private picture
 member VoxClip.App.ViewModels.EditorViewModel :: field private playRangeCache
 member VoxClip.App.ViewModels.EditorViewModel :: field private project
+member VoxClip.App.ViewModels.EditorViewModel :: field private projectWorkHolds
 member VoxClip.App.ViewModels.EditorViewModel :: field private recordingIdentityCache
 member VoxClip.App.ViewModels.EditorViewModel :: field private recordingMatches
 member VoxClip.App.ViewModels.EditorViewModel :: field private recordingMedia
@@ -5176,6 +5178,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal PresentedWord(i
 member VoxClip.App.ViewModels.EditorViewModel :: method internal PreviewCutRange()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ProjectWithLocalOperations(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.EditOperation>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ProposalRecordingReasons(VoxClip.Core.Domain.Editing.ClipRange)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal PurchaseMakeItPostableAsync(VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,VoxClip.App.ViewModels.AgentChatViewModel,System.Threading.CancellationToken,System.Action`1<System.Decimal>,System.Action)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal PutBackRecordingLine(VoxClip.App.ViewModels.OmittedRecordingLine)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RangeTime(double)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ReadHarnessProposal(string)
@@ -5229,6 +5232,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal RewriteOpened(V
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RunTimelineSeekAsync(VoxClip.App.ViewModels.TimelineSeek,System.Func`1<System.Threading.Tasks.Task>,System.Func`1<System.Threading.Tasks.Task`1<System.Nullable`1<double>>>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SavableCorrection(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SaveChatProposal(VoxClip.Core.Domain.Shared.Project)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal SaveProjectWorkAsync()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ScopedProject(VoxClip.Core.Domain.Editing.EditState)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SeekPreviewAsync(System.Func`1<VoxClip.Core.Services.Media.IPreviewEngine>,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<System.Nullable`1<double>>>,System.Func`1<string>,System.Threading.CancellationToken,System.Func`2<VoxClip.Core.Services.Media.IPreviewEngine,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal SeekPreviewAsync(double,System.Nullable`1<double>,System.Func`1<VoxClip.Core.Services.Media.IPreviewEngine>,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Domain.Shared.ComposeSnapshot>>,System.Func`1<string>,System.Threading.CancellationToken,System.Func`2<VoxClip.Core.Services.Media.IPreviewEngine,System.Threading.Tasks.Task>)
@@ -5260,6 +5264,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal TimelineWordBou
 member VoxClip.App.ViewModels.EditorViewModel :: method internal TimelineWordEdges(double,double,System.Func`2<double,double>,System.Func`2<double,double>,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ToggleRecordingContext()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal TrimTimelineItemToRange()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal TryHoldProjectWork()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal TryReopenDeferredWholeClip(VoxClip.App.ViewModels.UnappliedRewriteNotice)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal TryReportMissingPreviewRecording(System.Exception)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal TrySetPreviewPosition(double,double)
@@ -5296,6 +5301,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ExactRangeS
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HarnessKeepBlocked()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasOpenRewrite()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasPaidRewriteTakes()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasProjectWorkInFlight()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasRewriteWorkInFlight()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasSeveralRecordings()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasSpokenCompanions()
@@ -5324,6 +5330,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RecordingRe
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RecordingTransportHold()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RemovePartHelp()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_RewriteSelectionRevision()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_SaveProjectWork()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_SelectedPart()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_SelectedRecordingVersionKey()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ShowCutsPlayhead()
@@ -5353,6 +5360,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_ExportSt
 member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_RewriteRestoredByUndo(System.Action`1<VoxClip.App.ViewModels.RewriteSession>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal remove_TimelineRangePlayRequested(System.EventHandler`1<VoxClip.Core.Domain.Shared.TimeRange>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal set_OpenAskClaudeInChat(System.Func`2<VoxClip.Core.Domain.Autopilot.AskClaudeSelection,bool>)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal set_SaveProjectWork(System.Func`1<System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private .cctor()
 member VoxClip.App.ViewModels.EditorViewModel :: method private AddRecordingPart(int,int)
 member VoxClip.App.ViewModels.EditorViewModel :: method private AfterFindAsync(System.Threading.Tasks.Task,int)
@@ -5430,6 +5438,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method private MusicStepAsync(V
 member VoxClip.App.ViewModels.EditorViewModel :: method private NotifySpokenRetakeUndo()
 member VoxClip.App.ViewModels.EditorViewModel :: method private Number(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method private OnProjectClock(VoxClip.App.ViewModels.TimelineExactRange)
+member VoxClip.App.ViewModels.EditorViewModel :: method private PerformAndSaveMakeItAsync(System.IDisposable,System.Func`1<System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.EditorViewModel :: method private PerformAskClaudeAsync(string,VoxClip.Core.Domain.Autopilot.AskClaudeSelection,VoxClip.Core.Domain.Autopilot.AskClaudeScope,VoxClip.App.ViewModels.AskClaudeServices,System.Threading.CancellationTokenSource)
 member VoxClip.App.ViewModels.EditorViewModel :: method private PerformAsync(VoxClip.App.ViewModels.MakeItRun,VoxClip.App.ViewModels.MakeItServices)
 member VoxClip.App.ViewModels.EditorViewModel :: method private PerformSeriesAsync(VoxClip.App.ViewModels.MakeItRun[],VoxClip.Core.Domain.Autopilot.WordSpan[],VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.App.ViewModels.MakeItServices,VoxClip.Core.Domain.Autopilot.ClaudeModeClock,VoxClip.Core.Domain.Shared.Project,bool)
@@ -5863,6 +5872,9 @@ member VoxClip.App.ViewModels.EditorViewModel+History :: method public set_Rewri
 member VoxClip.App.ViewModels.EditorViewModel+History :: method public set_State(VoxClip.Core.Domain.Editing.EditState)
 member VoxClip.App.ViewModels.EditorViewModel+InlineProgress`1 :: method public .ctor(System.Action`1<!0>)
 member VoxClip.App.ViewModels.EditorViewModel+InlineProgress`1 :: method public Report(!0)
+member VoxClip.App.ViewModels.EditorViewModel+ProjectWorkHold :: field private owner
+member VoxClip.App.ViewModels.EditorViewModel+ProjectWorkHold :: method public .ctor(VoxClip.App.ViewModels.EditorViewModel)
+member VoxClip.App.ViewModels.EditorViewModel+ProjectWorkHold :: method public Dispose()
 member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public .ctor(string,string,long)
 member VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate :: method public Deconstruct(string&,string&,long&)
@@ -7063,6 +7075,7 @@ member VoxClip.App.ViewModels.MusicPanelModel :: method private Notify()
 member VoxClip.App.ViewModels.MusicPanelModel :: method private Restart()
 member VoxClip.App.ViewModels.MusicPanelModel :: method private Run(System.Func`1<System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.MusicPanelModel :: method private SuggestAsync(VoxClip.Core.Domain.Music.MusicBrief,string,VoxClip.App.ViewModels.MusicPanelModel+ChatReview)
+member VoxClip.App.ViewModels.MusicPanelModel :: method private UseTrackAsync(VoxClip.Core.Domain.Music.MusicCandidate,VoxClip.App.ViewModels.MusicPanelServices,System.Nullable`1<double>,string,VoxClip.Core.Domain.Autopilot.ClipPlanMusicShape,System.Action`1<VoxClip.Core.Services.LLM.AgentOffers+Receipt>,string,System.Nullable`1<double>)
 member VoxClip.App.ViewModels.MusicPanelModel :: method private set_Brief(VoxClip.Core.Domain.Music.MusicBrief)
 member VoxClip.App.ViewModels.MusicPanelModel :: method private set_Candidates(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Music.MusicCandidate>)
 member VoxClip.App.ViewModels.MusicPanelModel :: method private set_Failure(string)
@@ -12206,6 +12219,7 @@ type VoxClip.App.ViewModels.EditorViewModel
 type VoxClip.App.ViewModels.EditorViewModel+ExportBlocker
 type VoxClip.App.ViewModels.EditorViewModel+History
 type VoxClip.App.ViewModels.EditorViewModel+InlineProgress`1
+type VoxClip.App.ViewModels.EditorViewModel+ProjectWorkHold
 type VoxClip.App.ViewModels.EditorViewModel+RecordingCandidate
 type VoxClip.App.ViewModels.EditorViewModel+RecordingStamp
 type VoxClip.App.ViewModels.EditorViewModel+RecordingVerification
