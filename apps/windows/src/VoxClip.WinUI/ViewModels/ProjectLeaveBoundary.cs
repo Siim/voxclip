@@ -1,10 +1,11 @@
 namespace VoxClip.App.ViewModels;
 
-/// <summary>A leave refused before it starts so an open Rewrite can finish or keep its paid takes.</summary>
+/// <summary>A leave refused before it starts so project work can finish or Rewrite can keep its paid takes.</summary>
 internal sealed class ProjectLeaveHeldException(string reason) : InvalidOperationException(reason)
 {
     internal const string Copy = "Rewrite has paid takes you haven't used. Use or discard them in Rewrite, then leave this project. They are kept.";
     internal const string InFlightCopy = "Finish the current Rewrite before leaving this project. Your edits are still here.";
+    internal const string BusyCopy = "Finish or cancel the current task before leaving this project. Your edits are still here.";
 }
 
 /// <summary>Holds the UI-thread project value still while a saved editor is being replaced.</summary>
@@ -17,12 +18,14 @@ internal sealed class ProjectLeaveBoundary(EditorViewModel model)
     /// <see cref="BeginAsync"/> throws <see cref="ProjectLeaveHeldException"/> first.</summary>
     internal Func<bool>? HoldsPaidWork { get; set; }
     internal bool IsHeldByPaidTakes => model.HasPaidRewriteTakes || HoldsPaidWork?.Invoke() == true;
+    internal bool HasBusyWork => model.Busy || model.LlmRuns.IsBusy || model.HasRewriteWorkInFlight;
 
     public async Task BeginAsync(Func<Task> save)
     {
         if (IsLeaving) throw new InvalidOperationException("Project transition is already active.");
         if (model.HasRewriteWorkInFlight) throw new ProjectLeaveHeldException(ProjectLeaveHeldException.InFlightCopy);
         if (IsHeldByPaidTakes) throw new ProjectLeaveHeldException(ProjectLeaveHeldException.Copy);
+        if (HasBusyWork) throw new ProjectLeaveHeldException(ProjectLeaveHeldException.BusyCopy);
         IsLeaving = true;
         model.BeginLeaving();
         try { await save(); }

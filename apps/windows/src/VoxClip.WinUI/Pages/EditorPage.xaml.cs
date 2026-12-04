@@ -1465,14 +1465,9 @@ public sealed partial class EditorPage : Page
     /// <summary>The open Rewrite holds paid takes not used or discarded yet, so a leave (a close, another project, a restart) never
     /// starts: <see cref="TrySaveBeforeLeavingAsync"/> says so in the editor and returns false without saving.</summary>
     internal bool LeaveHeldByPaidWork => leave.IsHeldByPaidTakes;
+    internal bool HasBusyWorkToLeave => leave?.HasBusyWork == true;
     internal async Task<bool> TrySaveBeforeLeavingAsync()
     {
-        if (ViewModel.Busy)
-        {
-            EditorNotice.Severity = InfoBarSeverity.Warning;
-            ViewModel.Notice = "Finish or cancel the current task before leaving this project. Your edits are still here.";
-            return false;
-        }
         try
         {
             await leave.BeginAsync(async () =>
@@ -1486,10 +1481,10 @@ public sealed partial class EditorPage : Page
         }
         catch (ProjectLeaveHeldException held)
         {
-            // Nothing froze, saved or closed: the Rewrite and its paid takes stay, and the notice says what to do.
             EditorNotice.Severity = InfoBarSeverity.Warning;
             ViewModel.Notice = held.Message;
-            if (rewritePanel is { IsSessionOpen: true } panel) panel.FocusTarget.Focus(FocusState.Programmatic);
+            if ((ViewModel.HasRewriteWorkInFlight || LeaveHeldByPaidWork) && rewritePanel is { IsSessionOpen: true } panel)
+                panel.FocusTarget.Focus(FocusState.Programmatic);
             return false;
         }
         catch (Exception)
