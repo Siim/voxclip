@@ -1,0 +1,34 @@
+using VoxClip.Core.Domain.Shared;
+
+namespace VoxClip.Core.Domain.Editing;
+
+/// <summary>Identifies a proposed clip and retains its original display name if it is removed.</summary>
+/// <param name="Id">Project clip identifier.</param>
+/// <param name="Number">Clip number at proposal time.</param>
+/// <param name="Title">Clip title at proposal time.</param>
+public sealed record AgentClipReference(string Id, int Number, string Title)
+{
+    internal static AgentTurn WithClipReferences(AgentTurn turn, IEnumerable<string> ids, Project project)
+    {
+        List<AgentClipReference> references = [.. turn.ProposedClips ?? []];
+        var known = references.Select(reference => reference.Id).ToHashSet(StringComparer.Ordinal);
+        var clips = project.Edits.Clips.Select((clip, index) => (clip, index)).ToDictionary(item => item.clip.Id);
+        foreach (var id in ids)
+            if (known.Add(id) && clips.TryGetValue(id, out var item))
+                references.Add(new(id, item.index + 1, item.clip.Title ?? "Untitled clip"));
+        return turn with { ProposedClips = references.Count == 0 ? null : references };
+    }
+
+    /// <summary>Records clips added by a run in the chat thread without adding an editing checkpoint.</summary>
+    public static Project RecordProposal(Project project, Project before, string title, AgentMode mode)
+    {
+        var previous = before.Edits.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
+        var added = project.Edits.Clips.Select(clip => clip.Id).Where(id => !previous.Contains(id)).ToArray();
+        if (added.Length == 0) return project;
+        var thread = project.AgentThread ?? new AgentThread($"agent-{project.Id}", mode, []);
+        if (thread.Turns.Count >= AgentThreadWire.MaxTurns) return project;
+        var turn = new AgentTurn($"run-{Guid.NewGuid():N}", AgentTurnKind.Run, DateTimeOffset.UtcNow, new(title, []),
+            "", "", "", [], AgentTurnState.Kept, [], [], []);
+        return project with { AgentThread = thread with { Turns = [.. thread.Turns, WithClipReferences(turn, added, project)] } };
+    }
+}

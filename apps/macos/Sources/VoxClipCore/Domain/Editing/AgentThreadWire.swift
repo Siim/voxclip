@@ -22,7 +22,10 @@ enum AgentThreadWire {
         }
         let thread = try fields(raw, "id mode turns")
         for item in try ProjectValidation.array(thread["turns"], at: "agentThread/turns") {
-            let turn = try fields(item, "id kind createdAt request connector model summary steps state changes offers events", "revisionOf check wasKept links")
+            let turn = try fields(item, "id kind createdAt request connector model summary steps state changes offers events", "revisionOf check wasKept links proposedClips")
+            if let clips = turn["proposedClips"], clips != .null {
+                for clip in try ProjectValidation.array(clips) { _ = try fields(clip, "id number title") }
+            }
             let request = try fields(turn["request"], "text context")
             for context in try ProjectValidation.array(request["context"]) {
                 _ = try fields(context, "kind", "clipId part sourceKey startWordId endWordId line panel")
@@ -53,6 +56,9 @@ enum AgentThreadWire {
         for turn in thread.turns {
             try require(turn.summary.unicodeScalars.count <= 600 && turn.steps.count <= 24 && turn.steps.allSatisfy { $0.ms >= 0 }, "Invalid summary or steps")
             if let links = turn.links { try require((1...24).contains(links.count), "Invalid links") }
+            if let clips = turn.proposedClips {
+                try require(ids(clips.map(\.id)) && clips.allSatisfy { $0.number > 0 }, "Invalid proposed clip references")
+            }
             try require(ids(turn.changes.map(\.id)) && ids(turn.offers.map(\.id)), "Invalid change or offer id")
             try require(turn.request.context.allSatisfy { ($0.part ?? 1) > 0 && ($0.line ?? 1) > 0 }, "Invalid context")
             try require(turn.offers.allSatisfy { $0.quoteUSD.range(of: #"\A[0-9]+\.[0-9]{2}\z"#, options: .regularExpression) != nil }, "Invalid offer quote")

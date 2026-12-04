@@ -52,7 +52,7 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
     private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     deinit { try? FileManager.default.removeItem(at: dataRoot) }
 
-    private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false) throws -> EditorModel {
+    private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false, syntheticWords: Bool = false) throws -> EditorModel {
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
         app.providerKeyStoreOverride = ChatTestKeys()
         app.connectorOverride = { _ in connector ?? ScriptedConnector(replies: []) }
@@ -63,6 +63,10 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
             project = try ProjectJSON.decode(JSONEncoder().encode(vectors[ai: "projects"][ai: "three"]))
         } else {
             project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/clip-from-long-take.voxclip")))
+        }
+        if syntheticWords, var transcript = project.transcript {
+            for index in transcript.words.indices { transcript.words[index].text = "Lantern \(index + 1)" }
+            project.transcript = transcript
         }
         if thin {
             project.transcript?.words = [
@@ -547,6 +551,82 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(editor.lastAnnouncement?.hasPrefix("You undid ") == true)
     }
     #endif
+
+    @Test func clipCardsFollowProposedClipsInThreadOrder() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make two clips")
+        let turn = try #require(chat.turns.last)
+        let cards = chat.clipCards(for: turn)
+        #expect(cards.map(\.title) == ["Clip 3 · First", "Clip 2 · Second"])
+        let first = try #require(cards.first)
+        #expect(first.meta.contains("2 parts"))
+        #expect(first.outline.count == 2 && first.outline[0].hasPrefix("Part 1 · "))
+        #expect(first.verdict == "Not checked")
+        #expect(first.spokenLabel.contains("First"))
+        let checks: [(ClipListenThroughVerdict, String)] = [
+            (.init(holdsTogether: true, reason: nil), "Holds together ✓"),
+            (.init(holdsTogether: false, reason: "The lantern needs an introduction."), "Doesn’t hold together: The lantern needs an introduction."),
+            (.init(notChecked: .unavailable), "Check unavailable"),
+            (.init(notChecked: .metered), "Not checked: the connector is billed per request")
+        ]
+        let index = try #require(editor.project.edits.clips.firstIndex { $0.id == first.id })
+        for (verdict, label) in checks {
+            var next = editor.project
+            next.edits.clips[index].listenThrough = verdict
+            editor.replace(next, name: "Listen-through")
+            let updated = try #require(chat.clipCards(for: turn).first)
+            #expect(updated.id == first.id && updated.verdict == label)
+            if verdict.hasProblems { #expect(updated.meta.hasSuffix("Not holding together")) }
+        }
+        var parts = try #require(editor.project.edits.clips[index].parts)
+        parts[0].startWordId = editor.words[16].id
+        parts[0].endWordId = editor.words[16].id
+        #expect(editor.apply([.setClipParts(id: first.id, parts: parts)], name: "Trim the clip"))
+        #expect(chat.clipCards(for: turn).first?.verdict == "Not checked")
+        #expect(editor.apply([.setClipSelected(id: first.id, selected: false)], name: "Set up a pending clip"))
+        let pending = try #require(chat.clipCards(for: turn).first)
+        #expect(pending.meta.hasSuffix("Pending"))
+        chat.keepClip(pending)
+        let kept = try #require(chat.clipCards(for: turn).first)
+        #expect(kept.meta.hasSuffix("Kept"))
+        chat.playClip(kept)
+        #expect(editor.activeClip?.id == first.id)
+        let target = ExportTarget.clip(first.id)
+        let exported = editor.project
+        try editor.app.exportLedger.record(.init(projectID: exported.id, targetID: first.id, exportedAt: Date(),
+            planFingerprint: ExportFingerprint.value(exported, target: target), styleId: exported.captions.styleId,
+            aspect: exported.export.aspect, outputPath: "/tmp/synthetic-clip.mp4", planFingerprintVersion: ExportFingerprint.version(for: exported)))
+        #expect(chat.clipCards(for: turn).first?.meta.hasSuffix("Exported") == true)
+        chat.askAboutClip(first.id)
+        #expect(chat.attachments.contains { $0.clipId == first.id })
+        chat.undoClip(kept)
+        let removed = try #require(chat.clipCards(for: turn).first)
+        #expect(removed.id == first.id)
+        #expect(removed.actionReason == "This clip was removed.")
+        let snapshot = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let reopened = EditorModel(document: VoxClipDocument(project: snapshot, demo: true), app: editor.app, preview: DemoPreviewEngine())
+        defer { reopened.close() }
+        let restoredTurn = try #require(reopened.agentChat.turns.last)
+        #expect(reopened.agentChat.clipCards(for: restoredTurn).first?.actionReason == removed.actionReason)
+    }
+
+    @Test func findClipsRecordsAContinuousClipWithoutSendingChat() throws {
+        let editor = try open(syntheticWords: true)
+        defer { editor.close() }
+        var next = editor.project
+        let clip = ClipRange(id: "lantern-proposal", startWordId: editor.words[13].id, endWordId: editor.words[15].id,
+                             title: "Lantern keeper", origin: .ai, selected: false)
+        next.edits.clips.append(clip)
+        #expect(editor.replace(next, name: "Find clips") != nil)
+        let chat = editor.agentChat
+        let turn = try #require(chat.turns.last)
+        let card = try #require(chat.clipCards(for: turn).first)
+        #expect(turn.request.text == "Find Clips")
+        #expect(card.id == clip.id && card.outline.isEmpty)
+        #expect(card.meta.hasSuffix("1 continuous part · Pending"))
+    }
 
     @Test func proposalBarStepsThroughChangesAndKeepsTheTurn() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("First", word: 14), proposal("Second", word: 9)])]))

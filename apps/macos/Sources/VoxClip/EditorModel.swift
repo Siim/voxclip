@@ -1320,6 +1320,9 @@ struct EditorRenderSnapshot {
         // they were.
         if !restoringSnapshot, !fromAgentChat { newProject = committingCutEdges(from: project, to: newProject) }
         if !restoringSnapshot { newProject.clearListenThroughAfterVoiceEdit(from: project) }
+        if !restoringSnapshot, name == "Find clips" || name == "Make it postable" {
+            newProject.recordClipProposal(addedSince: project, title: name == "Find clips" ? "Find Clips" : name, mode: agentChat.mode)
+        }
         if !restoringSnapshot, !fromAgentChat, project.agentThread != nil,
            newProject.agentThread == project.agentThread, newProject != project {
             let target = trimmedPart.flatMap { trimmedPartTarget($0, in: newProject) } ?? scopeName(renderedActiveClipID)

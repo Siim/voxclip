@@ -192,6 +192,8 @@ public sealed partial class EditorViewModel
         if (nextState is null && (!allowsUntranscribed || state is not null)) return null;
         var modifiedAt = now();
         next = LogHandEdit(next, name, modifiedAt);
+        if (name == "Make it postable")
+            next = AgentClipReference.RecordProposal(next, project, name, ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose);
         CaptionDrag.Cancel();
         if (rebasesHistory)
         {
@@ -387,7 +389,7 @@ public sealed partial class EditorViewModel
         {
             "showreel" => StoryClipKind.Showreel, "story" => StoryClipKind.Story, _ => null
         }).ToArray();
-        AddAiResult(new(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, provider, model, ClipPreset.Best, null, transcript.Language, digest, clips), kinds);
+        AddAiResult(new(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, provider, model, ClipPreset.Best, null, transcript.Language, digest, clips), kinds, "Make it postable");
         var eligible = SuggestedClips;
         var picked = new List<(string Id, ClipAutopilotMoment Moment)>();
         foreach (var moment in moments)

@@ -10,7 +10,7 @@ import VoxClipCore
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(chat.turns.enumerated()), id: \.element.id) { index, turn in
-                        if index == chat.turns.count - 1 || turn.isPending || turn.steps.contains(where: { !$0.ok }) || turn.offers.contains(where: { $0.state == .offered }) {
+                        if index == chat.turns.count - 1 || turn.isPending || turn.proposedClips?.isEmpty == false || turn.steps.contains(where: { !$0.ok }) || turn.offers.contains(where: { $0.state == .offered }) {
                             AgentChatTurnCard(chat: chat, shell: shell, turn: turn, number: index + 1)
                         } else {
                             DisclosureGroup("Turn \(index + 1) · \(title(turn)) · \(state(turn))") {
@@ -76,13 +76,14 @@ import VoxClipCore
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            message
-            Text("✦ \(agent)").font(.callout.weight(.semibold))
+            if turn.kind != .run { message }
+            Text(turn.kind == .run ? turn.request.text : "✦ \(agent)").font(.callout.weight(.semibold))
             if !turn.summary.isEmpty { Text(turn.summary).font(.callout).textSelection(.enabled) }
             ForEach(Array((turn.links ?? []).enumerated()), id: \.offset) { _, link in
                 Button(link.label) { chat.follow(link, in: shell) }.buttonStyle(.link)
             }
             steps
+            ForEach(chat.clipCards(for: turn)) { card in AgentChatClipCardView(card: card, chat: chat, shell: shell) }
             if !turn.changes.isEmpty || !turn.offers.isEmpty || turn.check != nil { proposal }
             ForEach(Array(turn.events.enumerated()), id: \.offset) { index, event in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {

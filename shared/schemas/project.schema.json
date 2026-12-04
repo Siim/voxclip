@@ -5731,6 +5731,19 @@
             }
           ]
         },
+        "proposedClips": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "number", "title"],
+            "properties": {
+              "id": { "type": "string", "minLength": 1 },
+              "number": { "type": "integer", "minimum": 1 },
+              "title": { "type": "string" }
+            }
+          }
+        },
         "links": {
           "type": "array",
           "items": {

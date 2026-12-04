@@ -30,6 +30,7 @@ public struct AgentTurn: Codable, Sendable, Equatable {
     public var check: Check?
     public var events: [Event]
     public var wasKept: Bool?
+    public var proposedClips: [AgentClipReference]?
 
     public init(id: String, kind: Kind = .agent, createdAt: Date, request: Request, connector: String, model: String,
                 summary: String = "", steps: [Step] = [], state: State = .running, revisionOf: String? = nil,

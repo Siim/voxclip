@@ -5,6 +5,7 @@ using System.Collections.Specialized;
 using System.Text.Json.Nodes;
 using VoxClip.App.Controls;
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
@@ -1076,6 +1077,99 @@ public sealed class AgentChatTests
         var action = chat.UndoAction("turn"); Assert.Contains("Restore selection", action.Explanation);
         chat.UndoReviewed(action.Plan!); Assert.Empty(editor.Project.Edits.CutWordIds);
         chat.Redo("turn", "change"); Assert.Equal(["w2"], editor.Project.Edits.CutWordIds);
+    }
+
+    [Fact]
+    public async Task ClipCardsFollowTheLiveClipAfterAProposal()
+    {
+        var basis = Basis();
+        var transcript = basis.Transcript!;
+        var editor = new EditorViewModel(basis with { Transcript = transcript with
+        {
+            Words = transcript.Words.Select((word, index) => word with { Text = $"Lantern {index + 1}" }).ToArray()
+        } });
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        editor.ExportStatesChanged += (_, _) => chat.Refresh();
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(new RawCompletion(null,
+            new JsonObject { ["say"] = "A clip", ["done"] = true, ["calls"] = new JsonArray(new JsonObject { ["tool"] = "propose_timeline",
+                ["args"] = new JsonObject { ["newClip"] = new JsonObject { ["kind"] = "stretch", ["title"] = "A clip" },
+                    ["parts"] = new JsonArray(new JsonObject { ["startWord"] = 14, ["endWord"] = 16 }), ["reason"] = "Name the clip" } }) },
+            model, new StopKind.Complete(), null, null)));
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        await chat.SendAsync("Name this clip", TestContext.Current.CancellationToken);
+        var card = Assert.Single(Assert.Single(chat.Turns).ClipCards);
+        Assert.EndsWith(" · A clip", card.Title);
+        Assert.Contains("1 continuous part", card.Meta);
+        Assert.Empty(card.Outline);
+        Assert.Equal("Not checked", card.Verdict);
+        var focus = 0;
+        string? played = null;
+        chat.ComposerFocusRequested += () => focus++;
+        chat.ClipPlayRequested += id => played = id;
+        chat.AskAboutClip(card.Id);
+        chat.PlayClip(card.Id);
+        Assert.Equal(card.Id, Assert.Single(chat.Attachments).ClipId);
+        Assert.Equal(1, focus);
+        Assert.Equal(card.Id, played);
+        var verdicts = new (ClipListenThroughVerdict Verdict, string Line)[]
+        {
+            (new(true, null), "Holds together ✓"),
+            (new(false, "Missing a setup."), "Doesn’t hold together: Missing a setup."),
+            (new(false) { NotChecked = ClipListenThroughVerdict.SkipReason.Unavailable }, "Check unavailable"),
+            (new(false) { NotChecked = ClipListenThroughVerdict.SkipReason.Metered }, "Not checked: the connector is billed per request")
+        };
+        foreach (var (verdict, line) in verdicts)
+        {
+            var live = editor.Project;
+            Assert.True(editor.ReplaceProject(live with { Edits = live.Edits with
+            {
+                Clips = live.Edits.Clips.Select(clip => clip.Id == card.Id ? clip with { ListenThrough = verdict } : clip).ToArray()
+            } }, "Listen-through"));
+            var updated = Assert.Single(Assert.Single(chat.Turns).ClipCards);
+            Assert.Equal(card.Id, updated.Id);
+            Assert.Equal(line, updated.Verdict);
+            if (verdict.HasProblems) Assert.EndsWith("Not holding together", updated.Meta);
+        }
+        Assert.True(editor.ApplyBatch([new EditOperation.UpdateClip(card.Id, 13, 16)]));
+        Assert.Equal("Not checked", Assert.Single(Assert.Single(chat.Turns).ClipCards).Verdict);
+        Assert.True(editor.ApplyBatch([new EditOperation.SetClipSelected(card.Id, false)]));
+        Assert.EndsWith("Pending", Assert.Single(Assert.Single(chat.Turns).ClipCards).Meta);
+        chat.KeepClip(card.Id);
+        Assert.EndsWith("Kept", Assert.Single(Assert.Single(chat.Turns).ClipCards).Meta);
+        var kept = editor.Project;
+        var target = new ExportTarget.Clip(card.Id);
+        editor.SetExportRecords([new(kept.Id, card.Id, kept.ModifiedAt, ExportFingerprint.For(kept, target), kept.Captions.StyleId,
+            kept.Export.Aspect, Path.Combine(Path.GetTempPath(), "synthetic-clip.mp4"))]);
+        Assert.EndsWith("Exported", Assert.Single(Assert.Single(chat.Turns).ClipCards).Meta);
+        chat.UndoClip(card.Id);
+        var removed = Assert.Single(Assert.Single(chat.Turns).ClipCards);
+        Assert.Equal(card.Id, removed.Id);
+        Assert.Equal("This clip was removed.", removed.ActionReason);
+        var reopened = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project));
+        var reopenedEditor = new EditorViewModel(reopened);
+        var reopenedChat = new AgentChatViewModel(() => reopenedEditor.Project, reopenedEditor.ReplaceChatProject) { WorkspaceEditor = reopenedEditor };
+        Assert.Equal(card.Id, Assert.Single(Assert.Single(reopenedChat.Turns).ClipCards).Id);
+    }
+
+    [Fact]
+    public void FindClipsRecordsAStoryWithoutSendingChat()
+    {
+        var basis = Basis();
+        var transcript = basis.Transcript!;
+        var words = transcript.Words.Select((word, index) => word with { Text = $"Lantern {index + 1}" }).ToArray();
+        var editor = new EditorViewModel(basis with { Transcript = transcript with { Words = words } });
+        var clip = new AiClip("Lantern keeper", "One short story", 8, words[9].Id, words[15].Id,
+            [new(words[9].Id, words[10].Id), new(words[14].Id, words[15].Id)]);
+        var added = Assert.Single(editor.AddAiResult(new("lantern-run", basis.ModifiedAt, "fixture", "fixture", ClipPreset.Best,
+            null, transcript.Language, new string('a', 64), [clip]), [StoryClipKind.Story]));
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        var turn = Assert.Single(chat.Turns);
+        var card = Assert.Single(turn.ClipCards);
+        Assert.Equal("Find Clips", turn.Turn.Request.Text);
+        Assert.Equal(added, card.Id);
+        Assert.EndsWith("2 parts · Pending", card.Meta);
+        Assert.Collection(card.Outline, first => Assert.StartsWith("Part 1 · ", first), second => Assert.StartsWith("Part 2 · ", second));
     }
 
     [Fact]
