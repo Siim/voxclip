@@ -53,7 +53,8 @@ public sealed partial class EditorPage
                 if (expectedRight > 0)
                     NativeRequire(RightPane.Visibility == Visibility.Visible && Math.Abs(RightColumn.ActualWidth - expectedRight) <= 4,
                         "Native right column differs from the mockup by more than 4 epx.");
-                else NativeRequire(RightPane.Visibility == Visibility.Collapsed, "Compact mockup did not collapse the viewer first.");
+                else NativeRequire(RightPane.Visibility == Visibility.Visible && PreviewPane.Visibility == Visibility.Collapsed
+                    && FrameRow.Visibility == Visibility.Collapsed, "Compact mockup did not hide the viewer while keeping Stage visible.");
                 observations.Add(new { Width = item.Item1, Theme = item.Item4.ToString(), Command = ClipBarHost.ActualHeight,
                     Timeline = Timeline.ActualHeight, Right = RightColumn.ActualWidth, expectedRight, RightVisible = RightPane.Visibility.ToString() });
                 var label = $"layout-{item.Item1}-{item.Item3}-{item.Item4}";
