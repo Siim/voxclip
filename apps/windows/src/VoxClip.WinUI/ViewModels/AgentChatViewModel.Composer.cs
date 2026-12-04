@@ -42,7 +42,11 @@ internal sealed partial class AgentChatViewModel
 
     internal void DetachSession()
     {
-        if (session is not null) session.OnChange = null;
+        if (session is not null)
+        {
+            session.OnChange = null;
+            session.SaveProposal = null;
+        }
         session = null;
         lastRequest = null;
         localNotice = null;

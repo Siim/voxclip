@@ -205,10 +205,13 @@ public final class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sen
         // Pan and zoom is part of the video, so the preview shows it under Reduce Motion too (decision 2026-11-28).
         let motion = MotionCue.transform(atSourceTime: sourceTime,
             clipID: instruction.request.motionClipID, cues: instruction.request.motionCues)
+        var motionWindow: ClipEffect.Rect?
         if motion != .identity {
             let motionCrop = CompositionFrameGeometry.crop(in: CGRect(origin: .zero, size: size),
                 scale: motion.scale, anchorX: motion.anchorX, anchorY: motion.anchorY)
             image = CompositionFrameGeometry.fill(image, crop: motionCrop, output: size)
+            motionWindow = .init(x: motionCrop.minX / size.width, y: (size.height - motionCrop.maxY) / size.height,
+                                 width: motionCrop.width / size.width, height: motionCrop.height / size.height)
         }
         if let layer = instruction.footage {
             let companion = layer.still.map { CIImage(cgImage: $0) } ?? layer.trackID.flatMap { id in
@@ -239,7 +242,8 @@ public final class FrameCompositor: NSObject, AVVideoCompositing, @unchecked Sen
             let timeline = instruction.request.timeline
             // A title, lower third or sticker that can't be drawn is left out of the frame; preview says so.
             image = effects.frame(image, output: size, time: sourceTime, outputTime: editedTime, mapTime: timeline.mapTime,
-                                  mapEndTime: timeline.mapEndTime,
+                                  mapEndTime: timeline.mapEndTime, source: framed.sourceExtent, crop: crop, controls: controls,
+                                  motionCrop: motionWindow, caption: instruction.captionBand(at: editedTime, output: size),
                                   overlayFailed: { instruction.previewFailures?.report(.title) })
         }
         return image
@@ -453,6 +457,16 @@ public final class RenderInstruction: NSObject, AVVideoCompositionInstructionPro
             contextDemoLease: contextDemoLease, videoZoom: videoZoom, videoAnchorX: videoAnchorX, videoAnchorY: videoAnchorY,
             partReframe: partReframe, lipsyncLayers: lipsyncLayers, colorCorrection: colorCorrection, effects: effects,
             previewFailures: nil, captionDrawHook: captionDrawHook, footage: footage, stillCapture: capture)
+    }
+
+    func captionBand(at time: Double, output: CGSize) -> ClipEffect.Rect? {
+        let layout = request.captionLayout
+        guard layout != nil || request.style != nil, let rect = page(at: time)?.visual,
+              rect.width > 0, rect.height > 0 else { return nil }
+        let width = layout.map { Double($0.input.frame.width) } ?? Double(output.width)
+        let height = layout.map { Double($0.input.frame.height) } ?? Double(output.height)
+        guard width > 0, height > 0 else { return nil }
+        return .init(x: rect.x / width, y: rect.y / height, width: rect.width / width, height: rect.height / height)
     }
 
     func page(at time: Double) -> CaptionPage? {

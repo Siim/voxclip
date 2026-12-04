@@ -338,8 +338,18 @@ public sealed class FrameComposer : IFrameComposer
             ClipPicture.Finish(output, finish, ClipGrain.FrameHash(RenderedFrameIndex(snapshot, editedTime)), hole, ct);
         }
         if (frames is { HasPicture: true })
+        {
+            ClipEffectRect? window = pictureWidth > 0 && pictureHeight > 0
+                ? new(crop.X / pictureWidth, crop.Y / pictureHeight, crop.Width / pictureWidth, crop.Height / pictureHeight) : null;
+            var motionCrop = motion.Crop(1, 1);
+            ClipEffectRect? motionWindow = motion.Scale > 1 ? new(motionCrop.X, motionCrop.Y, motionCrop.Width, motionCrop.Height) : null;
+            ClipEffectRect? caption = null;
+            if (snapshot.Captions is { } track && CaptionEvaluator.PageAt(track, editedTime)?.Visual is { Width: > 0, Height: > 0 } band)
+                caption = new(band.X / track.Frame.Width, band.Y / track.Frame.Height, band.Width / track.Frame.Width, band.Height / track.Frame.Height);
             frames.DrawFrame(output, sourceTime, editedTime, timeline.MapTime, ct,
-                forPreview && failures is not null ? () => failures.Report(PreviewFailureReason.Title) : null, timeline.MapEndTime);
+                forPreview && failures is not null ? () => failures.Report(PreviewFailureReason.Title) : null,
+                timeline.MapEndTime, window, clip?.Controls, motionWindow, caption);
+        }
     }
 
     /// <summary>Where a context demo sits: today it fills the frame (design §6.9).</summary>

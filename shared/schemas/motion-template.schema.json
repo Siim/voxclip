@@ -10,10 +10,12 @@
     "name": {"enum": ["titleCard", "kineticCaption", "logoSting", "counter"]},
     "text": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^\\S(?:.*\\S)?$", "not": {"pattern": "[\\x00-\\x1f\\x7f-\\x9f\\u2028\\u2029]"}},
     "from": {"type": "integer", "minimum": -999999, "maximum": 999999},
-    "to": {"type": "integer", "minimum": -999999, "maximum": 999999}
+    "to": {"type": "integer", "minimum": -999999, "maximum": 999999},
+    "position": {"enum": ["top", "center", "bottom", "auto"]}
   },
   "allOf": [
-    {"if": {"properties": {"name": {"const": "counter"}}}, "then": {"required": ["from", "to"], "maxProperties": 3}, "else": {"required": ["text"], "maxProperties": 2}},
+    {"if": {"properties": {"name": {"const": "counter"}}}, "then": {"required": ["from", "to"], "not": {"required": ["text"]}}, "else": {"required": ["text"], "not": {"anyOf": [{"required": ["from"]}, {"required": ["to"]}]}}},
+    {"if": {"properties": {"name": {"const": "titleCard"}}}, "then": {"not": {"required": ["position"]}}},
     {"if": {"properties": {"name": {"const": "logoSting"}}}, "then": {"properties": {"text": {"maxLength": 24}}}}
   ]
 }

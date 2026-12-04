@@ -66,6 +66,30 @@ public sealed class ClipAutopilotTests
     internal static JsonObject Case(JsonObject fixture, string id) => fixture["cases"]!.AsArray().Single(item => item!["id"]!.GetValue<string>() == id)!.AsObject();
     internal static JsonObject Reply(string id) => Case(Validation(), id)["reply"]!.DeepClone().AsObject();
 
+    [Theory]
+    [InlineData("hook-word-limit")]
+    [InlineData("opening-motion-title-word-limit")]
+    [InlineData("opening-title-card-word-limit")]
+    [InlineData("sliding-window-keeps-first-in-playback-order")]
+    [InlineData("counter-overlap-keeps-title-and-allows-touching")]
+    [InlineData("hook-reserves-time-and-its-own-overlay")]
+    [InlineData("reordered-parts-use-edited-time")]
+    [InlineData("part-speed-uses-rendered-time")]
+    public void ValidatorChecksStoryGraphics(string id)
+    {
+        var fixture = Fixture("plan-graphics-cases.json");
+        var vector = fixture["cases"]!.AsArray().Single(item => item!["id"]!.GetValue<string>() == id)!;
+        var plan = Assert.IsType<ClipAutopilotPlan>(ClipAutopilotValidator.Plan(vector["reply"], Context(Transcript(fixture, 40), new(0, 39))));
+        var notes = plan.Repairs.Where(note => note.Field == "hook" || note.Field.StartsWith("effects[", StringComparison.Ordinal));
+        var actual = JsonSerializer.SerializeToNode(new
+        {
+            effectStarts = (plan.Effects ?? []).Select(effect => effect.StartWord),
+            hook = plan.Hook,
+            repairs = notes.Select(note => new[] { note.Field, note.Dropped ? "dropped" : "repaired", note.Detail }),
+        });
+        Assert.True(JsonNode.DeepEquals(vector["expect"], actual), $"Expected {vector["expect"]!.ToJsonString()}, got {actual!.ToJsonString()}");
+    }
+
     [Fact]
     public void PlannerKeepsOnlySupportedEffectsOnKeptWords()
     {
@@ -180,11 +204,41 @@ public sealed class ClipAutopilotTests
         }
     }
 
+    [Theory]
+    [InlineData("For decimals, money with units, or values outside that range, use a top title (motionTitle) with the exact wording.")]
+    [InlineData("Leave template.position empty for face-safe placement")]
+    [InlineData("Write the challenge or stakes title in the hook field itself, in at most 6 words. Do not add a second title over the hook.")]
+    [InlineData("Use at most one title per 15 s.")]
+    [InlineData("Never stack a title with a counter at the same time.")]
+    public void PlannerPromptAsksForStoryGraphics(string rule)
+    {
+        Assert.Contains(rule, ClipAutopilotPrompt.Load(Root).System, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void PlannerCounterContractMatchesRendererRange()
+    {
+        var prompt = ClipAutopilotPrompt.Load(Root);
+        Assert.Contains("Use a number graphic (counter) for a key claim only if both endpoints are whole numbers from -999999 to 999999, inclusive.",
+            prompt.System, StringComparison.Ordinal);
+        var fields = prompt.Schema["properties"]!["effects"]!["items"]!["properties"]!["template"]!["properties"]!;
+        Assert.Equal(["", "top", "center", "bottom"], fields["position"]?["enum"]?.AsArray()
+            .Select(value => value!.GetValue<string>()).ToArray() ?? []);
+        foreach (var endpoint in new[] { "from", "to" })
+            Assert.Equal("integer", fields[endpoint]?["type"]?.GetValue<string>());
+        Assert.NotNull(ReadCounter(-999_999, 999_999));
+        Assert.Null(ReadCounter(-1_000_000, 999_999));
+        Assert.Null(ReadCounter(-999_999, 1_000_000));
+
+        static MotionTemplate? ReadCounter(int from, int to) =>
+            MotionTemplate.Read(new JsonObject { ["name"] = "counter", ["from"] = from, ["to"] = to });
+    }
+
     [Fact]
     public void PromptFileFillsItsLimitsAndEveryFixturePinsIt()
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
-        Assert.Equal(16, prompt.PromptVersion);
+        Assert.Equal(19, prompt.PromptVersion);
         foreach (var system in new[] { prompt.System, prompt.MomentsSystem })
         {
             Assert.DoesNotContain("{", system, StringComparison.Ordinal);
@@ -862,7 +916,7 @@ public sealed class ClipAutopilotTests
         var stub = Stub("not json", Sendable(Reply("overlaps")).ToJsonString());
         var result = await Service().PlanAsync(new(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture", ct: TestContext.Current.CancellationToken);
         Assert.Equal((1, 2), (result.Plan!.Rewrites.Count, result.Plan.Cuts.Count));
-        Assert.Equal((16, 64), (result.PromptVersion, result.PromptSha256.Length));
+        Assert.Equal((19, 64), (result.PromptVersion, result.PromptSha256.Length));
         Assert.Equal(2, stub.Requests.Count);
         Assert.All(stub.Requests, request => Assert.Equal((Effort.XHigh, LlmFeature.ClipAutopilot), (request.Effort!.Value, request.Feature)));
         Assert.Contains("Your previous reply was not valid JSON", stub.Requests[1].Instruction, StringComparison.Ordinal);
@@ -937,11 +991,21 @@ public sealed class ClipAutopilotTests
             var path = Path.Combine(temporary.FullName, ClipAutopilotPrompt.Path);
             const string storyFirstRules = "\n- When the take has one through-line spread over minutes, the first clip is a story of its strongest beats, in the order that lands best. Bookend when the opening tension pays off later.\n- Prefer one strong story to five single stretches that each hold a fragment of it.";
             const string pacingRule = "\n- For a story or showreel, the app tightens pauses of 0.4 s or longer inside each part, keeping 0.12 s. Honor the creator’s pause edits. Estimate the expected edited length from the kept words and the Pace line after tightening, not the recorded span.";
-            var version12 = string.Join('\n', File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n').Where(line =>
-                !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)))
-                .Replace("\"promptVersion\": 16", "\"promptVersion\": 12", StringComparison.Ordinal)
+            var sourcePrompt = File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
+            var graphics = JsonNode.Parse(sourcePrompt)!["sections"]!["graphics"]!.GetValue<string>();
+            const string placementRule = "Leave template.position empty for face-safe placement of counters, kinetic captions and logo stings, or set it to top, center or bottom to override. Leave it empty for titleCard. With any other effect use empty name, text and position and zero from/to.";
+            const string legacyTemplateRule = "With any other effect use empty name and text and zero from/to.";
+            const string hookLimit = "hook: the on-screen text for the first 2 seconds, at most ";
+            var version12 = string.Join('\n', sourcePrompt.Split('\n').Where(line =>
+                !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)
+                && !line.StartsWith("    \"graphics\":", StringComparison.Ordinal) && line != "      \"graphics\","))
+                .Replace("\"promptVersion\": 19", "\"promptVersion\": 12", StringComparison.Ordinal)
+                .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal)
                 .Replace(storyFirstRules.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
-                .Replace(pacingRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal);
+                .Replace(pacingRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
+                .Replace(placementRule, legacyTemplateRule, StringComparison.Ordinal)
+                .Replace("[\"name\", \"text\", \"from\", \"to\", \"position\"]", "[\"name\", \"text\", \"from\", \"to\"]", StringComparison.Ordinal)
+                .Replace(",\n              \"position\": {\"type\": \"string\", \"enum\": [\"\", \"top\", \"center\", \"bottom\"]}", "", StringComparison.Ordinal);
             File.WriteAllText(path, version12);
             Assert.Equal("e4389159e11d5b47d5d3dd553dea12bc85637f8a493248d904641c89ec3b8ab3", ClipAutopilotPrompt.Load(temporary.FullName).Sha256);
             var catalog = AiTestSupport.Catalog();
@@ -955,9 +1019,19 @@ public sealed class ClipAutopilotTests
             {
                 var input = new ClipAutopilotRequest(transcript, project.Edits, mode);
                 var after = current.Request(input, ConnectorId.ClaudeCode);
-                var legacySystem = after.System.Replace(storyFirstRules, "", StringComparison.Ordinal).Replace(pacingRule, "", StringComparison.Ordinal);
+                var legacySystem = after.System.Replace(storyFirstRules, "", StringComparison.Ordinal).Replace(pacingRule, "", StringComparison.Ordinal)
+                    .Replace(graphics + "\n\n", "", StringComparison.Ordinal)
+                    .Replace(placementRule, legacyTemplateRule, StringComparison.Ordinal)
+                    .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal);
+                var legacySchema = after.Schema.DeepClone().AsObject();
+                if (legacySchema["properties"]?["effects"]?["items"]?["properties"]?["template"] is { } template)
+                {
+                    template["properties"]!.AsObject().Remove("position");
+                    var required = template["required"]!.AsArray();
+                    required.Remove(required.Single(key => key!.GetValue<string>() == "position"));
+                }
                 Assert.Equal(JsonSerializer.SerializeToUtf8Bytes(old.Request(input, ConnectorId.ClaudeCode)),
-                    JsonSerializer.SerializeToUtf8Bytes(after with { System = legacySystem }));
+                    JsonSerializer.SerializeToUtf8Bytes(after with { System = legacySystem, Schema = legacySchema }));
             }
         }
         finally { temporary.Delete(recursive: true); }

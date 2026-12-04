@@ -3,12 +3,64 @@ import Testing
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct ClipPlanEffectTests {
+    @Test func legacyProjectKeepsMotionTemplatePositions() throws {
+        var wire = try #require(JSONDecoder().decode(JSONValue.self, from: fixtureProject()).aiObject)
+        wire["clipEffects"] = try FixtureLoader.decode(JSONValue.self, at: "fixtures/clip-effects/legacy-motion-templates.json")
+        let project = try ProjectJSON.decode(JSONEncoder().encode(JSONValue.object(wire)))
+        let templates = project.clipEffects.compactMap(\.template)
+        #expect(templates.map { $0.placement(in: nil, face: nil).position } == [.bottom, .center, .center])
+    }
+
+    @Test func authoredMotionTemplateReopensFaceSafe() throws {
+        let vectors = try FixtureLoader.decode([PlacementCase].self, at: "fixtures/clip-effects/motion-template-placement.json")
+        let vector = try #require(vectors.first)
+        let entry = try #require(ClipPlanEffect.providerEntry(vector.plan))
+        let operation = try #require(entry.operation(id: "new-counter", clipID: "clip-main", scope: 9...10,
+            anchor: { $0 == 9 ? 0.3..<0.8 : 0.8..<1.3 }, isCut: { _ in false }, stickers: []))
+        guard case .effect(let overlay) = operation.action else { Issue.record("Expected a motion template effect"); return }
+        var project = try ProjectJSON.decode(fixtureProject())
+        project.clipEffects = [overlay]
+        let saved = try ProjectJSON.encode(project)
+        let wire = try JSONDecoder().decode(JSONValue.self, from: saved)
+        let reopened = try ProjectJSON.decode(saved)
+        #expect(wire[ai: "clipEffects"].aiArray.first?[ai: "template"][ai: "position"].aiString == "auto"
+                && reopened.clipEffects.first?.template?.usesFaceSafePlacement == true)
+    }
+
+    private func fixtureProject() throws -> Data {
+        try FixtureLoader.data("fixtures/clip-effects/effects-project.voxclip")
+    }
+
+    @Test func sharedMotionTemplatePlacement() throws {
+        let vectors = try FixtureLoader.decode([PlacementCase].self, at: "fixtures/clip-effects/motion-template-placement.json")
+        for vector in vectors {
+            let template = try #require(ClipPlanEffect.providerEntry(vector.plan)?.template)
+            let placement = template.placement(in: vector.crop, face: vector.face, motionCrop: vector.motionCrop, caption: vector.caption)
+            #expect(placement.position.rawValue == vector.position)
+            let top = placement.topEdge(placement.position == .bottom ? 0.67 : 0.13, height: 0.1)
+            #expect(abs(top - vector.top) < 0.00001, "\(vector.id ?? vector.position)")
+        }
+    }
+
+    private struct PlacementCase: Decodable {
+        let id: String?
+        let plan: JSONValue
+        let crop: ClipEffect.Rect
+        let face: ClipEffect.Rect?
+        let motionCrop: ClipEffect.Rect?
+        let caption: ClipEffect.Rect?
+        let position: String
+        let top: Double
+    }
+
     @Test func rejectsSharedMalformedMotionTemplates() throws {
         let templates = try JSONDecoder().decode([JSONValue].self,
             from: FixtureLoader.data("fixtures/clip-effects/motion-template-invalid-cases.json"))
         for template in templates {
-            #expect(ClipPlanEffect.read(.object(["kind": .string("motionTemplate"), "startWord": .number(9),
-                "endWord": .number(10), "reason": .string("Try a malformed template."), "template": template])) == nil)
+            let plan = JSONValue.object(["kind": .string("motionTemplate"), "startWord": .number(9),
+                "endWord": .number(10), "reason": .string("Try a malformed template."), "template": template])
+            #expect(ClipPlanEffect.read(plan) == nil)
+            if template.aiObject?["position"] != nil { #expect(ClipPlanEffect.providerEntry(plan) == nil) }
         }
     }
 

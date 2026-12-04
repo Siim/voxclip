@@ -37,18 +37,20 @@ public sealed partial class AgentChatSession
             JsonSerializer.SerializeToElement(snapshot, typeof(T), ProjectJsonContext.Default),
             JsonSerializer.SerializeToElement(current, typeof(T), ProjectJsonContext.Default));
 
-    private async Task PerformAsync(AgentChatReply.Call call, Run run, bool stale, CancellationToken ct)
+    private async Task<ClipProject?> PerformAsync(AgentChatReply.Call call, Run run, ClipProject expectedProposalInputs, CancellationToken ct)
     {
         var stopwatch = Stopwatch.StartNew();
         var snapshot = Project;
         var candidate = snapshot;
         var turn = run.Turn;
         JsonObject output;
+        var appliedProposal = false;
         var ok = false;
         try
         {
             if (!HarnessToolDefinition.AgentTools.TryGetValue(call.Tool, out var tool)) throw new HarnessException($"Unknown tool: {call.Tool}");
-            if (tool == HarnessTool.ProposeTimeline && stale) throw new HarnessException("stale: the words changed");
+            if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(expectedProposalInputs, snapshot))
+                throw new HarnessException("stale: the words changed");
             if (tool == HarnessTool.ProposeTimeline && Mode == AgentMode.AskFirst) throw new HarnessException("Waiting for Go.");
             var arguments = JsonSerializer.SerializeToElement(call.Args, Wire.JsonObject);
             var timeline = tool == HarnessTool.ProposeTimeline ? HarnessChatTools.Timeline(arguments) : default;
@@ -75,10 +77,11 @@ public sealed partial class AgentChatSession
                 if (restored.Length > 0) basis = basis with { Edits = basis.Edits with { Clips = [.. basis.Edits.Clips, .. restored] } };
             }
             var result = await HarnessTools.Call(tool, arguments, basis, sharedRoot, projectPath, cache, decodeFrames, music, check, LiveContext.CapLeft, ct: ct);
-            if (stopping || ct.IsCancellationRequested) return;
-            if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(snapshot, Project))
+            if (stopping || ct.IsCancellationRequested) return null;
+            var live = Project;
+            if (tool == HarnessTool.ProposeTimeline && !ProposalInputsMatch(snapshot, live))
                 throw new HarnessException("stale: the words changed");
-            candidate = Project;
+            candidate = live;
             output = result.Fields;
             var refusal = AgentChatPrompt.String((output["refusals"] as JsonArray)?.LastOrDefault()?["reason"]);
             if (revision is not null && refusal is not null) throw new HarnessException(refusal);
@@ -117,10 +120,11 @@ public sealed partial class AgentChatSession
                 run.RefusedTool = refusal is null ? null : call.Tool;
             }
             ok = refusal is null;
+            appliedProposal = result.Proposal is not null && candidate != live;
         }
         catch (Exception error)
         {
-            if (stopping || ct.IsCancellationRequested) return;
+            if (stopping || ct.IsCancellationRequested) return null;
             candidate = Project;
             turn = run.Turn;
             var refusal = error is HarnessException ? error.Message : "The change was refused.";
@@ -131,8 +135,9 @@ public sealed partial class AgentChatSession
         var digest = string.Concat(AgentChatPrompt.Text(output).EnumerateRunes().Take(240).Select(rune => rune.ToString()));
         turn = turn with { Steps = [.. turn.Steps, new(call.Tool, ok, digest, (int)Math.Min(int.MaxValue, stopwatch.ElapsedMilliseconds))] };
         run.Results.Add((JsonNode)new JsonObject { ["tool"] = call.Tool, ["args"] = call.Args.DeepClone(), ["result"] = output, ["ok"] = ok });
-        Save(turn, candidate);
+        var savedProposal = Save(turn, candidate, appliedProposal);
         run.Turn = turn;
+        return savedProposal;
     }
 
     private (ClipProject Project, AgentTurn Turn) Apply(HarnessProposal proposal, HarnessResult result, JsonObject fields, ClipProject basis,

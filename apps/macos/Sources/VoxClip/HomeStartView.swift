@@ -136,7 +136,7 @@ enum HomeFileAction: CaseIterable {
 
     private func sourceFrame(width: CGFloat, height: CGFloat) -> some View {
         Image("HomeSource").resizable().frame(width: width, height: height)
-            .accessibilityLabel("Illustration of a fictional creator speaking into a microphone in a warmly lit studio")
+            .accessibilityLabel("Photo of a fictional creator speaking to camera in a sunlit room")
             .overlay { LinearGradient(colors: [.clear, .black.opacity(0.5)], startPoint: .center, endPoint: .bottom).accessibilityHidden(true) }
             .overlay {
                 let cropHeight = height * 0.88
@@ -179,7 +179,7 @@ enum HomeFileAction: CaseIterable {
 
     private var portrait: some View {
         Image("HomePortrait").resizable().frame(width: stageHeight * 9 / 16, height: stageHeight)
-            .accessibilityLabel("Vertical crop of the same illustrated take")
+            .accessibilityLabel("Vertical crop of the same take")
             .overlay { LinearGradient(colors: [.clear, .black.opacity(0.65)], startPoint: .center, endPoint: .bottom).accessibilityHidden(true) }
             .overlay(alignment: .topLeading) { imageBadge("9:16").padding(8) }
             .overlay(alignment: .bottomTrailing) { imageBadge("0:38").padding(8) }

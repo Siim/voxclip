@@ -1833,6 +1833,8 @@ Version 2 of the plan (planner v2, 2026-11-05) answers the first live evaluation
 - `speed` (v2): `{rate, reason}` or absent; `rate` is 0.75–1.5 and never 1. It renders through the clip controls, pitch kept (design.md §6.9).
 - `musicTrackId` chooses a saved project track. Otherwise `music` offers up to three `{title, mood, prompt, reason, underVoiceDb}` briefs, with `musicPick` indexing the choice. Prefer a saved track, then a free library match, then generated music within the cap. A showreel must choose music.
 - `effects`: timed entries using the canonical clip-plan effect vocabulary, including `motionTemplate` with `template` and `bRoll`, `screenshot` and `videoStack` with `footage: {sourceKey, start}`.
+  Write the challenge or stakes in the hook field itself in at most six words, with no second title over the hook. Use a face-safe counter for key numerical claims with whole-number endpoints from −999,999 to 999,999 inclusive. Use a top `motionTitle` with the exact wording for decimals, money with units or values outside that range.
+  On the rendered timeline, the validator keeps titles at least 15 seconds apart, keeping the earlier title, and drops counters that overlap a kept title.
 - `zooms`: `{word, untilWord, scale, reason}`, a punch-in from the start of `word` to the end of `untilWord`.
 - `score` 1–10, `verdict` `postFirst`, `post`, `casualPost` or `holdBack`, and `scoreReason`.
 - `lengthReason` (v2): why the clip runs past the target length; empty when it does not.
@@ -2235,6 +2237,12 @@ effect id) for the preview and the export alike, so the preview is the export.
 - **Harness motion templates.** A `motionTemplate` clip effect carries a title card, kinetic caption, logo wordmark,
   or counter from the [shared template schema](../../shared/schemas/motion-template.schema.json). It renders in frame
   space after grading and zoom, under normal captions, and uses progress through its anchored source interval.
+  A counter, kinetic caption or logo wordmark accepts `template.position` (`top`, `center`, `bottom`, `auto`).
+  New templates default to `auto` and save it explicitly. In older projects without a saved position,
+  kinetic captions stay at the bottom, and counters and logo wordmarks stay centered. With `auto`,
+  the compositor uses the final crop after motion to place the graphic above the nearby measured face, or just below it
+  if there is no room above. It avoids the active caption band and falls back to `top` when neither band fits.
+  A counter uses the title’s text size.
   It has no audio, asset reference or paid action. See [harness parameters](../harness.md#motion-templates).
 - **Tracking.** After the answer, a tracked censor is traced through its range (`ClipEffectVision.track`): every 0.25 s
   it detects faces (each grown by 25 %) or the salient object, picks the one nearest the previous rect (a frame with

@@ -1301,10 +1301,11 @@ struct EditorRenderSnapshot {
         return "\(target)'s \(edge) by \(String(format: "%.1f", duration)) s"
     }
 
+    @discardableResult
     func replace(_ newProject: Project, name: String, restoringSnapshot: Bool = false, restoresRecordingScope: Bool = false,
-                 joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, trimmedPart: (clipID: String, partID: String)? = nil) {
+                 joinsEarlierUndo: Bool = false, fromAgentChat: Bool = false, trimmedPart: (clipID: String, partID: String)? = nil) -> Project? {
         // A Versions-browser version is read-only.
-        guard capabilities.writable, capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return }
+        guard capabilities.writable, capabilities.media || name == "Locate media" || onlyCaptionPositionChanged(newProject) else { return nil }
         // The title follows the document's name, not the edit history (design §2), so
         // undoing an edit made before a Save As or Rename keeps the new title.
         var newProject = newProject
@@ -1321,7 +1322,7 @@ struct EditorRenderSnapshot {
             newProject = (try? AgentTurns.logHandEdit(from: project, to: newProject, undoName: name,
                 target: target, at: Date(), openClipID: renderedActiveClipID)) ?? newProject
         }
-        guard newProject != project else { return }
+        guard newProject != project else { return project }
         preview.pause(); isPlaying = false
         let previous = project
         let mediaChanged = previous.media.source != newProject.media.source
@@ -1367,6 +1368,7 @@ struct EditorRenderSnapshot {
         error = nil
         refresh()
         schedulePreviewUpdate(mediaChanged: mediaChanged)
+        return changed
     }
     /// Updates the preview a moment after a project change, after checking a changed video first.
     func schedulePreviewUpdate(mediaChanged: Bool) {
