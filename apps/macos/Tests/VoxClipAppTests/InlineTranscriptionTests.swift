@@ -79,6 +79,29 @@ private actor InlineTranscriptionKeys: ProviderKeyStore {
                 model.project.transcript?.words == original)
     }
 
+    @Test func pricedSpotActionApprovesTheRunWithoutAWindow() async throws {
+        let model = try editor(transcribed: true); defer { model.close() }
+        var project = model.project
+        var transcript = try #require(project.transcript)
+        transcript.engine.id = .elevenlabs
+        transcript.words = [TimedWord(id: "spot", text: "", kind: .unlabeledSpeech, start: 1, end: 2)]
+        project.transcript = transcript; project.edits = ProjectEdits()
+        model.replace(project, name: "Fixture")
+        let flow = model.transcription
+        let title = flow.spotActionTitle(ids: ["spot"])
+
+        #expect(model.window == nil)
+        #expect(model.workTask == nil)
+        #expect(title.hasPrefix("Upload and Transcribe with ElevenLabs · ") && title.contains("$"))
+        #expect(flow.canTranscribeSpots)
+        flow.retrySpots(ids: ["spot"])
+        let work = try #require(model.workTask)
+        work.cancel()
+        #expect(flow.spotRunActive)
+        await work.value
+        #expect(!flow.spotRunActive)
+    }
+
     @Test func targetedRetryKeepsRecordingsLocalAndUndoesTogether() async throws {
         let model = try editor(transcribed: true); defer { model.close() }
         var project = model.project

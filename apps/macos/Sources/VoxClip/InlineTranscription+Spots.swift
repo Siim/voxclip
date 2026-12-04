@@ -1,6 +1,6 @@
-import AppKit
 import AVFoundation
 import CryptoKit
+import Foundation
 import VoxClipCore
 import VoxClipMedia
 
@@ -11,7 +11,8 @@ extension InlineTranscription {
     var canTranscribeSpots: Bool { mediaReady && model.capabilities.ai && !model.capabilities.exporting && !isRunning }
 
     func spotActionTitle(ids: Set<String>? = nil) -> String {
-        "Transcribe these spots again · " + spotPriceLabel(estimatedCost: spotEstimate(spotTargets(ids: ids)))
+        let action = paidSpots ? "Upload and Transcribe with ElevenLabs" : "Transcribe these spots again"
+        return action + " · " + spotPriceLabel(estimatedCost: spotEstimate(spotTargets(ids: ids)))
     }
 
     private func spotEstimate(_ spots: [TranscriptionSpot]) -> Double? {
@@ -36,7 +37,7 @@ extension InlineTranscription {
         }
         let paid = paidSpots
         let quote = spotEstimate(spots)
-        guard !paid || (quote != nil && model.window != nil) else {
+        guard !paid || quote != nil else {
             spotNotice = "Price unavailable. No audio was sent."
             return
         }
@@ -45,14 +46,6 @@ extension InlineTranscription {
         spotRunActive = true
         model.workTask = Task {
             defer { spotRunActive = false; model.workTask = nil }
-            if paid {
-                guard let window = model.window else { return }
-                let prompt = NSAlert()
-                prompt.messageText = "Transcribe these spots again?"
-                prompt.informativeText = "Only these unclear spots and a little surrounding audio are sent to ElevenLabs. Estimated cost: \(spotPriceLabel(estimatedCost: quote))."
-                prompt.addButton(withTitle: "Upload and Transcribe"); prompt.addButton(withTitle: "Cancel")
-                guard await prompt.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
-            }
             guard !Task.isCancelled, baseline == model.project, mediaReady else { return }
             model.progress = "Transcribing unclear spots…"
             defer { model.progress = nil }
