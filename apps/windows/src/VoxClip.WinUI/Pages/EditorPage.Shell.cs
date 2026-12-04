@@ -59,9 +59,10 @@ public sealed partial class EditorPage
             {
                 viewerBeforeCanvas = Viewer.IsChecked == true;
                 var timelineHasFocus = InputState.DescendsFrom(focused, TimelineHost);
+                var viewerHasFocus = InputState.DescendsFrom(focused, PreviewPane) || InputState.DescendsFrom(focused, FrameRow);
                 if (timelineHasFocus) canvasTimelineVisible = true;
-                var focusIsMedia = timelineHasFocus || InputState.DescendsFrom(focused, PreviewPane)
-                    || InputState.DescendsFrom(focused, FrameRow);
+                if (viewerHasFocus) canvasViewerVisible = true;
+                var focusIsMedia = timelineHasFocus || viewerHasFocus;
                 canvasTab = !focusIsMedia && rightContent?.IsTranscript == true ? WorkspaceCanvasTab.Transcript
                     : WorkspaceCanvasTab.Viewer;
                 WorkArea.Children.Remove(TimelineHost);

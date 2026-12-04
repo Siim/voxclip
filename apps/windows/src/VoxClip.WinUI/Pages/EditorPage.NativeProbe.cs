@@ -107,6 +107,16 @@ public sealed partial class EditorPage
                 ApplyWorkspaceLayout(WorkspaceVariant.TwoPaneFocus);
                 NativeRequire(canvasTab == WorkspaceCanvasTab.Viewer && TimelineHost.Visibility == Visibility.Visible,
                     "Entering Two-Pane Focus must reveal the focused timeline.");
+                ShowViewer(false);
+                NativeRequire(PreviewPane.Visibility == Visibility.Collapsed, "The canvas viewer must be hidden before switching layouts.");
+                ApplyWorkspaceLayout(split);
+                ShowViewer(true);
+                UpdateLayout();
+                NativeRequire(PreviewPane.Visibility == Visibility.Visible && PreviewBack.Focus(FocusState.Keyboard),
+                    "The split viewer must take keyboard focus.");
+                ApplyWorkspaceLayout(WorkspaceVariant.TwoPaneFocus);
+                NativeRequire(canvasTab == WorkspaceCanvasTab.Viewer && PreviewPane.Visibility == Visibility.Visible,
+                    "Entering Two-Pane Focus must reveal the focused viewer.");
             }
             SelectCanvasTab(WorkspaceCanvasTab.Transcript);
             NativeRequire(CanvasTranscript.Focus(FocusState.Programmatic), "The Transcript canvas tab must take focus.");

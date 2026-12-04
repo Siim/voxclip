@@ -655,6 +655,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         if variant.timelineInCanvas {
             let focused = chromeFocus?.paneHoldingFocus() ?? editor?.focusedPane
             if focused == .timeline { layout.canvasTimelineVisible = true }
+            if focused == .viewer { layout.canvasViewerVisible = true }
             let focusIsMedia = focused == .viewer || focused == .timeline
             layout.canvasTab = !focusIsMedia && editor.map { panelJob(for: $0) == .transcript } == true ? .transcript : .viewer
         }
