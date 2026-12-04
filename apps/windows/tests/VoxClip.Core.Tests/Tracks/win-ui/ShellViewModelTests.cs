@@ -1,6 +1,7 @@
 #if WIN_UI_TESTS
 using System.Collections.Specialized;
 using System.Text.Json;
+using System.Xml.Linq;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
@@ -17,6 +18,21 @@ namespace VoxClip.Ui.Tests;
 /// <summary>The ADR-R29 sidebar: design §2 and §3.4.</summary>
 public sealed class ShellViewModelTests
 {
+    [Fact]
+    public void RecentMembershipMenuIsInstalledByTheListOnFocusableContainers()
+    {
+        const string relativePath = "apps/windows/src/VoxClip.WinUI/MainWindow.xaml";
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (!File.Exists(Path.Combine(directory.FullName, relativePath)))
+            directory = directory.Parent ?? throw new FileNotFoundException(relativePath);
+        var xaml = XDocument.Load(Path.Combine(directory.FullName, relativePath));
+        XNamespace markup = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var nav = Assert.Single(xaml.Descendants(), node => (string?)node.Attribute(markup + "Name") == "Nav");
+        var recent = Assert.Single(xaml.Descendants(), node => (string?)node.Attribute(markup + "Key") == "RecentRow");
+        Assert.Equal("ProjectContainerChanging", (string?)nav.Attribute("ContainerContentChanging"));
+        Assert.DoesNotContain(recent.Descendants(), node => node.Attribute("ContextRequested") is not null);
+    }
+
     [Fact]
     public void GroupedProjectResolvesMovedPathByIdAndRepairsMembership()
     {

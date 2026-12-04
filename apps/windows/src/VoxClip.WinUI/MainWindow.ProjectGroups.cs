@@ -273,9 +273,17 @@ public sealed partial class MainWindow
         return host;
     }
 
+    private void ProjectContainerChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        args.ItemContainer.ContextRequested -= RecentGroupMenuRequested;
+        if (!args.InRecycleQueue && args.Item is SidebarRow { Recent: not null })
+            args.ItemContainer.ContextRequested += RecentGroupMenuRequested;
+    }
+
     private void RecentGroupMenuRequested(UIElement sender, ContextRequestedEventArgs args)
     {
-        if (sender is FrameworkElement { Tag: RecentProject recent } target) ShowGroupMenu(target, args, recent.GroupReference);
+        if (sender is ListViewItem { Content: SidebarRow { Recent: { } recent } } row)
+            ShowGroupMenu(row, args, recent.GroupReference);
     }
 
     private void RecentGroupDragStarting(UIElement sender, DragStartingEventArgs args)
