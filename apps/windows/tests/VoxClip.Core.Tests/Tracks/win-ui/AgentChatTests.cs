@@ -14,19 +14,215 @@ namespace VoxClip.Core.Tests;
 
 public sealed class AgentChatTests
 {
+    [Fact]
+    public async Task RewriteRetryQuotesAndBuysOnlyTheUnfinishedPhrase()
+    {
+        var basis = Basis();
+        var offer = new AgentOffer("voice", AgentOfferKind.Revoice, "Voice offer in Rewrite", "0.01", AgentOfferState.Offered,
+            Target: basis.Edits.Clips[0].Id);
+        var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
+        var reply = string.Join(" ", Enumerable.Range(10, 17).Select(index => RewriteSmokeTests.LongRunWords.Contains(index)
+            ? "a much clearer phrasing" : "word" + index));
+        var connector = new RewriteAutoFixTests.Connector(reply, (_, _) => new JsonArray());
+        using var session = RewriteAutoFixTests.Session(connector, last: 26);
+        var runners = Enumerable.Range(0, 3).Select(index => new RewriteAutoFixTests.Runner((_, _) =>
+        {
+            session.RecordChatVoiceAsset("take-" + index);
+            return (0, RewriteAutoFixTests.Passed);
+        })
+        {
+            Fails = (send, _) =>
+            {
+                session.RecordChatVoiceCharge(Guid.NewGuid(), 0.01m);
+                return index == 2 && send == 1 ? (new VoiceLabException(VoiceLabErrorKind.InvalidAudio), true) : null;
+            }
+        }).ToArray();
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session));
+        RewriteOwnTakeTests.ConfigureWithSource(session, index => runners[index]);
+        Assert.Equal(3, session.GenerationWindows.Count);
+        var budget = new MakeItBudget(0.50m);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
+            cap: () => budget, openOffer: (_, _) => Task.CompletedTask);
+        session.ConfigureChatOffer(offer, chat);
+
+        decimal remainingAtApproval = 0;
+        async Task<VoiceLabTakeRunParts> QuoteAndGenerate()
+        {
+            await session.DiscoverWindowsAsync();
+            var quote = Assert.IsType<VoiceLabTakeRunParts>(session.PreparedBatch);
+            session.MarkBatchEstimateShown(quote);
+            await session.GenerateWindowsAsync((_, _, _, _) => { remainingAtApproval = budget.Remaining; return Task.FromResult(true); },
+                _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+            return quote;
+        }
+
+        var first = await QuoteAndGenerate();
+        Assert.Equal(3, first.Windows.Count);
+        var firstTake = Assert.Single(session.GenerationWindows[0].Rows, row => row.Selectable).Id;
+        var secondTake = Assert.Single(session.GenerationWindows[1].Rows, row => row.Selectable).Id;
+        Assert.DoesNotContain(session.GenerationWindows[2].Rows, row => row.Selectable);
+        var firstPrepareCount = runners[0].Prepares;
+        var secondPrepareCount = runners[1].Prepares;
+        var retryTitle = session.GetPriceTitle;
+
+        var retry = await QuoteAndGenerate();
+
+        Assert.Equal((Phrases: 1, Quote: 0.06m, RemainingDuringApproval: 0.41m, Spent: 0.04m,
+                Sends: (1, 1, 2), RepricedFinished: false, Kept: (true, true), FinishedRetry: true),
+            (Phrases: retry.Windows.Count, Quote: retry.Estimate.Usd!.Value, RemainingDuringApproval: remainingAtApproval, Spent: AgentOffers.Spent(project),
+                Sends: (runners[0].Sends, runners[1].Sends, runners[2].Sends),
+                RepricedFinished: runners[0].Prepares != firstPrepareCount || runners[1].Prepares != secondPrepareCount,
+                Kept: (session.GenerationWindows[0].Rows.Any(row => row.Id == firstTake && row.Selectable),
+                    session.GenerationWindows[1].Rows.Any(row => row.Id == secondTake && row.Selectable)),
+                FinishedRetry: session.GenerationWindows[2].Rows.Any(row => row.Selectable)));
+        Assert.Multiple(
+            () => Assert.Equal("Get Price · 1 phrase", retryTitle),
+            () => Assert.False(session.HasPhrasesToPrice));
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task RewriteOfferChecksTheBatchAgainstTheRemainingCap(bool fitsCap)
+    public async Task RewriteRetryQuotesAndBuysBothPhrasesAfterVoiceChange(bool replacementPasses)
+    {
+        var reply = string.Join(" ", Enumerable.Range(10, 12).Select(index => RewriteSmokeTests.LongRunWords.Contains(index)
+            ? "a much clearer phrasing" : "word" + index));
+        var connector = new RewriteAutoFixTests.Connector(reply, (_, _) => new JsonArray());
+        using var session = RewriteAutoFixTests.Session(connector, last: 21);
+        var voicesSent = new List<string>[] { [], [] };
+        var runners = Enumerable.Range(0, 2).Select(index => new RewriteAutoFixTests.Runner((_, _) => (0, RewriteAutoFixTests.Passed))
+        {
+            Score = send => send == 1 ? 1 : .9,
+            Fails = (send, input) =>
+            {
+                voicesSent[index].Add(input.RecordId);
+                if (index == 1 && send == 1) return (new VoiceLabException(VoiceLabErrorKind.InvalidAudio), true);
+                return index == 0 && send == 2 && !replacementPasses
+                    ? (new VoiceLabException(VoiceLabErrorKind.InvalidAudio), false) : null;
+            }
+        }).ToArray();
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session));
+        session.ConfigureGenerationFactory(index => new(runners[index],
+            _ => Task.FromResult(new RewriteGenerationChoices([new("record-a", "Voice A"), new("record-b", "Voice B")],
+                [new("eleven_v4", "Eleven v4", ["en"], true, false, 5000, 1)])),
+            (voice, model, seed, ct) => session.GenerationInputAsync(voice, model, seed, true,
+                (_, _) => Task.FromResult((RewriteOwnTakeTests.Source, session.Envelope!)), ct, index),
+            _ => Task.FromResult(true), _ => Task.FromResult<decimal?>(null), () => session.GenerationIsCurrent));
+        Assert.Equal(2, session.GenerationWindows.Count);
+
+        async Task<VoiceLabTakeRunParts> QuoteAndGenerate()
+        {
+            await session.DiscoverWindowsAsync();
+            var quote = Assert.IsType<VoiceLabTakeRunParts>(session.PreparedBatch);
+            session.MarkBatchEstimateShown(quote);
+            await session.GenerateWindowsAsync((_, _, _, _) => Task.FromResult(true), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+            return quote;
+        }
+
+        var first = await QuoteAndGenerate();
+        Assert.Equal(2, first.Windows.Count);
+        var firstWindow = session.GenerationWindows[0];
+        var firstTake = Assert.Single(firstWindow.Rows, row => row.Receipt is not null && row.Audio is not null);
+        Assert.DoesNotContain(session.GenerationWindows[1].Rows, row => row.Selectable);
+        Assert.True(firstWindow.ReviewedInputsCurrent);
+        await session.ChooseVoiceForWindowsAsync("record-b");
+        Assert.False(firstWindow.ReviewedInputsCurrent);
+
+        var retry = await QuoteAndGenerate();
+
+        Assert.Equal((Phrases: 2, Price: first.Estimate.Usd, FirstVoiceHistory: "record-a,record-b",
+                SecondVoiceHistory: "record-a,record-b", KeptAudio: true),
+            (Phrases: retry.Windows.Count, Price: retry.Estimate.Usd, FirstVoiceHistory: string.Join(",", voicesSent[0]),
+                SecondVoiceHistory: string.Join(",", voicesSent[1]),
+                KeptAudio: ReferenceEquals(firstWindow.Rows.SingleOrDefault(row => row.Id == firstTake.Id)?.Audio, firstTake.Audio)));
+        var replacement = firstWindow.Rows.SingleOrDefault(row => row.Selectable && firstWindow.InputFor(row.Id)?.RecordId == "record-b");
+        if (replacementPasses) Assert.NotNull(replacement);
+        else Assert.Null(replacement);
+        Assert.Multiple(
+            () => Assert.Equal(replacement?.Id, firstWindow.SelectedTakeId),
+            () => Assert.Equal(replacement?.Id, firstWindow.AutomaticTake()?.Id),
+            () => Assert.Equal(replacementPasses, firstWindow.HasUsablePaidTake),
+            () => Assert.Equal(!replacementPasses, session.HasPhrasesToPrice));
+    }
+
+    [Fact]
+    public async Task BilledRewriteWithoutATakeCanRetryWithFreshCapApproval()
     {
         var basis = Basis();
-        var offer = new AgentOffer("voice", AgentOfferKind.Revoice, "Revoice in Rewrite", "0.01", AgentOfferState.Offered,
+        var offer = new AgentOffer("voice", AgentOfferKind.Revoice, "Voice offer in Rewrite", "0.01", AgentOfferState.Offered,
+            Target: basis.Edits.Clips[0].Id);
+        var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
+        var connector = new RewriteAutoFixTests.Connector(RewriteAutoFixTests.Reply, (_, _) => new JsonArray());
+        using var session = RewriteAutoFixTests.Session(connector);
+        var firstRequest = Guid.NewGuid();
+        var nextRequest = Guid.NewGuid();
+        var runner = new RewriteAutoFixTests.Runner((_, _) =>
+        {
+            session.RecordChatVoiceCharge(firstRequest, 0.02m);
+            session.RecordChatVoiceCharge(nextRequest, 0.03m);
+            session.RecordChatVoiceAsset("saved-take");
+            return (0, RewriteAutoFixTests.Passed);
+        })
+        {
+            Price = _ => 0.05m,
+            Fails = (send, _) =>
+            {
+                if (send != 1) return null;
+                session.RecordChatVoiceCharge(firstRequest, 0.02m);
+                return (new VoiceLabException(VoiceLabErrorKind.InvalidAudio), true);
+            }
+        };
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session));
+        RewriteAutoFixTests.Configure(session, runner);
+        await session.DiscoverWindowsAsync();
+        var first = Assert.IsType<VoiceLabTakeRunParts>(session.PreparedBatch);
+        var budget = new MakeItBudget(1m);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
+            cap: () => budget, openOffer: (_, _) => Task.CompletedTask);
+        session.ConfigureChatOffer(offer, chat);
+        AgentOffer CurrentOffer() => Assert.Single(Assert.Single(project.AgentThread!.Turns).Offers);
+        var approvals = 0;
+        Task Generate() => session.GenerateWindowsAsync((_, _, _, _) => { approvals++; return Task.FromResult(true); },
+            _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+
+        session.MarkBatchEstimateShown(first);
+        await Generate();
+        Assert.Equal(0.02m, AgentOffers.Spent(project));
+        Assert.Null(CurrentOffer().AssetId);
+        Assert.Equal(AgentOfferState.Offered, CurrentOffer().State);
+
+        await session.DiscoverWindowsAsync();
+        session.MarkBatchEstimateShown(Assert.IsType<VoiceLabTakeRunParts>(session.PreparedBatch));
+        Assert.True(session.CanGenerateAll);
+        using (budget.ReservePurchase(budget.Remaining))
+        {
+            await Generate();
+            Assert.Equal(1, runner.Sends);
+            Assert.Equal(AgentChatViewModel.PurchaseCapRefusalCopy, session.Problem);
+        }
+        await Generate();
+        Assert.Equal(2, approvals);
+        Assert.Equal(2, runner.Sends);
+        Assert.Equal(0.05m, AgentOffers.Spent(project));
+        Assert.Equal(0.95m, budget.Remaining);
+        Assert.Equal(AgentOfferState.Bought, CurrentOffer().State);
+        Assert.Equal("saved-take", CurrentOffer().AssetId);
+    }
+
+    [Theory]
+    [InlineData(true, AgentOfferKind.Revoice)]
+    [InlineData(false, AgentOfferKind.Revoice)]
+    [InlineData(false, AgentOfferKind.LipSync)]
+    public async Task RewriteOfferChecksTheBatchAgainstTheRemainingCap(bool fitsCap, AgentOfferKind kind)
+    {
+        var basis = Basis();
+        var offer = new AgentOffer("voice", kind, "Voice offer in Rewrite", "0.01", AgentOfferState.Offered,
             Target: basis.Edits.Clips[0].Id);
         var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
         RewriteSession? rewrite = null;
         var runner = new RewriteAutoFixTests.Runner((_, _) =>
         {
-            rewrite!.RecordChatVoiceCharge("paid-take", 0.02m);
+            rewrite!.RecordChatVoiceCharge(Guid.Parse("57aab2ac-6116-4552-8d0e-4f569ced5d67"), 0.02m);
             return (0, RewriteAutoFixTests.Passed);
         }) { Price = _ => 0.05m };
         var connector = new RewriteAutoFixTests.Connector(RewriteAutoFixTests.Reply, (_, _) => new JsonArray());
@@ -38,8 +234,10 @@ public sealed class AgentChatTests
         session.MarkBatchEstimateShown(batch);
         var exactPrice = batch.Estimate.Usd!.Value;
         Assert.True(exactPrice > 0.01m);
+        var budget = new MakeItBudget(exactPrice);
+        using var hold = fitsCap ? null : budget.ReservePurchase(0.01m);
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
-            cap: () => (fitsCap ? exactPrice : exactPrice - 0.01m, exactPrice), openOffer: (_, _) => Task.CompletedTask);
+            cap: () => budget, openOffer: (_, _) => Task.CompletedTask);
         session.ConfigureChatOffer(offer, chat);
         var confirmations = 0;
 
@@ -54,6 +252,16 @@ public sealed class AgentChatTests
         Assert.Equal(fitsCap ? 1 : 0, runner.Sends);
         Assert.Equal(fitsCap ? 0.02m : 0m, AgentOffers.Spent(project));
         if (!fitsCap) Assert.Equal("The price or remaining cap changed. Nothing was bought.", chat.Notice?.Text);
+        if (!fitsCap && kind == AgentOfferKind.LipSync)
+        {
+            Assert.Equal("The price or remaining cap changed. Nothing was bought.", session.Problem);
+            Assert.True(session.CanGenerateAll);
+            Assert.Equal(AgentOfferState.Offered, Assert.Single(Assert.Single(project.AgentThread!.Turns).Offers).State);
+            hold!.Dispose();
+            await session.GenerateWindowsAsync((_, _, _, _) => Task.FromResult(true), _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+            Assert.Equal(1, runner.Sends);
+            Assert.Equal("", session.Problem);
+        }
     }
 
     [Fact]
@@ -233,8 +441,9 @@ public sealed class AgentChatTests
             Target: basis.Edits.Clips[0].Id);
         var second = first with { Id = "second" };
         var project = AgentTurns.Record(Turn() with { Offers = [first, second] }, basis, "thread");
+        var budget = new MakeItBudget(0.65m);
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
-            cap: () => (0.65m - AgentOffers.Spent(project), 0.65m), openOffer: (_, _) => Task.CompletedTask);
+            cap: () => budget, openOffer: (_, _) => Task.CompletedTask);
         var calls = 0;
         Task<AgentOffers.Receipt?> Purchase(CancellationToken _)
         {
@@ -256,6 +465,41 @@ public sealed class AgentChatTests
         Assert.Equal(AgentOfferState.Bought, turn.Offers[0].State);
         Assert.Equal(AgentOfferState.Offered, turn.Offers[1].State);
         Assert.Equal(AgentEventKind.Bought, Assert.Single(turn.Events).Kind);
+    }
+
+    [Theory]
+    [InlineData("paid", "0.25")]
+    [InlineData("over quote", "1.10")]
+    [InlineData("failed", "0")]
+    [InlineData("cancelled", "0")]
+    public async Task ChatPurchaseHoldsTheVideoCap(string outcome, string receiptAmount)
+    {
+        var basis = Basis();
+        var offer = new AgentOffer("chat", AgentOfferKind.GenerateMusic, "Generate a track", "0.60", AgentOfferState.Offered,
+            Target: basis.Edits.Clips[0].Id);
+        var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
+        var budget = new MakeItBudget(1m);
+        var competingRun = new MakeItRun("competing", 1m, budget);
+        var standalone = new MakeItRun("standalone", 0.50m, videoBudget: budget);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
+            cap: () => budget);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var charge = decimal.Parse(receiptAmount, System.Globalization.CultureInfo.InvariantCulture);
+
+        var purchased = await chat.PurchaseOfferAsync(offer, 0.60m, async token =>
+        {
+            await Task.Yield();
+            Assert.Equal(0.40m, budget.Remaining);
+            Assert.Equal(0.40m, competingRun.Remaining);
+            Assert.Equal(0.40m, standalone.Remaining);
+            if (outcome == "cancelled") cancellation.Cancel();
+            return token.IsCancellationRequested || charge == 0 ? null : new AgentOffers.Receipt("asset", charge);
+        }, cancellation.Token);
+
+        Assert.Equal(charge > 0, purchased);
+        Assert.Equal(charge, budget.Spent);
+        Assert.Equal(Math.Max(0, 1m - charge), budget.Remaining);
+        Assert.Equal(charge, AgentOffers.Spent(project));
     }
 
     [Fact]
@@ -306,11 +550,13 @@ public sealed class AgentChatTests
             Target: basis.Edits.Clips[0].Id);
         var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
         var clicks = new List<string>();
+        var budget = new MakeItBudget(2m);
+        budget.Charge(1m);
         var chat = new AgentChatViewModel(() => project, (_, _) => false, openOffer: (item, _) =>
         {
             clicks.Add(item.Id);
             return Task.CompletedTask;
-        }, cap: () => (1m, 2m));
+        }, cap: () => budget);
 
         await chat.BuyAsync(offer, TestContext.Current.CancellationToken);
 

@@ -15,6 +15,30 @@ public sealed partial class EditorViewModel
     public List<string> ClaudeExportProblems { get; } = [];
 
     internal ClipsAutopilotSettings ClipsAutopilot => ClaudeMode.Services?.Settings() ?? new();
+
+    private readonly Dictionary<string, MakeItBudget> videoSpendBudgets = new(StringComparer.Ordinal);
+
+    internal MakeItBudget VideoSpendBudget
+    {
+        get
+        {
+            if (ClaudeMode.Budget is { } active) return active;
+            if (videoSpendBudgets.TryGetValue(project.Id, out var existing)) return existing;
+            var budget = new MakeItBudget(ClipsAutopilot.CapUsd, configuredCap: () => ClipsAutopilot.CapUsd);
+            budget.Charge(AgentOffers.Spent(project));
+            return videoSpendBudgets[project.Id] = budget;
+        }
+    }
+
+    private void DetachClaudeSpendBudget()
+    {
+        if (ClaudeMode.Budget is not { } budget) return;
+        ClaudeMode.Budget = null;
+        budget.Changed -= ClaudeSpendBudgetChanged;
+        budget.Decline();
+    }
+
+    private void ClaudeSpendBudgetChanged(object? sender, EventArgs args) => MakeItNotify();
     public bool ClaudeModeOn => ClipsAutopilot.Mode == ClipsMode.Claude;
 
     // MARK: The remembered choice
@@ -187,16 +211,14 @@ public sealed partial class EditorViewModel
     private void StartClaudeMode(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? story, IReadOnlyList<string>? fallbackClipIds)
     {
         if (!ClaudeMode.Armed || MakeIt.Active is not null) return;
-        var settings = ClipsAutopilot;
-        var budget = new MakeItBudget(settings.CapUsd);
-        budget.Charge(AgentOffers.Spent(project));
+        var budget = VideoSpendBudget;
         // The card follows the pool from the first ask: a plan that is ready at once may reach the cap before the run returns.
-        budget.Changed += (_, _) => MakeItNotify();
+        if (ClaudeMode.Budget != budget) budget.Changed += ClaudeSpendBudgetChanged;
         ClaudeMode.Found = fallbackClipIds?.Count ?? story?.Count ?? SuggestedClips.Count;
         ClaudeMode.Budget = budget;
         ClaudeMode.Clock ??= new();
         var started = story is null
-            ? MakeTopPostable(settings.Count, budget, ClaudeMode.Clock, fallbackClipIds)
+            ? MakeTopPostable(ClipsAutopilot.Count, budget, ClaudeMode.Clock, fallbackClipIds)
             : MakeStoryPostable(story, budget, ClaudeMode.Clock);
         if (!started)
         {

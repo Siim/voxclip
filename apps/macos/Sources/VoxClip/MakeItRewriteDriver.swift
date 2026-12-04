@@ -48,6 +48,8 @@ import VoxClipCore
             return MakeItRewriteOutcome(result: .needsYou("Rewrite couldn't place these words. Change to try it yourself."))
         }
         self.session = session
+        session.onAutomaticTakeCharge = request.purchaseSaved
+        defer { session.onAutomaticTakeCharge = nil }
         #if DEBUG
         await editor.makeItGeneration?(session)
         #endif

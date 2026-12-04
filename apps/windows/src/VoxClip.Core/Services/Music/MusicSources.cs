@@ -236,7 +236,7 @@ public sealed class ElevenMusicClient(IKeyProvider keys, VoiceLabPriceCatalog ca
     }
 
     /// <summary>Sends the approved quote once and returns MP3 bytes. A stale, unknown or used quote is refused before anything is sent.</summary>
-    public async Task<byte[]> ComposeAsync(MusicQuote quote, CancellationToken ct)
+    public async Task<byte[]> ComposeAsync(MusicQuote quote, CancellationToken ct, Func<Task>? accepted = null)
     {
         bool fresh;
         lock (gate) { fresh = quotes.Remove(quote.Id, out var stored) && stored == quote && now() - quote.CreatedAt <= QuoteLifetime; }
@@ -247,6 +247,7 @@ public sealed class ElevenMusicClient(IKeyProvider keys, VoiceLabPriceCatalog ca
         var start = now();
         var reply = await http.SendAsync(request, ct).ConfigureAwait(false);
         if (reply.Status is >= 200 and < 300 && spend is not null) await spend.RecordAsync(quote.Estimate, start, CancellationToken.None).ConfigureAwait(false);
+        if (reply.Status is >= 200 and < 300 && accepted is not null) await accepted().ConfigureAwait(false);
         return reply.Status switch
         {
             >= 200 and < 300 when reply.Body.Length >= 128 && reply.Body.Length <= 40 * 1024 * 1024 && LooksLikeMp3(reply.Body) => reply.Body,

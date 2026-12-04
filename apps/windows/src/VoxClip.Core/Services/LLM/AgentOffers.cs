@@ -15,24 +15,26 @@ public sealed class AgentOffers(Func<ClipProject> project, Action<ClipProject> u
 {
     private int buying;
 
-    public sealed record Receipt(string AssetId, decimal ChargeUSD);
+    public sealed record Receipt(string? AssetId, decimal ChargeUSD);
 
     public static decimal Spent(ClipProject project) => (project.AgentThread?.Turns ?? [])
         .SelectMany(turn => turn.Events).Where(entry => entry.Kind == AgentEventKind.Bought)
         .Sum(entry => entry.UndoName.LastIndexOf('$') is var dollar && dollar >= 0 &&
             AgentOfferCatalog.Amount(entry.UndoName[(dollar + 1)..]) is { } amount ? amount : 0m);
 
-    public static ClipProject RecordPurchase(ClipProject project, AgentOffer offer, Receipt receipt, DateTimeOffset at)
+    public static ClipProject RecordPurchase(ClipProject project, AgentOffer offer, Receipt receipt, DateTimeOffset at, bool continuingRewrite = false)
     {
-        if (project.AgentThread is not { } thread || receipt.ChargeUSD < 0 || string.IsNullOrWhiteSpace(receipt.AssetId)) return project;
+        if (project.AgentThread is not { } thread || receipt.ChargeUSD < 0 ||
+            (receipt.AssetId is { } asset && string.IsNullOrWhiteSpace(asset))) return project;
         var turns = thread.Turns.ToList();
         var index = turns.FindLastIndex(turn => turn.Offers.Contains(offer));
-        if (index < 0 || offer.State != AgentOfferState.Offered) return project;
+        if (index < 0 || (offer.State != AgentOfferState.Offered && !(continuingRewrite && offer.State == AgentOfferState.Bought))) return project;
         var turn = turns[index];
         var charge = receipt.ChargeUSD.ToString("0.00##########################", CultureInfo.InvariantCulture);
+        var fulfilled = continuingRewrite && receipt.AssetId is null ? offer : offer with { State = AgentOfferState.Bought, AssetId = receipt.AssetId };
         turns[index] = turn with
         {
-            Offers = turn.Offers.Select(item => item == offer ? item with { State = AgentOfferState.Bought, AssetId = receipt.AssetId } : item).ToArray(),
+            Offers = turn.Offers.Select(item => item == offer ? fulfilled : item).ToArray(),
             Events = [.. turn.Events, new(AgentEventKind.Bought, $"Bought: {offer.Label} · ${charge}", offer.Id, at)]
         };
         return project with { AgentThread = thread with { Turns = turns } };

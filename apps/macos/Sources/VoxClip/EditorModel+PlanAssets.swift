@@ -14,7 +14,9 @@ extension EditorModel {
         return client.savedIllustration(asset, projectID: project.id, root: app.locations.root, quote: quote)
     }
 
-    func collectPlanAsset(_ asset: ClipPlanAsset, client: ClipPlanAssets, approve: (Decimal) -> Bool) async throws -> ClipEffect? {
+    func collectPlanAsset(_ asset: ClipPlanAsset, client: ClipPlanAssets,
+                          accepted: @escaping @MainActor @Sendable (Decimal) -> Void = { _ in },
+                          approve: (Decimal) -> Bool) async throws -> ClipEffect? {
         let projectID = project.id
         let root = app.locations.root
         try Task.checkCancellation()
@@ -25,7 +27,9 @@ extension EditorModel {
         try Task.checkCancellation()
         guard approve(quote.usdPerImage) else { return nil }
         return try await Task.detached {
-            try await client.illustration(asset, projectID: projectID, root: root, quote: quote, key: key)
+            try await client.illustration(asset, projectID: projectID, root: root, quote: quote, key: key) {
+                await accepted(quote.usdPerImage)
+            }
         }.value
     }
 
@@ -34,14 +38,16 @@ extension EditorModel {
         let title = illustration ? "Illustration" : "Sound effect"
         let snapshot = project
         var charged: Decimal = 0
+        var spend: MakeItRun.Spend?
+        defer { spend?.release() }
         if illustration, savedPlanIllustration(asset, client: client) == nil {
             guard let quote = clipIllustrationQuote else { return MakeItRow(id: operation.id, text: "Kept the picture: illustration pricing isn't available") }
             guard (run.remaining ?? 0) >= quote.usdPerImage else { return MakeItRow(id: operation.id, text: "Kept the picture: an illustration is over the spend cap") }
         }
         run.line(illustration ? "Making an illustration…" : "Finding a sound effect…")
-        let result = try? await collectPlanAsset(asset, client: client) { quote in
-            guard (run.remaining ?? 0) >= quote, !run.cancelled, !isLeaving, project == snapshot else { return false }
-            run.charge(quote); charged = quote
+        let result = try? await collectPlanAsset(asset, client: client, accepted: { spend?.settle($0) }) { quote in
+            guard !run.cancelled, !isLeaving, project == snapshot, let hold = run.reserveSpend(quote) else { return false }
+            spend = hold; charged = quote
             return true
         }
         guard let effect = result else {

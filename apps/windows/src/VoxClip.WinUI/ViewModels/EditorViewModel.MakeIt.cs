@@ -204,8 +204,10 @@ public sealed partial class EditorViewModel
         }
         else if (!joinsEarlierUndo) PushHistory(name, ReferenceEquals(next.AgentThread, project.AgentThread) ? null : next.AgentThread);
         state = nextState;
+        var switchedProject = next.Id != project.Id;
         var saved = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
         project = saved;
+        if (switchedProject) DetachClaudeSpendBudget();
         Refresh();
         return saved;
     }
@@ -292,7 +294,8 @@ public sealed partial class EditorViewModel
     private MakeItRun? StartMakeIt(string clipId, bool beginsGroup, MakeItBudget? approved = null)
     {
         if (!CanMakeItPostable(clipId) || MakeIt.Services is not { } services) return null;
-        var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved) { ChatApproved = approved is not null };
+        var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved,
+            videoBudget: approved is null ? VideoSpendBudget : null) { ChatApproved = approved is not null };
         MakeIt.Insert(run);
         if (beginsGroup || undoGroup is null) BeginUndoGroup("Make it postable");
         if (Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested == true) KeepForRowAction(clipId);
@@ -372,7 +375,8 @@ public sealed partial class EditorViewModel
         if (ranked.Count == 0 || MakeIt.Services is not { } services || project.Transcript is not { } transcript) return false;
         var spans = ranked.Select(item => new WordSpan(item.Moment.StartWord, item.Moment.EndWord)).ToArray();
         MakeIt.SetSeries(ranked.Select(item => item.Id).ToArray(), budget);
-        var runs = ranked.Select(item => new MakeItRun(item.Id, budget?.Cap ?? MakeItCap(item.Id), budget)).ToArray();
+        var runs = ranked.Select(item => new MakeItRun(item.Id, budget?.Cap ?? MakeItCap(item.Id), budget,
+            videoBudget: budget is null ? VideoSpendBudget : null)).ToArray();
         foreach (var run in runs.Reverse()) { MakeIt.Insert(run); run.Line("Waiting for Claude…"); }
         MakeItShown?.Invoke(this, EventArgs.Empty);
         MakeItNotify();
@@ -1089,13 +1093,15 @@ public sealed partial class EditorViewModel
             if (run.Remaining is { } remaining && usd <= remaining) candidate = made;
             else if (run.Budget is { } budget && !MakeItStopped(run) && await WaitAtCapAsync(run, budget, usd - budget.Remaining) && usd <= budget.Remaining) candidate = made;
         }
-        if (candidate is null || MakeItStopped(run))
+        using var spend = !MakeItStopped(run) && candidate is { NeedsGeneration: true, Estimate.Usd: { } price }
+            ? run.ReserveSpend(price) : null;
+        if (candidate is null || MakeItStopped(run) || (candidate.NeedsGeneration && spend is null))
             return row with { Kind = MakeItRowKind.Note, Text = $"No free track fit “{brief.Mood}”",
                 Detail = pick is null ? "The plan had no music cue, so only free tracks were tried. Change to pick one." :
                     panel.Notes.Count > 0 ? panel.Notes[0] + " Change to pick one." : "A generated track would pass this clip's cap. Change to pick one." };
         if (candidate.NeedsGeneration && mood is not null) series?.Attempted.Add(mood);
         await panel.UseAsync(candidate, gain, run.ClipId, shape,
-            receipt => run.Charge(receipt.ChargeUSD, receipt.AssetId), pick?.Mood, length);
+            amount => spend?.Settle(amount), pick?.Mood, length, asset => spend?.AttachAsset(asset));
         if (Core.Domain.Music.MusicProject.Entry(run.ClipId, project) is not { } entry || entry == previous)
         {
             var reason = panel.Failure ?? "";
@@ -1178,21 +1184,30 @@ public sealed partial class EditorViewModel
 
         async Task<MakeItRewriteOutcome> VoiceAsync()
         {
+            var allowance = run.Remaining;
+            using var spend = run.ChatApproved ? null : run.ReserveSpend(allowance ?? 0);
+            if (!run.ChatApproved && spend is null) return new(new MakeItRewriteResult.OverCap(allowance));
             MakeItRewriteOutcome result;
             var observed = 0m;
             void Save(string? assetId, decimal amount)
             {
+                if (amount == 0)
+                {
+                    if (observed > 0 && assetId is not null) run.AttachPurchasedAsset(assetId);
+                    return;
+                }
                 observed += amount;
-                run.Charge(amount, assetId);
+                if (spend is null) run.Charge(amount, assetId);
+                else spend.Capture(amount, assetId);
                 run.VoiceSpent += amount;
             }
-            var request = new MakeItRewriteRequest(rewrite.Words.Start, rewrite.Words.End, text, run.ClipId, run.Remaining)
-                { PurchaseSaved = run.ChatApproved ? Save : null };
+            var request = new MakeItRewriteRequest(rewrite.Words.Start, rewrite.Words.End, text, run.ClipId, allowance)
+                { PurchaseSaved = Save };
             try { result = await services.Voice(request, run.Cancellation.Token); }
             catch (Exception exception) when (Cancelled(exception)) { result = new(new MakeItRewriteResult.NeedsYou("Stopped before this fix was voiced.")); }
             // With live charges every accepted request reports itself, so none means nothing was charged; the
             // driver's estimate is only a fallback when charges aren't reported.
-            if (observed == 0 && request.PurchaseSaved is null)
+            if (observed == 0 && !run.ChatApproved)
                 Save((result.Result as MakeItRewriteResult.Voiced)?.Segments.FirstOrDefault(), result.Spent);
             return result;
         }

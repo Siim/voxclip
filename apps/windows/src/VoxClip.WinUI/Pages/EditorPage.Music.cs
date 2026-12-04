@@ -37,7 +37,7 @@ public sealed partial class EditorPage
             App.Services.Data.Root)
         {
             Quote = musicSuggestions.Quote,
-            Compose = elevenMusic is { } composer ? composer.ComposeAsync : null
+            Compose = elevenMusic is { } composer ? (quote, accepted, ct) => composer.ComposeAsync(quote, ct, () => OnUi(accepted)) : null
         };
         ViewModel.Music.Audition = new MusicAudition(this);
     }
@@ -45,8 +45,6 @@ public sealed partial class EditorPage
     private Task<byte[]> FetchMusicAsync(MusicCandidate candidate, CancellationToken ct) => candidate.Source switch
     {
         MusicSource.Library when openverse is not null => openverse.DownloadAsync(candidate, ct),
-        MusicSource.Generated when elevenMusic is not null => musicSuggestions?.Quote(candidate) is { } quote ? elevenMusic.ComposeAsync(quote, ct)
-            : throw new VoxClipException(VoxClipErrorCode.ProviderError, "This price is out of date. Search again to see the current price."),
         _ => throw new VoxClipException(VoxClipErrorCode.MediaMissing, "This track isn't available. Search again.")
     };
 

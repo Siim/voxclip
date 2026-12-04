@@ -613,6 +613,29 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.project.music.isEmpty)
     }
 
+    @Test func chatMusicCountsAcceptedAudioThatCannotBeImported() async throws {
+        let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string("generateMusic"), "target": .string("clip-2f1c"), "brief": .string("Quiet piano")])])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        let candidate = MusicCandidate(id: "quote", source: .generated, title: "Quiet piano", license: .generated,
+            fileExtension: "wav", prompt: "Quiet piano", durationSeconds: 30,
+            estimate: .init(provider: "elevenlabs", operation: "musicCompose", units: 30, unit: "second", usd: 0.01, basis: "fixture"))
+        editor.musicPanel.services = .init(suggest: { _, _ in .init(candidates: []) }, fetch: { _ in throw CancellationError() },
+            folder: { nil }, generate: { _, accepted in
+                await accepted()
+                await accepted()
+                return Data()
+            }, price: { _, _ in .init(candidates: [candidate]) })
+        await editor.agentChat.send("Offer music")
+        editor.agentChat.openOffer(try #require(editor.agentChat.turns.last?.offers.first))
+        await editor.musicPanel.settled()
+        editor.musicPanel.use(candidate, model: editor)
+        await editor.musicPanel.settled()
+        #expect(editor.project.music.isEmpty)
+        #expect(editor.agentChat.turns.last?.offers.first?.assetId == nil)
+        #expect(editor.agentChat.capLeft == Decimal(string: "1.99"))
+    }
+
     @Test func modeShortcutDoesNotReopenMenuOnComposerRemount() async throws {
         let editor = try open(ScriptedConnector(replies: []))
         defer { editor.close() }
@@ -712,6 +735,38 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.agentChat.offerReason(bought) != nil)
         #expect(editor.agentChat.capLeft == Decimal(string: "1.96"))
         #expect(turn.events.filter { $0.kind == .bought }.count == 1)
+    }
+
+    @Test func billedRewriteWithoutATakeCanRetryWithFreshCapApproval() async throws {
+        let wordIDs = ["w12", "w13"]
+        let connector = ScriptedConnector(replies: [reply([call("offer", ["kind": .string("revoice"),
+            "target": .string("clip-2f1c"), "words": .array(wordIDs.map(JSONValue.string)),
+            "brief": .string("Sharper results")])])])
+        let editor = try open(connector)
+        defer { editor.close() }
+        await editor.agentChat.send("Offer a different take")
+        let offer = try #require(editor.agentChat.turns.last?.offers.first)
+        editor.agentChat.openOffer(offer)
+        let rewrite = try #require(editor.openRewrite)
+        let reserve = try #require(rewrite.reserveChatPurchase)
+        let bill = try #require(rewrite.onChatPurchase)
+        let budget = MakeItBudget(cap: 0.05)
+        editor.claudeMode.budget = budget
+
+        let first = try reserve(0.05)
+        bill(nil, 0.02, first.capture(0.02))
+        first.release()
+        #expect(editor.agentChat.turns.last?.offers.first?.state == .offered)
+        #expect(editor.agentChat.turns.last?.offers.first?.assetId == nil)
+        #expect((try? reserve(0.04)) == nil)
+
+        let retry = try reserve(0.03)
+        bill("saved-take", 0.03, retry.capture(0.03))
+        retry.release()
+        #expect(editor.agentChat.turns.last?.offers.first?.state == .bought)
+        #expect(editor.agentChat.turns.last?.offers.first?.assetId == "saved-take")
+        #expect(editor.agentChat.turns.flatMap(\.events).compactMap(AgentChatViewModel.purchaseAmount) == [0.02, 0.03])
+        #expect(budget.remaining == 0)
     }
 
     @Test(arguments: ["revoice", "lipSync"])
