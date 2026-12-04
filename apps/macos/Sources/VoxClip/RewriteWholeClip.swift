@@ -537,6 +537,7 @@ extension RewriteSession {
         if let proposal, !skipped.isEmpty {
             let finished = Set(changes.indices.map { $0 + 1 }).subtracting(skipped)
             persistDraft(changes, proposal: proposal, in: editor.project, omitting: finished)
+            captureWholeClipFinishedDraft()
         }
     }
 

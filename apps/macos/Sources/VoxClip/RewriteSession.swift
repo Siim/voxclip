@@ -1493,6 +1493,10 @@ struct RewriteChange: Equatable, Sendable {
         ownCommit = OwnCommit(before: before, after: after)
         project = after; derive()
     }
+
+    func captureWholeClipFinishedDraft() {
+        wholeFinishUndo?.captureFinishedDraft(from: self)
+    }
     /// The editor's Undo (⌘Z) of Rewrite's own whole-clip commit puts the card back where Use was clicked, its paid voice and
     /// lip sync unused again: closing asks first, the saved record is written again, so a relaunch offers them back, and
     /// Use puts them in again for free. Redo puts the commit back, and the card is used again. True when `next` is either.
