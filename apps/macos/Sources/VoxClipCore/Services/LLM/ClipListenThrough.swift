@@ -41,6 +41,26 @@ struct ClipListenThrough: Decodable, Sendable {
         return .init(notChecked: unknownCLI ? .unavailable : .metered)
     }
 
+    static func send(_ request: LLMRequest, runner: LLMRunner, connector: any LLMConnector, model: String) async throws -> LLMResult {
+        guard request.timeout > .zero else { throw LLMError.timeout }
+        let (results, continuation) = AsyncThrowingStream<LLMResult, Error>.makeStream()
+        let work = Task {
+            do {
+                continuation.yield(try await runner.run(request, on: connector, model: model, captureOnce: { _ in }))
+                continuation.finish()
+            } catch { continuation.finish(throwing: error) }
+        }
+        let timer = Task {
+            do { try await Task.sleep(for: request.timeout); continuation.finish(throwing: LLMError.timeout) }
+            catch { }
+        }
+        defer { work.cancel(); timer.cancel() }
+        var iterator = results.makeAsyncIterator()
+        guard let result = try await iterator.next() else { throw LLMError.cancelled }
+        try Task.checkCancellation()
+        return result
+    }
+
     func check(_ parts: [String], feature: LLMFeature, runner: LLMRunner, connector: any LLMConnector,
                model: String, timeout: Duration, language: String?) async throws -> ClipListenThroughVerdict? {
         if let skipped = await Self.skipped(on: connector) { return skipped }
@@ -50,13 +70,7 @@ struct ClipListenThrough: Decodable, Sendable {
         let request = LLMRequest(feature: feature, system: system, instruction: instruction, schemaName: schemaName,
                                  schema: schema, maxOutputTokens: maxOutputTokens, timeout: limit, language: language, tag: "clip-listen-through")
         do {
-            let reply = try await withThrowingTaskGroup(of: LLMResult.self) { tasks in
-                tasks.addTask { try await runner.run(request, on: connector, model: model, captureOnce: { _ in }) }
-                tasks.addTask { try await Task.sleep(for: limit); throw LLMError.timeout }
-                defer { tasks.cancelAll() }
-                guard let result = try await tasks.next() else { throw LLMError.timeout }
-                return result
-            }
+            let reply = try await Self.send(request, runner: runner, connector: connector, model: model)
             guard reply.droppedItems == 0 else { return .init(notChecked: .unavailable) }
             let problems = reply.object[ai: "problems"].aiArray
             if problems.isEmpty { return .init(holdsTogether: true, reason: nil) }

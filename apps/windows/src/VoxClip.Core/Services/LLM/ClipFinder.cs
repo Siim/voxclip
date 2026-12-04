@@ -131,16 +131,21 @@ public sealed class ClipFinder : IClipFinder
             IReadOnlyList<string> Heard(ClipCandidate clip) => ClipListenThrough.HeardParts(clip.PlayParts.Select(part => (part.Start, part.End)),
                 input.Words, index => input.CutWordIds.Contains(input.Words[index].Id),
                 index => input.Corrections.GetValueOrDefault(input.Words[index].Id, input.Words[index].Text));
+            var checks = System.Diagnostics.Stopwatch.StartNew();
+            TimeSpan Remaining() => check.TimeLimit - checks.Elapsed;
             Task<ClipListenThroughVerdict?> Verdict(IReadOnlyList<string> parts) => check.CheckAsync(parts, LlmFeature.ClipFinder,
-                runner, connector, input.Model, prompts.Timeout(input.Connector), input.Language, ct);
+                runner, connector, input.Model, Remaining(), input.Language, ct);
 
             for (var position = 0; position < suggestions.Length; position++)
             {
-                var clip = suggestions[position];
                 progress?.Report(new("Checking…", (double)position / suggestions.Length, position + 1, suggestions.Length));
+                verdicts[position] = await Verdict(Heard(suggestions[position])).ConfigureAwait(false);
+            }
+            for (var position = 0; position < suggestions.Length; position++)
+            {
+                var clip = suggestions[position];
                 var playback = Heard(clip);
-                verdicts[position] = await Verdict(playback).ConfigureAwait(false);
-                if (verdicts[position] is not { HasProblems: true } failure || ClipListenThrough.Skipped(connector) is not null) continue;
+                if (Remaining() <= TimeSpan.Zero || verdicts[position] is not { HasProblems: true } failure || ClipListenThrough.Skipped(connector) is not null) continue;
                 var start = clip.PlayParts.Min(part => part.Start);
                 var end = clip.PlayParts.Max(part => part.End);
                 var windowIndex = Enumerable.Range(0, windows.Count).FirstOrDefault(index =>
@@ -152,8 +157,8 @@ public sealed class ClipFinder : IClipFinder
                     var instruction = prompts.Instruction(input.Preset, instructions, input.Words[^1].End, window, windows.Count,
                         prompts.WindowClips(input.Preset, windows.Count), null, lines);
                     var repair = prompts.Request(input, window.Lines, instruction, windowIndex + 1, windows.Count, plan.OutputReserve);
-                    repair = repair with { Instruction = repair.Instruction + check.Feedback(playback, failure) };
-                    var reply = await runner.RunCoreAsync(repair, connector, input.Model, ct, reportErrors: false).ConfigureAwait(false);
+                    repair = repair with { Instruction = repair.Instruction + check.Feedback(playback, failure), Timeout = Remaining() };
+                    var reply = await ClipListenThrough.SendAsync(repair, runner, connector, input.Model, ct).ConfigureAwait(false);
                     var items = ReadCandidates(reply.Object, lines);
                     if (items.Length != 1 || Validated(items).FirstOrDefault() is not { } revised ||
                         revised.PlayParts.Any(part => part.Start < start - check.RepairContextWords || part.End > end + check.RepairContextWords) ||
@@ -162,7 +167,7 @@ public sealed class ClipFinder : IClipFinder
                     suggestions[position] = revised with { Score = clip.Score };
                     verdicts[position] = confirmed;
                 }
-                catch (LlmException error) when (error.Error.Kind != LlmErrorKind.Cancelled && !ct.IsCancellationRequested) { }
+                catch (Exception error) when (!ct.IsCancellationRequested && error is TimeoutException or LlmException { Error.Kind: not LlmErrorKind.Cancelled }) { }
             }
         }
         var clips = suggestions.Select((clip, position) => new AiClip(

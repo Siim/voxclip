@@ -27,6 +27,18 @@ internal sealed class ClipListenThrough(JsonObject document)
             ? Unavailable : new(false, null) { NotChecked = ClipListenThroughVerdict.SkipReason.Metered };
     }
 
+    internal static async Task<LlmResult> SendAsync(LlmRequest request, LlmRunner runner, ILlmConnector connector, string model, CancellationToken ct)
+    {
+        if (request.Timeout <= TimeSpan.Zero) throw new TimeoutException();
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        try
+        {
+            return await runner.RunCoreAsync(request, connector, model, deadline.Token, reportErrors: false, allowRetries: false)
+                .WaitAsync(request.Timeout, ct).ConfigureAwait(false);
+        }
+        finally { deadline.Cancel(); }
+    }
+
     internal string Feedback(IReadOnlyList<string> heard, ClipListenThroughVerdict verdict)
     {
         var report = new JsonObject
@@ -62,11 +74,9 @@ internal sealed class ClipListenThrough(JsonObject document)
         var request = new LlmRequest(feature, document["system"]!.GetValue<string>(), null, instruction,
             document["schemaName"]!.GetValue<string>(), (JsonObject)document["schema"]!.DeepClone(),
             document["maxOutputTokens"]!.GetValue<int>(), null, limit, language, "clip-listen-through");
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         try
         {
-            var reply = await runner.RunCoreAsync(request, connector, model, deadline.Token, reportErrors: false, allowRetries: false)
-                .WaitAsync(limit, ct).ConfigureAwait(false);
+            var reply = await SendAsync(request, runner, connector, model, ct).ConfigureAwait(false);
             if (reply.DroppedItems != 0) return Unavailable;
             var problems = reply.Object["problems"]!.AsArray();
             if (problems.Count == 0) return new(true, null);
@@ -76,6 +86,5 @@ internal sealed class ClipListenThrough(JsonObject document)
             return reasons.Length != problems.Count || reasons.Length > 3 ? Unavailable : new(false, string.Join(" · ", reasons));
         }
         catch (Exception exception) when (!ct.IsCancellationRequested && exception is TimeoutException or LlmException) { return Unavailable; }
-        finally { deadline.Cancel(); }
     }
 }

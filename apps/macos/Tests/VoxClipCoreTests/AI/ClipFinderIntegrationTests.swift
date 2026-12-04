@@ -60,6 +60,7 @@ private actor AIIntegrationConnector: LLMConnector, LLMTokenCounting {
     #expect(result.clips.map(\.title) == ["Original", "Other"])
     #expect(result.clips.first?.listenThrough?.reason == "Introduce the lantern.")
     #expect(await connector.requests.filter { $0.instruction.contains("Introduce the lantern.") }.count == 1)
+    #expect(await connector.requests.map(\.schemaName) == ["clips", "clip_listen_through", "clip_listen_through", "clips"])
 }
 
 private func aiIntegrationSetup() throws -> (ClipFinder, ClipRequestBuilder) {

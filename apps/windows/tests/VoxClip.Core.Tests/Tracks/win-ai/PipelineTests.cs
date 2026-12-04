@@ -34,6 +34,7 @@ public sealed class PipelineTests
         Assert.Equal(new[] { "Original", "Other" }, result.Clips.Select(clip => clip.Title));
         Assert.Equal("Introduce the lantern.", result.Clips[0].ListenThrough?.Reason);
         Assert.Single(connector.Requests, request => request.Instruction.Contains("Introduce the lantern.", StringComparison.Ordinal));
+        Assert.Equal(new[] { "clips", "clip_listen_through", "clip_listen_through", "clips" }, connector.Requests.Select(request => request.SchemaName));
     }
 
     private static ClipFinderRequest Input(int count = 100) => new(Words(count), new Dictionary<string, string>(), new HashSet<string>(), ClipPreset.Best, "  Funny bits  ", "en", ConnectorId.OpenAI, "gpt-5.6-terra", Snap: false);

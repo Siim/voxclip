@@ -128,7 +128,8 @@ extension ClipFinder {
         var suggestions = try validated(candidates)
         var verdicts = [ClipListenThroughVerdict?](repeating: .init(notChecked: .unavailable), count: suggestions.count)
         if let check = ClipListenThrough.load(shared) {
-            let timeout = catalog.timeout(for: connector.id, feature: .clipFinder)
+            let deadline = ContinuousClock.now.advanced(by: check.timeLimit)
+            func remaining() -> Duration { ContinuousClock.now.duration(to: deadline) }
             func heard(_ clip: ClipSuggestion) -> [String] {
                 ClipListenThrough.heardParts(clip.playParts, words: request.transcript.words,
                     excluded: { request.cutWordIds.contains(request.transcript.words[$0].id) },
@@ -136,23 +137,25 @@ extension ClipFinder {
             }
             func verdict(_ parts: [String]) async throws -> ClipListenThroughVerdict? {
                 try await check.check(parts, feature: .clipFinder, runner: runner, connector: connector,
-                                      model: model, timeout: timeout, language: request.transcript.language)
+                                      model: model, timeout: remaining(), language: request.transcript.language)
+            }
+            for position in suggestions.indices {
+                verdicts[position] = try await verdict(heard(suggestions[position]))
             }
             for (position, clip) in suggestions.enumerated() {
                 let playback = heard(clip)
-                verdicts[position] = try await verdict(playback)
                 let start = clip.playParts.map(\.lowerBound).min() ?? clip.startWord
                 let end = clip.playParts.map(\.upperBound).max() ?? clip.endWord
-                guard let failure = verdicts[position], failure.hasProblems, await ClipListenThrough.skipped(on: connector) == nil,
+                guard remaining() > .zero, let failure = verdicts[position], failure.hasProblems, await ClipListenThrough.skipped(on: connector) == nil,
                       let windowIndex = windows.firstIndex(where: { window in
                           (window.lines.first?.firstIndex ?? Int.max) <= start && end <= (window.lines.last?.lastIndex ?? -1)
                       }) else { continue }
                 do {
                     var repair = builder.request(words: words, window: windows[windowIndex], preset: request.preset,
                         instruction: request.instruction, windowIndex: windowIndex, windowCount: windows.count,
-                        lastTopicEnd: nil, timeout: timeout, language: request.transcript.language, recordings: request.recordings)
+                        lastTopicEnd: nil, timeout: remaining(), language: request.transcript.language, recordings: request.recordings)
                     repair.instruction += try check.feedback(heard: playback, verdict: failure)
-                    let reply = try await runner.run(repair, on: connector, model: model)
+                    let reply = try await ClipListenThrough.send(repair, runner: runner, connector: connector, model: model)
                     let items = try JSONDecoder().decode([ClipLineCandidate].self, from: reply.object[ai: "clips"].aiEncoded())
                     guard items.count == 1, var revised = try validated(items.map { $0.candidate(lines: lines.lines) }).first,
                           revised.playParts.allSatisfy({ $0.lowerBound >= start - check.repairContextWords && $0.upperBound <= end + check.repairContextWords }),
