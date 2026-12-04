@@ -3,7 +3,7 @@
   "id": "effort-requests",
   "origin": "voxclip",
   "sources": {
-    "shared/prompts/clip-finder.json": "153219b2626bd3b25308ce7555c35e76c9e3377f44f05a09d379c98b212b28dc",
+    "shared/prompts/clip-finder.json": "091b9612cb9c1424e178432ba11e01d5e17deb55b927f3152b761c2c046f861b",
     "shared/prompts/ai-tighten.json": "1cb479c404416b426bedfbbc937c8fa9614a7ae6511d3aeae0335375e88e0f79",
     "shared/catalog/llm-providers.json": "b19c861b1bd5d9b7b5ff5f24eece6f1caf178a470d66d83e785e6b6f22e4446c"
   },
