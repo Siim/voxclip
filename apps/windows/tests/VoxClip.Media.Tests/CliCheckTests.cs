@@ -182,8 +182,8 @@ public sealed class CliCheckTests : IDisposable
         {
             string reply;
             if (request.SchemaName == "clip_listen_through") reply = CliAutopilotTests.HoldsTogether;
-            else if (request.Feature == LlmFeature.ClipFinder)
-                reply = new JsonObject { ["clips"] = new JsonArray(Clip("Coffee", 7, 1, 3), Clip("Sleep wins", 9, 4, 6)) }.ToJsonString();
+            else if (request.SchemaName == "clip_autopilot_moments")
+                reply = new JsonObject { ["clips"] = new JsonArray(Clip("Coffee", 7, 0, 28), Clip("Sleep wins", 9, 29, 68)) }.ToJsonString();
             else
             {
                 var span = System.Text.RegularExpressions.Regex.Match(request.Instruction, "from word (\\d+) to word (\\d+)");
@@ -203,7 +203,9 @@ public sealed class CliCheckTests : IDisposable
             return Task.FromResult(new RawCompletion(reply, null, model, new StopKind.Complete(), null, null));
         }
         private static JsonObject Clip(string title, int score, int first, int last) =>
-            new() { ["title"] = title, ["reason"] = title + " lands.", ["score"] = score, ["parts"] = new JsonArray(new JsonObject { ["start_line"] = first, ["end_line"] = last }), ["not_in_take"] = "" };
+            new() { ["title"] = title, ["idea"] = title + " lands.", ["score"] = score, ["kind"] = "stretch",
+                ["parts"] = new JsonArray(new JsonObject { ["startWord"] = first, ["endWord"] = last }), ["not_in_take"] = "",
+                ["captionStyle"] = "karaoke", ["captionReason"] = "", ["verdict"] = "post", ["scoreReason"] = "" };
     }
 
     private async Task<JsonObject> AutopilotAsync(MediaInfo media, string project, string outDir, params string[] extra)
@@ -229,6 +231,7 @@ public sealed class CliCheckTests : IDisposable
         Assert.Equal(2, clips.Length);
         foreach (var clip in clips)
         {
+            Assert.True(clip["outputs"] is JsonArray, clip.ToJsonString());
             Assert.True(File.Exists(Assert.Single(clip["outputs"]!.AsArray())!.GetValue<string>()));
             // The stand-in export is text, not an MP4: the check reports that on its clip, and the run goes on.
             var check = clip["check"]!.AsObject();

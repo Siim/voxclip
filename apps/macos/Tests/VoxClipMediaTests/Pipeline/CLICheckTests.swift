@@ -16,20 +16,24 @@ import Testing
     #expect(fields["recordingSeams"] == nil)
 }
 
-/// A connector stand-in that answers at once: Find Clips with one clip over every line, and a plan with nothing to cut.
+func cliSingleStretchSelection(_ span: ClosedRange<Int>, model: String) throws -> RawCompletion {
+    let clip: [String: Any] = ["title": "Ship day", "idea": "A clear line.", "score": 8, "kind": "stretch",
+                               "parts": [["startWord": span.lowerBound, "endWord": span.upperBound]], "not_in_take": "",
+                               "captionStyle": "vox-bold", "captionReason": "", "verdict": "post", "scoreReason": ""]
+    let reply = try JSONSerialization.data(withJSONObject: ["clips": [clip]])
+    return RawCompletion(text: String(decoding: reply, as: UTF8.self), model: model, stop: .complete)
+}
+
 private actor OneClipStub: LLMConnector {
     nonisolated let id = ConnectorID.ollama
-    let lines: ClosedRange<Int>
-    init(lines: ClosedRange<Int>) { self.lines = lines }
+    let selectedWords: ClosedRange<Int>
+    init(selectedWords: ClosedRange<Int>) { self.selectedWords = selectedWords }
     func status() -> ConnectorStatus { .ready }
     func supportsImages() -> Bool { false }
     func models(refresh: Bool) -> [LLMModel] { [.init(id: "fixture", name: "Fixture", contextTokens: 200_000, source: .curated)] }
     func contextTokens(model: String) -> Int? { 200_000 }
     func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
-        if request.feature == .clipFinder {
-            let clips: [[String: Any]] = [["title": "Ship day", "reason": "A clear line.", "score": 8, "parts": [["start_line": lines.lowerBound, "end_line": lines.upperBound]], "not_in_take": ""]]
-            return RawCompletion(text: String(decoding: try JSONSerialization.data(withJSONObject: ["clips": clips]), as: UTF8.self), model: model, stop: .complete)
-        }
+        if request.schemaName == "clip_autopilot_moments" { return try cliSingleStretchSelection(selectedWords, model: model) }
         guard let span = request.instruction.firstMatch(of: #/Plan the clip from word (\d+) to word (\d+)/#), let start = Int(span.1), let end = Int(span.2) else {
             throw LLMError.invalidOutput(reason: "not a Claude mode clip plan")
         }
@@ -115,15 +119,14 @@ extension HeavyMediaTests {
     func theAutopilotChecksEachExportedClipUnlessToldNotTo() async throws {
         let directory = try cliDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let source = try await NativeMediaFixtures.shared.file("speech-bursts.mov")
-        var project = try await checkerProject(source: source)
-        project.edits = ProjectEdits()
+        let source = try await NativeMediaFixtures.shared.file("speech-bursts-long.mov")
+        let project = try await cliLongSpeechProject(source: source)
         let words = project.transcript?.words ?? []
         let shared = try SharedResources.locate()
         let catalog = try LLMCatalog(shared: shared)
         func run(checking: Bool) async throws -> (clip: JSONValue, timings: JSONValue) {
             let clock = ClaudeModeClock()
-            let stub = OneClipStub(lines: ClipRequestBuilder.lineRange(of: 0...(words.count - 1), words: words))
+            let stub = OneClipStub(selectedWords: 0...(words.count - 1))
             let checks = checking ? ClipChecks(transcript: project.transcript, clock: clock) : nil
             let made = try await CLIWorkflow.autopilot(project: project, connector: stub, lanes: [], model: "fixture", preset: .quotes, count: 1,
                                                        shared: shared, catalog: catalog, clock: clock, report: AutopilotReport(quiet: true),
