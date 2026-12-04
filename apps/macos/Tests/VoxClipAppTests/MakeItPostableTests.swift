@@ -468,6 +468,30 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(fixture.calls.all.filter { $0.hasPrefix("fetch") } == ["fetch eleven-1"])
     }
 
+    @Test func rerunningMakeItChecksAlreadyVoicedWording() async throws {
+        let fixture = try fixture()
+        let editor = fixture.editor
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        #expect(editor.project.voiceLab.segments.first?.enabled == true)
+        let before = editor.project.voiceLab.segments
+        let shared = try SharedResources.locate()
+        let catalog = try LLMCatalog(shared: shared)
+        let runner = LLMRunner(keys: LLMEnvironmentKeyProvider(catalog: catalog), catalog: catalog, log: RedactingLogger(homeDirectory: "/fixture"))
+        let reply = StoryDropConnector.plan(["parts": [["startWord": 2, "endWord": 7]], "kind": "stretch", "title": "Fixture", "score": 9,
+            "verdict": "post", "captionStyle": "karaoke", "not_in_take": "", "captionReason": "", "scoreReason": ""])
+        let connector = StoryDropConnector(scripted: [String(decoding: try JSONSerialization.data(withJSONObject: reply), as: UTF8.self), #"{"problems":[]}"#])
+        let service = ClipAutopilotService(runner: runner, shared: shared)
+        editor.makeIt.services?.plan = { request, _, _, _ in
+            try await service.plan(request, connector: connector, model: "fixture").series
+        }
+        let rerun = try await run(fixture)
+        try #require(rerun.phase == .ready)
+        let check = try #require(await connector.requests.first { $0.schemaName == "clip_listen_through" })
+        #expect(check.instruction == "Part 1: today new words uh the clipper.")
+        #expect(editor.project.voiceLab.segments == before)
+        #expect(editor.project.edits.clips.first?.listenThrough?.holdsTogether == true)
+    }
+
     @Test(arguments: [true, false])
     func voicedWordingInvalidatesListenThrough(_ changesWords: Bool) async throws {
         var plan = Self.plan(music: false)

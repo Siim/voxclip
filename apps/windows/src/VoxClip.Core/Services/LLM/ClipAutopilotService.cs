@@ -281,12 +281,12 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         string model, Resources resources, CancellationToken ct)
     {
         if (resources.ListenThrough is not { } check) return plan with { ListenThrough = ClipListenThrough.Unavailable };
-        static IReadOnlyList<string> Heard(ClipAutopilotPlan candidate, ClipAutopilotContext source)
+        IReadOnlyList<string> Heard(ClipAutopilotPlan candidate, ClipAutopilotContext source)
         {
             var context = source.Correcting(candidate.Corrections);
             return ClipListenThrough.HeardParts(candidate.Parts.Select(part => (part.StartWord, part.EndWord)), context.Words,
                 index => !context.IsListed(index) || (!context.Words[index].IsUnclearSpeech &&
-                    candidate.Cuts.Any(cut => cut.StartWord <= index && index <= cut.EndWord)), context.Text);
+                    candidate.Cuts.Any(cut => cut.StartWord <= index && index <= cut.EndWord)), context.Text, prepared.Input.VoiceSegments);
         }
         Task<ClipListenThroughVerdict?> Verdict(IReadOnlyList<string> parts) => check.CheckAsync(parts, LlmFeature.ClipAutopilot,
             runner, connector, model, prepared.Request.Timeout, prepared.Request.Language, ct);

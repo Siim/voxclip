@@ -57,11 +57,39 @@ internal sealed class ClipListenThrough(JsonObject document)
     }
 
     internal static string[] HeardParts(IEnumerable<(int Start, int End)> parts, IReadOnlyList<TimedWord> words,
-        Func<int, bool> excluded, Func<int, string> text) => parts.Select(part => string.Join(" ",
-            Enumerable.Range(part.Start, part.End - part.Start + 1)
-                .Where(index => index >= 0 && index < words.Count && !excluded(index))
-                .Where(index => words[index].IsUnclearSpeech || words[index].Kind == WordKind.Word)
-                .Select(index => words[index].IsUnclearSpeech ? "[unclear]" : text(index)))).ToArray();
+        Func<int, bool> excluded, Func<int, string> text, IReadOnlyList<VoiceLabSegment>? voiceSegments = null)
+    {
+        var replacements = new Dictionary<int, (int End, string Text)>();
+        if (voiceSegments is { Count: > 0 })
+        {
+            var positions = words.Select((word, index) => (word.Id, index)).ToDictionary(pair => pair.Id, pair => pair.index, StringComparer.Ordinal);
+            foreach (var segment in voiceSegments.Where(segment => segment.Enabled && segment.Kind != VoiceLabSegmentKind.VoiceChanger))
+            {
+                if (!positions.TryGetValue(segment.Replace.FirstWordId, out var start) ||
+                    !positions.TryGetValue(segment.Replace.LastWordId, out var end) || start > end) continue;
+                var spoken = string.Join(" ", (segment.Words ?? []).Select(word => word.Text));
+                replacements[start] = (end, spoken.Length == 0 ? segment.Text?.New ?? "" : spoken);
+            }
+        }
+        return parts.Select(part =>
+        {
+            var heard = new List<string>();
+            for (var index = part.Start; index <= part.End; ++index)
+            {
+                if (replacements.TryGetValue(index, out var replacement) && replacement.End <= part.End)
+                {
+                    if (replacement.Text.Length > 0) heard.Add(replacement.Text);
+                    index = replacement.End;
+                }
+                else if (index >= 0 && index < words.Count && !excluded(index))
+                {
+                    if (words[index].IsUnclearSpeech) heard.Add("[unclear]");
+                    else if (words[index].Kind == WordKind.Word) heard.Add(text(index));
+                }
+            }
+            return string.Join(" ", heard);
+        }).ToArray();
+    }
 
     internal async Task<ClipListenThroughVerdict?> CheckAsync(IReadOnlyList<string> parts, LlmFeature feature, LlmRunner runner,
         ILlmConnector connector, string model, TimeSpan timeout, string? language, CancellationToken ct)

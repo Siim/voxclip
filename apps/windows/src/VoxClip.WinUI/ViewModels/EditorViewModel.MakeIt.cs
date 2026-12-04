@@ -338,7 +338,7 @@ public sealed partial class EditorViewModel
         new(transcript, EditsForStoryTranscript(transcript), new ClipAutopilotMode.Series(null))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(),
-            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks()
+            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments
         };
 
     internal IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> InstallStoryMoments(IReadOnlyList<ClipAutopilotMoment> moments,
@@ -699,7 +699,7 @@ public sealed partial class EditorViewModel
         return new(transcript, project.Edits with { ActiveClipId = clipId }, new ClipAutopilotMode.Clip(new(span.First, span.Last)))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(),
-            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(),
+            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments,
             SelectedParts = MakeItParts(clip, transcript.Words), SelectedKind = clip.Kind == StoryClipKind.Showreel ? "showreel" : null
         };
     }

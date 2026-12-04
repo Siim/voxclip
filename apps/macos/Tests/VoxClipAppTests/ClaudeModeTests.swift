@@ -8,7 +8,7 @@ import Testing
 @testable import VoxClipMedia
 @testable import VoxClip
 
-private actor StoryDropConnector: LLMConnector {
+actor StoryDropConnector: LLMConnector {
     nonisolated let id: ConnectorID = .claudeCode
     static let story = [75...84, 0...9, 50...59, 25...34]
     static let stretch = [100...129]
@@ -68,7 +68,7 @@ private actor StoryDropConnector: LLMConnector {
          "idea": title, "score": score, "verdict": "post", "captionStyle": "karaoke", "not_in_take": "", "captionReason": "", "scoreReason": ""]
     }
 
-    fileprivate static func plan(_ moment: [String: Any]) -> [String: Any] {
+    static func plan(_ moment: [String: Any]) -> [String: Any] {
         var plan = moment
         plan.removeValue(forKey: "idea")
         for key in ["corrections", "cuts", "pauseCuts", "rewrites", "zooms", "music", "questions", "lookAlternatives"] { plan[key] = [String]() }

@@ -500,7 +500,7 @@ extension EditorModel {
     func makeStoryRequest(_ transcript: Transcript) -> ClipAutopilotRequest {
         ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil),
                              captionPreference: makeItStyle.captionPreference, note: makeItNoteText(), tone: makeItPlannerTone(),
-                             footageSources: project.media.additionalSources)
+                             footageSources: project.media.additionalSources, voiceSegments: project.voiceLab.segments)
     }
 
     func makeStoryPostable(_ story: [MakeItSeriesMoment], budget: MakeItBudget? = nil, clock: ClaudeModeClock? = nil) {
@@ -852,7 +852,7 @@ extension EditorModel {
         var request = ClipAutopilotRequest(transcript: transcript, edits: edits, mode: .clip(lower...upper),
                                     captionPreference: makeItStyle.captionPreference, note: consumesNote ? makeItNoteText() : nil,
                                     tone: consumesNote ? makeItPlannerTone() : nil,
-                                    footageSources: project.media.additionalSources)
+                                    footageSources: project.media.additionalSources, voiceSegments: project.voiceLab.segments)
         request.creativeShapes = true
         if clip.parts != nil {
             request.selectedParts = clip.playPartIndices(in: transcript.words)?.map { .init(startWord: $0.lowerBound, endWord: $0.upperBound) }

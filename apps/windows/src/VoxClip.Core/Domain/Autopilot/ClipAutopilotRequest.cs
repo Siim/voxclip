@@ -57,6 +57,8 @@ public sealed record ClipAutopilotRequest(TranscriptModel Transcript, ProjectEdi
     public IReadOnlyList<ClipAutopilotMoment> Moments { get; init; } = [];
     /// <summary>Companion recordings offered to the planner.</summary>
     public IReadOnlyList<MediaReference> FootageSources { get; init; } = [];
+    /// <summary>Local voice replacements used to read the planned clip in playback order.</summary>
+    public IReadOnlyList<VoiceLabSegment> VoiceSegments { get; init; } = [];
     /// <summary>Local frame-analysis summaries keyed by recording identity.</summary>
     public IReadOnlyDictionary<string, string> FootageDescriptions { get; init; } = new Dictionary<string, string>();
     /// <summary>Saved project tracks keyed by track identity.</summary>

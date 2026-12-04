@@ -302,7 +302,8 @@ public actor ClipAutopilotService {
             let context = source.context.correcting(candidate.corrections)
             return ClipListenThrough.heardParts(candidate.parts.map { $0.startWord...$0.endWord }, words: context.words,
                 excluded: { index in !context.isListed(index) || (!context.words[index].isUnclearSpeech &&
-                    candidate.cuts.contains { $0.startWord...$0.endWord ~= index }) }, text: context.text)
+                    candidate.cuts.contains { $0.startWord...$0.endWord ~= index }) }, text: context.text,
+                voiceSegments: source.input.voiceSegments)
         }
         func verdict(_ parts: [String]) async throws -> ClipListenThroughVerdict? {
             try await check.check(parts, feature: .clipAutopilot, runner: lane.runner, connector: lane.connector,

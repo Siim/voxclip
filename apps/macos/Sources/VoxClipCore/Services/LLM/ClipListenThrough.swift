@@ -24,9 +24,24 @@ struct ClipListenThrough: Decodable, Sendable {
     }
 
     static func heardParts(_ parts: [ClosedRange<Int>], words: [TimedWord], excluded: (Int) -> Bool,
-                           text: (Int) -> String) -> [String] {
-        parts.map { part in
-            part.compactMap { index -> String? in
+                           text: (Int) -> String, voiceSegments: [VoiceLabSegment] = []) -> [String] {
+        var replacements: [Int: (end: Int, text: String)] = [:]
+        if !voiceSegments.isEmpty {
+            let positions = Dictionary(uniqueKeysWithValues: words.enumerated().map { ($0.element.id, $0.offset) })
+            for segment in voiceSegments where segment.enabled && segment.kind != .voiceChanger {
+                guard let start = positions[segment.replace.firstWordId], let end = positions[segment.replace.lastWordId], start <= end else { continue }
+                let spoken = (segment.words ?? []).map(\.text).joined(separator: " ")
+                replacements[start] = (end, spoken.isEmpty ? (segment.text?.new ?? "") : spoken)
+            }
+        }
+        return parts.map { part in
+            var replacedThrough: Int?
+            return part.compactMap { index -> String? in
+                if let replacedThrough, index <= replacedThrough { return nil }
+                if let replacement = replacements[index], replacement.end <= part.upperBound {
+                    replacedThrough = replacement.end
+                    return replacement.text.isEmpty ? nil : replacement.text
+                }
                 guard words.indices.contains(index), !excluded(index) else { return nil }
                 let word = words[index]
                 return word.isUnclearSpeech ? "[unclear]" : word.kind == .word ? text(index) : nil
