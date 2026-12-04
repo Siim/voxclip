@@ -642,8 +642,10 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         layout.explorerVisible = true
     }
     var sidebarShown: Bool { layout.explorerVisible || sidebarOverlay }
+    var stageColumnShown: Bool { layout.variant.timelineInCanvas ? windowWidth >= rightColumnCollapseWidth : layout.rightVisible }
+    var stageOverlayShown: Bool { layout.variant.timelineInCanvas ? !stageColumnShown : rightOverlay }
     /// The right column shows, in its column or over the editor.
-    var viewerShown: Bool { layout.rightVisible || rightOverlay }
+    var viewerShown: Bool { stageColumnShown || stageOverlayShown }
     func selectWorkspaceVariant(_ variant: WorkspaceVariant) {
         guard layout.variant != variant else { return }
         let leavingCanvasFocus = layout.variant.timelineInCanvas && !variant.timelineInCanvas
@@ -748,6 +750,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
             explorerHiddenByWidth = false
             layout.explorerVisible = true
         }
+        guard !layout.variant.timelineInCanvas else { return }
         if windowWidth < rightColumnCollapseWidth {
             if layout.rightVisible { hideRightColumn(); rightHiddenByWidth = true }
         } else if rightOverlay || rightHiddenByWidth {

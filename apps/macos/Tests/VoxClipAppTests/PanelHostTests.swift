@@ -70,6 +70,28 @@ import Testing
         #expect(editor.focusedPane == .chat)
     }
 
+    @Test func canvasTimelineStaysReachableWithTheSplitStageHidden() async throws {
+        let (shell, editor) = try await openShell()
+        let work = EditorWorkController(model: editor, shell: shell)
+        _ = work.view
+        for width in [1440, shell.rightColumnCollapseWidth - 1] {
+            shell.selectWorkspaceVariant(.chatCentre)
+            shell.windowWidth = width
+            shell.layout.rightVisible = false
+            editor.focusedPane = .timeline
+            shell.selectWorkspaceVariant(.twoPaneFocus)
+            let state = EditorShellState(shell: shell)
+            work.apply(rightVisible: state.rightVisible, timelineVisible: state.timelineVisible,
+                       rightOverlay: state.rightOverlay, variant: state.variant, canvasTab: state.canvasTab)
+            #expect(shell.paneOrder.contains(.timeline))
+            if width < shell.rightColumnCollapseWidth {
+                #expect(work.rightOverlay.map { work.canvasSwitcher.isDescendant(of: $0) } == true)
+            } else {
+                #expect(state.rightVisible)
+            }
+        }
+    }
+
     private func openShell() async throws -> (WorkspaceShell, EditorModel) {
         _ = NSApplication.shared
         let shell = WorkspaceShell(app: AppModel())
