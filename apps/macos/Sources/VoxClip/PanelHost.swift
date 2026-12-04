@@ -236,6 +236,7 @@ extension WorkspaceShell {
         let storyVoice: ClipRange? = job == .voice && model.voiceChange == nil ? model.storyClip(for: nil) : nil
         VStack(spacing: 0) {
             workspaceNotices
+                .columnLayoutEvidence("stage.notices")
             if shell.showsViewerPane(for: job) {
                 viewer.modifier(EditorPaneFocus(model: model, pane: .viewer))
             }
@@ -254,6 +255,7 @@ extension WorkspaceShell {
                 else if job == .voice, let feedback = model.currentVoiceFeedback { VoiceRewriteDone(model: model, feedback: feedback) }
                 else if job == .transcript {
                     TranscriptColumn(model: model, shell: shell)
+                        .columnLayoutEvidence("stage.transcript")
                         .background(TranscriptFocusOnShow(model: model))
                 }
                 else if job == .picture { picture }

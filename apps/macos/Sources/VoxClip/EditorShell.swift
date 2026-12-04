@@ -26,41 +26,42 @@ enum ShellMetrics {
     static let topMinimum: CGFloat = 240
     /// Today's timeline strip; the timeline panel is never shorter.
     static let timelineMinimum: CGFloat = VCTokens.sizeTimelineHeight
+    static let clipStrip: CGFloat = 40
 }
 
-/// The shell's regions, for layout evidence (DebugShell). Rects are window points from the
-/// top-left. The Explorer's divider and the right column's divider belong to the editor
-/// column's rows; the timeline's top edge belongs to the rows above it.
+/// L1 shell regions for layout evidence (DebugShell), in window points from the top left.
 enum ShellRegion: String, CaseIterable, Codable, Sendable {
-    case explorer, tabBar, clipBar, transcript, rightTitle, viewer, panelHeader, panelBody, timeline, statusBar
+    case explorer, projectsRail, tabBar, clipBar, chat, rightTitle, viewer, panelHeader, panelBody, transcript, clipStrip, timeline, statusBar
 
-    /// notes.md §1 at 1280 × 800 with fresh defaults.
     @MainActor var reference: CGRect { reference(in: CGSize(width: 1280, height: 800)) ?? .zero }
 
-    /// The region in a window of `size` with fresh defaults, by the rules of notes.md §1 and
-    /// impl-plan §3.5; nil where it is collapsed. At 1280 × 800 these are notes.md §1.
     @MainActor func reference(in size: CGSize) -> CGRect? {
         let width = Double(size.width), height = Double(size.height)
         let titleRow = Double(ShellMetrics.titleRow), clipBar = Double(ShellMetrics.clipBar), statusBar = Double(ShellMetrics.statusBar)
         let workHeight = height - statusBar
-        let explorer = width >= Double(VCTokens.sizeSidebarIdeal) + WorkspaceShell.rightCollapseWidth ? Double(VCTokens.sizeSidebarIdeal) : 0
-        let right = width >= WorkspaceShell.rightCollapseWidth ? WorkspaceLayout.rightColumnWidth(windowWidth: width, explorer: explorer) : 0
+        let compact = width < WorkspaceLayout.chatWideBreakpoint
+        let explorer = compact ? 0 : Double(VCTokens.sizeSidebarIdeal)
+        let rail = compact ? WorkspaceLayout.projectsRailWidth : 0
+        let navigation = explorer + rail
+        let right = width >= WorkspaceShell.rightCollapseWidth ? (compact ? 360.0 : 380.0) : 0
         let timeline = WorkspaceLayout.defaultTimelineHeight(workHeight: workHeight, rightWidth: right)
-        let top = workHeight - timeline
-        let editor = width - explorer - right
-        // The viewer is 16:9 of the right column's width, then the panel header and its body (impl-plan V4).
+        let strip = Double(ShellMetrics.clipStrip)
+        let top = workHeight - timeline - strip
+        let chat = width - navigation - right
         let viewer = Double(PanelHost.viewerHeight(width: CGFloat(right), height: CGFloat(top - titleRow)))
         let header = Double(PanelHost.headerHeight)
         switch self {
         case .explorer: return explorer > 0 ? CGRect(x: 0, y: 0, width: explorer, height: workHeight) : nil
-        case .tabBar: return CGRect(x: explorer, y: 0, width: editor, height: titleRow)
-        case .clipBar: return CGRect(x: explorer, y: titleRow, width: editor, height: clipBar)
-        case .transcript: return CGRect(x: explorer, y: titleRow + clipBar, width: editor, height: top - titleRow - clipBar)
+        case .projectsRail: return rail > 0 ? CGRect(x: 0, y: 0, width: rail, height: workHeight) : nil
+        case .tabBar: return CGRect(x: navigation, y: 0, width: chat, height: titleRow)
+        case .clipBar: return CGRect(x: navigation, y: titleRow, width: chat, height: clipBar)
+        case .chat: return CGRect(x: navigation, y: titleRow + clipBar, width: chat, height: top - titleRow - clipBar)
         case .rightTitle: return right > 0 ? CGRect(x: width - right, y: 0, width: right, height: titleRow) : nil
         case .viewer: return right > 0 ? CGRect(x: width - right, y: titleRow, width: right, height: viewer) : nil
         case .panelHeader: return right > 0 ? CGRect(x: width - right, y: titleRow + viewer, width: right, height: header) : nil
-        case .panelBody: return right > 0 ? CGRect(x: width - right, y: titleRow + viewer + header, width: right, height: top - titleRow - viewer - header) : nil
-        case .timeline: return CGRect(x: explorer, y: top, width: width - explorer, height: timeline)
+        case .panelBody, .transcript: return right > 0 ? CGRect(x: width - right, y: titleRow + viewer + header, width: right, height: top - titleRow - viewer - header) : nil
+        case .clipStrip: return CGRect(x: navigation, y: top, width: width - navigation, height: strip)
+        case .timeline: return CGRect(x: navigation, y: top + strip, width: width - navigation, height: timeline)
         case .statusBar: return CGRect(x: 0, y: workHeight, width: width, height: statusBar)
         }
     }
@@ -958,7 +959,7 @@ struct EditorShellState: Equatable {
         clips.view.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.clipStrip")
         clipStrip = clips.view
         let upperWorkspace = ShellStackView(fill: "bg.window")
-        upperWorkspace.set(top: [], fill: top, bottom: [(clips.view, 40)])
+        upperWorkspace.set(top: [], fill: top, bottom: [(clips.view, ShellMetrics.clipStrip)])
         topController = ShellViewController(upperWorkspace, children: [columns, clips])
         topItem = Self.item(topController, holding: 250, collapses: false)
         topItem.minimumThickness = ShellMetrics.topMinimum

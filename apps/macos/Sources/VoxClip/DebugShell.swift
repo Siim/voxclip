@@ -3,9 +3,8 @@ import AppKit
 import SwiftUI
 import VoxClipCore
 
-/// The v2 shell (impl-plan V1a and V1b): the regions at 1280 × 800 with fresh defaults
-/// against notes.md §1 and at 1440 × 900, 1128 × 800, 960 × 600 and 800 × 600 by the
-/// narrow-size rule (§3.5), the Explorer and right-column overlays, the window chrome, what
+/// The L1 shell regions with fresh defaults and at narrow widths (ADR-R56), the Projects
+/// and Stage overlays, the window chrome, what
 /// the title rows' clicks reach, F6 and the VoiceOver groups, the Find Clips anchor at the clip bar,
 /// every editor state under the clip-bar row, a Versions window, and a saved pre-v2
 /// right-column width being ignored. Captures `v2-shell-*` and `v2-state-*` offscreen;
@@ -32,7 +31,7 @@ import VoxClipCore
         guard let editor = shell.editor else { throw CocoaError(.coderInvalidValue) }
         defer { editor.close() }
         editor.mediaResolved = true; editor.refresh()
-        check("a saved ui.rightColumnWidth is ignored: the right column starts at 404 at 1280", shell.rightWidth == 404 && WorkspaceShell(app: app).rightWidth == 404)
+        check("a saved ui.rightColumnWidth is ignored: Stage starts at 380 at 1280", shell.rightWidth == 380)
         results += try await windowChecks(app: app, shell: shell, editor: editor, directory: directory)
         results += try await sizeChecks(app: app, shell: shell, directory: directory)
         // One window at a time on the editor: the offscreen captures come after the checks' windows closed.
@@ -44,7 +43,7 @@ import VoxClipCore
         return results
     }
 
-    /// notes.md §1's size, then the sizes of impl-plan §3.5 (800 × 600 stands in for full screen or Split View).
+    /// The default size, larger and compact sizes, then the below-minimum Split View case.
     static let sizes = [NSSize(width: 1280, height: 800), NSSize(width: 1440, height: 900), NSSize(width: 1128, height: 800), NSSize(width: 960, height: 600), NSSize(width: 800, height: 600)]
 
     /// An offscreen window like the main window, showing `shell`: a `MainWindow` whose
@@ -81,11 +80,17 @@ import VoxClipCore
         }
         let evidence = ShellRegion.allCases.map { Region(region: $0.rawValue, frame: regions[$0] ?? .zero, reference: $0.reference(in: size) ?? .zero) }
         try JSONEncoder().encode(evidence).write(to: directory.appendingPathComponent("v2-shell-\(Int(size.width))-regions.json"), options: .atomic)
-        return ShellRegion.allCases.map { region in
+        var results: [DebugUISuite.Result] = ShellRegion.allCases.map { region in
             let expected = region.reference(in: size)
             return .init(name: "at \(Int(size.width)) × \(Int(size.height)) the \(region.rawValue) region is \(expected.map(describe) ?? "collapsed") within 1 pt (\(regions[region].map(describe) ?? "missing"))",
                          passed: expected.map { matches(regions[region], $0) } ?? (regions[region] == nil))
         }
+        if regions[.rightTitle] != nil {
+            let compactMenu = markerView("panel.menu", in: root).map { !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty } ?? false
+            let compact = size.width < WorkspaceLayout.chatWideBreakpoint
+            results.append(.init(name: "at \(Int(size.width)) Stage uses \(compact ? "the Panels menu" : "the tab switcher")", passed: compactMenu == compact))
+        }
+        return results
     }
 
     private static func windowChecks(app: AppModel, shell: WorkspaceShell, editor: EditorModel, directory: URL) async throws -> [DebugUISuite.Result] {
@@ -136,8 +141,9 @@ import VoxClipCore
         func popoverShown() -> Bool { NSApp.windows.contains { $0.isVisible && String(describing: type(of: $0)).contains("Popover") } }
         let work = view("voxclip.shell.work", in: root)?.nextResponder as? EditorWorkController
         check("the work area is the editor's split controller", work != nil)
-        let transcript = firstView(TranscriptNSTextView.self, in: root)
-        check("the transcript text view is in the editor column", transcript != nil)
+        let stage = view("voxclip.shell.right", in: root)
+        let transcript = stage.flatMap { firstView(TranscriptNSTextView.self, in: $0) }
+        check("the transcript text view is in Stage", transcript != nil)
         if let transcript, let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: ProcessInfo.processInfo.systemUptime,
                                                       windowNumber: window.windowNumber, context: nil, characters: "K", charactersIgnoringModifiers: "K", isARepeat: false, keyCode: 40) {
             transcript.keyDown(with: key)
@@ -175,8 +181,8 @@ import VoxClipCore
             return own + view.subviews.flatMap(groups)
         }
         let named = shellRoot.map(groups) ?? []
-        check("VoiceOver reads the shell as Explorer, Editor (with the clip bar's Full Take tools), Viewer and panel, Timeline and Status (\(named.joined(separator: ", ")))",
-              named == ["Explorer", "Editor", "Full Take tools", "Viewer and panel", "Timeline", "Status"])
+        check("VoiceOver reads the shell as Projects, Chat (with the clip bar's Full Take tools), Stage, Timeline and Status (\(named.joined(separator: ", ")))",
+              named == ["Explorer", "Chat", "Full Take tools", "Stage", "Timeline", "Status"])
 
         // F6 (impl-plan §3.2): the AppKit stops take focus, the transcript is found in the new tree.
         // TranscriptFocusOnShow gave the transcript focus when the window opened, and F6 starts
@@ -187,9 +193,12 @@ import VoxClipCore
         shell.movePaneFocus(backward: false)
         check("F6 from the Explorer reaches the tab and clip-bar rows at the active tab", editor.focusedPane == .tabs && (window.firstResponder as? EditorTabItemView)?.tab == shell.tabs.active)
         shell.movePaneFocus(backward: false)
-        check("F6 from the tab row puts focus in the transcript", editor.focusedPane == .transcript && window.firstResponder is TranscriptNSTextView)
+        check("F6 from the tab row puts focus in Chat", editor.focusedPane == .chat)
         shell.movePaneFocus(backward: true)
-        check("⇧F6 from the transcript, which holds focus, returns to the tab row", editor.focusedPane == .tabs && (window.firstResponder as? EditorTabItemView)?.tab == shell.tabs.active)
+        check("⇧F6 from Chat returns to the tab row", editor.focusedPane == .tabs && (window.firstResponder as? EditorTabItemView)?.tab == shell.tabs.active)
+        let transcriptFocused = focusTranscript(in: window)
+        shell.movePaneFocus(backward: false)
+        check("F6 from Stage Transcript reaches the clip strip", transcriptFocused && editor.focusedPane == .clipStrip)
         window.makeFirstResponder(nil)
         editor.focusedPane = .timeline
         shell.movePaneFocus(backward: false)
@@ -215,7 +224,7 @@ import VoxClipCore
             results += try await settleRegions(window, size: size, directory: directory)
         }
 
-        // At 960 the Explorer shows over the editor on request: flat, its width, under the tab row.
+        // At 960 Projects opens from its rail as an overlay.
         window.setContentSize(NSSize(width: 960, height: 600))
         for _ in 0..<40 where abs(shell.windowWidth - 960) > 0.5 { try await Task.sleep(for: .milliseconds(25)) }
         shell.toggleSidebar()
@@ -238,22 +247,23 @@ import VoxClipCore
               shell.sidebarOverlay && !shell.layout.explorerVisible && matches(overlayList, explorerOverlay) && shell.paneOrder.first == .sidebar)
         shell.toggleSidebar()
 
-        // At 800 Show Viewer shows the right column over the editor, flat, under the tab row.
+        // At 800 Show Viewer shows Stage over Chat without docking it.
         window.setContentSize(NSSize(width: 800, height: 600))
         for _ in 0..<40 where abs(shell.windowWidth - 800) > 0.5 { try await Task.sleep(for: .milliseconds(25)) }
         shell.toggleViewer()
         var overlay: CGRect?
+        let overlayExpected = CGRect(x: 440, y: 38, width: 360, height: 268)
         for _ in 0..<80 {
             root.layoutSubtreeIfNeeded()
             if let view = view("voxclip.shell.rightOverlay", in: root), !view.isHiddenOrHasHiddenAncestor {
                 let rect = view.convert(view.bounds, to: nil)
                 overlay = CGRect(x: rect.minX, y: root.bounds.height - rect.maxY, width: rect.width, height: rect.height)
-                if matches(overlay, CGRect(x: 500, y: 38, width: 300, height: 322)) { break }
+                if matches(overlay, overlayExpected) { break }
             }
             try await Task.sleep(for: .milliseconds(25))
         }
-        check("at 800 Show Viewer shows the right column over the editor at 500,38 300×322 within 1 pt (\(overlay.map(describe) ?? "missing")), while its pane stays collapsed",
-              shell.rightOverlay && !shell.layout.rightVisible && matches(overlay, CGRect(x: 500, y: 38, width: 300, height: 322)) && shell.paneOrder.contains(.viewer))
+        check("at 800 Show Viewer shows Stage over Chat at \(describe(overlayExpected)) within 1 pt (\(overlay.map(describe) ?? "missing")), while its pane stays collapsed",
+              shell.rightOverlay && !shell.layout.rightVisible && matches(overlay, overlayExpected) && shell.paneOrder.contains(.viewer))
         do {
             try DebugColumnBounds.assertBounds(window: window, name: "v2-shell-800-overlay", directory: directory)
             check("the right column over the editor keeps its controls inside its bounds", true)
@@ -266,15 +276,14 @@ import VoxClipCore
               hosts.count == 1 && work.flatMap { work in work.rightOverlay.map { work.rightColumnHost.view.isDescendant(of: $0) } } == true)
         let editor = shell.editor
         window.makeFirstResponder(nil)
-        editor?.focusedPane = .transcript
+        editor?.focusedPane = .chat
         shell.movePaneFocus(backward: false)
-        check("at 800 F6 from the transcript reaches the viewer over the editor", editor?.focusedPane == .viewer && !(window.firstResponder is TranscriptNSTextView))
+        check("at 800 F6 from Chat reaches the viewer in the Stage overlay", editor?.focusedPane == .viewer && !(window.firstResponder is TranscriptNSTextView))
         shell.toggleViewer()
         for _ in 0..<40 where view("voxclip.shell.rightOverlay", in: root) != nil { try await Task.sleep(for: .milliseconds(25)) }
         check("Hide Viewer takes the overlay down", !shell.rightOverlay && view("voxclip.shell.rightOverlay", in: root) == nil)
 
-        // Escape in the transcript hides the overlay before the transcript's own Escape, which
-        // would leave the clip; the transcript keeps focus (MainWindow).
+        // Escape in Stage Transcript closes the overlay without leaving the clip.
         shell.toggleViewer()
         for _ in 0..<40 where view("voxclip.shell.rightOverlay", in: root) == nil { try await Task.sleep(for: .milliseconds(25)) }
         let scope = editor?.project.edits.activeClipId
@@ -283,27 +292,27 @@ import VoxClipCore
         if let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                                       context: nil, characters: escape, charactersIgnoringModifiers: escape, isARepeat: false, keyCode: 53) { window.sendEvent(key) }
         for _ in 0..<40 where view("voxclip.shell.rightOverlay", in: root) != nil { try await Task.sleep(for: .milliseconds(25)) }
-        check("at 800 Escape in the transcript hides the right column over the editor, keeps the scope and leaves the transcript focused",
-              focused && !shell.rightOverlay && view("voxclip.shell.rightOverlay", in: root) == nil && editor?.project.edits.activeClipId == scope && window.firstResponder is TranscriptNSTextView)
+        check("at 800 Escape in Stage Transcript hides the overlay and keeps the scope",
+              focused && !shell.rightOverlay && view("voxclip.shell.rightOverlay", in: root) == nil && editor?.project.edits.activeClipId == scope)
         window.setContentSize(NSSize(width: 1280, height: 800))
         results += try await settleRegions(window, size: NSSize(width: 1280, height: 800), directory: directory)
         return results
     }
 
-    /// Every editor state renders under the clip-bar row in the editor column (impl-plan
+    /// Editor states render in Stage Transcript or in the persistent Stage notices (impl-plan
     /// V1b): the demo banner, the Find bar, an inline notice, transcription in progress,
     /// the untranscribed take and missing media with Locate…. Captures `v2-state-*-dark`.
     private static func stateChecks(app: AppModel, fixture: Project, directory: URL) async throws -> [DebugUISuite.Result] {
         var results: [DebugUISuite.Result] = []
         typealias Expectation = (name: String, matches: (DebugColumnBounds.Element) -> Bool)
-        func state(_ name: String, _ shell: WorkspaceShell, _ expectations: [Expectation]) async throws {
+        func state(_ name: String, _ shell: WorkspaceShell, _ expectations: [Expectation], marker: String = "stage.transcript") async throws {
             let window = makeWindow(app: app, shell: shell)
             var found: [String: DebugColumnBounds.Element] = [:]
             var region = CGRect.zero
             for _ in 0..<80 {
                 window.contentView?.layoutSubtreeIfNeeded()
-                if let root = window.contentView, let transcript = view("voxclip.shell.transcript", in: root) {
-                    region = DebugColumnBounds.screenFrame(transcript, window: window)
+                if let root = window.contentView, let stageRegion = markerView(marker, in: root), !stageRegion.bounds.isEmpty {
+                    region = DebugColumnBounds.screenFrame(stageRegion, window: window)
                     let inside = DebugColumnBounds.elements(in: window).filter { region.insetBy(dx: -1, dy: -1).contains($0.frame) }
                     for expectation in expectations { found[expectation.name] = inside.first(where: expectation.matches) }
                     if found.count == expectations.count { break }
@@ -312,7 +321,7 @@ import VoxClipCore
             }
             window.close()
             for expectation in expectations {
-                results.append(.init(name: "v2 state \(name): \(expectation.name) shows in the editor column under the clip-bar row (\(found[expectation.name].map { "\($0.role) \(describe($0.frame))" } ?? "missing"))",
+                results.append(.init(name: "v2 state \(name): \(expectation.name) shows in \(marker) (\(found[expectation.name].map { "\($0.role) \(describe($0.frame))" } ?? "missing"))",
                                      passed: found[expectation.name] != nil))
             }
             do {
@@ -333,7 +342,9 @@ import VoxClipCore
         try await state("find", shell, [("the Find field", { $0.role == kAXTextFieldRole }), button("Close find")])
         editor.findVisible = false
         shell.notice = "Couldn't save “Five questions”, so it stays open. Your video and edits are still here."
-        try await state("notice", shell, [label("so it stays open")])
+        shell.choosePanelJob(.captions, for: editor)
+        try await state("notice", shell, [label("so it stays open")], marker: "stage.notices")
+        shell.choosePanelJob(.transcript, for: editor)
         shell.notice = nil
         editor.progress = "Transcribing… 42%"
         try await state("transcribing", shell, [label("Transcribing… 42%"), button("Cancel")])
@@ -355,7 +366,8 @@ import VoxClipCore
         let missing = WorkspaceShell(app: app)
         await missing.attachForTesting(VoxClipDocument(project: moved, demo: false), selection: .fullTake)
         if let model = missing.editor {
-            try await state("missing-media", missing, [button("Locate…")])
+            missing.choosePanelJob(.captions, for: model)
+            try await state("missing-media", missing, [button("Locate…")], marker: "stage.notices")
             model.close()
         } else { results.append(.init(name: "a take with missing media opens", passed: false)) }
         return results
@@ -399,9 +411,9 @@ import VoxClipCore
                 window.sendEvent(event)
             }
         }
-        shell.editor?.focusedPane = .transcript
+        let versionTranscriptFocused = focusTranscript(in: window)
         f6()
-        check("F6 in a version window moves through its own shell, not the main window's", shell.editor?.focusedPane == .viewer && app.shell.editor?.focusedPane == mainPane)
+        check("F6 in a version window moves through its own shell, not the main window's", versionTranscriptFocused && shell.editor?.focusedPane == .clipStrip && app.shell.editor?.focusedPane == mainPane)
         // The Explorer's stop would sit between the status bar and the tab row.
         window.makeFirstResponder(nil)
         shell.editor?.focusedPane = .status
@@ -472,34 +484,24 @@ import VoxClipCore
     static func regions(in window: NSWindow) -> [ShellRegion: CGRect] {
         guard let root = window.contentView else { return [:] }
         let height = root.bounds.height
-        func frame(_ identifier: String) -> CGRect? {
-            guard let view = view(identifier, in: root), !view.isHiddenOrHasHiddenAncestor, view.bounds.width > 0, view.bounds.height > 0 else { return nil }
+        func frame(_ view: NSView?) -> CGRect? {
+            guard let view, !view.isHiddenOrHasHiddenAncestor, !view.bounds.isEmpty else { return nil }
             let rect = view.convert(view.bounds, to: nil)
             return CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
         }
         var regions: [ShellRegion: CGRect] = [:]
-        let explorer = frame("voxclip.shell.explorer")
-        regions[.explorer] = explorer
-        regions[.statusBar] = frame("voxclip.shell.statusBar")
-        guard let work = frame("voxclip.shell.work") else { return regions }
-        let start = explorer?.maxX ?? work.minX
-        let right = frame("voxclip.shell.right")
-        let end = right?.minX ?? work.maxX
-        for (region, identifier) in [(ShellRegion.tabBar, "voxclip.shell.tabBar"), (.clipBar, "voxclip.shell.clipBar"), (.transcript, "voxclip.shell.transcript")] {
-            if let rect = frame(identifier) { regions[region] = CGRect(x: start, y: rect.minY, width: end - start, height: rect.height) }
+        let nativeRegions: [(ShellRegion, String)] = [
+            (.explorer, "explorer"), (.projectsRail, "projectsRail"), (.statusBar, "statusBar"),
+            (.tabBar, "tabBar"), (.clipBar, "clipBar"), (.chat, "chat"), (.clipStrip, "clipStrip"), (.timeline, "timeline")
+        ]
+        for (region, identifier) in nativeRegions {
+            regions[region] = frame(view("voxclip.shell.\(identifier)", in: root))
         }
-        if let right, let column = view("voxclip.shell.right", in: root) {
+        if let column = view("voxclip.shell.right", in: root), let right = frame(column) {
             regions[.rightTitle] = CGRect(x: right.minX, y: right.minY, width: right.width, height: ShellMetrics.titleRow)
-            // The viewer, the panel header and the panel body are SwiftUI rows of PanelHost, found by their layout markers.
-            for (region, marker) in [(ShellRegion.viewer, "viewer.box"), (.panelHeader, "panel.header"), (.panelBody, "panel.body")] {
-                if let found = markerView(marker, in: column), found.bounds.width > 0, found.bounds.height > 0 {
-                    let rect = found.convert(found.bounds, to: nil)
-                    regions[region] = CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
-                }
+            for (region, marker) in [(ShellRegion.viewer, "viewer.box"), (.panelHeader, "panel.header"), (.panelBody, "panel.body"), (.transcript, "stage.transcript")] {
+                regions[region] = frame(markerView(marker, in: column))
             }
-        }
-        if let timeline = frame("voxclip.shell.timeline") {
-            regions[.timeline] = CGRect(x: start, y: timeline.minY, width: timeline.maxX - start, height: timeline.height)
         }
         return regions
     }
