@@ -14,6 +14,14 @@ import VoxClipCore
 
     unowned let editor: EditorModel
     private(set) var status: AgentChatSession.Status = .idle
+    private(set) var activity = AgentChatActivity.idle()
+    private(set) var stepAnnouncement: String?
+    @ObservationIgnored private var announcedActivityStep: String?
+    @ObservationIgnored private lazy var stepLabels: [String: String] = {
+        guard let shared = editor.app.shared,
+              let data = try? Data(contentsOf: shared.root.appendingPathComponent("fixtures/agent-activity/step-labels.json")) else { return [:] }
+        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }()
     private(set) var next: [String] = []
     private(set) var undoConfirmation: AgentTurns.UndoPlan?
     var proposalCursor: ProposalCursor?
@@ -40,6 +48,47 @@ import VoxClipCore
     var turns: [AgentTurn] { _ = editor.projectRevision; return editor.project.agentThread?.turns ?? [] }
     var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
     var isRunning: Bool { if case .running = status { true } else { sending > 0 && !status.isApprovalRequired } }
+    var stopAvailable: Bool { isRunning }
+
+    func elapsedTime(at time: Date = Date()) -> TimeInterval {
+        activity.startedAt.map { max(0, (activity.endedAt ?? time).timeIntervalSince($0)) } ?? 0
+    }
+
+    var currentStepLabel: String? {
+        guard let step = activity.activeStep else { return nil }
+        let label = stepLabels[step.labelKey] ?? "Working"
+        let clips = editor.project.edits.clips
+        let target = clips.firstIndex { $0.id == step.targetClipID }.map { index in
+            clips[index].title.flatMap { $0.isEmpty ? nil : $0 } ?? "Clip \(index + 1)"
+        } ?? "the edit"
+        return label.replacingOccurrences(of: "{target}", with: target)
+    }
+
+    var foldedActivitySummary: String? {
+        let steps = activity.finishedSteps
+        guard !steps.isEmpty else { return nil }
+        let seconds = Int(steps.reduce(0) { $0 + max(0, $1.endedAt.timeIntervalSince($1.step.startedAt)) })
+        return "\(steps.count) \(steps.count == 1 ? "step" : "steps") · \(seconds / 60):\(String(format: "%02d", seconds % 60))"
+    }
+
+    var progressLine: String? {
+        if let currentStepLabel { return currentStepLabel }
+        if case .running(let progress, _) = status, !progress.isEmpty { return "Working · \(progress)" }
+        return nil
+    }
+
+    func workerLabel(_ worker: AgentChatActivity.Worker) -> String { "Clip \(worker.clipNumber)" }
+
+    func refreshActivity() {
+        let snapshot = session?.activity ?? .idle(workers: editor.makeIt.agentWorkers.snapshot)
+        if activity != snapshot { activity = snapshot }
+        guard let turnID = snapshot.turnID, let step = snapshot.activeStep, let label = currentStepLabel else { return }
+        let key = "\(turnID):\(step.ordinal)"
+        guard announcedActivityStep != key else { return }
+        announcedActivityStep = key
+        stepAnnouncement = label
+        editor.announce(label)
+    }
     var pendingCount: Int { turns.filter(\.isPending).count }
     var steps: Steps {
         get { Steps(rawValue: editor.app.string("ui.chat.steps")) ?? .hideSuccessful }
@@ -323,6 +372,7 @@ import VoxClipCore
         closed = true
         session?.stop()
         session = nil
+        activity = .idle()
     }
 
     func stop() { session?.stop() }
@@ -370,6 +420,7 @@ import VoxClipCore
                 let previousStatus = self.status
                 let knownOffers = Set(self.turns.flatMap(\.offers).map(\.id))
                 self.status = session.status
+                self.refreshActivity()
                 self.next = session.next
                 self.update(session.project, name: "Chat proposal")
                 if let turn = self.turns.last {
@@ -381,6 +432,9 @@ import VoxClipCore
                 }
             }
             self.session = session
+            announcedActivityStep = nil
+            stepAnnouncement = nil
+            refreshActivity()
             sessionKey = key
             return session
         } catch { notice = error.localizedDescription; return nil }

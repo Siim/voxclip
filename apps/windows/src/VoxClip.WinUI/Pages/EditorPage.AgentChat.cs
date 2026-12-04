@@ -32,13 +32,14 @@ public sealed partial class EditorPage
             editReason: () => ViewModel.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null,
             offerReason: ChatOfferReason, openOffer: OpenChatOfferAsync,
             duration: () => (int)Math.Round(ViewModel.ProjectClockDuration), cap: () => ChatDisplayCap(), sendReason: ChatSendReason, approveTopUp: ApproveChatTopUp,
-            saveProposal: ViewModel.SaveChatProposal);
+            saveProposal: ViewModel.SaveChatProposal, agentWorkers: ViewModel.MakeIt.AgentWorkers);
         if (Enum.TryParse<AgentChatSteps>(App.Services.Get("ui.chat.steps", ""), out var steps)) chat.Steps = steps;
         chat.DefaultMode = () => ViewModel.ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose;
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
         chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity);
         ViewModel.LlmRuns.Changed += (_, _) => chat.Refresh();
+        ViewModel.MakeItChanged += (_, _) => DispatcherQueue.TryEnqueue(chat.RefreshActivity);
         ViewModel.OpenAskClaudeInChat = AskInChat;
         chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
@@ -165,7 +166,7 @@ public sealed partial class EditorPage
                     var connector = App.Services.Connector(provider.Id);
                     (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
                     current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode,
-                        estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers));
+                        estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers), root);
                     agentChatProvider = key;
                 }
             }

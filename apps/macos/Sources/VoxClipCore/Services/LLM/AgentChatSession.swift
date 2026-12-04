@@ -190,9 +190,9 @@ import Foundation
         if activityTurnID != run.turn.id {
             activityTurnID = run.turn.id
             activityStartedAt = now()
+            activityEndedAt = nil
             finishedSteps.removeAll()
         }
-        setStatus(.running(run.turn.summary, step: 1))
         do {
             try save(run.turn)
             var index = 0
@@ -371,7 +371,7 @@ import Foundation
 
     private func setStatus(_ value: Status) {
         if case .running = value { activityEndedAt = nil }
-        else if case .running = status { activityEndedAt = now() }
+        else if activityStartedAt != nil, activityEndedAt == nil { activityEndedAt = now() }
         status = value
         onChange?()
     }

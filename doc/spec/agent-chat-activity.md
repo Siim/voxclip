@@ -5,3 +5,5 @@ The session publishes an in-memory snapshot alongside its existing status. It re
 Both apps ship [the same label table](../../shared/fixtures/agent-activity/step-labels.json). Its keys match the available chat tools. The session publishes keys, not display strings.
 
 Make it postable and Claude mode share the series planner. Each clip that starts planning gets a worker with its own start and end times. Workers follow the planner through planning, backoff, checking, and completion. Backoff uses the retry delay the connector already chose. A cancelled series closes any unfinished workers without changing the app's existing cancellation behaviour.
+
+The chat view model resolves the active label, names workers as “Clip N”, and announces each tool step once. It exposes elapsed turn time and whether to show Stop. Its folded summary uses the number of finished calls and their total time in `m:ss` form. Only the existing working line displays the active label; there are no new regions or panels.

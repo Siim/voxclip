@@ -556,8 +556,10 @@ extension EditorModel {
         seriesLookHistory = lookHistory
         let agentWorkers = makeIt.agentWorkers
         let activityID = agentWorkers.begin(clipIDs: runs.map(\.clipID))
+        agentChat.refreshActivity()
         defer {
             agentWorkers.finish(activityID)
+            agentChat.refreshActivity()
             for run in runs {
                 run.seriesColourPending = false
                 if run.running { run.phase = .stopped }
@@ -748,8 +750,9 @@ extension EditorModel {
 
     /// Progress lines from the planner (`ClipAutopilotProgress`), on each clip's run.
     private func progress(_ runs: [MakeItRun]) -> @Sendable (ClipAutopilotProgress) -> Void {
-        { event in
+        { [weak self] event in
             Task { @MainActor in
+                self?.agentChat.refreshActivity()
                 switch event {
                 case .pickingMoments: runs.first?.line("Finding the best moments…")
                 case .picked(let moments): runs.first?.line("Picked \(moments.count) \(moments.count == 1 ? "moment" : "moments")…")

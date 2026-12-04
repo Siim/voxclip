@@ -210,9 +210,9 @@ public sealed partial class AgentChatSession
         {
             activityTurnId = run.Turn.Id;
             activityStartedAt = now();
+            activityEndedAt = null;
             finishedSteps = [];
         }
-        SetStatus(new SessionStatus.Running(run.Turn.Summary));
         try
         {
             Save(run.Turn);
@@ -382,7 +382,7 @@ public sealed partial class AgentChatSession
     private void SetStatus(SessionStatus value)
     {
         if (value is SessionStatus.Running) activityEndedAt = null;
-        else if (Status is SessionStatus.Running) activityEndedAt = now();
+        else if (activityStartedAt is not null && activityEndedAt is null) activityEndedAt = now();
         Status = value;
         OnChange?.Invoke();
     }
