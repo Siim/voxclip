@@ -297,7 +297,8 @@
                     </Button>
                     <controls:MediaThumbnail x:Name="ProjectsRailCurrent" Width="24" Height="18" HorizontalAlignment="Center" CornerRadius="3" Surface="Sidebar"
                         Media="{Binding Media}" AutomationProperties.Name="{Binding Title}" ToolTipService.ToolTip="{Binding Title}"/>
-                    <Button Width="40" Style="{ThemeResource SubtleButtonStyle}" Click="ProjectsDropTargetClicked" AutomationProperties.Name="Import a video" ToolTipService.ToolTip="Drop or import a video">
+                    <Button Width="40" Style="{ThemeResource SubtleButtonStyle}" Click="ProjectsDropTargetClicked" AutomationProperties.Name="Import a video" ToolTipService.ToolTip="Drop or import a video"
+                        AllowDrop="True" DragEnter="ProjectsVideoDragOver" DragOver="ProjectsVideoDragOver" Drop="ProjectsVideoDropped">
                         <SymbolIcon Symbol="Add"/>
                     </Button>
                 </StackPanel>

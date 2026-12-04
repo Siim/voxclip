@@ -15,7 +15,7 @@ public sealed partial class MainWindow
 
     private Control? ProjectsFocusTarget()
     {
-        if (Nav.IsPaneOpen && Nav.ContainerFromMenuItem(Shell.Home) is Control homeRow) return homeRow;
+        if (Nav.IsPaneOpen) return Nav.ContainerFromMenuItem(Shell.Home) as Control ?? FocusManager.FindFirstFocusableElement(Nav) as Control ?? Nav;
         if (projectsRail) return ProjectsRailToggle;
         return FocusManager.FindFirstFocusableElement(AppTitleBar) as Control;
     }
