@@ -46,6 +46,10 @@ public sealed record ClipRange(string Id, string StartWordId, string EndWordId, 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ClipPart>? Parts = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StoryClipKind? Kind = null)
 {
+    /// <summary>The verdict for the clip's planned speech, when checked.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClipListenThroughVerdict? ListenThrough { get; init; }
+
     /// <summary>Exact bounds displaced by a line version change, kept for switching back.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<ClipWordRange>? DisplacedVersions { get; init; }
     /// <summary>Clip-local pacing cuts and creator restorations, keyed by pause ID.</summary>
@@ -321,6 +325,8 @@ public abstract record EditOperation
     public sealed record SetPauseThreshold(double Seconds) : EditOperation;
     /// <summary>Replace imported source words and clear transcript-dependent edits, editing §10.5.</summary>
     public sealed record ReplaceTranscript(TranscriptModel Transcript) : EditOperation;
+    /// <summary>Replace unclear stretches with newly transcribed words in source time.</summary>
+    public sealed record MergeTranscribedSpots(IReadOnlyDictionary<string, IReadOnlyList<TimedWord>> Recovered) : EditOperation;
 }
 
 /// <summary>Scoped counts and action gates, without product copy; editing §6.4.</summary>

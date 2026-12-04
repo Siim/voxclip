@@ -122,6 +122,71 @@ struct FixtureValue {
             }
         case "thin-transcript":
             #expect(TranscriptSpeechQuality.isThin(words(input["words"])) == expected["thin"].bool)
+        case "retranscribe-spots":
+            let original = words(input["words"])
+            var before = try EditState(transcript: transcript(original, duration: 6), edits: ProjectEdits())
+            before.corrections = ["before": "Orchard"]
+            before.cutWordIds = input["cut"].bool ? ["spot", "after"] : ["after"]
+            before.clips = [ClipRange(id: "clip", startWordId: "before", endWordId: input["boundary"].bool ? "spot" : "before")]
+            if input["cutPause"].bool {
+                let marker = input["pauseMarker"].string
+                let pause = "pause-after-\(marker.isEmpty ? "spot" : marker)"
+                before.cutPauseIds = [pause]
+                before.clips[0].pacingPauseCuts = [pause: true]
+                before.keptPauseIds = [pause]
+            }
+            let overlap = input["overlapBoundaries"]
+            let laterClip = overlap["clip"].array
+            if !laterClip.isEmpty {
+                before.clips.append(ClipRange(id: "later", startWordId: laterClip[0].string, endWordId: laterClip[1].string))
+                let parts = overlap["storyParts"].array.enumerated().map { index, part in
+                    ClipPart(id: "part-\(index)", startWordId: part.array[0].string, endWordId: part.array[1].string)
+                }
+                before.clips.append(ClipRange(id: "story", startWordId: try #require(parts.first).startWordId,
+                                              endWordId: try #require(parts.last).endWordId, parts: parts, kind: .story))
+            }
+            var candidates = ["spot": words(input["candidate"]["words"])]
+            if !input["secondCandidate"]["words"].array.isEmpty { candidates["second"] = words(input["secondCandidate"]["words"]) }
+            let after = EditReducer.reduce(before, command: .mergeTranscribedSpots(candidates))
+            let merged = after.transcript.words
+            if input["validateSave"].bool {
+                var project = try JSONProjectStore.decode(FixtureLoader.data("fixtures/projects/interview-take.voxclip"))
+                project.transcript = after.transcript
+                project.edits = after.projectEdits
+                _ = try JSONProjectStore.encode(project)
+            }
+            func bounds(_ state: EditState) throws -> [[TimeRange]] {
+                let words = state.transcript.words
+                return try state.clips.map { clip in
+                    try #require(clip.playPartIndices(in: words)).map { part in
+                        try clipTimes(words, startIndex: part.lowerBound, endIndex: part.upperBound)
+                    }
+                }
+            }
+            #expect(merged.map(\.text) == expected["text"].array.map(\.string))
+            #expect(merged.contains(where: \.isUnclearSpeech) == expected["unclear"].bool)
+            #expect(merged.filter { after.cutWordIds.contains($0.id) }.map(\.text) == expected["cutText"].array.map(\.string))
+            #expect((merged.filter { $0.id == "before" || $0.id == "after" } == original.filter { $0.id == "before" || $0.id == "after" }) == expected["unchangedWords"].bool)
+            #expect((after.corrections == before.corrections) == expected["unchangedCorrection"].bool)
+            #expect((try bounds(before) == bounds(after)) == expected["unchangedClipTimes"].bool)
+            if !laterClip.isEmpty {
+                before.cutWordIds = [overlap["cutWordId"].string]
+                let cutAfter = EditReducer.reduce(before, command: .mergeTranscribedSpots(candidates))
+                func cuts(_ state: EditState) throws -> [MediaInterval] {
+                    try buildEditPlan(buildSegments(state, activeClip: nil), duration: 6, sampleRate: 1_000).cuts
+                }
+                #expect((try cuts(before) == cuts(cutAfter)) == expected["unchangedCutRanges"].bool)
+            }
+            #expect((Set(merged.map(\.id)).count == merged.count) == expected["uniqueIds"].bool)
+            if input["cutPause"].bool {
+                let edits = try JSONDecoder().decode(ProjectEdits.self, from: JSONEncoder().encode(after.projectEdits))
+                let reloaded = try EditState(transcript: after.transcript, edits: edits)
+                let pause = expected["pauseId"].string
+                #expect(after.pauses.first { $0.id == pause }?.afterIndex == Int(expected["pauseIndex"].number))
+                #expect(reloaded.cutPauseIds == [pause])
+                #expect(reloaded.keptPauseIds == [pause])
+                #expect(reloaded.clips[0].pacingPauseCuts == [pause: true])
+            }
         default: Issue.record("Unknown editing fixture kind: \(fixture["kind"].string)")
         }
     }

@@ -8,7 +8,7 @@ import Testing
 @testable import VoxClipMedia
 @testable import VoxClip
 
-private actor StoryDropConnector: LLMConnector {
+actor StoryDropConnector: LLMConnector {
     nonisolated let id: ConnectorID = .claudeCode
     static let story = [75...84, 0...9, 50...59, 25...34]
     static let stretch = [100...129]
@@ -16,11 +16,13 @@ private actor StoryDropConnector: LLMConnector {
     private var failSelection: Bool
     private let windowClips: [ClosedRange<Int>]
     private let includeFragment: Bool
+    private var scripted: [String]?
 
-    init(failSelection: Bool = false, windowClips: [ClosedRange<Int>] = [], includeFragment: Bool = false) {
+    init(failSelection: Bool = false, windowClips: [ClosedRange<Int>] = [], includeFragment: Bool = false, scripted: [String]? = nil) {
         self.failSelection = failSelection
         self.windowClips = windowClips
         self.includeFragment = includeFragment
+        self.scripted = scripted
     }
 
     func status() -> ConnectorStatus { .ready }
@@ -30,6 +32,13 @@ private actor StoryDropConnector: LLMConnector {
 
     func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
         requests.append(request)
+        if scripted != nil {
+            let reply = scripted?.isEmpty == false ? scripted?.removeFirst() : nil
+            return RawCompletion(text: reply ?? "", model: model, stop: .complete)
+        }
+        if request.schemaName == "clip_listen_through" {
+            return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
+        }
         if request.schemaName == "clips", !windowClips.isEmpty {
             let clips: [[String: Any]] = requests.count == 1 ? windowClips.enumerated().map { index, lines in
                 ["title": "Clip \(index)", "reason": "Synthetic", "score": 9 - index, "not_in_take": "",
@@ -54,12 +63,12 @@ private actor StoryDropConnector: LLMConnector {
         return String(decoding: try JSONSerialization.data(withJSONObject: reply), as: UTF8.self)
     }
 
-    private static func reply(_ parts: [ClosedRange<Int>], title: String, kind: String, score: Int) -> [String: Any] {
+    fileprivate static func reply(_ parts: [ClosedRange<Int>], title: String, kind: String, score: Int) -> [String: Any] {
         ["parts": parts.map { ["startWord": $0.lowerBound, "endWord": $0.upperBound] }, "title": title, "kind": kind,
          "idea": title, "score": score, "verdict": "post", "captionStyle": "karaoke", "not_in_take": "", "captionReason": "", "scoreReason": ""]
     }
 
-    private static func plan(_ moment: [String: Any]) -> [String: Any] {
+    static func plan(_ moment: [String: Any]) -> [String: Any] {
         var plan = moment
         plan.removeValue(forKey: "idea")
         for key in ["corrections", "cuts", "pauseCuts", "rewrites", "zooms", "music", "questions", "lookAlternatives"] { plan[key] = [String]() }
@@ -88,6 +97,10 @@ private actor StoryDropCLIRunner: ProcessRunner {
             return result(#"{"loggedIn":true,"authMethod":"claude_ai"}"#)
         }
         let schemaIndex = try #require(request.arguments.firstIndex(of: "--json-schema"))
+        if request.arguments[schemaIndex + 1].contains("\"problems\"") {
+            schemas.append("clip_listen_through")
+            return result(#"{"type":"result","is_error":false,"structured_output":{"problems":[]}}"#)
+        }
         let moments = request.arguments[schemaIndex + 1].contains("\"clips\"")
         let stretch = String(decoding: request.stdin ?? Data(), as: UTF8.self).contains("[100]w100")
         schemas.append(moments ? "clip_autopilot_moments" : "clip_autopilot_plan")
@@ -337,6 +350,56 @@ private final class ClaudeCalls: Sendable {
         try await checkStoryFirst(automatic: automatic, rateLimited: rateLimited)
     }
 
+    @Test(arguments: [true, false], [true, false])
+    func listenThroughRepairsAStitchOnce(repaired: Bool, showreel: Bool) async throws {
+        let shared = try SharedResources.locate()
+        let catalog = try LLMCatalog(shared: shared)
+        let fixture = try Data(contentsOf: shared.root.appendingPathComponent("fixtures/autopilot/listen-through-repair.json"))
+        let vector = try #require(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        func parts(_ name: String) throws -> [ClosedRange<Int>] {
+            try #require(vector[name] as? [[String: Int]]).map { try #require($0["startWord"])...#require($0["endWord"]) }
+        }
+        func json(_ value: Any) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+        }
+        let initial = StoryDropConnector.reply(try parts("initialParts"), title: "Lanterns", kind: "story", score: 9)
+        let shape = showreel ? "showreel" : "story"
+        let partsKey = showreel ? "showreelParts" : "repairedParts"
+        let revised = StoryDropConnector.reply(try parts(partsKey), title: "Lanterns", kind: shape, score: 9)
+        var revisedPlan = StoryDropConnector.plan(revised)
+        if showreel {
+            revisedPlan["effects"] = try #require(vector["showreelEffects"])
+            revisedPlan["music"] = try #require(vector["showreelMusic"])
+        }
+        let failure = try #require(vector["failure"] as? [String: Any])
+        let connector = StoryDropConnector(scripted: [try json(["clips": [initial]]), try json(StoryDropConnector.plan(initial)),
+            try json(failure), try json(revisedPlan), try json(#require(vector[repaired ? "pass" : "failure"]))])
+        let project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        var transcript = try #require(project.transcript)
+        transcript.words = try #require(vector["words"] as? String).split(separator: " ").enumerated().map { index, word in
+            TimedWord(id: "w\(index)", text: String(word), kind: .word, start: Double(index), end: Double(index + 1))
+        }
+        transcript.durationSeconds = Double(transcript.words.count)
+        let runner = LLMRunner(keys: LLMEnvironmentKeyProvider(catalog: catalog), catalog: catalog, log: RedactingLogger(homeDirectory: NSHomeDirectory()))
+        let result = try await ClipAutopilotService(runner: runner, shared: shared).plan(.init(transcript: transcript, mode: .series(nil)),
+            connector: connector, model: "fixture")
+        let requests = await connector.requests
+        #expect(requests.map(\.schemaName) == ["clip_autopilot_moments", "clip_autopilot_plan", "clip_listen_through", "clip_autopilot_plan", "clip_listen_through"])
+        let plan = try #require(result.series.plans.first)
+        let repairedParts = try parts(partsKey)
+        #expect(plan.parts.map { $0.startWord...$0.endWord } == repairedParts)
+        #expect(plan.kind.rawValue == shape)
+        #expect(plan.listenThrough?.holdsTogether == repaired)
+        #expect(plan.listenThrough?.reason == (repaired ? nil : "Introduce the watchkeeper's red flag."))
+        if requests.count == 5 {
+            #expect(requests[3].schema[ai: "required"].aiArray.compactMap(\.aiString).contains("kind"))
+            #expect(requests[3].schema[ai: "properties"][ai: "kind"][ai: "enum"].aiArray.compactMap(\.aiString) == vector["repairKinds"] as? [String])
+            #expect(requests[3].instruction.contains("Introduce the watchkeeper's red flag."))
+            #expect(!requests[2].instruction.contains("raised a red flag"))
+            #expect(requests[4].instruction.contains("raised a red flag"))
+        }
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil))
     func sidebarRetryResumesManualTopPostable() async throws {
         try await checkStoryFirst(automatic: false, rateLimited: false, retrySelection: true)
@@ -362,8 +425,14 @@ private final class ClaudeCalls: Sendable {
         try await checkStoryFirst(automatic: true, rateLimited: false, includeFragment: true)
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [false, true])
+    func draftWindowedClipsKeepOrRefreshListenThrough(_ changesSpeech: Bool) async throws {
+        try await checkStoryFirst(automatic: true, rateLimited: false, longTake: true, draftChange: changesSpeech)
+    }
+
     private func checkStoryFirst(automatic: Bool, rateLimited: Bool, retrySelection: Bool = false, longTake: Bool = false,
-                                 findPreset: ClipPresetID = .best, olderSuggestion: Bool = false, includeFragment: Bool = false) async throws {
+                                 findPreset: ClipPresetID = .best, olderSuggestion: Bool = false, includeFragment: Bool = false,
+                                 draftChange: Bool? = nil) async throws {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())
         app.loadCatalogue()
@@ -382,6 +451,7 @@ private final class ClaudeCalls: Sendable {
             return TimedWord(id: "w\(index)", text: "w\(index)\(stop)", kind: .word, start: start, end: start + (longTake ? 0.28 : 1))
         }
         transcript.durationSeconds = Double(wordCount) * wordSeconds
+        if draftChange != nil { transcript.language = "en" }
         project.transcript = transcript
         project.edits = ProjectEdits()
         project.ai.results = []
@@ -403,7 +473,14 @@ private final class ClaudeCalls: Sendable {
         app.connectorConsentOverride = { _, _, _ in true }
         let provider = try #require(app.providers.first { $0.id == "claude-code" })
         _ = await app.connectorStatus(provider, using: connector)
-        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        let document = VoxClipDocument(project: project, demo: true)
+        if draftChange != nil {
+            project.transcript = nil
+            document.replaceProject(project)
+            document.importClock = ClaudeModeClock()
+            #expect(app.set("llm.cloudConsent.claude-code", .bool(true)))
+        }
+        let editor = EditorModel(document: document, app: app, preview: DemoPreviewEngine())
         defer { editor.close() }
         editor.preset = findPreset
         editor.mediaResolved = true; editor.refresh()
@@ -419,7 +496,19 @@ private final class ClaudeCalls: Sendable {
             checked = result
             return result
         }, voice: { _, _ in MakeItRewriteOutcome(result: .voiced(segments: []), spent: 0) }, voiceAvailable: { _ in false })
-        if automatic {
+        if let changesSpeech = draftChange {
+            var draft = transcript
+            for index in draft.words.indices { draft.words[index].id = "draft-\(index)" }
+            if changesSpeech { draft.words[7].text = "draft-lantern" }
+            editor.transcription.phase = .choosing
+            editor.transcription.engine = "local"
+            editor.transcription.language = "en"
+            editor.transcription.readinessOverride = { _ in .ready }
+            editor.transcription.runOverride = { $0.engine == .appleSpeech ? draft : transcript }
+            editor.armClaudeMode()
+            editor.transcription.startApprovedRun()
+            await editor.workTask?.value
+        } else if automatic {
             editor.armClaudeMode()
             if olderSuggestion {
                 editor.findClips(storyCount: editor.clipsAutopilot.count)
@@ -441,8 +530,16 @@ private final class ClaudeCalls: Sendable {
         await editor.makeIt.waitForQueue()
         let names = rateLimited ? await runner.schemas : await stub.requests.map(\.schemaName)
         if longTake {
-            #expect(names.count > 1 && names.allSatisfy { $0 == "clips" })
+            #expect(names.filter { $0 == "clips" }.count > 1)
+            #expect(names.allSatisfy { $0 == "clips" || $0 == "clip_listen_through" })
             #expect(editor.announcements.contains("Long take: finding clips in parts"))
+            if let changesSpeech = draftChange {
+                let checks = await stub.requests.filter { $0.schemaName == "clip_listen_through" }
+                #expect(checks.count == (changesSpeech ? 3 : 2))
+                #expect(checks.contains { $0.instruction.contains("draft-lantern") } == changesSpeech)
+                #expect(checks.contains { $0.instruction.contains(" w7 ") })
+                #expect(editor.project.edits.clips.filter { $0.listenThrough?.holdsTogether == true }.count == 2)
+            }
             guard case .clips(let spans)? = planModes.first else { Issue.record("Expected windowed suggestions to enter the clips planner"); return }
             #expect(planModes.count == 1 && spans == [0...79, 80...159])
             if olderSuggestion { #expect(editor.suggestedClips.first?.id == "old-clip") }
@@ -450,7 +547,15 @@ private final class ClaudeCalls: Sendable {
         }
         #expect(names.first == "clip_autopilot_moments")
         let selections = Array(repeating: "clip_autopilot_moments", count: retrySelection ? 2 : 1)
-        #expect(names == selections + Array(repeating: "clip_autopilot_plan", count: rateLimited ? 3 : 2))
+        #expect(names.filter { $0 != "clip_listen_through" } == selections + Array(repeating: "clip_autopilot_plan", count: rateLimited ? 3 : 2))
+        #expect(names.filter { $0 == "clip_listen_through" }.count == 2)
+        let saved = try JSONProjectStore.encode(editor.project)
+        let reopened = try JSONProjectStore.decode(saved)
+        #expect(reopened.edits.clips.contains { $0.listenThrough?.holdsTogether == true })
+        if !rateLimited {
+            let checks = await stub.requests.filter { $0.schemaName == "clip_listen_through" }
+            #expect(checks.contains { $0.instruction.contains("w75") && $0.instruction.contains("w0") })
+        }
         #expect(checked?.plans.count == 2)
         #expect(checked?.plan(atInputIndex: 0)?.parts.map { $0.startWord...$0.endWord } == StoryDropConnector.story)
         if includeFragment {
@@ -1276,6 +1381,9 @@ extension ClaudeModeTests {
         func models(refresh: Bool) -> [LLMModel] { [.init(id: "fixture", name: "Fixture", contextTokens: 128_000, source: .curated)] }
         func contextTokens(model: String) -> Int? { 128_000 }
         func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
+            if request.schemaName == "clip_listen_through" {
+                return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
+            }
             let span = try #require(request.instruction.firstMatch(of: #/Plan the clip from word (\d+) to word (\d+)/#))
             let first = span.1 == "0"
             let look = first ? winner : other

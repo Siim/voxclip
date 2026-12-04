@@ -94,6 +94,8 @@ actor ClaudeModeSmokeConnector: LLMConnector {
         switch (request.feature, request.schemaName) {
         case (.clipAutopilot, "clip_autopilot_moments"):
             reply = Self.selection(for: moments)
+        case (.clipAutopilot, "clip_listen_through"):
+            reply = ["problems": [] as [String]]
         case (.clipAutopilot, "clip_autopilot_plan"):
             guard let moment = moments.first(where: {
                 request.instruction.contains("Plan the clip from word \($0.span.lowerBound) to word \($0.span.upperBound) as one")
@@ -205,15 +207,17 @@ extension DebugRewriteSmoke.Harness {
         let budget = editor.claudeMode.budget
         let requests = await fake.requests
         let selections = requests.filter { $0.schemaName == "clip_autopilot_moments" }
+        let checks = requests.filter { $0.schemaName == "clip_listen_through" }
         let planned = await fake.plannedMoments.count
         makeItAppend([
             DebugRewriteSmoke.Check(invariant: "C1", passed: selections.count == 1 && requests.first == selections.first
                     && selections.first?.feature == .clipAutopilot && consents.actions.allSatisfy { $0 == .findClips },
                 detail: "\(selections.count) moments request(s) out of \(requests.count), consent asked \(consents.actions.count)×"),
             DebugRewriteSmoke.Check(invariant: "C2", passed: editor.claudeMode.phase == .done && runs.count == 3 && runs.allSatisfy { $0.phase == .ready }
-                    && planRequests == [.series(nil)] && requests.count == 4 && planned == 3 && editor.makeIt.series == editor.claudeMode.clipIDs,
+                    && planRequests == [.series(nil)] && requests.count == 7 && planned == 3 && checks.count == 3
+                    && editor.makeIt.series == editor.claudeMode.clipIDs,
                 detail: runs.map { "\($0.clipID) \(editor.makeItHeadline($0))" }.joined(separator: "; ")
-                    + " · \(planRequests.count) series request(s) · \(planned) distinct moments planned"
+                    + " · \(planRequests.count) series request(s) · \(planned) distinct moments planned · \(checks.count) checks"
                     + " · \(editor.claudeMode.phase) · \(editor.suggestedClips.count) suggestions" + (editor.clipError.map { " · " + $0 } ?? "")),
             DebugRewriteSmoke.Check(invariant: "C3", passed: budget.map { $0.cap == 2 && $0.spent <= $0.approved && $0.approved == 2 } ?? false,
                 detail: editor.claudeModeSpent),
@@ -271,6 +275,7 @@ extension DebugRewriteSmoke.Harness {
         let runs = editor.claudeModeRuns
         let requests = await fake.requests
         let selections = requests.filter { $0.schemaName == "clip_autopilot_moments" }
+        let checks = requests.filter { $0.schemaName == "clip_listen_through" }
         let planned = await fake.plannedMoments.count
         completed = editor.claudeMode.phase == .done; ended = true
         makeItAppend([
@@ -278,10 +283,11 @@ extension DebugRewriteSmoke.Harness {
                 detail: "sign-in unknown at open: \(unknown) · \(waited)"),
             DebugRewriteSmoke.Check(invariant: "P2", passed: setUpShown.isEmpty, detail: setUpShown.isEmpty ? "never asked to set up" : setUpShown.joined(separator: "; ")),
             DebugRewriteSmoke.Check(invariant: "P3", passed: selections.count == 1 && requests.first == selections.first
-                    && selections.first?.feature == .clipAutopilot && requests.count == 4 && planned == 3 && planRequests == [.series(nil)]
+                    && selections.first?.feature == .clipAutopilot && requests.count == 7 && checks.count == 3
+                    && planned == 3 && planRequests == [.series(nil)]
                     && stage.consents.actions.allSatisfy { $0 == .findClips }
                     && editor.claudeMode.phase == .done && runs.count == 3 && runs.allSatisfy { $0.phase == .ready },
-                detail: "\(selections.count) moments request(s) · \(planned) distinct moments planned · \(editor.claudeMode.phase) · "
+                detail: "\(selections.count) moments request(s) · \(planned) distinct moments planned · \(checks.count) checks · \(editor.claudeMode.phase) · "
                     + runs.map { "\($0.clipID) \(editor.makeItHeadline($0))" }.joined(separator: "; ")
                     + (editor.clipError.map { " · " + $0 } ?? "")),
         ])

@@ -181,7 +181,8 @@ public sealed class CliCheckTests : IDisposable
         public Task<RawCompletion> SendAsync(LlmRequest request, string model, CancellationToken ct)
         {
             string reply;
-            if (request.Feature == LlmFeature.ClipFinder)
+            if (request.SchemaName == "clip_listen_through") reply = CliAutopilotTests.HoldsTogether;
+            else if (request.Feature == LlmFeature.ClipFinder)
                 reply = new JsonObject { ["clips"] = new JsonArray(Clip("Coffee", 7, 1, 3), Clip("Sleep wins", 9, 4, 6)) }.ToJsonString();
             else
             {

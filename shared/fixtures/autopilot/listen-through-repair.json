@@ -1,0 +1,11 @@
+{
+  "words": "Copper lanterns all glowed brightly beside the pond. Meanwhile the watchkeeper raised a red flag. That was the sign to leave before dawn.",
+  "initialParts": [{"startWord": 0, "endWord": 7}, {"startWord": 15, "endWord": 22}],
+  "repairedParts": [{"startWord": 0, "endWord": 7}, {"startWord": 8, "endWord": 22}],
+  "showreelParts": [{"startWord": 0, "endWord": 3}, {"startWord": 5, "endWord": 8}, {"startWord": 11, "endWord": 14}, {"startWord": 16, "endWord": 19}],
+  "showreelEffects": [{"kind":"motionTemplate","startWord":0,"endWord":1,"reason":"Introduce the lanterns.","scale":0,"text":"","query":"","prompt":"","look":"","rate":0,"template":{"name":"logoSting","text":"Lanterns","from":0,"to":0,"position":""},"footage":{"sourceKey":"","start":0}}],
+  "showreelMusic": [{"title":"Lantern light","mood":"calm","prompt":"Soft instrumental piano, 80 BPM, gentle and steady.","reason":"Unite the short beats.","underVoiceDb":18}],
+  "repairKinds": ["stretch", "story", "showreel"],
+  "failure": {"problems": [{"kind": "missing_setup", "reason": "Introduce the watchkeeper's red flag."}]},
+  "pass": {"problems": []}
+}

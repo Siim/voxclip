@@ -36,6 +36,57 @@ private actor HookFixtureConnector: LLMConnector {
 /// Dismiss, VoiceOver's names, and the narrow widths. Stub connectors only, settings in memory, nothing shown.
 @Suite("Clip bar", .serialized, .offlineFixtures)
 @MainActor struct ClipBarTests {
+    @Test(arguments: [nil, ClipListenThroughVerdict.NotChecked.unavailable, .metered])
+    func stripShowsAndSpeaksListenThroughState(_ notChecked: ClipListenThroughVerdict.NotChecked?) async throws {
+        let verdict = notChecked.map { ClipListenThroughVerdict(notChecked: $0) }
+            ?? ClipListenThroughVerdict(holdsTogether: false, reason: "Introduce the brass compass.")
+        let (_, editor, _, _) = try await open(listenThroughProject(verdict))
+        defer { editor.close() }
+
+        #expect(editor.project.edits.clips.map(\.listenThrough) == [verdict, verdict])
+        try expectStripState(editor, id: "kept", label: notChecked == nil ? "Not holding together" : "Kept")
+        try expectStripState(editor, id: "pending", label: notChecked == nil ? "Not holding together" : "Pending")
+    }
+
+    @Test func stripDropsTheProblemStateWhenAnEditClearsTheVerdict() async throws {
+        let verdict = ClipListenThroughVerdict(holdsTogether: false, reason: "Introduce the brass compass.")
+        let (_, editor, _, _) = try await open(listenThroughProject(verdict))
+        defer { editor.close() }
+
+        try expectStripState(editor, id: "kept", label: "Not holding together")
+        try expectStripState(editor, id: "pending", label: "Not holding together")
+
+        editor.apply(.cutSelection(ids: ["w2"]), name: "Cut selection")
+        #expect(editor.project.edits.clips.first { $0.id == "kept" }?.listenThrough == nil)
+        try expectStripState(editor, id: "kept", label: "Kept")
+        try expectStripState(editor, id: "pending", label: "Not holding together")
+
+        editor.apply(.cutSelection(ids: ["w5"]), name: "Cut selection")
+        #expect(editor.project.edits.clips.first { $0.id == "pending" }?.listenThrough == nil)
+        try expectStripState(editor, id: "pending", label: "Pending")
+    }
+
+    private func listenThroughProject(_ verdict: ClipListenThroughVerdict) throws -> Project {
+        var project = try tightenProject()
+        project.transcript?.words = ["Find", "the", "compass", "Follow", "the", "needle"].enumerated().map { index, text in
+            TimedWord(id: "w\(index + 1)", text: text, start: Double(index), end: Double(index) + 0.8)
+        }
+        var kept = ClipRange(id: "kept", startWordId: "w1", endWordId: "w3", title: "Compass")
+        var pending = ClipRange(id: "pending", startWordId: "w4", endWordId: "w6", title: "Needle", origin: .ai, selected: false)
+        kept.listenThrough = verdict
+        pending.listenThrough = verdict
+        project.edits = ProjectEdits(clips: [kept, pending])
+        return project
+    }
+
+    private func expectStripState(_ editor: EditorModel, id: String, label: String) throws {
+        let clip = try #require(editor.project.edits.clips.first { $0.id == id })
+        let number = try #require(editor.clipNumber(id))
+        let spoken = editor.workspaceClipSpokenLabel(clip, suggested: editor.isSuggestion(id), strip: true, number: number, duration: 3)
+        #expect(editor.workspaceClipState(id).rawValue == label)
+        #expect(spoken.hasSuffix(", \(label)"))
+    }
+
     /// `performClick` sends its action through `NSApp`, so every test needs the application, also when it runs alone.
     init() { _ = NSApplication.shared }
 

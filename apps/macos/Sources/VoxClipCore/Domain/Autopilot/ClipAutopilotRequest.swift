@@ -61,6 +61,7 @@ public struct ClipAutopilotRequest: Sendable, Equatable {
     /// For `clips`, they add one brief per span; without them each span is planned on its own.
     public var moments: [ClipAutopilotMoment]
     public var footageSources: [MediaReference]
+    package var voiceSegments: [VoiceLabSegment]
     public var footageDescriptions: [String: String] = [:]
     public var musicTracks: [String: String] = [:]
     public var selectedParts: [ClipProposal.Part]?
@@ -71,10 +72,12 @@ public struct ClipAutopilotRequest: Sendable, Equatable {
 
     public init(transcript: Transcript, edits: ProjectEdits = ProjectEdits(), mode: Mode,
                 captionPreference: ClipAutopilotCaptionPreference? = nil, language: String? = nil, note: String? = nil,
-                tone: ClipAutopilotTone? = nil, moments: [ClipAutopilotMoment] = [], footageSources: [MediaReference] = []) {
+                tone: ClipAutopilotTone? = nil, moments: [ClipAutopilotMoment] = [], footageSources: [MediaReference] = [],
+                voiceSegments: [VoiceLabSegment] = []) {
         self.transcript = transcript; self.edits = edits; self.mode = mode; self.captionPreference = captionPreference
         self.language = language; self.note = note; self.tone = tone; self.moments = moments
         self.footageSources = footageSources
+        self.voiceSegments = voiceSegments
     }
 
     public var isSeries: Bool { if case .series = mode { true } else { false } }

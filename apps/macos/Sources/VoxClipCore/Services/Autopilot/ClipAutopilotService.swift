@@ -124,9 +124,11 @@ public actor ClipAutopilotService {
             let prepared = try await text.showing(frames, clip: 0, resources: resources)
             let reply = try await Self.send(prepared, lane: all[0], model: model, catalog: resources.catalog)
             let checked = ClipAutopilotValidator.checkedPlan(reply.object, context: prepared.context)
-            guard let plan = checked.plan else {
+            guard let initial = checked.plan else {
                 throw LLMError.invalidOutput(reason: checked.failure ?? "The plan has no words of the clip.")
             }
+            progress?(.checking(clip: 0))
+            let plan = try await Self.listenThrough(initial, prepared: prepared, lane: all[0], model: model, resources: resources)
             progress?(.planned(clip: 0, of: 1))
             return Self.result(ClipAutopilotSeries(plans: [plan]), replies: [reply], model: reply.model, resources: resources)
         case .clips(let spans):
@@ -197,11 +199,13 @@ public actor ClipAutopilotService {
     /// Every shared file a plan reads, read once per call.
     struct Resources {
         let prompt: ClipAutopilotPrompt
+        let listenThrough: ClipListenThrough?
         let styles: [CaptionStyle]
         let fonts: [ClipAutopilotPlan.Font: String]
         let catalog: LLMCatalog
         init(shared: SharedResources) throws {
             prompt = try ClipAutopilotPrompt(shared: shared)
+            listenThrough = ClipListenThrough.load(shared)
             styles = try CaptionStyleLibrary(shared: shared).styles
             fonts = try ClipAutopilotFonts.load(shared: shared)
             catalog = try LLMCatalog(shared: shared)
@@ -252,7 +256,11 @@ public actor ClipAutopilotService {
                                                              clip: item, total: items.count, progress: progress)
                         progress?(.checking(clip: item))
                         let checked = ClipAutopilotValidator.checkedPlan(reply.object, context: shown.context)
-                        return (lane, item, .success((reply, checked.plan, checked.failure,
+                        let plan: ClipAutopilotPlan?
+                        if let initial = checked.plan {
+                            plan = try await listenThrough(initial, prepared: shown, lane: chosen, model: model, resources: resources)
+                        } else { plan = nil }
+                        return (lane, item, .success((reply, plan, checked.failure,
                                                       ClipAutopilotValidator.dimFace(shown.context))))
                     } catch {
                         return (lane, item, .failure(error))
@@ -285,6 +293,46 @@ public actor ClipAutopilotService {
         }
         if plans.allSatisfy({ $0 == nil }), let firstError { throw firstError }
         return (plans, replies.compactMap { $0 }, failures, dimFaces)
+    }
+
+    static func listenThrough(_ initial: ClipAutopilotPlan, prepared: Prepared, lane: Lane, model: String, resources: Resources) async throws -> ClipAutopilotPlan {
+        var plan = initial
+        guard let check = resources.listenThrough else { plan.listenThrough = .init(notChecked: .unavailable); return plan }
+        func heard(_ candidate: ClipAutopilotPlan, in source: Prepared) -> [String] {
+            let context = source.context.correcting(candidate.corrections)
+            return ClipListenThrough.heardParts(candidate.parts.map { $0.startWord...$0.endWord }, words: context.words,
+                excluded: { index in !context.isListed(index) || (!context.words[index].isUnclearSpeech &&
+                    candidate.cuts.contains { $0.startWord...$0.endWord ~= index }) }, text: context.text,
+                voiceSegments: source.input.voiceSegments)
+        }
+        func verdict(_ parts: [String]) async throws -> ClipListenThroughVerdict? {
+            try await check.check(parts, feature: .clipAutopilot, runner: lane.runner, connector: lane.connector,
+                                  model: model, timeout: prepared.request.timeout, language: prepared.request.language)
+        }
+        let playback = heard(plan, in: prepared)
+        plan.listenThrough = try await verdict(playback)
+        guard let failure = plan.listenThrough, failure.hasProblems, await ClipListenThrough.skipped(on: lane.connector) == nil else { return plan }
+        do {
+            var input = prepared.input
+            let scope = prepared.context.scope
+            let edge = check.repairContextWords
+            input.mode = .clip(max(0, scope.lowerBound - edge)...min(prepared.context.words.count - 1, scope.upperBound + edge))
+            input.selectedParts = nil
+            input.creativeShapes = true
+            let repair = try prepare(input, resources: resources, connector: lane.connector.id, frames: prepared.context.frames)
+            var request = repair.request
+            request.instruction += try check.feedback(heard: playback, verdict: failure)
+            let reply = try await lane.runner.run(request, on: lane.connector, model: model)
+            guard var revised = ClipAutopilotValidator.checkedPlan(reply.object, context: repair.context).plan,
+                   let result = try await verdict(heard(revised, in: repair)), result.notChecked == nil else { return plan }
+            revised.listenThrough = result
+            return revised
+        } catch LLMError.cancelled {
+            throw LLMError.cancelled
+        } catch {
+            try Task.checkCancellation()
+            return plan
+        }
     }
 
     static func sendSeriesPlan(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog, clip: Int, total: Int,
@@ -359,7 +407,7 @@ public actor ClipAutopilotService {
         var schema = moments ? prompt.momentsSchema : prompt.schema
         if takes { schema = RecordingProposalContext.momentsSchema(schema, reason: prompt.takesReason) }
         if !moments, input.creativeShapes || input.revision != nil, var form = schema.aiObject, var properties = form["properties"]?.aiObject {
-            properties["kind"] = .object(["type": .string("string"), "enum": .array([.string("stretch"), .string("story"), .string("showreel")])])
+            properties["kind"] = prompt.momentsSchema[ai: "properties"][ai: "clips"][ai: "items"][ai: "properties"][ai: "kind"]
             form["properties"] = .object(properties)
             form["required"] = .array((form["required"]?.aiArray ?? []) + [.string("kind")])
             schema = .object(form)

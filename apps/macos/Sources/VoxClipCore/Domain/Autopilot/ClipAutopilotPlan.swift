@@ -324,6 +324,7 @@ public struct ClipAutopilotPlan: Codable, Sendable, Equatable {
     public var questions: [Question]
     public var repairs: [Repair]
     var hasDimFace = false
+    public var listenThrough: ClipListenThroughVerdict?
     var seriesLookUnavailable: Bool?
     package var lookWasUnavailable: Bool {
         look.id == .original && (seriesLookUnavailable ?? repairs.contains { $0.field == "lookUnavailable" })

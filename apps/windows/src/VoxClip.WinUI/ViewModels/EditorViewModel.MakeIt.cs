@@ -187,6 +187,7 @@ public sealed partial class EditorViewModel
     {
         if (isLeaving || IsReadOnly || (state is null && !allowsUntranscribed) || ReferenceEquals(next, project)) return null;
         next = CommittingCutEdges(project, next);
+        next = ListenThroughEdits.AfterVoiceEdit(project, next);
         var nextState = EditingEngine.FromProject(next);
         if (nextState is null && (!allowsUntranscribed || state is not null)) return null;
         var modifiedAt = now();
@@ -371,7 +372,7 @@ public sealed partial class EditorViewModel
         new(transcript, EditsForStoryTranscript(transcript), new ClipAutopilotMode.Series(null))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(),
-            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks()
+            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments
         };
 
     internal IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> InstallStoryMoments(IReadOnlyList<ClipAutopilotMoment> moments,
@@ -738,7 +739,7 @@ public sealed partial class EditorViewModel
         return new(transcript, project.Edits with { ActiveClipId = clipId }, new ClipAutopilotMode.Clip(new(span.First, span.Last)))
         {
             CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(),
-            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(),
+            FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments,
             SelectedParts = MakeItParts(clip, transcript.Words), SelectedKind = clip.Kind == StoryClipKind.Showreel ? "showreel" : null
         };
     }
@@ -825,6 +826,9 @@ public sealed partial class EditorViewModel
             if (operation.Decision == ClipAutopilotDecision.Hook) hookRow = row;
             else if (row is not null) rows.Add(row);
         }
+        if (plan.ListenThrough is { } verdict)
+            next = next with { Edits = next.Edits with { Clips = next.Edits.Clips.Select(clip =>
+                clip.Id == run.ClipId ? clip with { ListenThrough = verdict } : clip).ToArray() } };
         ReplaceProject(next, "Make it postable");
         // What Claude and this PC saw in the picture (ADR-R48): the opening, the face-follow crop, blurs and the cover, in the run's step.
         var pictureRows = MakeItStopped(run) ? [] : await MakeItPictureRowsAsync(plan, run);

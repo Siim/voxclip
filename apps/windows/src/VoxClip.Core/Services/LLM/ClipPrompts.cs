@@ -153,9 +153,17 @@ internal sealed class ClipPrompts(LlmCatalog catalog)
             catalog.Timeout("cloud"), language, "tighten");
     internal int WindowClips(ClipPreset preset, int count) => Math.Max(Clips["limits"]!["windowMinClips"]!.GetValue<int>(),
         (int)Math.Ceiling(Rules(preset).MaxClips * Clips["limits"]!["windowClipFactor"]!.GetValue<double>() / count));
+    internal TimeSpan Timeout(ConnectorId connector) => catalog.Timeout(connector switch
+    {
+        ConnectorId.ClaudeCode or ConnectorId.Codex => "cli",
+        ConnectorId.Ollama or ConnectorId.LmStudio => "localServer",
+        ConnectorId.AppleFoundation => "appleFoundation",
+        _ => "cloud"
+    });
+
     internal LlmRequest Request(ClipFinderRequest input, IReadOnlyList<NumberedLine> lines, string instruction, int part, int count, int? outputReserve = null)
     {
-        var timeout = catalog.Timeout(input.Connector switch { ConnectorId.ClaudeCode or ConnectorId.Codex => "cli", ConnectorId.Ollama or ConnectorId.LmStudio => "localServer", ConnectorId.AppleFoundation => "appleFoundation", _ => "cloud" });
+        var timeout = Timeout(input.Connector);
         var entries = ClipText.Entries(input.Words, input.Corrections, Clips["limits"]!["maxWordTextLength"]!.GetValue<int>());
         var takes = input.Preset == ClipPreset.BestTakes;
         var system = Clips["system"]!.GetValue<string>() + (takes ? "\n\n" + Clips["takesSystem"]!.GetValue<string>() : "");

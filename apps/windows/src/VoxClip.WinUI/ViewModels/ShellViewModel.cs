@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
+using VoxClip.Core.Domain.Transcript;
 
 namespace VoxClip.App.ViewModels;
 
@@ -160,6 +161,15 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     public bool ShowsKeepAll { get => showsKeepAll; set => SetProperty(ref showsKeepAll, value); }
     public bool HasAction => Action.Length > 0;
     public bool CanContinueFind => Action == ClipCallouts.TranscribeAgain;
+    private string? spotAction;
+    public string? SpotAction { get => spotAction; set { if (SetProperty(ref spotAction, value)) OnPropertyChanged(nameof(HasSpotAction)); } }
+    public bool HasSpotAction => SpotAction is not null;
+    private string? localSpotAction;
+    public string? LocalSpotAction { get => localSpotAction; set { if (SetProperty(ref localSpotAction, value)) { OnPropertyChanged(nameof(HasSpotEngineChoices)); OnPropertyChanged(nameof(CanRetrySpots)); } } }
+    private string? paidSpotAction;
+    public string? PaidSpotAction { get => paidSpotAction; set => SetProperty(ref paidSpotAction, value); }
+    public bool HasSpotEngineChoices => LocalSpotAction is not null;
+    public bool CanRetrySpots => !HasSpotEngineChoices;
     public override string ToString() => AccessibleName.Length > 0 ? AccessibleName : Title;
 }
 
@@ -265,7 +275,8 @@ public sealed class ShellViewModel
                 row.MetaStatus = suggestion ? " · Suggested" : "";
                 var export = suggestion ? new ExportRowState(ClipExportState.None) : editor.ExportStatus(clip.Id);
                 row.ExportState = export.State; row.ExportProgress = export.Progress;
-                row.StripState = suggestion ? ClipStripState.Pending : export.State == ClipExportState.Exported ? ClipStripState.Exported : ClipStripState.Kept;
+                row.StripState = clip.Clip.ListenThrough?.HasProblems == true ? ClipStripState.NotHoldingTogether
+                    : suggestion ? ClipStripState.Pending : export.State == ClipExportState.Exported ? ClipStripState.Exported : ClipStripState.Kept;
                 if (export.State is ClipExportState.Exported or ClipExportState.Exporting) row.MetaStatus += " · " + export.Label;
                 // Claude mode's pill while it makes the clip (design §6.7): Ready, Making…, Waiting.
                 var claude = editor.ClaudeClipStateFor(clip.Id);
@@ -277,6 +288,9 @@ public sealed class ShellViewModel
                 if (row.HasBadge) row.AccessibleName += ", " + row.Badge;
                 if (export.Label.Length > 0) row.AccessibleName += ", " + export.Label;
                 if (claude is { } said) row.AccessibleName += ", " + EditorViewModel.ClaudeClipLabel(said);
+                var checkLabel = clip.Clip.ListenThrough?.Label ?? "Not checked";
+                row.MetaStatus += " · " + checkLabel;
+                row.AccessibleName += $", {row.StripStatus}, {checkLabel}";
                 if (editor.ContainsAiSpeech(clip.Id))
                 {
                     row.MetaStatus += " · AI modified";
@@ -415,6 +429,10 @@ public sealed class ShellViewModel
                     row.Title = callout.Title;
                     row.Detail = callout.Message;
                     row.Action = callout.Action;
+                    row.SpotAction = row.CanContinueFind ? editor.TranscriptionSpotsAction() : null;
+                    var showChoices = row.SpotAction is not null && editor.SpotEngineUnavailable;
+                    row.LocalSpotAction = showChoices ? editor.TranscriptionSpotsAction(choice: TranscriptEngine.Whispercpp) : null;
+                    row.PaidSpotAction = showChoices ? editor.TranscriptionSpotsAction(choice: TranscriptEngine.Elevenlabs) : null;
                     row.AccessibleName = $"{callout.Title} {callout.Message}".Trim();
                     row.IsEnabled = callout.Action != "Retry" || editor.CanFindClips;
                     next.Add(row);

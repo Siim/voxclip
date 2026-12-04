@@ -354,6 +354,7 @@ attribute VoxClip.Core.Domain.Captions.GradientSpace :: field public Line @ Syst
 attribute VoxClip.Core.Domain.Captions.GradientSpace :: field public Page @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("page")
 attribute VoxClip.Core.Domain.Captions.GradientSpace :: field public Word @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("word")
 attribute VoxClip.Core.Domain.Captions.GradientSpace @ System.Text.Json.Serialization.JsonConverterAttribute("System.Text.Json.Serialization.JsonStringEnumConverter`1[VoxClip.Core.Domain.Captions.GradientSpace], System.Text.Json")
+attribute VoxClip.Core.Domain.Clips.AiClip :: property ListenThrough @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Clips.AiClip :: property NotInTake @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Clips.AiClip :: property Parts @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Clips.ClipCaptionPick :: property By @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
@@ -361,6 +362,13 @@ attribute VoxClip.Core.Domain.Clips.ClipCaptionPick :: property ByUser @ System.
 attribute VoxClip.Core.Domain.Clips.ClipCaptionPick :: property Overrides @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Clips.ClipColorAdjustments @ System.Text.Json.Serialization.JsonConverterAttribute("VoxClip.Core.Domain.Clips.ClipColorAdjustmentsJsonConverter")
 attribute VoxClip.Core.Domain.Clips.ClipColorGrade @ System.Text.Json.Serialization.JsonConverterAttribute("VoxClip.Core.Domain.Clips.ClipColorGradeJsonConverter")
+attribute VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: property HasProblems @ System.Text.Json.Serialization.JsonIgnoreAttribute()
+attribute VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: property Label @ System.Text.Json.Serialization.JsonIgnoreAttribute()
+attribute VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: property NotChecked @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: property Reason @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Clips.ClipListenThroughVerdict+SkipReason :: field public Metered @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("metered")
+attribute VoxClip.Core.Domain.Clips.ClipListenThroughVerdict+SkipReason :: field public Unavailable @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("unavailable")
+attribute VoxClip.Core.Domain.Clips.ClipListenThroughVerdict+SkipReason @ System.Text.Json.Serialization.JsonConverterAttribute("System.Text.Json.Serialization.JsonStringEnumConverter`1[VoxClip.Core.Domain.Clips.ClipListenThroughVerdict+SkipReason], System.Text.Json")
 attribute VoxClip.Core.Domain.Clips.ClipLook :: field public Bw @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("bw")
 attribute VoxClip.Core.Domain.Clips.ClipLook :: field public Muted @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("muted")
 attribute VoxClip.Core.Domain.Clips.ClipLook :: field public Original @ System.Text.Json.Serialization.JsonStringEnumMemberNameAttribute("original")
@@ -452,6 +460,7 @@ attribute VoxClip.Core.Domain.Editing.ClipPart :: property TakeReason @ System.T
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property DisplacedVersions @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property Kind @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property LeadInSeconds @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.ClipRange :: property ListenThrough @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property PacingPauseCuts @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property Parts @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.ClipRange :: property PlayParts @ System.Text.Json.Serialization.JsonIgnoreAttribute()
@@ -829,6 +838,7 @@ literal "-new"
 literal "-o"
 literal "-p"
 literal "-plan-fx-"
+literal "-spot-"
 literal "-story"
 literal "-zoom-"
 literal "/absolutePath"
@@ -866,6 +876,7 @@ literal "/language"
 literal "/languageProbability"
 literal "/leadInSeconds"
 literal "/lipsyncModel"
+literal "/listenThrough"
 literal "/match"
 literal "/microPause"
 literal "/model"
@@ -1811,8 +1822,10 @@ member VoxClip.Core.Domain.Autopilot.ClipAutopilotCaptionPreference :: method pu
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotCaptionPreference :: method public set_TextCase(System.Nullable`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotCaptionCase>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotContext :: method internal Correcting(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan+Correction>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotContext :: method internal get_KeepsOfferedShape()
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotContext :: method internal get_MayChooseShape()
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotContext :: method internal get_PacingKeepIds()
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotContext :: method internal set_KeepsOfferedShape(bool)
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotContext :: method internal set_MayChooseShape(bool)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotContext :: method internal set_PacingKeepIds(System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotContext :: method private .ctor(VoxClip.Core.Domain.Autopilot.ClipAutopilotContext)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotContext :: method private PrintMembers(System.Text.StringBuilder)
@@ -2246,6 +2259,7 @@ member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public get_Fram
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public get_Hook()
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public get_Kind()
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public get_LengthReason()
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public get_ListenThrough()
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public get_LookWasUnavailable()
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public get_MissingFromTake()
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public get_MusicChoices()
@@ -2284,6 +2298,7 @@ member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public set_Flag
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public set_Frames(VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan+FrameChoices)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public set_Hook(string)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public set_LengthReason(string)
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public set_ListenThrough(VoxClip.Core.Domain.Clips.ClipListenThroughVerdict)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public set_MissingFromTake(string)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public set_MusicChoices(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan+Music>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan :: method public set_MusicPick(System.Nullable`1<int>)
@@ -2695,6 +2710,7 @@ member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest :: method public get_S
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest :: method public get_SelectedParts()
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest :: method public get_Tone()
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest :: method public get_Transcript()
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest :: method public get_VoiceSegments()
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest :: method public op_Equality(VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest :: method public op_Inequality(VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest :: method public set_CaptionPreference(VoxClip.Core.Domain.Autopilot.ClipAutopilotCaptionPreference)
@@ -2711,6 +2727,7 @@ member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest :: method public set_S
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest :: method public set_SelectedParts(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipProposal+Part>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest :: method public set_Tone(VoxClip.Core.Domain.Autopilot.ClipAutopilotTone)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest :: method public set_Transcript(VoxClip.Core.Domain.Transcript.Transcript)
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest :: method public set_VoiceSegments(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.VoiceLab.VoiceLabSegment>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequestBuilder :: field internal MaxNames
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequestBuilder :: method internal EndsSentence(string)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotRequestBuilder :: method internal Invalid()
@@ -4812,6 +4829,7 @@ member VoxClip.Core.Domain.Clips.AiClip :: method public Equals(object)
 member VoxClip.Core.Domain.Clips.AiClip :: method public GetHashCode()
 member VoxClip.Core.Domain.Clips.AiClip :: method public ToString()
 member VoxClip.Core.Domain.Clips.AiClip :: method public get_EndWordId()
+member VoxClip.Core.Domain.Clips.AiClip :: method public get_ListenThrough()
 member VoxClip.Core.Domain.Clips.AiClip :: method public get_NotInTake()
 member VoxClip.Core.Domain.Clips.AiClip :: method public get_Parts()
 member VoxClip.Core.Domain.Clips.AiClip :: method public get_Reason()
@@ -4821,6 +4839,7 @@ member VoxClip.Core.Domain.Clips.AiClip :: method public get_Title()
 member VoxClip.Core.Domain.Clips.AiClip :: method public op_Equality(VoxClip.Core.Domain.Clips.AiClip,VoxClip.Core.Domain.Clips.AiClip)
 member VoxClip.Core.Domain.Clips.AiClip :: method public op_Inequality(VoxClip.Core.Domain.Clips.AiClip,VoxClip.Core.Domain.Clips.AiClip)
 member VoxClip.Core.Domain.Clips.AiClip :: method public set_EndWordId(string)
+member VoxClip.Core.Domain.Clips.AiClip :: method public set_ListenThrough(VoxClip.Core.Domain.Clips.ClipListenThroughVerdict)
 member VoxClip.Core.Domain.Clips.AiClip :: method public set_NotInTake(string)
 member VoxClip.Core.Domain.Clips.AiClip :: method public set_Parts(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipWordRange>)
 member VoxClip.Core.Domain.Clips.AiClip :: method public set_Reason(string)
@@ -5349,6 +5368,28 @@ member VoxClip.Core.Domain.Clips.ClipLightNoteKind :: field public LowColor
 member VoxClip.Core.Domain.Clips.ClipLightNoteKind :: field public MagentaCast
 member VoxClip.Core.Domain.Clips.ClipLightNoteKind :: field public WarmCast
 member VoxClip.Core.Domain.Clips.ClipLightNoteKind :: field public value__
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method private .ctor(VoxClip.Core.Domain.Clips.ClipListenThroughVerdict)
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public .ctor(bool,string)
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public Deconstruct(bool&,string&)
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public Equals(VoxClip.Core.Domain.Clips.ClipListenThroughVerdict)
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public Equals(object)
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public GetHashCode()
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public ToString()
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public get_HasProblems()
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public get_HoldsTogether()
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public get_Label()
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public get_NotChecked()
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public get_Reason()
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public op_Equality(VoxClip.Core.Domain.Clips.ClipListenThroughVerdict,VoxClip.Core.Domain.Clips.ClipListenThroughVerdict)
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public op_Inequality(VoxClip.Core.Domain.Clips.ClipListenThroughVerdict,VoxClip.Core.Domain.Clips.ClipListenThroughVerdict)
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public set_HoldsTogether(bool)
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public set_NotChecked(System.Nullable`1<VoxClip.Core.Domain.Clips.ClipListenThroughVerdict+SkipReason>)
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict :: method public set_Reason(string)
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict+SkipReason :: field public Metered
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict+SkipReason :: field public Unavailable
+member VoxClip.Core.Domain.Clips.ClipListenThroughVerdict+SkipReason :: field public value__
 member VoxClip.Core.Domain.Clips.ClipLook :: field public Bw
 member VoxClip.Core.Domain.Clips.ClipLook :: field public Muted
 member VoxClip.Core.Domain.Clips.ClipLook :: field public Original
@@ -5675,6 +5716,7 @@ member VoxClip.Core.Domain.Clips.ClipToneCurve :: method public set_Red(System.N
 member VoxClip.Core.Domain.Clips.ClipValidation :: field private QuoteWords
 member VoxClip.Core.Domain.Clips.ClipValidation :: field private ReasonQuotes
 member VoxClip.Core.Domain.Clips.ClipValidation :: method internal CheckTakeReason(string,VoxClip.Core.Domain.Clips.ClipIndexRange,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlySet`1<string>,System.Collections.Generic.IReadOnlyDictionary`2<string,string>)
+member VoxClip.Core.Domain.Clips.ClipValidation :: method internal ClipsConflict(VoxClip.Core.Domain.Clips.ClipCandidate,VoxClip.Core.Domain.Clips.ClipCandidate,VoxClip.Core.Domain.Clips.ClipPresetRules,int,VoxClip.Core.Domain.Clips.ClipValidationLimits)
 member VoxClip.Core.Domain.Clips.ClipValidation :: method internal FinalizeClips(VoxClip.Core.Domain.Clips.FinalizeClipsRequest,VoxClip.Core.Domain.Clips.ClipValidationLimits)
 member VoxClip.Core.Domain.Clips.ClipValidation :: method private .cctor()
 member VoxClip.Core.Domain.Clips.ClipValidation :: method private CheckReason(string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.ClipIndexRange>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlySet`1<string>,System.Collections.Generic.IReadOnlyDictionary`2<string,string>)
@@ -5795,6 +5837,7 @@ member VoxClip.Core.Domain.Clips.FinalizeClipsResult :: method public op_Equalit
 member VoxClip.Core.Domain.Clips.FinalizeClipsResult :: method public op_Inequality(VoxClip.Core.Domain.Clips.FinalizeClipsResult,VoxClip.Core.Domain.Clips.FinalizeClipsResult)
 member VoxClip.Core.Domain.Clips.FinalizeClipsResult :: method public set_Clips(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.ClipCandidate>)
 member VoxClip.Core.Domain.Clips.FinalizeClipsResult :: method public set_DroppedItems(int)
+member VoxClip.Core.Domain.Clips.ListenThroughEdits :: method public AfterVoiceEdit(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Domain.Clips.MyRewriteTones :: method public Decode(System.Nullable`1<System.Text.Json.JsonElement>)
 member VoxClip.Core.Domain.Clips.MyRewriteTones :: method public Deleting(string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.RewriteTone>)
 member VoxClip.Core.Domain.Clips.MyRewriteTones :: method public Encode(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.RewriteTone>)
@@ -7130,6 +7173,7 @@ member VoxClip.Core.Domain.Editing.ClipRange :: method public get_EndWordId()
 member VoxClip.Core.Domain.Editing.ClipRange :: method public get_Id()
 member VoxClip.Core.Domain.Editing.ClipRange :: method public get_Kind()
 member VoxClip.Core.Domain.Editing.ClipRange :: method public get_LeadInSeconds()
+member VoxClip.Core.Domain.Editing.ClipRange :: method public get_ListenThrough()
 member VoxClip.Core.Domain.Editing.ClipRange :: method public get_Origin()
 member VoxClip.Core.Domain.Editing.ClipRange :: method public get_PacingPauseCuts()
 member VoxClip.Core.Domain.Editing.ClipRange :: method public get_Parts()
@@ -7146,6 +7190,7 @@ member VoxClip.Core.Domain.Editing.ClipRange :: method public set_EndWordId(stri
 member VoxClip.Core.Domain.Editing.ClipRange :: method public set_Id(string)
 member VoxClip.Core.Domain.Editing.ClipRange :: method public set_Kind(System.Nullable`1<VoxClip.Core.Domain.Editing.StoryClipKind>)
 member VoxClip.Core.Domain.Editing.ClipRange :: method public set_LeadInSeconds(System.Nullable`1<double>)
+member VoxClip.Core.Domain.Editing.ClipRange :: method public set_ListenThrough(VoxClip.Core.Domain.Clips.ClipListenThroughVerdict)
 member VoxClip.Core.Domain.Editing.ClipRange :: method public set_Origin(VoxClip.Core.Domain.Editing.ClipOrigin)
 member VoxClip.Core.Domain.Editing.ClipRange :: method public set_PacingPauseCuts(System.Collections.Generic.IReadOnlyDictionary`2<string,bool>)
 member VoxClip.Core.Domain.Editing.ClipRange :: method public set_Parts(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.ClipPart>)
@@ -7413,6 +7458,20 @@ member VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart :: method public
 member VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart :: method public op_Inequality(VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart,VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart)
 member VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart :: method public set_ClipId(string)
 member VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart :: method public set_PartId(string)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method private .ctor(VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method protected PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method protected get_EqualityContract()
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public .ctor(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>>)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public Deconstruct(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>>&)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public Equals(VoxClip.Core.Domain.Editing.EditOperation)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public Equals(VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public ToString()
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public get_Recovered()
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public op_Equality(VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots,VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public op_Inequality(VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots,VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public set_Recovered(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>>)
 member VoxClip.Core.Domain.Editing.EditOperation+RemoveClip :: method private .ctor(VoxClip.Core.Domain.Editing.EditOperation+RemoveClip)
 member VoxClip.Core.Domain.Editing.EditOperation+RemoveClip :: method protected PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.EditOperation+RemoveClip :: method protected get_EqualityContract()
@@ -9492,6 +9551,45 @@ member VoxClip.Core.Domain.Editing.TimelineTick :: method public op_Equality(Vox
 member VoxClip.Core.Domain.Editing.TimelineTick :: method public op_Inequality(VoxClip.Core.Domain.Editing.TimelineTick,VoxClip.Core.Domain.Editing.TimelineTick)
 member VoxClip.Core.Domain.Editing.TimelineTick :: method public set_Major(bool)
 member VoxClip.Core.Domain.Editing.TimelineTick :: method public set_Time(double)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method internal Merge(VoxClip.Core.Domain.Editing.EditState,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>>)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private .ctor(VoxClip.Core.Domain.Editing.TranscriptionSpot)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private Targets(VoxClip.Core.Domain.Transcript.Transcript,System.Collections.Generic.IReadOnlySet`1<string>,string,string)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private get_CutEdge()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private get_IsCut()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private get_Marker()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private set_CutEdge(System.Nullable`1<double>)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private set_IsCut(bool)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private set_Marker(System.ValueTuple`4<double,double,string,string>)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public .ctor(string,double,double)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Deconstruct(string&,double&,double&)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Equals(VoxClip.Core.Domain.Editing.TranscriptionSpot)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public MatchesMarker(VoxClip.Core.Domain.Editing.TranscriptionSpot)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Merge(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>>)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Targets(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlySet`1<string>)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Targets(VoxClip.Core.Domain.Transcript.Transcript,System.Collections.Generic.IReadOnlySet`1<string>)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public ToString()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public get_End()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public get_Id()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public get_SourceKey()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public get_Start()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public op_Equality(VoxClip.Core.Domain.Editing.TranscriptionSpot,VoxClip.Core.Domain.Editing.TranscriptionSpot)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public op_Inequality(VoxClip.Core.Domain.Editing.TranscriptionSpot,VoxClip.Core.Domain.Editing.TranscriptionSpot)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public set_End(double)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public set_Id(string)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public set_SourceKey(string)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public set_Start(double)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: field private endIds
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: field private markerByWord
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: field private usedIds
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: method public .ctor(VoxClip.Core.Domain.Editing.EditState,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>>)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: method public OriginalId(string)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: method public RemapEdits(VoxClip.Core.Domain.Editing.EditState)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: method public ReplaceWords(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,string)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: method public get_HasChanges()
 member VoxClip.Core.Domain.Effects.ClipEffect :: field public BleepRampSeconds
 member VoxClip.Core.Domain.Effects.ClipEffect :: field public BleepToneAmplitude
 member VoxClip.Core.Domain.Effects.ClipEffect :: field public BleepToneHz
@@ -20186,6 +20284,7 @@ member VoxClip.Core.Services.LLM.ClipAutopilotService :: method internal set_Wai
 member VoxClip.Core.Services.LLM.ClipAutopilotService :: method private .cctor()
 member VoxClip.Core.Services.LLM.ClipAutopilotService :: method private Briefs(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>)
 member VoxClip.Core.Services.LLM.ClipAutopilotService :: method private First(VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.Core.Services.LLM.ConnectorId,VoxClip.Core.Domain.Autopilot.ClipAutopilotFrames)
+member VoxClip.Core.Services.LLM.ClipAutopilotService :: method private ListenThroughAsync(VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared,VoxClip.Core.Services.LLM.ILlmConnector,string,VoxClip.Core.Services.LLM.ClipAutopilotService+Resources,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.ClipAutopilotService :: method private PlanAllAsync(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.ILlmConnector>,string,VoxClip.Core.Services.LLM.ClipAutopilotService+Resources,VoxClip.Core.Domain.Autopilot.ClipAutopilotFrameSource,System.Action`1<VoxClip.Core.Services.LLM.ClipAutopilotProgress>,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.ClipAutopilotService :: method private Prepare(VoxClip.Core.Domain.Autopilot.ClipAutopilotRequest,VoxClip.Core.Services.LLM.ClipAutopilotService+Resources,VoxClip.Core.Services.LLM.ConnectorId,VoxClip.Core.Domain.Autopilot.ClipAutopilotMomentBrief,VoxClip.Core.Domain.Autopilot.ClipAutopilotFrames)
 member VoxClip.Core.Services.LLM.ClipAutopilotService :: method private Result(VoxClip.Core.Domain.Autopilot.ClipAutopilotSeries,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.LLM.LlmResult>,string,VoxClip.Core.Services.LLM.ClipAutopilotService+Resources)
@@ -20222,6 +20321,7 @@ member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public 
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Prepared :: method public set_Request(VoxClip.Core.Services.LLM.LlmRequest)
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Resources :: method internal .ctor(string)
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Resources :: method internal get_Fonts()
+member VoxClip.Core.Services.LLM.ClipAutopilotService+Resources :: method internal get_ListenThrough()
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Resources :: method internal get_Prompt()
 member VoxClip.Core.Services.LLM.ClipAutopilotService+Resources :: method internal get_Styles()
 member VoxClip.Core.Services.LLM.ClipFinder :: field private catalog
@@ -20298,6 +20398,17 @@ member VoxClip.Core.Services.LLM.ClipFinderRequest :: method public set_Preset(V
 member VoxClip.Core.Services.LLM.ClipFinderRequest :: method public set_Recordings(VoxClip.Core.Domain.Clips.RecordingProposalContext)
 member VoxClip.Core.Services.LLM.ClipFinderRequest :: method public set_Snap(bool)
 member VoxClip.Core.Services.LLM.ClipFinderRequest :: method public set_Words(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>)
+member VoxClip.Core.Services.LLM.ClipListenThrough :: method internal CheckAsync(System.Collections.Generic.IReadOnlyList`1<string>,VoxClip.Core.Services.LLM.LlmFeature,VoxClip.Core.Services.LLM.LlmRunner,VoxClip.Core.Services.LLM.ILlmConnector,string,System.TimeSpan,string,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.ClipListenThrough :: method internal Feedback(System.Collections.Generic.IReadOnlyList`1<string>,VoxClip.Core.Domain.Clips.ClipListenThroughVerdict)
+member VoxClip.Core.Services.LLM.ClipListenThrough :: method internal HeardParts(System.Collections.Generic.IEnumerable`1<System.ValueTuple`2<int,int>>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Func`2<int,bool>,System.Func`2<int,string>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.VoiceLab.VoiceLabSegment>)
+member VoxClip.Core.Services.LLM.ClipListenThrough :: method internal Load(string)
+member VoxClip.Core.Services.LLM.ClipListenThrough :: method internal SendAsync(VoxClip.Core.Services.LLM.LlmRequest,VoxClip.Core.Services.LLM.LlmRunner,VoxClip.Core.Services.LLM.ILlmConnector,string,System.Threading.CancellationToken)
+member VoxClip.Core.Services.LLM.ClipListenThrough :: method internal Skipped(VoxClip.Core.Services.LLM.ILlmConnector)
+member VoxClip.Core.Services.LLM.ClipListenThrough :: method internal get_RepairContextWords()
+member VoxClip.Core.Services.LLM.ClipListenThrough :: method internal get_RepairInstruction()
+member VoxClip.Core.Services.LLM.ClipListenThrough :: method internal get_TimeLimit()
+member VoxClip.Core.Services.LLM.ClipListenThrough :: method internal get_Unavailable()
+member VoxClip.Core.Services.LLM.ClipListenThrough :: method public .ctor(System.Text.Json.Nodes.JsonObject)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal Block(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.NumberedLine>,bool)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal Instruction(VoxClip.Core.Domain.Clips.ClipPreset,string,double,VoxClip.Core.Domain.Clips.ClipWindow,int,int,System.Nullable`1<int>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.NumberedLine>)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal Instructions(string)
@@ -20311,6 +20422,7 @@ member VoxClip.Core.Services.LLM.ClipPrompts :: method internal Rules(VoxClip.Co
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal SentenceBlock(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.ClipWord>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.NumberedLine>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.NumberedLine>)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal TightenInstruction(string,string,VoxClip.Core.Domain.Clips.ClipWindow,int)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal TightenRequest(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.NumberedLine>,string,string,System.Nullable`1<int>)
+member VoxClip.Core.Services.LLM.ClipPrompts :: method internal Timeout(VoxClip.Core.Services.LLM.ConnectorId)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal WindowClips(VoxClip.Core.Domain.Clips.ClipPreset,int)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal Windows(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.NumberedLine>,VoxClip.Core.Domain.Clips.ClipPreset,string,double,int,int)
 member VoxClip.Core.Services.LLM.ClipPrompts :: method internal WordRange(double,double,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Clips.NumberedLine>)
@@ -20953,7 +21065,7 @@ member VoxClip.Core.Services.LLM.LlmRunner :: field private log
 member VoxClip.Core.Services.LLM.LlmRunner :: field private onError
 member VoxClip.Core.Services.LLM.LlmRunner :: method internal PreflightAsync(VoxClip.Core.Services.LLM.ILlmConnector,string,VoxClip.Core.Services.LLM.LlmFeature,System.Threading.CancellationToken,bool)
 member VoxClip.Core.Services.LLM.LlmRunner :: method internal ReportError(VoxClip.Core.Services.LLM.LlmException)
-member VoxClip.Core.Services.LLM.LlmRunner :: method internal RunCoreAsync(VoxClip.Core.Services.LLM.LlmRequest,VoxClip.Core.Services.LLM.ILlmConnector,string,System.Threading.CancellationToken,bool)
+member VoxClip.Core.Services.LLM.LlmRunner :: method internal RunCoreAsync(VoxClip.Core.Services.LLM.LlmRequest,VoxClip.Core.Services.LLM.ILlmConnector,string,System.Threading.CancellationToken,bool,bool)
 member VoxClip.Core.Services.LLM.LlmRunner :: method private ClaudeModelMatches(string,string)
 member VoxClip.Core.Services.LLM.LlmRunner :: method private PreflightCoreAsync(VoxClip.Core.Services.LLM.ILlmConnector,string,VoxClip.Core.Services.LLM.LlmFeature,System.Threading.CancellationToken)
 member VoxClip.Core.Services.LLM.LlmRunner :: method public .ctor(VoxClip.Core.Services.LLM.IKeyProvider,VoxClip.Core.Services.LLM.LlmCatalog,VoxClip.Core.Domain.Shared.IRedactor,System.Action`2<VoxClip.Core.Services.LLM.LlmErrorKind,string>)
@@ -22096,6 +22208,7 @@ member VoxClip.Core.Services.Project.ProjectValidation :: method private Timesta
 member VoxClip.Core.Services.Project.ProjectValidation :: method private Transcript(System.Text.Json.JsonElement,bool,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private UniqueIds(System.Collections.Generic.IEnumerable`1<string>)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private UniqueStrings(System.Text.Json.JsonElement,string,string)
+member VoxClip.Core.Services.Project.ProjectValidation :: method private ValidateListenThrough(System.Text.Json.JsonElement,string)
 member VoxClip.Core.Services.Project.ProjectValidation :: method private WordText(System.Text.Json.JsonElement,bool,string)
 member VoxClip.Core.Services.Project.RecordingMediaResolution :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Services.Project.RecordingMediaResolution :: method public .ctor(string,bool)
@@ -23833,6 +23946,8 @@ type VoxClip.Core.Domain.Clips.ClipLightFacts
 type VoxClip.Core.Domain.Clips.ClipLightMeasure
 type VoxClip.Core.Domain.Clips.ClipLightNote
 type VoxClip.Core.Domain.Clips.ClipLightNoteKind
+type VoxClip.Core.Domain.Clips.ClipListenThroughVerdict
+type VoxClip.Core.Domain.Clips.ClipListenThroughVerdict+SkipReason
 type VoxClip.Core.Domain.Clips.ClipLook
 type VoxClip.Core.Domain.Clips.ClipLookCategory
 type VoxClip.Core.Domain.Clips.ClipLookLibrary
@@ -23860,6 +23975,7 @@ type VoxClip.Core.Domain.Clips.ClipWindowing
 type VoxClip.Core.Domain.Clips.ClipWord
 type VoxClip.Core.Domain.Clips.FinalizeClipsRequest
 type VoxClip.Core.Domain.Clips.FinalizeClipsResult
+type VoxClip.Core.Domain.Clips.ListenThroughEdits
 type VoxClip.Core.Domain.Clips.MyRewriteTones
 type VoxClip.Core.Domain.Clips.NumberedLine
 type VoxClip.Core.Domain.Clips.ProjectClipControls
@@ -23963,6 +24079,7 @@ type VoxClip.Core.Domain.Editing.EditOperation+Correct
 type VoxClip.Core.Domain.Editing.EditOperation+CutFillers
 type VoxClip.Core.Domain.Editing.EditOperation+CutSelection
 type VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart
+type VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots
 type VoxClip.Core.Domain.Editing.EditOperation+RemoveClip
 type VoxClip.Core.Domain.Editing.EditOperation+RenameClip
 type VoxClip.Core.Domain.Editing.EditOperation+ReplaceTranscript
@@ -24101,6 +24218,8 @@ type VoxClip.Core.Domain.Editing.TimelineRuler
 type VoxClip.Core.Domain.Editing.TimelineSnapKind
 type VoxClip.Core.Domain.Editing.TimelineSnapTarget
 type VoxClip.Core.Domain.Editing.TimelineTick
+type VoxClip.Core.Domain.Editing.TranscriptionSpot
+type VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge
 type VoxClip.Core.Domain.Effects.ClipEffect
 type VoxClip.Core.Domain.Effects.ClipEffectRect
 type VoxClip.Core.Domain.Effects.ClipEffectSound
@@ -24787,6 +24906,7 @@ type VoxClip.Core.Services.LLM.ClipFinderGateException
 type VoxClip.Core.Services.LLM.ClipFinderGateKind
 type VoxClip.Core.Services.LLM.ClipFinderProgress
 type VoxClip.Core.Services.LLM.ClipFinderRequest
+type VoxClip.Core.Services.LLM.ClipListenThrough
 type VoxClip.Core.Services.LLM.ClipPrompts
 type VoxClip.Core.Services.LLM.ConnectorId
 type VoxClip.Core.Services.LLM.ConnectorStatus

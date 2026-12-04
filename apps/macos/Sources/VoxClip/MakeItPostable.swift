@@ -586,7 +586,7 @@ extension EditorModel {
     func makeStoryRequest(_ transcript: Transcript) -> ClipAutopilotRequest {
         ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil),
                              captionPreference: makeItStyle.captionPreference, note: makeItNoteText(), tone: makeItPlannerTone(),
-                             footageSources: project.media.additionalSources)
+                             footageSources: project.media.additionalSources, voiceSegments: project.voiceLab.segments)
     }
 
     func makeStoryPostable(_ story: [MakeItSeriesMoment], budget: MakeItBudget? = nil, clock: ClaudeModeClock? = nil) {
@@ -939,7 +939,7 @@ extension EditorModel {
         var request = ClipAutopilotRequest(transcript: transcript, edits: edits, mode: .clip(lower...upper),
                                     captionPreference: makeItStyle.captionPreference, note: consumesNote ? makeItNoteText() : nil,
                                     tone: consumesNote ? makeItPlannerTone() : nil,
-                                    footageSources: project.media.additionalSources)
+                                    footageSources: project.media.additionalSources, voiceSegments: project.voiceLab.segments)
         request.creativeShapes = true
         if clip.parts != nil {
             request.selectedParts = clip.playPartIndices(in: transcript.words)?.map { .init(startWord: $0.lowerBound, endWord: $0.upperBound) }
@@ -1110,6 +1110,9 @@ extension EditorModel {
             guard let (inverse, row) = makeItStep(operation, plan: plan, run: run, in: &next, showOriginalLook: series) else { continue }
             if let inverse { run.inverses[operation.id] = inverse }
             if operation.decision == .hook { hookRow = row } else if let row { rows.append(row) }
+        }
+        if let position = next.edits.clips.firstIndex(where: { $0.id == run.clipID }), let verdict = plan.listenThrough {
+            next.edits.clips[position].listenThrough = verdict
         }
         replace(next, name: "Make it postable")
         // What Claude and this Mac saw in the picture (ADR-R48): the opening, the face-follow crop, blurs and the cover.

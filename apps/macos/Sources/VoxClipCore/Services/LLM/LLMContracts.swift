@@ -438,9 +438,15 @@ public actor ClipFinder {
     public init(runner: LLMRunner, shared: SharedResources) { self.runner = runner; self.shared = shared }
     public func presets() async throws -> [ClipPreset] { try loadPrompt().presets }
     public func find(_ request: ClipFinderRequest, connector: any LLMConnector, model: String) async throws -> ProjectAIResult {
+        try await findWithListenThroughDeadline(request, connector: connector, model: model).result
+    }
+
+    package func findWithListenThroughDeadline(_ request: ClipFinderRequest, connector: any LLMConnector, model: String,
+                                              deadline: ContinuousClock.Instant? = nil) async throws ->
+        (result: ProjectAIResult, deadline: ContinuousClock.Instant, contextTokens: Int) {
         lastUsedFallback = nil
         do {
-            let result = try await execute(request, connector: connector, model: model)
+            let result = try await execute(request, connector: connector, model: model, deadline: deadline)
             lastUsedFallback = lastRun?.usedFallback
             return result
         }

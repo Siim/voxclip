@@ -46,6 +46,166 @@ private actor InlineTranscriptionKeys: ProviderKeyStore {
 
 @Suite("Inline Transcribe", .serialized, .enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), .offlineFixtures)
 @MainActor struct InlineTranscriptionTests {
+    @Test(arguments: [false, true])
+    func targetedTranscriptionQuotesAndOnlyMergesApprovedSpots(paid: Bool) async throws {
+        let model = try editor(transcribed: true); defer { model.close() }
+        var project = model.project
+        var transcript = try #require(project.transcript)
+        transcript.engine.id = paid ? .elevenlabs : .whispercpp
+        let original = [TimedWord(id: "spot", text: "", kind: .unlabeledSpeech, start: 1, end: 2),
+                        TimedWord(id: "other", text: "", kind: .unlabeledSpeech, start: 3, end: 4)]
+        transcript.words = original
+        project.transcript = transcript; project.edits = ProjectEdits()
+        model.replace(project, name: "Fixture")
+        let undo = UndoManager(); model.undoManager = undo
+        let flow = model.transcription
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures/editing/speech-quality/retranscribe-recovered.json")
+        let vector = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: fixtures)) as? [String: Any])
+        let input = try #require(vector["input"] as? [String: Any])
+        let padding = try #require(input["spotPaddingSeconds"] as? Double)
+        var requested = [Double]()
+        let recognize: (TranscriptionSpot) async throws -> [TimedWord] = { spot in
+            requested += [spot.start, spot.end]
+            return [TimedWord(id: "new", text: "orchard", start: 1.2, end: 1.8)]
+        }
+        _ = try await flow.transcribeSpots(ids: ["spot"], paidApproved: false, recognize: recognize)
+        let callsBeforeApproval = requested.count
+        if paid { _ = try await flow.transcribeSpots(ids: ["spot"], paidApproved: true, recognize: recognize) }
+        let words = model.project.transcript?.words
+        undo.undo()
+        #expect(flow.spotPriceLabel(estimatedCost: 0.24) == (paid ? "≈ $0.24" : "Free on this Mac") &&
+                callsBeforeApproval == (paid ? 0 : 2) && requested == [1 - padding, 2 + padding] &&
+                words?.first?.text == "orchard" && words?.last == original.last &&
+                model.project.transcript?.words == original)
+    }
+
+    @Test func pricedSpotActionApprovesTheRunWithoutAWindow() async throws {
+        let model = try editor(transcribed: true); defer { model.close() }
+        var project = model.project
+        var transcript = try #require(project.transcript)
+        transcript.engine.id = .elevenlabs
+        transcript.words = [TimedWord(id: "spot", text: "", kind: .unlabeledSpeech, start: 1, end: 2)]
+        project.transcript = transcript; project.edits = ProjectEdits()
+        model.replace(project, name: "Fixture")
+        let flow = model.transcription
+        let title = flow.spotActionTitle(ids: ["spot"])
+
+        #expect(model.window == nil)
+        #expect(model.workTask == nil)
+        #expect(title.hasPrefix("Upload and Transcribe with ElevenLabs · ") && title.contains("$"))
+        #expect(flow.canTranscribeSpots)
+        flow.retrySpots(ids: ["spot"])
+        let work = try #require(model.workTask)
+        work.cancel()
+        #expect(flow.spotRunActive)
+        await work.value
+        #expect(!flow.spotRunActive)
+    }
+
+    @Test func targetedRetryKeepsRecordingsLocalAndUndoesTogether() async throws {
+        let model = try editor(transcribed: true); defer { model.close() }
+        var project = model.project
+        var transcript = try #require(project.transcript)
+        transcript.engine.id = .whispercpp
+        transcript.words = [TimedWord(id: "spot", text: "…", kind: .unlabeledSpeech, start: 1, end: 2),
+                            TimedWord(id: "anchor", text: "spring", start: 3.000_001, end: 3.4)]
+        project.transcript = transcript; project.edits = ProjectEdits()
+        var companion = project.media.source
+        companion.contentKey = String(repeating: "b", count: 64)
+        companion.absolutePath = "/synthetic/companion.mov"
+        project.media.additionalSources = [companion]
+        project = try RecordingEdits.apply(.addSpokenSource(key: companion.contentKey, transcript: transcript), project: project).get().project
+        model.replace(project, name: "Fixture")
+        let undo = UndoManager(); model.undoManager = undo
+        var requested: [String] = []
+        try await model.transcription.transcribeSpots(ids: nil, paidApproved: false) { spot in
+            requested.append(spot.id)
+            #expect(spot.start == 0.85 && spot.end == 2.15)
+            return [TimedWord(id: "new", text: spot.id == "spot" ? "primary" : "companion", start: 1.2, end: 1.8)]
+        }
+        let merged = model.project
+        #expect(requested == ["spot", "r2.spot"])
+        #expect(merged.transcript?.words.map(\.text) == ["primary", "spring"])
+        #expect(merged.media.spokenSources?.first?.transcript.words.map(\.text) == ["companion", "spring"])
+        #expect(merged.media.spokenSources?.first?.transcript.words.last == transcript.words.last)
+        #expect(ProjectClock.build(merged).words.map(\.id) == ["spot", "anchor", "r2.spot", "r2.anchor"])
+        _ = try ProjectJSON.encode(merged)
+        undo.undo()
+        #expect(model.project.transcript == project.transcript)
+        #expect(model.project.media.spokenSources == project.media.spokenSources)
+        #expect(!undo.canUndo)
+    }
+
+    @Test(arguments: [false, true]) func paidRetryAppliesOnlyMarkersStillInTheSameContext(onlyChangedSpot: Bool) async throws {
+        let model = try editor(transcribed: true); defer { model.close() }
+        var project = model.project
+        var transcript = try #require(project.transcript)
+        transcript.engine.id = .elevenlabs
+        transcript.words = [TimedWord(id: "first", text: "…", kind: .unlabeledSpeech, start: 1, end: 2),
+                            TimedWord(id: "middle", text: "orchards", start: 2.2, end: 2.5),
+                            TimedWord(id: "second", text: "…", kind: .unlabeledSpeech, start: 3, end: 4),
+                            TimedWord(id: "last", text: "spring", start: 4.2, end: 4.5)]
+        project.transcript = transcript; project.edits = ProjectEdits()
+        model.replace(project, name: "Fixture")
+        let count = try await model.transcription.transcribeSpots(ids: onlyChangedSpot ? ["second"] : nil, paidApproved: true) { spot in
+            if spot.id == "second" {
+                var edited = model.project
+                edited.transcript?.words[3].id = "replacement"
+                edited.edits.cutWordIds = ["middle"]
+                model.replace(edited, name: "Edit during retry")
+            }
+            return [TimedWord(id: "new", text: "bloom", start: spot.start + 0.3, end: spot.end - 0.3)]
+        }
+        #expect(count == (onlyChangedSpot ? 0 : 1))
+        let notice = (onlyChangedSpot ? "" : "Recovered words in 1 unclear spot. ") + "Some results weren’t applied because the transcript changed."
+        #expect(model.transcription.spotNotice == notice)
+        #expect(model.project.transcript?.words.first?.text == (onlyChangedSpot ? "…" : "bloom"))
+        #expect(model.project.transcript?.words[2].isUnclearSpeech == true)
+        #expect(model.project.transcript?.words.last?.id == "replacement")
+        #expect(model.project.edits.cutWordIds == ["middle"])
+    }
+
+    @Test(arguments: ["cut", "restore", "edge"])
+    func paidRetryPreservesMarkerEditsMadeDuringRecognition(edit: String) async throws {
+        let model = try editor(transcribed: true); defer { model.close() }
+        var project = model.project
+        var transcript = try #require(project.transcript)
+        transcript.engine.id = .elevenlabs
+        let marker = TimedWord(id: "second", text: "…", kind: .unlabeledSpeech, start: 3, end: 4)
+        transcript.words = [TimedWord(id: "first", text: "…", kind: .unlabeledSpeech, start: 1, end: 2),
+                            TimedWord(id: "middle", text: "orchards", start: 2.2, end: 2.9), marker,
+                            TimedWord(id: "last", text: "spring", start: 4.2, end: 4.5)]
+        project.transcript = transcript
+        project.edits = ProjectEdits(cutWordIds: edit == "cut" ? [] : [marker.id])
+        model.replace(project, name: "Fixture")
+        let count = try await model.transcription.transcribeSpots(ids: nil, paidApproved: true) { spot in
+            if spot.id == marker.id {
+                switch edit {
+                case "cut": model.apply(.cutSelection(ids: [marker.id]), name: "Cut marker")
+                case "restore": model.apply(.restoreSelection(ids: [marker.id]), name: "Restore marker")
+                default:
+                    var edited = model.project
+                    edited.edits.cutEdges[marker.id] = 2.95
+                    #expect(model.replace(edited, name: "Adjust marker cut edge") != nil)
+                    #expect(model.project.edits.cutEdges[marker.id] == 2.95)
+                }
+            }
+            return [TimedWord(id: "new", text: "bloom", start: spot.start + 0.3, end: spot.end - 0.3)]
+        }
+        #expect(count == 1)
+        #expect(model.project.transcript?.words[0].text == "bloom")
+        #expect(model.project.transcript?.words[2] == marker)
+        #expect(model.project.edits.cutWordIds.contains(marker.id) == (edit != "restore"))
+        if edit == "edge" { #expect(model.project.edits.cutEdges[marker.id] == 2.95) }
+        #expect(model.transcription.spotNotice == "Recovered words in 1 unclear spot. Some results weren’t applied because the transcript changed.")
+    }
+
+    @Test(arguments: TranscriptEngine.allCases) func everyPortableSpotEngineHasAMacAdapter(engine: TranscriptEngine) async throws {
+        let model = try editor(transcribed: true); defer { model.close() }
+        let adapter = await model.transcription.adapter(for: TranscriptionPlan(engine: engine, model: nil, language: .auto))
+        #expect(adapter.engine == engine)
+    }
+
     @Test(arguments: ["missing", "unreadable", "relink", "version", "duration"])
     func integratedMediaGuardsRefuseTranscriptionAndKeepCurrentProject(reason: String) async throws {
         let model = try editor(); defer { model.close() }

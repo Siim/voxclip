@@ -5,6 +5,7 @@ using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
 using Xunit;
 
@@ -13,6 +14,61 @@ namespace VoxClip.Ui.Tests;
 /// <summary>The ADR-R29 sidebar: design §2 and §3.4.</summary>
 public sealed class ShellViewModelTests
 {
+    [Theory]
+    [InlineData(null, "Doesn’t hold together: Introduce the brass compass.", "Not holding together", "Not holding together")]
+    [InlineData(ClipListenThroughVerdict.SkipReason.Unavailable, "Check unavailable", "Kept", "Pending")]
+    [InlineData(ClipListenThroughVerdict.SkipReason.Metered, "Not checked: the connector is billed per request", "Kept", "Pending")]
+    public void StripShowsAndSpeaksListenThroughState(ClipListenThroughVerdict.SkipReason? notChecked,
+        string checkLabel, string keptStatus, string pendingStatus)
+    {
+        var editor = WithListenThrough(notChecked);
+        var shell = new ShellViewModel();
+        shell.Update(editor, false, [], null);
+        var kept = shell.ClipStripRows.Single(row => row.Kind == SidebarKind.Clip);
+        var pending = shell.ClipStripRows.Single(row => row.Kind == SidebarKind.Suggestion);
+
+        Assert.Equal(keptStatus, kept.StripStatus);
+        Assert.Equal(pendingStatus, pending.StripStatus);
+        Assert.EndsWith($", {keptStatus}, {checkLabel}", kept.AccessibleName);
+        Assert.EndsWith($", {pendingStatus}, {checkLabel}", pending.AccessibleName);
+    }
+
+    [Fact]
+    public void StripDropsTheProblemStateWhenAnEditClearsTheVerdict()
+    {
+        var editor = WithListenThrough();
+        var shell = new ShellViewModel();
+        shell.Update(editor, false, [], null);
+        editor.Changed += (_, _) => shell.Update(editor, false, [], null);
+        var kept = shell.ClipStripRows.Single(row => row.Kind == SidebarKind.Clip);
+        var pending = shell.ClipStripRows.Single(row => row.Kind == SidebarKind.Suggestion);
+        Assert.Equal("Not holding together", kept.StripStatus);
+        Assert.Equal("Not holding together", pending.StripStatus);
+
+        editor.Select(editor.Index("w2"));
+        editor.CutSelection();
+        Assert.Equal("Kept", kept.StripStatus);
+        Assert.EndsWith(", Kept, Not checked", kept.AccessibleName);
+        Assert.Equal("Not holding together", pending.StripStatus);
+
+        editor.Select(editor.Index("w5"));
+        editor.CutSelection();
+        Assert.Equal("Pending", pending.StripStatus);
+        Assert.EndsWith(", Pending, Not checked", pending.AccessibleName);
+    }
+
+    private static EditorViewModel WithListenThrough(ClipListenThroughVerdict.SkipReason? notChecked = null)
+    {
+        var project = Fixture("interview-take.voxclip");
+        var words = new[] { "Find", "the", "compass", "Follow", "the", "needle" }.Select((text, index) =>
+            new TimedWord($"w{index + 1}", text, WordKind.Word, index, index + 0.8, null, null, null, null, TimingSource.Native)).ToArray();
+        var verdict = new ClipListenThroughVerdict(false, notChecked is null ? "Introduce the brass compass." : null) { NotChecked = notChecked };
+        var kept = new ClipRange("kept", "w1", "w3", "Compass", ClipOrigin.Manual, null, null, true) { ListenThrough = verdict };
+        var pending = new ClipRange("pending", "w4", "w6", "Needle", ClipOrigin.Ai, null, null, false) { ListenThrough = verdict };
+        return new EditorViewModel(project with { Transcript = project.Transcript! with { Words = words },
+            Edits = new ProjectEdits(1, 0.15, [], [], new Dictionary<string, string>(), [kept, pending], null) });
+    }
+
     private static Project Fixture(string name)
     {
         for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
@@ -69,11 +125,13 @@ public sealed class ShellViewModelTests
         Assert.Equal(("2", "Miks sõnade kaupa on kiirem"), (suggestion.Number, suggestion.Title));
         Assert.StartsWith("Clip 1, Iga sõna asukoht, ", kept.AccessibleName);
         Assert.StartsWith("Suggested clip 2, Miks sõnade kaupa on kiirem, ", suggestion.AccessibleName);
-        Assert.EndsWith(" · Suggested", suggestion.Meta);
-        // Design §3.4: the duration alone is set in Cascadia Mono; " · Suggested" is UI text.
-        Assert.Equal((suggestion.MetaTime, " · Suggested"), (suggestion.Meta[..^" · Suggested".Length], suggestion.MetaStatus));
+        Assert.EndsWith(", Not checked", suggestion.AccessibleName);
+        Assert.EndsWith(", Not checked", kept.AccessibleName);
+        Assert.Equal(" · Suggested · Not checked", suggestion.MetaStatus);
+        Assert.Equal(suggestion.MetaTime + suggestion.MetaStatus, suggestion.Meta);
         Assert.Matches(@"^\d+:\d{2}$", kept.MetaTime);
-        Assert.Equal(("", kept.MetaTime), (kept.MetaStatus, kept.Meta));
+        Assert.Equal(" · Not checked", kept.MetaStatus);
+        Assert.Equal(kept.MetaTime + kept.MetaStatus, kept.Meta);
         Assert.Equal("Suggested", shell.Rows.Single(row => row.Kind == SidebarKind.SuggestedHeader).Title);
         Assert.Equal("Sõnade kaupa lõikamine", shell.Rows.Single(row => row.Kind == SidebarKind.Project).Title);
         Assert.Equal("voxclip-demo.mp4", shell.Rows.Single(row => row.Kind == SidebarKind.Project).Detail);

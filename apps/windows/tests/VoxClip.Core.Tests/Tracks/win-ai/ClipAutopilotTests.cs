@@ -21,6 +21,52 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 /// plan-v2-cases.json and plan-tone-cases.json. No send leaves the process: every connector is a stub.</summary>
 public sealed class ClipAutopilotTests
 {
+    [Theory]
+    [InlineData("timeout")]
+    [InlineData("refusal")]
+    [InlineData("dropped")]
+    [InlineData("blank")]
+    [InlineData("metered")]
+    [InlineData("pass")]
+    public async Task ListenThroughOutcomes(string scenario)
+    {
+        ScriptedConnector.Reply reply = (_, model, _) => scenario switch
+        {
+            "timeout" => throw LlmErrors.Create(LlmErrorKind.Timeout, "fixture"),
+            "refusal" => Task.FromResult(new RawCompletion(null, null, model, new StopKind.Refused("fixture"), null, null)),
+            _ => Task.FromResult(new RawCompletion(scenario switch
+            {
+                "dropped" => """{"problems":[{"kind":"unknown","reason":"Missing context"}]}""",
+                "blank" => """{"problems":[{"kind":"missing_setup","reason":"  "}]}""",
+                _ => """{"problems":[]}"""
+            }, null, model, new StopKind.Complete(), null, null))
+        };
+        var connector = new ScriptedConnector(new[] { reply }, authMethod: scenario == "metered" ? "api_key" : "plan");
+        var runner = new LlmRunner(new MemoryKeys(null), AiTestSupport.Catalog(), new Redactor());
+        var verdict = await ClipListenThrough.Load(Root)!.CheckAsync(["The lantern fell."], LlmFeature.ClipAutopilot,
+            runner, connector, "fixture", TimeSpan.FromMinutes(6), null, TestContext.Current.CancellationToken);
+        var expected = scenario == "pass" ? "Holds together" : scenario == "metered"
+            ? "Not checked: the connector is billed per request" : "Check unavailable";
+        Assert.Equal(expected, verdict?.Label);
+        Assert.Equal(scenario == "metered" ? [] : new[] { TimeSpan.FromSeconds(60) }, connector.Requests.Select(request => request.Timeout));
+    }
+
+    [Fact]
+    public void ListenThroughContract()
+    {
+        var document = JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "prompts", "clip-listen-through.json")))!;
+        Assert.Equal("clip-listen-through", document["id"]!.GetValue<string>());
+        Assert.Equal(1, document["promptVersion"]!.GetValue<int>());
+        Assert.Equal("clip_listen_through", document["schemaName"]!.GetValue<string>());
+        Assert.Contains("part boundaries", document["system"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("one clip", document["repairInstruction"]!.GetValue<string>(), StringComparison.Ordinal);
+        var schema = document["schema"]!;
+        Assert.Equal(new[] { "problems" }, schema["required"]!.AsArray().Select(value => value!.GetValue<string>()));
+        var problems = schema["properties"]!["problems"]!;
+        Assert.Equal("array", problems["type"]!.GetValue<string>());
+        Assert.Equal(new[] { "kind", "reason" }, problems["items"]!["required"]!.AsArray().Select(value => value!.GetValue<string>()));
+    }
+
     internal static string Root => FixtureLoader.SharedRoot;
     internal static JsonObject Fixture(string name) => JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "fixtures", "autopilot", name)))!.AsObject();
     private static JsonObject Validation() => Fixture("plan-validation-cases.json");
@@ -895,7 +941,9 @@ public sealed class ClipAutopilotTests
     internal static ScriptedConnector Stub(params string[] replies)
     {
         var queue = new Queue<string>(replies);
-        return new(ConnectorId.Ollama, (request, model, ct) => Task.FromResult(new RawCompletion(queue.Count == 0 ? "" : queue.Dequeue(), null, model, new StopKind.Complete(), null, null)));
+        return new(ConnectorId.Ollama, (request, model, ct) => Task.FromResult(new RawCompletion(
+            request.SchemaName == "clip_listen_through" ? """{"problems":[]}""" : queue.Count == 0 ? "" : queue.Dequeue(),
+            null, model, new StopKind.Complete(), null, null)));
     }
 
     [Fact]
@@ -965,8 +1013,8 @@ public sealed class ClipAutopilotTests
         var result = await Service().PlanAsync(new(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture", ct: TestContext.Current.CancellationToken);
         Assert.Equal((1, 2), (result.Plan!.Rewrites.Count, result.Plan.Cuts.Count));
         Assert.Equal((20, 64), (result.PromptVersion, result.PromptSha256.Length));
-        Assert.Equal(2, stub.Requests.Count);
-        Assert.All(stub.Requests, request => Assert.Equal((Effort.XHigh, LlmFeature.ClipAutopilot), (request.Effort!.Value, request.Feature)));
+        Assert.Equal(2, stub.Requests.Count(request => request.SchemaName == "clip_autopilot_plan"));
+        Assert.All(stub.Requests.Where(request => request.SchemaName == "clip_autopilot_plan"), request => Assert.Equal((Effort.XHigh, LlmFeature.ClipAutopilot), (request.Effort!.Value, request.Feature)));
         Assert.Contains("Your previous reply was not valid JSON", stub.Requests[1].Instruction, StringComparison.Ordinal);
     }
 
@@ -982,7 +1030,7 @@ public sealed class ClipAutopilotTests
         Assert.Equal(1, result.DroppedItems);
         Assert.Equal([0], result.Series.Moments.Select(item => item.StartWord));
         Assert.Equal([0], result.Series.Plans.Select(item => item.StartWord));
-        Assert.Equal(["clip_autopilot_moments", "clip_autopilot_plan"], stub.Requests.Select(request => request.SchemaName));
+        Assert.Equal(["clip_autopilot_moments", "clip_autopilot_plan", "clip_listen_through"], stub.Requests.Select(request => request.SchemaName));
     }
 
     [Fact]
@@ -1013,7 +1061,7 @@ public sealed class ClipAutopilotTests
         var clip = Assert.Single(kept.Edits.Clips);
         Assert.Equal(loaded.Parts.Select(part => part.TakeReason), clip.PlayParts.Select(part => part.TakeReason));
         Assert.Equal(loaded.Parts.Select(part => (part.StartWord, part.EndWord)), clip.PlayPartIndices(transcript.Words)!.Select(part => (part.Start, part.End)));
-        Assert.Equal(2, stub.Requests.Count);
+        Assert.Equal(2, stub.Requests.Count(request => request.SchemaName != "clip_listen_through"));
         Assert.Contains("Recording take-3:", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
         Assert.Contains("<takes>", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
         Assert.Contains("Solo:", stub.Requests[0].CachedBlock, StringComparison.Ordinal);
@@ -1109,6 +1157,8 @@ public sealed class ClipAutopilotTests
         var good = Sendable(Reply("valid-clip"));
         async Task<RawCompletion> Respond(LlmRequest request, string model, CancellationToken token)
         {
+            if (request.SchemaName == "clip_listen_through")
+                return new("""{"problems":[]}""", null, model, new StopKind.Complete(), null, null);
             if (Interlocked.Increment(ref inFlight) == 3) allThree.TrySetResult();
             await allThree.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
             if (request.Instruction.Contains("word 27 to word 29", StringComparison.Ordinal)) return new("never json", null, model, new StopKind.Complete(), null, null);

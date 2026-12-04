@@ -51,6 +51,9 @@ import Testing
         func contextTokens(model: String) -> Int? { 256_000 }
         func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
             requests.append(request)
+            if request.schemaName == ClipAutopilotV2Tests.listenThroughSchema {
+                return RawCompletion(text: ClipAutopilotV2Tests.listenThroughPass, model: model, stop: .complete)
+            }
             let hold = self.hold
             await withTaskCancellationHandler { await hold.enter() } onCancel: { Task { await hold.cancel() } }
             if Task.isCancelled { throw LLMError.cancelled }
@@ -86,6 +89,9 @@ import Testing
         #expect(await lanes[2].requests.isEmpty, "a fourth lane is never used")
         var sent = await main.requests
         for lane in lanes { sent += await lane.requests }
+        #expect(sent.filter { $0.schemaName == ClipAutopilotV2Tests.listenThroughSchema }.count == 5 &&
+                result.series.plans.allSatisfy { $0.listenThrough?.holdsTogether == true })
+        sent.removeAll { $0.schemaName == ClipAutopilotV2Tests.listenThroughSchema }
         #expect(sent.count == 5 && sent.allSatisfy { $0.tag == "clip-autopilot-series-clip" && $0.effort == .xhigh })
         // Each plan knows its rank, Find Clips' title and reason, and the other clips by title and start; no caption style
         // is suggested, since Find Clips picks none.

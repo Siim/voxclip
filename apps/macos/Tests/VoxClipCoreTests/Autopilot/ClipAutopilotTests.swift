@@ -6,6 +6,35 @@ import Testing
 /// operation mapping and pricing. Shared vectors: shared/fixtures/autopilot/plan-validation-cases.json. No send leaves
 /// the process: every connector here is a stub.
 @Suite struct ClipAutopilotTests {
+    @Test(arguments: ["timeout", "refusal", "dropped", "blank", "metered", "pass"])
+    func listenThroughOutcomes(_ scenario: String) async throws {
+        let check = try #require(ClipListenThrough.load(Self.shared()))
+        let connector = ListenThroughStub(scenario: scenario)
+        let verdict = try await check.check(["The lantern fell."], feature: .clipAutopilot, runner: Self.runner(),
+            connector: connector, model: "fixture", timeout: .seconds(360), language: nil)
+        let expected = scenario == "pass" ? "Holds together" : scenario == "metered"
+            ? "Not checked: the connector is billed per request" : "Check unavailable"
+        #expect(verdict?.label == expected)
+        #expect(await connector.requests.map(\.timeout) == (scenario == "metered" ? [] : [.seconds(60)]))
+    }
+
+    @Test func listenThroughContract() throws {
+        let url = try FixtureLoader.sharedRoot().appendingPathComponent("prompts/clip-listen-through.json")
+        let document = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(document["id"] as? String == "clip-listen-through")
+        #expect(document["promptVersion"] as? Int == 1)
+        #expect(document["schemaName"] as? String == "clip_listen_through")
+        #expect((document["system"] as? String)?.contains("part boundaries") == true)
+        #expect((document["repairInstruction"] as? String)?.contains("one clip") == true)
+        let schema = try #require(document["schema"] as? [String: Any])
+        #expect(schema["required"] as? [String] == ["problems"])
+        let properties = try #require(schema["properties"] as? [String: Any])
+        let problems = try #require(properties["problems"] as? [String: Any])
+        let items = try #require(problems["items"] as? [String: Any])
+        #expect(problems["type"] as? String == "array")
+        #expect(items["required"] as? [String] == ["kind", "reason"])
+    }
+
     static func shared() throws -> SharedResources { SharedResources(root: try FixtureLoader.sharedRoot()) }
 
     static func fixture() throws -> JSONValue {
@@ -358,7 +387,7 @@ import Testing
         let result = try await service.plan(ClipAutopilotRequest(transcript: try Self.transcript(), mode: .clip(0...29)), connector: stub, model: "fixture")
         let plan = try #require(result.plan)
         #expect(plan.music.isEmpty && plan.pickedMusic == nil)
-        #expect(await stub.requests.count == 1)
+        #expect(await stub.requests.filter { $0.schemaName == "clip_autopilot_plan" }.count == 1)
     }
 
     @Test func servicePlansThroughTheRunnerAndChecksTheReply() async throws {
@@ -370,7 +399,7 @@ import Testing
         let plan = try #require(result.plan)
         #expect(plan.rewrites.count == 1 && plan.cuts.count == 2)
         #expect(result.promptVersion == 20 && result.promptSHA256.count == 64)
-        let sent = await stub.requests
+        let sent = await stub.requests.filter { $0.schemaName == "clip_autopilot_plan" }
         #expect(sent.count == 2)
         #expect(sent.allSatisfy { $0.effort == .xhigh && $0.feature == .clipAutopilot })
         #expect(sent[1].instruction.contains("Your previous reply was not valid JSON"))
@@ -389,7 +418,7 @@ import Testing
         #expect(result.droppedItems == 1)
         #expect(result.series.moments.map(\.startWord) == [0])
         #expect(result.series.plans.map(\.startWord) == [0])
-        #expect(await stub.requests.map(\.schemaName) == ["clip_autopilot_moments", "clip_autopilot_plan"])
+        #expect(await stub.requests.map(\.schemaName) == ["clip_autopilot_moments", "clip_autopilot_plan", "clip_listen_through"])
     }
 
     @Test func seriesPlannerReceivesOnlyWordsFromThreeDistantParts() async throws {
@@ -441,7 +470,7 @@ import Testing
         let clip = try #require(kept.edits.clips.first)
         #expect(clip.playParts.map(\.takeReason) == loaded.parts.map(\.takeReason))
         #expect(clip.playPartIndices(in: input.transcript.words) == loaded.parts.map { $0.startWord...$0.endWord })
-        let requests = await stub.requests
+        let requests = await stub.requests.filter { $0.schemaName != "clip_listen_through" }
         #expect(requests.count == 2)
         let momentsRequest = try #require(requests.first)
         let block = try #require(momentsRequest.cachedBlock)
@@ -743,6 +772,28 @@ private actor AutopilotLog: Redacting {
     func redact(_ message: String) -> String { message }
 }
 
+private actor ListenThroughStub: LLMConnector {
+    nonisolated let id = ConnectorID.claudeCode
+    let scenario: String
+    private(set) var requests: [LLMRequest] = []
+
+    init(scenario: String) { self.scenario = scenario }
+    func status() -> ConnectorStatus { .ready }
+    func knownCLIAuthMethod() async -> String? { scenario == "metered" ? "api_key" : "plan" }
+    func models(refresh: Bool) -> [LLMModel] { [] }
+    func contextTokens(model: String) -> Int? { nil }
+    func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
+        requests.append(request)
+        switch scenario {
+        case "timeout": throw LLMError.timeout
+        case "refusal": return RawCompletion(text: "", model: model, stop: .refused(category: "fixture"))
+        case "dropped": return RawCompletion(text: #"{"problems":[{"kind":"unknown","reason":"Missing context"}]}"#, model: model, stop: .complete)
+        case "blank": return RawCompletion(text: #"{"problems":[{"kind":"missing_setup","reason":"  "}]}"#, model: model, stop: .complete)
+        default: return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
+        }
+    }
+}
+
 private actor AutopilotStub: LLMConnector {
     nonisolated let id = ConnectorID.ollama
     private var replies: [String]
@@ -753,6 +804,9 @@ private actor AutopilotStub: LLMConnector {
     func contextTokens(model: String) -> Int? { 256_000 }
     func send(_ request: LLMRequest, model: String) -> RawCompletion {
         requests.append(request)
+        if request.schemaName == "clip_listen_through" {
+            return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
+        }
         let text = replies.isEmpty ? "" : replies.removeFirst()
         return RawCompletion(text: text, model: model, stop: .complete)
     }

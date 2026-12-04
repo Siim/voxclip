@@ -173,7 +173,10 @@ enum ClipLookEval {
             let plans = try await Self.plan(eval, connector: stub)
             #expect(ClipLookEval.failures(eval, plans: plans, library: library).isEmpty, "\(eval.kind)")
             #expect(plans.count == eval.clips.count)
-            let sent = await stub.requests
+            let requests = await stub.requests
+            let sent = requests.filter { $0.schemaName != ClipAutopilotV2Tests.listenThroughSchema }
+            #expect(requests.filter { $0.schemaName == ClipAutopilotV2Tests.listenThroughSchema }.count == eval.clips.count &&
+                    plans.allSatisfy { $0.listenThrough?.holdsTogether == true })
             #expect(sent.count == eval.clips.count && sent.allSatisfy { $0.schemaName == "clip_autopilot_plan" })
             // The measured light reaches Claude as the frames' light line (looks spec §9.3).
             let line = eval.light.line(library.measure.light)
@@ -303,6 +306,9 @@ private actor LookStub: LLMConnector {
     func contextTokens(model: String) -> Int? { 256_000 }
     func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
         requests.append(request)
+        if request.schemaName == ClipAutopilotV2Tests.listenThroughSchema {
+            return RawCompletion(text: ClipAutopilotV2Tests.listenThroughPass, model: model, stop: .complete)
+        }
         return RawCompletion(text: try reply(request), model: model, stop: .complete)
     }
 }

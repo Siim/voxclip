@@ -350,6 +350,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
     public var parts: [ClipPart]?
     public var kind: StoryClipKind?
     public var displacedVersions: [ClipWordRange]?
+    public var listenThrough: ClipListenThroughVerdict?
 
     public var playParts: [ClipPart] {
         if let parts, !parts.isEmpty { return parts }
@@ -383,6 +384,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
         case leadInSeconds
         case parts
         case kind
+        case listenThrough
         case displacedVersions
         case pacingPauseCuts
     }
@@ -392,6 +394,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
         self.leadInSeconds = try values.decodeIfPresent(Double.self, forKey: .leadInSeconds)
         self.parts = try values.decodeIfPresent([ClipPart].self, forKey: .parts)
         self.kind = try values.decodeIfPresent(StoryClipKind.self, forKey: .kind)
+        self.listenThrough = try values.decodeIfPresent(ClipListenThroughVerdict.self, forKey: .listenThrough)
         self.displacedVersions = try values.decodeIfPresent([ClipWordRange].self, forKey: .displacedVersions)
         self.pacingPauseCuts = try values.decodeIfPresent([String: Bool].self, forKey: .pacingPauseCuts)
         self.id = try values.decode(String.self, forKey: .id)
@@ -417,6 +420,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
         try values.encodeIfPresent(self.leadInSeconds, forKey: .leadInSeconds)
         try values.encodeIfPresent(self.parts, forKey: .parts)
         try values.encodeIfPresent(self.kind, forKey: .kind)
+        try values.encodeIfPresent(self.listenThrough, forKey: .listenThrough)
         try values.encodeIfPresent(self.displacedVersions, forKey: .displacedVersions)
         try values.encodeIfPresent(self.pacingPauseCuts, forKey: .pacingPauseCuts)
     }
@@ -766,9 +770,10 @@ public struct ProjectAIClip: Codable, Sendable, Equatable {
     public var endWordId: String
     public var parts: [ClipWordRange]?
     public var notInTake: String?
+    public var listenThrough: ClipListenThroughVerdict?
 
     /// Creates an explicit value without I/O or generated identifiers.
-    public init(title: String, reason: String, score: Int, startWordId: String, endWordId: String, parts: [ClipWordRange]? = nil, notInTake: String? = nil) {
+    public init(title: String, reason: String, score: Int, startWordId: String, endWordId: String, parts: [ClipWordRange]? = nil, notInTake: String? = nil, listenThrough: ClipListenThroughVerdict? = nil) {
         self.title = title
         self.reason = reason
         self.score = score
@@ -776,6 +781,7 @@ public struct ProjectAIClip: Codable, Sendable, Equatable {
         self.endWordId = endWordId
         self.parts = parts
         self.notInTake = notInTake
+        self.listenThrough = listenThrough
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -786,6 +792,7 @@ public struct ProjectAIClip: Codable, Sendable, Equatable {
         case endWordId
         case parts
         case notInTake
+        case listenThrough
     }
 
     public init(from decoder: any Decoder) throws {
@@ -797,12 +804,14 @@ public struct ProjectAIClip: Codable, Sendable, Equatable {
         self.endWordId = try values.decode(String.self, forKey: .endWordId)
         self.parts = try values.decodeIfPresent([ClipWordRange].self, forKey: .parts)
         self.notInTake = try values.decodeIfPresent(String.self, forKey: .notInTake)
+        self.listenThrough = try values.decodeIfPresent(ClipListenThroughVerdict.self, forKey: .listenThrough)
     }
 
     public func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(self.title, forKey: .title)
         try values.encode(self.reason, forKey: .reason)
+        try values.encodeIfPresent(self.listenThrough, forKey: .listenThrough)
         try values.encode(self.score, forKey: .score)
         try values.encode(self.startWordId, forKey: .startWordId)
         try values.encode(self.endWordId, forKey: .endWordId)

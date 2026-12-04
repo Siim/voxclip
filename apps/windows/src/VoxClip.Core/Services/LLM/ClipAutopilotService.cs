@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Captions;
+using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.Settings;
 using VoxClip.Core.Services.VoiceLab;
@@ -63,10 +64,12 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         internal Resources(string root)
         {
             Prompt = ClipAutopilotPrompt.Load(root);
+            ListenThrough = ClipListenThrough.Load(root);
             Styles = CaptionStyleLibrary.Load(root).Styles;
             Fonts = ClipAutopilotFonts.Load(root);
         }
         internal ClipAutopilotPrompt Prompt { get; }
+        internal ClipListenThrough? ListenThrough { get; }
         internal IReadOnlyList<CaptionStyle> Styles { get; }
         internal IReadOnlyDictionary<ClipAutopilotFont, string> Fonts { get; }
     }
@@ -129,6 +132,8 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 var reply = await SendAsync(prepared, all[0], model, ct).ConfigureAwait(false);
                 var plan = ClipAutopilotValidator.Plan(reply.Object, prepared.Context, out var failure)
                     ?? throw LlmErrors.Create(LlmErrorKind.InvalidOutput, "", model, LlmFeature.ClipAutopilot, detail: failure ?? "The plan has no words of the clip.");
+                progress?.Invoke(new ClipAutopilotProgress.Checking(0));
+                plan = await ListenThroughAsync(plan, prepared, all[0], model, resources, ct).ConfigureAwait(false);
                 progress?.Invoke(new ClipAutopilotProgress.Planned(0, 1));
                 return Result(new ClipAutopilotSeries([plan]), [reply], reply.Model, resources);
             }
@@ -233,6 +238,8 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                     var reply = await SendSeriesPlanAsync(shown, connector, model, item, items.Count, Report, linked.Token).ConfigureAwait(false);
                     Report(new ClipAutopilotProgress.Checking(item));
                     var plan = ClipAutopilotValidator.Plan(reply.Object, shown.Context, out var failure);
+                    if (plan is not null)
+                        plan = await ListenThroughAsync(plan, shown, connector, model, resources, linked.Token).ConfigureAwait(false);
                     var dimFace = ClipAutopilotValidator.DimFace(shown.Context);
                     if (plan is not null && dimFace) plan = plan with { HasDimFace = true };
                     lock (gate)
@@ -268,6 +275,43 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
         if (cancelled) throw LlmErrors.Create(LlmErrorKind.Cancelled, "");
         if (plans.All(plan => plan is null) && firstError is not null) throw firstError;
         return (plans, replies.OfType<LlmResult>().ToArray(), failures, dimFaces);
+    }
+
+    private async Task<ClipAutopilotPlan> ListenThroughAsync(ClipAutopilotPlan plan, Prepared prepared, ILlmConnector connector,
+        string model, Resources resources, CancellationToken ct)
+    {
+        if (resources.ListenThrough is not { } check) return plan with { ListenThrough = ClipListenThrough.Unavailable };
+        IReadOnlyList<string> Heard(ClipAutopilotPlan candidate, ClipAutopilotContext source)
+        {
+            var context = source.Correcting(candidate.Corrections);
+            return ClipListenThrough.HeardParts(candidate.Parts.Select(part => (part.StartWord, part.EndWord)), context.Words,
+                index => !context.IsListed(index) || (!context.Words[index].IsUnclearSpeech &&
+                    candidate.Cuts.Any(cut => cut.StartWord <= index && index <= cut.EndWord)), context.Text, prepared.Input.VoiceSegments);
+        }
+        Task<ClipListenThroughVerdict?> Verdict(IReadOnlyList<string> parts) => check.CheckAsync(parts, LlmFeature.ClipAutopilot,
+            runner, connector, model, prepared.Request.Timeout, prepared.Request.Language, ct);
+
+        var playback = Heard(plan, prepared.Context);
+        plan = plan with { ListenThrough = await Verdict(playback).ConfigureAwait(false) };
+        if (plan.ListenThrough is not { HasProblems: true } failure || ClipListenThrough.Skipped(connector) is not null) return plan;
+        try
+        {
+            var scope = prepared.Context.Scope;
+            var edge = check.RepairContextWords;
+            var input = prepared.Input.ForClip(new(Math.Max(0, scope.Start - edge), Math.Min(prepared.Context.Words.Count - 1, scope.End + edge)))
+                with { SelectedParts = null };
+            var repair = Prepare(input, resources, connector.Id, frames: prepared.Context.Frames);
+            var context = repair.Context with { MayChooseShape = true };
+            var schema = repair.Request.Schema;
+            schema["properties"]!["kind"] = context.Prompt.MomentsSchema["properties"]!["clips"]!["items"]!["properties"]!["kind"]!.DeepClone();
+            schema["required"]!.AsArray().Add((JsonNode?)JsonValue.Create("kind"));
+            var request = repair.Request with { Instruction = repair.Request.Instruction + check.Feedback(playback, failure) };
+            var reply = await runner.RunAsync(request, connector, model, ct).ConfigureAwait(false);
+            if (ClipAutopilotValidator.Plan(reply.Object, context, out _) is not { } revised) return plan;
+            var result = await Verdict(Heard(revised, context)).ConfigureAwait(false);
+            return result is not { NotChecked: null } ? plan : revised with { ListenThrough = result };
+        }
+        catch (LlmException error) when (error.Error.Kind != LlmErrorKind.Cancelled && !ct.IsCancellationRequested) { return plan; }
     }
 
     private async Task<LlmResult> SendSeriesPlanAsync(Prepared prepared, ILlmConnector connector, string model, int clip, int total,

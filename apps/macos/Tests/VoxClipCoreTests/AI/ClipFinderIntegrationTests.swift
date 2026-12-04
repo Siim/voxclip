@@ -14,6 +14,7 @@ private actor AIIntegrationConnector: LLMConnector, LLMTokenCounting {
     let countFactor: Double
     let delay: Bool
     let answeringModels: [String]
+    var respond: (@Sendable (LLMRequest) -> JSONValue)?
     var requests: [LLMRequest] = []
     var tokenCounts = 0
 
@@ -30,13 +31,97 @@ private actor AIIntegrationConnector: LLMConnector, LLMTokenCounting {
     func models(refresh: Bool) -> [LLMModel] { [] }
     func contextTokens(model: String) -> Int? { context }
     func tokenCount(for prompt: String) -> Int { tokenCounts += 1; return Int(ceil(Double(AIText.estimate(prompt)) * countFactor)) }
+    func setResponse(_ response: @escaping @Sendable (LLMRequest) -> JSONValue) { respond = response }
     func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
         let index = requests.count
         requests.append(request)
         if delay { try await Task.sleep(for: .seconds(30)) }
         if let failure = failures.removeValue(forKey: index) { throw failure }
+        if let respond { return RawCompletion(object: respond(request), model: model, stop: .complete) }
         return RawCompletion(object: replies.indices.contains(index) ? replies[index] : .object(["clips": .array([])]), model: answeringModels.indices.contains(index) ? answeringModels[index] : "answered", stop: .complete)
     }
+}
+
+@Test func aiFinderKeepsOriginalWhenRepairOverlapsAnotherSuggestion() async throws {
+    let (finder, _) = try aiIntegrationSetup()
+    let request = try aiIntegrationRequest(count: 105, preset: .topics)
+    let connector = AIIntegrationConnector(id: .ollama)
+    await connector.setResponse { request in
+        if request.schemaName == "clip_listen_through" {
+            let problems: [JSONValue] = request.instruction.hasPrefix("Part 1: w0 ")
+                ? [.object(["kind": .string("missing_setup"), "reason": .string("Introduce the lantern.")])] : []
+            return .object(["problems": .array(problems)])
+        }
+        if request.instruction.contains("Introduce the lantern.") { return aiIntegrationReply(start: 2, end: 4, title: "Conflict") }
+        return .object(["clips": .array(aiIntegrationReply(start: 1, end: 3, title: "Original")[ai: "clips"].aiArray
+            + aiIntegrationReply(start: 4, end: 6, title: "Other")[ai: "clips"].aiArray)])
+    }
+    let result = try await finder.find(request, connector: connector, model: "fixture")
+    #expect(result.clips.map(\.title) == ["Original", "Other"])
+    #expect(result.clips.first?.listenThrough?.reason == "Introduce the lantern.")
+    #expect(await connector.requests.filter { $0.instruction.contains("Introduce the lantern.") }.count == 1)
+    #expect(await connector.requests.map(\.schemaName) == ["clips", "clip_listen_through", "clip_listen_through", "clips"])
+}
+
+@Test func aiFinderRemappedClipsUseRemainingCheckBudget() async throws {
+    let (finder, _) = try aiIntegrationSetup()
+    let request = try aiIntegrationRequest()
+    let connector = AIIntegrationConnector(id: .ollama)
+    await connector.setResponse { request in
+        if request.schemaName == "clip_listen_through" { return .object(["problems": .array([])]) }
+        return aiIntegrationReply(start: 1, end: 3, title: "Lantern")
+    }
+    let batch = try await finder.findWithListenThroughDeadline(request, connector: connector, model: "qwen")
+    var result = batch.result
+    try #require(!result.clips.isEmpty)
+    result.clips[0].listenThrough = nil
+    try await Task.sleep(for: .milliseconds(150))
+    var confirmed = request
+    confirmed.corrections = ["w0": "Confirmed"]
+    let remapped = try await finder.checkRemapped(result, request: confirmed,
+        connector: connector, model: "qwen", allowed: true, deadline: batch.deadline, contextTokens: batch.contextTokens)
+    #expect(remapped.clips[0].listenThrough?.holdsTogether == true)
+    let expired = try await finder.checkRemapped(result, request: confirmed,
+        connector: connector, model: "qwen", allowed: true, deadline: ContinuousClock.now, contextTokens: batch.contextTokens)
+    #expect(expired.clips[0].listenThrough?.notChecked == .unavailable)
+    let checks = await connector.requests.filter { $0.schemaName == "clip_listen_through" }
+    try #require(checks.count == 2)
+    #expect(checks[1].timeout < checks[0].timeout - .milliseconds(100))
+}
+
+@Test(arguments: [true, false], [ConnectorID.ollama, .appleFoundation])
+func aiFinderRepairsConfirmedRemappedWordingOnce(repaired: Bool, connectorID: ConnectorID) async throws {
+    let (finder, _) = try aiIntegrationSetup()
+    let draft = try aiIntegrationRequest(count: 105, preset: .topics)
+    let connector = AIIntegrationConnector(id: connectorID)
+    let model = connectorID == .appleFoundation ? "system" : "qwen"
+    await connector.setResponse { request in
+        if request.schemaName == "clip_listen_through" {
+            let failed = request.instruction.contains("Confirmed wording") && (!repaired || !request.instruction.hasPrefix("Part 1: w0 "))
+            return .object(["problems": .array(failed ? [.object(["kind": .string("missing_setup"), "reason": .string("Introduce the lantern.")])] : [])])
+        }
+        if request.instruction.contains("Introduce the lantern.") { return aiIntegrationReply(start: 1, end: 4, title: "Repaired") }
+        return aiIntegrationReply(start: 2, end: 4, title: "Draft")
+    }
+    let batch = try await finder.findWithListenThroughDeadline(draft, connector: connector, model: model)
+    var remapped = batch.result
+    try #require(remapped.clips.count == 1)
+    try #require(remapped.clips[0].listenThrough?.holdsTogether == true)
+    remapped.clips[0].listenThrough = nil
+    var confirmed = draft
+    confirmed.transcript.words[15].text = "Confirmed wording"
+    let result = try await finder.checkRemapped(remapped, request: confirmed, connector: connector,
+        model: model, allowed: true, deadline: batch.deadline, contextTokens: batch.contextTokens)
+    #expect(result.clips.first?.title == "Repaired")
+    #expect(result.clips.first?.startWordId == "w0")
+    #expect(result.clips.first?.listenThrough?.holdsTogether == repaired)
+    #expect(result.clips.first?.listenThrough?.reason == (repaired ? nil : "Introduce the lantern."))
+    let calls = await connector.requests
+    #expect(calls.count == 5)
+    let repair = try #require(calls.first { $0.instruction.contains("Introduce the lantern.") })
+    #expect(repair.cachedBlock?.contains("Confirmed wording") == true)
+    #expect(repair.instruction.contains(draft.preset.instruction))
+    #expect(repair.timeout <= calls[2].timeout)
 }
 
 private func aiIntegrationSetup() throws -> (ClipFinder, ClipRequestBuilder) {
@@ -114,7 +199,7 @@ func aiFinderTopicsAcrossWindows() async throws {
     let request = try aiIntegrationRequest(count: 20000, preset: .topics)
     let connector = AIIntegrationConnector(replies: [aiIntegrationReply(start: 1, end: 5), aiIntegrationReply(start: 7, end: 12)])
     _ = try await finder.find(request, connector: connector, model: "chosen")
-    let requests = await connector.requests
+    let requests = await connector.requests.filter { $0.schemaName == "clips" }
     #expect(requests.count > 1)
     #expect(!requests[0].instruction.contains("Topics up to line"))
     #expect(requests[1].instruction.hasSuffix("Topics up to line 5 are already covered. Start at line 6 or later."))
@@ -158,9 +243,12 @@ func aiFinderInvalidAnsweringModel(_ answeringModel: String) async throws {
     project.ai.results = [result]
     project.edits.clips = [ClipRange(id: "ai-clip", startWordId: clip.startWordId, endWordId: clip.endWordId,
                                    origin: .ai, aiResultId: result.id, aiClipIndex: 0)]
+    project.edits.clips[0].listenThrough = clip.listenThrough
     let decoded = try JSONProjectStore.decode(JSONProjectStore.encode(project))
     #expect(decoded.ai.results.first?.model == "chosen")
     #expect(decoded.edits.clips.first?.aiResultId == result.id)
+    #expect(decoded.ai.results.first?.clips.first?.listenThrough?.notChecked == .metered)
+    #expect(decoded.edits.clips.first?.listenThrough?.notChecked == .metered)
 }
 
 @Test("Failed later windows discard all earlier clip suggestions")

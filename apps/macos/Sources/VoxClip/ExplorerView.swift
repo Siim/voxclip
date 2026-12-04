@@ -279,8 +279,17 @@ enum WorkspaceClipState: String {
 
 extension EditorModel {
     func workspaceClipState(_ id: String) -> WorkspaceClipState {
+        if project.edits.clips.first(where: { $0.id == id })?.listenThrough?.hasProblems == true { return .notHoldingTogether }
         if isSuggestion(id) { return .pending }
         return exportRowStatus(id) == .exported ? .exported : .kept
+    }
+
+    func workspaceClipSpokenLabel(_ clip: ClipRange, suggested: Bool, strip: Bool, number: Int, duration: Double) -> String {
+        let title = clip.title ?? "Untitled clip"
+        var label = "\(suggested ? "Suggested clip" : "Clip") \(number), \(title), \(SidebarStyle.spokenDuration(duration))"
+        if strip { label += ", \(workspaceClipState(clip.id).rawValue)" }
+        if containsAISpeech(clipID: clip.id) { label += ", AI modified" }
+        return label
     }
 
     func actOnWorkspaceClip(_ id: String, keep: Bool) -> Bool {
@@ -442,14 +451,6 @@ extension EditorModel {
 
     private var title: String { clip.title ?? "Untitled clip" }
 
-    /// VoiceOver's label for the row, built in steps so the hosted Xcode 26 type-checks it in time.
-    private func spokenLabel(number: Int, duration: Double) -> String {
-        var label = "\(suggested ? "Suggested clip" : "Clip") \(number), \(title), \(SidebarStyle.spokenDuration(duration))"
-        if strip { label += ", \(editor.workspaceClipState(clip.id).rawValue)" }
-        if editor.containsAISpeech(clipID: clip.id) { label += ", AI modified" }
-        return label
-    }
-
     var body: some View {
         let number = editor.clipNumber(clip.id) ?? 0
         let emphasized = selectedFocused && activeState == .key
@@ -477,11 +478,16 @@ extension EditorModel {
                     .columnLayoutEvidence("explorer.clipParts", text: badge)
             }
             if editor.containsAISpeech(clipID: clip.id) { ExplorerVoiceGlyph() }
+            let checkLabel = clip.listenThrough?.label ?? "Not checked"
+            if !strip {
+                Text(checkLabel).font(.system(size: 10)).lineLimit(1)
+                    .foregroundStyle(SidebarStyle.meta(emphasized)).help(checkLabel)
+            }
             if strip {
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(metadata.length).font(DesignValues.mono(10))
                     Text(editor.workspaceClipState(clip.id).rawValue).font(.system(size: 10))
-                }.foregroundStyle(.secondary).fixedSize()
+                }.foregroundStyle(.secondary).fixedSize().help(checkLabel)
             } else if showsActions, metadata.badge == nil {
                 HStack(spacing: 2) {
                     if editor.showsMakeItPostable(clip.id) {
@@ -539,7 +545,7 @@ extension EditorModel {
             }
         }
         .accessibilityElement(children: shell.renaming == clip.id ? .contain : .combine)
-        .accessibilityLabel(spokenLabel(number: number, duration: duration))
+        .accessibilityLabel(editor.workspaceClipSpokenLabel(clip, suggested: suggested, strip: strip, number: number, duration: duration))
         .accessibilityHint((suggested ? reason : exportStatus.label) + (editor.containsAISpeech(clipID: clip.id) ? ", AI modified" : ""))
         .accessibilityActions {
             if editor.showsMakeItPostable(clip.id) {

@@ -272,7 +272,8 @@ public sealed partial class EditorViewModel : ObservableObject
     public EditSummary Summary { get; private set; } = new(0, 0, 0, 0, false, false, false, true);
     /// <summary>Edited length of the whole take, whatever clip is active; the Full take row's duration.</summary>
     public double FullTakeDuration { get; private set; }
-    public string Notice { get => notice; set => SetProperty(ref notice, value); }
+    public bool HasEditorNotice => !string.IsNullOrEmpty(Notice) || pendingPaidSpotRetry is not null;
+    public string Notice { get => notice; set { if (SetProperty(ref notice, value)) OnPropertyChanged(nameof(HasEditorNotice)); } }
     public bool Busy { get => busy || LlmRuns.IsBusy; set { if (SetProperty(ref busy, value)) { OnPropertyChanged(nameof(CanFindClips)); OnPropertyChanged(nameof(CanExport)); } } }
     public bool CanFindClips => HasTranscript && !Busy && !IsLeaving;
     public bool HasTranscript => state is not null;
@@ -446,6 +447,7 @@ public sealed partial class EditorViewModel : ObservableObject
                     : reduce(next, operation);
             if (next == state) return false;
             var synced = ProjectWithEdits(next);
+            if (!ReferenceEquals(next.Transcript, state.Transcript)) synced = synced with { Transcript = next.Transcript };
             var seated = CommittingCutEdges(project, synced);
             var result = LogHandEdit(seated, actionName ?? handEdit, synced.ModifiedAt);
             CaptionDrag.Cancel();
@@ -789,6 +791,7 @@ public sealed partial class EditorViewModel : ObservableObject
             next.Project.Media.Source.SizeBytes == project.Media.Source.SizeBytes;
         project = project with { Edits = next.Project.Edits, Captions = next.Project.Captions, ClipStyle = next.Project.ClipStyle, VoiceLab = next.Project.VoiceLab,
             AgentThread = thread,
+            Transcript = sameSource ? next.Project.Transcript : project.Transcript,
             Media = sameSource ? next.Project.Media with { Source = project.Media.Source } : project.Media,
             ContextDemo = sameSource ? next.Project.ContextDemo : null, MotionCues = sameSource ? next.Project.MotionCues : [],
             Music = next.Project.Music, ClipEffects = next.Project.ClipEffects, ClipControls = restored.ClipControls,

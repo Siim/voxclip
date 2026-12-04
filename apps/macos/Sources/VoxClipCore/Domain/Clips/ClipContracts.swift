@@ -459,19 +459,21 @@ public func finalizeClips(_ candidates: [ClipCandidate], words: [TimedWord], pre
     for entry in ranked {
         if chosen.count >= preset.maxClips { break }
         let clip = entry.clip
-        let skip = chosen.contains { other in
-            let left = clip.playParts, right = other.playParts
-            if left == right { return true }
-            let intersection = left.reduce(0) { count, part in
-                right.reduce(count) { $0 + max(0, min(part.upperBound, $1.upperBound) - max(part.lowerBound, $1.lowerBound) + 1) }
-            }
-            if preset.noOverlap && intersection > 0 { return true }
-            let union = left.reduce(0) { $0 + $1.count } + right.reduce(0) { $0 + $1.count } - intersection
-            return options.windowCount > 1 && Double(intersection) / Double(union) >= (limits[ai: "nearDuplicateOverlap"].aiDouble ?? 0.6)
-        }
+        let skip = chosen.contains { clipsConflict(clip, $0, preset: preset, options: options) }
         if !skip { chosen.append(clip) }
     }
     return chosen.enumerated().sorted { $0.element.startWord == $1.element.startWord ? $0.offset < $1.offset : $0.element.startWord < $1.element.startWord }.map(\.element)
+}
+
+func clipsConflict(_ clip: ClipSuggestion, _ other: ClipSuggestion, preset: ClipPreset, options: FinalizeClipsOptions) -> Bool {
+    let left = clip.playParts, right = other.playParts
+    if left == right { return true }
+    let intersection = left.reduce(0) { count, part in
+        right.reduce(count) { $0 + max(0, min(part.upperBound, $1.upperBound) - max(part.lowerBound, $1.lowerBound) + 1) }
+    }
+    if preset.noOverlap && intersection > 0 { return true }
+    let union = left.reduce(0) { $0 + $1.count } + right.reduce(0) { $0 + $1.count } - intersection
+    return options.windowCount > 1 && Double(intersection) / Double(union) >= (options.limits[ai: "nearDuplicateOverlap"].aiDouble ?? 0.6)
 }
 
 func checkedTakeReason(_ reason: String?, range: ClosedRange<Int>, words: [TimedWord], cut: Set<String>, corrections: [String: String]) -> String? {

@@ -1,5 +1,7 @@
 #if WIN_UI_TESTS
+using System.Text.Json.Nodes;
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Tests.Tracks.WinAi;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
@@ -330,6 +332,56 @@ public sealed class MakeItPostableTests
         Assert.Contains("w12", editor.State!.CutWordIds);
         editor.Undo();
         Assert.False(editor.CanUndo);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task VoicedWordingInvalidatesListenThrough(bool changesWords)
+    {
+        var project = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Root, "fixtures", "voice-lab", "passage-render-v3.voxclip")));
+        var original = Assert.Single(project.VoiceLab.Segments);
+        var segment = original with { Enabled = false, Text = changesWords ? original.Text : new(original.Text!.Original, original.Text.Original) };
+        var editor = new EditorViewModel(project with { VoiceLab = project.VoiceLab with { Segments = [segment] } });
+        var plan = Plan(2, 7) with { Cuts = [], Corrections = [], Rewrites = [new(3, 4, "new words", "Clearer wording")],
+            Questions = [], Zooms = [], MusicChoices = [], MusicPick = null, ListenThrough = new(true, null) };
+        var stub = new Stub { VoiceReady = true, Series = _ => new([plan], [], []), Voice = _ =>
+        {
+            var next = editor.Project;
+            Assert.True(editor.ReplaceProject(next with { VoiceLab = next.VoiceLab with { Segments = [segment with { Enabled = true }] } }, "Use take"));
+            return new(new MakeItRewriteResult.Voiced([segment.Id]), 0);
+        } };
+        await RunAsync(editor, stub, "clip-main");
+        Assert.True(Assert.Single(editor.Project.VoiceLab.Segments).Enabled);
+        Assert.Equal(changesWords ? null : plan.ListenThrough, Assert.Single(editor.Project.Edits.Clips).ListenThrough);
+    }
+
+    [Fact]
+    public async Task RerunningMakeItChecksAlreadyVoicedWording()
+    {
+        var project = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Root, "fixtures", "voice-lab", "passage-render-v3.voxclip")));
+        Assert.True(Assert.Single(project.VoiceLab.Segments).Enabled);
+        var editor = new EditorViewModel(project);
+        var reply = JsonNode.Parse("""
+            {"parts":[{"startWord":2,"endWord":7}],"title":"Fixture","score":9,"verdict":"post","scoreReason":"","not_in_take":"","hook":"",
+             "corrections":[],"cuts":[],"pauseCuts":[],"rewrites":[],"tone":"none","toneSummary":"","lengthReason":"","captionStyle":"karaoke",
+             "captionReason":"","captionFont":"","captionWeight":0,"captionCase":"asIs","wordsPerCaption":4,"look":"original","lookAmount":100,
+             "lookFix":false,"lookAlternatives":[],"lookReason":"","speed":1,"speedReason":"","zooms":[],"music":[],"musicPick":0,"musicTrackId":"",
+             "postText":"Synthetic post","questions":[],"frames":{"blur":[],"cover":{"id":"","reason":""}}}
+            """);
+        var connector = new ScriptedConnector(new[] { reply, JsonNode.Parse("""{"problems":[]}""") });
+        var catalog = LlmCatalog.Load(Root);
+        var service = new ClipAutopilotService(new LlmRunner(new EmptyKeys(), catalog, new Redactor()), catalog, Root);
+        var stub = new Stub();
+        editor.MakeIt.Services = stub.Services() with
+        {
+            Plan = async (request, progress, _, ct) => (await service.PlanAsync(request, connector, "synthetic", progress: progress.Report, ct: ct)).Series
+        };
+        await RunAsync(editor, stub, "clip-main");
+        var check = Assert.Single(connector.Requests, request => request.SchemaName == "clip_listen_through");
+        Assert.Equal("Part 1: today new words uh the clipper.", check.Instruction);
+        Assert.Equal(project.VoiceLab.Segments, editor.Project.VoiceLab.Segments);
+        Assert.True(Assert.Single(editor.Project.Edits.Clips).ListenThrough?.HoldsTogether);
     }
 
     [Fact]
@@ -743,6 +795,8 @@ public sealed class MakeItPostableTests
         public Task<int?> GetContextTokensAsync(string model, CancellationToken ct) => Task.FromResult<int?>(128_000);
         public Task<RawCompletion> SendAsync(LlmRequest request, string model, CancellationToken ct)
         {
+            if (request.SchemaName == "clip_listen_through")
+                return Task.FromResult(new RawCompletion("""{"problems":[]}""", null, model, new StopKind.Complete(), null, null));
             var span = System.Text.RegularExpressions.Regex.Match(request.Instruction, @"from word (\d+) to word (\d+)");
             var start = int.Parse(span.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
             var end = int.Parse(span.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);

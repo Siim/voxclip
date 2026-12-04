@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Buffers.Binary;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using FFmpeg.AutoGen;
@@ -14,6 +15,32 @@ namespace VoxClip.Media.Pipeline;
 /// <summary>Streaming native-rate analysis and mono16k extraction; architecture §4 and §8.</summary>
 public sealed class FfmpegAudioExtractor : IAudioExtractor
 {
+    /// <summary>Copy a padded spot from the extractor's canonical mono PCM16 cache into a standalone WAV.</summary>
+    public static async Task<(ExtractedAudio Audio, double Offset)> SliceAsync(ExtractedAudio source, TranscriptionSpot spot, string path, CancellationToken ct)
+    {
+        const int rate = 16000, bytesPerFrame = sizeof(short), headerLength = 44;
+        var start = Math.Min(source.SampleCount, (long)Math.Floor(spot.Start * rate));
+        var end = Math.Min(source.SampleCount, (long)Math.Ceiling(spot.End * rate));
+        if (end <= start) throw new InvalidDataException("This spot has no audio.");
+        await using var input = File.OpenRead(source.Wav16kPath);
+        var header = new byte[headerLength];
+        await input.ReadExactlyAsync(header, ct);
+        if (!header.AsSpan(8, 8).SequenceEqual("WAVEfmt "u8) || !header.AsSpan(36, 4).SequenceEqual("data"u8) ||
+            BinaryPrimitives.ReadInt16LittleEndian(header.AsSpan(20)) != 1 || BinaryPrimitives.ReadInt16LittleEndian(header.AsSpan(22)) != 1 ||
+            BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(24)) != rate || BinaryPrimitives.ReadInt16LittleEndian(header.AsSpan(34)) != 16)
+            throw new InvalidDataException("Couldn't read the cached transcription audio.");
+        input.Position = headerLength + start * bytesPerFrame;
+        using var output = new WaveWriter(path, rate, 1, false);
+        var buffer = new byte[rate * bytesPerFrame];
+        for (var remaining = (end - start) * bytesPerFrame; remaining > 0;)
+        {
+            var count = (int)Math.Min(remaining, buffer.Length);
+            await input.ReadExactlyAsync(buffer.AsMemory(0, count), ct);
+            output.WritePcm16(buffer.AsSpan(0, count));
+            remaining -= count;
+        }
+        return (new(path, end - start, (end - start) / (double)rate, 0, source.AudioTrackIndex), start / (double)rate);
+    }
     /// <inheritdoc />
     public Task<AudioExtractionResult> ExtractAsync(AudioExtractionRequest request, IProgress<MediaProgress>? progress, CancellationToken ct)
         => MediaThread.Run("vc-audio-extract", () => Extract(request, progress, ct), ct);

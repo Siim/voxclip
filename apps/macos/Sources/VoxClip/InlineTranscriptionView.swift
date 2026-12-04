@@ -10,13 +10,19 @@ import VoxClipCore
     private var model: EditorModel { transcription.model }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if transcription.phase == .folded { folded }
-            else if transcription.isRunning { running }
+            if transcription.spotRunActive, let progress = model.progress {
+                bufferLine("waveform", text: progress, spinning: true)
+                Button("Cancel") { transcription.cancel() }.padding(.leading, 80)
+            } else if transcription.phase == .folded { folded }
+            else if transcription.phase == .running { running }
             else if transcription.phase == .choosing {
                 if transcription.pendingAlignment != nil { alignmentRetry }
                 else { choices }
             }
             if let note = transcription.cancelledNote, transcription.phase != .running {
+                bufferLine("info.circle", text: note).padding(.top, 8)
+            }
+            if let note = transcription.spotNotice {
                 bufferLine("info.circle", text: note).padding(.top, 8)
             }
         }

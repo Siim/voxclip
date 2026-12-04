@@ -162,6 +162,8 @@ public sealed class ClipAutopilotLookTests
         var ct = TestContext.Current.CancellationToken;
         var stub = new ScriptedConnector(ConnectorId.Ollama, (request, model, _) =>
         {
+            if (request.SchemaName == "clip_listen_through")
+                return Task.FromResult(new RawCompletion(ClipAutopilotStreamingTests.HoldsTogether, null, model, new StopKind.Complete(), null, null));
             var reply = JsonNode.Parse(ClipAutopilotStreamingTests.PlanReply(request))!.AsObject();
             var second = request.Instruction.Contains("from word 15 to word 29", StringComparison.Ordinal);
             reply["look"] = second ? "warmPrint" : "goldenHour";

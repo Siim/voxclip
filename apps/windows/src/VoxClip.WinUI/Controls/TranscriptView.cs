@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
 
 namespace VoxClip.App.Controls;
@@ -130,6 +131,7 @@ public sealed partial class TranscriptView : UserControl
     }
     public event EventHandler? PreviewCutRequested;
     public event EventHandler? RewriteRequested;
+    internal event Action<IReadOnlySet<string>, TranscriptEngine?>? RetryTranscriptionSpotRequested;
     private EventHandler? unsupportedInsertionSubscriber;
     public event EventHandler? InsertWordsRequested
     {
@@ -529,6 +531,19 @@ public sealed partial class TranscriptView : UserControl
             return item;
         }
         Add("Make clip", () => MakeClipRequested?.Invoke(this, EventArgs.Empty), model is { IsReadOnly: false, Busy: false, HasSelection: true });
+        if (model is not null && contextIndex >= 0 && contextIndex < model.Words.Count && RetryTranscriptionSpotRequested is not null)
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal) { model.Words[contextIndex].Id };
+            if (model.TranscriptionSpotsAction(ids) is { } title)
+            {
+                var enabled = !model.IsReadOnly && !model.Busy;
+                Add(title, () => RetryTranscriptionSpotRequested?.Invoke(ids, null), enabled && !model.SpotEngineUnavailable);
+                if (model.SpotEngineUnavailable)
+                    foreach (var engine in new[] { TranscriptEngine.Whispercpp, TranscriptEngine.Elevenlabs })
+                        if (model.TranscriptionSpotsAction(ids, engine) is { } choice)
+                            Add(choice, () => RetryTranscriptionSpotRequested?.Invoke(ids, engine), enabled);
+            }
+        }
         if (RewriteRequested is not null)
         {
             var story = model?.StoryVoice();

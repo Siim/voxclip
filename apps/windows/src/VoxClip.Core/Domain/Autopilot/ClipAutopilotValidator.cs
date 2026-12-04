@@ -139,6 +139,13 @@ public static partial class ClipAutopilotValidator
         log.Repairs.AddRange(partLog.Repairs);
         var span = Bounds(parts);
         var kind = context.Kind ?? (parts.Count > 1 ? "story" : "stretch");
+        if (context.MayChooseShape)
+        {
+            var chosen = AiJson.String(AiJson.Get(value, "kind"));
+            var showreel = (chosen ?? context.Kind) == "showreel" && (context.Kind == "showreel" ||
+                ValidShowreel(parts.Select(part => context.Words[part.End].End - context.Words[part.Start].Start).ToArray()));
+            kind = parts.Count == 1 ? "stretch" : showreel ? "showreel" : "story";
+        }
         var checkedValue = SeamChecked(value, parts, log);
         var checkedCorrections = Corrections(AiJson.Get(checkedValue, "corrections"), parts, context, log);
         var corrected = context.Correcting(checkedCorrections.Select(item => item.Correction).ToArray());
@@ -540,7 +547,8 @@ public static partial class ClipAutopilotValidator
         {
             if (AiJson.Integer(AiJson.Get(item, "startWord")) is not { } start || AiJson.Integer(AiJson.Get(item, "endWord")) is not { } end ||
                 start > end || !Contains(start, end) || rawParts.Any(part => start <= part.End && part.Start <= end)) return null;
-            if (context.OfferedParts is not null && !used.Add(offered.ToList().FindIndex(part => part.StartWord <= start && end <= part.EndWord))) return null;
+            if (context.OfferedParts is not null && !(context.MayChooseShape && offered.Count == 1) &&
+                !used.Add(offered.ToList().FindIndex(part => part.StartWord <= start && end <= part.EndWord))) return null;
             rawParts.Add(new(start, end));
             if (ListedPart(start, end, context) is not { } listed) return null;
             if (isSeries && context.Recordings is { } recordings)

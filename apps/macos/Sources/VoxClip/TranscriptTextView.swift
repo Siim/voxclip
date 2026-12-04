@@ -1398,6 +1398,17 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
     override func copy(_ sender: Any?) { model?.copySelection() }
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = NSMenu()
+        if let model {
+            let point = convert(event.locationInWindow, from: nil)
+            let index = characterIndexForInsertion(at: point)
+            if index != NSNotFound,
+               let span = map.intersecting(NSRange(location: index, length: 1)).first(where: { $0.kind == .text }),
+               !model.transcription.spotTargets(ids: [span.id]).isEmpty {
+                let item = NSMenuItem(title: model.transcription.spotActionTitle(ids: [span.id]), action: #selector(retryTranscriptionSpot(_:)), keyEquivalent: "")
+                item.target = self; item.representedObject = span.id
+                menu.addItem(item)
+            }
+        }
         for (title, action) in [("Cut", #selector(cutWords)), ("Restore", #selector(restoreWords)), ("Correct spelling…", #selector(correctWord)), ("Illustrate phrase…", #selector(illustratePhrase)), ("Play from here", #selector(playHere)), ("Preview this cut", #selector(previewCut)), ("Make clip from selection", #selector(makeClip)), ("Copy text", #selector(copy(_:)))] { let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self; menu.addItem(item) }
         let rewrite = NSMenuItem(title: model?.rewriteAsksFirst == true ? "Rewrite…" : "Rewrite", action: #selector(rewriteWords), keyEquivalent: "r")
         rewrite.keyEquivalentModifierMask = [.command, .shift]; rewrite.target = self; menu.addItem(rewrite)
@@ -1444,6 +1455,10 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
         }
         return super.validateUserInterfaceItem(item)
     }
+    @objc private func retryTranscriptionSpot(_ item: NSMenuItem) {
+        if let id = item.representedObject as? String { model?.transcription.retrySpots(ids: [id]) }
+    }
+
     @objc private func cutWords() { model?.cutSelection() }
     @objc private func restoreWords() { model?.cutSelection(restore: true) }
     @objc private func correctWord() { model?.beginCorrection(); updateCorrection() }

@@ -280,7 +280,7 @@ F6 includes the compact Projects rail and the clip strip. Arrow keys highlight R
 | Projects | 224 pt by default, resizable and collapsible | Recent projects, Home, the active take and **Drop a video to start a project**. Recent rows reuse Home's thumbnail, title, source duration and date. Opening a project replaces the current one in place. Groups are deferred. |
 | Chat | Flexible, minimum 420 pt | The existing project agent thread and composer. |
 | Stage | Viewer above the panel, 300–560 pt resizable | Transcript is the default Stage tab; Captions, Look, Music, Rewrite and other available jobs share its panel host. |
-| Clip strip | One 40 pt row above the timeline | Thumbnail, number, edited duration and Pending, Kept or Exported state. Not holding together is reserved for the listen-through check. The strip and its menus retain the outline, clip actions and suggestion actions. |
+| Clip strip | One 40 pt row above the timeline | Thumbnail, number, edited duration and Pending, Kept, Exported or Not holding together state. A listen-through verdict that reports a problem takes precedence over the normal state. If the check was skipped or an edit clears the verdict, the normal state shows. The strip announces its state to screen readers. The strip and its menus retain the outline, clip actions and suggestion actions. |
 | Timeline | Resizable and collapsible | Scrubbing, playback and edits stay scoped to the same selection as the Stage and clip strip. |
 
 In short windows the Stage keeps at least 160 logical pixels for the active panel body, below the project notice, heading and tabs. On Windows at 1024×768, the visible viewer keeps its 120-pixel minimum. At 760×600, the viewer can shrink below that minimum before the timeline gives up its reserved space. The timeline can shrink to its toolbar and one full lane with the overview and ruler (71 logical pixels of lane viewport at the default track size), plus the active edit bar if shown. Recording rows scroll with the lanes, including when the missing-media warning is open. In a scrolling timeline, Shift+wheel pans time.
@@ -2131,6 +2131,12 @@ A new project's card starts from the Settings default, or from Auto when there i
 
 ### 6.7 Make it postable
 
+The planning worker shows **Checking** while the connector reads the clip as a viewer will hear it: after cuts, in playback order, with the part boundaries marked. Find Clips suggestions get the same check. If a clip doesn’t hold together, the planner tries once to restore the missing setup or smooth the transition, then checks it again. A clip that still fails stays in the list. Find Clips keeps the original suggestion if the repair duplicates another suggestion or breaks the preset’s overlap rule.
+
+Existing clip rows show **Holds together**, **Doesn’t hold together** with a short reason, or **Not checked**. If the check times out or cannot return a valid result, the row says **Check unavailable**. The check is not a priced action: it and the repair are skipped on connectors that charge per request, and the row says **Not checked: the connector is billed per request**. Neither skipped outcome starts a repair. The project saves the outcome; older projects still open without it. Editing the heard wording, including applying a voiced rewrite, clears the verdict without sending another check. When Claude mode maps draft clips onto the confirmed transcript, it only keeps a draft verdict for identical heard wording and part boundaries.
+
+Rerunning Make it postable checks existing voiced rewrites in place of their source words. When confirmed wording differs from the draft, Find Clips checks it and can try one repair using the confirmed transcript and the selected preset. This work uses the time left in the original 60-second Find Clips check budget.
+
 User, 2026-11-04: "still too hard. too many click to actually use it. claude code should make the best decisions. in extra high effort level." The approved mockups "One-click postable clips" (parts 1–3 and 5) and "Fewer moves, music and captions" (part A) set the target: **four moves from drop to post** (drop, click a clip, ✦ Make it postable, Export). Questions never block; the review says "Claude chose X · Change". The planner is ai.md §16.
 
 **Before the click.**
@@ -2567,7 +2573,11 @@ Recording (M2) adds **Record…** (`⌥⌘N` / `Ctrl+Shift+N`) next to Import Vi
 
 ### 7.1 Inline Transcribe and the untranscribed state
 
-If the transcript is too thin, Find Clips and Claude mode offer **Transcribe again…** inline instead of sending a request.
+If the transcript is too thin, Find Clips and Claude mode offer **Transcribe again…** inline instead of sending a request. When the transcript has `[unclear n.n s]` markers, **Transcribe these spots again** is the preferred action beside it. The same action in a marker’s word menu retries just that marker.
+
+The retry uses the project’s transcription engine and processes only the chosen stretches in their own recordings, with up to 0.15 seconds of surrounding audio on each side. The action says **Free on this Mac** or **Free on this PC** for a local engine. On Mac, **Upload and Transcribe with ElevenLabs · {price}** shows the estimated price for those excerpts inline. Selecting that action approves the upload and charge without another prompt. On Windows, the ElevenLabs retry shows the estimated price and asks before uploading. A project that used Apple Speech on Windows shows a disabled retry and explains why. Choose **Whisper · Free on this PC** or **ElevenLabs** at the displayed price; no audio is uploaded until the paid retry is confirmed.
+
+Each recovered word belongs to one marker, based on where the word’s midpoint falls. Overlapping markers are resolved together so recovered words stay in source-time order without moving either marker’s start or end. An empty recovery leaves the marker in place. Other words keep their IDs, timings and corrections. Clip and story part boundaries, cut ranges, and pause decisions stay in place, including after reopening the project. A cut marker stays cut across gaps between its recovered words. If a marker’s timing, neighbours, cut state, or cut edge changes during recognition, or the marker is corrected, the retry leaves that marker alone and says its results weren’t applied. Unchanged markers still receive their results. Undo restores all the markers changed by one retry.
 
 Opening a video makes it playable at once. On Mac v2, Transcribe is part of the transcript buffer (v5 f20–f21/f25), with no sheet, fill, ring or radius. Its text starts on the transcript's x 80 text column; glyphs sit in the gutter. The block pushes existing words down for Transcribe Again. Windows retains its current import dialog until this flow is ported.
 

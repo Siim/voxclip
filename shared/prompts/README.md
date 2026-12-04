@@ -20,6 +20,8 @@ The macOS and Windows apps send the same prompts to every LLM connector. The pro
 
 `clip-autopilot.json` includes directional zooms. The canonical reader accepts legacy entries without `direction`; strict output modes require it.
 
+`clip-listen-through.json` (`promptVersion` 1) defines the shared `clip_listen_through` reply. An empty `problems` array means the clip holds together; each problem names its kind and gives a short reason. On a failure, send `repairInstruction` once with the original planner schema, the heard parts, and the reason. `repairContextWords` bounds the nearby source context for the repair. Check the revised clip once and keep it even if the second verdict lists a problem.
+
 | File | Feature | Milestone |
 | --- | --- | --- |
 | `clip-finder.json` | AI clip finding (`promptVersion` 5): numbered sentence lines, ordered `parts` (`start_line`, `end_line`), and `not_in_take`. V5 permits ordered parts whenever the beats are spread out. Best versions (`bestTakes`) sends labelled recordings and beats and accepts a checked `take_reason` per part. Custom and Best versions allow up to eight parts; other presets allow one and all existing presets retain their v3 request bytes (ai.md §11). | Mac and Windows Core |

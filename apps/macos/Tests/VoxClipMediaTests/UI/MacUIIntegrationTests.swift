@@ -68,26 +68,34 @@ extension HeavyMediaTests {
         let fitScenarios = ["S-viral-fit", "S-make-it-long", "S-seam-cut", "S-render-recipe", "S-duration-short", "S-duration-claude"]
         // The realistic pass only: ✦ Ask Claude on a selection (DebugRewriteSmokeAskClaude.swift) makes no takes, and
         // S-clip-controls exports a clip at 1.25× with the Muted look and checks its length and caption alignment.
-        // S-claude-does-it-all drops a video and waits, then Export all (DebugRewriteSmokeClaudeMode.swift); it makes no takes.
-        // S-claude-check-pending drops one before Claude Code's status check has run, and waits for it with no click.
-        let realisticOnly = lengths == "exact" ? [] : ["S-ask-bleep-blur", "S-ask-overlay", "S-clip-controls", "S-claude-does-it-all", "S-claude-check-pending"]
+        let realisticOnly = lengths == "exact" ? [] : ["S-ask-bleep-blur", "S-ask-overlay", "S-clip-controls"]
         // Talk back to Claude in the transcript (DebugRewriteSmokeThread.swift): a reply, the arrows and "That's it, keep it"
         // to Use; "3 more versions" and Undo; "My own words", kept, to Use. Both passes.
         let thread = ["S-thread", "S-thread-more", "S-thread-own"]
         var names: [String] = (1...15).map { (index: Int) -> String in "S\(index)" }
         for group in [own, guardScenarios, fitScenarios, makeIt, thread, realisticOnly] { names += group }
-        let directory = try UIProcessHarness.run(mode: "-rewriteSmoke", name: "rewrite-smoke-\(lengths)",
-            arguments: ["-rewriteSmokeLengths", lengths, "-rewriteSmokeOnly", names.joined(separator: ",")],
-            acceptNonzeroWithReport: "results.json", deadline: lengths == "realistic" ? 480 : 300)
-        defer { UIProcessHarness.cleanTemporary(directory) }
-        let report = try JSONDecoder().decode([UIProcessHarness.Result].self, from: Data(contentsOf: directory.appendingPathComponent("results.json")))
-        var scenarios = Set<String>()
-        for result in report { if let first = result.name.split(separator: " ").first { scenarios.insert(String(first)) } }
         var numbered: [String] = (1...12).map { (index: Int) -> String in "S\(index)" }
         numbered += ["S14", "S15"]
         var exactNames: [String] = []
         for group in [numbered, own, guardScenarios, fitScenarios, makeIt, thread] { for name in group { exactNames.append(name + "-exact") } }
         let expected: [String] = lengths == "exact" ? exactNames : names
+        try checkRewriteSmoke(name: "rewrite-smoke-\(lengths)", lengths: lengths, names: names,
+                              expected: expected, deadline: lengths == "realistic" ? 480 : 300)
+    }
+
+    @Test("Claude mode listens through each planned clip in the Rewrite smoke")
+    func claudeModeListenThroughSmoke() throws {
+        let names = ["S-claude-does-it-all", "S-claude-check-pending"]
+        try checkRewriteSmoke(name: "rewrite-smoke-claude-mode", lengths: "realistic", names: names, expected: names, deadline: 180)
+    }
+
+    private func checkRewriteSmoke(name: String, lengths: String, names: [String], expected: [String], deadline: TimeInterval) throws {
+        let directory = try UIProcessHarness.run(mode: "-rewriteSmoke", name: name,
+            arguments: ["-rewriteSmokeLengths", lengths, "-rewriteSmokeOnly", names.joined(separator: ",")],
+            acceptNonzeroWithReport: "results.json", deadline: deadline)
+        defer { UIProcessHarness.cleanTemporary(directory) }
+        let report = try JSONDecoder().decode([UIProcessHarness.Result].self, from: Data(contentsOf: directory.appendingPathComponent("results.json")))
+        let scenarios = Set(report.compactMap { $0.name.split(separator: " ").first.map(String.init) })
         #expect(scenarios == Set(expected))
         for result in report { #expect(result.passed, Comment(rawValue: result.name)) }
     }

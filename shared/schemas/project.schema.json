@@ -1472,6 +1472,42 @@
         }
       }
     },
+    "clipListenThroughVerdict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "holdsTogether"
+      ],
+      "if": {
+        "required": [
+          "notChecked"
+        ]
+      },
+      "then": {
+        "properties": {
+          "holdsTogether": {
+            "const": false
+          },
+          "reason": false
+        }
+      },
+      "properties": {
+        "holdsTogether": {
+          "type": "boolean"
+        },
+        "notChecked": {
+          "enum": [
+            "unavailable",
+            "metered"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 486
+        }
+      }
+    },
     "clipRange": {
       "description": "A clip in the range layer. For a story the inclusive outer word range is the source hull of its parts.",
       "type": "object",
@@ -1532,6 +1568,9 @@
         "selected": {
           "type": "boolean",
           "description": "The checkbox in the Clips list; \"Export N clips\" exports the selected clips. New clips (manual and AI) start selected."
+        },
+        "listenThrough": {
+          "$ref": "#/$defs/clipListenThroughVerdict"
         },
         "leadInSeconds": {
           "type": "number",
@@ -1916,6 +1955,9 @@
           "items": {
             "$ref": "#/$defs/clipWordRange"
           }
+        },
+        "listenThrough": {
+          "$ref": "#/$defs/clipListenThroughVerdict"
         },
         "notInTake": {
           "type": "string",
