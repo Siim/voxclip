@@ -2155,6 +2155,8 @@ The planning worker shows **Checking** while the connector reads the clip as a v
 
 Existing clip rows show **Holds together**, **Doesn’t hold together** with a short reason, or **Not checked**. If the check times out or cannot return a valid result, the row says **Check unavailable**. The check is not a priced action: it and the repair are skipped on connectors that charge per request, and the row says **Not checked: the connector is billed per request**. Neither skipped outcome starts a repair. The project saves the outcome; older projects still open without it. Editing the heard wording, including applying a voiced rewrite, clears the verdict without sending another check. When Claude mode maps draft clips onto the confirmed transcript, it only keeps a draft verdict for identical heard wording and part boundaries.
 
+Rerunning Make it postable checks existing voiced rewrites in place of their source words. When confirmed wording differs from the draft, Find Clips checks it and can try one repair using the confirmed transcript and the selected preset. This work uses the time left in the original 60-second Find Clips check budget.
+
 User, 2026-11-04: "still too hard. too many click to actually use it. claude code should make the best decisions. in extra high effort level." The approved mockups "One-click postable clips" (parts 1–3 and 5) and "Fewer moves, music and captions" (part A) set the target: **four moves from drop to post** (drop, click a clip, ✦ Make it postable, Export). Questions never block; the review says "Claude chose X · Change". The planner is ai.md §16.
 
 **Before the click.**

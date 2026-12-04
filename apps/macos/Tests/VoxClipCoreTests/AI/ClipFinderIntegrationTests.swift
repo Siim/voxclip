@@ -76,15 +76,51 @@ private actor AIIntegrationConnector: LLMConnector, LLMTokenCounting {
     try #require(!result.clips.isEmpty)
     result.clips[0].listenThrough = nil
     try await Task.sleep(for: .milliseconds(150))
-    let remapped = try await finder.checkRemapped(result, transcript: request.transcript, cuts: [], corrections: ["w0": "Confirmed"],
+    var confirmed = request
+    confirmed.corrections = ["w0": "Confirmed"]
+    let remapped = try await finder.checkRemapped(result, request: confirmed,
         connector: connector, model: "qwen", allowed: true, deadline: batch.deadline)
     #expect(remapped.clips[0].listenThrough?.holdsTogether == true)
-    let expired = try await finder.checkRemapped(result, transcript: request.transcript, cuts: [], corrections: ["w0": "Confirmed"],
+    let expired = try await finder.checkRemapped(result, request: confirmed,
         connector: connector, model: "qwen", allowed: true, deadline: ContinuousClock.now)
     #expect(expired.clips[0].listenThrough?.notChecked == .unavailable)
     let checks = await connector.requests.filter { $0.schemaName == "clip_listen_through" }
     try #require(checks.count == 2)
     #expect(checks[1].timeout < checks[0].timeout - .milliseconds(100))
+}
+
+@Test(arguments: [true, false])
+func aiFinderRepairsConfirmedRemappedWordingOnce(repaired: Bool) async throws {
+    let (finder, _) = try aiIntegrationSetup()
+    let draft = try aiIntegrationRequest(count: 105, preset: .topics)
+    let connector = AIIntegrationConnector(id: .ollama)
+    await connector.setResponse { request in
+        if request.schemaName == "clip_listen_through" {
+            let failed = request.instruction.contains("Confirmed wording") && (!repaired || !request.instruction.hasPrefix("Part 1: w0 "))
+            return .object(["problems": .array(failed ? [.object(["kind": .string("missing_setup"), "reason": .string("Introduce the lantern.")])] : [])])
+        }
+        if request.instruction.contains("Introduce the lantern.") { return aiIntegrationReply(start: 1, end: 4, title: "Repaired") }
+        return aiIntegrationReply(start: 2, end: 4, title: "Draft")
+    }
+    let batch = try await finder.findWithListenThroughDeadline(draft, connector: connector, model: "qwen")
+    var remapped = batch.result
+    try #require(remapped.clips.count == 1)
+    try #require(remapped.clips[0].listenThrough?.holdsTogether == true)
+    remapped.clips[0].listenThrough = nil
+    var confirmed = draft
+    confirmed.transcript.words[15].text = "Confirmed wording"
+    let result = try await finder.checkRemapped(remapped, request: confirmed, connector: connector,
+        model: "qwen", allowed: true, deadline: batch.deadline)
+    #expect(result.clips.first?.title == "Repaired")
+    #expect(result.clips.first?.startWordId == "w0")
+    #expect(result.clips.first?.listenThrough?.holdsTogether == repaired)
+    #expect(result.clips.first?.listenThrough?.reason == (repaired ? nil : "Introduce the lantern."))
+    let calls = await connector.requests
+    #expect(calls.count == 5)
+    let repair = try #require(calls.first { $0.instruction.contains("Introduce the lantern.") })
+    #expect(repair.cachedBlock?.contains("Confirmed wording") == true)
+    #expect(repair.instruction.contains(draft.preset.instruction))
+    #expect(repair.timeout <= calls[2].timeout)
 }
 
 private func aiIntegrationSetup() throws -> (ClipFinder, ClipRequestBuilder) {

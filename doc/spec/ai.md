@@ -1946,6 +1946,8 @@ If Stop or a planner abort interrupts assembly, only Ready clips that still exis
 
 After validation, Claude mode, Make it postable, and Find Clips send the corrected, uncut words in playback order, labelling each part. They send automatic checks and repairs only through the existing connector if its billing status shows that sending costs nothing extra. For a metered connection, the clip is not checked. An empty `problems` array passes only if validation discarded nothing; refused, malformed, timed-out, and failed checks are unavailable. A check gets at most 60 seconds. Find Clips shares that budget across suggestions and checks originals before attempting repairs, so stalled requests cannot add a timeout for each clip.
 
+Make it postable substitutes enabled voiced wording for the source words it replaces. In Mac Claude mode, changed wording after the draft remap uses the same Find Clips deadline and one-repair path, with the confirmed transcript and the original preset.
+
 A coherence failure supplies feedback and nearby source words for one repair, followed by one recheck. An autopilot repair declares a shape (`stretch`, `story`, or `showreel`) and uses the ordinary shape rules. Find Clips rejects repairs that conflict with another suggestion. If the repair or recheck cannot finish, keep the original with its reason; if the revised clip still fails, keep it with the new reason. The `listenThrough` outcome is optional on suggestions and clip ranges for older files; an unchecked outcome can carry `notChecked: unavailable` or `notChecked: metered`. Changes to the heard text invalidate the saved verdict. Claude mode checks changed draft clips again on their confirmed transcript before showing them.
 
 ### 16.7 Price

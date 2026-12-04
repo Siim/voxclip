@@ -2465,7 +2465,9 @@ extension EditorModel {
                             claudeMode.clock?.begin(.find)
                             result = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts, preset: preset, instruction: instructions), connector: connector, model: selectedModel, deadline: found.deadline).result
                         } else {
-                            result = try await finder.checkRemapped(result, transcript: confirmed, cuts: confirmedCuts, corrections: corrections,
+                            let confirmedRequest = ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts,
+                                preset: preset, instruction: instructions, snap: false)
+                            result = try await finder.checkRemapped(result, request: confirmedRequest,
                                 connector: connector, model: selectedModel, allowed: canSearchClaudeDraft(provider), deadline: found.deadline)
                         }
                         guard project.transcript == confirmed, project.edits.corrections == corrections,

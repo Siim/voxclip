@@ -39,6 +39,13 @@ struct ClipFinderRunSummary: Sendable, Equatable {
 }
 
 extension ClipFinder {
+    private struct RepairPlanning {
+        let builder: ClipRequestBuilder
+        let words: [ClipWord]
+        let lines: [TranscriptLine]
+        let windows: [ClipWindow]
+    }
+
     func loadPrompt() throws -> ClipPromptDocument {
         do { return try ClipPromptDocument(data: Data(contentsOf: shared.root.appendingPathComponent("prompts/clip-finder.json"))) }
         catch { throw VoxClipError.sharedResourcesMissing }
@@ -56,17 +63,42 @@ extension ClipFinder {
             excluded: { cuts.contains(transcript.words[$0].id) }, text: { corrections[transcript.words[$0].id] ?? transcript.words[$0].text })
     }
 
-    package func checkRemapped(_ input: ProjectAIResult, transcript: Transcript, cuts: Set<String>, corrections: [String: String],
+    package func checkRemapped(_ input: ProjectAIResult, request: ClipFinderRequest,
                                connector: any LLMConnector, model: String, allowed: Bool, deadline: ContinuousClock.Instant) async throws -> ProjectAIResult {
+        guard input.clips.contains(where: { $0.listenThrough == nil }) else { return input }
         var result = input
-        let check = allowed ? ClipListenThrough.load(shared) : nil
         for index in result.clips.indices where result.clips[index].listenThrough == nil {
-            guard let check, let playback = Self.playback(of: result.clips[index], in: transcript, cuts: cuts, corrections: corrections) else {
-                result.clips[index].listenThrough = .init(notChecked: .unavailable)
-                continue
+            result.clips[index].listenThrough = .init(notChecked: .unavailable)
+        }
+        guard allowed, let check = ClipListenThrough.load(shared) else { return result }
+        let words = request.transcript.words
+        let entries = input.clips.enumerated().compactMap { index, clip -> (index: Int, suggestion: ClipSuggestion)? in
+            let ranges = clip.parts ?? [.init(startWordId: clip.startWordId, endWordId: clip.endWordId)]
+            guard let parts = StoryClips.indices(ranges.map { ($0.startWordId, $0.endWordId) }, words: words),
+                  let start = parts.map(\.lowerBound).min(), let end = parts.map(\.upperBound).max() else { return nil }
+            return (index, ClipSuggestion(title: clip.title, reason: clip.reason, score: clip.score, startWord: start, endWord: end,
+                parts: clip.parts == nil ? nil : parts, notInTake: clip.notInTake, takeReasons: clip.parts?.map(\.takeReason)))
+        }
+        var suggestions = entries.map(\.suggestion)
+        var verdicts = entries.map { input.clips[$0.index].listenThrough }
+        try await checkAndRepair(&suggestions, verdicts: &verdicts, request: request, connector: connector, model: model, check: check, deadline: deadline) {
+            let catalog = try LLMCatalog(shared: shared)
+            let builder = ClipRequestBuilder(prompt: try loadPrompt(), policy: catalog.document[ai: "policy"])
+            let words = builder.clipWords(request.transcript, corrections: request.corrections)
+            let context = try catalog.resolvedContextTokens(for: connector.id, model: model)
+            let cap = catalog.connector(connector.id)[ai: "maxOutputTokensCap"].aiInt
+            let windows = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: context,
+                maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings)
+            return RepairPlanning(builder: builder, words: words, lines: try formatTranscript(words).lines, windows: windows)
+        }
+        for (position, entry) in entries.enumerated() {
+            if suggestions[position] != entry.suggestion {
+                var suggestion = suggestions[position]
+                if suggestion.title.isEmpty { suggestion.title = entry.suggestion.title }
+                result.clips[entry.index] = Self.projectClip(suggestion, words: words, verdict: verdicts[position])
+            } else if let verdict = verdicts[position] {
+                result.clips[entry.index].listenThrough = verdict
             }
-            result.clips[index].listenThrough = try await check.check(playback, feature: .clipFinder, runner: runner,
-                connector: connector, model: model, timeout: ContinuousClock.now.duration(to: deadline), language: transcript.language)
         }
         return result
     }
@@ -149,50 +181,12 @@ extension ClipFinder {
                 options: validation, corrections: request.corrections, recordings: request.recordings)
         }
         var suggestions = try validated(candidates)
-        var verdicts = [ClipListenThroughVerdict?](repeating: .init(notChecked: .unavailable), count: suggestions.count)
+        var verdicts = [ClipListenThroughVerdict?](repeating: nil, count: suggestions.count)
         let check = ClipListenThrough.load(shared)
         let deadline = deadline ?? ContinuousClock.now.advanced(by: check?.timeLimit ?? .zero)
         if let check {
-            func remaining() -> Duration { ContinuousClock.now.duration(to: deadline) }
-            func heard(_ clip: ClipSuggestion) -> [String] {
-                ClipListenThrough.heardParts(clip.playParts, words: request.transcript.words,
-                    excluded: { request.cutWordIds.contains(request.transcript.words[$0].id) },
-                    text: { request.corrections[request.transcript.words[$0].id] ?? request.transcript.words[$0].text })
-            }
-            func verdict(_ parts: [String]) async throws -> ClipListenThroughVerdict? {
-                try await check.check(parts, feature: .clipFinder, runner: runner, connector: connector,
-                                      model: model, timeout: remaining(), language: request.transcript.language)
-            }
-            for position in suggestions.indices {
-                verdicts[position] = try await verdict(heard(suggestions[position]))
-            }
-            for (position, clip) in suggestions.enumerated() {
-                let playback = heard(clip)
-                let start = clip.playParts.map(\.lowerBound).min() ?? clip.startWord
-                let end = clip.playParts.map(\.upperBound).max() ?? clip.endWord
-                guard remaining() > .zero, let failure = verdicts[position], failure.hasProblems, await ClipListenThrough.skipped(on: connector) == nil,
-                      let windowIndex = windows.firstIndex(where: { window in
-                          (window.lines.first?.firstIndex ?? Int.max) <= start && end <= (window.lines.last?.lastIndex ?? -1)
-                      }) else { continue }
-                do {
-                    var repair = builder.request(words: words, window: windows[windowIndex], preset: request.preset,
-                        instruction: request.instruction, windowIndex: windowIndex, windowCount: windows.count,
-                        lastTopicEnd: nil, timeout: remaining(), language: request.transcript.language, recordings: request.recordings)
-                    repair.instruction += try check.feedback(heard: playback, verdict: failure)
-                    let reply = try await ClipListenThrough.send(repair, runner: runner, connector: connector, model: model)
-                    let items = try JSONDecoder().decode([ClipLineCandidate].self, from: reply.object[ai: "clips"].aiEncoded())
-                    guard items.count == 1, var revised = try validated(items.map { $0.candidate(lines: lines.lines) }).first,
-                          revised.playParts.allSatisfy({ $0.lowerBound >= start - check.repairContextWords && $0.upperBound <= end + check.repairContextWords }),
-                          !suggestions.indices.contains(where: { $0 != position && clipsConflict(revised, suggestions[$0], preset: request.preset, options: validation) }),
-                          let checked = try await verdict(heard(revised)), checked.notChecked == nil else { continue }
-                    revised.score = clip.score
-                    suggestions[position] = revised
-                    verdicts[position] = checked
-                } catch LLMError.cancelled {
-                    throw LLMError.cancelled
-                } catch {
-                    try Task.checkCancellation()
-                }
+            try await checkAndRepair(&suggestions, verdicts: &verdicts, request: request, connector: connector, model: model, check: check, deadline: deadline) {
+                RepairPlanning(builder: builder, words: words, lines: lines.lines, windows: windows)
             }
         }
         for position in suggestions.indices where suggestions[position].title.isEmpty {
@@ -210,16 +204,67 @@ extension ClipFinder {
                                     model: resultModel, preset: request.preset.id,
                                     instructions: instructions.isEmpty ? nil : instructions, language: request.transcript.language,
                                     inputSha256: AIHash.sha256(block), clips: suggestions.enumerated().map { position, clip in
-            ProjectAIClip(title: clip.title, reason: clip.reason, score: clip.score,
-                          startWordId: request.transcript.words[clip.startWord].id,
-                          endWordId: request.transcript.words[clip.endWord].id,
-                          parts: clip.parts?.enumerated().map { index, range in
-                              ClipWordRange(startWordId: request.transcript.words[range.lowerBound].id, endWordId: request.transcript.words[range.upperBound].id, takeReason: clip.takeReasons?[index])
-                          },
-                          notInTake: clip.notInTake, listenThrough: verdicts[position])
+            Self.projectClip(clip, words: request.transcript.words, verdict: verdicts[position])
         })
         lastRun = ClipFinderRunSummary(model: result.model, usedFallback: fallback, droppedItems: dropped, inputSHA256: result.inputSha256, windowCount: windows.count)
         return (result, deadline)
+    }
+
+    private static func projectClip(_ clip: ClipSuggestion, words: [TimedWord], verdict: ClipListenThroughVerdict?) -> ProjectAIClip {
+        ProjectAIClip(title: clip.title, reason: clip.reason, score: clip.score, startWordId: words[clip.startWord].id, endWordId: words[clip.endWord].id,
+            parts: clip.parts?.enumerated().map { index, range in
+                ClipWordRange(startWordId: words[range.lowerBound].id, endWordId: words[range.upperBound].id, takeReason: clip.takeReasons?[index])
+            }, notInTake: clip.notInTake, listenThrough: verdict ?? .init(notChecked: .unavailable))
+    }
+
+    private func checkAndRepair(_ suggestions: inout [ClipSuggestion], verdicts: inout [ClipListenThroughVerdict?], request: ClipFinderRequest,
+                                connector: any LLMConnector, model: String, check: ClipListenThrough, deadline: ContinuousClock.Instant,
+                                prepareRepair: () throws -> RepairPlanning) async throws {
+        func remaining() -> Duration { ContinuousClock.now.duration(to: deadline) }
+        func heard(_ clip: ClipSuggestion) -> [String] {
+            let words = request.transcript.words
+            return ClipListenThrough.heardParts(clip.playParts, words: words, excluded: { request.cutWordIds.contains(words[$0].id) },
+                text: { request.corrections[words[$0].id] ?? words[$0].text })
+        }
+        func verdict(_ parts: [String]) async throws -> ClipListenThroughVerdict? {
+            try await check.check(parts, feature: .clipFinder, runner: runner, connector: connector,
+                model: model, timeout: remaining(), language: request.transcript.language)
+        }
+        let unchecked = verdicts.indices.filter { verdicts[$0] == nil }
+        for position in unchecked { verdicts[position] = try await verdict(heard(suggestions[position])) }
+        var planning: RepairPlanning?
+        for position in unchecked {
+            let clip = suggestions[position]
+            let start = clip.playParts.map(\.lowerBound).min() ?? clip.startWord
+            let end = clip.playParts.map(\.upperBound).max() ?? clip.endWord
+            guard remaining() > .zero, let failure = verdicts[position], failure.hasProblems, await ClipListenThrough.skipped(on: connector) == nil else { continue }
+            do {
+                if planning == nil { planning = try prepareRepair() }
+                guard let planning, let windowIndex = planning.windows.firstIndex(where: { window in
+                    (window.lines.first?.firstIndex ?? Int.max) <= start && end <= (window.lines.last?.lastIndex ?? -1)
+                }), remaining() > .zero else { continue }
+                var repair = planning.builder.request(words: planning.words, window: planning.windows[windowIndex], preset: request.preset,
+                    instruction: request.instruction, windowIndex: windowIndex, windowCount: planning.windows.count,
+                    timeout: remaining(), language: request.transcript.language, recordings: request.recordings)
+                repair.instruction += try check.feedback(heard: heard(clip), verdict: failure)
+                let reply = try await ClipListenThrough.send(repair, runner: runner, connector: connector, model: model)
+                let items = try JSONDecoder().decode([ClipLineCandidate].self, from: reply.object[ai: "clips"].aiEncoded())
+                let validation = FinalizeClipsOptions(snap: request.snap, cutWordIds: request.cutWordIds, windowCount: planning.windows.count,
+                    limits: planning.builder.prompt.document[ai: "limits"])
+                guard items.count == 1, var revised = try finalizeClips(items.map { $0.candidate(lines: planning.lines) }, words: request.transcript.words,
+                    preset: request.preset, lines: planning.lines, options: validation, corrections: request.corrections, recordings: request.recordings).first,
+                    revised.playParts.allSatisfy({ $0.lowerBound >= start - check.repairContextWords && $0.upperBound <= end + check.repairContextWords }),
+                    !suggestions.indices.contains(where: { $0 != position && clipsConflict(revised, suggestions[$0], preset: request.preset, options: validation) }),
+                    let checked = try await verdict(heard(revised)), checked.notChecked == nil else { continue }
+                revised.score = clip.score
+                suggestions[position] = revised
+                verdicts[position] = checked
+            } catch LLMError.cancelled {
+                throw LLMError.cancelled
+            } catch {
+                try Task.checkCancellation()
+            }
+        }
     }
 
     package static func checkGates(_ request: ClipFinderRequest, builder: ClipRequestBuilder) throws {
