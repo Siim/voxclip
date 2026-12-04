@@ -9,8 +9,8 @@ import VoxClipCore
     @State private var status: ConnectorStatus?
 
     private var canRun: Bool {
-        !model.words.isEmpty && model.findConnector != nil && !model.finding && !model.hasThinTranscript
-            && !(model.preset == .custom && model.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        !model.words.isEmpty && model.findConnector != nil && !model.finding
+            && (model.hasPendingThinFind || model.preset != .custom || !model.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     var body: some View {
@@ -47,7 +47,7 @@ import VoxClipCore
             }
             TextField(model.preset == .custom ? "Describe the clips you want" : "Anything specific? (optional)", text: $model.instruction, axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(2...4)
-                .onSubmit(run)
+                .onSubmit { run() }
                 .onChange(of: model.instruction) { _, value in if value.count > 500 { model.instruction = String(value.prefix(500)) } }
             Text(Self.footnote(connector, serverHost: connector.flatMap { model.app.localServerHost($0) }))
                 .font(.caption).foregroundStyle(DesignValues.color("text.secondary"))
@@ -59,10 +59,11 @@ import VoxClipCore
                     model.showFindClips = false
                     model.openRetranscription()
                 }
+                Button("Continue anyway") { run(allowThinTranscript: true) }.disabled(!canRun)
             }
             HStack {
                 Spacer()
-                Button("Find Clips", action: run).keyboardShortcut(.defaultAction).disabled(!canRun).accessibilityIdentifier("findClipsAction")
+                Button("Find Clips") { run() }.keyboardShortcut(.defaultAction).disabled(!canRun || model.hasThinTranscript).accessibilityIdentifier("findClipsAction")
             }
         }
         .padding(16)
@@ -70,17 +71,20 @@ import VoxClipCore
         .task(id: "\(model.app.string("llm.connector")):\(model.app.connectorReadinessRevision)") {
             status = nil
             let id = model.app.string("llm.connector"), revision = model.app.connectorReadinessRevision
-            guard !model.hasThinTranscript, let provider = model.findConnector else { return }
+            guard let provider = model.findConnector else { return }
             let found = await model.app.connectorStatus(provider)
             guard !Task.isCancelled, revision == model.app.connectorReadinessRevision, id == model.app.string("llm.connector") else { return }
             status = found
         }
     }
 
-    private func run() {
-        guard canRun else { return }
-        model.showFindClips = false
-        model.findClips()
+    private func run(allowThinTranscript: Bool = false) {
+        guard canRun, allowThinTranscript || !model.hasThinTranscript else { return }
+        if allowThinTranscript { model.continueFindClipsDespiteThinTranscript() }
+        else {
+            model.showFindClips = false
+            model.findClips()
+        }
     }
 
     /// The connector line's status (design §6.2).

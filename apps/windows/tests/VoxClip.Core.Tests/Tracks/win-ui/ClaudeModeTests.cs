@@ -130,6 +130,27 @@ public sealed class ClaudeModeTests
     }
 
     [Fact]
+    public async Task ThinTranscriptWarnsAndContinuationFindsClipsOnce()
+    {
+        var (editor, claude, _) = Video(new Claude { Scores = [] });
+        var transcript = editor.Project.Transcript!;
+        editor.SetTranscript(transcript with { Words = [
+            editor.Words[0],
+            editor.Words[1] with { Kind = WordKind.UnlabeledSpeech, Start = 1.4, End = 12 },
+            editor.Words[2] with { Start = 12, End = 12.4 }
+        ] });
+        await editor.ClaudeModeContinueAsync();
+        Assert.IsType<ClaudeModeBlocker.ThinTranscript>(editor.ClaudeMode.Blocker);
+        Assert.Equal(0, claude.Finds);
+
+        await editor.ContinueClaudeModeDespiteThinTranscriptAsync();
+        await editor.ContinueClaudeModeDespiteThinTranscriptAsync();
+        Assert.Equal(1, claude.Finds);
+        claude.Gate.SetResult();
+        await editor.ClaudeMode.WaitAsync();
+    }
+
+    [Fact]
     public async Task CardAAsksOnceAndTheChoicePersists()
     {
         var (editor, claude, _) = Video(new Claude { Settings = new() });
@@ -511,7 +532,7 @@ public sealed class ClaudeModeTests
         }
 
         Assert.Contains("find.Click += (_, _) => _ = Start();", find);
-        Assert.Contains("if (storyCount is null && preset.SelectedIndex == 4 && string.IsNullOrWhiteSpace(instructions.Text))", find);
+        Assert.Contains("if (preset.SelectedIndex == (int)ClipPreset.Custom && string.IsNullOrWhiteSpace(instructions.Text))", find);
         Assert.Contains("Problem(\"Describe the clips you want.\");", find);
         await Find(useStory: false);
         Assert.Equal("Describe the clips you want.", problem);

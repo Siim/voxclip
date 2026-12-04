@@ -97,6 +97,7 @@ public sealed class ClaudeModeState
     internal int FindRevision { get; set; }
     internal int FindRetries { get; set; }
     internal bool FindPending { get; set; }
+    internal Core.Domain.Transcript.Transcript? ApprovedThinTranscript { get; set; }
     public ClaudeModeServices? Services { get; set; }
     /// <summary>The run, from the start to the last clip.</summary>
     internal Task? Task { get; set; }

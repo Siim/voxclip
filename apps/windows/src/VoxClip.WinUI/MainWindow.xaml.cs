@@ -842,6 +842,11 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         else App.OpenSettings("Providers & Keys");
     }
     private void CalloutTipActionClicked(TeachingTip sender, object args) => CalloutActionClicked(sender, new RoutedEventArgs());
+
+    private async void ContinueFindClicked(object sender, RoutedEventArgs args)
+    {
+        if (editor is { } current) await current.FindClips.ContinueDespiteThinTranscriptAsync();
+    }
     /// <summary>The none-found row's Find clips… opens the flyout at itself.</summary>
     private void FindClipsAgainClicked(object sender, RoutedEventArgs args) { if (RowEdits(SidebarKind.NoneFound)) editor?.ShowFindClips(sender as FrameworkElement); }
     /// <summary>A Find clips callout must be seen (design §13): the pane opens and scrolls to it, and when Find clips was

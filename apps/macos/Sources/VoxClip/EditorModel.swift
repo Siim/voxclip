@@ -550,6 +550,7 @@ struct EditorRenderSnapshot {
     var preset = ClipPresetID.best
     var instruction = ""
     @ObservationIgnored private(set) var lastFindRequest: (preset: ClipPresetID, instruction: String, storyCount: Int?, postAfterFind: Bool)?
+    @ObservationIgnored private var pendingThinFind: (() -> Void)?
     var clipError: String?
     /// "Answered by {fallback} because {model} was busy." after a Find Clips run that
     /// used the fallback model (ai.md §4.3), shown under the Suggested header.
@@ -2249,11 +2250,13 @@ extension EditorModel {
     /// with no AI chosen; impl-plan item 17), or the sidebar's action.
     enum FindClipsAnchor { case clipBar, sidebar }
     var hasThinTranscript: Bool { TranscriptSpeechQuality.isThin(words) }
+    var hasPendingThinFind: Bool { pendingThinFind != nil }
     static let noClipsMatched = "No clips matched. Try another style or describe what you want."
     /// The chosen clip-finding connector, nil when none is set up.
     var findConnector: ProviderChoice? { app.providers.first { $0.id == app.string("llm.connector") } }
     func requestFindClips(from anchor: FindClipsAnchor) {
         guard capabilities.ai, !words.isEmpty else { return }
+        pendingThinFind = nil
         showAISetup = false
         findClipsAnchor = anchor
         showFindClips = true
@@ -2271,10 +2274,18 @@ extension EditorModel {
         showFindClips = false
         findClips(preset: .hooks, instruction: "")
     }
-    func retryFindClips(storyCount: Int? = nil) {
+    func continueFindClipsDespiteThinTranscript() {
+        guard showFindClips, hasThinTranscript else { return }
+        showFindClips = false
+        let resume = pendingThinFind
+        pendingThinFind = nil
+        if let resume { resume() } else { findClips(allowThinTranscript: true) }
+    }
+
+    func retryFindClips(storyCount: Int? = nil, allowThinTranscript: Bool = false) {
         findClips(preset: lastFindRequest?.preset, instruction: lastFindRequest?.instruction,
                   storyCount: storyCount ?? lastFindRequest?.storyCount,
-                  postAfterFind: storyCount == nil && lastFindRequest?.postAfterFind == true)
+                  postAfterFind: storyCount == nil && lastFindRequest?.postAfterFind == true, allowThinTranscript: allowThinTranscript)
     }
 
     struct ClaudeDraft {
@@ -2298,21 +2309,30 @@ extension EditorModel {
     /// Asks the chosen connector for clips with `preset` and `instruction`, the popover's when nil. They arrive as
     /// suggestions in one undo step.
     func findClips(preset requestedPreset: ClipPresetID? = nil, instruction requestedInstruction: String? = nil, draft: ClaudeDraft? = nil,
-                   storyCount: Int? = nil, postAfterFind: Bool = false) {
+                   storyCount: Int? = nil, postAfterFind: Bool = false, allowThinTranscript: Bool = false) {
         if sendConfirmation.isPresented {
             let pending = findTask, session = openRewrite
+            let approvedTranscript = allowThinTranscript ? project.transcript : nil
             sendConfirmation.cancel(); pending?.cancel(); closeRewrite(returnFocus: false)
             findTask = Task { [weak self] in
                 await pending?.value; await session?.waitForSend()
                 guard !Task.isCancelled else { return }
-                self?.findClips(preset: requestedPreset, instruction: requestedInstruction, storyCount: storyCount, postAfterFind: postAfterFind)
+                self?.findClips(preset: requestedPreset, instruction: requestedInstruction, storyCount: storyCount, postAfterFind: postAfterFind,
+                                allowThinTranscript: approvedTranscript != nil && self?.project.transcript == approvedTranscript)
             }
             return
         }
         let canStart = draft == nil ? capabilities.ai : capabilities.writable && capabilities.media && !llmRuns.isBusy
         guard canStart, let transcript = draft?.transcript ?? project.transcript else { return }
-        if TranscriptSpeechQuality.isThin(transcript.words) {
-            if draft == nil && !claudeModeWaitsForTranscript { requestFindClips(from: findClipsAnchor) }
+        if !allowThinTranscript && TranscriptSpeechQuality.isThin(transcript.words) {
+            if draft == nil && (!claudeModeWaitsForTranscript || storyCount == nil || postAfterFind) {
+                requestFindClips(from: findClipsAnchor)
+                pendingThinFind = { [weak self] in
+                    guard let self, project.transcript == transcript else { return }
+                    findClips(preset: requestedPreset, instruction: requestedInstruction, storyCount: storyCount,
+                              postAfterFind: postAfterFind, allowThinTranscript: true)
+                }
+            }
             return
         }
         guard let shared = app.shared, let provider = findConnector else { return }

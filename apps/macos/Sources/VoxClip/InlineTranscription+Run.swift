@@ -277,7 +277,7 @@ extension EditorModel {
     /// plan, a local server or Apple on-device. An API key's send still asks first, inline, when Find Clips is pressed.
     /// Returns whether Find Clips started.
     var canFindClipsIfFree: Bool {
-        guard capabilities.ai, project.ai.results.isEmpty, suggestedClips.isEmpty, !finding, !hasThinTranscript,
+        guard capabilities.ai, project.ai.results.isEmpty, suggestedClips.isEmpty, !finding, !hasThinTranscript || claudeModeAllowsThinTranscript,
               let connector = ConnectorID(rawValue: app.string("llm.connector")),
               app.providers.contains(where: { $0.id == connector.rawValue }),
               case .inline(let amount) = app.llmSendKind(connector), amount.isEmpty else { return false }
@@ -289,7 +289,8 @@ extension EditorModel {
         guard canFindClipsIfFree else { return false }
         let previous = findTask
         let storyCount = claudeModeWaitsForTranscript ? clipsAutopilot.count : nil
-        if retrying { retryFindClips(storyCount: storyCount) } else { findClips(storyCount: storyCount) }
+        if retrying { retryFindClips(storyCount: storyCount, allowThinTranscript: claudeModeAllowsThinTranscript) }
+        else { findClips(storyCount: storyCount, allowThinTranscript: claudeModeAllowsThinTranscript) }
         return findTask != previous
     }
     func replaceTranscript(_ transcript: Transcript, preserveFind: Bool = false) {

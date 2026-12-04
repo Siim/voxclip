@@ -39,6 +39,7 @@ internal sealed class FindClipsJob
     private FrameworkElement? anchor;
     private (int Count, FrameworkElement Target)? retryStoryPostable;
     private int? retryClaudeStory;
+    private Func<Task>? pendingThinFind;
 
     internal FindClipsJob(EditorViewModel model, CancellationToken ct)
     {
@@ -95,7 +96,6 @@ internal sealed class FindClipsJob
     {
         if (Running is not null || model.Busy || model.IsLeaving || !model.HasTranscript) return;
         anchor = target;
-        if (ShowThinTranscript()) return;
         if (claudeStory)
         {
             await StartStory(model.ClipsAutopilot.Count);
@@ -130,7 +130,7 @@ internal sealed class FindClipsJob
         if (bestVersions)
         {
             connector.Text = chosen.ShortName;
-            await FindAsync();
+            await Start();
             return;
         }
         instructions.Focus(FocusState.Programmatic);
@@ -152,11 +152,18 @@ internal sealed class FindClipsJob
         : retryClaudeStory is { } count ? StartStory(count) : Start();
     /// <summary>A find began: Claude mode goes on once this task has ended (design §6.7), never inside it.</summary>
     internal event EventHandler<Task>? Started;
-    private Task Start()
+    private Task Start(bool allowThinTranscript = false)
     {
         if (starting || Running is not null || model.Busy || model.IsLeaving || model.State is null) return Task.CompletedTask;
         if (model.ClaudeModeOn && model.ClaudeMode.Armed && preset.SelectedIndex <= (int)ClipPreset.Best)
-            return StartStory(model.ClipsAutopilot.Count);
+            return StartStory(model.ClipsAutopilot.Count, allowThinTranscript: allowThinTranscript);
+        if (preset.SelectedIndex == (int)ClipPreset.Custom && string.IsNullOrWhiteSpace(instructions.Text))
+        {
+            Problem("Describe the clips you want.");
+            instructions.Focus(FocusState.Programmatic);
+            return Task.CompletedTask;
+        }
+        if (!allowThinTranscript && ShowThinTranscript(() => Start(allowThinTranscript: true))) return Task.CompletedTask;
         FailureKind = null;
         NeedsApproval = false;
         var task = FindAsync();
@@ -165,11 +172,17 @@ internal sealed class FindClipsJob
     }
 
     private Task<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)> StartStory(
-        int count, FrameworkElement? postableAnchor = null)
+        int count, FrameworkElement? postableAnchor = null, bool allowThinTranscript = false)
     {
         (IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds) selection = ([], null);
         if (starting || Running is not null || model.Busy || model.IsLeaving || model.State is null)
             return Task.FromResult(selection);
+        if (postableAnchor is null)
+        {
+            if (!allowThinTranscript && !model.ClaudeModeAllowsThinTranscript &&
+                ShowThinTranscript(() => StartStory(count, allowThinTranscript: true))) return Task.FromResult(selection);
+            if (allowThinTranscript) model.AllowThinTranscriptForClaudeMode();
+        }
         retryStoryPostable = postableAnchor is null ? null : (count, postableAnchor);
         retryClaudeStory = postableAnchor is null ? count : null;
         if (postableAnchor is not null) anchor = postableAnchor;
@@ -193,8 +206,10 @@ internal sealed class FindClipsJob
         return true;
     }
 
-    private async Task RunStoryPostableAsync(int count, FrameworkElement target)
+    private async Task RunStoryPostableAsync(int count, FrameworkElement target, bool allowThinTranscript = false)
     {
+        anchor = target;
+        if (!allowThinTranscript && ShowThinTranscript(() => RunStoryPostableAsync(count, target, allowThinTranscript: true))) return;
         var (story, fallbackClipIds) = await StartStory(count, target);
         if (retired || model.IsLeaving || ct.IsCancellationRequested) return;
         if (fallbackClipIds is { Count: > 0 }) model.MakeFoundClipsPostable(count, fallbackClipIds);
@@ -211,7 +226,7 @@ internal sealed class FindClipsJob
     internal async Task<VoxClip.App.ViewModels.ClaudeModeBlocker?> FindIfFreeAsync()
     {
         if (Running is not null || starting) return null;
-        if (model.HasThinTranscript) return new ClaudeModeBlocker.ThinTranscript();
+        if (model.HasThinTranscript && !model.ClaudeModeAllowsThinTranscript) return new ClaudeModeBlocker.ThinTranscript();
         ProviderEntry? chosen;
         try { chosen = await ChosenAsync(); }
         catch (Exception exception) when (exception is not OutOfMemoryException) { return new VoxClip.App.ViewModels.ClaudeModeBlocker.SetUp(UiError.Message(exception, "Find clips")); }
@@ -253,6 +268,12 @@ internal sealed class FindClipsJob
         busy.Visibility = busy.IsActive ? Visibility.Visible : Visibility.Collapsed;
     }
     internal void Dismiss() => Set(null);
+    internal Task ContinueDespiteThinTranscriptAsync()
+    {
+        if (pendingThinFind is not { } resume) return Task.CompletedTask;
+        Dismiss();
+        return resume();
+    }
 #if DEBUG
     /// <summary>The shell probe shows the "Finding clips…" row without a connector.</summary>
     internal void DebugShowFinding(string? running) { Running = running; Changed?.Invoke(this, EventArgs.Empty); }
@@ -261,7 +282,6 @@ internal sealed class FindClipsJob
     private async Task FindAsync(int? storyCount = null,
         Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?, IReadOnlyList<string>?>? story = null, bool postable = false)
     {
-        if (ShowThinTranscript()) return;
         if (storyCount is null)
         {
             retryStoryPostable = null;
@@ -270,12 +290,6 @@ internal sealed class FindClipsJob
         if (storyCount is null && preset.SelectedIndex == (int)ClipPreset.BestTakes && !model.HasSeveralRecordings)
         {
             Problem("Add another recording of the same idea to compare versions.");
-            return;
-        }
-        if (storyCount is null && preset.SelectedIndex == 4 && string.IsNullOrWhiteSpace(instructions.Text))
-        {
-            Problem("Describe the clips you want.");
-            instructions.Focus(FocusState.Programmatic);
             return;
         }
         using var run = model.LlmRuns.TryAcquire();
@@ -341,7 +355,7 @@ internal sealed class FindClipsJob
                 Show(ClipCallouts.NotReady(chosen.Id, chosen.Label, status, CliHint(chosen, "installHint"), CliHint(chosen, "signInHint")));
                 return;
             }
-            authorize = token => ApproveSendAsync(chosen, selectedConnector, captured, Current, token, postable, storyCount is not null);
+            authorize = token => ApproveSendAsync(chosen, selectedConnector, captured, Current, token, postable);
         }
         catch (OperationCanceledException) { return; }
         catch (Exception exception) when (exception is not OutOfMemoryException)
@@ -421,7 +435,7 @@ internal sealed class FindClipsJob
     }
 
     private async Task<bool> ApproveSendAsync(ProviderEntry chosen, LlmConnector selected, object snapshot, Func<bool> current, CancellationToken token,
-        bool postable, bool story)
+        bool postable)
     {
         if (!current()) return false;
         var signIn = RewriteSession.SignIn(selected.CliDetection);
@@ -434,7 +448,7 @@ internal sealed class FindClipsJob
             chosen.Cli ? chosen.Id == ConnectorId.ClaudeCode ? "Anthropic" : "OpenAI" : chosen.ShortName);
         var paid = billing.Kind == VoxClip.Core.Domain.VoiceLab.VoiceLabCostPresentationKind.Confirm;
         if (!firstUse && !paid) return current();
-        if (story && body.XamlRoot is null)
+        if (body.XamlRoot is null)
         {
             connector.Text = chosen.ShortName;
             host?.ReleaseBody();
@@ -484,10 +498,12 @@ internal sealed class FindClipsJob
     }
 
     /// <summary>Show a callout and say it: the window brings it into view and points at it from the control that asked.</summary>
-    private bool ShowThinTranscript()
+    private bool ShowThinTranscript(Func<Task> resume)
     {
         if (!model.HasThinTranscript) return false;
         host?.RequestClose();
+        var transcript = model.Project.Transcript;
+        pendingThinFind = () => ReferenceEquals(transcript, model.Project.Transcript) ? resume() : Task.CompletedTask;
         Show(ClipCallouts.ThinTranscript);
         return true;
     }
@@ -507,6 +523,7 @@ internal sealed class FindClipsJob
 
     private void Set(SidebarCallout? callout)
     {
+        if (callout?.Action != ClipCallouts.TranscribeAgain) pendingThinFind = null;
         Callout = callout;
         Changed?.Invoke(this, EventArgs.Empty);
     }
