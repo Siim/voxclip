@@ -26,8 +26,9 @@ import Foundation
     public private(set) var status: Status = .idle
     public var activity: AgentChatActivity {
         .init(state: status, turnID: activityTurnID, startedAt: activityStartedAt, endedAt: activityEndedAt,
-              activeStep: activeStep, finishedSteps: finishedSteps, workers: [])
+              activeStep: activeStep, finishedSteps: finishedSteps, workers: agentWorkers.snapshot)
     }
+    private let agentWorkers: AgentChatWorkers
     private var activityTurnID: String?
     private var activityStartedAt: Date?
     private var activityEndedAt: Date?
@@ -95,8 +96,10 @@ import Foundation
                 music: HarnessMusicLibrary? = nil,
                 check: (@Sendable (Project, String, [String]) throws -> JSONValue)? = nil,
                 now: @Sendable @escaping () -> Date = { Date() },
-                delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) throws {
+                delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                agentWorkers: AgentChatWorkers = .init()) throws {
         self.project = project; self.shared = shared; self.connector = connector; self.model = model
+        self.agentWorkers = agentWorkers
         self.estimatedUSD = estimatedUSD
         self.effort = effort; self.stepBudget = max(1, stepBudget); self.defaultMode = defaultMode; self.context = context
         self.projectURL = projectURL; self.decodeFrames = decodeFrames

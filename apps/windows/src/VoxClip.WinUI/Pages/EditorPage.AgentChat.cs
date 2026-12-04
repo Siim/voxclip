@@ -164,7 +164,8 @@ public sealed partial class EditorPage
                 {
                     var connector = App.Services.Connector(provider.Id);
                     (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
-                    current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode, estimatedUSD: estimate, projectPath: owner.ProjectPath));
+                    current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode,
+                        estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers));
                     agentChatProvider = key;
                 }
             }

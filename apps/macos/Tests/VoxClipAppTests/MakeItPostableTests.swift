@@ -987,6 +987,18 @@ private struct RefusingAssetHTTP: MusicHTTP {
         editor.makeIt.services?.plan = { request, _, _, progress in
             modes.append(request.mode)
             progress(.planning(clip: 0, of: 2)); progress(.planning(clip: 1, of: 2))
+            let beforeRetry = Date().addingTimeInterval(2)
+            progress(.waitingForRateLimit(clip: 0, retryInSeconds: 2))
+            let workers = editor.makeIt.agentWorkers.snapshot
+            #expect(workers.map(\.clipNumber) == [1, 2])
+            if case .waitingForRateLimit(let retryAt)? = workers.first?.state {
+                #expect(retryAt >= beforeRetry && retryAt <= Date().addingTimeInterval(2))
+            } else { Issue.record("Expected the first clip to be waiting for its retry") }
+            #expect(workers.last?.state == .planning)
+            progress(.planning(clip: 0, of: 2))
+            progress(.checking(clip: 0))
+            #expect(editor.makeIt.agentWorkers.snapshot.first?.state == .checking)
+            progress(.planned(clip: 0, of: 2)); progress(.planned(clip: 1, of: 2))
             // Ranked by score, as the service returns them.
             return ClipAutopilotSeries(plans: [
                 ClipAutopilotPlan(startWord: 0, endWord: 1, title: "Early", hook: "", captions: Self.plan().captions, postText: "Early.", score: 9, verdict: .postFirst),
@@ -998,6 +1010,8 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(editor.makeIt.series == ["clip-early", "clip-main"])
         await editor.makeIt.waitForQueue()
         #expect(modes == [.clips([0...1, 2...7])])
+        #expect(editor.makeIt.agentWorkers.snapshot.map(\.state) == [.done, .done])
+        #expect(editor.makeIt.agentWorkers.snapshot.allSatisfy { $0.endedAt != nil })
         #expect(editor.makeIt.run(for: "clip-early")?.phase == .ready && editor.makeIt.run(for: "clip-main")?.phase == .ready)
         #expect(editor.makeIt.run(for: "clip-early")?.lines.first == "Waiting for Claude…")
         #expect(editor.makeIt.run(for: "clip-early")?.lines.contains("Reading clip 1 of 2…") == true)

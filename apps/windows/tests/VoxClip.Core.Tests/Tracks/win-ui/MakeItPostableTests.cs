@@ -773,13 +773,42 @@ public sealed class MakeItPostableTests
         {
             Series = request => new(((ClipAutopilotMode.Clips)request.Mode).Spans.Select(range => Plan(range.Start, range.End) with { Rewrites = [], Cuts = [new(range.Start + 1, range.Start + 1, ClipAutopilotCutKind.Filler, "um")], Corrections = [], Zooms = [], Questions = [] }).ToArray(), [], [])
         };
-        editor.MakeIt.Services = stub.Services();
+        var services = stub.Services();
+        editor.MakeIt.Services = services with
+        {
+            Plan = async (request, progress, frames, cancellation) =>
+            {
+                progress.Report(new ClipAutopilotProgress.Planning(0, 3));
+                progress.Report(new ClipAutopilotProgress.Planning(1, 3));
+                var beforeRetry = DateTimeOffset.UtcNow.AddSeconds(2);
+                progress.Report(new ClipAutopilotProgress.WaitingForRateLimit(0, 2));
+                var workers = editor.MakeIt.AgentWorkers.Snapshot;
+                Assert.Equal(new[] { 1, 2 }, workers.Select(worker => worker.ClipNumber));
+                Assert.Equal(AgentChatActivity.WorkerState.WaitingForRateLimit, workers[0].State);
+                Assert.InRange(workers[0].RetryAt!.Value, beforeRetry, DateTimeOffset.UtcNow.AddSeconds(2));
+                Assert.Equal(AgentChatActivity.WorkerState.Planning, workers[1].State);
+                progress.Report(new ClipAutopilotProgress.Planning(0, 3));
+                progress.Report(new ClipAutopilotProgress.Checking(0));
+                Assert.Equal(AgentChatActivity.WorkerState.Checking, editor.MakeIt.AgentWorkers.Snapshot[0].State);
+                progress.Report(new ClipAutopilotProgress.Planning(2, 3));
+                var series = await services.Plan(request, progress, frames, cancellation);
+                for (var index = 0; index < series.Plans.Count; index++)
+                    progress.Report(new ClipAutopilotProgress.Planned(index, series.Plans.Count));
+                return series;
+            },
+        };
         Assert.True(editor.CanMakeTopPostable);
         Assert.True(editor.MakeTopPostable());
         await editor.MakeIt.WaitForSeriesAsync();
         var request = Assert.Single(stub.Requests);
         Assert.Equal([new WordSpan(20, 29), new WordSpan(40, 49), new WordSpan(0, 9)], ((ClipAutopilotMode.Clips)request.Mode).Spans);
         Assert.Equal(["s1", "s2", "s0"], editor.MakeIt.Series);
+        Assert.Equal(3, editor.MakeIt.AgentWorkers.Snapshot.Count);
+        Assert.All(editor.MakeIt.AgentWorkers.Snapshot, worker =>
+        {
+            Assert.Equal(AgentChatActivity.WorkerState.Done, worker.State);
+            Assert.NotNull(worker.EndedAt);
+        });
         Assert.All(editor.MakeIt.Series, id => Assert.Equal(MakeItPhase.Ready, editor.MakeIt.Run(id)!.Phase));
         Assert.Single(editor.SuggestedClips);
         // One step per clip: three undos take back the three runs, the clip kept with each.

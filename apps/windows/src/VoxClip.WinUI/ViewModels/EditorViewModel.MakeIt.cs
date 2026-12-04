@@ -392,6 +392,8 @@ public sealed partial class EditorViewModel
     private async Task PerformSeriesAsync(MakeItRun[] runs, WordSpan[] spans, ClipAutopilotRequest request, MakeItServices services, ClaudeModeClock? clock,
         Project musicProject, bool offerTracks)
     {
+        var agentWorkers = MakeIt.AgentWorkers;
+        var activityId = agentWorkers.Begin(runs.Select(run => run.ClipId));
         var applied = new HashSet<int>();
         var lookHistory = seriesLookHistory ??= new MakeItSeriesLookHistory();
         var deferredLooks = new Dictionary<int, MakeItDeferredLook>();
@@ -413,6 +415,7 @@ public sealed partial class EditorViewModel
             var lines = Progress(runs);
             var report = new InlineProgress<ClipAutopilotProgress>(progress =>
             {
+                agentWorkers.Report(progress, activityId);
                 switch (progress)
                 {
                     case ClipAutopilotProgress.Planning planning: clock?.Begin(ClaudeModeStage.Plan, planning.Clip + 1); break;
@@ -493,6 +496,7 @@ public sealed partial class EditorViewModel
         }
         finally
         {
+            agentWorkers.Finish(activityId);
             foreach (var look in deferredLooks.Values) look.ReadyProject = null;
             foreach (var run in runs)
             {

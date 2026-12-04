@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public struct AgentChatActivity: Equatable, Sendable {
     public struct Step: Equatable, Sendable {
@@ -34,4 +35,54 @@ public struct AgentChatActivity: Equatable, Sendable {
     public let finishedSteps: [FinishedStep]
     public let workers: [Worker]
     public let thoughtSummary = ""
+}
+
+public final class AgentChatWorkers: Sendable {
+    private struct Series: Sendable {
+        var id: UUID?
+        var clipIDs: [String] = []
+        var workers: [Int: AgentChatActivity.Worker] = [:]
+    }
+
+    private let series = Mutex(Series())
+
+    public init() {}
+
+    public var snapshot: [AgentChatActivity.Worker] {
+        series.withLock { $0.workers.values.sorted { $0.clipNumber < $1.clipNumber } }
+    }
+
+    public func begin(clipIDs: [String]) -> UUID {
+        let id = UUID()
+        series.withLock { $0 = Series(id: id, clipIDs: clipIDs) }
+        return id
+    }
+
+    public func report(_ progress: ClipAutopilotProgress, in id: UUID, at: Date = Date()) {
+        let update: (Int, AgentChatActivity.Worker.State) = switch progress {
+        case .planning(let clip, _): (clip, .planning)
+        case .waitingForRateLimit(let clip, let seconds): (clip, .waitingForRateLimit(retryAt: at.addingTimeInterval(Double(seconds))))
+        case .checking(let clip): (clip, .checking)
+        case .planned(let clip, _), .ready(let clip, _, _): (clip, .done)
+        case .failed(let clip, _): (clip, .failed)
+        default: (-1, .planning)
+        }
+        let (clip, state) = update
+        series.withLock { series in
+            guard series.id == id, series.clipIDs.indices.contains(clip), series.workers[clip]?.endedAt == nil else { return }
+            series.workers[clip] = .init(id: series.clipIDs[clip], clipNumber: clip + 1, state: state,
+                startedAt: series.workers[clip]?.startedAt ?? at, endedAt: state == .done || state == .failed ? at : nil)
+        }
+    }
+
+    public func finish(_ id: UUID, at: Date = Date()) {
+        series.withLock { series in
+            guard series.id == id else { return }
+            series.id = nil
+            series.workers = series.workers.mapValues { worker in
+                worker.endedAt != nil ? worker : .init(id: worker.id, clipNumber: worker.clipNumber, state: .failed,
+                    startedAt: worker.startedAt, endedAt: at)
+            }
+        }
+    }
 }

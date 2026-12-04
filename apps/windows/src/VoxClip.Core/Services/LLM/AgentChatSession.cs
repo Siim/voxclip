@@ -31,7 +31,8 @@ public sealed partial class AgentChatSession
     public ClipProject Project { get; private set; }
     public SessionStatus Status { get; private set; } = new SessionStatus.Idle();
     public AgentChatActivity Activity => new(Status, activityTurnId, activityStartedAt, activityEndedAt,
-        activeStep, finishedSteps, []);
+        activeStep, finishedSteps, agentWorkers.Snapshot);
+    private readonly AgentChatWorkers agentWorkers;
     private string? activityTurnId;
     private DateTimeOffset? activityStartedAt;
     private DateTimeOffset? activityEndedAt;
@@ -84,9 +85,10 @@ public sealed partial class AgentChatSession
         Context? context = null, string? projectPath = null, string? cache = null,
         Func<string, IReadOnlyList<double>, CancellationToken, IReadOnlyList<HarnessFrame>>? decodeFrames = null,
         HarnessMusicLibrary? music = null, Func<ClipProject, string, IReadOnlyList<string>, System.Text.Json.JsonElement>? check = null,
-        Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<DateTimeOffset>? now = null, Func<TimeSpan, CancellationToken, Task>? delay = null, AgentChatWorkers? agentWorkers = null)
     {
         Project = project;
+        this.agentWorkers = agentWorkers ?? new();
         this.sharedRoot = sharedRoot;
         this.connector = connector;
         this.model = model;
