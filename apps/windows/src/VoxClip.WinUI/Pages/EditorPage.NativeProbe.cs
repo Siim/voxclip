@@ -80,10 +80,25 @@ public sealed partial class EditorPage
                 }
             }
             await File.WriteAllTextAsync(Path.Combine(output, "layout-geometry.json"), JsonSerializer.Serialize(observations, new JsonSerializerOptions { WriteIndented = true }));
+            foreach (var variant in Enum.GetValues<WorkspaceVariant>())
+            {
+                ApplyWorkspaceLayout(variant);
+                foreach (var width in new[] { 960, 1280, 1440 })
+                {
+                    var scale = XamlRoot.RasterizationScale;
+                    window.AppWindow.Resize(new((int)(width * scale), (int)(800 * scale)));
+                    await Task.Delay(200);
+                    UpdateLayout();
+                    NativeRequire(ChatRegion.ActualWidth >= 419 && StageRegion.ActualWidth >= 299, $"{variant.Title()} did not fit at {width}.");
+                    NativeRequire((Grid.GetColumn(StageRegion) < Grid.GetColumn(ChatRegion)) == variant.StageBeforeChat(), "Stage and Chat are out of reading order.");
+                    NativeRequire(ReferenceEquals(TimelineHost.Parent, StageRegion) == variant.TimelineInCanvas(), "Timeline is not in the expected region.");
+                    checks.Add($"{variant.Title()} retains the expected region tree and minimums at {width}");
+                }
+            }
             if (failures.Count > 0) throw new AggregateException("Right-column matrix bounds failed.", failures);
             checks.Add("light/dark/1280/compact native geometry: command row, timeline and right column within 4 epx of mockup; compact viewer collapses first");
         }
-        finally { root.RequestedTheme = theme; window.AppWindow.Resize(initial); await Task.Delay(100); ShowViewer(true); }
+        finally { ApplyWorkspaceLayout(window.Shell.WorkspaceVariant); root.RequestedTheme = theme; window.AppWindow.Resize(initial); await Task.Delay(100); ShowViewer(true); }
     }
     private async Task DebugClampedTimelineAsync()
     {

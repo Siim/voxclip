@@ -176,6 +176,13 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
 /// <summary>Builds the window's sidebar: Home, the open project's section and, on Home, Recent; design §2 and §3.4.</summary>
 public sealed class ShellViewModel
 {
+    internal WorkspaceVariant WorkspaceVariant { get; private set; }
+    internal void SetWorkspaceVariant(WorkspaceVariant variant) => WorkspaceVariant = variant;
+
+    internal IReadOnlyList<ShellCommand> LayoutCommands(Action<WorkspaceVariant> select) =>
+        Enum.GetValues<WorkspaceVariant>().Select(variant => new ShellCommand("view.layout." + variant.SettingValue(),
+            variant.Title(), "", () => true, () => select(variant), Checked: () => WorkspaceVariant == variant)).ToArray();
+
     public const int RecentLimit = 12;
     private readonly Dictionary<string, SidebarRow> known = new(StringComparer.Ordinal);
     public ObservableCollection<SidebarRow> Rows { get; } = [];

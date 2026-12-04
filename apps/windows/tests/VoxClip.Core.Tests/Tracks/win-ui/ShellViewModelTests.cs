@@ -34,6 +34,30 @@ public sealed class ShellViewModelTests
     }
 
     [Fact]
+    public void WorkspaceLayoutIsAnAppSettingAndCommandsKeepTheCurrentChoice()
+    {
+        var oldSettings = new AppSettings("voxclip-settings/1");
+        Assert.Equal(WorkspaceVariant.ChatCentre, WorkspaceLayouts.Read(oldSettings));
+        var shell = new ShellViewModel();
+        var editor = WithSuggestion();
+        shell.Update(editor, false, [], null);
+        var clipRows = shell.ClipStripRows.ToArray();
+        Assert.NotEmpty(clipRows);
+        var commands = shell.LayoutCommands(variant => shell.SetWorkspaceVariant(variant));
+        Assert.Equal(new[] { "Chat Centre", "Stage Centre", "Two-Pane Focus" }, commands.Select(command => command.Title));
+        Assert.All(commands, command => Assert.True(command.IsEnabled));
+        foreach (var (variant, command) in Enum.GetValues<WorkspaceVariant>().Zip(commands))
+        {
+            Assert.True(command.TryExecute());
+            Assert.Same(command, Assert.Single(commands, item => item.IsChecked));
+            Assert.Equal(clipRows, shell.ClipStripRows.ToArray());
+            var saved = oldSettings.With(WorkspaceLayouts.SettingKey, JsonSerializer.SerializeToElement(variant.SettingValue()));
+            var reopened = Assert.IsType<AppSettings>(JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(saved)));
+            Assert.Equal(variant, WorkspaceLayouts.Read(reopened));
+        }
+    }
+
+    [Fact]
     public void ImportSectionsKeepLegacyRecentFoldersAndPreferRecordedFolders()
     {
         var day = DateTimeOffset.FromUnixTimeSeconds(1_780_000_000);

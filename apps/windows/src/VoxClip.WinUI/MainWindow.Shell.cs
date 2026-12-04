@@ -111,7 +111,7 @@ public sealed partial class MainWindow
 
     private void FitProjects(double windowWidth)
     {
-        var layout = EditorLayout.WorkspaceLayout(windowWidth);
+        var layout = EditorLayout.WorkspaceLayout(windowWidth, Shell.WorkspaceVariant);
         var useRail = !ShowingHome && windowWidth > 0 && layout.ProjectsRail;
         if (projectsRail != useRail)
         {
@@ -131,8 +131,9 @@ public sealed partial class MainWindow
 
     private void RefreshProjectsChrome()
     {
-        ProjectsRailToggle.Visibility = projectsRail ? Visibility.Visible : Visibility.Collapsed;
-        ProjectsRailShortcuts.Visibility = projectsRail && !Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        var rail = projectsRail || !ShowingHome && Shell.WorkspaceVariant.TimelineInCanvas() && !Nav.IsPaneOpen;
+        ProjectsRailToggle.Visibility = rail ? Visibility.Visible : Visibility.Collapsed;
+        ProjectsRailShortcuts.Visibility = rail && !Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
         ProjectsFooter.Visibility = !ShowingHome && Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
         if (!Nav.IsPaneOpen)
         {
@@ -170,6 +171,7 @@ public sealed partial class MainWindow
             new("explorer", "Toggle Explorer", "Ctrl+B", () => true, ToggleExplorer),
             new("settings", "Open Settings", "Ctrl+,", () => !App.Restart.IsPreparing, App.OpenSettings)
         };
+        commands.AddRange(Shell.LayoutCommands(SelectWorkspaceLayout));
         commands.Add(new("help", "Keyboard shortcuts", "F1", () => true, () => _ = ShowKeyboardHelpAsync()));
         commands.Add(new("close", !ShowingHome && editor?.ViewModel.State?.ActiveClipId is not null ? "Close clip tab" : "Close project window", "Ctrl+W",
             () => !App.Restart.IsPreparing && editor?.CorrectionOpen != true, CloseShellTab, "Finish the current correction first."));
@@ -177,6 +179,41 @@ public sealed partial class MainWindow
             () => ShowScope(null, via: ShellPath.EditorShortcut), "Open a project first."));
         if (!ShowingHome && editor is { } page) commands.AddRange(page.ShellCommands());
         return commands;
+    }
+
+    private void InitializeWorkspaceLayoutMenu()
+    {
+        foreach (var command in Shell.LayoutCommands(SelectWorkspaceLayout))
+        {
+            var item = new RadioMenuFlyoutItem { Text = command.Title, GroupName = "WorkspaceLayout", Tag = command };
+            item.Click += (_, _) => { command.TryExecute(); SyncWorkspaceLayout(); };
+            LayoutMenu.Items.Add(item);
+        }
+        SyncWorkspaceLayout();
+    }
+
+    private void SelectWorkspaceLayout(WorkspaceVariant variant)
+    {
+        if (Shell.WorkspaceVariant != variant) _ = SaveWorkspaceLayoutAsync(variant);
+    }
+
+    private static async Task SaveWorkspaceLayoutAsync(WorkspaceVariant variant)
+    {
+        try { await App.Services.SetAsync(WorkspaceLayouts.SettingKey, variant.SettingValue()); }
+        catch (Exception exception) { App.Services.Log.Write(Core.Services.Logging.LogLevel.Warn, "settings", exception.GetType().Name); }
+    }
+
+    private void SyncWorkspaceLayout()
+    {
+        var variant = WorkspaceLayouts.Read(App.Services.Settings);
+        var changed = Shell.WorkspaceVariant != variant;
+        Shell.SetWorkspaceVariant(variant);
+        foreach (var item in LayoutMenu.Items.OfType<RadioMenuFlyoutItem>())
+            item.IsChecked = item.Tag is ShellCommand command && command.IsChecked;
+        if (!changed) return;
+        FitProjects(Root.ActualWidth);
+        editor?.ApplyWorkspaceLayout(variant);
+        if (Palette.Visibility == Visibility.Visible) Palette.UpdateCommands(CurrentShellCommands());
     }
 
     private void OpenCommandPalette()

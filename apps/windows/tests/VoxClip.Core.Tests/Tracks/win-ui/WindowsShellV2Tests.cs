@@ -10,6 +10,28 @@ namespace VoxClip.Ui.Tests;
 public sealed class WindowsShellV2Tests
 {
     [Fact]
+    public void WorkspaceVariantsFitSharedWidthsAndFollowReadingOrder()
+    {
+        using var fixture = FixtureLoader.ReadJson("fixtures/workspace/layouts.json");
+        foreach (var vector in fixture.RootElement.EnumerateArray())
+        {
+            var variant = WorkspaceLayouts.Parse(vector.GetProperty("layout").GetString());
+            var windowWidth = vector.GetProperty("width").GetDouble();
+            var layout = EditorLayout.WorkspaceLayout(windowWidth, variant);
+            Assert.Equal(vector.GetProperty("projectsRail").GetBoolean(), layout.ProjectsRail);
+            Assert.Equal(vector.GetProperty("panelMenu").GetBoolean(), layout.PanelMenu);
+            Assert.Equal(vector.GetProperty("stageBeforeChat").GetBoolean(), variant.StageBeforeChat());
+            Assert.Equal(vector.GetProperty("timelineInCanvas").GetBoolean(), variant.TimelineInCanvas());
+            var editorWidth = windowWidth - layout.ProjectsWidth;
+            var stage = EditorLayout.WorkspaceStageWidth(editorWidth, 420, 12, 300, 380, variant, windowWidth);
+            Assert.True(stage >= 300);
+            Assert.True(editorWidth - stage - 12 >= 420);
+            var regions = FocusCycle.Regions(true, variant).ToList();
+            Assert.Equal(variant.StageBeforeChat(), regions.IndexOf(EditorFocusRegion.Stage) < regions.IndexOf(EditorFocusRegion.Chat));
+        }
+    }
+
+    [Fact]
     public void RowRewriteClearsThePreviousSelectionWithoutEditingTheClip()
     {
         var model = Model();

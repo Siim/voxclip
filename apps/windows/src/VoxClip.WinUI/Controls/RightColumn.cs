@@ -60,6 +60,7 @@ internal sealed class RightColumn : Grid
         return panel;
     }
 
+    internal bool IsTranscript => tabs.Selected == RightColumnTabs.Transcript;
     internal bool ShowsPicture => tabs.Selected == "Picture";
     internal RightColumn(CaptionsPanel captions, MusicSection? musicSection, FrameworkElement transcript, Func<Task> openRewrite)
     {
@@ -127,6 +128,7 @@ internal sealed class RightColumn : Grid
 
     internal double ChromeHeight => RowDefinitions[0].ActualHeight + RowDefinitions[1].ActualHeight;
     internal event EventHandler? ChromeSizeChanged;
+    internal event EventHandler? SelectedTabChanged;
 
     internal void ConstrainActivePanel()
     {
@@ -168,10 +170,12 @@ internal sealed class RightColumn : Grid
 
     internal bool Select(string tab)
     {
+        var previous = tabs.Selected;
         if (!tabs.Select(tab)) return false;
         if (tab == "Voice" && (voice.Content is not DirectorVoiceSteps steps || steps.ShowsStory != captions.Editor.IsStoryClip))
             voice.Show(new DirectorVoiceSteps(captions.Editor));
         RefreshHeader();
+        if (tabs.Selected != previous) SelectedTabChanged?.Invoke(this, EventArgs.Empty);
         return true;
     }
 

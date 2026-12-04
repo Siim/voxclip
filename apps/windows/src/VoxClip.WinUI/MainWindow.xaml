@@ -291,6 +291,11 @@
             <TitleBar.IconSource><ImageIconSource ImageSource="ms-appx:///Assets/VoxClip.ico"/></TitleBar.IconSource>
             <TitleBar.RightHeader>
                 <StackPanel Orientation="Horizontal" Spacing="4">
+                    <MenuBar>
+                        <MenuBarItem Title="View">
+                            <MenuFlyoutSubItem x:Name="LayoutMenu" Text="Layout"/>
+                        </MenuBarItem>
+                    </MenuBar>
                     <Button x:Name="CommandLauncher" Content="Commands  Ctrl+K" Click="CommandPaletteClicked" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="Commands (Ctrl+K)"/>
                     <Button Click="SettingsClicked" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="Settings (Ctrl+,)" ToolTipService.ToolTip="Settings (Ctrl+,)"><SymbolIcon Symbol="Setting"/></Button>
                 </StackPanel>
