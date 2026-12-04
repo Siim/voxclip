@@ -378,8 +378,9 @@ public sealed class EditingFixtureTests
             KeptPauseIds = new HashSet<string> { "pause-after-spot" },
             Clips = [before.Clips[0] with { PacingPauseCuts = new Dictionary<string, bool> { ["pause-after-spot"] = true } }],
         };
-        var after = EditingEngine.Reduce(before, new EditOperation.MergeTranscribedSpots(
-            new Dictionary<string, IReadOnlyList<TimedWord>> { ["spot"] = Words(input.GetProperty("candidate")) }));
+        var candidates = new Dictionary<string, IReadOnlyList<TimedWord>> { ["spot"] = Words(input.GetProperty("candidate")) };
+        if (input.TryGetProperty("secondCandidate", out var second)) candidates["second"] = Words(second);
+        var after = EditingEngine.Reduce(before, new EditOperation.MergeTranscribedSpots(candidates));
         var merged = after.Transcript.Words;
         static TimeRange? Bounds(EditState state) => state.Clips[0].PlayPartIndices(state.Transcript.Words) is { } parts
             ? EditingAlgorithms.ClipTimes(state.Transcript.Words, parts[0].Start, parts[0].End) : null;

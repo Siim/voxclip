@@ -1,0 +1,33 @@
+{
+  "schema": "voxclip-editing-fixture/1",
+  "id": "speech-quality/retranscribe-overlapping-excerpts",
+  "kind": "retranscribe-spots",
+  "origin": "voxclip",
+  "source": "doc/spec/editing.md",
+  "description": "Overlapping excerpts share recovered words by midpoint without duplicates or padding.",
+  "input": {
+    "words": [
+      {"id": "before", "text": "Orchards", "start": 0.4, "end": 0.8},
+      {"id": "spot", "text": "…", "kind": "unlabeledSpeech", "start": 1, "end": 2.4},
+      {"id": "second", "text": "…", "kind": "unlabeledSpeech", "start": 2.2, "end": 3.3},
+      {"id": "after", "text": "spring.", "start": 3.5, "end": 4}
+    ],
+    "candidate": {"words": [
+      {"text": "padding", "start": 0.85, "end": 0.95},
+      {"text": "bloom", "start": 2.25, "end": 2.35},
+      {"text": "in", "start": 2.42, "end": 2.5}
+    ]},
+    "secondCandidate": {"words": [{"text": "bloom", "start": 2.25, "end": 2.35}]},
+    "cut": false,
+    "boundary": true
+  },
+  "expected": {
+    "text": ["Orchards", "bloom", "in", "spring."],
+    "unclear": false,
+    "cutText": ["spring."],
+    "unchangedWords": true,
+    "unchangedCorrection": true,
+    "unchangedClipTimes": true,
+    "uniqueIds": true
+  }
+}

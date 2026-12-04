@@ -133,7 +133,9 @@ struct FixtureValue {
                 before.clips[0].pacingPauseCuts = ["pause-after-spot": true]
                 before.keptPauseIds = ["pause-after-spot"]
             }
-            let after = EditReducer.reduce(before, command: .mergeTranscribedSpots(["spot": words(input["candidate"]["words"])]))
+            var candidates = ["spot": words(input["candidate"]["words"])]
+            if !input["secondCandidate"]["words"].array.isEmpty { candidates["second"] = words(input["secondCandidate"]["words"]) }
+            let after = EditReducer.reduce(before, command: .mergeTranscribedSpots(candidates))
             let merged = after.transcript.words
             func bounds(_ state: EditState) throws -> TimeRange? {
                 guard let part = state.clips.first?.playPartIndices(in: state.transcript.words)?.first else { return nil }

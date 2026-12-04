@@ -20,15 +20,26 @@ public struct TranscriptionSpot: Equatable, Sendable {
         var usedIds = Set(state.transcript.words.map(\.id))
         var endIds: [String: String] = [:]
         var markerByWord: [String: String] = [:]
+        let markers = state.transcript.words.filter { $0.isUnclearSpeech && state.corrections[$0.id] == nil && recovered[$0.id] != nil }
+        var owned: [String: [TimedWord]] = [:]
+        for marker in markers {
+            for var word in recovered[marker.id] ?? [] {
+                guard word.kind == .word, !word.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      word.start.isFinite, word.end.isFinite, word.start < word.end else { continue }
+                let midpoint = word.start / 2 + word.end / 2
+                guard let owner = markers.first(where: { $0.start <= midpoint && midpoint < $0.end }) else { continue }
+                word.start = max(word.start, owner.start)
+                word.end = min(word.end, owner.end)
+                owned[owner.id, default: []].append(word)
+            }
+        }
         result.transcript.words = state.transcript.words.flatMap { marker -> [TimedWord] in
-            guard marker.isUnclearSpeech, state.corrections[marker.id] == nil, let candidates = recovered[marker.id] else { return [marker] }
+            guard let candidates = owned[marker.id] else { return [marker] }
             var accepted: [TimedWord] = []
             var lastEnd = marker.start
             var suffix = 2
             for var word in candidates.sorted(by: { $0.start < $1.start }) {
-                guard word.kind == .word, !word.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      word.start.isFinite, word.end.isFinite, word.start >= marker.start, word.end <= marker.end,
-                      word.start >= lastEnd, word.start < word.end else { continue }
+                guard word.start >= lastEnd, word.start < word.end else { continue }
                 lastEnd = word.end
                 if accepted.isEmpty { word.id = marker.id } else {
                     repeat {

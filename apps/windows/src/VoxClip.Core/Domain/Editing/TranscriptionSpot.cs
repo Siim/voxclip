@@ -22,9 +22,23 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
         var endIds = new Dictionary<string, string>(StringComparer.Ordinal);
         var markerByWord = new Dictionary<string, string>(StringComparer.Ordinal);
         var words = new List<TimedWord>();
+        var markers = state.Transcript.Words.Where(word => word.IsUnclearSpeech && !state.Corrections.ContainsKey(word.Id) && recovered.ContainsKey(word.Id)).ToArray();
+        var owned = new Dictionary<string, List<TimedWord>>(StringComparer.Ordinal);
+        foreach (var marker in markers)
+        {
+            foreach (var word in recovered[marker.Id])
+            {
+                if (word.Kind != WordKind.Word || string.IsNullOrWhiteSpace(word.Text) || !double.IsFinite(word.Start) ||
+                    !double.IsFinite(word.End) || word.Start >= word.End) continue;
+                var midpoint = word.Start / 2 + word.End / 2;
+                if (markers.FirstOrDefault(candidate => candidate.Start <= midpoint && midpoint < candidate.End) is not { } owner) continue;
+                if (!owned.TryGetValue(owner.Id, out var candidates)) owned.Add(owner.Id, candidates = []);
+                candidates.Add(word with { Start = Math.Max(word.Start, owner.Start), End = Math.Min(word.End, owner.End) });
+            }
+        }
         foreach (var marker in state.Transcript.Words)
         {
-            if (!marker.IsUnclearSpeech || state.Corrections.ContainsKey(marker.Id) || !recovered.TryGetValue(marker.Id, out var candidates))
+            if (!owned.TryGetValue(marker.Id, out var candidates))
             {
                 words.Add(marker);
                 continue;
@@ -34,9 +48,7 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
             var suffix = 2;
             foreach (var word in candidates.OrderBy(word => word.Start))
             {
-                if (word.Kind != WordKind.Word || string.IsNullOrWhiteSpace(word.Text) || !double.IsFinite(word.Start) ||
-                    !double.IsFinite(word.End) || word.Start < marker.Start || word.End > marker.End ||
-                    word.Start < lastEnd || word.Start >= word.End) continue;
+                if (word.Start < lastEnd || word.Start >= word.End) continue;
                 lastEnd = word.End;
                 var id = marker.Id;
                 if (accepted.Count != 0)
