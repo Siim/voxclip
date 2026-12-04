@@ -517,7 +517,7 @@ import VoxClipMedia
                 }
             } catch {
                 let refusal = error as? ClipTakePlan.Failure
-                let capRefused = refusal == .spendingCap || refusal == .unknownSpend
+                let capRefused = refusal == .chatSpendingCap || refusal == .spendingCap || refusal == .unknownSpend
                 if capRefused { receipts.removeAll { $0.id == offer.id } }
                 // Phrases of windows that never ran were never sent: they go back to their offers, with no charge.
                 for phrase in offer.phraseIDs where !ran.contains(phrase) && applied[phrase] == nil {

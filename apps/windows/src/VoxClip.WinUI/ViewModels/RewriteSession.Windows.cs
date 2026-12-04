@@ -357,11 +357,11 @@ internal sealed partial class RewriteSession
             try { await GenerateApprovedWindowsAsync(run, confirm, readCap); }
             finally { ChatOfferApproved = false; chargeChatVoice = null; }
             return chatVoiceAsset is { } asset ? new(asset, 0) : null;
-        }, lifetime.Token, useRewriteBatchPrice: true, reportCapRefusal: review.Offer.Kind == AgentOfferKind.LipSync ? message =>
+        }, lifetime.Token, useRewriteBatchPrice: true, reportCapRefusal: message =>
         {
             reviewProblem = message;
             Changed?.Invoke(this, EventArgs.Empty);
-        } : null);
+        });
     }
 
     private async Task GenerateApprovedWindowsAsync(VoiceLabTakeRunParts run, Func<object, string, Func<bool>, CancellationToken, Task<bool>> confirm,

@@ -90,7 +90,7 @@ import VoxClipMedia
     }
     enum Failure: Error, Equatable {
         /// `index` is the refused hunk's index in the plan's hunks.
-        case placement(VoiceLabWindowRefusal, index: Int), spendingCap, unknownSpend, stale, noSelection
+        case placement(VoiceLabWindowRefusal, index: Int), spendingCap, chatSpendingCap, unknownSpend, stale, noSelection
         case noLipsyncOffer, lipsyncBusy, lipsyncAlreadyStarted, missingLipsyncRender
         /// The reviewed changes place no phrase to voice.
         case nothingToVoice
@@ -292,7 +292,7 @@ import VoxClipMedia
     @ObservationIgnored var onFailure: (@MainActor (any Error) -> Void)?
     @ObservationIgnored var reserveChatPurchase: (@MainActor (Decimal) throws -> MakeItBudget.Purchase)?
     @ObservationIgnored private var chatPurchase: MakeItBudget.Purchase?
-    @ObservationIgnored var onPaidTake: (@MainActor (String, Decimal, Decimal) -> Void)?
+    @ObservationIgnored var onPaidTake: (@MainActor (String?, Decimal, Decimal) -> Void)?
     /// Phrases kept as recorded because their takes can't go into the video (`Failure.unusable`), for the session's line.
     @ObservationIgnored var onUnusable: (@MainActor ([Int]) -> Void)?
     #if DEBUG
@@ -1380,14 +1380,18 @@ import VoxClipMedia
             if takeInputs[row.id] == nil, inputs.indices.contains(phrase) { takeInputs[row.id] = inputs[phrase] }
             if let input = takeInputs[row.id] { wordCheckFailures.record(row, input: input) }
             let newIDs = row.acceptedRequestIDs.subtracting(sent)
-            var price: Decimal?
+            var purchase: (asset: String?, price: Decimal, extra: Decimal)?
             defer {
-                if let price { onPaidTake?(row.id.uuidString, price, chatPurchase?.capture(price) ?? 0) }
+                if let purchase { onPaidTake?(purchase.asset, purchase.price, purchase.extra) }
             }
             if !newIDs.isEmpty {
                 let charge = batch.estimate(of: newIDs)
                 charges.append(charge); sent.formUnion(newIDs)
-                price = charge.usd
+                if onPaidTake != nil, let price = charge.usd {
+                    let extra = chatPurchase?.capture(price) ?? 0
+                    let asset = await backend?.paidAudio(phrase, row.id) != nil ? row.id.uuidString : nil
+                    purchase = (asset, price, extra)
+                }
                 for take in batch.windows.flatMap(\.quote.takes) where newIDs.contains(take.synthesis.requestID) {
                     madeRequests.insert(take.synthesis.requestID)
                 }
@@ -1621,6 +1625,7 @@ import VoxClipMedia
     nonisolated static func copy(_ error: any Error) -> String {
         switch error {
         case Failure.spendingCap: "Your ElevenLabs spending limit was reached. Finished takes are kept."
+        case Failure.chatSpendingCap: "The price or remaining cap changed. Nothing was bought."
         case Failure.unknownSpend: "VoxClip can't check your ElevenLabs spending limit. Nothing more was sent."
         // Raised by the plan's own checks and by plans no session names (a whole clip's, where it may be Unsent): it
         // claims no paid takes and no edit. A Rewrite's stale takes say what changed instead (`StaleStop`).

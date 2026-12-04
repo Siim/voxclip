@@ -253,11 +253,14 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         bool useRewriteBatchPrice = false, Action<string>? reportCapRefusal = null)
     {
         var snapshot = project();
-        if (purchasing || ct.IsCancellationRequested || EditReason is not null ||
-            FindOffer(offer.Id) != offer || offer.State != AgentOfferState.Offered ||
+        var continuingRewrite = useRewriteBatchPrice && offer.Kind is (AgentOfferKind.Revoice or AgentOfferKind.LipSync);
+        var current = FindOffer(offer.Id);
+        if (purchasing || ct.IsCancellationRequested || EditReason is not null || current is null ||
+            (continuingRewrite
+                ? (current.State is not (AgentOfferState.Offered or AgentOfferState.Bought) || current with { State = offer.State, AssetId = offer.AssetId } != offer)
+                : (current != offer || current.State != AgentOfferState.Offered)) ||
             !snapshot.Edits.Clips.Any(clip => clip.Id == offer.Target) || snapshot.AgentThread is null) return false;
-        var requiresExactQuote = !useRewriteBatchPrice || offer.Kind is not (AgentOfferKind.Revoice or AgentOfferKind.LipSync);
-        if ((requiresExactQuote && (!decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quote) || approved > quote)) ||
+        if ((!continuingRewrite && (!decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var quote) || approved > quote)) ||
             cap()?.ReservePurchase(approved) is not { } reservation)
         {
             SetNotice(PurchaseCapRefusalCopy);
@@ -289,7 +292,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
                     var live = project();
                     if (live.Id == snapshot.Id && live.AgentThread?.Id == snapshot.AgentThread.Id)
                     {
-                        var next = AgentOffers.RecordPurchase(live, offer, receipt, DateTimeOffset.UtcNow);
+                        var next = AgentOffers.RecordPurchase(live, current, receipt, DateTimeOffset.UtcNow, continuingRewrite);
                         recorded = !ReferenceEquals(live, next) && replaceProject(next, "Chat purchase");
                     }
                 }

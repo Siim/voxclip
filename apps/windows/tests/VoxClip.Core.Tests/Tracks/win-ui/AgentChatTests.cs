@@ -14,6 +14,70 @@ namespace VoxClip.Core.Tests;
 
 public sealed class AgentChatTests
 {
+    [Fact]
+    public async Task BilledRewriteWithoutATakeCanRetryWithFreshCapApproval()
+    {
+        var basis = Basis();
+        var offer = new AgentOffer("voice", AgentOfferKind.Revoice, "Voice offer in Rewrite", "0.01", AgentOfferState.Offered,
+            Target: basis.Edits.Clips[0].Id);
+        var project = AgentTurns.Record(Turn() with { Offers = [offer] }, basis, "thread");
+        var connector = new RewriteAutoFixTests.Connector(RewriteAutoFixTests.Reply, (_, _) => new JsonArray());
+        using var session = RewriteAutoFixTests.Session(connector);
+        var firstRequest = Guid.NewGuid();
+        var nextRequest = Guid.NewGuid();
+        var runner = new RewriteAutoFixTests.Runner((_, _) =>
+        {
+            session.RecordChatVoiceCharge(firstRequest, 0.02m);
+            session.RecordChatVoiceCharge(nextRequest, 0.03m);
+            session.RecordChatVoiceAsset("saved-take");
+            return (0, RewriteAutoFixTests.Passed);
+        })
+        {
+            Price = _ => 0.05m,
+            Fails = (send, _) =>
+            {
+                if (send != 1) return null;
+                session.RecordChatVoiceCharge(firstRequest, 0.02m);
+                return (new VoiceLabException(VoiceLabErrorKind.InvalidAudio), true);
+            }
+        };
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(session));
+        RewriteAutoFixTests.Configure(session, runner);
+        await session.DiscoverWindowsAsync();
+        var first = Assert.IsType<VoiceLabTakeRunParts>(session.PreparedBatch);
+        var budget = new MakeItBudget(1m);
+        var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; },
+            cap: () => budget, openOffer: (_, _) => Task.CompletedTask);
+        session.ConfigureChatOffer(offer, chat);
+        AgentOffer CurrentOffer() => Assert.Single(Assert.Single(project.AgentThread!.Turns).Offers);
+        var approvals = 0;
+        Task Generate() => session.GenerateWindowsAsync((_, _, _, _) => { approvals++; return Task.FromResult(true); },
+            _ => Task.FromResult<VoiceLabMonthlyCap?>(null));
+
+        session.MarkBatchEstimateShown(first);
+        await Generate();
+        Assert.Equal(0.02m, AgentOffers.Spent(project));
+        Assert.Null(CurrentOffer().AssetId);
+        Assert.Equal(AgentOfferState.Offered, CurrentOffer().State);
+
+        await session.DiscoverWindowsAsync();
+        session.MarkBatchEstimateShown(Assert.IsType<VoiceLabTakeRunParts>(session.PreparedBatch));
+        Assert.True(session.CanGenerateAll);
+        using (budget.ReservePurchase(budget.Remaining))
+        {
+            await Generate();
+            Assert.Equal(1, runner.Sends);
+            Assert.Equal(AgentChatViewModel.PurchaseCapRefusalCopy, session.Problem);
+        }
+        await Generate();
+        Assert.Equal(2, approvals);
+        Assert.Equal(2, runner.Sends);
+        Assert.Equal(0.05m, AgentOffers.Spent(project));
+        Assert.Equal(0.95m, budget.Remaining);
+        Assert.Equal(AgentOfferState.Bought, CurrentOffer().State);
+        Assert.Equal("saved-take", CurrentOffer().AssetId);
+    }
+
     [Theory]
     [InlineData(true, AgentOfferKind.Revoice)]
     [InlineData(false, AgentOfferKind.Revoice)]

@@ -678,7 +678,7 @@ import VoxClipCore
         guard (try? session.receivePassage(reply)) != nil, editor.closeRewrite(returnFocus: false) else { return }
         editor.selectedWordIDs = wordIDs
         session.reserveChatPurchase = { [weak self] amount in
-            guard let purchase = self?.reservePurchase(offer.id, amount: amount) else { throw ClipTakePlan.Failure.spendingCap }
+            guard let purchase = self?.reservePurchase(offer.id, amount: amount) else { throw ClipTakePlan.Failure.chatSpendingCap }
             return purchase
         }
         session.onChatPurchase = { [weak self] assetID, usd, usedExtra in
@@ -721,7 +721,7 @@ import VoxClipCore
         guard var thread = editor.project.agentThread,
               let index = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
               let offerIndex = thread.turns[index].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || continuing && $0.state == .bought) }) else { return }
-        thread.turns[index].offers[offerIndex].state = .bought
+        if !continuing || assetID != nil { thread.turns[index].offers[offerIndex].state = .bought }
         if let assetID { thread.turns[index].offers[offerIndex].assetId = assetID }
         thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue, target: title, at: Date()))
         let extra = allowedTopUps[offerID] ?? 0
@@ -735,7 +735,8 @@ import VoxClipCore
         var project = editor.project
         guard var thread = project.agentThread,
               let turn = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
-              let offer = thread.turns[turn].offers.firstIndex(where: { $0.id == offerID && $0.state == .bought }) else { return }
+              let offer = thread.turns[turn].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || $0.state == .bought) }) else { return }
+        thread.turns[turn].offers[offer].state = .bought
         thread.turns[turn].offers[offer].assetId = assetID
         project.agentThread = thread
         update(project, name: "Attach chat purchase")
