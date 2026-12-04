@@ -507,7 +507,7 @@ enum SidebarItem: Hashable {
     static let busyCopy = "Finish the current task first."
 
     private enum ProjectLeaveBlocker {
-        case chat, approval, makeIt, illustration, music, voice, voiceSave, matchingVoice, rewrite
+        case chat, approval, makeIt, illustration, music, voice, voiceSave, matchingVoice, rewrite, export
 
         var message: String {
             switch self {
@@ -517,6 +517,7 @@ enum SidebarItem: Hashable {
             case .illustration: "Wait for the illustration to finish saving its result."
             case .matchingVoice: "Wait for the matching voice to finish saving before leaving this project."
             case .rewrite: "Wait for Rewrite to finish saving its results, or stop it in Rewrite."
+            case .export: "Wait for the export to finish saving, or cancel it before leaving this project."
             case .music: "Wait for the music to finish saving before leaving this project."
             case .voice: "Wait for the voice request to finish saving, or stop it and let it settle."
             case .voiceSave: "Save the paid audio in the Change Voice panel before leaving this project."
@@ -532,6 +533,7 @@ enum SidebarItem: Hashable {
         if editor.askClaude.assetWorking != nil { return .illustration }
         if editor.pendingVideoVoiceMatches > 0 { return .matchingVoice }
         if editor.openRewrite?.workInProgress == true { return .rewrite }
+        if editor.exporting { return .export }
         if editor.musicPanel.isUsing { return .music }
         if let voice = editor.voiceChange {
             if voice.busy { return .voice }
@@ -553,7 +555,7 @@ enum SidebarItem: Hashable {
         case .approval: return "Decline Approval"
         case .makeIt: return "Stop Make It"
         case .voice: return "Stop Voice Request"
-        case .illustration, .music, .voiceSave, .matchingVoice, .rewrite: return nil
+        case .illustration, .music, .voiceSave, .matchingVoice, .rewrite, .export: return nil
         }
     }
 
@@ -567,7 +569,7 @@ enum SidebarItem: Hashable {
             }
         case .makeIt: editor.stopMakeIt()
         case .voice: editor.voiceChange?.cancel()
-        case .illustration, .music, .voiceSave, .matchingVoice, .rewrite: break
+        case .illustration, .music, .voiceSave, .matchingVoice, .rewrite, .export: break
         }
     }
 
@@ -696,7 +698,7 @@ enum SidebarItem: Hashable {
         // would replace it when it finishes (checklist step 3.1).
         if isImporting, !fromImport { notice = Self.busyCopy; return false }
         guard let document, let editor else { return true }
-        if openingProject || leaving || editor.exporting || editor.finding || editor.progress != nil { notice = Self.busyCopy; return false }
+        if openingProject || leaving || editor.finding || editor.progress != nil { notice = Self.busyCopy; return false }
         if let blocker = projectLeaveBlocker { notice = blocker.message; return false }
         if let session = editor.openRewrite, session.asksBeforeClosing {
             // One leave waits on the question: an earlier one's project is refused, unless it is this same one again.

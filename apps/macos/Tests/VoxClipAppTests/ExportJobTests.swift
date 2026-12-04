@@ -252,7 +252,18 @@ import Testing
         #expect(editor.canClaudeExportAll == !blocked)
         #expect(editor.claudeExportAllUnavailable == (blocked ? "Captions reach into the 9:16 bottom band." : nil))
         editor.claudeExportAll()
+        let missing = folder.appendingPathComponent("Other.voxclip")
+        let busy = "Wait for the export to finish saving, or cancel it before leaving this project."
+        if !blocked {
+            try #require(editor.claudeModeExportRunning)
+            #expect(await shell.openProject(at: missing) == false)
+            #expect(shell.notice == busy)
+        }
         await editor.exportTask?.value
+        if !blocked {
+            #expect(await shell.openProject(at: missing) == false)
+            #expect(shell.notice != busy)
+        }
         #expect(copied == (blocked ? [] : [run.postText]))
         #expect(editor.project.agentThread?.turns.first?.isPending == blocked)
         #expect(await exporter.jobs.count == (blocked ? 0 : 1))
