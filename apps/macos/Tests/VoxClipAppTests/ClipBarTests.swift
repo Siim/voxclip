@@ -150,6 +150,26 @@ private actor HookFixtureConnector: LLMConnector {
 
     // MARK: Tighten
 
+    @Test func tightenScopeChipUsesTheSameSingleUndoAsTheClipBar() async throws {
+        let (shell, editor, undo, bar) = try await open(try tightenProject())
+        defer { bar.tearDown(); editor.close() }
+        shell.selection = .clip("tight-1")
+        bar.render()
+        let before = editor.project.edits
+        let steps = editor.undoSteps
+        let chat = editor.agentChat
+        let chip = try #require(chat.chips.first { $0.id == "tighten-scope" })
+
+        undo.beginUndoGrouping()
+        await chat.useChip(chip)
+        undo.endUndoGrouping()
+        #expect(editor.undoSteps == steps + 1)
+        #expect(Set(editor.project.edits.cutWordIds) == ["w2", "w6"])
+        #expect(editor.project.edits.cutPauseIds == ["pause-after-w3"])
+        undo.undo()
+        #expect(editor.project.edits == before)
+    }
+
     @Test func tightenIsOneUndoStepScopedToTheClip() async throws {
         let (shell, editor, undo, bar) = try await open(try tightenProject())
         defer { bar.tearDown(); editor.close() }

@@ -747,7 +747,6 @@ public sealed partial class EditorPage : Page
         catch (Exception exception) { if (!disposed) ViewModel.Notice = UiError.Message(exception, label); }
     }
     private void FillersClicked(object sender, RoutedEventArgs args) => ViewModel.Apply(new EditOperation.CutFillers());
-    private void TightenClicked(object sender, RoutedEventArgs args) => TightenScope();
     private void TimelineClicked(object sender, RoutedEventArgs args) => ToggleShellTimeline();
     private void HookClicked(object sender, RoutedEventArgs args) => _ = RunAsync(() => OpenShellJobAsync(ShellJob.Hook), "Hook");
     private void ShellAskClicked(object sender, RoutedEventArgs args) => _ = RunAsync(() => OpenShellJobAsync(ShellJob.Rewrite, ShellAsk.Text), "Rewrite");
@@ -1069,10 +1068,9 @@ public sealed partial class EditorPage : Page
         if (ViewModel.HasSelection) ViewModel.SourceTime = ViewModel.Words[ViewModel.SelectionStart].Start;
         await SourceTransportAsync(token => SeekSourceCoreAsync(ViewModel.SourceTime, token, afterSeek: engine => engine.PlayAsync(token)));
     }
-    private void FindClipsClicked(object sender, RoutedEventArgs args) => ShowFindClips(sender as FrameworkElement);
     /// <summary>The sidebar's "New clip from selection" action.</summary>
     internal void MakeClipFromPane() => MakeClipAndReveal();
-    /// <summary>Open Find clips at the control that asked for it: the pane action, its callout or the page's button.</summary>
+    /// <summary>Open Find clips from the pane action, its callout or the menu.</summary>
     internal void ShowFindClips(FrameworkElement? anchor) =>
         _ = RunAsync(() => OpenShellJobAsync(ShellJob.FindClips, anchor: anchor), "Find clips");
     internal FrameworkElement ClipStripRegion => ClipStripHost;
@@ -1100,12 +1098,8 @@ public sealed partial class EditorPage : Page
     /// <summary>Find clips needs a transcript; the pane actions carry the same reason (design §7.1).</summary>
     private void UpdateFindClips()
     {
-        FindClipsCommand.IsEnabled = ViewModel.CanFindClips;
-        if (shellInitialized && shellJobs is not null) FindClipsCommand.IsEnabled = ShellJobAvailable(ShellJob.FindClips);
-        FindClipsBusy.IsActive = ViewModel.LlmRuns.IsBusy;
-        FindClipsBusyHost.Visibility = ViewModel.LlmRuns.IsBusy ? Visibility.Visible : Visibility.Collapsed;
         UpdateRewriteCommand();
-        ToolTipService.SetToolTip(FindClipsCommand, ViewModel.HasTranscript ? "Find clips (Ctrl+Shift+K)" : ShellViewModel.TranscribeFirst);
+        agentChat?.Refresh();
     }
     /// <summary>Home pauses playback and keeps this page alive; design §2.</summary>
     internal void PausePlayback() => _ = RunAsync(async () =>
@@ -1304,6 +1298,7 @@ public sealed partial class EditorPage : Page
         });
         Add(VirtualKey.U, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => ViewModel.Apply(new EditOperation.CutFillers()));
         Add(VirtualKey.P, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => ViewModel.Apply(new EditOperation.TightenPauses()));
+        Add(VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, TightenScope);
         Add(VirtualKey.R, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, () => ViewModel.Apply(new EditOperation.RestoreCuts()));
         Add(VirtualKey.E, VirtualKeyModifiers.Control, () => ExportClicked(this, new()));
         Add(VirtualKey.F, VirtualKeyModifiers.Control, () => FindClicked(this, new()));

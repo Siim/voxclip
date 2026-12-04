@@ -31,7 +31,7 @@ struct EditorAccessibilityPolicy: Equatable {
 
 enum EditorIconAction: CaseIterable {
     case play, pause, closeRewrite, hideViewer, showViewer, previousMatch, nextMatch, closeFind
-    case hideSidebar, showSidebar, hideTimeline, showTimeline, moreCommands
+    case hideSidebar, showSidebar, hideTimeline, showTimeline
     var name: String {
         switch self {
         case .play: "Play"
@@ -46,7 +46,6 @@ enum EditorIconAction: CaseIterable {
         case .showSidebar: "Show Sidebar"
         case .hideTimeline: "Hide Timeline"
         case .showTimeline: "Show Timeline"
-        case .moreCommands: "More Commands"
         }
     }
     static func suggestion(keep: Bool, number: Int) -> String {

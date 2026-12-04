@@ -44,6 +44,7 @@ public sealed partial class AgentChatView : UserControl
     private void ModelChanged(object? sender, EventArgs args)
     {
         RefreshComposer();
+        RefreshSuggestions();
         var stickToBottom = ThreadScroll.ScrollableHeight - ThreadScroll.VerticalOffset < 24;
         ShowStepsItem.IsChecked = model.Steps == AgentChatSteps.Show;
         FoldStepsItem.IsChecked = model.Steps == AgentChatSteps.HideSuccessful;
@@ -53,7 +54,6 @@ public sealed partial class AgentChatView : UserControl
             next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
         if (model.Question is { } question) next.Add(question);
         if (model.Notice is { } notice) next.Add(notice);
-        if (model.Chips.Count > 0 && model.Question is null && model.Approval is null) next.Add(model.Chips);
         var root = ThreadRows.XamlRoot;
         var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;
         while (ThreadItems.Count > next.Count) ThreadItems.RemoveAt(ThreadItems.Count - 1);
@@ -73,6 +73,56 @@ public sealed partial class AgentChatView : UserControl
         }
         if (stickToBottom && Visibility == Visibility.Visible)
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => ThreadScroll.ChangeView(null, ThreadScroll.ScrollableHeight, null, true));
+    }
+
+    private IReadOnlyList<AgentSuggestions.Chip> shownChips = [];
+
+    private void RefreshSuggestions()
+    {
+        var chips = model.Chips.Select(chip =>
+        {
+            var reason = model.ChipReason(chip);
+            return chip with { Label = model.ChipTitle(chip), Reason = reason, Enabled = reason is null };
+        }).ToArray();
+        if (shownChips.SequenceEqual(chips)) return;
+        shownChips = chips;
+        var children = SuggestionChips.Children;
+        var button = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as Button : null;
+        var focused = button is null ? null : children.OfType<StackPanel>().FirstOrDefault(row => ReferenceEquals(row.Children[0], button));
+        var focusState = button is { FocusState: not FocusState.Unfocused } ? button.FocusState : FocusState.Programmatic;
+        var target = ChatChipStrip.Reconcile<UIElement>(children, chips, row => ((AgentSuggestions.Chip)((StackPanel)row).Tag).Id,
+            CreateChip, (row, chip) => UpdateChip((StackPanel)row, chip), focused);
+        if (focused is not null && !ReferenceEquals(target, focused) &&
+            (target is not StackPanel next || !((Button)next.Children[0]).Focus(focusState)))
+            WorkspaceFocusTarget.Focus(focusState);
+    }
+
+    private StackPanel CreateChip(AgentSuggestions.Chip chip)
+    {
+        var row = Ui.Stack(2);
+        row.MaxWidth = 180;
+        row.Children.Add(ActionButton(chip.Label, chip.Reason,
+            () => _ = model.UseChipAsync((AgentSuggestions.Chip)row.Tag, send), actionId: "Chat.Chip." + chip.Id));
+        row.Children.Add(Line("", small: true));
+        return row;
+    }
+
+    private static void UpdateChip(StackPanel row, AgentSuggestions.Chip chip)
+    {
+        if (Equals(row.Tag, chip)) return;
+        var previous = row.Tag as AgentSuggestions.Chip;
+        row.Tag = chip;
+        var button = (Button)row.Children[0];
+        if (previous?.Label != chip.Label)
+        {
+            ((TextBlock)button.Content).Text = chip.Label;
+            AutomationProperties.SetName(button, chip.Label);
+        }
+        button.IsEnabled = chip.Enabled;
+        var note = (TextBlock)row.Children[1];
+        note.Text = chip.Reason ?? "";
+        note.Visibility = chip.Reason is null ? Visibility.Collapsed : Visibility.Visible;
+        AutomationProperties.SetHelpText(button, note.Text);
     }
 
     private async void StepsClicked(object sender, RoutedEventArgs args)
@@ -106,16 +156,6 @@ public sealed partial class AgentChatView : UserControl
             case AgentChatNotice notice:
                 panel.Children.Add(Line(notice.Text));
                 if (notice.Action is { } action) panel.Children.Add(ActionRow(action, null, () => _ = act(action)));
-                break;
-            case IReadOnlyList<AgentSuggestions.Chip> chips:
-                var chipHost = panel;
-                if (model.Compact)
-                {
-                    chipHost = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
-                    panel.Children.Add(new ScrollViewer { Content = chipHost, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled });
-                }
-                foreach (var chip in chips)
-                    chipHost.Children.Add(ActionRow(chip.Label, chip.Enabled ? model.SendReason : chip.Reason ?? "This step isn't available yet.", () => _ = send(new(chip.Prompt, []), false)));
                 break;
         }
     }

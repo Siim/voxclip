@@ -854,7 +854,6 @@ struct EditorShellState: Equatable {
     private let rightTitle = ShellBand(fill: "bg.window", bottomLine: true, movesWindow: true, region: "rightTitle")
     /// The editor's tabs (impl-plan V3a), filling the tab row up to its trailing controls.
     let tabBar: EditorTabBarView
-    let overflow = ShellIconButton(symbol: "ellipsis", size: 14, identifier: "voxclip.shell.more")
     /// Show cuts at the tab row's end, before ⋯ (notes.md §1; impl-plan V8b).
     let showCuts: ShowCutsToggle
     let surroundingContext: SurroundingContextToggle
@@ -974,9 +973,6 @@ struct EditorShellState: Equatable {
         tabRow.fillsLeading = tabBar
         // Tab from the active tab goes on into the clip bar (F6 reaches the row at the active tab).
         tabBar.nextKeyViewAfterTabs = clipBar
-        overflow.describe(EditorIconAction.moreCommands.name)
-        overflow.target = self
-        overflow.action = #selector(showOverflow(_:))
         timelineToggle.target = self
         timelineToggle.action = #selector(toggleTimeline)
         rightToggle.target = self
@@ -1066,7 +1062,7 @@ struct EditorShellState: Equatable {
         self.explorerToggle = explorerToggle
         let rightShows = rightItem.map { !$0.isCollapsed } ?? true
         let contextControls: [NSView] = model.scopeBounds == nil ? [] : [surroundingContext]
-        let controls: [NSView] = contextControls + [showCuts, overflow]
+        let controls: [NSView] = contextControls + [showCuts]
         let toolbar: [NSView] = [chatCap, chatToggle, export, timelineToggle, rightToggle]
         tabRow.set(leading: [explorerToggle, tabBar].compactMap { $0 }, trailing: rightShows ? controls : controls + toolbar)
         rightTitle.fillsLeading = commandLauncher
@@ -1111,35 +1107,6 @@ struct EditorShellState: Equatable {
         export.toolTip = reason ?? model.pendingExportLine ?? "\(title) (⌘E)"
     }
 
-    // MARK: ⋯ and Find Clips
-
-    @objc private func showOverflow(_ sender: NSButton) {
-        overflowMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY + 4 : -4), in: sender)
-    }
-    /// Today's toolbar commands, which also stay in the menus (impl-plan V1a). Find
-    /// Clips… opens its popover at the clip bar (impl-plan item 17).
-    func overflowMenu() -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        func add(_ title: String, _ action: Selector, key: String, _ modifiers: NSEvent.ModifierFlags, enabled: Bool) {
-            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-            item.keyEquivalentModifierMask = modifiers
-            item.target = self
-            item.isEnabled = enabled
-            menu.addItem(item)
-        }
-        let edit = model.capabilities.edit, summary = model.summary
-        add(summary.fillerCount > 0 ? "Cut Fillers (\(summary.fillerCount))" : "Cut Fillers", #selector(cutFillers), key: "u", [.command, .option], enabled: edit && summary.canCutFillers)
-        add("Tighten Pauses", #selector(tightenPauses), key: "p", [.command, .option], enabled: edit && summary.canTighten)
-        add("Restore Cuts", #selector(restoreCuts), key: "r", [.command, .option], enabled: edit && summary.hasEdits)
-        menu.addItem(.separator())
-        add("Find Clips…", #selector(findClips), key: "k", [.command, .shift], enabled: model.capabilities.ai && !model.words.isEmpty)
-        return menu
-    }
-    @objc private func cutFillers() { model.apply(.cutFillers, name: "Cut fillers") }
-    @objc private func tightenPauses() { model.apply(.tightenPauses, name: "Tighten pauses") }
-    @objc private func restoreCuts() { model.apply(.restoreCuts, name: "Restore cuts") }
-    @objc private func findClips() { model.requestFindClips() }
     @objc private func toggleTimeline() { shell.toggleTimeline() }
     @objc private func toggleRight() { shell.toggleViewerPane() }
     @objc private func toggleChat() { shell.toggleChat(for: model) }

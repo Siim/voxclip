@@ -392,9 +392,9 @@ private final class FullScreenStandIn: NSWindow {
         #expect(!shell.dismissOverlaysOnEscape(in: window) && shell.rightOverlay)
         fieldEditor.removeFromSuperview()
         // Focus in the tab row, outside the overlay: Escape hides it and is used up.
-        #expect(window.makeFirstResponder(work.overflow))
+        #expect(window.makeFirstResponder(work.showCuts))
         window.sendEvent(try escape(in: window))
-        #expect(!shell.rightOverlay && window.firstResponder === work.overflow)
+        #expect(!shell.rightOverlay && window.firstResponder === work.showCuts)
         controller.apply(EditorShellState(shell: shell))
         #expect(work.rightOverlay == nil)
         // With no overlay open, Escape is not the shell's.
@@ -430,9 +430,9 @@ private final class FullScreenStandIn: NSWindow {
         #expect(work.timelineToggle.isEnabled && work.timelineItem.canCollapse)
     }
 
-    /// ⇧⌘K in the transcript and ⋯ › Find Clips… both ask for the popover at the clip bar. The Clip
-    /// menu's item (tag 34) is DebugMenus' check; the popover itself is DebugShell's.
-    @Test func findClipsFromTheTranscriptAndOverflowOpensTheInlineForm() async throws {
+    /// ⇧⌘K in the transcript opens the inline Find Clips form in the Stage. The Clip
+    /// menu's item (tag 34) is DebugMenus' check.
+    @Test func findClipsFromTheTranscriptOpensTheInlineForm() async throws {
         let (shell, controller, window) = try await openShell()
         let model = try #require(shell.editor)
         defer { controller.tearDown(); model.close(); window.close() }
@@ -447,15 +447,6 @@ private final class FullScreenStandIn: NSWindow {
         #expect(await DebugRightColumn.waitForFindClipsForm(in: controller.view))
         model.showFindClips = false
         #expect(await DebugRightColumn.waitForFindClipsForm(in: controller.view, visible: false))
-
-        let work = EditorWorkController(model: model, shell: shell)
-        defer { work.tearDown() }
-        let menu = work.overflowMenu()
-        let index = try #require(menu.items.firstIndex { $0.title == "Find Clips…" })
-        #expect(menu.items[index].isEnabled)
-        menu.performActionForItem(at: index)
-        #expect(await DebugRightColumn.waitForFindClipsForm(in: controller.view))
-        model.showFindClips = false
     }
 
     @Test func voiceOverReadsTheChatFirstWorkspaceGroupsInOrder() async throws {
@@ -497,7 +488,7 @@ private final class FullScreenStandIn: NSWindow {
         #expect(window.firstResponder !== controller.statusBar && controller.paneHoldingFocus() == nil)
         shell.movePaneFocus(backward: false)
         #expect(editor.focusedPane == .status)
-        window.makeFirstResponder(work.overflow)
+        window.makeFirstResponder(work.showCuts)
         editor.focusedPane = .panel
         shell.movePaneFocus(backward: false)
         #expect(editor.focusedPane == .chat)

@@ -396,6 +396,7 @@ import VoxClipCore
         case 6: shell.revealTranscript(for: editor); editor.findNext(backward: true)
         case 7: editor.apply(.cutFillers, name: "Cut fillers")
         case 8: editor.apply(.tightenPauses, name: "Tighten pauses")
+        case 79: editor.runWorkspaceEdit(.tightenScope)
         case 9: editor.apply(.restoreCuts, name: "Restore cuts")
         case 77: editor.fixCutEdges()
         case 11: editor.showPauses.toggle()
@@ -649,6 +650,7 @@ import VoxClipCore
             case 47: return editor.mediaResolved
             case 7: return editor.capabilities.edit && editor.summary.canCutFillers
             case 8: return editor.capabilities.edit && editor.summary.canTighten
+            case 79: return editor.workspaceEditReason(.tightenScope) == nil
             case 9: return editor.capabilities.edit && editor.summary.hasEdits
             case 77: return editor.canFixCutEdges
             case 30, 31:
@@ -763,6 +765,7 @@ import VoxClipCore
         command(edit, "Find Previous", 6, "g", [.command, .shift])
         command(edit, "Cut Fillers", 7, "u", [.command, .option])
         command(edit, "Tighten Pauses", 8, "p", [.command, .option])
+        command(edit, "Tighten Scope", 79, "t", [.command, .shift])
         command(edit, "Restore All Cuts", 9, "r", [.command, .option])
         // Always listed; `validateMenuItem` gives the reason it can't run (editing §5.10 "Existing projects").
         command(edit, "Fix Cut Edges", 77)

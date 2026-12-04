@@ -198,8 +198,52 @@ import VoxClipCore
     }
 
     var chips: [AgentSuggestions.Chip] {
-        AgentSuggestions.chips(state: .init(project: editor.project, lengthSeconds: Int(editor.sourceDuration.rounded()),
-                                           transcribing: transcription, next: next))
+        var chips = AgentSuggestions.chips(state: .init(project: editor.project, lengthSeconds: Int(editor.sourceDuration.rounded()),
+                                                       transcribing: transcription, next: next))
+        for action in AgentSuggestions.WorkspaceAction.allCases {
+            let chip = action.chip(reason: workspaceActionReason(action))
+            if let index = chips.firstIndex(where: { $0.id == chip.id }) { chips[index] = chip }
+            else { chips.append(chip) }
+        }
+        return chips
+    }
+
+    func chipReason(_ chip: AgentSuggestions.Chip) -> String? {
+        if let action = AgentSuggestions.WorkspaceAction(rawValue: chip.id) { return workspaceActionReason(action) }
+        return chip.reason ?? disabledReason
+    }
+
+    func chipTitle(_ chip: AgentSuggestions.Chip) -> String {
+        guard chip.id == AgentSuggestions.WorkspaceAction.makeItPostable.rawValue,
+              let clip = editor.renderedActiveClipID, chipReason(chip) == nil else { return chip.label }
+        return editor.makeItTitle(clipID: clip)
+    }
+
+    func useChip(_ chip: AgentSuggestions.Chip) async {
+        guard !closed, chipReason(chip) == nil else { return }
+        guard let action = AgentSuggestions.WorkspaceAction(rawValue: chip.id) else {
+            await send(chip.prompt)
+            return
+        }
+        switch action {
+        case .cutFillers, .tightenPauses, .restoreCuts, .tightenScope: editor.runWorkspaceEdit(action)
+        case .findClips: editor.requestFindClips()
+        case .makeItPostable:
+            if let clip = editor.renderedActiveClipID { editor.makeItPostable(clip) }
+        }
+    }
+
+    private func workspaceActionReason(_ action: AgentSuggestions.WorkspaceAction) -> String? {
+        if action.isLocalEdit { return editor.workspaceEditReason(action) }
+        if let reason = editor.workspaceEditBlock { return reason }
+        if editor.capabilities.aiBusy || editor.finding { return "Wait for the current work to finish." }
+        switch action {
+        case .findClips: return nil
+        case .makeItPostable:
+            guard let clip = editor.renderedActiveClipID else { return "Open a clip to make it postable." }
+            return editor.canMakeItPostable(clip) ? nil : editor.makeItRecordingReason(clip) ?? "Open a clip with words to keep, and finish the current task first."
+        case .cutFillers, .tightenPauses, .restoreCuts, .tightenScope: return nil
+        }
     }
 
     var spendCap: Decimal? { editor.videoSpendBudget.cap }
