@@ -18,7 +18,11 @@ public sealed record AgentClipReference(string Id, int Number, string Title)
 
     /// <summary>Whether the clip is an unkept suggestion or an unresolved chat proposal.</summary>
     public static bool IsPending(Project project, ClipRange clip) => (clip.Origin == ClipOrigin.Ai && !clip.Selected) ||
-        project.AgentThread?.Turns.Any(turn => ProposesPendingClip(turn, clip.Id)) == true;
+        IsPendingChatClip(project, clip.Id);
+
+    /// <summary>Whether the clip belongs to a chat proposal that is still unresolved.</summary>
+    public static bool IsPendingChatClip(Project project, string id) =>
+        project.AgentThread?.Turns.Any(turn => ProposesPendingClip(turn, id)) == true;
 
     /// <summary>Keeps this clip without resolving its sibling proposals, or returns null when it is not pending.</summary>
     public static Project? KeepingPendingClip(Project project, string id)

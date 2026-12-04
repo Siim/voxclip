@@ -705,7 +705,8 @@ public sealed partial class EditorViewModel : ObservableObject
     private bool agentChatRunning;
     internal bool AgentChatRunning { get => agentChatRunning; set => SetProperty(ref agentChatRunning, value); }
 
-    internal string? WorkspaceClipKeepReason(ClipRange clip) => AgentChatRunning ? AgentChatViewModel.RunningEditReason
+    // A running turn holds only its own proposals; other suggestions stay keepable (Rewrite and Export keep first).
+    internal string? WorkspaceClipKeepReason(ClipRange clip) => AgentChatRunning && AgentClipReference.IsPendingChatClip(project, clip.Id) ? AgentChatViewModel.RunningEditReason
         : IsReadOnly ? "This project can't be edited."
         : AgentClipReference.IsPending(project, clip) ? null : "This clip is already kept.";
 

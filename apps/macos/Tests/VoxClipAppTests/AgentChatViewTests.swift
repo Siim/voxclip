@@ -629,6 +629,11 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         ])
         let editor = try open(connector, syntheticWords: true)
         defer { editor.close(); allow.finish() }
+        // A Find Clips suggestion outside the chat proposal: Rewrite and Export keep it first, so the running turn must not block it.
+        var next = editor.project
+        next.edits.clips.append(ClipRange(id: "found", startWordId: editor.words[1].id, endWordId: editor.words[3].id,
+                                          title: "Found", origin: .ai, selected: false))
+        #expect(editor.replace(next, name: "Find clips") != nil)
         let chat = editor.agentChat
         await chat.send("Make a clip")
         let turn = try #require(chat.turns.last)
@@ -643,6 +648,9 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         chat.keepClip(card)
         editor.keep(card.id)
         #expect(editor.workspaceClipIsPending(card.id))
+        #expect(editor.workspaceClipKeepReason("found") == nil)
+        editor.keep("found")
+        #expect(!editor.workspaceClipIsPending("found"))
 
         allow.finish()
         await run.value

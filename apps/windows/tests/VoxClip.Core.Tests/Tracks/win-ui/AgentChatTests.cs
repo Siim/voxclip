@@ -1083,7 +1083,10 @@ public sealed class AgentChatTests
     [Fact]
     public async Task RunningTurnBlocksKeepFromCardAndStrip()
     {
-        var editor = new EditorViewModel(Basis());
+        // A Find Clips suggestion outside the chat proposal: Rewrite and Export keep it first, so the running turn must not block it.
+        var basis = Basis();
+        var found = new ClipRange("found", "w1", "w3", "Found", ClipOrigin.Ai, null, null, false);
+        var editor = new EditorViewModel(basis with { Edits = basis.Edits with { Clips = [.. basis.Edits.Clips, found] } });
         var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
         editor.Changed += (_, _) => chat.UpdateProject();
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1125,6 +1128,8 @@ public sealed class AgentChatTests
             Assert.False(editor.Keep(clip.Id));
             Assert.Equal(reason, stripReason);
             Assert.EndsWith("Pending", Assert.Single(chat.Turns[0].ClipCards).Meta);
+            Assert.Null(Assert.Single(shell.ClipStripRows, row => row.ClipId == found.Id).KeepReason);
+            Assert.True(editor.Keep(found.Id));
         }
         finally
         {
