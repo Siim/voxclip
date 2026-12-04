@@ -4129,6 +4129,7 @@ member VoxClip.App.ViewModels.AgentChatViewModel :: method internal KeepPending(
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal Mentions()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal ModeTitle(VoxClip.Core.Domain.Editing.AgentMode)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PlayClip(string)
+member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PlayClipAsync(string,System.Action,System.Action`1<string>,System.Func`1<System.Threading.Tasks.Task>,System.Func`1<bool>,System.Func`2<System.Func`3<VoxClip.Core.Services.Media.IPreviewEngine,System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PlayTurn(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PreviewProject()
 member VoxClip.App.ViewModels.AgentChatViewModel :: method internal PurchaseOfferAsync(VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Services.LLM.AgentOffers+Receipt>>,System.Threading.CancellationToken,bool)
