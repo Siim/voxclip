@@ -71,7 +71,7 @@ import Testing
     #expect(words.map(\.index) == [0,1,2])
     #expect(words[0].text.utf16.count == 99)
     #expect(words[1].text == "(laughs)")
-    #expect(words[2].text == "…")
+    #expect(words[2].text == "[unclear]")
     #expect(builder.instructions("\u{FEFF}" + String(repeating:"a",count:501) + "\u{FEFF}").utf16.count == 500)
 }
 
