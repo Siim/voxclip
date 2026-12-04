@@ -28,6 +28,13 @@ public let PIPELINE_VERSION = 1
 
 /// Immutable source timing value; editing §2.2, timed-word.schema.json. Optional fields encode explicit null.
 public struct TimedWord: Codable, Sendable, Equatable {
+    private static let maximumUnlabeledFillerSeconds = 0.6
+    public var isUnclearSpeech: Bool { kind == .unlabeledSpeech && end > start + Self.maximumUnlabeledFillerSeconds }
+    public var unclearSpeechLabel: String? {
+        guard isUnclearSpeech else { return nil }
+        return String(format: "[unclear %.1f s]", locale: Locale(identifier: "en_US_POSIX"), end - start)
+    }
+
     /// id; Immutable source timing value; editing §2.2, timed-word.schema.json. Optional fields encode explicit null.
     public var id: String
     /// text; Immutable source timing value; editing §2.2, timed-word.schema.json. Optional fields encode explicit null.

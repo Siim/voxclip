@@ -6,7 +6,18 @@ namespace VoxClip.Core.Domain.Shared;
 /// <summary>Immutable source-timeline item; editing §2.2 and timed-word.schema.json. Never rewrite timings during edits.</summary>
 public sealed record TimedWord(
     string Id, string Text, WordKind Kind, double Start, double End,
-    double? RawStart, double? RawEnd, double? Conf, string? Speaker, TimingSource Timing);
+    double? RawStart, double? RawEnd, double? Conf, string? Speaker, TimingSource Timing)
+{
+    private const double MaximumUnlabeledFillerSeconds = 0.6;
+
+    /// <summary>Whether this unlabeled span is too long to treat as a filler.</summary>
+    [JsonIgnore]
+    public bool IsUnclearSpeech => Kind == WordKind.UnlabeledSpeech && End > Start + MaximumUnlabeledFillerSeconds;
+
+    /// <summary>Display label for a span the transcriber could not write down.</summary>
+    [JsonIgnore]
+    public string? UnclearSpeechLabel => IsUnclearSpeech ? FormattableString.Invariant($"[unclear {End - Start:F1} s]") : null;
+}
 
 /// <summary>Stored item kind, not derived filler status; editing §2.2.</summary>
 [JsonConverter(typeof(JsonStringEnumConverter<WordKind>))]

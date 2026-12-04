@@ -172,9 +172,18 @@ public sealed class EditingFixtureTests
             "cut-edges" => CutEdgeSeat(input, expected),
             "cut-edge-session" => CutEdgeSession(input, expected),
             "cut-edge-project" => CutEdgeProject(input, expected),
+            "untranscribed-speech" => UntranscribedSpeech(input),
             _ => throw new InvalidOperationException("Unknown editing fixture kind: " + fixture.GetProperty("kind").GetString())
         };
         Compare(expected, JsonSerializer.SerializeToElement(actual, JsonOptions), tolerance);
+    }
+
+    private static object UntranscribedSpeech(JsonElement input)
+    {
+        var words = Words(input);
+        var state = EditingEngine.Reduce(State(words), new EditOperation.CutFillers());
+        var clipText = ClipText.Entries(words, new Dictionary<string, string>()).Select(entry => entry.Text).ToArray();
+        return new { cut = words.Select(word => state.CutWordIds.Contains(word.Id)).ToArray(), clipText };
     }
 
     private static object Plan(JsonElement input, JsonElement expected)

@@ -1144,7 +1144,7 @@ struct EditorRenderSnapshot {
         if transcriptChanged || renderedEdits?.corrections != edits.corrections {
             transcriptLayoutRevision += 1
             fillerCandidateIDs = Set(words.filter { word in
-                word.kind == .unlabeledSpeech || word.kind == .word && (try? isFillerText(edits.corrections[word.id] ?? word.text)) == true
+                isFiller(word, correctedText: edits.corrections[word.id])
             }.map(\.id))
         }
         if transcriptChanged {

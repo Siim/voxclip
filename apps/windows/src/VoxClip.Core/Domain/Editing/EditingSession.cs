@@ -13,7 +13,7 @@ internal static class EditingSession
     private static bool PauseInScope(Pause pause, IReadOnlyList<(int Start, int End)>? scope) =>
         scope?.Any(range => pause.AfterIndex >= range.Start && pause.AfterIndex + 1 <= range.End) ?? true;
     private static string Text(EditState state, TimedWord word) => state.Corrections.GetValueOrDefault(word.Id, word.Text);
-    private static bool Filler(EditState state, TimedWord word) => word.Kind == WordKind.UnlabeledSpeech || word.Kind == WordKind.Word && EditingAlgorithms.IsFillerText(Text(state, word));
+    private static bool Filler(EditState state, TimedWord word) => EditingAlgorithms.IsFiller(word, state.Corrections.GetValueOrDefault(word.Id));
 
     internal static EditSummary Summarize(EditState state)
     {

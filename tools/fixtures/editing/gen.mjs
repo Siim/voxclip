@@ -756,6 +756,15 @@ function edgeProject({ id, description, base, ops, clip, commit }) {
   }
 }
 
+add({ id: 'speech-quality/untranscribed', kind: 'untranscribed-speech', origin: 'voxclip', source: 'doc/spec/editing.md',
+  description: 'Cut fillers keeps longer untranscribed speech and the clip finder sees its marker.',
+  input: { words: [
+    { id: 'short', text: '…', kind: 'unlabeledSpeech', start: 0, end: 0.4 },
+    { id: 'boundary', text: '…', kind: 'unlabeledSpeech', start: 1, end: 1.6 },
+    { id: 'long', text: '…', kind: 'unlabeledSpeech', start: 2, end: 3.2 },
+    { id: 'spoken', text: 'Orchards bloom.', start: 4, end: 5 },
+  ] }, expected: { cut: [true, true, false, false], clipText: ['…', '…', '[unclear]', 'Orchards bloom.'] } })
+
 // ---------- write or check ----------
 const voiceInputs = JSON.parse(readFileSync(new URL('./voice-take-identity-inputs.json', import.meta.url), 'utf8'))
 const voiceProject = JSON.parse(readFileSync(new URL(`shared/${voiceInputs.project}`, ROOT), 'utf8'))

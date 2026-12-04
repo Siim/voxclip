@@ -55,7 +55,7 @@ public struct ClipRequestBuilder: Sendable {
             switch word.kind {
             case .word: text = corrections[word.id] ?? word.text
             case .event: text = word.text
-            case .unlabeledSpeech: text = "…"
+            case .unlabeledSpeech: text = word.isUnclearSpeech ? "[unclear]" : "…"
             }
             return ClipWord(index: index, text: AIText.prefix(text, utf16: limit), start: word.start, end: word.end)
         }
@@ -140,7 +140,7 @@ public struct ClipRequestBuilder: Sendable {
     /// word, over `formatTranscript`'s lines with corrections left out (stub connectors and fixtures).
     public static func lineRange(of span: ClosedRange<Int>, words: [TimedWord]) -> ClosedRange<Int> {
         let entries = words.enumerated().map { index, word in
-            ClipWord(index: index, text: word.kind == .unlabeledSpeech ? "…" : word.text, start: word.start, end: word.end)
+            ClipWord(index: index, text: word.isUnclearSpeech ? "[unclear]" : word.kind == .unlabeledSpeech ? "…" : word.text, start: word.start, end: word.end)
         }
         let lines = (try? formatTranscript(entries).lines) ?? []
         return lineNumber(of: span.lowerBound, in: lines)...max(lineNumber(of: span.lowerBound, in: lines), lineNumber(of: span.upperBound, in: lines))
