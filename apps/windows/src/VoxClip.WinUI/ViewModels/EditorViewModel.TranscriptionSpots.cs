@@ -9,14 +9,20 @@ namespace VoxClip.App.ViewModels;
 
 public sealed partial class EditorViewModel
 {
-    internal bool PaidTranscriptionSpots => Project.Transcript?.Engine.Id == TranscriptEngine.Elevenlabs;
+    internal const string AppleSpeechSpotsReason = "Apple Speech isn't available on Windows";
+    internal bool SpotEngineUnavailable => Project.Transcript?.Engine.Id == TranscriptEngine.AppleSpeech;
+    internal static bool SupportsSpotEngine(TranscriptEngine? engine) => engine is TranscriptEngine.Whispercpp or TranscriptEngine.Elevenlabs;
 
-    internal string TranscriptionSpotPriceLabel(decimal? estimate) => !PaidTranscriptionSpots ? "Free on this PC" :
-        estimate is { } amount ? VoiceLabCostPresentation.Format(amount) : "Price unavailable";
-
-    internal decimal? EstimateTranscriptionSpots(IReadOnlyList<TranscriptionSpot> spots)
+    internal string TranscriptionSpotPriceLabel(decimal? estimate, TranscriptEngine? choice = null) => (choice ?? Project.Transcript?.Engine.Id) switch
     {
-        if (!PaidTranscriptionSpots) return null;
+        TranscriptEngine.Whispercpp => "Free on this PC",
+        TranscriptEngine.Elevenlabs => estimate is { } amount ? VoiceLabCostPresentation.Format(amount) : "Price unavailable",
+        _ => AppleSpeechSpotsReason,
+    };
+
+    internal decimal? EstimateTranscriptionSpots(IReadOnlyList<TranscriptionSpot> spots, TranscriptEngine? choice = null)
+    {
+        if ((choice ?? Project.Transcript?.Engine.Id) != TranscriptEngine.Elevenlabs) return null;
         try
         {
             return VoiceLabPricing.Estimate(VoiceLabPricedOperation.ElevenLabsSpeechToText, ElevenLabsScribe.ModelId,
@@ -25,8 +31,17 @@ public sealed partial class EditorViewModel
         catch (VoxClipException) { return null; }
     }
 
-    internal string? TranscriptionSpotsAction(IReadOnlySet<string>? ids = null) => TranscriptionSpots(ids) is { Count: > 0 } spots
-        ? "Transcribe these spots again · " + TranscriptionSpotPriceLabel(EstimateTranscriptionSpots(spots)) : null;
+    internal string? TranscriptionSpotsAction(IReadOnlySet<string>? ids = null, TranscriptEngine? choice = null)
+    {
+        if (TranscriptionSpots(ids) is not { Count: > 0 } spots) return null;
+        var title = choice switch
+        {
+            TranscriptEngine.Whispercpp => "Whisper",
+            TranscriptEngine.Elevenlabs => "ElevenLabs",
+            _ => "Transcribe these spots again",
+        };
+        return title + " · " + TranscriptionSpotPriceLabel(EstimateTranscriptionSpots(spots, choice), choice);
+    }
 
     internal IReadOnlyList<TranscriptionSpot> TranscriptionSpots(IReadOnlySet<string>? ids = null) =>
         TranscriptionSpot.Targets(Project, ids);
@@ -34,9 +49,10 @@ public sealed partial class EditorViewModel
     internal bool IsCurrentSpot(TranscriptionSpot spot) => TranscriptionSpots(new HashSet<string> { spot.Id }).Any(spot.MatchesMarker);
 
     internal async Task<int> TranscribeSpotsAsync(IReadOnlySet<string>? ids, bool paidApproved,
-        Func<TranscriptionSpot, CancellationToken, Task<IReadOnlyList<TimedWord>>> recognize, CancellationToken ct)
+        Func<TranscriptionSpot, CancellationToken, Task<IReadOnlyList<TimedWord>>> recognize, CancellationToken ct, TranscriptEngine? choice = null)
     {
-        if (isLeaving || IsReadOnly || PaidTranscriptionSpots && !paidApproved) return 0;
+        var engine = choice ?? Project.Transcript?.Engine.Id;
+        if (isLeaving || IsReadOnly || !SupportsSpotEngine(engine) || engine == TranscriptEngine.Elevenlabs && !paidApproved) return 0;
         var spots = TranscriptionSpots(ids);
         if (spots.Count == 0) return 0;
         var recovered = new Dictionary<string, IReadOnlyList<TimedWord>>(StringComparer.Ordinal);

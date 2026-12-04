@@ -322,7 +322,7 @@ import VoxClipMedia
                 return await ElevenLabsTranscriber(keys: model.app.secrets, settings: model.app.settings, session: scribeSession, catalog: BundledModelCatalog(shared: shared), logger: model.app.log)
             }
             return await ElevenLabsTranscriber(keys: model.app.secrets, settings: model.app.settings, logger: model.app.log)
-        default:
+        case .whispercpp:
             if let shared = model.app.shared {
                 return WhisperCppTranscriber(catalog: BundledModelCatalog(shared: shared), locations: model.app.locations, logger: model.app.log)
             }

@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
+using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Domain.VoiceLab;
 
 namespace VoxClip.App.Controls;
@@ -130,7 +131,7 @@ public sealed partial class TranscriptView : UserControl
     }
     public event EventHandler? PreviewCutRequested;
     public event EventHandler? RewriteRequested;
-    internal event Action<IReadOnlySet<string>>? RetryTranscriptionSpotRequested;
+    internal event Action<IReadOnlySet<string>, TranscriptEngine?>? RetryTranscriptionSpotRequested;
     private EventHandler? unsupportedInsertionSubscriber;
     public event EventHandler? InsertWordsRequested
     {
@@ -534,7 +535,14 @@ public sealed partial class TranscriptView : UserControl
         {
             var ids = new HashSet<string>(StringComparer.Ordinal) { model.Words[contextIndex].Id };
             if (model.TranscriptionSpotsAction(ids) is { } title)
-                Add(title, () => RetryTranscriptionSpotRequested?.Invoke(ids), !model.IsReadOnly && !model.Busy);
+            {
+                var enabled = !model.IsReadOnly && !model.Busy;
+                Add(title, () => RetryTranscriptionSpotRequested?.Invoke(ids, null), enabled && !model.SpotEngineUnavailable);
+                if (model.SpotEngineUnavailable)
+                    foreach (var engine in new[] { TranscriptEngine.Whispercpp, TranscriptEngine.Elevenlabs })
+                        if (model.TranscriptionSpotsAction(ids, engine) is { } choice)
+                            Add(choice, () => RetryTranscriptionSpotRequested?.Invoke(ids, engine), enabled);
+            }
         }
         if (RewriteRequested is not null)
         {

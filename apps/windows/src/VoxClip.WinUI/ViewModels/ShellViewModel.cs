@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
+using VoxClip.Core.Domain.Transcript;
 
 namespace VoxClip.App.ViewModels;
 
@@ -154,6 +155,12 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     private string? spotAction;
     public string? SpotAction { get => spotAction; set { if (SetProperty(ref spotAction, value)) OnPropertyChanged(nameof(HasSpotAction)); } }
     public bool HasSpotAction => SpotAction is not null;
+    private string? localSpotAction;
+    public string? LocalSpotAction { get => localSpotAction; set { if (SetProperty(ref localSpotAction, value)) { OnPropertyChanged(nameof(HasSpotEngineChoices)); OnPropertyChanged(nameof(CanRetrySpots)); } } }
+    private string? paidSpotAction;
+    public string? PaidSpotAction { get => paidSpotAction; set => SetProperty(ref paidSpotAction, value); }
+    public bool HasSpotEngineChoices => LocalSpotAction is not null;
+    public bool CanRetrySpots => !HasSpotEngineChoices;
     public override string ToString() => AccessibleName.Length > 0 ? AccessibleName : Title;
 }
 
@@ -406,6 +413,9 @@ public sealed class ShellViewModel
                     row.Detail = callout.Message;
                     row.Action = callout.Action;
                     row.SpotAction = row.CanContinueFind ? editor.TranscriptionSpotsAction() : null;
+                    var showChoices = row.SpotAction is not null && editor.SpotEngineUnavailable;
+                    row.LocalSpotAction = showChoices ? editor.TranscriptionSpotsAction(choice: TranscriptEngine.Whispercpp) : null;
+                    row.PaidSpotAction = showChoices ? editor.TranscriptionSpotsAction(choice: TranscriptEngine.Elevenlabs) : null;
                     row.AccessibleName = $"{callout.Title} {callout.Message}".Trim();
                     row.IsEnabled = callout.Action != "Retry" || editor.CanFindClips;
                     next.Add(row);

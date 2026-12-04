@@ -111,6 +111,34 @@ public sealed class ClaudeModeTests
         Assert.Equal(["middle"], editor.Project.Edits.CutWordIds);
     }
 
+    [Fact]
+    public async Task AppleSpeechSpotRetryRequiresAnExplicitWindowsEngine()
+    {
+        var project = RewriteAutoFixTests.Editor().Project;
+        var marker = new TimedWord("spot", "…", WordKind.UnlabeledSpeech, 1, 2, null, null, null, null, TimingSource.Native);
+        var transcript = project.Transcript! with { Words = [marker], Engine = project.Transcript.Engine with { Id = TranscriptEngine.AppleSpeech } };
+        var editor = new EditorViewModel(project with { Transcript = transcript });
+        var calls = 0;
+        Task<IReadOnlyList<TimedWord>> Recognize(TranscriptionSpot spot, CancellationToken token)
+        {
+            calls++;
+            return Task.FromResult<IReadOnlyList<TimedWord>>([marker with { Text = "orchard", Kind = WordKind.Word }]);
+        }
+        var title = editor.TranscriptionSpotsAction();
+        var ct = TestContext.Current.CancellationToken;
+        await editor.TranscribeSpotsAsync(null, true, Recognize, ct);
+        Assert.Equal(("Transcribe these spots again · Apple Speech isn't available on Windows", 0), (title, calls));
+        Assert.True(editor.SpotEngineUnavailable);
+        Assert.Equal("Whisper · Free on this PC", editor.TranscriptionSpotsAction(choice: TranscriptEngine.Whispercpp));
+        Assert.StartsWith("ElevenLabs · ", editor.TranscriptionSpotsAction(choice: TranscriptEngine.Elevenlabs));
+        Assert.Contains("$", editor.TranscriptionSpotsAction(choice: TranscriptEngine.Elevenlabs));
+        await editor.TranscribeSpotsAsync(null, false, Recognize, ct, TranscriptEngine.Elevenlabs);
+        Assert.Equal(0, calls);
+        Assert.Equal(1, await editor.TranscribeSpotsAsync(null, false, Recognize, ct, TranscriptEngine.Whispercpp));
+        Assert.Equal(1, calls);
+        Assert.Equal(TranscriptEngine.AppleSpeech, editor.Project.Transcript!.Engine.Id);
+    }
+
     /// <summary>In-memory settings and a stub Find Clips that adds four suggestions once its gate opens.</summary>
     internal sealed class Claude
     {

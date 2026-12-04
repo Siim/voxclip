@@ -142,6 +142,12 @@ private actor InlineTranscriptionKeys: ProviderKeyStore {
         #expect(model.project.edits.cutWordIds == ["middle"])
     }
 
+    @Test(arguments: TranscriptEngine.allCases) func everyPortableSpotEngineHasAMacAdapter(engine: TranscriptEngine) async throws {
+        let model = try editor(transcribed: true); defer { model.close() }
+        let adapter = await model.transcription.adapter(for: TranscriptionPlan(engine: engine, model: nil, language: .auto))
+        #expect(adapter.engine == engine)
+    }
+
     @Test(arguments: ["missing", "unreadable", "relink", "version", "duration"])
     func integratedMediaGuardsRefuseTranscriptionAndKeepCurrentProject(reason: String) async throws {
         let model = try editor(); defer { model.close() }
