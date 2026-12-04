@@ -10404,6 +10404,7 @@ member VoxClip.App.ViewModels.ShellRoute :: field public value__
 member VoxClip.App.ViewModels.ShellViewModel :: field private known
 member VoxClip.App.ViewModels.ShellViewModel :: field public RecentLimit
 member VoxClip.App.ViewModels.ShellViewModel :: field public TranscribeFirst
+member VoxClip.App.ViewModels.ShellViewModel :: method internal ClipState(VoxClip.Core.Domain.Editing.ClipRange,bool,bool)
 member VoxClip.App.ViewModels.ShellViewModel :: method private Reconcile(System.Collections.Generic.List`1<VoxClip.App.ViewModels.SidebarRow>)
 member VoxClip.App.ViewModels.ShellViewModel :: method private ReconcileRows(System.Collections.ObjectModel.ObservableCollection`1<VoxClip.App.ViewModels.SidebarRow>,System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.SidebarRow>)
 member VoxClip.App.ViewModels.ShellViewModel :: method private Row(VoxClip.App.ViewModels.SidebarKind,string,string,VoxClip.App.ViewModels.RecentProject)
@@ -10496,6 +10497,7 @@ member VoxClip.App.ViewModels.SidebarRow :: field private isEnabled
 member VoxClip.App.ViewModels.SidebarRow :: field private isLlmBusy
 member VoxClip.App.ViewModels.SidebarRow :: field private isPointerOver
 member VoxClip.App.ViewModels.SidebarRow :: field private isSelected
+member VoxClip.App.ViewModels.SidebarRow :: field private keepReason
 member VoxClip.App.ViewModels.SidebarRow :: field private localSpotAction
 member VoxClip.App.ViewModels.SidebarRow :: field private makeItName
 member VoxClip.App.ViewModels.SidebarRow :: field private makeTopName
@@ -10514,6 +10516,7 @@ member VoxClip.App.ViewModels.SidebarRow :: field private spotAction
 member VoxClip.App.ViewModels.SidebarRow :: field private stripState
 member VoxClip.App.ViewModels.SidebarRow :: field private title
 member VoxClip.App.ViewModels.SidebarRow :: field private toolTip
+member VoxClip.App.ViewModels.SidebarRow :: method internal StripStateLabel(VoxClip.App.ViewModels.ClipStripState)
 member VoxClip.App.ViewModels.SidebarRow :: method internal get_PartId()
 member VoxClip.App.ViewModels.SidebarRow :: method internal set_PartId(string)
 member VoxClip.App.ViewModels.SidebarRow :: method private RefreshActions()
@@ -10526,6 +10529,7 @@ member VoxClip.App.ViewModels.SidebarRow :: method public get_Badge()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_CanAskClaude()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_CanContinueFind()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_CanExportClip()
+member VoxClip.App.ViewModels.SidebarRow :: method public get_CanKeep()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_CanMakeIt()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_CanRetrySpots()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_CanRewrite()
@@ -10551,6 +10555,7 @@ member VoxClip.App.ViewModels.SidebarRow :: method public get_IsNeutral()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_IsPointerOver()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_IsSelected()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_KeepName()
+member VoxClip.App.ViewModels.SidebarRow :: method public get_KeepReason()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_Key()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_Kind()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_LocalSpotAction()
@@ -10603,6 +10608,7 @@ member VoxClip.App.ViewModels.SidebarRow :: method public set_IsEnabled(bool)
 member VoxClip.App.ViewModels.SidebarRow :: method public set_IsLlmBusy(bool)
 member VoxClip.App.ViewModels.SidebarRow :: method public set_IsPointerOver(bool)
 member VoxClip.App.ViewModels.SidebarRow :: method public set_IsSelected(bool)
+member VoxClip.App.ViewModels.SidebarRow :: method public set_KeepReason(string)
 member VoxClip.App.ViewModels.SidebarRow :: method public set_LocalSpotAction(string)
 member VoxClip.App.ViewModels.SidebarRow :: method public set_MakeItName(string)
 member VoxClip.App.ViewModels.SidebarRow :: method public set_MakeTopName(string)
