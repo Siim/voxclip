@@ -30,6 +30,9 @@ private actor StoryDropConnector: LLMConnector {
 
     func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
         requests.append(request)
+        if request.schemaName == "clip_listen_through" {
+            return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
+        }
         if request.schemaName == "clips", !windowClips.isEmpty {
             let clips: [[String: Any]] = requests.count == 1 ? windowClips.enumerated().map { index, lines in
                 ["title": "Clip \(index)", "reason": "Synthetic", "score": 9 - index, "not_in_take": "",
@@ -88,6 +91,10 @@ private actor StoryDropCLIRunner: ProcessRunner {
             return result(#"{"loggedIn":true,"authMethod":"claude_ai"}"#)
         }
         let schemaIndex = try #require(request.arguments.firstIndex(of: "--json-schema"))
+        if request.arguments[schemaIndex + 1].contains("\"problems\"") {
+            schemas.append("clip_listen_through")
+            return result(#"{"type":"result","subtype":"success","structured_output":{"problems":[]}}"#)
+        }
         let moments = request.arguments[schemaIndex + 1].contains("\"clips\"")
         let stretch = String(decoding: request.stdin ?? Data(), as: UTF8.self).contains("[100]w100")
         schemas.append(moments ? "clip_autopilot_moments" : "clip_autopilot_plan")
@@ -441,7 +448,8 @@ private final class ClaudeCalls: Sendable {
         await editor.makeIt.waitForQueue()
         let names = rateLimited ? await runner.schemas : await stub.requests.map(\.schemaName)
         if longTake {
-            #expect(names.count > 1 && names.allSatisfy { $0 == "clips" })
+            #expect(names.filter { $0 == "clips" }.count > 1)
+            #expect(names.allSatisfy { $0 == "clips" || $0 == "clip_listen_through" })
             #expect(editor.announcements.contains("Long take: finding clips in parts"))
             guard case .clips(let spans)? = planModes.first else { Issue.record("Expected windowed suggestions to enter the clips planner"); return }
             #expect(planModes.count == 1 && spans == [0...79, 80...159])
@@ -450,7 +458,12 @@ private final class ClaudeCalls: Sendable {
         }
         #expect(names.first == "clip_autopilot_moments")
         let selections = Array(repeating: "clip_autopilot_moments", count: retrySelection ? 2 : 1)
-        #expect(names == selections + Array(repeating: "clip_autopilot_plan", count: rateLimited ? 3 : 2))
+        #expect(names.filter { $0 != "clip_listen_through" } == selections + Array(repeating: "clip_autopilot_plan", count: rateLimited ? 3 : 2))
+        #expect(names.filter { $0 == "clip_listen_through" }.count == 2)
+        if !rateLimited {
+            let checks = await stub.requests.filter { $0.schemaName == "clip_listen_through" }
+            #expect(checks.contains { $0.instruction.contains("w75") && $0.instruction.contains("w0") })
+        }
         #expect(checked?.plans.count == 2)
         #expect(checked?.plan(atInputIndex: 0)?.parts.map { $0.startWord...$0.endWord } == StoryDropConnector.story)
         if includeFragment {
@@ -1276,6 +1289,9 @@ extension ClaudeModeTests {
         func models(refresh: Bool) -> [LLMModel] { [.init(id: "fixture", name: "Fixture", contextTokens: 128_000, source: .curated)] }
         func contextTokens(model: String) -> Int? { 128_000 }
         func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
+            if request.schemaName == "clip_listen_through" {
+                return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
+            }
             let span = try #require(request.instruction.firstMatch(of: #/Plan the clip from word (\d+) to word (\d+)/#))
             let first = span.1 == "0"
             let look = first ? winner : other

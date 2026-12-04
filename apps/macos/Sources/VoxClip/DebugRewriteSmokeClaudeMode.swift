@@ -94,6 +94,8 @@ actor ClaudeModeSmokeConnector: LLMConnector {
         switch (request.feature, request.schemaName) {
         case (.clipAutopilot, "clip_autopilot_moments"):
             reply = Self.selection(for: moments)
+        case (.clipAutopilot, "clip_listen_through"):
+            reply = ["problems": [] as [String]]
         case (.clipAutopilot, "clip_autopilot_plan"):
             guard let moment = moments.first(where: {
                 request.instruction.contains("Plan the clip from word \($0.span.lowerBound) to word \($0.span.upperBound) as one")

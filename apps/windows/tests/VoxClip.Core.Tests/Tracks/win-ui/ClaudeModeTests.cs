@@ -576,7 +576,7 @@ public sealed class ClaudeModeTests
              "postText":"Synthetic post","questions":[],"frames":{"blur":[],"cover":{"id":"","reason":""}}}
             """)!;
         reply["parts"] = moment["parts"]!.DeepClone();
-        var connector = new ScriptedConnector(new JsonNode?[] { new JsonObject { ["clips"] = new JsonArray(moment) }, reply });
+        var connector = new ScriptedConnector(new JsonNode?[] { new JsonObject { ["clips"] = new JsonArray(moment) }, reply, new JsonObject { ["problems"] = new JsonArray() } });
         var catalog = LlmCatalog.Load(Root);
         var service = new ClipAutopilotService(new LlmRunner(new WindowedFindConnector(), catalog, new Redactor()), catalog, Root);
         var result = await service.PlanAsync(editor.MakeStoryRequest(transcript), connector, "synthetic", ct: TestContext.Current.CancellationToken);
@@ -586,6 +586,9 @@ public sealed class ClaudeModeTests
         var part = Assert.Single(plan.Parts);
         Assert.Equal((0, 7), (part.StartWord, part.EndWord));
         Assert.Contains(plan.Repairs, repair => repair is { Field: "parts[1]", Dropped: true });
+        var check = Assert.Single(connector.Requests, request => request.SchemaName == "clip_listen_through");
+        Assert.Contains("Copper lanterns all glowed", check.Instruction, StringComparison.Ordinal);
+        Assert.DoesNotContain("the silver gate", check.Instruction, StringComparison.Ordinal);
     }
 
     private sealed class WindowedFindConnector : ILlmConnector, IKeyProvider

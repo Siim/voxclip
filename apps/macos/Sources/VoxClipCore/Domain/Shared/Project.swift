@@ -766,9 +766,10 @@ public struct ProjectAIClip: Codable, Sendable, Equatable {
     public var endWordId: String
     public var parts: [ClipWordRange]?
     public var notInTake: String?
+    public var listenThrough: ClipListenThroughVerdict?
 
     /// Creates an explicit value without I/O or generated identifiers.
-    public init(title: String, reason: String, score: Int, startWordId: String, endWordId: String, parts: [ClipWordRange]? = nil, notInTake: String? = nil) {
+    public init(title: String, reason: String, score: Int, startWordId: String, endWordId: String, parts: [ClipWordRange]? = nil, notInTake: String? = nil, listenThrough: ClipListenThroughVerdict? = nil) {
         self.title = title
         self.reason = reason
         self.score = score
@@ -776,6 +777,7 @@ public struct ProjectAIClip: Codable, Sendable, Equatable {
         self.endWordId = endWordId
         self.parts = parts
         self.notInTake = notInTake
+        self.listenThrough = listenThrough
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -786,6 +788,7 @@ public struct ProjectAIClip: Codable, Sendable, Equatable {
         case endWordId
         case parts
         case notInTake
+        case listenThrough
     }
 
     public init(from decoder: any Decoder) throws {
@@ -797,12 +800,14 @@ public struct ProjectAIClip: Codable, Sendable, Equatable {
         self.endWordId = try values.decode(String.self, forKey: .endWordId)
         self.parts = try values.decodeIfPresent([ClipWordRange].self, forKey: .parts)
         self.notInTake = try values.decodeIfPresent(String.self, forKey: .notInTake)
+        self.listenThrough = try values.decodeIfPresent(ClipListenThroughVerdict.self, forKey: .listenThrough)
     }
 
     public func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(self.title, forKey: .title)
         try values.encode(self.reason, forKey: .reason)
+        try values.encodeIfPresent(self.listenThrough, forKey: .listenThrough)
         try values.encode(self.score, forKey: .score)
         try values.encode(self.startWordId, forKey: .startWordId)
         try values.encode(self.endWordId, forKey: .endWordId)

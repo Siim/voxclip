@@ -123,6 +123,19 @@ public sealed class ClipFinder : IClipFinder
         var clips = final.Clips.Select(clip => new AiClip(clip.Title.Length > 0 ? clip.Title : FallbackTitle(clip.PlayParts.SelectMany(part => entries.Skip(part.Start).Take(part.Length)), limits.TitleMaxLength), clip.Reason, clip.Score,
             input.Words[clip.Start].Id, input.Words[clip.End].Id,
             clip.Parts?.Select((part, index) => new ClipWordRange(input.Words[part.Start].Id, input.Words[part.End].Id, clip.TakeReasons?[index])).ToArray(), clip.NotInTake)).ToArray();
+        if (!input.DryRun && ClipListenThrough.Load(catalog.SharedRoot) is { } check)
+        {
+            for (var position = 0; position < final.Clips.Count; position++)
+            {
+                var span = final.Clips[position];
+                progress?.Report(new("Checking…", (double)position / final.Clips.Count, position + 1, final.Clips.Count));
+                var heard = ClipListenThrough.HeardParts(span.PlayParts.Select(part => (part.Start, part.End)), input.Words,
+                    index => input.CutWordIds.Contains(input.Words[index].Id),
+                    index => input.Corrections.GetValueOrDefault(input.Words[index].Id, input.Words[index].Text));
+                clips[position] = clips[position] with { ListenThrough = await check.CheckAsync(heard, LlmFeature.ClipFinder,
+                    runner, connector, input.Model, prompts.Timeout(input.Connector), input.Language, ct).ConfigureAwait(false) };
+            }
+        }
         ct.ThrowIfCancellationRequested();
         progress?.Report(new("Finding clips…", 1, windows.Count, windows.Count));
         var answeringModel = fallbackModel ?? model;

@@ -127,6 +127,16 @@ extension ClipFinder {
             if title.utf16.count < ownText.utf16.count, let space = title.lastIndex(of: " ") { title = String(title[..<space]) }
             suggestions[position].title = AIText.trim(title).isEmpty ? "…" : AIText.trim(title)
         }
+        var verdicts = [ClipListenThroughVerdict?](repeating: nil, count: suggestions.count)
+        if let check = ClipListenThrough.load(shared) {
+            for (position, clip) in suggestions.enumerated() {
+                let heard = ClipListenThrough.heardParts(clip.playParts, words: request.transcript.words,
+                    excluded: { request.cutWordIds.contains(request.transcript.words[$0].id) },
+                    text: { request.corrections[request.transcript.words[$0].id] ?? request.transcript.words[$0].text })
+                verdicts[position] = try await check.check(heard, feature: .clipFinder, runner: runner, connector: connector,
+                    model: model, timeout: catalog.timeout(for: connector.id, feature: .clipFinder), language: request.transcript.language)
+            }
+        }
         let block = builder.sentenceBlock(words: words, lines: lines.lines)
         let instructions = builder.instructions(request.instruction)
         let answered = fallbackModel ?? answeringModel
@@ -134,14 +144,14 @@ extension ClipFinder {
         let result = ProjectAIResult(id: UUID().uuidString.lowercased(), createdAt: Date(), provider: connector.id.rawValue,
                                     model: resultModel, preset: request.preset.id,
                                     instructions: instructions.isEmpty ? nil : instructions, language: request.transcript.language,
-                                    inputSha256: AIHash.sha256(block), clips: suggestions.map { clip in
+                                    inputSha256: AIHash.sha256(block), clips: suggestions.enumerated().map { position, clip in
             ProjectAIClip(title: clip.title, reason: clip.reason, score: clip.score,
                           startWordId: request.transcript.words[clip.startWord].id,
                           endWordId: request.transcript.words[clip.endWord].id,
                           parts: clip.parts?.enumerated().map { index, range in
                               ClipWordRange(startWordId: request.transcript.words[range.lowerBound].id, endWordId: request.transcript.words[range.upperBound].id, takeReason: clip.takeReasons?[index])
                           },
-                          notInTake: clip.notInTake)
+                          notInTake: clip.notInTake, listenThrough: verdicts[position])
         })
         lastRun = ClipFinderRunSummary(model: result.model, usedFallback: fallback, droppedItems: dropped, inputSHA256: result.inputSha256, windowCount: windows.count)
         return result

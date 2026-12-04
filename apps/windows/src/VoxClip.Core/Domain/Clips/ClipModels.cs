@@ -26,7 +26,12 @@ public enum ClipPreset
 /// <summary>Stored validated suggestion; project schema $defs/aiClip and AI §11.7.</summary>
 public sealed record AiClip(string Title, string Reason, int Score, string StartWordId, string EndWordId,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ClipWordRange>? Parts = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NotInTake = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NotInTake = null)
+{
+    /// <summary>The verdict for this suggestion's edited speech, when checked.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClipListenThroughVerdict? ListenThrough { get; init; }
+}
 
 /// <summary>Stored run, stable across cuts; project schema $defs/aiResult.</summary>
 public sealed record AiResult(string Id, DateTimeOffset CreatedAt, string Provider, string Model, ClipPreset Preset,

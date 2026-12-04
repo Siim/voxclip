@@ -307,6 +307,8 @@ public sealed record ClipAutopilotPlan
     /// <summary>Validator repairs.</summary>
     public IReadOnlyList<Repair> Repairs { get; init; } = [];
     internal bool HasDimFace { get; init; }
+    /// <summary>The verdict for the plan's edited speech, when checked.</summary>
+    public ClipListenThroughVerdict? ListenThrough { get; init; }
     internal bool? SeriesLookUnavailable { get; init; }
     /// <summary>Whether the effective look falls back to As filmed because the chosen look was unavailable.</summary>
     [System.Text.Json.Serialization.JsonIgnore]

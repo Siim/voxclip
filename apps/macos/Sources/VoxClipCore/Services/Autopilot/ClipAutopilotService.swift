@@ -124,9 +124,11 @@ public actor ClipAutopilotService {
             let prepared = try await text.showing(frames, clip: 0, resources: resources)
             let reply = try await Self.send(prepared, lane: all[0], model: model, catalog: resources.catalog)
             let checked = ClipAutopilotValidator.checkedPlan(reply.object, context: prepared.context)
-            guard let plan = checked.plan else {
+            guard let initial = checked.plan else {
                 throw LLMError.invalidOutput(reason: checked.failure ?? "The plan has no words of the clip.")
             }
+            progress?(.checking(clip: 0))
+            let plan = try await Self.listenThrough(initial, prepared: prepared, lane: all[0], model: model, resources: resources)
             progress?(.planned(clip: 0, of: 1))
             return Self.result(ClipAutopilotSeries(plans: [plan]), replies: [reply], model: reply.model, resources: resources)
         case .clips(let spans):
@@ -197,11 +199,13 @@ public actor ClipAutopilotService {
     /// Every shared file a plan reads, read once per call.
     struct Resources {
         let prompt: ClipAutopilotPrompt
+        let listenThrough: ClipListenThrough?
         let styles: [CaptionStyle]
         let fonts: [ClipAutopilotPlan.Font: String]
         let catalog: LLMCatalog
         init(shared: SharedResources) throws {
             prompt = try ClipAutopilotPrompt(shared: shared)
+            listenThrough = ClipListenThrough.load(shared)
             styles = try CaptionStyleLibrary(shared: shared).styles
             fonts = try ClipAutopilotFonts.load(shared: shared)
             catalog = try LLMCatalog(shared: shared)
@@ -252,7 +256,11 @@ public actor ClipAutopilotService {
                                                              clip: item, total: items.count, progress: progress)
                         progress?(.checking(clip: item))
                         let checked = ClipAutopilotValidator.checkedPlan(reply.object, context: shown.context)
-                        return (lane, item, .success((reply, checked.plan, checked.failure,
+                        let plan: ClipAutopilotPlan?
+                        if let initial = checked.plan {
+                            plan = try await listenThrough(initial, prepared: shown, lane: chosen, model: model, resources: resources)
+                        } else { plan = nil }
+                        return (lane, item, .success((reply, plan, checked.failure,
                                                       ClipAutopilotValidator.dimFace(shown.context))))
                     } catch {
                         return (lane, item, .failure(error))
@@ -285,6 +293,18 @@ public actor ClipAutopilotService {
         }
         if plans.allSatisfy({ $0 == nil }), let firstError { throw firstError }
         return (plans, replies.compactMap { $0 }, failures, dimFaces)
+    }
+
+    static func listenThrough(_ initial: ClipAutopilotPlan, prepared: Prepared, lane: Lane, model: String, resources: Resources) async throws -> ClipAutopilotPlan {
+        guard let check = resources.listenThrough else { return initial }
+        var plan = initial
+        let context = prepared.context.correcting(plan.corrections)
+        let heard = ClipListenThrough.heardParts(plan.parts.map { $0.startWord...$0.endWord }, words: context.words,
+            excluded: { index in !context.isListed(index) || (!context.words[index].isUnclearSpeech &&
+                plan.cuts.contains { $0.startWord...$0.endWord ~= index }) }, text: context.text)
+        plan.listenThrough = try await check.check(heard, feature: .clipAutopilot, runner: lane.runner, connector: lane.connector,
+            model: model, timeout: prepared.request.timeout, language: prepared.request.language)
+        return plan
     }
 
     static func sendSeriesPlan(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog, clip: Int, total: Int,

@@ -375,7 +375,7 @@ import Testing
         let result = try await service.plan(ClipAutopilotRequest(transcript: try Self.transcript(), mode: .clip(0...29)), connector: stub, model: "fixture")
         let plan = try #require(result.plan)
         #expect(plan.music.isEmpty && plan.pickedMusic == nil)
-        #expect(await stub.requests.count == 1)
+        #expect(await stub.requests.filter { $0.schemaName == "clip_autopilot_plan" }.count == 1)
     }
 
     @Test func servicePlansThroughTheRunnerAndChecksTheReply() async throws {
@@ -387,7 +387,7 @@ import Testing
         let plan = try #require(result.plan)
         #expect(plan.rewrites.count == 1 && plan.cuts.count == 2)
         #expect(result.promptVersion == 20 && result.promptSHA256.count == 64)
-        let sent = await stub.requests
+        let sent = await stub.requests.filter { $0.schemaName == "clip_autopilot_plan" }
         #expect(sent.count == 2)
         #expect(sent.allSatisfy { $0.effort == .xhigh && $0.feature == .clipAutopilot })
         #expect(sent[1].instruction.contains("Your previous reply was not valid JSON"))
@@ -406,7 +406,7 @@ import Testing
         #expect(result.droppedItems == 1)
         #expect(result.series.moments.map(\.startWord) == [0])
         #expect(result.series.plans.map(\.startWord) == [0])
-        #expect(await stub.requests.map(\.schemaName) == ["clip_autopilot_moments", "clip_autopilot_plan"])
+        #expect(await stub.requests.map(\.schemaName) == ["clip_autopilot_moments", "clip_autopilot_plan", "clip_listen_through"])
     }
 
     @Test func seriesPlannerReceivesOnlyWordsFromThreeDistantParts() async throws {
@@ -458,7 +458,7 @@ import Testing
         let clip = try #require(kept.edits.clips.first)
         #expect(clip.playParts.map(\.takeReason) == loaded.parts.map(\.takeReason))
         #expect(clip.playPartIndices(in: input.transcript.words) == loaded.parts.map { $0.startWord...$0.endWord })
-        let requests = await stub.requests
+        let requests = await stub.requests.filter { $0.schemaName != "clip_listen_through" }
         #expect(requests.count == 2)
         let momentsRequest = try #require(requests.first)
         let block = try #require(momentsRequest.cachedBlock)
@@ -770,6 +770,9 @@ private actor AutopilotStub: LLMConnector {
     func contextTokens(model: String) -> Int? { 256_000 }
     func send(_ request: LLMRequest, model: String) -> RawCompletion {
         requests.append(request)
+        if request.schemaName == "clip_listen_through" {
+            return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
+        }
         let text = replies.isEmpty ? "" : replies.removeFirst()
         return RawCompletion(text: text, model: model, stop: .complete)
     }

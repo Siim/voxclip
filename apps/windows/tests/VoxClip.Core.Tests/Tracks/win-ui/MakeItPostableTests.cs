@@ -689,6 +689,8 @@ public sealed class MakeItPostableTests
         public Task<int?> GetContextTokensAsync(string model, CancellationToken ct) => Task.FromResult<int?>(128_000);
         public Task<RawCompletion> SendAsync(LlmRequest request, string model, CancellationToken ct)
         {
+            if (request.SchemaName == "clip_listen_through")
+                return Task.FromResult(new RawCompletion("""{"problems":[]}""", null, model, new StopKind.Complete(), null, null));
             var span = System.Text.RegularExpressions.Regex.Match(request.Instruction, @"from word (\d+) to word (\d+)");
             var start = int.Parse(span.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
             var end = int.Parse(span.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
