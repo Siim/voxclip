@@ -283,7 +283,7 @@ F6 includes the compact Projects rail and the clip strip. Arrow keys highlight R
 | Clip strip | One 40 pt row above the timeline | Thumbnail, number, edited duration and Pending, Kept or Exported state. Not holding together is reserved for the listen-through check. The strip and its menus retain the outline, clip actions and suggestion actions. |
 | Timeline | Resizable and collapsible | Scrubbing, playback and edits stay scoped to the same selection as the Stage and clip strip. |
 
-In short windows the Stage keeps at least 160 logical pixels for the active panel body, below its heading and tabs. The viewer shrinks first. On Windows, if that still does not leave enough room, the timeline lanes scroll below their toolbar. In a scrolling timeline, Shift+wheel pans time.
+In short windows the Stage keeps at least 160 logical pixels for the active panel body, below its heading and tabs. The viewer shrinks first. On Windows, the timeline lane viewport fits the height available below the toolbar, and all lanes, including the bottom lane, remain reachable by scrolling. In a scrolling timeline, Shift+wheel pans time.
 
 ### 3.2 macOS 26 main window
 

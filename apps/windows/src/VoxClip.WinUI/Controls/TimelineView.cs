@@ -949,7 +949,7 @@ public sealed partial class TimelineView : UserControl
     {
         var height = PreferredPanelHeight;
         if (height == preferredHeight) return;
-        MinHeight = preferredHeight = height;
+        preferredHeight = height;
         PreferredPanelHeightChanged?.Invoke(this, height);
     }
     private TimelineMediaGeometry<PathGeometry> MediaGeometry(TimelineMediaTile tile)
