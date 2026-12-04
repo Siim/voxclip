@@ -82,7 +82,7 @@ import VoxClipCore
         try JSONEncoder().encode(evidence).write(to: directory.appendingPathComponent("v2-shell-\(Int(size.width))-regions.json"), options: .atomic)
         var results: [DebugUISuite.Result] = ShellRegion.allCases.map { region in
             let expected = region.reference(in: size)
-            return .init(name: "at \(Int(size.width)) × \(Int(size.height)) the \(region.rawValue) region is \(expected.map(describe) ?? "collapsed") within 1 pt (\(regions[region].map(describe) ?? "missing"))",
+            return .init(name: "at \(Int(size.width)) × \(Int(size.height)) the \(region.rawValue) region is \(expected.map(describe) ?? "collapsed") within 1 pt per edge (\(regions[region].map(describe) ?? "missing"))",
                          passed: expected.map { matches(regions[region], $0) } ?? (regions[region] == nil))
         }
         if regions[.rightTitle] != nil {
@@ -530,7 +530,7 @@ import VoxClipCore
 
     private static func matches(_ frame: CGRect?, _ reference: CGRect) -> Bool {
         guard let frame else { return false }
-        return abs(frame.minX - reference.minX) <= 1 && abs(frame.minY - reference.minY) <= 1 && abs(frame.width - reference.width) <= 1 && abs(frame.height - reference.height) <= 1
+        return abs(frame.minX - reference.minX) <= 1 && abs(frame.minY - reference.minY) <= 1 && abs(frame.maxX - reference.maxX) <= 1 && abs(frame.maxY - reference.maxY) <= 1
     }
     private static func describe(_ rect: CGRect) -> String {
         "\(Int(rect.minX.rounded())),\(Int(rect.minY.rounded())) \(Int(rect.width.rounded()))×\(Int(rect.height.rounded()))"
