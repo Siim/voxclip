@@ -64,7 +64,8 @@ extension ClipFinder {
     }
 
     package func checkRemapped(_ input: ProjectAIResult, request: ClipFinderRequest,
-                               connector: any LLMConnector, model: String, allowed: Bool, deadline: ContinuousClock.Instant) async throws -> ProjectAIResult {
+                               connector: any LLMConnector, model: String, allowed: Bool, deadline: ContinuousClock.Instant,
+                               contextTokens: Int) async throws -> ProjectAIResult {
         guard input.clips.contains(where: { $0.listenThrough == nil }) else { return input }
         var result = input
         for index in result.clips.indices where result.clips[index].listenThrough == nil {
@@ -85,9 +86,8 @@ extension ClipFinder {
             let catalog = try LLMCatalog(shared: shared)
             let builder = ClipRequestBuilder(prompt: try loadPrompt(), policy: catalog.document[ai: "policy"])
             let words = builder.clipWords(request.transcript, corrections: request.corrections)
-            let context = try catalog.resolvedContextTokens(for: connector.id, model: model)
             let cap = catalog.connector(connector.id)[ai: "maxOutputTokensCap"].aiInt
-            let windows = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: context,
+            let windows = try builder.windows(words: words, preset: request.preset, instruction: request.instruction, contextTokens: contextTokens,
                 maxOutputTokensCap: cap, localServer: connector.id == .ollama || connector.id == .lmstudio, recordings: request.recordings)
             return RepairPlanning(builder: builder, words: words, lines: try formatTranscript(words).lines, windows: windows)
         }
@@ -121,7 +121,7 @@ extension ClipFinder {
     }
 
     func execute(_ request: ClipFinderRequest, connector: any LLMConnector, model: String,
-                 deadline: ContinuousClock.Instant?) async throws -> (ProjectAIResult, ContinuousClock.Instant) {
+                 deadline: ContinuousClock.Instant?) async throws -> (ProjectAIResult, ContinuousClock.Instant, Int) {
         guard !active else { throw LLMError.unavailable(reason: "Clip finder is already running.") }
         active = true
         lastRun = nil
@@ -207,7 +207,7 @@ extension ClipFinder {
             Self.projectClip(clip, words: request.transcript.words, verdict: verdicts[position])
         })
         lastRun = ClipFinderRunSummary(model: result.model, usedFallback: fallback, droppedItems: dropped, inputSHA256: result.inputSha256, windowCount: windows.count)
-        return (result, deadline)
+        return (result, deadline, context)
     }
 
     private static func projectClip(_ clip: ClipSuggestion, words: [TimedWord], verdict: ClipListenThroughVerdict?) -> ProjectAIClip {

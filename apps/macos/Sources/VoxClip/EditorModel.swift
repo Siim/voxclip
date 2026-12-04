@@ -2468,7 +2468,8 @@ extension EditorModel {
                             let confirmedRequest = ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts,
                                 preset: preset, instruction: instructions, snap: false)
                             result = try await finder.checkRemapped(result, request: confirmedRequest,
-                                connector: connector, model: selectedModel, allowed: canSearchClaudeDraft(provider), deadline: found.deadline)
+                                connector: connector, model: selectedModel, allowed: canSearchClaudeDraft(provider), deadline: found.deadline,
+                                contextTokens: found.contextTokens)
                         }
                         guard project.transcript == confirmed, project.edits.corrections == corrections,
                               Set(project.edits.cutWordIds) == confirmedCuts, rewriteConnectorSignature == selectedSignature else { return }
