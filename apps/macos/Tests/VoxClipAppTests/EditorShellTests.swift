@@ -412,7 +412,11 @@ private final class FullScreenStandIn: NSWindow {
         #expect(!shell.layout.timelineVisible)
         model.focusedPane = .panel
         model.movePaneFocus(backward: false, through: shell.paneOrder)
+        #expect(model.focusedPane == .clipStrip)
+        model.movePaneFocus(backward: false, through: shell.paneOrder)
         #expect(model.focusedPane == .status)
+        model.movePaneFocus(backward: true, through: shell.paneOrder)
+        #expect(model.focusedPane == .clipStrip)
         model.movePaneFocus(backward: true, through: shell.paneOrder)
         #expect(model.focusedPane == .panel)
 
@@ -512,7 +516,9 @@ private final class FullScreenStandIn: NSWindow {
         let window = try #require(controller.window as? MainWindow)
         #expect(window.toolbar == nil && window.titleVisibility == .hidden && window.titlebarAppearsTransparent && window.closeProject == nil)
         #expect((window.windowController as? ShellWindowController)?.shell === controller.shell && controller.shell !== app.shell)
-        #expect(!controller.shell.layout.explorerVisible && !controller.shell.paneOrder.contains(.sidebar))
+        #expect(!controller.shell.layout.explorerVisible)
+        #expect(controller.shell.layout.projectsRailThickness == WorkspaceLayout.projectsRailWidth)
+        #expect(controller.shell.paneOrder.first == .sidebar)
         let editor = try #require(controller.shell.editor)
         #expect(!editor.capabilities.writable && !editor.capabilities.edit && !editor.capabilities.ai)
         // Wider than 1,128, the Explorer the version window hid stays hidden.

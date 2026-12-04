@@ -397,8 +397,10 @@ import VoxClipCore
             if ShellRegion.allCases.allSatisfy({ region in region.reference(in: size).map { matches(regions[region], $0) } ?? (regions[region] == nil) }) { break }
             try await Task.sleep(for: .milliseconds(25))
         }
-        check("a version window shows the shell with the Explorer collapsed: the tab row is \(ShellRegion.tabBar.reference(in: size).map(describe) ?? "?") within 1 pt (\(regions[.tabBar].map(describe) ?? "missing"))",
-              regions[.explorer] == nil && matches(regions[.tabBar], ShellRegion.tabBar.reference(in: size) ?? .zero) && matches(regions[.rightTitle], ShellRegion.rightTitle.reference(in: size) ?? .zero))
+        check("a version window shows the compact Projects rail, Chat and Stage",
+              regions[.explorer] == nil && [ShellRegion.projectsRail, .chat, .transcript].allSatisfy { region in
+                  region.reference(in: size).map { matches(regions[region], $0) } ?? false
+              })
         check("a version window has the shell's chrome: no toolbar, a hidden title, a transparent titlebar", window.toolbar == nil && window.titleVisibility == .hidden && window.titlebarAppearsTransparent)
         let work = view("voxclip.shell.work", in: root)?.nextResponder as? EditorWorkController
         let commands = work?.overflowMenu().items.filter { !$0.isSeparatorItem } ?? []
@@ -414,15 +416,15 @@ import VoxClipCore
         let versionTranscriptFocused = focusTranscript(in: window)
         f6()
         check("F6 in a version window moves through its own shell, not the main window's", versionTranscriptFocused && shell.editor?.focusedPane == .clipStrip && app.shell.editor?.focusedPane == mainPane)
-        // The Explorer's stop would sit between the status bar and the tab row.
+        // The Projects rail sits between the status bar and the tab row.
         window.makeFirstResponder(nil)
         shell.editor?.focusedPane = .status
         f6()
         let forward = shell.editor?.focusedPane
         window.makeFirstResponder(nil)
         f6(backward: true)
-        check("a version window has no Explorer stop: F6 from the status bar reaches the tab row (\(forward.map { "\($0)" } ?? "none")), and ⇧F6 from it the status bar",
-              forward == .tabs && shell.editor?.focusedPane == .status)
+        check("F6 from Status reaches the version window's Projects rail, and ⇧F6 returns to Status",
+              forward == .sidebar && shell.editor?.focusedPane == .status)
         return results
     }
 
