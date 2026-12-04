@@ -18,7 +18,8 @@ internal sealed class ProjectLeaveBoundary(EditorViewModel model)
     /// <see cref="BeginAsync"/> throws <see cref="ProjectLeaveHeldException"/> first.</summary>
     internal Func<bool>? HoldsPaidWork { get; set; }
     internal bool IsHeldByPaidTakes => model.HasPaidRewriteTakes || HoldsPaidWork?.Invoke() == true;
-    internal bool HasBusyWork => model.Busy || model.LlmRuns.IsBusy || model.HasRewriteWorkInFlight || model.HasProjectWorkInFlight;
+    internal bool HasBusyWork => model.Busy || model.LlmRuns.IsBusy || model.HasRewriteWorkInFlight ||
+        model.HasProjectWorkInFlight || model.ClaudeExporting;
 
     public async Task BeginAsync(Func<Task> save)
     {

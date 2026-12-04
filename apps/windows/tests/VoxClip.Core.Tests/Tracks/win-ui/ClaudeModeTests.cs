@@ -345,6 +345,47 @@ public sealed class ClaudeModeTests
     }
 
     [Fact]
+    public async Task ExportAllHoldsProjectSwitchesBetweenRendersAndThroughTheFinalSidecar()
+    {
+        var (editor, claude, stub) = Video();
+        claude.Gate.SetResult();
+        await editor.ClaudeModeContinueAsync();
+        await editor.ClaudeMode.WaitAsync();
+        await editor.ClaudeMode.WaitAsync();
+        var leave = new ProjectLeaveBoundary(editor);
+        var refusals = new List<Exception?>();
+        var finalSidecarHeld = false;
+        var services = editor.MakeIt.Services!;
+        editor.MakeIt.Services = services with
+        {
+            Export = async (clip, shapes, ct) =>
+            {
+                editor.Busy = true;
+                var files = await services.Export!(clip, shapes, ct);
+                editor.Busy = false;
+                refusals.Add(await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask)));
+                leave.Resume();
+                return files;
+            }
+        };
+        editor.MakeItChanged += (_, _) =>
+        {
+            if (editor.ClaudeExporting && editor.ClaudeExported.Count == 6)
+                finalSidecarHeld = File.Exists(Path.ChangeExtension(editor.ClaudeExported[^1], ".txt")) && leave.HasBusyWork;
+        };
+
+        try
+        {
+            Assert.True(await editor.ClaudeExportAllAsync());
+            Assert.Equal(3, refusals.Count);
+            Assert.All(refusals, refusal => Assert.IsType<ProjectLeaveHeldException>(refusal));
+            Assert.True(finalSidecarHeld);
+            await leave.BeginAsync(() => Task.CompletedTask);
+        }
+        finally { if (Directory.Exists(stub.ExportFolder)) Directory.Delete(stub.ExportFolder, true); }
+    }
+
+    [Fact]
     public async Task ExportAllWritesEachPostTextBesideItsVideosAndNamesAFailure()
     {
         var (editor, claude, stub) = Video();
