@@ -226,8 +226,8 @@ internal sealed partial class RewriteSession
             if (kept is not null && intent == WholeClipIntent.RedoVoice) identity = WholeClipHash($"voice-redo/1\n{kept.Id}\n{identity}");
             var recovery = new WholeClipVoiceRecovery(baseKey, identity, clipId, recordId, plan.Script.Text)
             {
-                RewriteDraft = draftId is { } id && ProposalRevision != 0 && takePlanReview is { } proposal
-                    ? new(id, SkippedWholeClipChanges(proposal)) : null,
+                RewriteDraft = draftId is { } id && ProposalRevision != 0 && takePlanReview is { } proposal && draftStore is { } store
+                    ? new(id, SkippedWholeClipChanges(proposal)) { SnapshotKey = store.SnapshotKey(CaptureReview(proposal)) } : null,
             };
             selection = new(edited, plan, recovery, revision, operations, intent, kept,
                 Prior(recovery, WholeClipLegacyBaseKey(basis, clipId)), Prior(recovery, WholeClipRawEdgeBaseKey(basis, clipId)), basis);
@@ -351,8 +351,9 @@ internal sealed partial class RewriteSession
         var status = WholeClipStatus;
         var finishesProposal = selection.Plan is not null && ProposalRevision != 0 && takePlanReview is not null;
         var recovered = selection.Plan is null ? selection.Recovery.RewriteDraft : null;
-        var recoveredDraft = recovered is not null && draftStore?.Load(Editor.Project, DateTimeOffset.UtcNow) is { } origin &&
-            origin.DraftId == recovered.DraftId ? origin : null;
+        var recoveredDraft = recovered?.SnapshotKey is { } snapshot && draftStore is { } store &&
+            store.Load(Editor.Project, DateTimeOffset.UtcNow) is { } origin && origin.DraftId == recovered.DraftId &&
+            store.SnapshotKey(origin) == snapshot ? origin : null;
         var skipped = finishesProposal && takePlanReview is { } proposal ? SkippedWholeClipChanges(proposal)
             : recoveredDraft is not null ? recovered!.Skipped : [];
         var remaining = skipped.Select(item => (item.Change, item.Ordinal)).ToArray();

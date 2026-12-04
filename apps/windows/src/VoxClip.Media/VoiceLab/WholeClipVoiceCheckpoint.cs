@@ -33,7 +33,11 @@ public sealed record SavedWholeClipVoice(Project Draft, IReadOnlyList<string> Se
 }
 
 public sealed record WholeClipSkippedChange(SavedRewriteChange Change, int Ordinal);
-public sealed record WholeClipDraftRecovery(Guid DraftId, IReadOnlyList<WholeClipSkippedChange> Skipped);
+public sealed record WholeClipDraftRecovery(Guid DraftId, IReadOnlyList<WholeClipSkippedChange> Skipped)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? SnapshotKey { get; init; }
+}
 
 public sealed record WholeClipVoiceRecovery(string BaseKey, string Identity, string ClipId, string RecordId, string Script)
 {

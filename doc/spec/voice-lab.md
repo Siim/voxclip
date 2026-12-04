@@ -680,6 +680,8 @@ Until 2026-11-21 a Rewrite's proposal, and a whole clip's voice, ledger and plan
 
 ---
 
+On Windows, a recovered whole-clip take can clear its original Rewrite draft or keep only its skipped changes when the saved draft still matches the checkpoint's draft snapshot. If the draft has changed, or an older checkpoint has no snapshot, Use still applies the paid take and leaves the draft alone.
+
 ## 4. M2: Clean audio (ElevenLabs Voice Isolator)
 
 ### 4.1 Behaviour

@@ -621,9 +621,11 @@ public sealed class RewritePanelTests
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(true, true)]
+    [InlineData(true, false, null, "today instead we ship uh the recorder.")]
     [InlineData(false, false, "Redo")]
     [InlineData(false, false, "Apply again")]
-    public async Task WholeClipUseKeepsOnlyTheAutomaticallyUnavailableDraft(bool recovered, bool newerDraft, string? afterUndo = null)
+    public async Task WholeClipUseKeepsOnlyTheAutomaticallyUnavailableDraft(bool recovered, bool differentDraft,
+        string? afterUndo = null, string? newerWording = null)
     {
         using var root = new DraftFixture();
         var fixture = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Shared, "fixtures", "voice-lab", "whole-clip-revoice-project.voxclip")));
@@ -684,7 +686,7 @@ public sealed class RewritePanelTests
         {
             WholeClipVoiceCheckpoint.Keep(root.Root, saved);
             session.Dispose();
-            if (newerDraft)
+            if (differentDraft)
             {
                 var previous = Assert.IsType<SavedRewriteProposal>(store.Load(editor.Project, DateTimeOffset.UtcNow));
                 store.Save(previous with { DraftId = Guid.NewGuid() }, DateTimeOffset.UtcNow);
@@ -692,6 +694,14 @@ public sealed class RewritePanelTests
             }
             using var restored = new RewriteSession(editor, 2, 7, envelope, connector);
             Assert.True(restored.ConfigureSavedProposal(root.Root));
+            if (newerWording is not null)
+            {
+                var previous = Assert.IsType<SavedRewriteProposal>(store.Load(editor.Project, DateTimeOffset.UtcNow));
+                restored.Edit(newerWording);
+                replacement = Assert.IsType<SavedRewriteProposal>(store.Load(editor.Project, DateTimeOffset.UtcNow));
+                Assert.Equal(previous.DraftId, replacement.DraftId);
+                Assert.Equal(newerWording, replacement.NewWords);
+            }
             restored.ConfigureWholeClip((_, _, _) => throw new InvalidOperationException(),
                 (id, key) => WholeClipVoiceCheckpoint.ReadNewestFirst(root.Root, id, key), _ => { }, (_, _, _, _) => Task.CompletedTask);
             await restored.RestoreWholeClipAsync();
@@ -709,6 +719,7 @@ public sealed class RewritePanelTests
 
         if (replacement is not null)
         {
+            Assert.Single(editor.Project.VoiceLab.Segments);
             Assert.True(SavedRewriteProposalStore.IsSameSnapshot(replacement,
                 store.Load(editor.Project, DateTimeOffset.UtcNow, includeSetAside: true)));
             return;
