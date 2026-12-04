@@ -80,7 +80,12 @@ public sealed partial class EditorPage
                 }
             }
             await File.WriteAllTextAsync(Path.Combine(output, "layout-geometry.json"), JsonSerializer.Serialize(observations, new JsonSerializerOptions { WriteIndented = true }));
+            rightContent?.Select(RightColumnTabs.Transcript);
+            var chatFocus = chatView?.WorkspaceFocusTarget;
+            NativeRequire(chatFocus?.Focus(FocusState.Programmatic) == true, "Chat must take focus before the layout change.");
             ApplyWorkspaceLayout(WorkspaceVariant.TwoPaneFocus);
+            NativeRequire(canvasTab == WorkspaceCanvasTab.Transcript && TranscriptPane.Visibility == Visibility.Visible
+                && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), chatFocus), "Entering the canvas must retain Transcript and Chat focus.");
             SelectCanvasTab(WorkspaceCanvasTab.Viewer);
             UpdateLayout();
             var splitMaximized = timelineMaximized;

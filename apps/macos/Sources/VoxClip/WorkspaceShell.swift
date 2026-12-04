@@ -649,10 +649,9 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         let leavingCanvasFocus = layout.variant.timelineInCanvas && !variant.timelineInCanvas
             && (chromeFocus?.paneHoldingFocus() ?? editor?.focusedPane) == .canvas
         if variant.timelineInCanvas {
-            switch editor?.focusedPane {
-            case .transcript: layout.canvasTab = .transcript
-            default: layout.canvasTab = .viewer
-            }
+            let focused = chromeFocus?.paneHoldingFocus() ?? editor?.focusedPane
+            let focusIsMedia = focused == .viewer || focused == .timeline
+            layout.canvasTab = !focusIsMedia && editor.map { panelJob(for: $0) == .transcript } == true ? .transcript : .viewer
         }
         app.set(WorkspaceLayout.variantKey, .string(variant.rawValue))
         fitColumns()

@@ -60,6 +60,16 @@ import Testing
         }
     }
 
+    @Test func enteringCanvasKeepsTranscriptAndChatFocus() async throws {
+        let (shell, editor) = try await openShell()
+        shell.choosePanelJob(.transcript, for: editor)
+        editor.focusedPane = .chat
+        shell.selectWorkspaceVariant(.twoPaneFocus)
+        #expect(shell.layout.canvasTab == .transcript)
+        #expect(shell.paneOrder.contains(.transcript))
+        #expect(editor.focusedPane == .chat)
+    }
+
     private func openShell() async throws -> (WorkspaceShell, EditorModel) {
         _ = NSApplication.shared
         let shell = WorkspaceShell(app: AppModel())

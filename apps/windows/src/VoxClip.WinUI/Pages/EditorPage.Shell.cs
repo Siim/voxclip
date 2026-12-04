@@ -56,7 +56,9 @@ public sealed partial class EditorPage
             if (variant.TimelineInCanvas())
             {
                 viewerBeforeCanvas = Viewer.IsChecked == true;
-                canvasTab = focused is not null && InputState.DescendsFrom(focused, TranscriptPane) ? WorkspaceCanvasTab.Transcript
+                var focusIsMedia = InputState.DescendsFrom(focused, TimelineHost) || InputState.DescendsFrom(focused, PreviewPane)
+                    || InputState.DescendsFrom(focused, FrameRow);
+                canvasTab = !focusIsMedia && rightContent?.IsTranscript == true ? WorkspaceCanvasTab.Transcript
                     : WorkspaceCanvasTab.Viewer;
                 WorkArea.Children.Remove(TimelineHost);
                 Grid.SetRow(TimelineHost, 2);
