@@ -41,6 +41,7 @@ public sealed class ClipAutopilotStreamingTests
     }
 
     private static readonly JsonObject Good = Sendable(Reply("valid-clip"));
+    internal const string HoldsTogether = """{"problems":[]}""";
 
     /// <summary>A valid reply for the span the instruction names.</summary>
     internal static string PlanReply(LlmRequest request)
@@ -55,9 +56,13 @@ public sealed class ClipAutopilotStreamingTests
 
     private static ScriptedConnector Stub(Hold hold) => new(ConnectorId.Ollama, async (request, model, ct) =>
     {
+        if (request.SchemaName == "clip_listen_through") return ReplyFor(request, model);
         await hold.EnterAsync(ct);
-        return new RawCompletion(PlanReply(request), null, model, new StopKind.Complete(), null, null);
+        return ReplyFor(request, model);
     });
+
+    private static RawCompletion ReplyFor(LlmRequest request, string model) => new(
+        request.SchemaName == "clip_listen_through" ? HoldsTogether : PlanReply(request), null, model, new StopKind.Complete(), null, null);
 
     private static IReadOnlyList<ClipAutopilotMoment> Moments(IReadOnlyList<WordSpan> spans) =>
         spans.Select((span, index) => ClipAutopilotMoment.Found(span, $"Found {index + 1}", $"Reason {index + 1}.", 9 - index)).ToArray();
@@ -80,8 +85,10 @@ public sealed class ClipAutopilotStreamingTests
         var result = await service.PlanAsync(input, main, "fixture", lanes, item => { lock (events) events.Add(item); }, ct);
         Assert.Equal(3, hold.Most);
         Assert.Empty(lanes[2].Requests);
-        var sent = main.Requests.Concat(lanes.SelectMany(lane => lane.Requests)).ToArray();
+        var requests = main.Requests.Concat(lanes.SelectMany(lane => lane.Requests)).ToArray();
+        var sent = requests.Where(request => request.SchemaName != "clip_listen_through").ToArray();
         Assert.Equal(5, sent.Length);
+        Assert.Equal(5, requests.Count(request => request.SchemaName == "clip_listen_through"));
         Assert.All(sent, request => Assert.Equal(("clip-autopilot-series-clip", Effort.XHigh), (request.Tag, request.Effort!.Value)));
         // Each plan knows its rank, Find Clips' title and reason, and the other clips by title and start; no caption style is
         // suggested, since Find Clips picks none.
@@ -112,8 +119,9 @@ public sealed class ClipAutopilotStreamingTests
         var others = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task<RawCompletion> Respond(LlmRequest request, string model, CancellationToken token)
         {
-            if (!request.Instruction.Contains("from word 0 to word 14", StringComparison.Ordinal)) await others.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
-            return new RawCompletion(PlanReply(request), null, model, new StopKind.Complete(), null, null);
+            if (request.SchemaName == "clip_autopilot_plan" && !request.Instruction.Contains("from word 0 to word 14", StringComparison.Ordinal))
+                await others.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+            return ReplyFor(request, model);
         }
         var connector = new ScriptedConnector(ConnectorId.Ollama, Respond);
         var lanes = new[] { new ScriptedConnector(ConnectorId.Ollama, Respond), new ScriptedConnector(ConnectorId.Ollama, Respond) };
@@ -132,7 +140,7 @@ public sealed class ClipAutopilotStreamingTests
     public async Task AConnectorThatThrowsFailsOnlyItsClip()
     {
         var connector = new ScriptedConnector(ConnectorId.Ollama, (request, model, _) => request.Instruction.Contains("from word 15 to word 29", StringComparison.Ordinal)
-            ? throw new InvalidOperationException("the stub broke") : Task.FromResult(new RawCompletion(PlanReply(request), null, model, new StopKind.Complete(), null, null)));
+            ? throw new InvalidOperationException("the stub broke") : Task.FromResult(ReplyFor(request, model)));
         var events = new List<ClipAutopilotProgress>();
         var result = await Service().PlanAsync(Input(Five[..3]), connector, "fixture", progress: item => { lock (events) events.Add(item); }, ct: TestContext.Current.CancellationToken);
         Assert.Equal([0, 30], result.Series.Plans.Select(plan => plan.StartWord).Order());
@@ -142,7 +150,8 @@ public sealed class ClipAutopilotStreamingTests
     /// <summary>A connector that takes images, with a fixed context.</summary>
     private sealed class Seeing(int context) : ILlmConnector
     {
-        internal int Sent;
+        internal int Plans;
+        internal int Checks;
         public ConnectorId Id => ConnectorId.Anthropic;
         public bool SupportsImages => true;
         public Task<ConnectorStatus> GetStatusAsync(CancellationToken ct) => Task.FromResult<ConnectorStatus>(new ConnectorStatus.Ready());
@@ -150,8 +159,9 @@ public sealed class ClipAutopilotStreamingTests
         public Task<int?> GetContextTokensAsync(string model, CancellationToken ct) => Task.FromResult<int?>(context);
         public Task<RawCompletion> SendAsync(LlmRequest request, string model, CancellationToken ct)
         {
-            Interlocked.Increment(ref Sent);
-            return Task.FromResult(new RawCompletion(PlanReply(request), null, model, new StopKind.Complete(), null, null));
+            if (request.SchemaName == "clip_listen_through") Interlocked.Increment(ref Checks);
+            else Interlocked.Increment(ref Plans);
+            return Task.FromResult(ReplyFor(request, model));
         }
     }
 
@@ -168,16 +178,17 @@ public sealed class ClipAutopilotStreamingTests
         var input = Input(Five[..1]) with { Moments = [] };
         var roomy = new Seeing(200_000);
         await Service().PlanAsync(input, roomy, "fixture", ct: TestContext.Current.CancellationToken, frames: Source);
-        Assert.Equal(1, roomy.Sent);
+        Assert.Equal((1, 0), (roomy.Plans, roomy.Checks));
         var tight = new Seeing(100_000);
         var error = await Assert.ThrowsAsync<LlmException>(() => Service().PlanAsync(input, tight, "fixture", ct: TestContext.Current.CancellationToken, frames: Source));
         Assert.Equal(LlmErrorKind.ContextTooLong, error.Error.Kind);
-        Assert.Equal(0, tight.Sent);
+        Assert.Equal((0, 0), (tight.Plans, tight.Checks));
         // A connector that takes no images is sent none, so they don't count.
-        var text = new ScriptedConnector(ConnectorId.Ollama, (request, model, _) => Task.FromResult(new RawCompletion(PlanReply(request), null, model, new StopKind.Complete(), null, null)))
+        var text = new ScriptedConnector(ConnectorId.Ollama, (request, model, _) => Task.FromResult(ReplyFor(request, model)))
             { ContextTokens = 100_000 };
         await Service().PlanAsync(input, text, "fixture", ct: TestContext.Current.CancellationToken, frames: Source);
-        Assert.Single(text.Requests);
+        Assert.Equal("clip_autopilot_plan", Assert.Single(text.Requests, request => request.SchemaName != "clip_listen_through").SchemaName);
+        Assert.Single(text.Requests, request => request.SchemaName == "clip_listen_through");
     }
 
     [Fact]
@@ -193,7 +204,9 @@ public sealed class ClipAutopilotStreamingTests
         var error = await Assert.ThrowsAsync<LlmException>(() => run);
         Assert.Equal(LlmErrorKind.Cancelled, error.Error.Kind);
         Assert.Equal(3, hold.Cancelled);
-        Assert.Equal(3, main.Requests.Count + lanes.Sum(lane => lane.Requests.Count));
+        var sent = main.Requests.Concat(lanes.SelectMany(lane => lane.Requests)).ToArray();
+        Assert.Equal(3, sent.Count(request => request.SchemaName != "clip_listen_through"));
+        Assert.DoesNotContain(sent, request => request.SchemaName == "clip_listen_through");
     }
 
     [Fact]

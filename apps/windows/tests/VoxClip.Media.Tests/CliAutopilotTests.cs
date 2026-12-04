@@ -17,6 +17,7 @@ namespace VoxClip.Media.Tests;
 [Collection("CLI console")]
 public sealed partial class CliAutopilotTests
 {
+    internal const string HoldsTogether = """{"problems":[]}""";
     /// <summary>Answers Find Clips with three clips of the fixture's lines and each clip plan with a plan for its span (a rewrite and music,
     /// which the CLI leaves pending).</summary>
     private sealed class Stub : ILlmConnector
@@ -35,7 +36,8 @@ public sealed partial class CliAutopilotTests
         {
             lock (gate) Requests.Add(request);
             string reply;
-            if (request.Feature == LlmFeature.ClipFinder)
+            if (request.SchemaName == "clip_listen_through") reply = HoldsTogether;
+            else if (request.Feature == LlmFeature.ClipFinder)
                 reply = new JsonObject { ["clips"] = new JsonArray(
                     Clip("Coffee", 7, 1, 3), Clip("Sleep wins", 9, 4, 6), Clip("Mornings", 8, 7, 9)) }.ToJsonString();
             else
@@ -168,8 +170,10 @@ public sealed partial class CliAutopilotTests
                 Assert.Matches("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", clip["clipId"]!.GetValue<string>());
             }
             // Best first by Find Clips' score: "Sleep wins" (9), then "Mornings" (8); each plan was told its rank, title and the other clip.
-            var plans = stub.Requests.Where(request => request.Feature == LlmFeature.ClipAutopilot).ToArray();
+            var plans = stub.Requests.Where(request => request.Feature == LlmFeature.ClipAutopilot && request.SchemaName != "clip_listen_through").ToArray();
             Assert.Equal(2, plans.Length);
+            Assert.Equal(2, stub.Requests.Count(request => request is { Feature: LlmFeature.ClipAutopilot, SchemaName: "clip_listen_through" }));
+            Assert.Equal(3, stub.Requests.Count(request => request is { Feature: LlmFeature.ClipFinder, SchemaName: "clip_listen_through" }));
             Assert.Contains(plans, request => request.Instruction.StartsWith("This clip is moment 1 of 2 picked from a longer video for a series: “Sleep wins”. Sleep wins lands.\nThe other clips of this series: “Mornings” at ", StringComparison.Ordinal));
             Assert.Contains(plans, request => request.Instruction.StartsWith("This clip is moment 2 of 2 picked from a longer video for a series: “Mornings”.", StringComparison.Ordinal));
             Assert.All(plans, request => Assert.Equal((Effort.XHigh, "clip-autopilot-series-clip"), (request.Effort!.Value, request.Tag)));
@@ -223,8 +227,9 @@ public sealed partial class CliAutopilotTests
             // Faces only: nothing is cached, since the App's cache would read these textless frames as frames without screens.
             var key = Core.Domain.Shared.ProjectSerialization.Deserialize(await File.ReadAllTextAsync(project, TestContext.Current.CancellationToken)).Media.Source.ContentKey;
             Assert.False(Directory.Exists(Path.Combine(Core.Services.Project.DataLocations.Resolve().Cache, key, "frames")), "nothing is cached for faces only");
-            var plans = stub.Requests.Where(request => request.Feature == LlmFeature.ClipAutopilot).ToArray();
+            var plans = stub.Requests.Where(request => request.Feature == LlmFeature.ClipAutopilot && request.SchemaName != "clip_listen_through").ToArray();
             Assert.Equal(2, plans.Length);
+            Assert.Equal(2, stub.Requests.Count(request => request is { Feature: LlmFeature.ClipAutopilot, SchemaName: "clip_listen_through" }));
             Assert.All(plans, request => Assert.Contains(Core.Domain.Frames.FrameSheet.SummaryHeader, request.Instruction, StringComparison.Ordinal));
             Assert.All(plans, request => Assert.Empty(request.Images));
             foreach (var clip in result["clips"]!.AsArray().Select(item => item!.AsObject()))
