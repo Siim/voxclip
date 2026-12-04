@@ -117,6 +117,7 @@ public sealed partial class EditorPage : Page
         LocateMedia.Visibility = ViewModel.IsReadOnly ? Visibility.Visible : Visibility.Collapsed;
         // A leave never starts over the open Rewrite's paid takes (Mac WorkspaceShell.leave): the notice says how to go on.
         leave = new(ViewModel);
+        ViewModel.SaveProjectWork = SaveProjectWorkAsync;
         FindClips = new(ViewModel, lifetime.Token);
         FindClips.Announcement += (_, text) => Transcript.Announce(text);
         previewStage = new((level, category, message) => App.Services.Log.Write(level, category, message), text => Transcript.Announce(text));
@@ -566,6 +567,11 @@ public sealed partial class EditorPage : Page
     {
         try { await Task.Delay(500, ct); await SaveAsync(ct); }
         catch (OperationCanceledException) { }
+        catch (Exception exception) { ViewModel.Notice = UiError.Message(exception, "Save project"); }
+    }
+    private async Task SaveProjectWorkAsync()
+    {
+        try { await SaveAsync(CancellationToken.None); }
         catch (Exception exception) { ViewModel.Notice = UiError.Message(exception, "Save project"); }
     }
     private async Task SaveAsync(CancellationToken ct)
