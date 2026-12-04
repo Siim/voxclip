@@ -127,6 +127,10 @@ extension DebugRewriteSmoke {
                    requiresCompletion: false, fixture: usedRevoiceFixture()) { harness in
             try await harness.rewriteUsedRevoice()
         },
+        Definition(id: "S-whole-clip-keeps-unavailable-draft", title: "Use Whole Clip keeps the unavailable phrase's draft",
+                   requiresCompletion: false, fixture: wholeClipFixture()) { harness in
+            try await harness.wholeClipKeepsUnavailableDraft()
+        },
         Definition(id: "S-rewrite-used-revoice-partial", title: "Rewrite inside a used lip-sync offers a free Undo before sending",
                    requiresCompletion: false, fixture: usedRevoiceFixture()) { harness in
             try await harness.rewriteUsedRevoice(partial: true)
@@ -559,6 +563,41 @@ extension DebugRewriteSmoke.Harness {
         let line = await fal.line(), passed = await fal.passed()
         makeItAppend([wholeClipCheck("WF1", whole.phase == .review && passed, phaseText(whole) + " · " + line)])
         try await useAndCheck(session, whole, model: .sync3)
+    }
+
+    func wholeClipKeepsUnavailableDraft() async throws {
+        _ = installWholeClipStandIn()
+        try await start()
+        guard let session, let editor, var proposal = session.ownProposal,
+              let index = proposal.changes.indices.first(where: {
+                  let change = proposal.changes[$0]
+                  return change.kind == .voice && session.voiceReview(change.ordinal)?.timing?.fits == true
+              }) else {
+            throw DebugRewriteSmoke.Failure.setup("no voice proposal")
+        }
+        let ordinal = proposal.changes[index].ordinal
+        let skipped = session.changes[ordinal - 1].hunk
+        proposal.changes[index].state = .excluded
+        editor.proposal = proposal
+        session.showProposal()
+        guard let whole = session.wholeClip, let url = session.draftProposalURL else {
+            throw DebugRewriteSmoke.Failure.setup("no whole-clip card or draft")
+        }
+        await whole.refreshQuote()
+        try await act("make the whole-clip take") {
+            whole.start()
+            await whole.waitForRun()
+        }
+        guard whole.phase == .review else { throw DebugRewriteSmoke.Failure.setup("no Review: " + phaseText(whole)) }
+        session.leftOutUnavailable.insert(ordinal)
+        try await act("click [Use Whole Clip]", clicked: "wholeClipUse") { await session.useWholeClip().value }
+        let draft = RewriteSavedProposalStore.load(url)
+        let originalWords = skipped.sourceWordIds.compactMap { id in editor.project.transcript?.words.first { $0.id == id }?.text }
+        let keptOriginal = editor.project.voiceLab.wholeClipRevoices?.first?.script.contains(originalWords.joined(separator: " ")) == true
+        makeItAppend([wholeClipCheck("whole-clip-unavailable-draft",
+            whole.phase == .used && !originalWords.isEmpty && keptOriginal && draft?.changes.count == 1 &&
+                draft?.changes.first?.hunk.newTokens == skipped.newTokens && draft?.changes.first?.state == "pending",
+            "phase \(whole.phase), kept original \(keptOriginal), saved changes \(draft?.changes.count ?? 0)")])
     }
 
     func rewriteUsedRevoice(partial: Bool = false) async throws {

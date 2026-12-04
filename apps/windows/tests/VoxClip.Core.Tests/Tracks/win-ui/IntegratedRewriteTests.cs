@@ -446,6 +446,28 @@ public sealed class IntegratedRewriteTests
         Assert.Equal((PhraseWording.OwnWords, "my choice"), (reopened.Wording(phrase), reopened.OwnWords(phrase)));
     }
 
+    [Fact]
+    public async Task ApplyingAMergedCorrectionKeepsMyWords()
+    {
+        await using var test = new Harness(scriptedProposal: true, mergedCorrection: true);
+        Assert.True(await RewriteAutoFixTests.ProposeAsync(test.Session), test.Session.Problem);
+        var merged = Assert.Single(test.Session.Review!.VoiceHunks, hunk => hunk.Ordinals.Count == 3);
+        if (test.Session.BlockedVoiceHunks.Contains(merged)) Assert.True(test.Session.PriceItAnyway(merged.Ordinals[0]));
+        await test.PrepareAsync();
+        var index = test.Session.PricedVoiceHunks.ToList().FindIndex(hunk => hunk.Ordinals.Count == 3);
+        Assert.True(index >= 0);
+        await test.Session.ChooseWordingAsync(PhraseWording.OwnWords, index);
+        const string typed = "My wording keeps WORD11 in place";
+        test.Session.EditOwnWords(typed, index);
+        Assert.Equal(typed, test.Session.OwnWords(index));
+
+        Assert.True(test.Session.ApplyTextFixesOnly());
+
+        Assert.Equal("WORD11", test.Editor.Project.Edits.Corrections["w11"]);
+        using var reopened = test.OpenSavedProposal();
+        Assert.Equal((PhraseWording.OwnWords, typed), (reopened.Wording(index), reopened.OwnWords(index)));
+    }
+
     /// <summary>Mac <c>blockedUseLine</c> (ADR-R40): a phrase the guard blocked doesn't hold up Use. One click on Use keeps its original
     /// audio, with no Keep Original Audio first, applies the other phrase's take and the text fixes, and says so beside Use.</summary>
     [Fact]
@@ -539,11 +561,15 @@ public sealed class IntegratedRewriteTests
         /// <param name="unusable">Phrases whose take the recipe refuses at Use (Mac S-render-recipe): publishing it throws.</param>
         /// <param name="blocked">Phrases the use-time guard refuses before anything is sent (ADR-R40).</param>
         internal Harness(string scope = "passage", Func<int, bool>? unusable = null, Func<int, bool>? blocked = null, bool scriptedProposal = false,
-            string takeState = "three-ready", bool paidRecovery = false, bool extraPhrase = false)
+            string takeState = "three-ready", bool paidRecovery = false, bool extraPhrase = false, bool mergedCorrection = false)
         {
             var fixture = HomeViewModelTests.Fixture("clip-from-long-take.voxclip");
-            var words = Enumerable.Range(0, 100).Select(index => new TimedWord("w" + index, "word" + index, WordKind.Word,
-                index + 1, index + 1.4, null, null, 1, null, TimingSource.Native)).ToArray();
+            var words = Enumerable.Range(0, 100).Select(index =>
+            {
+                var start = mergedCorrection && index is >= 9 and <= 13
+                    ? 10 + (index - 9) * .401 + (index == 13 ? .2 : 0) : index + 1;
+                return new TimedWord("w" + index, "word" + index, WordKind.Word, start, start + .4, null, null, 1, null, TimingSource.Native);
+            }).ToArray();
             // The fixture's clips are removed, so their share text goes too: the editor drops text for a clip that doesn't exist.
             Editor = new(fixture with { SchemaVersion = 1, VoiceLab = new([]), Transcript = fixture.Transcript! with { Words = words },
                 Media = fixture.Media with { Source = fixture.Media.Source with { DurationSeconds = 105, Audio = new(48_000, 1) } },
@@ -557,7 +583,9 @@ public sealed class IntegratedRewriteTests
                 Editor = new(Editor.Project);
             }
             string RewriteWords(IEnumerable<TimedWord> source) => string.Join(" ", source.Where(word => word.Id != "w18").Select(word => word.Id switch
-                { "w9" => "clearer", "w15" => "WORD15", "w23" => "better", "w37" when extraPhrase => "different", _ => word.Text }));
+                { "w9" => "clearer", "w11" when mergedCorrection => "WORD11", "w13" when mergedCorrection => "better",
+                    "w15" when !mergedCorrection => "WORD15", "w23" when !mergedCorrection => "better",
+                    "w37" when extraPhrase => "different", _ => word.Text }));
             var wording = RewriteWords(words.Skip(first).Take(last - first + 1));
             var envelope = new AudioEnvelope(48_000, .01, Enumerable.Repeat(.01f, 10_500).ToArray());
             var rewriteScope = scope == "full" ? RewriteScope.FullTake : scope == "clip" ? RewriteScope.Clip(Editor.Project.Edits.ActiveClipId!) : null;

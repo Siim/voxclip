@@ -245,6 +245,10 @@ public sealed class SavedRewriteProposalStore(string paidRoot, string projectId,
     public static bool IsSameSnapshot(SavedRewriteProposal? left, SavedRewriteProposal? right) =>
         left is not null && right is not null && left.SavedAt == right.SavedAt && Encode(left) == Encode(right);
 
+    /// <summary>Identifies the review contents in this scope without depending on the save time.</summary>
+    public string SnapshotKey(SavedRewriteProposal proposal) =>
+        Hash(Encode(proposal with { Schema = Schema, ProjectId = projectId, Scope = Scope, SavedAt = default }));
+
     private static string Encode(SavedRewriteProposal record) => JsonSerializer.Serialize(record, Context.SavedRewriteProposal);
     private static bool ValidId(string value) => value.Length > 0 && value is not ("." or "..") &&
         !value.EndsWith(' ') && !value.EndsWith('.') && value.IndexOfAny(['/', '\\', ':']) < 0 && value.IndexOfAny(Path.GetInvalidFileNameChars()) < 0;

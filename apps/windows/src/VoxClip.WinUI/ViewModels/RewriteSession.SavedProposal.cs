@@ -181,6 +181,7 @@ internal sealed partial class RewriteSession
             limit = hunk.SourceEndIndex;
         }
         var originalWords = NewWords;
+        automaticallyUnavailable.Clear();
         scopeHunks = saved.Changes.Select(change => new ScopeRewriteDiff.Hunk(change.Hunk, change.InsertionAfterItemId,
             change.Lines, change.Reasons, change.CheckThis)).ToArray();
         foreach (var (change, index) in saved.Changes.Select((change, index) => (change, index)))
@@ -261,7 +262,7 @@ internal sealed partial class RewriteSession
         var paidRows = generationWindows.SelectMany(window => window.Rows).Where(row => row.AcceptedRequestIds.Count > 0).ToArray();
         var paid = restoredProposal is not null || paidRows.Length > 0 || journaledTakes.Count > 0;
         if (ProposalRevision != 0) draftId ??= Guid.NewGuid();
-        var changes = SavedChanges(review);
+        var changes = SavedChanges(review, retryUnavailable: !paid);
         var requests = journaledTakes.Keys.Concat(restoredProposal?.PatchRequests ?? [])
             .Concat(paidRows.Select(row => row.Receipt?.ActionId).OfType<Guid>()).Distinct().Order().ToArray();
         var restoredRequests = restoredProposal?.PatchRequests.ToHashSet() ?? [];
@@ -293,11 +294,15 @@ internal sealed partial class RewriteSession
             .Select(pair => new SavedRewritePhraseWording(phrases[pair.Key].Ordinals, pair.Value)).ToArray();
     }
 
-    private SavedRewriteChange[] SavedChanges(RewriteReview review) => review.Diff.Hunks.Select((hunk, index) =>
+    private SavedRewriteChange[] SavedChanges(RewriteReview review, bool retryUnavailable = false) => review.Diff.Hunks.Select((hunk, index) =>
     {
         var meta = scopeHunks?.ElementAtOrDefault(index);
         var state = changeStates.GetValueOrDefault(index + 1) switch
-        { TranscriptChangeState.Kept => "kept", TranscriptChangeState.Excluded => "excluded", _ => "pending" };
+        {
+            TranscriptChangeState.Kept => "kept",
+            TranscriptChangeState.Excluded when !retryUnavailable || !automaticallyUnavailable.Contains(UnavailableKey(hunk)) => "excluded",
+            _ => "pending"
+        };
         return new SavedRewriteChange(hunk, meta?.InsertionAfterItemId, meta?.CheckThis ?? false, meta?.Lines ?? [], meta?.Reasons ?? [], state);
     }).ToArray();
 
@@ -305,7 +310,7 @@ internal sealed partial class RewriteSession
         IReadOnlySet<int>? finishedVoiceOrdinals = null, IReadOnlyList<RewriteGeneration>? unusedWindows = null)
     {
         suppressProposalWrite = true;
-        if (draftStore is not { } store || ProposalRevision == 0 || takePlanReview is not { } review) return null;
+        if (draftStore is null || ProposalRevision == 0 || takePlanReview is not { } review) return null;
         var remaining = RemainingVoiceChanges(review, finishedVoiceOrdinals);
         if (remaining.Length == 0) { ForgetDraft(); return null; }
         if (RebaseRemainingVoiceDraft(Editor.Project, remaining, typedWording, Guid.NewGuid()) is not { } draft) return null;
@@ -330,6 +335,12 @@ internal sealed partial class RewriteSession
             draft = draft with { VoiceRecordId = unusedWindows!.Select(window => window.VoiceId).FirstOrDefault(voice => voice is not null),
                 PatchTakes = requests.Length, PatchUsd = cost, PatchRequests = requests };
         }
+        return SaveRebasedDraft(draft);
+    }
+
+    private SavedRewriteProposal? SaveRebasedDraft(SavedRewriteProposal draft)
+    {
+        if (draftStore is not { } store) return null;
         try
         {
             var now = DateTimeOffset.UtcNow;
@@ -348,7 +359,7 @@ internal sealed partial class RewriteSession
                 finishedVoiceOrdinals?.Contains(item.Ordinal) != true).ToArray();
 
     private SavedRewriteProposal? RebaseRemainingVoiceDraft(Project next, (SavedRewriteChange Change, int Ordinal)[] remaining,
-        SavedRewritePhraseWording[] typedWording, Guid id)
+        SavedRewritePhraseWording[] typedWording, Guid id, SavedRewriteProposal? origin = null)
     {
         try
         {
@@ -390,16 +401,22 @@ internal sealed partial class RewriteSession
             var ordinals = remaining.Select((item, index) => (item.Ordinal, New: index + 1)).ToDictionary(item => item.Ordinal, item => item.New);
             var kept = fitKept.Where(ordinals.ContainsKey).Select(ordinal => ordinals[ordinal]).Order().ToArray();
             var priced = priceOverrides.Where(ordinals.ContainsKey).Select(ordinal => ordinals[ordinal]).Order().ToArray();
-            var typed = typedWording.Where(phrase => phrase.Ordinals.All(ordinals.ContainsKey))
-                .Select(phrase => phrase with { Ordinals = phrase.Ordinals.Select(ordinal => ordinals[ordinal]).ToArray() }).ToArray();
-            var replies = SaveThreadHistory()?.Where(phrase => ordinals.ContainsKey(phrase.Ordinal)).Select(phrase =>
+            var oldHunks = origin?.Changes.Select(change => change.Hunk) ?? takePlanReview?.Diff.Hunks ?? [];
+            var appliedCorrections = oldHunks.Select((hunk, index) => (hunk, Ordinal: index + 1))
+                .Where(item => item.hunk.Kind == VoiceLabDiffHunkKind.TextOnly && item.hunk.SourceWordIds.Zip(item.hunk.CorrectedTexts)
+                    .All(pair => next.Edits.Corrections.GetValueOrDefault(pair.First) == pair.Second))
+                .Select(item => item.Ordinal).ToHashSet();
+            var typed = typedWording.Where(phrase => phrase.Ordinals.Any(ordinals.ContainsKey) &&
+                    phrase.Ordinals.All(ordinal => ordinals.ContainsKey(ordinal) || appliedCorrections.Contains(ordinal)))
+                .Select(phrase => phrase with { Ordinals = phrase.Ordinals.Where(ordinals.ContainsKey).Select(ordinal => ordinals[ordinal]).ToArray() }).ToArray();
+            var replies = (origin is null ? SaveThreadHistory() : origin.PhraseThreads)?.Where(phrase => ordinals.ContainsKey(phrase.Ordinal)).Select(phrase =>
             {
                 var ordinal = ordinals[phrase.Ordinal];
                 return phrase with { Ordinal = ordinal, SourceSpan = Span(changes[ordinal - 1].Hunk) };
             }).ToArray();
-            return new(DraftInputs(next), answeredInstruction ?? Instruction, changes, kept, priced, null, 0, 0, [], string.Join(" ", wording))
-                { DraftId = id, Edited = editedProposal ? true : null, OwnWordsByPhrase = typed.Length > 0 ? typed : null,
-                    PhraseThreads = replies, PartialUseRemainingPhrases = partialUseRemainingPhrases };
+            return new(DraftInputs(next), origin?.Instruction ?? answeredInstruction ?? Instruction, changes, kept, priced, null, 0, 0, [], string.Join(" ", wording))
+                { DraftId = id, Edited = origin is null ? editedProposal ? true : null : origin.Edited, OwnWordsByPhrase = typed.Length > 0 ? typed : null,
+                    PhraseThreads = replies, PartialUseRemainingPhrases = origin is null ? partialUseRemainingPhrases : origin.PartialUseRemainingPhrases };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException or ScopeRewritePlanException)
         { UiError.WriteFailure(error, "Rewrite draft rebase"); return null; }
@@ -409,9 +426,9 @@ internal sealed partial class RewriteSession
         .Where(word => word.Kind == WordKind.Word)
         .SelectMany(word => EditingAlgorithms.SplitWords(word.Text).Select((token, index) => (word.Id, index, token)));
 
-    private void ForgetDraft()
+    private void ForgetDraft(Guid? originId = null)
     {
-        var id = setAsideDraft?.DraftId ?? draftId;
+        var id = originId ?? setAsideDraft?.DraftId ?? draftId;
         try
         {
             if (id is not null && draftStore?.Load(Project, DateTimeOffset.UtcNow, includeSetAside: true)?.DraftId == id)
