@@ -189,10 +189,7 @@ struct ProjectGroups: Equatable {
 
     static func automaticProjects(imports: [Imported], recent: [Imported]) -> [Imported] {
         var known = Set(imports.map(\.reference.id))
-        return imports + recent.compactMap { project in
-            guard known.insert(project.reference.id).inserted else { return nil }
-            return Imported(reference: project.reference, created: project.created, folder: nil)
-        }
+        return imports + recent.filter { known.insert($0.reference.id).inserted }
     }
 
     static func automatic(_ projects: [Imported], now: Date = .now, timeZone: TimeZone = .current) -> [ProjectGroup] {

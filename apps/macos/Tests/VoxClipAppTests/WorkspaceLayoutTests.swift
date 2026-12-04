@@ -14,7 +14,7 @@ import Testing
             ProjectGroups.Imported(reference: .init(id: "card-\(number)", path: "/saved/\(number).voxclip"),
                                    created: day, folder: "/card/Product tips")
         }
-        let other = ProjectGroups.Imported(reference: .init(id: "unrelated", path: "/other/new.voxclip"), created: day, folder: "/other")
+        let other = ProjectGroups.Imported(reference: .init(id: "unrelated", path: "/other/new.voxclip"), created: day, folder: nil)
         let restored = ProjectGroups.readImports(ProjectGroups.encodeImports(imports))
         #expect(ProjectGroups.readImports(nil).isEmpty)
         #expect(restored == imports)
@@ -23,6 +23,21 @@ import Testing
         #expect(sections.dropFirst().count == 1)
         #expect(sections.dropFirst().first?.projects.count == 25)
         #expect(sections.first?.projects.count == 26)
+    }
+
+    @Test func importSectionsKeepLegacyRecentFoldersAndPreferRecordedFolders() {
+        let day = Date(timeIntervalSince1970: 1_780_000_000)
+        let indexed = ProjectGroupReference(id: "indexed", path: "/saved/new.voxclip")
+        let legacy = ProjectGroupReference(id: "legacy", path: "/saved/old.voxclip")
+        let candidates = ProjectGroups.automaticProjects(
+            imports: [.init(reference: indexed, created: day, folder: "/card/Recorded")],
+            recent: [.init(reference: indexed, created: day, folder: "/copied/Staging"),
+                     .init(reference: legacy, created: day, folder: "/card/Legacy")])
+        let sections = ProjectGroups.automatic(candidates, now: day).dropFirst()
+
+        #expect(sections.first { $0.name.hasPrefix("Legacy · ") }?.projects == [legacy])
+        #expect(sections.first { $0.name.hasPrefix("Recorded · ") }?.projects == [indexed])
+        #expect(sections.count == 2)
     }
 
     @Test func projectGroupsAdvanceAtLocalMondayMidnightAndRezone() throws {

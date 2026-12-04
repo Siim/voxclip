@@ -23,7 +23,7 @@ public sealed class ShellViewModelTests
         var day = DateTimeOffset.FromUnixTimeSeconds(1780000000);
         var imports = Enumerable.Range(1, 25).Select(number => new ImportedProject(
             new($"card-{number}", $"/saved/{number}.voxclip"), day, "/card/Product tips")).ToArray();
-        var unrelated = new ImportedProject(new("unrelated", "/other/new.voxclip"), day, "/other");
+        var unrelated = new ImportedProject(new("unrelated", "/other/new.voxclip"), day, null);
         var legacy = new AppSettings("voxclip-settings/1");
         Assert.Empty(ProjectGroups.ReadImports(legacy));
         var restored = ProjectGroups.ReadImports(legacy.With(ProjectGroups.ImportsKey, ProjectGroups.EncodeImports(imports)));
@@ -31,6 +31,21 @@ public sealed class ShellViewModelTests
         var sections = ProjectGroups.Automatic(ProjectGroups.AutomaticProjects(restored, [unrelated]), day, TimeZoneInfo.Utc);
         Assert.Equal(25, Assert.Single(sections.Skip(1)).Projects.Count);
         Assert.Equal(26, sections[0].Projects.Count);
+    }
+
+    [Fact]
+    public void ImportSectionsKeepLegacyRecentFoldersAndPreferRecordedFolders()
+    {
+        var day = DateTimeOffset.FromUnixTimeSeconds(1_780_000_000);
+        var indexed = new ProjectGroupReference("indexed", "/saved/new.voxclip");
+        var legacy = new ProjectGroupReference("legacy", "/saved/old.voxclip");
+        var candidates = ProjectGroups.AutomaticProjects([new(indexed, day, "/card/Recorded")],
+            [new(indexed, day, "/copied/Staging"), new(legacy, day, "/card/Legacy")]);
+        var sections = ProjectGroups.Automatic(candidates, day, TimeZoneInfo.Utc).Skip(1).ToArray();
+
+        Assert.Equal(legacy, Assert.Single(Assert.Single(sections, section => section.Name.StartsWith("Legacy · ")).Projects));
+        Assert.Equal(indexed, Assert.Single(Assert.Single(sections, section => section.Name.StartsWith("Recorded · ")).Projects));
+        Assert.Equal(2, sections.Length);
     }
 
     [Fact]

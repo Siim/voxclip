@@ -94,7 +94,7 @@ internal sealed class ProjectGroups
     public static IEnumerable<ImportedProject> AutomaticProjects(IReadOnlyList<ImportedProject> imports, IEnumerable<ImportedProject> recent)
     {
         var known = imports.Select(item => item.Reference.Id).ToHashSet(StringComparer.Ordinal);
-        return imports.Concat(recent.Where(item => known.Add(item.Reference.Id)).Select(item => item with { Folder = null })).ToArray();
+        return imports.Concat(recent.Where(item => known.Add(item.Reference.Id))).ToArray();
     }
 
     public string? ValidName(string input, string? excluding = null)

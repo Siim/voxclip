@@ -356,7 +356,7 @@ On Mac, the Clips, Outline and Suggested navigation described here is available 
 
 Groups follow a moved project by ID when its new path is known and save that path in settings. A file with a different project ID does not replace a group member, even if it uses the same filename. A missing member cannot be opened; its group membership can still be removed. Automatic sections refresh at local midnight, when the time zone changes, and when the window becomes active again. Windows watches for those changes from window startup until close, independently of settings changes.
 
-New imports remember their source folder and project location under `ui.projectImports` in local settings, even after they leave Recent. A folder import keeps the selected folder name when its footage is copied elsewhere. Older settings can omit these records.
+New imports remember their source folder and project location under `ui.projectImports` in local settings, even after they leave Recent. A folder import keeps the selected folder name when its footage is copied elsewhere. Older settings can omit these records. For a project in Recent without a record, use the media's source folder; a recorded folder always takes precedence.
 
 After import, a configured connector may suggest a group once the first words are available. The request sends only the title and up to 24 opening words. It uses the listen-through billing guard, so unknown billing and metered connectors don't send a suggestion. The **Add to …** chip creates or reuses the named group only on click; without a connector or a suggestion there is no chip. A new suggestion does not interrupt a group rename in progress.
 
