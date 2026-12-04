@@ -125,9 +125,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         // F6 is the window's, wherever focus is; a page that handles the key first doesn't stop the cycle.
         Root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(RegionKeyDown), true);
         // The editor's accelerators are scoped to its page, so the ones design §11.1 keeps working from the sidebar pane are
-        // window accelerators that hand the key to the attached editor; [ and ] act on the Full take, clip and suggestion rows.
+        // window accelerators that hand the key to the attached editor.
         foreach (var gesture in ShortcutPolicy.PaneGestures.Concat(ShortcutPolicy.RecordingGestures)) Root.KeyboardAccelerators.Add(PaneAccelerator(gesture));
-        Nav.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(PaneRowKeyDown), false);
         takeRefresh = DispatcherQueue.CreateTimer();
         takeRefresh.IsRepeating = false;
         takeRefresh.Interval = TimeSpan.FromMilliseconds(500);
@@ -227,22 +226,27 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     }
     /// <summary>[ and ] on the Full take, a clip or a suggestion row step through the kept clips, and focus follows to the new
     /// scope's row.</summary>
-    private void PaneRowKeyDown(object sender, KeyRoutedEventArgs args)
+    private void ClipListKeyDown(object sender, KeyRoutedEventArgs args)
     {
-        if (editor is not { } page || ShowingHome || !FocusInPane() || FocusedRow() is not { } row) return;
-        if (HandlePartKey(row, args, page.ViewModel)) { args.Handled = true; return; }
+        if (sender is not ListView list || editor is not { IsEnabled: true } page || ShowingHome) return;
+        var inFlyout = !ReferenceEquals(list, clipStrip);
+        if (inFlyout && args.Key == VirtualKey.F6) { RegionKeyDown(sender, args); return; }
+        var focused = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
+        if (InputState.IsTextFocus(focused) || FocusedRow(list, focused) is not { } row) return;
+        if (HandlePartKey(row, args, page.ViewModel, list)) { args.Handled = true; return; }
         if (args.Key is not ((VirtualKey)219 or (VirtualKey)221)) return;
         var modifier = InputState.Down(VirtualKey.Control) || InputState.Down(VirtualKey.Menu) || InputState.Down(VirtualKey.Shift);
         var step = ShortcutPolicy.RowClipStep(args.Key == (VirtualKey)219 ? '[' : ']', row.Kind, modifier);
         if (step == 0) return;
         args.Handled = true;
         page.ViewModel.CycleClip(step);
-        if (Shell.ScopeRow(page.ViewModel.State?.ActiveClipId) is { } next && Nav.ContainerFromMenuItem(next) is Control container) container.Focus(FocusState.Keyboard);
+        if (inFlyout) clipToolsButton?.Flyout?.Hide();
+        FocusClipTileOrTools(Shell.ScopeRow(page.ViewModel.State?.ActiveClipId));
     }
-    private SidebarRow? FocusedRow()
+    private static SidebarRow? FocusedRow(ListView list, DependencyObject? focused)
     {
-        for (var element = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject; element is not null; element = VisualTreeHelper.GetParent(element))
-            if (element is ListViewItem item) return Nav.MenuItemFromContainer(item) as SidebarRow;
+        for (var element = focused; element is not null && !ReferenceEquals(element, list); element = VisualTreeHelper.GetParent(element))
+            if (element is ListViewItem item && list.ItemFromContainer(item) is SidebarRow row) return row;
         return null;
     }
     internal KeyboardAccelerator Accelerator(VirtualKey key, VirtualKeyModifiers modifiers, Action action)
@@ -937,15 +941,15 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         ClipCommand(id, model => command(model, id));
         return true;
     }
-    /// <summary>Run a Keep, Dismiss or Remove, then move focus to the next clip or suggestion row, or to Full take when there is
-    /// none (design §3.4).</summary>
+    /// <summary>Keep focus near a changed clip tile, or on Clips if the strip is empty.</summary>
     private void ClipCommand(string id, Func<EditorViewModel, bool> command)
     {
-        if (editor?.ViewModel is not { } model || !RowEdits(id)) return;
-        var after = Shell.Rows.SkipWhile(row => row.ClipId != id).Skip(1).Where(row => row.ClipId is not null).Select(row => row.ClipId).ToArray();
+        if (editor?.ViewModel is not { IsLeaving: false } model || !RowEdits(id)) return;
+        var tiles = Shell.ClipStripRows;
+        var previousIndex = tiles.ToList().FindIndex(row => row.ClipId == id);
         if (!command(model)) return;
-        var next = after.Select(clipId => Shell.Rows.FirstOrDefault(row => row.ClipId == clipId)).FirstOrDefault(row => row is not null);
-        FocusRow(next ?? Shell.Rows.FirstOrDefault(row => row.Kind == SidebarKind.FullTake));
+        var next = FocusCycle.ClipStripIndexAfterChange(previousIndex, tiles.Count);
+        FocusClipTileOrTools(next < 0 ? null : tiles[next]);
     }
     private void FocusRow(SidebarRow? row)
     {
@@ -1121,12 +1125,14 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (Palette.Visibility == Visibility.Visible) return;
         if (args.Key != VirtualKey.F6 || textFocus.OwnsComposition || FocusInDialog() || InputState.Down(VirtualKey.Control) || InputState.Down(VirtualKey.Menu)) return;
         var regions = new List<(FrameworkElement[] Areas, Func<Control?> Target)>
-            { ([], () => Nav.SelectedItem is { } selected ? Nav.ContainerFromMenuItem(selected) as Control : null) };
+            { ([ExplorerColumn, AppTitleBar], ProjectsFocusTarget) };
         if (ContentFrame.Content is EditorPage page) regions.AddRange(page.FocusRegions());
         else if (ContentFrame.Content is HomePage shown) regions.Add(([shown], () => FocusManager.FindFirstFocusableElement(shown) as Control));
         regions.Add(([ShellStatusBar], () => FocusManager.FindFirstFocusableElement(ShellStatusBar) as Control));
-        var focused = FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
+        var focused = sender is ListView && ContentFrame.Content is EditorPage clipPage
+            ? clipPage.ClipStripRegion : FocusManager.GetFocusedElement(Root.XamlRoot) as DependencyObject;
         var current = Math.Max(0, regions.FindIndex(region => region.Areas.Any(area => InputState.DescendsFrom(focused, area))));
+        if (sender is ListView) clipToolsButton?.Flyout?.Hide();
         foreach (var index in FocusCycle.NextIndices(current, regions.Count, InputState.Down(VirtualKey.Shift)))
             if (regions[index].Target() is { IsEnabled: true, Visibility: Visibility.Visible } target && target.Focus(FocusState.Keyboard)) break;
         args.Handled = true;

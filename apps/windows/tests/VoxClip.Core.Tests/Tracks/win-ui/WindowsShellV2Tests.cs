@@ -342,13 +342,21 @@ public sealed class WindowsShellV2Tests
     }
 
     [Fact]
-    public void FocusTraversalIncludesTabsAndStatusAndWrapsEveryRegion()
+    public void FocusTraversalIncludesTheWorkspaceRegionsAndWraps()
     {
-        Assert.Equal(new[] { EditorFocusRegion.Pane, EditorFocusRegion.Tabs, EditorFocusRegion.CommandBar, EditorFocusRegion.Transcript,
-            EditorFocusRegion.Viewer, EditorFocusRegion.Captions, EditorFocusRegion.Timeline, EditorFocusRegion.Status }, FocusCycle.Regions(true));
+        Assert.Equal(new[] { "Pane", "Tabs", "CommandBar", "Chat", "Viewer", "Stage", "ClipStrip", "Timeline", "Status" },
+            FocusCycle.Regions(true).Select(region => region.ToString()));
+        Assert.Contains("ClipStrip", FocusCycle.Regions(false).Select(region => region.ToString()));
         Assert.Equal([1, 2, 3, 4, 5, 6, 7, 0], FocusCycle.NextIndices(0, 8, false));
         Assert.Equal([7, 6, 5, 4, 3, 2, 1, 0], FocusCycle.NextIndices(0, 8, true));
     }
+
+    [Theory]
+    [InlineData(0, 2, 0)]
+    [InlineData(2, 2, 1)]
+    [InlineData(0, 0, -1)]
+    public void ClipFocusFollowsTheNearestRemainingTileOrTheClipsButton(int previousIndex, int remaining, int expected) =>
+        Assert.Equal(expected, FocusCycle.ClipStripIndexAfterChange(previousIndex, remaining));
 
     [Fact]
     public void TabNavigationPreservesRedoAndExistingDirtyEdits()

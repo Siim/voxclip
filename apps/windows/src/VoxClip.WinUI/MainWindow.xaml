@@ -254,12 +254,12 @@
                         <Button.Flyout>
                             <Flyout Placement="Top">
                                 <ListView Width="320" MaxHeight="360" ItemsSource="{x:Bind ClipToolRows}" ItemTemplateSelector="{StaticResource SidebarTemplates}"
-                                    SelectionMode="None" IsItemClickEnabled="True" ItemClick="ClipToolInvoked" AutomationProperties.Name="Clip actions and outline"/>
+                                    SelectionMode="None" IsItemClickEnabled="True" ItemClick="ClipToolInvoked" PreviewKeyDown="ClipListKeyDown" AutomationProperties.Name="Clip actions and outline"/>
                             </Flyout>
                         </Button.Flyout>
                     </Button>
                     <ListView Grid.Column="1" ItemsSource="{x:Bind ClipStripRows}" ItemTemplateSelector="{StaticResource SidebarTemplates}" SelectionMode="Single"
-                        Loaded="ClipStripLoaded" Unloaded="ClipStripUnloaded" SelectionChanged="ClipStripSelectionChanged" AutomationProperties.Name="Clips in this project"
+                        Loaded="ClipStripLoaded" Unloaded="ClipStripUnloaded" SelectionChanged="ClipStripSelectionChanged" PreviewKeyDown="ClipListKeyDown" AutomationProperties.Name="Clips in this project"
                         ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
                         <ListView.ItemsPanel><ItemsPanelTemplate><ItemsStackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListView.ItemsPanel>
                     </ListView>

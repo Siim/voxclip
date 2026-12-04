@@ -311,7 +311,7 @@ public sealed partial class MainWindow
         if (sender is FrameworkElement { DataContext: SidebarRow { PartId: { } id } }) editor?.ViewModel.RemovePart(id);
     }
 
-    private bool HandlePartKey(SidebarRow row, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args, EditorViewModel model)
+    private bool HandlePartKey(SidebarRow row, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs args, EditorViewModel model, ListView list)
     {
         if (row.PartId is not { } id || model.ClipParts.FirstOrDefault(part => part.Id == id) is not { } part) return false;
         var control = InputState.Down(VirtualKey.Control);
@@ -319,22 +319,26 @@ public sealed partial class MainWindow
         if (InputState.Down(VirtualKey.Shift)) return false;
         if (control && alt && args.Key is VirtualKey.Up or VirtualKey.Down)
         {
-            if (model.MovePart(id, part.Number - 1 + (args.Key == VirtualKey.Up ? -1 : 1))) FocusPartRow(id);
+            if (model.MovePart(id, part.Number - 1 + (args.Key == VirtualKey.Up ? -1 : 1))) FocusPartRow(list, id);
             return true;
         }
         if (!control && !alt && args.Key is VirtualKey.Delete or VirtualKey.Back)
         {
-            if (model.RemovePart(id) && model.SelectedPart is { } selected && model.IsStoryClip) FocusPartRow(selected.Id);
+            if (model.RemovePart(id))
+            {
+                if (model.SelectedPart is { } selected && model.IsStoryClip) FocusPartRow(list, selected.Id);
+                else { clipToolsButton?.Flyout?.Hide(); FocusClipTileOrTools(Shell.ScopeRow(model.State?.ActiveClipId)); }
+            }
             return true;
         }
         return false;
     }
 
-    private void FocusPartRow(string id)
+    private void FocusPartRow(ListView list, string id)
     {
-        if (Shell.Rows.FirstOrDefault(row => row.PartId == id) is not { } target) return;
-        Nav.ScrollIntoView(target);
-        DispatcherQueue.TryEnqueue(() => (Nav.ContainerFromMenuItem(target) as Control)?.Focus(FocusState.Keyboard));
+        if (list.Items.OfType<SidebarRow>().FirstOrDefault(row => row.PartId == id) is not { } target) return;
+        list.ScrollIntoView(target);
+        DispatcherQueue.TryEnqueue(() => (list.ContainerFromItem(target) as Control)?.Focus(FocusState.Keyboard));
     }
 
     private void PartDragStarting(UIElement sender, DragStartingEventArgs args)

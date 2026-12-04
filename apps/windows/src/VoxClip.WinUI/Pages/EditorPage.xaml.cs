@@ -1056,8 +1056,8 @@ public sealed partial class EditorPage : Page
     /// <summary>Open Find clips at the control that asked for it: the pane action, its callout or the page's button.</summary>
     internal void ShowFindClips(FrameworkElement? anchor) =>
         _ = RunAsync(() => OpenShellJobAsync(ShellJob.FindClips, anchor: anchor), "Find clips");
-    /// <summary>The F6 regions after the sidebar (design §16): the command row, the transcript, the viewer (with its splitter
-    /// and frame row) and Captions while the right column shows, then the timeline. MainWindow runs the cycle.</summary>
+    internal FrameworkElement ClipStripRegion => ClipStripHost;
+    /// <summary>The F6 regions after Projects: command bar, Chat, viewer, active Stage panel, clip strip and timeline.</summary>
     internal IEnumerable<(FrameworkElement[] Areas, Func<Control?> Target)> FocusRegions()
     {
         foreach (var region in FocusCycle.Regions(RightPane.Visibility == Visibility.Visible).Skip(1))
@@ -1066,9 +1066,10 @@ public sealed partial class EditorPage : Page
             {
                 case EditorFocusRegion.Tabs: yield return ([Tabs], () => Tabs.SelectedItem as Control); break;
                 case EditorFocusRegion.CommandBar: yield return ([ClipBarHost], () => FocusManager.FindFirstFocusableElement(Commands) as Control ?? ExportButton); break;
-                case EditorFocusRegion.Transcript: yield return ([TranscriptPane], () => { RevealTranscript(); return Transcript; }); break;
+                case EditorFocusRegion.Chat: yield return ([ChatHost], () => chatView?.WorkspaceFocusTarget); break;
                 case EditorFocusRegion.Viewer: yield return ([ViewerSplitter, PreviewPane, FrameRow], () => PreviewPlay); break;
-                case EditorFocusRegion.Captions: if (rightContent is { } column) yield return ([CaptionsHost], () => column.FocusTarget); break;
+                case EditorFocusRegion.Stage: yield return ([TranscriptPane, CaptionsHost], () => TranscriptPane.Visibility == Visibility.Visible ? Transcript : rightContent?.FocusTarget); break;
+                case EditorFocusRegion.ClipStrip: yield return ([ClipStripHost], () => owner?.ClipStripFocusTarget); break;
                 case EditorFocusRegion.Timeline: yield return ([Timeline], () => Timeline.FocusTarget); break;
             }
         }
@@ -1235,7 +1236,7 @@ public sealed partial class EditorPage : Page
     /// ShortcutPolicy.PaneGestures, and runs the same action as the editor's own accelerator.</summary>
     internal bool InvokeFromPane(string gesture)
     {
-        if (!ready || !ShortcutPolicy.PaneForwards(gesture) || !shortcuts.TryGetValue(gesture, out var action)) return false;
+        if (!ready || !IsEnabled || !ShortcutPolicy.PaneForwards(gesture) || !shortcuts.TryGetValue(gesture, out var action)) return false;
         if (ShortcutPolicy.ProposalGesture(gesture) && agentChat?.ReviewChanges.Length is not > 0) return false;
         action();
         return true;

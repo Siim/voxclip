@@ -11,6 +11,25 @@ public sealed partial class MainWindow
 {
     private ListView? clipStrip;
     private Button? clipToolsButton;
+    internal Control? ClipStripFocusTarget => clipToolsButton;
+
+    private Control? ProjectsFocusTarget()
+    {
+        if (Nav.IsPaneOpen && Nav.ContainerFromMenuItem(Shell.Home) is Control homeRow) return homeRow;
+        if (projectsRail) return ProjectsRailToggle;
+        return FocusManager.FindFirstFocusableElement(AppTitleBar) as Control;
+    }
+
+    private void FocusClipTileOrTools(SidebarRow? row) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (row is not null && clipStrip is { } strip && Shell.ClipStripRows.Contains(row))
+        {
+            strip.ScrollIntoView(row);
+            strip.UpdateLayout();
+            if (strip.ContainerFromItem(row) is Control tile && tile.Focus(FocusState.Keyboard)) return;
+        }
+        clipToolsButton?.Focus(FocusState.Keyboard);
+    });
 
     internal void BindClipStrip(ContentControl host)
     {
