@@ -306,9 +306,10 @@ public sealed partial class EditorViewModel
     private MakeItRun? StartMakeIt(string clipId, bool beginsGroup, MakeItBudget? approved = null)
     {
         if (!CanMakeItPostable(clipId) || MakeIt.Services is not { } services) return null;
+        // Build the run before holding the project, so a setup failure can never leave the leave guard held.
+        var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved) { ChatApproved = approved is not null };
         var hold = TryHoldProjectWork();
         if (hold is null) return null;
-        var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved) { ChatApproved = approved is not null };
         run.Task = PerformAndSaveMakeItAsync(hold, () =>
         {
             MakeIt.Insert(run);
