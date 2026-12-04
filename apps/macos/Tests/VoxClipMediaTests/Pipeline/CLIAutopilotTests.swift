@@ -419,6 +419,20 @@ struct CLIAutopilotTests {
         #expect(windows.last?.cachedBlock?.contains("Marker8999.") == true)
     }
 
+    @Test func quotesNoteMatchesThePlannerMinimum() async throws {
+        let project = try benchmarkProject(benchmarkTranscript())
+        let shared = try SharedResources.locate()
+        let connector = LatencyStub(timeline: Timeline(), shape: LatencyShape(), findReply: #"{"clips":[]}"#)
+        await connector.skipSelectionLatency()
+        let dataRoot = try cliDirectory()
+        defer { try? FileManager.default.removeItem(at: dataRoot) }
+        _ = try await CLIWorkflow.autopilot(project: project, connector: connector, lanes: [], model: "fixture", preset: .quotes,
+                                            count: 1, shared: shared, catalog: LLMCatalog(shared: shared), clock: ClaudeModeClock(),
+                                            report: AutopilotReport(quiet: true), dataRoot: dataRoot, export: { _, _, _ in [] })
+        let request = try #require(await connector.selectionRequest)
+        #expect(request.instruction.contains("quotable lines of 6 to 15 seconds"))
+    }
+
     @Test func theCommandValidatesItsOptions() throws {
         #expect(throws: (any Error).self) { try Autopilot.parse(["--open", "/tmp/x.mov", "--connector", "nope"]) }
         #expect(throws: (any Error).self) { try Autopilot.parse(["--open", "/tmp/x.mov", "--connector", "claude-code", "--count", "0"]) }

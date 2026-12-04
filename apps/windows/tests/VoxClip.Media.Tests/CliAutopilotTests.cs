@@ -143,6 +143,20 @@ public sealed partial class CliAutopilotTests
     }
 
     [Fact]
+    public async Task QuotesNoteMatchesThePlannerMinimum()
+    {
+        var path = Project();
+        try
+        {
+            var stub = new Stub();
+            await AutopilotAsync(stub, "--open", path, "--connector", "ollama", "--model", "fixture", "--preset", "quotes", "--count", "1", "--json");
+            var request = Assert.Single(stub.Requests, request => request.SchemaName == "clip_autopilot_moments");
+            Assert.Contains("quotable lines of 6 to 15 seconds", request.Instruction, StringComparison.Ordinal);
+        }
+        finally { Directory.Delete(Path.GetDirectoryName(path)!, true); }
+    }
+
+    [Fact]
     public async Task MatchingLocalTrackIsAttachedAndNotPending()
     {
         var path = Project();

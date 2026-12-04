@@ -35,6 +35,9 @@
     "topicsContinuationLine": "Topics up to line {lastLine} are already covered. Start at line {nextLine} or later.",
     "maxInstructionsLength": 500
   },
+  "autopilotNotes": {
+    "quotes": "Find up to 6 short, quotable lines of 6 to 15 seconds that make sense on their own."
+  },
   "presets": [
     {
       "id": "best",

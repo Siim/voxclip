@@ -153,8 +153,8 @@ extension CLIWorkflow {
         var request = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil))
         if preset != .best {
             let prompt = try ClipPromptDocument(data: Data(contentsOf: shared.root.appendingPathComponent("prompts/clip-finder.json")))
-            guard let chosen = prompt.presets.first(where: { $0.id == preset }) else { throw ValidationError("Unknown clip preset") }
-            request.note = chosen.instruction
+            guard let note = prompt.autopilotNote(for: preset) else { throw ValidationError("Unknown clip preset") }
+            request.note = note
         }
         report.line("Finding clips…")
         let findStart = clock.elapsed

@@ -90,7 +90,8 @@ internal static class CliAutopilot
         {
             var prompts = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "prompts", "clip-finder.json")))!;
             var presetId = preset.ToString().ToLowerInvariant();
-            note = prompts["presets"]!.AsArray().Single(item => item!["id"]!.GetValue<string>() == presetId)!["instruction"]!.GetValue<string>();
+            note = prompts["autopilotNotes"]?[presetId]?.GetValue<string>()
+                ?? prompts["presets"]!.AsArray().Single(item => item!["id"]!.GetValue<string>() == presetId)!["instruction"]!.GetValue<string>();
         }
         Line("Finding clips…");
         var request = new ClipAutopilotRequest(transcript, project.Edits, new ClipAutopilotMode.Series(null)) { Note = note };

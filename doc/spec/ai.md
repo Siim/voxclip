@@ -2014,7 +2014,7 @@ Claude mode (design.md §6.7) no longer waits for its slowest clip. Windows does
 `ClaudeModeClock` with the same log line, and `voxclip-cli autopilot` (no frames, no `frames`/`opening` stages). A Windows CLI
 connector now runs one process per connector instance, not one per process, so the lanes plan at once.
 
-`voxclip-cli autopilot` picks ranked moments with the shape planner, then plans up to `--count` of them. `--preset best` (the default) adds no note. `--preset hooks`, `topics`, and `quotes` pass the matching legacy wording as a creator note, not a separate mode. The CLI keeps the same JSON fields.
+`voxclip-cli autopilot` picks ranked moments with the shape planner, then plans up to `--count` of them. `--preset best` (the default) adds no note. `--preset hooks`, `topics`, and `quotes` supply creator notes, not separate modes. The quotes note asks for 6–15 seconds, matching the moments planner's lower bound without changing the legacy Find Clips preset. The CLI keeps the same JSON fields.
 The Mac and Windows CLI adapters distinguish transient throttling from exhausted plan quotas before the planning lanes decide whether to retry.
 
 - **Story-first moments.** On Mac and Windows, Claude mode and Make top N postable ask for moments with `clip-autopilot.json`'s `moments` and `shapes` sections. The reply can pick a story, a showreel, or a single stretch. When a through-line runs across the take, lead with its strongest beats and bookend when the opening tension pays off later. Each checked moment passes its rank, title and ordered parts to the planner. The planner sees only the words in those parts, not the gaps between them. The usual connector approval and context checks still apply.
