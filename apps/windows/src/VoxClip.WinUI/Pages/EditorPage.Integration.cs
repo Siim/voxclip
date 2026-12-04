@@ -103,13 +103,13 @@ public sealed partial class EditorPage
         var showViewer = PreviewPane.Visibility == Visibility.Visible;
         var padding = PreviewPane.Padding;
         var innerWidth = showViewer ? Math.Max(0, RightPane.ActualWidth - padding.Left - padding.Right) : 0;
-        var chromeHeight = rightContent.ChromeHeight + CaptionsHost.BorderThickness.Top;
+        var chromeHeight = rightContent.ChromeHeight + EditorNotice.ActualHeight + CaptionsHost.BorderThickness.Top;
         if (showViewer)
             chromeHeight += padding.Top + padding.Bottom + PreviewPane.RowSpacing + FrameRow.ActualHeight + FrameRow.Margin.Top + FrameRow.Margin.Bottom;
         var timelineHeight = Timeline.PreferredPanelHeight + TimelineHost.BorderThickness.Top;
         if (timelineMaximized) timelineHeight = Math.Max(timelineHeight, EditorRoot.ActualHeight * 0.6);
         var layout = EditorLayout.WorkspaceStageHeights(innerWidth, WorkArea.ActualHeight - ClipStripHost.ActualHeight,
-            chromeHeight, timelineVisible ? timelineHeight : 0);
+            chromeHeight, timelineVisible ? timelineHeight : 0, timelineMaximized);
 
         TimelineRow.Height = new(layout.TimelineHeight);
         viewerHost.Width = innerWidth;

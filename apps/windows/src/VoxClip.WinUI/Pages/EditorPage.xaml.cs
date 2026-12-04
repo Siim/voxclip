@@ -204,7 +204,9 @@ public sealed partial class EditorPage : Page
         CaptionsHost.Children.Remove(TranscriptPane);
         rightContent = new(captions, timelineMusicSection, TranscriptPane, () => OpenRewriteAsync(insertion: false));
         rightContent.ChromeSizeChanged += (_, _) => SizeStageLayout();
+        EditorNotice.SizeChanged += (_, _) => SizeStageLayout();
         InitializeAgentChat();
+        Grid.SetRow(rightContent, 1);
         CaptionsHost.Children.Add(rightContent);
         InitializeIntegratedEditor();
         InitializeMakeIt();

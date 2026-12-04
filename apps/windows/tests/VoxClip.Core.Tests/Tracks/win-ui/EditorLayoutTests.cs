@@ -37,9 +37,10 @@ public sealed class EditorLayoutTests
     }
 
     [Theory]
-    [InlineData(1024, 768, 333, 15)]
-    [InlineData(760, 600, 180, 0)]
-    public void ShortWindowsLeaveRoomForTheStagePanel(double windowWidth, double windowHeight, double expectedTimeline, double expectedViewer)
+    [InlineData(1024, 768, 0, 228, 120)]
+    [InlineData(1024, 768, 320, 228, 120)]
+    [InlineData(760, 600, 0, 60, 120)]
+    public void ShortWindowsLeaveRoomForTheStagePanel(double windowWidth, double windowHeight, double extraLaneHeight, double expectedTimeline, double expectedViewer)
     {
         var editorWidth = windowWidth - EditorLayout.WorkspaceLayout(windowWidth).ProjectsWidth;
         var minimumStageWidth = Math.Min(300, editorWidth - 420 - 12);
@@ -48,12 +49,23 @@ public sealed class EditorLayoutTests
         const double windowChromeAndClipStrip = 140;
         const double stageChrome = 120;
         var availableHeight = windowHeight - windowChromeAndClipStrip;
-        var timelineHeight = TimelineLayout.ToolbarHeight + TimelineLayout.Tracks(1).Height + 1;
+        var timelineHeight = TimelineLayout.ToolbarHeight + TimelineLayout.Tracks(1).Height + 1 + extraLaneHeight;
 
         var layout = EditorLayout.WorkspaceStageHeights(stageWidth - 32, availableHeight, stageChrome, timelineHeight);
 
         var panelHeight = availableHeight - stageChrome - layout.TimelineHeight - layout.ViewerHeight;
         Assert.Equal((expectedTimeline, expectedViewer, 160d), (layout.TimelineHeight, layout.ViewerHeight, panelHeight));
+    }
+
+    [Fact]
+    public void MissingMediaNoticeDoesNotConsumeTheTranscriptBody()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var page = System.Xml.Linq.XDocument.Load(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.xaml"));
+        var names = System.Xml.Linq.XNamespace.Get("http://schemas.microsoft.com/winfx/2006/xaml");
+        System.Xml.Linq.XElement Find(string name) => Assert.Single(page.Descendants(), element => (string?)element.Attribute(names + "Name") == name);
+        Assert.Equal(Find("CaptionsHost"), Find("EditorNotice").Parent);
+        Assert.DoesNotContain(Find("TranscriptPane"), Find("EditorNotice").Ancestors());
     }
 
     [Fact]

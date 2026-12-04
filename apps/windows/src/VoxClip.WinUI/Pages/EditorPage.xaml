@@ -217,12 +217,13 @@
                     </toolkit:Segmented>
                 </controls:MeasuredRow>
                 <Grid x:Name="CaptionsHost" Grid.Row="2" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0">
-                    <Grid x:Name="TranscriptPane" RowSpacing="{StaticResource VcSpacingRowGap}">
-                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                        <InfoBar x:Name="EditorNotice" IsOpen="{x:Bind local:EditorPage.HasText(ViewModel.Notice), Mode=OneWay}" Message="{x:Bind ViewModel.Notice, Mode=OneWay}" Severity="Warning">
-                            <InfoBar.ActionButton><HyperlinkButton x:Name="LocateMedia" Content="Locate…" Click="LocateClicked" Visibility="Collapsed"/></InfoBar.ActionButton>
-                        </InfoBar>
-                        <StackPanel Grid.Row="1">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <InfoBar x:Name="EditorNotice" IsOpen="{x:Bind local:EditorPage.HasText(ViewModel.Notice), Mode=OneWay}" Message="{x:Bind ViewModel.Notice, Mode=OneWay}" Severity="Warning">
+                        <InfoBar.ActionButton><HyperlinkButton x:Name="LocateMedia" Content="Locate…" Click="LocateClicked" Visibility="Collapsed"/></InfoBar.ActionButton>
+                    </InfoBar>
+                    <Grid x:Name="TranscriptPane" Grid.Row="1" RowSpacing="{StaticResource VcSpacingRowGap}">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <StackPanel>
                             <StackPanel x:Name="UnappliedRewrites" Spacing="4" Margin="12,4" Visibility="Collapsed"/>
                             <Button x:Name="TranscriptReloadPreview" Content="Reload Preview" Click="ReloadPreviewClicked" Visibility="Collapsed"
                                 Margin="12,4" AutomationProperties.AutomationId="Transcript.ReloadPreview"/>
@@ -280,8 +281,8 @@
                             <StackPanel x:Name="HarnessRewriteRows" Spacing="6"/>
                             <InfoBar x:Name="HarnessNotice" Severity="Warning" IsOpen="False"/>
                         </StackPanel>
-                        <controls:TranscriptView x:Name="Transcript" Grid.Row="2"/>
-                        <Grid x:Name="ProposalBar" Grid.Row="3" Visibility="Collapsed" Padding="8,0" ColumnSpacing="6" Background="{ThemeResource VcBgSurfaceBrush}" AutomationProperties.AutomationId="Chat.ProposalBar">
+                        <controls:TranscriptView x:Name="Transcript" Grid.Row="1"/>
+                        <Grid x:Name="ProposalBar" Grid.Row="2" Visibility="Collapsed" Padding="8,0" ColumnSpacing="6" Background="{ThemeResource VcBgSurfaceBrush}" AutomationProperties.AutomationId="Chat.ProposalBar">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                             <TextBlock x:Name="ProposalTitle" VerticalAlignment="Center" FontSize="12" TextTrimming="CharacterEllipsis"/>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">

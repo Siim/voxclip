@@ -12,12 +12,15 @@ public static class EditorLayout
     internal static double WorkspaceStageWidth(double pageWidth, double chatMinimum, double splitterWidth, double stageMinimum, double preferredWidth) =>
         Math.Min(preferredWidth, Math.Max(stageMinimum, pageWidth - chatMinimum - splitterWidth));
 
-    internal static (double TimelineHeight, double ViewerHeight) WorkspaceStageHeights(double innerWidth, double availableHeight, double chromeHeight, double preferredTimelineHeight)
+    internal static (double TimelineHeight, double ViewerHeight) WorkspaceStageHeights(double innerWidth, double availableHeight, double chromeHeight, double preferredTimelineHeight, bool timelineMaximized = false)
     {
         const double panelBodyMinimum = 160;
+        const double viewerMinimum = 120;
         var spaceAfterPanel = Math.Max(0, availableHeight - chromeHeight - panelBodyMinimum);
-        var timelineHeight = Math.Min(preferredTimelineHeight, spaceAfterPanel);
-        return (timelineHeight, Math.Min(Viewer(innerWidth).Height, spaceAfterPanel - timelineHeight));
+        var preferredViewerHeight = Viewer(innerWidth).Height;
+        var reservedViewerHeight = timelineMaximized ? 0 : Math.Min(preferredViewerHeight, viewerMinimum);
+        var timelineHeight = Math.Min(preferredTimelineHeight, Math.Max(0, spaceAfterPanel - reservedViewerHeight));
+        return (timelineHeight, Math.Min(preferredViewerHeight, spaceAfterPanel - timelineHeight));
     }
 
     internal static (bool Overlay, bool Compact, double Width) ChatLayout(double windowWidth) =>
