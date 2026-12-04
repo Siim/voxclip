@@ -392,7 +392,6 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         let editor = try open(ScriptedConnector(replies: []), thin: thin)
         defer { editor.close() }
         #expect(editor.hasThinTranscript == thin)
-        editor.preset = .custom
         editor.instruction = "Show the lanterns."
 
         let chat = editor.agentChat
@@ -401,9 +400,7 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         await chat.useChip(chip)
 
         #expect(editor.showFindClips)
-        #expect(editor.findClipsAnchor == .clipBar)
         #expect(!editor.finding)
-        #expect(editor.preset == .custom)
         #expect(editor.instruction == "Show the lanterns.")
     }
 

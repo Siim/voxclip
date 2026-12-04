@@ -172,7 +172,8 @@ import VoxClipCore
         guard let first = editor.words.first, let kept = editor.keptClips.first, let suggestion = editor.suggestedClips.first else { throw CocoaError(.coderInvalidValue) }
         editor.selectedWordIDs = [first.id]
         invoke("Clip", "Find Clips…")
-        check("Clip › Find Clips… (⇧⌘K, tag 34) opens Find Clips at the clip bar", editor.showFindClips && editor.findClipsAnchor == .clipBar)
+        let inlineFindClips = if let root = window.contentView { await DebugRightColumn.waitForFindClipsForm(in: root) } else { false }
+        check("Clip › Find Clips… (⇧⌘K, tag 34) opens Find Clips inline", inlineFindClips && app.shell.viewerShown)
         editor.showFindClips = false
         // Edit › Rewrite {scope} (impl-plan V13, design.md §8): no Voice Lab needed, titled for the scope, and it runs at
         // once. A stub on this Mac answers; the settings are put back.

@@ -583,9 +583,9 @@ extension EditorModel {
         launchPostableSeries(ranked, budget: budget, clock: clock, storyFirst: false)
     }
 
-    func makeStoryRequest(_ transcript: Transcript) -> ClipAutopilotRequest {
+    func makeStoryRequest(_ transcript: Transcript, findNote: String? = nil) -> ClipAutopilotRequest {
         ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil),
-                             captionPreference: makeItStyle.captionPreference, note: makeItNoteText(), tone: makeItPlannerTone(),
+                             captionPreference: makeItStyle.captionPreference, note: findNote ?? makeItNoteText(), tone: makeItPlannerTone(),
                              footageSources: project.media.additionalSources, voiceSegments: project.voiceLab.segments)
     }
 

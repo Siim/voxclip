@@ -149,7 +149,7 @@ actor ConsentFixtureConnector: LLMConnector {
                     check("\(prefix) asks first only off this Mac and sends only after consent", observation.copies.count == (asked ? 1 : 0) && sends == (asked && choice == "cancel" ? 0 : 1))
                     check("\(prefix) never confirms the cost", observation.costs.isEmpty)
                     check("\(prefix) consent names the server, not an API key", observation.copies.allSatisfy { $0.contains("to the Ollama server at 192.168.1.20") && !$0.contains("API key") })
-                    let footnote = FindClipsPopover.footnote(provider, serverHost: app.localServerHost(provider))
+                    let footnote = FindClipsForm.footnote(provider, serverHost: app.localServerHost(provider))
                     check("\(prefix) Find clips footnote says where the transcript goes", footnote == (host.map { "Sends transcript text with word numbers to \($0). No audio or video." } ?? "Runs on this Mac. Nothing leaves it."))
                 }
             }

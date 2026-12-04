@@ -142,12 +142,11 @@ extension WorkspaceShell {
         choose(.clip(id))
         choosePanelJob(.captions, for: editor)
     }
-    /// "Find More Clips" on a row: one click runs Find Clips with the popover's current style when an AI is chosen, and
-    /// opens the popover (which says how to choose one) when none is. New clips land in Suggested.
+    /// "Find More Clips" on a row runs with the current note when an AI is chosen, or opens the inline form when none is.
     var canFindMoreClips: Bool { editor.map { $0.capabilities.ai && !$0.words.isEmpty && !$0.finding } ?? false }
     func findMoreClips() {
         guard canFindMoreClips, let editor else { return }
-        if editor.findConnector == nil { editor.requestFindClips(from: .sidebar) } else { editor.findClips() }
+        if editor.findConnector == nil { editor.requestFindClips() } else { editor.findClips() }
     }
 }
 

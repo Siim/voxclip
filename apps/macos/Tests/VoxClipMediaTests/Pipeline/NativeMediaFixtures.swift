@@ -144,14 +144,15 @@ actor NativeMediaFixtures {
         let chirp = name == "chirp.mov"
         // Speech-like noise bursts with gaps for social loudness (ADR-R47): plain, with plosives the limiter takes, and with
         // clicks the reduction cap stops.
-        let speech = name == "speech-bursts.mov" || name == "speech-clicks.mov" || name == "speech-plosives.mov"
+        let extendedSpeech = name == "speech-bursts-long.mov"
+        let speech = extendedSpeech || name == "speech-bursts.mov" || name == "speech-clicks.mov" || name == "speech-plosives.mov"
         let downmix = name == "right-only.mov" || name == "six-channel.mov"
         let channels = name == "six-channel.mov" ? 6 : 2
         let benchmark = name == "benchmark.mov" || name == "interrupt-aac.mov"
         let audioRate = name == "rate-44100.mov" ? 44100 : name == "rate-32000.mov" ? 32000 : 48000
         let frameRate = name == "rate-44100.mov" ? 24 : 30
         let overhang = name == "audio-overhang.mov" ? 0.5 : name == "audio-overhang-short.mov" ? 0.02 : name == "rounded-tail.mov" ? 590.0 / 48000 : 0
-        let duration = pocket ? 1 : name == "joins-tone.mov" ? 12 : chirp ? 30 : benchmark ? 60 : speech ? 6 : 2
+        let duration = pocket ? 1 : name == "joins-tone.mov" ? 12 : chirp ? 30 : benchmark ? 60 : extendedSpeech ? 10 : speech ? 6 : 2
         let fullHD = bars || counter || benchmark
         let size = big ? CGSize(width: 2400, height: 1350) : fullHD ? CGSize(width: 1920, height: 1080) : CGSize(width: 320, height: 180)
         let videoURL = root.appendingPathComponent("video-\(name)")

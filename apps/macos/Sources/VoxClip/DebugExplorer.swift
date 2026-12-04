@@ -569,9 +569,10 @@ import VoxClipCore
         window.setContentSize(NSSize(width: 900, height: 800))
         for _ in 0..<40 where shell.windowWidth >= shell.explorerCollapseWidth { try await Task.sleep(for: .milliseconds(25)) }
         app.settings.values["llm.connector"] = nil
-        editor.requestFindClips(from: .clipBar)
-        check("at 900 Find Clips opens its popover without expanding the collapsed sidebar",
-              shell.windowWidth < shell.explorerCollapseWidth && editor.showFindClips && !editor.showAISetup && !shell.sidebarOverlay && !shell.layout.explorerVisible)
+        editor.requestFindClips()
+        let inlineFindClips = await DebugRightColumn.waitForFindClipsForm(in: root)
+        check("at 900 Find Clips opens inline without expanding the collapsed sidebar",
+              inlineFindClips && shell.viewerShown && shell.windowWidth < shell.explorerCollapseWidth && !editor.showAISetup && !shell.sidebarOverlay && !shell.layout.explorerVisible)
         editor.showFindClips = false
         shell.revealSidebar()
         // Wait for the overlay itself (bounded) rather than a fixed delay that a busy Mac outlasts.
@@ -900,20 +901,23 @@ import VoxClipCore
 
         app.settings.values["llm.connector"] = nil
         shell.layout.explorerVisible = false
-        model.requestFindClips(from: .clipBar)
-        check("with no connector, Find Clips immediately opens the popover and preserves the hidden sidebar", !model.showAISetup && model.showFindClips && model.findClipsAnchor == .clipBar && !shell.layout.explorerVisible)
+        shell.findMoreClips()
+        let inlineWithoutConnector = await DebugRightColumn.findClipsFormVisible(for: model, in: shell)
+        check("with no connector, Find Clips opens inline and preserves the hidden sidebar", inlineWithoutConnector && !model.showAISetup && !shell.layout.explorerVisible)
         for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-            try await DebugUISuite.snapshot(FindClipsPopover(model: model).environment(app), name: "find-clips-no-connector-\(suffix)", size: NSSize(width: 380, height: 300), appearance: appearance, directory: directory, active: true)
+            try await DebugUISuite.snapshot(FindClipsForm(model: model).environment(app), name: "find-clips-no-connector-\(suffix)", size: NSSize(width: 380, height: 300), appearance: appearance, directory: directory, active: true)
         }
         model.showFindClips = false
 
         app.settings.values["llm.connector"] = .string("ollama")
         app.settings.values["llm.model.ollama"] = .string("fixture-local")
-        model.requestFindClips(from: .sidebar)
-        check("with a connector, Find Clips opens the popover at the sidebar action", model.showFindClips && model.findClipsAnchor == .sidebar && !model.showAISetup)
+        app.connectorOverride = { [words = model.words] _ in FixtureClipConnector(spans: [], words: words) }
+        model.requestFindClips()
+        let inlineWithConnector = await DebugRightColumn.findClipsFormVisible(for: model, in: shell)
+        check("with a connector, the sidebar action opens Find Clips inline", inlineWithConnector && !model.showAISetup)
         model.showFindClips = false
         for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-            try await DebugUISuite.snapshot(FindClipsPopover(model: model).environment(app), name: "find-clips-popover-\(suffix)", size: NSSize(width: 340, height: 300), appearance: appearance, directory: directory, active: true)
+            try await DebugUISuite.snapshot(FindClipsForm(model: model).environment(app), name: "find-clips-inline-\(suffix)", size: NSSize(width: 340, height: 300), appearance: appearance, directory: directory, active: true)
         }
 
         app.connectorOverride = { [words = model.words] _ in FixtureClipConnector(spans: [(20, 70), (95, 145), (170, 220)], words: words) }

@@ -92,6 +92,24 @@ import Testing
         #expect(!editor.project.edits.clips.contains { $0.id == "five-1" })
     }
 
+    @Test func findClipsTakesTheInlinePanelWithoutClosingRewrite() async throws {
+        let (shell, editor) = try await openShell()
+        defer { editor.close() }
+        editor.app.settings.values["llm.connector"] = .string("")
+        let rewrite = RewriteSession(editor: editor, scope: .selection(3...5), envelope: nil, connector: nil)
+        editor.rewrite = rewrite
+        try #require(editor.panelTask === rewrite.task)
+        try #require(shell.panelJob(for: editor) == .rewrite)
+        editor.requestFindClips()
+        let size = CGSize(width: 404, height: 525)
+        let (window, host) = windowed(PanelHost(model: editor, shell: shell, width: size.width, height: size.height), size: size)
+        defer { window.close() }
+        #expect(await settle(host) { DebugRightColumn.markers(in: host)["findClips.form"]?.isEmpty == false })
+        editor.showFindClips = false
+        #expect(await settle(host) { DebugRightColumn.markers(in: host)["findClips.form"] == nil })
+        #expect(editor.panelTask === rewrite.task && shell.panelJob(for: editor) == .rewrite)
+    }
+
     @Test func outlineRevealsTranscriptFromAnotherStageTab() async throws {
         let (shell, editor) = try await openShell()
         defer { editor.close() }

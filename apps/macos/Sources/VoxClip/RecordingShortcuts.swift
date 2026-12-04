@@ -61,7 +61,7 @@ extension EditorModel {
 
     func requestBestRecordingVersions() {
         guard recordingRegions.count > 1 else { return }
-        findClips(preset: .bestTakes, instruction: "")
+        findClips(compareVersions: true, instruction: "")
     }
 
     var recordingClipLines: [RecordingClipLine] {

@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using VoxClip.Cli;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Media.Audio;
 using VoxClip.Tests.Support;
@@ -27,19 +28,21 @@ public sealed partial class CliAutopilotTests
         /// <summary>The look each plan picks, with its amount.</summary>
         internal (string Id, int Amount) Look { get; init; } = ("original", 100);
         internal bool MixedLooks { get; init; }
+        internal int ContextSize { get; init; } = 256_000;
         public ConnectorId Id => ConnectorId.Ollama;
         public Task<ConnectorStatus> GetStatusAsync(CancellationToken ct) => Task.FromResult<ConnectorStatus>(new ConnectorStatus.Ready());
         public Task<IReadOnlyList<LlmModel>> GetModelsAsync(bool refresh, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<LlmModel>>([new("fixture", "Fixture", null, 256_000, ModelSource.Curated)]);
-        public Task<int?> GetContextTokensAsync(string model, CancellationToken ct) => Task.FromResult<int?>(256_000);
+        public Task<int?> GetContextTokensAsync(string model, CancellationToken ct) => Task.FromResult<int?>(ContextSize);
         public Task<RawCompletion> SendAsync(LlmRequest request, string model, CancellationToken ct)
         {
             lock (gate) Requests.Add(request);
             string reply;
             if (request.SchemaName == "clip_listen_through") reply = HoldsTogether;
-            else if (request.Feature == LlmFeature.ClipFinder)
+            else if (request.SchemaName == "clips") reply = """{"clips":[]}""";
+            else if (request.SchemaName == "clip_autopilot_moments")
                 reply = new JsonObject { ["clips"] = new JsonArray(
-                    Clip("Coffee", 7, 1, 3), Clip("Sleep wins", 9, 4, 6), Clip("Mornings", 8, 7, 9)) }.ToJsonString();
+                    Clip("Coffee", 7, 2, 25), Clip("Sleep wins", 9, 32, 55), Clip("Mornings", 8, 64, 87)) }.ToJsonString();
             else
             {
                 var span = Span().Match(request.Instruction);
@@ -63,7 +66,9 @@ public sealed partial class CliAutopilotTests
             return Task.FromResult(new RawCompletion(reply, null, model, new StopKind.Complete(), null, null));
         }
         private static JsonObject Clip(string title, int score, int first, int last) =>
-            new() { ["title"] = title, ["reason"] = title + " lands.", ["score"] = score, ["parts"] = new JsonArray(new JsonObject { ["start_line"] = first, ["end_line"] = last }), ["not_in_take"] = "" };
+            new() { ["title"] = title, ["idea"] = title + " lands.", ["score"] = score, ["kind"] = "stretch",
+                ["parts"] = new JsonArray(new JsonObject { ["startWord"] = first, ["endWord"] = last }), ["not_in_take"] = "",
+                ["captionStyle"] = "karaoke", ["captionReason"] = "", ["verdict"] = "post", ["scoreReason"] = "" };
     }
 
     [GeneratedRegex("from word (\\d+) to word (\\d+)")]
@@ -116,6 +121,42 @@ public sealed partial class CliAutopilotTests
     }
 
     [Fact]
+    public async Task LongTakeUsesFindClipsWindowsThroughTheEnd()
+    {
+        var path = Project();
+        try
+        {
+            var project = ProjectSerialization.Deserialize(await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken));
+            var words = Enumerable.Range(0, 9_000).Select(index => new TimedWord($"long-{index}", $"Marker{index}.", WordKind.Word,
+                index, index + 0.6, null, null, 0.9, null, TimingSource.TokenGrouped)).ToArray();
+            var updated = project with { Transcript = project.Transcript! with { Words = words, DurationSeconds = 9_000 } };
+            await File.WriteAllTextAsync(path, ProjectSerialization.Serialize(updated), TestContext.Current.CancellationToken);
+            var stub = new Stub { ContextSize = 8_192 };
+            var (result, _) = await AutopilotAsync(stub, "--open", path, "--connector", "ollama", "--model", "fixture", "--count", "1", "--json");
+            Assert.Equal(0, result["found"]!.GetValue<int>());
+            var windows = stub.Requests.Where(request => request.SchemaName == "clips").ToArray();
+            Assert.True(windows.Length > 1);
+            Assert.Contains("Marker0.", windows[0].CachedBlock, StringComparison.Ordinal);
+            Assert.Contains("Marker8999.", windows[^1].CachedBlock, StringComparison.Ordinal);
+        }
+        finally { Directory.Delete(Path.GetDirectoryName(path)!, true); }
+    }
+
+    [Fact]
+    public async Task QuotesNoteMatchesThePlannerMinimum()
+    {
+        var path = Project();
+        try
+        {
+            var stub = new Stub();
+            await AutopilotAsync(stub, "--open", path, "--connector", "ollama", "--model", "fixture", "--preset", "quotes", "--count", "1", "--json");
+            var request = Assert.Single(stub.Requests, request => request.SchemaName == "clip_autopilot_moments");
+            Assert.Contains("quotable lines of 6 to 15 seconds", request.Instruction, StringComparison.Ordinal);
+        }
+        finally { Directory.Delete(Path.GetDirectoryName(path)!, true); }
+    }
+
+    [Fact]
     public async Task MatchingLocalTrackIsAttachedAndNotPending()
     {
         var path = Project();
@@ -154,7 +195,8 @@ public sealed partial class CliAutopilotTests
         {
             var before = await File.ReadAllBytesAsync(project, TestContext.Current.CancellationToken);
             var stub = new Stub();
-            var (result, errors) = await AutopilotAsync(stub, "--open", project, "--connector", "ollama", "--model", "fixture", "--count", "2", "--timings", "--json");
+            var (result, errors) = await AutopilotAsync(stub, "--open", project, "--connector", "ollama", "--model", "fixture", "--preset", "hooks", "--count", "2", "--timings", "--json");
+            Assert.Contains(stub.Requests, request => request.SchemaName == "clip_autopilot_moments" && request.Instruction.Contains("first sentence is a hook", StringComparison.Ordinal));
             // The CLI adds ok, command and version around these.
             Assert.Equal(["clips", "found", "model", "timings"], result.Select(pair => pair.Key).Order(StringComparer.Ordinal));
             Assert.Equal((3, "fixture"), (result["found"]!.GetValue<int>(), result["model"]!.GetValue<string>()));
@@ -170,11 +212,12 @@ public sealed partial class CliAutopilotTests
                 Assert.Matches("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", clip["clipId"]!.GetValue<string>());
             }
             // Best first by Find Clips' score: "Sleep wins" (9), then "Mornings" (8); each plan was told its rank, title and the other clip.
-            var plans = stub.Requests.Where(request => request.Feature == LlmFeature.ClipAutopilot && request.SchemaName != "clip_listen_through").ToArray();
+            var plans = stub.Requests.Where(request => request.Tag == "clip-autopilot-series-clip").ToArray();
             Assert.Equal(2, plans.Length);
             Assert.Equal(2, stub.Requests.Count(request => request is { Feature: LlmFeature.ClipAutopilot, SchemaName: "clip_listen_through" }));
-            Assert.Equal(3, stub.Requests.Count(request => request is { Feature: LlmFeature.ClipFinder, SchemaName: "clip_listen_through" }));
-            Assert.Contains(plans, request => request.Instruction.StartsWith("This clip is moment 1 of 2 picked from a longer video for a series: “Sleep wins”. Sleep wins lands.\nThe other clips of this series: “Mornings” at ", StringComparison.Ordinal));
+            Assert.DoesNotContain(stub.Requests, request => request.Feature == LlmFeature.ClipFinder);
+            Assert.Contains(plans, request => request.Instruction.StartsWith("This clip is moment 1 of 2 picked from a longer video for a series: “Sleep wins”. Sleep wins lands.\n", StringComparison.Ordinal)
+                && request.Instruction.Contains("The other clips of this series: “Mornings” at ", StringComparison.Ordinal));
             Assert.Contains(plans, request => request.Instruction.StartsWith("This clip is moment 2 of 2 picked from a longer video for a series: “Mornings”.", StringComparison.Ordinal));
             Assert.All(plans, request => Assert.Equal((Effort.XHigh, "clip-autopilot-series-clip"), (request.Effort!.Value, request.Tag)));
             Assert.All(plans, request => Assert.Empty(request.Images));
@@ -227,7 +270,7 @@ public sealed partial class CliAutopilotTests
             // Faces only: nothing is cached, since the App's cache would read these textless frames as frames without screens.
             var key = Core.Domain.Shared.ProjectSerialization.Deserialize(await File.ReadAllTextAsync(project, TestContext.Current.CancellationToken)).Media.Source.ContentKey;
             Assert.False(Directory.Exists(Path.Combine(Core.Services.Project.DataLocations.Resolve().Cache, key, "frames")), "nothing is cached for faces only");
-            var plans = stub.Requests.Where(request => request.Feature == LlmFeature.ClipAutopilot && request.SchemaName != "clip_listen_through").ToArray();
+            var plans = stub.Requests.Where(request => request.Tag == "clip-autopilot-series-clip").ToArray();
             Assert.Equal(2, plans.Length);
             Assert.Equal(2, stub.Requests.Count(request => request is { Feature: LlmFeature.ClipAutopilot, SchemaName: "clip_listen_through" }));
             Assert.All(plans, request => Assert.Contains(Core.Domain.Frames.FrameSheet.SummaryHeader, request.Instruction, StringComparison.Ordinal));

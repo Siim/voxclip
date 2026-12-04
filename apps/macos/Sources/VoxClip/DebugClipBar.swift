@@ -125,12 +125,10 @@ import VoxClipCore
             check("the next key view the window finds after the tab is in the clip bar (\(String(describing: type(of: next))))", next.isDescendant(of: bar))
         }
 
-        // Find Clips from the menus and ⇧⌘K opens its popover at Hook.
-        editor.requestFindClips(from: .clipBar)
-        for _ in 0..<40 where work.findClipsPopover?.isShown != true { try await Task.sleep(for: .milliseconds(25)) }
-        check("Find Clips opens its popover at the clip bar's Hook", work.findClipsPopover?.isShown == true && bar.findClipsAnchorView === bar.hook)
+        editor.requestFindClips()
+        let inlineFindClips = await DebugRightColumn.waitForFindClipsForm(in: root)
+        check("Find Clips opens inline in the Stage", inlineFindClips && shell.viewerShown)
         editor.showFindClips = false
-        for _ in 0..<40 where work.findClipsPopover?.isShown == true { try await Task.sleep(for: .milliseconds(25)) }
 
         // Tighten: one step on the clip, then its toast. Clip 2 has two cut fillers; restore them first.
         shell.selection = .clip("five-2")

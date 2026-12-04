@@ -15,7 +15,6 @@ struct EditorRenderSnapshot {
     let document: VoxClipDocument
     let app: AppModel
     var showFindClips = false
-    var findClipsAnchor = FindClipsAnchor.clipBar
     /// The sidebar's "Choose how VoxClip finds clips…" callout (no connector chosen).
     var showAISetup = false
     /// Each clip's answer to "How should it sound?" this session, with the Rewrite proposal it was given for: a new proposal
@@ -195,6 +194,7 @@ struct EditorRenderSnapshot {
     /// The window shows the Make it postable job, a panel job, or a clip's inline rename.
     @ObservationIgnored var onShowMakeIt: (() -> Void)?
     @ObservationIgnored var onShowPanelJob: ((PanelJob) -> Void)?
+    @ObservationIgnored var onRevealStage: (() -> Void)?
     @ObservationIgnored var onRenameClip: ((String) -> Void)?
     #if DEBUG
     /// The smoke and tests give Make it postable's Rewrite session their scripted voice and speaker check, and watch each
@@ -572,9 +572,8 @@ struct EditorRenderSnapshot {
         app.set("voiceLab.enabled", .bool(true))
 
     }
-    var preset = ClipPresetID.best
     var instruction = ""
-    @ObservationIgnored private(set) var lastFindRequest: (preset: ClipPresetID, instruction: String, storyCount: Int?, postAfterFind: Bool)?
+    @ObservationIgnored private(set) var lastFindRequest: (compareVersions: Bool, instruction: String, storyCount: Int?, postAfterFind: Bool, fromHook: Bool)?
     @ObservationIgnored private var pendingThinFind: (() -> Void)?
     var clipError: String?
     /// "Answered by {fallback} because {model} was busy." after a Find Clips run that
@@ -2278,31 +2277,33 @@ struct EditorRenderSnapshot {
 extension EditorModel {
     /// Where the Find Clips popover opens: the clip bar, at Hook (the menus, ⇧⌘K and Hook
     /// with no AI chosen; impl-plan item 17), or the sidebar's action.
-    enum FindClipsAnchor { case clipBar, sidebar }
     var hasThinTranscript: Bool { TranscriptSpeechQuality.isThin(words) }
     var hasPendingThinFind: Bool { pendingThinFind != nil }
     static let noClipsMatched = "No clips matched. Try another style or describe what you want."
+    static let findClipsNoteLimit = 500
+    static func normalizedFindClipsNote(_ note: String) -> String {
+        AIText.prefix(AIText.trim(note), utf16: findClipsNoteLimit)
+    }
     /// The chosen clip-finding connector, nil when none is set up.
     var findConnector: ProviderChoice? { app.providers.first { $0.id == app.string("llm.connector") } }
-    func requestFindClips(from anchor: FindClipsAnchor) {
+    func requestFindClips() {
         guard capabilities.ai, !words.isEmpty else { return }
         pendingThinFind = nil
         showAISetup = false
-        findClipsAnchor = anchor
         showFindClips = true
+        if let onRevealStage { onRevealStage() }
+        else if !app.shell.viewerShown { app.shell.toggleViewer() }
     }
-    /// Hook (impl-plan item 17): one click finds hook clips in the take with the Hooks preset, through the same route,
-    /// lease and Suggested results as Find Clips; the popover's own preset and instructions stay as they were. With no AI
-    /// chosen it opens the Find Clips popover at the clip bar on Hooks instead, which says how to choose one.
     func runHook() {
         guard capabilities.ai, !words.isEmpty else { return }
+        let note = "Hooks only"
         guard findConnector != nil else {
-            preset = .hooks
-            requestFindClips(from: .clipBar)
+            instruction = note
+            requestFindClips()
             return
         }
         showFindClips = false
-        findClips(preset: .hooks, instruction: "")
+        findClips(instruction: note, fromHook: true)
     }
     func continueFindClipsDespiteThinTranscript() {
         guard showFindClips, hasThinTranscript else { return }
@@ -2313,9 +2314,10 @@ extension EditorModel {
     }
 
     func retryFindClips(storyCount: Int? = nil, allowThinTranscript: Bool = false) {
-        findClips(preset: lastFindRequest?.preset, instruction: lastFindRequest?.instruction,
+        findClips(compareVersions: lastFindRequest?.compareVersions == true, instruction: lastFindRequest?.instruction,
                   storyCount: storyCount ?? lastFindRequest?.storyCount,
-                  postAfterFind: storyCount == nil && lastFindRequest?.postAfterFind == true, allowThinTranscript: allowThinTranscript)
+                  postAfterFind: storyCount == nil && lastFindRequest?.postAfterFind == true, allowThinTranscript: allowThinTranscript,
+                  fromHook: storyCount == nil && lastFindRequest?.fromHook == true)
     }
 
     struct ClaudeDraft {
@@ -2336,10 +2338,10 @@ extension EditorModel {
         return findTask
     }
 
-    /// Asks the chosen connector for clips with `preset` and `instruction`, the popover's when nil. They arrive as
+    /// Asks the chosen connector for clips with `preset` and `instruction`, the inline form's when nil. They arrive as
     /// suggestions in one undo step.
-    func findClips(preset requestedPreset: ClipPresetID? = nil, instruction requestedInstruction: String? = nil, draft: ClaudeDraft? = nil,
-                   storyCount: Int? = nil, postAfterFind: Bool = false, allowThinTranscript: Bool = false) {
+    func findClips(compareVersions: Bool = false, instruction requestedInstruction: String? = nil, draft: ClaudeDraft? = nil,
+                   storyCount: Int? = nil, postAfterFind: Bool = false, allowThinTranscript: Bool = false, fromHook: Bool = false) {
         if sendConfirmation.isPresented {
             let pending = findTask, session = openRewrite
             let approvedTranscript = allowThinTranscript ? project.transcript : nil
@@ -2347,8 +2349,8 @@ extension EditorModel {
             findTask = Task { [weak self] in
                 await pending?.value; await session?.waitForSend()
                 guard !Task.isCancelled else { return }
-                self?.findClips(preset: requestedPreset, instruction: requestedInstruction, storyCount: storyCount, postAfterFind: postAfterFind,
-                                allowThinTranscript: approvedTranscript != nil && self?.project.transcript == approvedTranscript)
+                self?.findClips(compareVersions: compareVersions, instruction: requestedInstruction, storyCount: storyCount, postAfterFind: postAfterFind,
+                                allowThinTranscript: approvedTranscript != nil && self?.project.transcript == approvedTranscript, fromHook: fromHook)
             }
             return
         }
@@ -2356,11 +2358,11 @@ extension EditorModel {
         guard canStart, let transcript = draft?.transcript ?? project.transcript else { return }
         if !allowThinTranscript && TranscriptSpeechQuality.isThin(transcript.words) {
             if draft == nil && (!claudeModeWaitsForTranscript || storyCount == nil || postAfterFind) {
-                requestFindClips(from: findClipsAnchor)
+                requestFindClips()
                 pendingThinFind = { [weak self] in
                     guard let self, project.transcript == transcript else { return }
-                    findClips(preset: requestedPreset, instruction: requestedInstruction, storyCount: storyCount,
-                              postAfterFind: postAfterFind, allowThinTranscript: true)
+                    findClips(compareVersions: compareVersions, instruction: requestedInstruction, storyCount: storyCount,
+                              postAfterFind: postAfterFind, allowThinTranscript: true, fromHook: fromHook)
                 }
             }
             return
@@ -2374,11 +2376,12 @@ extension EditorModel {
             : cuts
         let selectedModel = app.string("llm.model.\(provider.id)", fallback: provider.defaultModel ?? "")
         let selectedSignature = rewriteConnectorSignature
-        let selectedPreset: ClipPresetID = storyCount == nil ? requestedPreset ?? preset : .best
-        let instructions = storyCount == nil ? requestedInstruction ?? instruction : ""
+        let comparesRecordings = storyCount == nil && compareVersions
+        let selectedPreset: ClipPresetID = comparesRecordings ? .bestTakes : .best
+        let instructions = storyCount == nil ? Self.normalizedFindClipsNote(requestedInstruction ?? instruction) : ""
         let comparisonClock = selectedPreset == .bestTakes ? recordingClock : nil
         let comparison = comparisonClock.flatMap(RecordingProposalContext.init(clock:))
-        lastFindRequest = (selectedPreset, instructions, storyCount, postAfterFind)
+        lastFindRequest = (comparesRecordings, instructions, storyCount, postAfterFind, fromHook)
         let snapshot = project
         do {
             guard self.project == snapshot, self.app.string("llm.connector") == provider.id,
@@ -2416,7 +2419,7 @@ extension EditorModel {
                     // declined send leaves the sidebar, the last error and the fallback note as they were and announces
                     // nothing, and no "Finding clips…" row shows behind a sheet.
                     let authorized = if let cardPlanConnector { cardPlanConnector.isCurrent } else { try await app.authorizeConnectorRequest(provider, connector: connector, action: .findClips,
-                        wordCount: transcript.words.filter { $0.kind == .word }.count, rewrite: selectedPreset == .hooks ? DirectorScope(kind: .fullTake, wordCount: transcript.words.filter { $0.kind == .word }.count) : nil, confirmation: sendConfirmation, verb: postAfterFind ? "Make it postable" : selectedPreset == .hooks ? "Hook" : nil, isCurrent: { [self] in
+                        wordCount: transcript.words.filter { $0.kind == .word }.count, rewrite: fromHook ? DirectorScope(kind: .fullTake, wordCount: transcript.words.filter { $0.kind == .word }.count) : nil, confirmation: sendConfirmation, verb: postAfterFind ? "Make it postable" : fromHook ? "Hook" : nil, isCurrent: { [self] in
                             let current = project == snapshot || (draft?.request.confirmedTranscript != nil && project.transcript == draft?.request.confirmedTranscript)
                             return !isLeaving && current && rewriteConnectorSignature == selectedSignature && (draft == nil || canSearchClaudeDraft(provider))
                         }) }
@@ -2430,10 +2433,10 @@ extension EditorModel {
                     onNeedsSidebar?()
                     announce("Finding clips")
                     let catalog = LLMCatalog(document: try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: shared.root.appendingPathComponent("catalog/llm-providers.json"))))
-                    if let storyCount {
+                    if !comparesRecordings {
                         do {
                             let service = ClipAutopilotService(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
-                            var input = makeStoryRequest(transcript)
+                            var input = makeStoryRequest(transcript, findNote: storyCount == nil ? instructions : nil)
                             input.edits = edits
                             input.edits.cutWordIds = requestCuts.sorted()
                             let selection = try await service.pickMoments(input, connector: connector, model: selectedModel)
@@ -2465,7 +2468,8 @@ extension EditorModel {
                             guard project.transcript == input.transcript, project.edits.corrections == corrections,
                                   Set(project.edits.cutWordIds) == Set(input.edits.cutWordIds), rewriteConnectorSignature == selectedSignature else { return }
                             outcome = .finished
-                            picked = installStoryMoments(Array(moments.prefix(storyCount)), transcript: input.transcript, provider: provider,
+                            let selectedMoments = storyCount.map { Array(moments.prefix($0)) } ?? moments
+                            picked = installStoryMoments(selectedMoments, transcript: input.transcript, provider: provider,
                                                          model: answeredModel, selectedModel: selectedModel, digest: digest, usedFallback: usedFallback)
                             return
                         } catch ClipAutopilotRequestBuilder.StorySelectionError.transcriptTooLong {

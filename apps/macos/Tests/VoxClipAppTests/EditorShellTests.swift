@@ -430,21 +430,23 @@ private final class FullScreenStandIn: NSWindow {
         #expect(work.timelineToggle.isEnabled && work.timelineItem.canCollapse)
     }
 
-    /// ⇧⌘K in the transcript and ⋯ › Find Clips… both ask for the popover at the clip bar. The Clip
-    /// menu's item (tag 34) is DebugMenus' check; the popover itself is DebugShell's.
-    @Test func findClipsShortcutFromTheTranscriptStillAnchorsAtTheClipBar() throws {
-        _ = NSApplication.shared
-        let app = AppModel()
-        let model = try editor(app)
-        defer { model.close() }
+    /// ⇧⌘K in the transcript opens the inline Find Clips form in the Stage. The Clip
+    /// menu's item (tag 34) is DebugMenus' check.
+    @Test func findClipsFromTheTranscriptOpensTheInlineForm() async throws {
+        let (shell, controller, window) = try await openShell()
+        let model = try #require(shell.editor)
+        defer { controller.tearDown(); model.close(); window.close() }
+        model.app.settings.values["llm.connector"] = .string("")
+        if shell.viewerShown { shell.toggleViewer() }
         let text = TranscriptNSTextView(usingTextLayoutManager: true)
         text.model = model
         let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0, windowNumber: 0, context: nil,
                                                 characters: "K", charactersIgnoringModifiers: "K", isARepeat: false, keyCode: 40))
         text.keyDown(with: key)
-        #expect(model.showFindClips && model.findClipsAnchor == .clipBar)
+        #expect(shell.viewerShown)
+        #expect(await DebugRightColumn.waitForFindClipsForm(in: controller.view))
         model.showFindClips = false
-
+        #expect(await DebugRightColumn.waitForFindClipsForm(in: controller.view, visible: false))
     }
 
     @Test func voiceOverReadsTheChatFirstWorkspaceGroupsInOrder() async throws {

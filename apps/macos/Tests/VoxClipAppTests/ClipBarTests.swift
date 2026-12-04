@@ -232,7 +232,6 @@ private actor HookFixtureConnector: LLMConnector {
         let shared = try SharedResources.locate()
         let editor = DebugConnectorRequests.makeEditor(fixture: try DemoEditing.loadFixture(shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")), app: app)
         defer { editor.close() }
-        editor.preset = .quotes
         editor.instruction = "only the jokes"
         let shell = WorkspaceShell(app: app)
         let bar = ClipBarView(model: editor, shell: shell)
@@ -242,17 +241,31 @@ private actor HookFixtureConnector: LLMConnector {
         await editor.findTask?.value
         let requests = await fake.requests
         if authMethod == "claude.ai" {
-            // A plan costs nothing extra: no sheet, one send with the Hooks preset.
-            let hooks = try presetInstruction("hooks")
             #expect(sheets.reasons.isEmpty && requests.count == 1)
-            #expect(requests.allSatisfy { ($0.system + $0.instruction).contains(hooks) && !$0.instruction.contains("only the jokes") })
+            #expect(requests.allSatisfy { $0.instruction.contains("The creator adds: Hooks only") && !$0.instruction.contains("only the jokes") })
         } else {
             // An API key, the CLI's or Anthropic's: the cost sheet asks, and declining it sends nothing.
             #expect(sheets.reasons == [.cost] && requests.isEmpty)
         }
-        #expect(editor.preset == .quotes && editor.instruction == "only the jokes" && !editor.showFindClips)
+        #expect(editor.instruction == "only the jokes" && !editor.showFindClips)
         #expect(!editor.finding && !editor.llmRuns.isBusy)
     }
+    @Test func findClipsTrimsAndBoundsTheNoteBeforeValidation() async throws {
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        let fake = HookFixtureConnector(id: .claudeCode, authMethod: nil)
+        app.connectorOverride = { _ in fake }
+        app.set("llm.connector", .string("claude-code"))
+        let shared = try SharedResources.locate()
+        let fixture = try DemoEditing.loadFixture(shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip"))
+        let editor = DebugConnectorRequests.makeEditor(fixture: fixture, app: app)
+        defer { editor.close() }
+        let words = String(repeating: "🎬", count: 249)
+        editor.instruction = " \t" + words + "abc\n"
+        editor.findClips(allowThinTranscript: true)
+        #expect(editor.lastFindRequest?.instruction == words + "ab")
+        await editor.findTask?.value
+    }
+
     /// A Hook that fails (Claude Code signed out) shows the Explorer's error with Retry, and Retry sends Hooks again, not
     /// the popover's style and instructions.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil, "Use an isolated VOXCLIP_DATA_DIR; only stub connectors are called."))
@@ -267,7 +280,6 @@ private actor HookFixtureConnector: LLMConnector {
         let shared = try SharedResources.locate()
         let editor = DebugConnectorRequests.makeEditor(fixture: try DemoEditing.loadFixture(shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")), app: app)
         defer { editor.close() }
-        editor.preset = .quotes
         editor.instruction = "only the jokes"
         let bar = ClipBarView(model: editor, shell: WorkspaceShell(app: app))
         defer { bar.tearDown() }
@@ -280,31 +292,24 @@ private actor HookFixtureConnector: LLMConnector {
         editor.retryFindClips()
         await editor.findTask?.value
         let requests = await fake.requests
-        let hooks = try presetInstruction("hooks"), quotes = try presetInstruction("quotes")
         #expect(sheets.reasons.isEmpty && requests.count == 1)
-        #expect(requests.allSatisfy { ($0.system + $0.instruction).contains(hooks) && !($0.system + $0.instruction).contains(quotes) && !$0.instruction.contains("only the jokes") })
-        #expect(editor.preset == .quotes && editor.instruction == "only the jokes")
-        // A Find Clips run from the popover is what the next Retry repeats.
+        #expect(requests.allSatisfy { $0.instruction.contains("The creator adds: Hooks only") && !$0.instruction.contains("only the jokes") })
+        #expect(editor.instruction == "only the jokes")
         editor.findClips()
         await editor.findTask?.value
-        #expect(editor.lastFindRequest?.preset == .quotes && editor.lastFindRequest?.instruction == "only the jokes")
-    }
-    private func presetInstruction(_ id: String) throws -> String {
-        let shared = try SharedResources.locate()
-        let document = try JSONSerialization.jsonObject(with: Data(contentsOf: shared.root.appendingPathComponent("prompts/clip-finder.json"))) as? [String: Any]
-        let presets = try #require(document?["presets"] as? [[String: Any]])
-        return try #require(presets.first { $0["id"] as? String == id }?["instruction"] as? String)
+        #expect(editor.lastFindRequest?.compareVersions == false && editor.lastFindRequest?.instruction == "only the jokes")
     }
 
     /// With no AI chosen, Hook opens the Find Clips popover at the clip bar on Hooks; ⇧⌘K, the menu and ⋯ anchor there too.
-    @Test func hookWithNoAIOpensFindClipsAtTheClipBar() async throws {
-        let (_, editor, _, bar) = try await open(try fiveQuestions())
+    @Test func hookWithNoAIOpensFindClipsInline() async throws {
+        let (shell, editor, _, bar) = try await open(try fiveQuestions())
         defer { bar.tearDown(); editor.close() }
         editor.app.set("llm.connector", .string(""))
         bar.render()
         #expect(shows(bar.hook) && bar.picker.status.name == "Choose AI" && bar.picker.accessibilityLabel() == "Choose AI")
         bar.hook.performClick(nil)
-        #expect(editor.showFindClips && editor.findClipsAnchor == .clipBar && editor.preset == .hooks && editor.findTask == nil)
+        #expect(await DebugRightColumn.findClipsFormVisible(for: editor, in: shell))
+        #expect(editor.instruction == "Hooks only" && editor.findTask == nil)
     }
 
     // MARK: The harness picker

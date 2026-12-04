@@ -291,7 +291,6 @@ enum ClipBarMetrics {
     }
 
     /// Where the Find Clips popover opens (impl-plan item 17): at Hook, else at the bar.
-    var findClipsAnchorView: NSView { hook.isHidden || hook.window == nil ? self : hook }
 
     // MARK: Actions
 

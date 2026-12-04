@@ -154,13 +154,11 @@ extension DebugRewriteSmoke.Harness {
         app.connectorOverride = { _ in fake }
         app.connectorConsentOverride = { _, action, _ in consents.actions.append(action); return true }
         editor.pasteboardOverride = copied
-        let presetBefore = editor.preset
         let restore = {
             app.connectorOverride = nil; app.connectorConsentOverride = nil
             editor.smokeExportsDemo = false; editor.pasteboardOverride = nil
             for (key, value) in zip(keys, before) { app.settings.values[key] = value }
             app.knownCLIAuthMethods = methods; app.detectedConnectorStatus = statuses
-            editor.preset = presetBefore
         }
         let folder = directory.appendingPathComponent(scenario, isDirectory: true).appendingPathComponent("export", isDirectory: true)
         try? FileManager.default.removeItem(at: folder)
@@ -169,7 +167,6 @@ extension DebugRewriteSmoke.Harness {
         app.set(ClipsMode.key, .string(ClipsMode.claude.rawValue))
         app.set(ClipsMode.countKey, .number(3))
         app.set(ClipsMode.capKey, .number(2))
-        editor.preset = .quotes
         if detected {
             // Detection, as the harness picker runs it: Claude Code on a plan, so Find Clips sends with no click.
             if let provider = app.providers.first(where: { $0.id == ConnectorID.claudeCode.rawValue }) { _ = await app.connectorStatus(provider, using: fake) }
