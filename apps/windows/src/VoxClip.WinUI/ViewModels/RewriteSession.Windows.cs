@@ -342,6 +342,8 @@ internal sealed partial class RewriteSession
         Func<CancellationToken, Task<VoiceLabMonthlyCap?>> readCap)
     {
         if (!CanGenerateAll || PreparedBatch is not { } run) return;
+        using var hold = Editor.TryHoldProjectWork();
+        if (hold is null) return;
         if (chatOffer is not { } review)
         {
             await GenerateApprovedWindowsAsync(run, confirm, readCap);
@@ -349,7 +351,7 @@ internal sealed partial class RewriteSession
         }
         if (run.Estimate.Usd is not { } amount) return;
         var ledger = Editor.ClaudeMode.Budget;
-        await review.Chat.PurchaseOfferAsync(review.Offer, amount, async _ =>
+        var settled = await review.Chat.PurchaseOfferAsync(review.Offer, amount, async _ =>
         {
             chatReceipt = null;
             chatVoiceSpend = 0;
@@ -357,6 +359,7 @@ internal sealed partial class RewriteSession
             finally { ChatOfferApproved = false; }
             return chatReceipt;
         }, lifetime.Token, ledger is null ? null : ledger.Charge, useRewriteBatchPrice: true);
+        if (settled) await Editor.SaveProjectWorkAsync();
     }
 
     private async Task GenerateApprovedWindowsAsync(VoiceLabTakeRunParts run, Func<object, string, Func<bool>, CancellationToken, Task<bool>> confirm,

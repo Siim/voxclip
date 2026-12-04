@@ -82,7 +82,9 @@ internal sealed partial class RewriteSession
     /// made is awaited) and chosen, so every take of every clip in the video uses it. A run with paid takes keeps its voice.</summary>
     internal async Task EnsureVideoVoiceAsync()
     {
-        if (videoVoiceLab is not { } lab || lab.VideoVoiceMode != VoicePerVideo.Mode.Match || !OffersVideoVoiceHere || generationWindows.Count == 0 || HasPaidTakes) return;
+        if (!IsOpen || videoVoiceLab is not { } lab || lab.VideoVoiceMode != VoicePerVideo.Mode.Match || !OffersVideoVoiceHere || generationWindows.Count == 0 || HasPaidTakes) return;
+        using var hold = Editor.TryHoldProjectWork();
+        if (hold is null) return;
         var state = lab.MakeVideoVoice(Project, videoMedia()!);
         if (!state.Work.IsCompleted)
         {
@@ -150,7 +152,9 @@ internal sealed partial class RewriteSession
     /// <summary>"Match this video · price": the one-time opt-in, remembered; the video's voice is made now.</summary>
     private async Task MatchThisVideoAsync()
     {
-        if (videoVoiceLab is not { } lab) return;
+        if (!IsOpen || videoVoiceLab is not { } lab) return;
+        using var hold = Editor.TryHoldProjectWork();
+        if (hold is null) return;
         await lab.SetVideoVoiceModeAsync(VoicePerVideo.Mode.Match);
         AutoFix.Announcement = "Matching voice on. Making a voice from this video.";
         await StartVideoVoiceAsync();

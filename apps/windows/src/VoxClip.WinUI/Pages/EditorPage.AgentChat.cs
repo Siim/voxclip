@@ -311,11 +311,8 @@ public sealed partial class EditorPage
             case AgentOfferKind.MakeItPostable when ShellReady && agentChat is { } postable &&
                 decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var approved):
                 var ledger = ViewModel.ClaudeMode.Budget;
-                await postable.PurchaseOfferAsync(offer, approved, token =>
-                {
-                    Tabs.PinActive();
-                    return ViewModel.BuyMakeItPostableAsync(clip, approved, token);
-                }, ct, ledger is null ? null : ledger.Charge);
+                await ViewModel.PurchaseMakeItPostableAsync(offer, approved, postable, ct,
+                    ledger is null ? null : ledger.Charge, () => Tabs.PinActive());
                 break;
             case AgentOfferKind.Illustration:
                 await ApplyChatIllustrationAsync(offer, clip, ct);

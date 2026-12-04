@@ -42,6 +42,9 @@ public sealed class AgentChatTests
             cap: () => (fitsCap ? exactPrice : exactPrice - 0.01m, exactPrice), openOffer: (_, _) => Task.CompletedTask);
         session.ConfigureChatOffer(offer, chat);
         var confirmations = 0;
+        var leave = new ProjectLeaveBoundary(session.Editor);
+        var heldAtUpdate = new List<bool>();
+        chat.Changed += (_, _) => heldAtUpdate.Add(leave.HasBusyWork);
 
         await session.GenerateWindowsAsync((review, _, _, _) =>
         {
@@ -53,6 +56,11 @@ public sealed class AgentChatTests
         Assert.Equal(fitsCap ? 1 : 0, confirmations);
         Assert.Equal(fitsCap ? 1 : 0, runner.Sends);
         Assert.Equal(fitsCap ? 0.02m : 0m, AgentOffers.Spent(project));
+        if (fitsCap)
+        {
+            Assert.NotEmpty(heldAtUpdate);
+            Assert.All(heldAtUpdate, held => Assert.True(held));
+        }
         if (!fitsCap) Assert.Equal("The price or remaining cap changed. Nothing was bought.", chat.Notice?.Text);
     }
 
