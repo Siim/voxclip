@@ -12,6 +12,10 @@ private struct ChatTestKeys: ProviderKeyStore {
     func save(_ value: String, for provider: String) async throws { throw SecretError.disabled }
 }
 
+private struct OfflineIllustrationHTTP: MusicHTTP {
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) { throw URLError(.notConnectedToInternet) }
+}
+
 @MainActor final class AgentChatViewTests {
     private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     deinit { try? FileManager.default.removeItem(at: dataRoot) }
@@ -251,13 +255,14 @@ private struct ChatTestKeys: ProviderKeyStore {
                           status: .asset(title: "Generate illustration", disabled: nil), title: "Paper boat", detail: "", choice: nil)]
         editor.askClaude.run = run
         editor.askClaude.illustrationKeyAvailable = true
+        let client = ClipPlanAssets(http: OfflineIllustrationHTTP())
 
         editor.projectSwitchLocked = true
-        editor.runAskAsset(asset.id)
+        editor.runAskAsset(asset.id, client: client)
         #expect(editor.askClaude.assetWorking == nil)
         editor.projectSwitchLocked = false
 
-        editor.runAskAsset(asset.id)
+        editor.runAskAsset(asset.id, client: client)
         try #require(editor.askClaude.assetWorking == asset.id)
         #expect(await shell.openProject(at: dataRoot.appendingPathComponent("Other.voxclip")) == false)
         #expect(shell.notice == "Wait for the illustration to finish saving its result.")
