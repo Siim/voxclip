@@ -609,6 +609,29 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(reopened.agentChat.clipCards(for: restoredTurn).first?.actionReason == removed.actionReason)
     }
 
+    @Test func keepingOneCardLeavesItsSiblingPending() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Copper", word: 14), proposal("Lantern", word: 9)])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make two clips")
+        let turn = try #require(chat.turns.last)
+        #expect(turn.isPending)
+        let cards = chat.clipCards(for: turn)
+        try #require(cards.count == 2)
+        #expect(cards.allSatisfy { $0.keepReason == nil && $0.meta.hasSuffix("Pending") })
+
+        chat.keepClip(cards[0])
+
+        let updated = chat.clipCards(for: turn)
+        #expect(updated[0].meta.hasSuffix("Kept") && updated[0].keepReason != nil)
+        #expect(updated[1].meta.hasSuffix("Pending") && updated[1].keepReason == nil)
+        let snapshot = try ProjectJSON.decode(ProjectJSON.encode(editor.project))
+        let reopened = EditorModel(document: VoxClipDocument(project: snapshot, demo: true), app: editor.app, preview: DemoPreviewEngine())
+        defer { reopened.close() }
+        let restored = reopened.agentChat.clipCards(for: try #require(reopened.agentChat.turns.last))
+        #expect(restored.map { $0.meta.hasSuffix("Kept") } == [true, false])
+    }
+
     @Test func playingClipCardReplacesBeforeWithTheEditedCut() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Lantern story", word: 14)])]), syntheticWords: true)
         defer { editor.close() }

@@ -34,8 +34,8 @@ internal sealed partial class AgentChatViewModel
             var duration = row?.DurationSeconds ?? 0;
             var aspect = current.Export.Aspect switch { ExportAspect.Portrait => "9:16", ExportAspect.Square => "1:1", ExportAspect.Landscape => "16:9", _ => "Source" };
             var parts = clip.PlayParts.Count == 1 ? "1 continuous part" : $"{clip.PlayParts.Count} parts";
-            var suggested = clip.Origin == ClipOrigin.Ai && !clip.Selected;
-            var state = clip.ListenThrough?.HasProblems == true ? "Not holding together" : suggested ? "Pending"
+            var pending = (clip.Origin == ClipOrigin.Ai && !clip.Selected) || (turn.IsPending && !reference.WasKept);
+            var state = clip.ListenThrough?.HasProblems == true ? "Not holding together" : pending ? "Pending"
                 : editor?.ExportStatus(clip.Id).State == ClipExportState.Exported ? "Exported" : "Kept";
             var verdict = clip.ListenThrough is { } check ? check.Label + (check.HoldsTogether ? " ✓" : "") : "Not checked";
             List<string> outline = [];
@@ -56,7 +56,7 @@ internal sealed partial class AgentChatViewModel
             var meta = $"{EditorViewModel.Duration(duration)} · {aspect} · {parts} · {state}";
             var spoken = $"Clip {number}, {clipTitle}, {EditorViewModel.Duration(duration)}, {aspect}, {parts}, {state}, {verdict}";
             return new AgentChatClipCard(clip.Id, title, meta, verdict, outline, spoken, null,
-                edit ?? (suggested ? null : "This clip is already kept."), edit, editor?.RecordingRenderReason(clip.Id) ?? PlaybackReason());
+                edit ?? (pending ? null : "This clip is already kept."), edit, editor?.RecordingRenderReason(clip.Id) ?? PlaybackReason());
         }).ToArray();
     }
 
@@ -64,7 +64,10 @@ internal sealed partial class AgentChatViewModel
 
     internal void KeepClip(string id)
     {
-        if (LiveClipCard(id) is { KeepReason: null }) WorkspaceEditor?.Keep(id);
+        if (LiveClipCard(id) is not { KeepReason: null } || WorkspaceEditor is not { } editor) return;
+        var current = project();
+        if (AgentClipReference.KeepingPendingClip(current, id) is { } kept) Edit("Keep clip", candidate => ReferenceEquals(candidate, current) ? kept : candidate);
+        else editor.Keep(id);
     }
 
     internal void UndoClip(string id)

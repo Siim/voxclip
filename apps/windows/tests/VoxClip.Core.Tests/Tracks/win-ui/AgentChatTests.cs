@@ -1081,6 +1081,38 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public async Task KeepingOneCardLeavesItsSiblingPending()
+    {
+        var editor = new EditorViewModel(Basis());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        static JsonObject Proposal(string title, int start) => new() { ["tool"] = "propose_timeline",
+            ["args"] = new JsonObject { ["newClip"] = new JsonObject { ["kind"] = "stretch", ["title"] = title },
+                ["parts"] = new JsonArray(new JsonObject { ["startWord"] = start, ["endWord"] = start + 2 }), ["reason"] = title } };
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(new RawCompletion(null,
+            new JsonObject { ["say"] = "Two clips", ["done"] = true, ["calls"] = new JsonArray(Proposal("Copper", 14), Proposal("Lantern", 9)) },
+            model, new StopKind.Complete(), null, null)));
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        await chat.SendAsync("Make two clips", TestContext.Current.CancellationToken);
+        var turn = Assert.Single(chat.Turns);
+        Assert.True(turn.Turn.IsPending);
+        Assert.Equal(2, turn.ClipCards.Count);
+        Assert.All(turn.ClipCards, card => { Assert.Null(card.KeepReason); Assert.EndsWith("Pending", card.Meta); });
+
+        chat.KeepClip(turn.ClipCards[0].Id);
+
+        var updated = Assert.Single(chat.Turns).ClipCards;
+        Assert.EndsWith("Kept", updated[0].Meta);
+        Assert.NotNull(updated[0].KeepReason);
+        Assert.EndsWith("Pending", updated[1].Meta);
+        Assert.Null(updated[1].KeepReason);
+        var snapshot = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(editor.Project));
+        var reopened = new EditorViewModel(snapshot);
+        var reopenedChat = new AgentChatViewModel(() => reopened.Project, reopened.ReplaceChatProject) { WorkspaceEditor = reopened };
+        Assert.Equal([true, false], Assert.Single(reopenedChat.Turns).ClipCards.Select(card => card.Meta.EndsWith("Kept", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public async Task ClipCardsFollowTheLiveClipAfterAProposal()
     {
         var basis = Basis();

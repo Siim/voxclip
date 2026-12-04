@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using VoxClip.Core.Domain.Shared;
 
 namespace VoxClip.Core.Domain.Editing;
@@ -8,6 +9,25 @@ namespace VoxClip.Core.Domain.Editing;
 /// <param name="Title">Clip title at proposal time.</param>
 public sealed record AgentClipReference(string Id, int Number, string Title)
 {
+    /// <summary>Whether this clip was kept separately from its turn.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool WasKept { get; init; }
+
+    /// <summary>Keeps this clip without resolving its sibling proposals, or returns null when it is not pending.</summary>
+    public static Project? KeepingPendingClip(Project project, string id)
+    {
+        if (project.AgentThread is not { } thread || !project.Edits.Clips.Any(clip => clip.Id == id)) return null;
+        var turns = thread.Turns.ToArray();
+        var index = Array.FindIndex(turns, turn => turn.IsPending && turn.ProposedClips?.Any(clip => clip.Id == id && !clip.WasKept) == true);
+        if (index < 0) return null;
+        var turn = turns[index];
+        turns[index] = turn with { ProposedClips = turn.ProposedClips!.Select(clip => clip.Id == id ? clip with { WasKept = true } : clip).ToArray() };
+        return project with { AgentThread = thread with { Turns = turns }, Edits = project.Edits with
+        {
+            Clips = project.Edits.Clips.Select(clip => clip.Id == id ? clip with { Selected = true } : clip).ToArray()
+        } };
+    }
+
     internal static AgentTurn WithClipReferences(AgentTurn turn, IEnumerable<string> ids, Project project)
     {
         List<AgentClipReference> references = [.. turn.ProposedClips ?? []];

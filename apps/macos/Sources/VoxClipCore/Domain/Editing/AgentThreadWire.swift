@@ -24,7 +24,7 @@ enum AgentThreadWire {
         for item in try ProjectValidation.array(thread["turns"], at: "agentThread/turns") {
             let turn = try fields(item, "id kind createdAt request connector model summary steps state changes offers events", "revisionOf check wasKept links proposedClips")
             if let clips = turn["proposedClips"], clips != .null {
-                for clip in try ProjectValidation.array(clips) { _ = try fields(clip, "id number title") }
+                for clip in try ProjectValidation.array(clips) { _ = try fields(clip, "id number title", "wasKept") }
             }
             let request = try fields(turn["request"], "text context")
             for context in try ProjectValidation.array(request["context"]) {

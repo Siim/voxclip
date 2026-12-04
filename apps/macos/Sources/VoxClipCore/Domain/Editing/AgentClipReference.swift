@@ -4,6 +4,7 @@ public struct AgentClipReference: Codable, Sendable, Equatable {
     public let id: String
     public let number: Int
     public let title: String
+    public var wasKept: Bool?
 }
 
 extension AgentTurn {
@@ -19,6 +20,19 @@ extension AgentTurn {
 }
 
 extension Project {
+    public func keepingPendingAgentClip(_ id: String) -> Project? {
+        guard var thread = agentThread, let clip = edits.clips.firstIndex(where: { $0.id == id }),
+              let turn = thread.turns.firstIndex(where: { $0.isPending && $0.proposedClips?.contains(where: { $0.id == id && $0.wasKept != true }) == true }),
+              var references = thread.turns[turn].proposedClips,
+              let reference = references.firstIndex(where: { $0.id == id }) else { return nil }
+        references[reference].wasKept = true
+        thread.turns[turn].proposedClips = references
+        var next = self
+        next.agentThread = thread
+        next.edits.clips[clip].selected = true
+        return next
+    }
+
     public mutating func recordClipProposal(addedSince before: Project, title: String, mode: AgentThread.Mode) {
         let previous = Set(before.edits.clips.map(\.id))
         let added = edits.clips.map(\.id).filter { !previous.contains($0) }

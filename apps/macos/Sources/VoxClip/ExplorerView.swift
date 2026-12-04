@@ -288,9 +288,9 @@ enum WorkspaceClipState: String {
 }
 
 extension EditorModel {
-    func workspaceClipState(_ id: String) -> WorkspaceClipState {
+    func workspaceClipState(_ id: String, pending: Bool? = nil) -> WorkspaceClipState {
         if project.edits.clips.first(where: { $0.id == id })?.listenThrough?.hasProblems == true { return .notHoldingTogether }
-        if isSuggestion(id) { return .pending }
+        if pending ?? isSuggestion(id) { return .pending }
         return exportRowStatus(id) == .exported ? .exported : .kept
     }
 
