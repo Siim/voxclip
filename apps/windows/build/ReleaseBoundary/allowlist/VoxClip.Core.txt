@@ -447,6 +447,7 @@ attribute VoxClip.Core.Domain.Editing.AgentPatch :: property PreviousId @ System
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property Check @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property IsPending @ System.Text.Json.Serialization.JsonIgnoreAttribute()
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property Links @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Editing.AgentTurn :: property ProposedClips @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property RevisionOf @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentTurn :: property WasKept @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Editing.AgentTurnKind @ System.Text.Json.Serialization.JsonConverterAttribute("VoxClip.Core.Domain.Editing.AgentEnumConverter`1[VoxClip.Core.Domain.Editing.AgentTurnKind]")
@@ -6624,6 +6625,25 @@ member VoxClip.Core.Domain.Editing.AgentCheck :: method public op_Equality(VoxCl
 member VoxClip.Core.Domain.Editing.AgentCheck :: method public op_Inequality(VoxClip.Core.Domain.Editing.AgentCheck,VoxClip.Core.Domain.Editing.AgentCheck)
 member VoxClip.Core.Domain.Editing.AgentCheck :: method public set_Lines(System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.Core.Domain.Editing.AgentCheck :: method public set_Ok(bool)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method internal WithClipReferences(VoxClip.Core.Domain.Editing.AgentTurn,System.Collections.Generic.IEnumerable`1<string>,VoxClip.Core.Domain.Shared.Project)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method private .ctor(VoxClip.Core.Domain.Editing.AgentClipReference)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public .ctor(string,int,string)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public Deconstruct(string&,int&,string&)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public Equals(VoxClip.Core.Domain.Editing.AgentClipReference)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public RecordProposal(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,VoxClip.Core.Domain.Editing.AgentMode)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public ToString()
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public get_Id()
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public get_Number()
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public get_Title()
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public op_Equality(VoxClip.Core.Domain.Editing.AgentClipReference,VoxClip.Core.Domain.Editing.AgentClipReference)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public op_Inequality(VoxClip.Core.Domain.Editing.AgentClipReference,VoxClip.Core.Domain.Editing.AgentClipReference)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public set_Id(string)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public set_Number(int)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public set_Title(string)
 member VoxClip.Core.Domain.Editing.AgentContext :: method private .ctor(VoxClip.Core.Domain.Editing.AgentContext)
 member VoxClip.Core.Domain.Editing.AgentContext :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.AgentContext :: method private get_EqualityContract()
@@ -6998,6 +7018,7 @@ member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_Kind()
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_Links()
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_Model()
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_Offers()
+member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_ProposedClips()
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_Request()
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_RevisionOf()
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public get_State()
@@ -7016,6 +7037,7 @@ member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_Kind(VoxClip.C
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_Links(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentLink>)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_Model(string)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_Offers(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentOffer>)
+member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_ProposedClips(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentClipReference>)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_Request(VoxClip.Core.Domain.Editing.AgentRequest)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_RevisionOf(string)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method public set_State(VoxClip.Core.Domain.Editing.AgentTurnState)
@@ -24056,6 +24078,7 @@ type VoxClip.Core.Domain.ContextDemo.MotionKeyframe
 type VoxClip.Core.Domain.Editing.AgentChange
 type VoxClip.Core.Domain.Editing.AgentChangeState
 type VoxClip.Core.Domain.Editing.AgentCheck
+type VoxClip.Core.Domain.Editing.AgentClipReference
 type VoxClip.Core.Domain.Editing.AgentContext
 type VoxClip.Core.Domain.Editing.AgentContextKind
 type VoxClip.Core.Domain.Editing.AgentEnumConverter`1
