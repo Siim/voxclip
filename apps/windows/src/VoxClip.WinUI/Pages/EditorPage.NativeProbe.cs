@@ -145,6 +145,27 @@ public sealed partial class EditorPage
                             "Hide Timeline must leave Viewer and the selected panel in place.");
                         ToggleShellTimeline();
                         NativeRequire(TimelineHost.Visibility == Visibility.Visible, "Show Timeline must restore the live canvas timeline.");
+
+                        CanvasTabClicked(CanvasTranscript, new());
+                        UpdateLayout();
+                        var transcriptTargets = FocusRegions().Select(region => region.Target()).ToArray();
+                        NativeRequire(canvasTab == WorkspaceCanvasTab.Transcript && TranscriptPane.Visibility == Visibility.Visible
+                            && transcriptTargets.Contains(CanvasTranscript) && transcriptTargets.Contains(Transcript)
+                            && Transcript.Focus(FocusState.Keyboard) && ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), Transcript),
+                            "F6 must reach the live Transcript from its canvas tab.");
+                        var transcriptCommands = ShellCommands();
+                        NativeRequire(transcriptCommands.Select(command => command.Id).SequenceEqual(actions)
+                            && transcriptCommands.All(command => command.IsEnabled || !string.IsNullOrWhiteSpace(command.UnavailableReason)),
+                            "The Transcript canvas must keep all editor commands reachable or explain why they are unavailable.");
+                        var cutsShown = ShowCuts.IsChecked;
+                        var cuts = transcriptCommands.Single(command => command.Id == "view.cuts");
+                        NativeRequire(cuts.TryExecute() && ShowCuts.IsChecked != cutsShown && canvasTab == WorkspaceCanvasTab.Transcript,
+                            "Show or hide cuts must work without leaving the Transcript canvas.");
+                        cuts.TryExecute();
+                        NativeRequire(transcriptCommands.Single(command => command.Id == "view.timeline").TryExecute()
+                            && canvasTab == WorkspaceCanvasTab.Viewer && TimelineHost.Visibility == Visibility.Visible,
+                            "Show Timeline must be reachable from the Transcript canvas.");
+                        rightContent?.Select(RightColumnTabs.Captions);
                     }
                     checks.Add($"{variant.Title()} retains live actions, editor state and region minimums at {width}");
                 }

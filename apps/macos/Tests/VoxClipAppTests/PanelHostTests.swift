@@ -110,8 +110,14 @@ import Testing
 
     @Test func liveLayoutActionsAndStateSurviveSwitches() async throws {
         let (shell, editor) = try await openShell()
-        let work = EditorWorkController(model: editor, shell: shell)
-        _ = work.view
+        let controller = EditorShellController(shell: shell)
+        defer { controller.tearDown() }
+        let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 1440, height: 800),
+                              styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = controller.view
+        controller.apply(EditorShellState(shell: shell))
+        let work = try #require(controller.editorWork)
         let panel = work.rightColumnHost.view
         shell.choosePanelJob(.music, for: editor)
         editor.agentChat.draft = "Trim the invented pause."
@@ -146,6 +152,25 @@ import Testing
                                rightOverlay: state.rightOverlay, variant: variant, canvasTab: shell.layout.canvasTab)
                     #expect(shell.paneOrder.contains(.timeline))
                     #expect(work.timelineToggle.accessibilityLabel() == "Hide Timeline")
+
+                    #expect(controller.focus(.canvas) && window.firstResponder === work.canvasSwitcher)
+                    work.canvasSwitcher.selectedSegment = 1
+                    let selectTab = try #require(work.canvasSwitcher.action)
+                    #expect(NSApp.sendAction(selectTab, to: work.canvasSwitcher.target, from: work.canvasSwitcher))
+                    controller.apply(EditorShellState(shell: shell))
+                    #expect(shell.layout.canvasTab == .transcript && shell.panelJob(for: editor) == .transcript)
+                    #expect(shell.paneOrder.contains(.transcript) && !shell.paneOrder.contains(.viewer))
+                    for _ in 0..<100 {
+                        controller.view.layoutSubtreeIfNeeded()
+                        if focusTranscript(in: window) { break }
+                        await Task.yield()
+                    }
+                    let transcript = try #require(window.firstResponder as? TranscriptNSTextView)
+                    #expect(work.timelineToggle.isEnabled && work.timelineToggle.accessibilityLabel() == "Show Timeline")
+                    shell.selectWorkspaceVariant(.chatCentre)
+                    controller.apply(EditorShellState(shell: shell))
+                    #expect(window.firstResponder === transcript)
+                    shell.choosePanelJob(.music, for: editor)
                 }
             }
         }
