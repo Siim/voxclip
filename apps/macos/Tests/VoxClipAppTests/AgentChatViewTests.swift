@@ -17,6 +17,38 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
 }
 
 @MainActor final class AgentChatViewTests {
+    @Test func projectGroupSuggestionIsPrivateUnmeteredAndOptIn() async throws {
+        struct NoKeys: KeyProvider {
+            func key(for provider: String) async throws -> String? { nil }
+        }
+        let shared = try SharedResources.locate()
+        let runner = LLMRunner(keys: NoKeys(), catalog: try LLMCatalog(shared: shared), log: RedactingLogger(homeDirectory: "/offline"))
+        let unmetered = ScriptedConnector(replies: [.object(["group": .string("Product tips")])])
+        let metered = ScriptedConnector(authMethod: "api_key", replies: [])
+        let title = "Desk notes"
+        let opening = (1...24).map { "word\($0)" }
+        let words = opening + ["never send these words"]
+        for connector in [nil, metered] as [ScriptedConnector?] {
+            let result = try await ProjectGroupSuggestion.suggest(shared: shared, runner: runner, connector: connector, model: "fixture", title: title, words: words)
+            #expect(result == nil)
+        }
+        #expect(await metered.requests.isEmpty)
+        let result = try await ProjectGroupSuggestion.suggest(shared: shared, runner: runner, connector: unmetered, model: "fixture", title: title, words: words)
+        let requests = await unmetered.requests
+        let request = try #require(requests.first)
+        let payload = try JSONDecoder().decode([String: String].self, from: Data(request.instruction.utf8))
+        #expect(requests.count == 1 && request.cachedBlock == nil && request.images.isEmpty)
+        #expect(payload == ["title": title, "firstWords": opening.joined(separator: " ")])
+        let name = try #require(result)
+        #expect(name == "Product tips")
+        var groups = ProjectGroups(nil)
+        let created = groups.create("product tips")
+        let id = try #require(created)
+        #expect(groups.entries.first?.projects.isEmpty == true)
+        let accepted = groups.acceptSuggestion(name, project: .init(id: "desk", path: nil))
+        #expect(accepted && groups.entries.map(\.id) == [id] && groups.entries.first?.projects.map(\.id) == ["desk"])
+    }
+
     private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     deinit { try? FileManager.default.removeItem(at: dataRoot) }
 

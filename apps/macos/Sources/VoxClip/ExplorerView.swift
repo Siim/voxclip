@@ -86,10 +86,13 @@ import VoxClipCore
                 ProjectSection(shell: shell, document: document, editor: editor, listFocused: listFocused)
             }
             RecentSection(shell: shell, highlightedRecent: listFocused ? highlightedRecent : nil)
+            ProjectGroupsSection(shell: shell)
             projectDropTarget
         }
         .listStyle(.plain)
-        .task(id: shell.app.recent) { shell.app.recentProjects.refresh(shell.app.recent) }
+        .task(id: shell.app.recent + shell.app.projectGroups.entries.flatMap(\.projects).compactMap { $0.path.map { URL(fileURLWithPath: $0) } }) {
+            shell.app.recentProjects.refresh(shell.app.recent)
+        }
         .scrollContentBackground(.hidden)
         .background(DesignValues.color("bg.window"))
         .environment(\.defaultMinListRowHeight, ExplorerMetrics.outlineHeight)
@@ -103,6 +106,10 @@ import VoxClipCore
             } else if rows.count == 1, case .outline(let position) = rows.first,
                       let editor = shell.editor, let entry = shell.outlineEntries.first(where: { $0.id == position }), entry.partID != nil {
                 StoryOutlineMenu(shell: shell, editor: editor, entry: entry)
+            } else if rows.count == 1, case .recent(let url) = rows.first {
+                ProjectGroupMembershipMenu(shell: shell, project: shell.groupReference(for: url))
+            } else if rows == [.fullTake], let current = shell.currentGroupedProject {
+                ProjectGroupMembershipMenu(shell: shell, project: current.reference)
             }
         } primaryAction: { rows in shell.pinExplorerRows(rows) }
         .focused($listFocused)
@@ -157,8 +164,11 @@ import VoxClipCore
         Group {
             Section {
                 if shell.explorerExpanded(.take) {
-                    FullTakeRow(editor: editor, selectedFocused: shell.selection == .fullTake && listFocused)
+                    let row = FullTakeRow(editor: editor, selectedFocused: shell.selection == .fullTake && listFocused)
                         .tag(SidebarItem.fullTake).id(SidebarItem.fullTake)
+                    if let current = shell.currentGroupedProject {
+                        row.draggable(ProjectGroupDrag(project: current.reference))
+                    } else { row }
                 }
             } header: { ExplorerHeader(shell: shell, section: .take, count: 1) }
             .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.take.accessibilityLabel(count: 1, title: shell.projectTitle))
@@ -930,19 +940,20 @@ private struct ExplorerVoiceGlyph: View {
     }
 }
 
-@MainActor private struct RecentRow: View {
+@MainActor struct RecentRow: View {
     let url: URL
     let item: RecentProject?
     let sources: StandInSources
     let status: MediaStatus
     let shell: WorkspaceShell
     let emphasized: Bool
+    var groupDrag: ProjectGroupDrag? = nil
 
     private var title: String { item?.title ?? url.deletingPathExtension().lastPathComponent }
 
     var body: some View {
         Button {
-            Task { await shell.openRecent(url) }
+            Task { await shell.openRecent(url, expectedProjectID: groupDrag?.project.id) }
         } label: {
             HStack(spacing: 8) {
                 MediaThumbnail(status: status, sources: sources, surface: .row, unread: item == nil, cornerRadius: 3).frame(width: 36, height: 20)
@@ -966,6 +977,7 @@ private struct ExplorerVoiceGlyph: View {
         .modifier(ExplorerRowForeground(emphasized: emphasized))
         .accessibilityLabel(status.spokenState.map { "\(title), \($0)" } ?? title)
         .accessibilityValue(item.map { "\(durationLabel($0.duration)), opened \(RecentProjects.relativeDay($0.modified))" } ?? "")
+        .draggable(groupDrag ?? ProjectGroupDrag(project: shell.groupReference(for: url)))
     }
 }
 

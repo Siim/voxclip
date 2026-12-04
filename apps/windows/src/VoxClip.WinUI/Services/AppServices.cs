@@ -214,7 +214,7 @@ internal sealed class AppServices : IAsyncDisposable
         {
             if (key == "transcription.elevenlabs.region" && localSpeech is not null) ConfigureCloudSpeech();
             // Window layout (ui.*, such as the splitter's width) changes nothing the listeners show.
-            if (!key.StartsWith("ui.", StringComparison.Ordinal)) SettingsChanged?.Invoke(this, EventArgs.Empty);
+            if (key == ProjectGroups.Key || !key.StartsWith("ui.", StringComparison.Ordinal)) SettingsChanged?.Invoke(this, EventArgs.Empty);
             if (key is "voiceLab.enabled" or "voiceLab.betaNoticeAccepted")
                 _ = VoiceLab.RefreshEnabledStateAsync();
         };

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import VoxClipCore
 
@@ -203,6 +204,10 @@ enum SidebarItem: Hashable {
     @ObservationIgnored weak var chromeFocus: ShellChromeFocus?
     private(set) var importProgress: String?
     @ObservationIgnored private var importTask: Task<Void, Never>?
+    @ObservationIgnored private var groupSuggestionObservation: AnyCancellable?
+    @ObservationIgnored private var groupSuggestionTask: Task<Void, Never>?
+    @ObservationIgnored private var consideredGroupSuggestions: Set<String> = []
+    private(set) var projectGroupOffer: ProjectGroupOffer?
     @ObservationIgnored weak var windowController: NSWindowController?
     /// The attached editor's start: media resolution, probe and the first preview load.
     @ObservationIgnored private(set) var started: Task<Void, Never>?
@@ -266,6 +271,15 @@ enum SidebarItem: Hashable {
     /// project's autosave and nothing for a saved one (design §2).
     func documentRestorationChanged(_ changed: VoxClipDocument) {
         guard changed === document else { return }
+        if let url = changed.fileURL {
+            editGroups { $0.updatePath(for: changed.project.id, to: url.standardizedFileURL.path) }
+            if let folder = changed.projectImportFolder {
+                app.recordProjectImport(changed.project, at: url, folder: folder)
+                changed.projectImportFolder = nil
+            } else {
+                app.updateProjectImportPath(id: changed.project.id, to: url)
+            }
+        }
         (windowController as? MainWindowController)?.restorationDidChange()
     }
     /// Crash recovery (design §2): reopens a never-saved project's autosave in place of
@@ -354,12 +368,14 @@ enum SidebarItem: Hashable {
             do {
                 let imported = try await importedDocument(url, app: app, clock: clock)
                 try Task.checkCancellation()
+                imported.projectImportFolder = url.deletingLastPathComponent()
                 NSDocumentController.shared.addDocument(imported)
                 let opened: @MainActor () async -> Void = { [weak self] in
                     guard let self else { return }
                     // An untitled import is an edited document, so leaving it later
                     // shows the system keep/delete prompt.
                     imported.markEdited()
+                    suggestProjectGroup(for: imported)
                     await started?.value
                     // Keep the cache under its limit after each import, once the new project holds its lease (architecture §8.2).
                     app.requestCacheEviction()
@@ -401,8 +417,12 @@ enum SidebarItem: Hashable {
             let (opened, alreadyOpen) = try await openDocumentForSwitch(at: url)
             guard let next = opened as? VoxClipDocument else { return false }
             let refused: @MainActor () -> Void = { if !alreadyOpen { next.close() } }
-            if await replaceProject(with: next, attached: { [weak self] in self?.app.noteRecent(url) }, refused: refused) {
-                app.noteRecent(url); return true
+            let rememberLocation: @MainActor () async -> Void = { [weak self] in
+                self?.app.noteRecent(url)
+                self?.app.updateProjectImportPath(id: next.project.id, to: url)
+            }
+            if await replaceProject(with: next, attached: rememberLocation, refused: refused) {
+                await rememberLocation(); return true
             }
             if !holdsForPaidWork(next) { refused() }
             return false
@@ -423,7 +443,8 @@ enum SidebarItem: Hashable {
 
     /// A Recent row (design §3.4 and §7): opens the project, or Locate… when its video is
     /// missing or can't be read.
-    func openRecent(_ url: URL) async {
+    func openRecent(_ url: URL, expectedProjectID: String? = nil) async {
+        if let expectedProjectID, ProjectGroups.projectID(atPath: url.path) != expectedProjectID { return }
         let status = app.recentProjects.status(url)
         if status == .missing || status == .unreadable { await locateMedia(for: url) } else { await openProject(at: url) }
     }
@@ -828,9 +849,14 @@ enum SidebarItem: Hashable {
             (windowController as? MainWindowController)?.restorationDidChange()
         }
         started = Task { await model.start() }
+        if cardImport.importedThisSession(next) { suggestProjectGroup(for: next) }
     }
 
     private func detach(_ closing: VoxClipDocument, _ model: EditorModel) {
+        groupSuggestionObservation = nil
+        groupSuggestionTask?.cancel()
+        groupSuggestionTask = nil
+        projectGroupOffer = nil
         model.close()
         if closing.editorModel === model { closing.editorModel = nil }
         if let windowController, closing.windowControllers.contains(windowController) {
@@ -848,6 +874,40 @@ enum SidebarItem: Hashable {
         exportReturnJob = .captions
         windowController?.window?.title = title
         (windowController as? MainWindowController)?.restorationDidChange()
+    }
+
+    private func suggestProjectGroup(for candidate: VoxClipDocument) {
+        let project = candidate.project
+        guard candidate === document, !candidate.demo, !consideredGroupSuggestions.contains(project.id), let shared = app.shared,
+              let provider = app.providers.first(where: { $0.id == app.string("llm.connector") }) else { return }
+        guard let transcript = project.transcript else {
+            if groupSuggestionObservation == nil {
+                groupSuggestionObservation = candidate.objectWillChange.sink { [weak self, weak candidate] in
+                    Task { @MainActor in if let candidate { self?.suggestProjectGroup(for: candidate) } }
+                }
+            }
+            return
+        }
+        groupSuggestionObservation = nil
+        consideredGroupSuggestions.insert(project.id)
+        let words = transcript.words.lazy.filter { $0.kind == .word }.map(\.text)
+        guard !words.isEmpty, let catalog = try? LLMCatalog(shared: shared) else { return }
+        let title = Self.projectTitle(project, fileURL: candidate.fileURL)
+        let runner = LLMRunner(keys: app.secrets, catalog: catalog, log: app.log)
+        let connector = app.connector(provider.id)
+        let model = app.effectiveModel(for: provider)
+        groupSuggestionTask = Task { [weak self, weak candidate] in
+            guard let name = try? await ProjectGroupSuggestion.suggest(shared: shared, runner: runner, connector: connector,
+                                                                        model: model, title: title, words: Array(words)),
+                  !Task.isCancelled, let self, let candidate, candidate === document, provider.id == app.string("llm.connector") else { return }
+            projectGroupOffer = ProjectGroupOffer(projectID: project.id, connectorID: provider.id, name: name)
+        }
+    }
+
+    func acceptProjectGroupOffer(_ offer: ProjectGroupOffer) {
+        guard offer == projectGroupOffer, offer.connectorID == app.string("llm.connector"),
+              let current = currentGroupedProject, current.reference.id == offer.projectID else { return }
+        if editGroups({ $0.acceptSuggestion(offer.name, project: current.reference) }) { projectGroupOffer = nil }
     }
 
     #if DEBUG

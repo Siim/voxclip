@@ -26,6 +26,7 @@ struct RecentProject: Equatable, Sendable {
     let projectStyleId: String
     let overrides: [String: JSONValue]
     let language: String?
+    var importedProject: ProjectGroups.Imported? = nil
 }
 
 /// Recent-project metadata and stand-ins for Home. Each project file is decoded and
@@ -66,6 +67,7 @@ struct RecentProject: Equatable, Sendable {
     /// Loads any project that is new or changed on disk, redraws cards whose words or
     /// style changed, and forgets projects no longer listed.
     func refresh(_ urls: [URL]) {
+        let urls = urls + app.projectGroups.entries.flatMap(\.projects).compactMap { $0.path.map { URL(fileURLWithPath: $0) } }
         let listed = Set(urls)
         for url in Set(items.keys).union(tasks.keys).subtracting(listed) {
             tasks.removeValue(forKey: url)?.cancel()
@@ -119,7 +121,8 @@ struct RecentProject: Equatable, Sendable {
             keptClips: project.edits.clips.filter { $0.origin == .manual || $0.selected }.count, modified: date ?? project.modifiedAt,
             contentKey: project.media.source.contentKey, media: media, hasVideo: project.media.source.video != nil,
             frameTime: decoded.frameTime, words: decoded.words, titleWords: decoded.titleWords, styleId: decoded.styleId,
-            projectStyleId: project.captions.styleId, overrides: project.captions.overrides, language: project.transcript?.language)
+            projectStyleId: project.captions.styleId, overrides: project.captions.overrides, language: project.transcript?.language,
+            importedProject: .init(project: project, url: url))
         items[url] = item
         loadedDates[url] = date
         frames[url] = nil

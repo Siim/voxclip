@@ -1,0 +1,9 @@
+{
+  "now": "2026-12-04T12:00:00Z",
+  "projects": [
+    { "reference": { "id": "first", "path": "/takes/first.voxclip" }, "created": "2026-12-04T12:00:00Z", "folder": "/cards/Card import" },
+    { "reference": { "id": "second", "path": "/takes/second.voxclip" }, "created": "2026-11-29T12:00:00Z", "folder": "/other/Card import" }
+  ],
+  "names": ["This week", "Card import · Dec 4", "Card import · Nov 29"],
+  "members": [["first"], ["first"], ["second"]]
+}

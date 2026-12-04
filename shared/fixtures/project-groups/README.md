@@ -1,0 +1,1 @@
+`automatic-sections.json` is a hand-written synthetic sidebar fixture shared by the Mac and Windows workspace tests. It fixes a local Monday–Sunday week and distinguishes folders with the same leaf name by full path and import day.
