@@ -639,7 +639,7 @@ struct TranscriptAppearance: Equatable {
                     while position < paragraph.upperBound, removed(position) {
                         let word = words[position]
                         ids.append(word.id)
-                        items.append(.init(kind: .word, id: word.id, text: corrections[word.id] ?? word.text))
+                        items.append(.init(kind: .word, id: word.id, text: word.unclearSpeechLabel ?? corrections[word.id] ?? word.text))
                         filler = filler || fillers.contains(word.id)
                         position += 1
                         // The pause after a removed word: a cut one joins the run, an uncut one shown with Show Pauses ends it.
@@ -674,7 +674,7 @@ struct TranscriptAppearance: Equatable {
                     }
                 }
                 let corrected = corrections[word.id]
-                content.pieces.append(.init(kind: .word, id: word.id, text: corrected ?? word.text, toolTip: corrected != nil ? "Heard as: \(word.text)" : nil, change: marks[word.id]))
+                content.pieces.append(.init(kind: .word, id: word.id, text: word.unclearSpeechLabel ?? corrected ?? word.text, toolTip: corrected != nil ? "Heard as: \(word.text)" : nil, change: marks[word.id]))
                 content.pieces += runs(before: false, word.id)
                 position += 1
                 if let pause = pause(after: position - 1) {

@@ -142,7 +142,13 @@ import VoxClipCore
                 .fixedSize(horizontal: false, vertical: true)
                 .columnLayoutEvidence("claudeMode.blocked", text: blocker.reason)
             PanelButton(action: PanelAction(id: "claudeMode.fix", title: blocker.action) { editor.fixClaudeModeBlocker() }, kind: .primary)
-            footer("Next: \(blocker.action.replacingOccurrences(of: "…", with: "")), then Claude starts on its own.")
+            if blocker == .thinTranscript {
+                PanelButton(action: PanelAction(id: "claudeMode.continueThin", title: "Continue anyway") {
+                    editor.continueClaudeModeDespiteThinTranscript()
+                }, kind: .bordered)
+            } else {
+                footer("Next: \(blocker.action.replacingOccurrences(of: "…", with: "")), then Claude starts on its own.")
+            }
         }
     }
 

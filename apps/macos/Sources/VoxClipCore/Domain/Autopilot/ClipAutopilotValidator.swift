@@ -9,8 +9,20 @@ public enum ClipAutopilotValidator {
 
     /// One clip reply. A span that cannot be read falls back to the whole scope; nil only when the scope has no word.
     public static func plan(_ value: JSONValue, context base: ClipAutopilotContext) -> ClipAutopilotPlan? {
+        checkedPlan(value, context: base).plan
+    }
+
+    static func checkedPlan(_ value: JSONValue, context base: ClipAutopilotContext) -> (plan: ClipAutopilotPlan?, failure: String?) {
         var log = Log()
-        guard let parts = parts(value, context: base, isSeries: false, log: &log) else { return nil }
+        guard let parts = parts(value, context: base, isSeries: false, log: &log) else { return (nil, nil) }
+        var failure: String?
+        let plan = plan(value, context: base, parts: parts, partIndices: Array(parts.indices), partLog: &log, failure: &failure)
+        return (plan, failure)
+    }
+
+    private static func plan(_ value: JSONValue, context base: ClipAutopilotContext, parts: [ClosedRange<Int>],
+                             partIndices: [Int], partLog: inout Log, failure: inout String?) -> ClipAutopilotPlan? {
+        var log = partLog
         let span = bounds(parts)
         let chosenKind = base.mayChooseShape ? value[ai: "kind"].aiString.flatMap(ClipProposal.NewClip.Kind.init(rawValue:)) : nil
         let sourceDurations = parts.map { base.words[$0.upperBound].end - base.words[$0.lowerBound].start }
@@ -53,6 +65,30 @@ public enum ClipAutopilotValidator {
         let rate = speed?.rate ?? 1
         let editedDurations = parts.map(editedSeconds)
         let durations = editedDurations.map { $0 / rate }
+        let unchangedOffer = context.keepsOfferedShape && parts.map(Optional.some) == context.offeredParts?.map {
+            listedPart(start: $0.startWord, end: $0.endWord, context: context)
+        }
+        if value[ai: "parts"] != .null, kind != .showreel, !unchangedOffer {
+            var kept: [ClosedRange<Int>] = []
+            var keptIndices: [Int] = []
+            for (index, part) in parts.enumerated() {
+                if durations[index] < 8 - 1e-6 {
+                    partLog.drop("parts[\(partIndices[index])]", "plays for less than 8 seconds after cuts, pacing, and speed")
+                } else if !containsCompleteSentence(part, context: context, cutIDs: cutIDs) {
+                    partLog.drop("parts[\(partIndices[index])]", "does not span a complete sentence")
+                } else {
+                    kept.append(part)
+                    keptIndices.append(partIndices[index])
+                }
+            }
+            guard !kept.isEmpty else {
+                failure = "no part spans a complete sentence and plays for at least 8 seconds"
+                return nil
+            }
+            if kept.count != parts.count {
+                return plan(value, context: base, parts: kept, partIndices: keptIndices, partLog: &partLog, failure: &failure)
+            }
+        }
         let seconds = durations.reduce(0, +)
         var hook = text(value[ai: "hook"], limit: limits.maxHookScalars, field: "hook", log: &log)
         let hookWords = hook.split(whereSeparator: \.isWhitespace)
@@ -421,6 +457,37 @@ public enum ClipAutopilotValidator {
 
     static func overlaps(_ range: ClosedRange<Int>, _ ranges: [ClosedRange<Int>]) -> Bool { ranges.contains { $0.overlaps(range) } }
 
+    private static func containsCompleteSentence(_ part: ClosedRange<Int>, context: ClipAutopilotContext, cutIDs: Set<String>) -> Bool {
+        let words = context.words
+        let recording = context.recordings?.recordingWords(containing: part) ?? 0...(words.count - 1)
+        var previous = part.lowerBound - 1
+        while previous >= recording.lowerBound, words[previous].kind != .word { previous -= 1 }
+        var lastWord = recording.upperBound
+        while lastWord > part.lowerBound, words[lastWord].kind != .word { lastWord -= 1 }
+        func endsSentence(_ text: String) -> Bool {
+            let terminal = text.unicodeScalars.reversed().first {
+                $0 != "\"" && $0 != "'" && $0.properties.generalCategory != .closePunctuation && $0.properties.generalCategory != .finalPunctuation
+            }
+            return terminal.map { ".!?。！？؟…".unicodeScalars.contains($0) } ?? false
+        }
+        var wholeSentence = previous < recording.lowerBound || endsSentence(words[previous].text)
+        for index in part where words[index].kind == .word {
+            let word = words[index]
+            wholeSentence = wholeSentence && !cutIDs.contains(word.id)
+            guard index == lastWord || endsSentence(word.text) else { continue }
+            if wholeSentence { return true }
+            wholeSentence = true
+        }
+        return false
+    }
+
+    private static func listedPart(start: Int, end: Int, context: ClipAutopilotContext) -> ClosedRange<Int>? {
+        guard start <= end, context.words.indices.contains(start), context.words.indices.contains(end),
+              let first = (start...end).first(where: context.isListedWord),
+              let last = (start...end).last(where: context.isListedWord) else { return nil }
+        return first...last
+    }
+
     static func bounds(_ parts: [ClosedRange<Int>]) -> ClosedRange<Int> {
         parts.map(\.lowerBound).min()!...parts.map(\.upperBound).max()!
     }
@@ -450,18 +517,18 @@ public enum ClipAutopilotValidator {
         var beatsUsed: Set<String> = []
         for item in items {
             guard let start = integer(item[ai: "startWord"]), let end = integer(item[ai: "endWord"]), start <= end, contains(start, end),
-                  let first = (start...end).first(where: context.isListedWord), let last = (start...end).last(where: context.isListedWord),
+                  let listed = listedPart(start: start, end: end, context: context),
                   !overlaps(start...end, rawParts) else { return nil }
             if context.offeredParts != nil, !(context.mayChooseShape && offered.count == 1) {
                 guard let index = offered.firstIndex(where: { $0.startWord <= start && end <= $0.endWord }), used.insert(index).inserted else { return nil }
             }
             rawParts.append(start...end)
             if isSeries {
-                let beats = context.recordings?.beatIDs(in: first...last) ?? []
+                let beats = context.recordings?.beatIDs(in: listed) ?? []
                 guard beatsUsed.isDisjoint(with: beats) else { continue }
                 beatsUsed.formUnion(beats)
             }
-            parts.append(first...last)
+            parts.append(listed)
         }
         if isSeries {
             let pacing = parts.count > 1 ? StoryClips.pacingPauses(context.words).filter {

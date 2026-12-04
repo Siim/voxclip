@@ -25,6 +25,7 @@ def bundle_shared_directories():
 
 
 class ReleaseSafetyTests(unittest.TestCase):
+    step_labels = "fixtures/agent-activity/step-labels.json"
     def setUp(self):
         (PACKAGE / ".build").mkdir(exist_ok=True)
         self.temporary = tempfile.TemporaryDirectory(prefix="release-tests-", dir=PACKAGE / ".build")
@@ -794,6 +795,9 @@ fi
             (source / "tracked file\nwith newline.txt").write_text(directory)
             (source / "fixtures").mkdir()
             (source / "fixtures/omit.json").write_text("fixture")
+        step_labels = repository / "shared" / self.step_labels
+        step_labels.parent.mkdir(parents=True)
+        step_labels.write_text('{"read_transcript":"Reading the transcript"}\n')
         (repository / ".gitignore").write_text("*.p12\n")
         for arguments in (("init", "-q"), ("add", ".")):
             subprocess.run(["/usr/bin/git", "-C", str(repository), *arguments], check=True, capture_output=True)
@@ -808,7 +812,7 @@ fi
         return self.run_function(f"SHARED_DIRS=({' '.join(self.shared_directories)}); copy_shared_resources")
 
     def test_bundled_shared_resources_cover_every_folder_the_code_reads(self):
-        # Each shared/ folder a shipped target opens through the shared root. Fixtures never ship; only debug code reads them.
+        # The shipped step label table is checked separately from the shared directory list.
         read = set()
         for source in (PACKAGE / "Sources").rglob("*.swift"):
             read.update(re.findall(r'appendingPathComponent\("([a-z-]+)/', source.read_text()))
@@ -816,12 +820,13 @@ fi
         self.assertLessEqual({"caption-styles", "catalog", "data", "design", "fonts", "prompts"}, read)
         self.assertLessEqual(read, set(bundle_shared_directories()))
 
-    def test_only_tracked_resources_ship_without_fixtures_or_ingest(self):
+    def test_only_tracked_resources_and_step_labels_ship_without_other_fixtures_or_ingest(self):
         resources = self.prepare_shared_resources()
         result = self.copy_resources()
         self.assertEqual(result.returncode, 0, result.stderr)
         shipped = {str(path.relative_to(resources)) for path in resources.rglob("*") if path.is_file()}
-        self.assertEqual(shipped, {f"{directory}/tracked file\nwith newline.txt" for directory in self.shared_directories})
+        self.assertEqual(shipped, {self.step_labels, *(f"{directory}/tracked file\nwith newline.txt" for directory in self.shared_directories)})
+        self.assertEqual((resources / self.step_labels).read_text(), '{"read_transcript":"Reading the transcript"}\n')
         for directory in self.shared_directories:
             self.assertEqual((resources / directory / "tracked file\nwith newline.txt").read_text(), directory)
         self.assert_failed(self.run_function("SHARED_DIRS=(catalog); check_ignored_resources"), "Ignored files exist")

@@ -838,9 +838,15 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (editor is not { } current || Shell.Callout is not { } callout) return;
         CalloutTip.IsOpen = false;
         if (callout.Action == ClipCallouts.Retry) { FocusStayingRow(sender); await current.FindClips.RetryAsync(); }
+        else if (callout.Action == ClipCallouts.TranscribeAgain) { current.FindClips.Dismiss(); await current.PromptTranscriptionAsync(); }
         else App.OpenSettings("Providers & Keys");
     }
     private void CalloutTipActionClicked(TeachingTip sender, object args) => CalloutActionClicked(sender, new RoutedEventArgs());
+
+    private async void ContinueFindClicked(object sender, RoutedEventArgs args)
+    {
+        if (editor is { } current) await current.FindClips.ContinueDespiteThinTranscriptAsync();
+    }
     /// <summary>The none-found row's Find clips… opens the flyout at itself.</summary>
     private void FindClipsAgainClicked(object sender, RoutedEventArgs args) { if (RowEdits(SidebarKind.NoneFound)) editor?.ShowFindClips(sender as FrameworkElement); }
     /// <summary>A Find clips callout must be seen (design §13): the pane opens and scrolls to it, and when Find clips was
@@ -854,7 +860,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             Nav.UpdateLayout();
             if (Shell.Rows.FirstOrDefault(row => row.Kind == SidebarKind.Callout) is not { } row || Nav.ContainerFromMenuItem(row) is not FrameworkElement container) return;
             container.StartBringIntoView();
-            if (fromPane) return;
+            if (fromPane || row.Action == ClipCallouts.TranscribeAgain) return;
             CalloutTip.Target = container;
             CalloutTip.Title = row.Title.Length > 0 ? row.Title : row.Detail;
             CalloutTip.ActionButtonContent = row.HasAction ? row.Action : null;

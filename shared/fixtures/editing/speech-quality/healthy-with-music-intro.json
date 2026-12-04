@@ -1,0 +1,17 @@
+{
+  "schema": "voxclip-editing-fixture/1",
+  "id": "speech-quality/healthy-with-music-intro",
+  "kind": "thin-transcript",
+  "origin": "voxclip",
+  "source": "doc/spec/editing.md",
+  "description": "Gate on fewer than 45 words per speech minute or more than 35% unclear speech.",
+  "input": {
+    "words": [
+      {"text": "…", "kind": "unlabeledSpeech", "start": 0, "end": 12},
+      {"text": "Clouds", "start": 12, "end": 13},
+      {"text": "bring", "start": 13, "end": 14},
+      {"text": "rain.", "start": 14, "end": 15}
+    ]
+  },
+  "expected": {"thin": false}
+}

@@ -83,7 +83,7 @@ Kinds:
 |---|---|---|---|---|---|
 | `word` | Transcribed speech, hesitations included | yes | yes | if its current text matches the filler rule (6.2) | yes |
 | `event` | A non-speech sound labelled by the engine, for example Scribe `audio_event` "(laughs)" | yes | no | no | no |
-| `unlabeledSpeech` | Audible speech in a gap that a non-verbatim engine did not transcribe (5.8). Text `…` (U+2026) | yes | no | always | no |
+| `unlabeledSpeech` | Audible speech in a gap that a non-verbatim engine did not transcribe (5.8). Stored text `…` (U+2026) | yes | no | at most 0.6 s | no |
 
 "Filler" is never a stored kind. It is derived from the current text so that a correction can create or remove a filler, which is the reference behaviour. Pauses are not items (2.4).
 
@@ -665,9 +665,14 @@ With no active clip, the scope is the whole take. Edits themselves are global to
 ### 6.2 Fillers
 
 ```text
-isFiller(item) = item.kind == unlabeledSpeech or (item.kind == word and isFillerText(textOf(item)))
+isFiller(item) = (item.kind == unlabeledSpeech and round((item.end - item.start) * 100) <= 60)
+                 or (item.kind == word and isFillerText(textOf(item)))
 fillers        = items i where inScope(i) and item not cut and isFiller(item)
 ```
+
+Unlabeled speech duration is compared at 10 ms frame precision, so exactly 0.6 s is still a filler. Longer unlabeled speech is kept by automatic filler cuts, displayed as `[unclear n.n s]`, and sent to the clip finder and planner as `[unclear]`.
+
+Before a clip-finding or Claude mode run, flag a transcript with fewer than 45 timed words per speech minute or more than 35% unclear speech. The denominator is the union of timed speech spans, not the take length; pauses and non-speech events do not count. Count unclear stretches as speech for this check only when they have transcribed words on both sides, so a loud intro or outro does not trigger a warning on its own. A take with detected speech but no words still warns. All unclear stretches are kept and marked as before. The inline warning offers **Transcribe again…** or **Continue anyway**. Continuing starts the requested job for that take without skipping any send approval.
 
 The default rule is the reference rule (4.11), which tests the **current** (corrected) text. Matches: `um`, `umm…`, `uh`, `erm`, `hmm`, `hmmm…` with one optional trailing `, . ! ?`. Non-matches: `hm`, `uhm`, `er`, `ah`, `mm`, `eh`, `um...`, `um;`, `"um"`, `Ümm`.
 

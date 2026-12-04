@@ -359,6 +359,7 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
 /// <summary>The editor's Make it postable state: the runs by clip, the series under way, and the scores the planner gave.</summary>
 public sealed class MakeItController
 {
+    internal AgentChatWorkers AgentWorkers { get; } = new();
     private readonly Dictionary<string, MakeItRun> runs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (int Score, ClipAutopilotVerdict Verdict)> scores = new(StringComparer.Ordinal);
     /// <summary>The clip the panel shows.</summary>

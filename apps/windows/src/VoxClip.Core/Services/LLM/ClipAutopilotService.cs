@@ -28,6 +28,8 @@ public abstract record ClipAutopilotProgress
     public sealed record Planning(int Clip, int Of) : ClipAutopilotProgress;
     /// <summary>A signed-in CLI plan is waiting before another attempt.</summary>
     public sealed record WaitingForRateLimit(int Clip, int RetryInSeconds) : ClipAutopilotProgress;
+    /// <summary>A clip's returned plan is being checked.</summary>
+    public sealed record Checking(int Clip) : ClipAutopilotProgress;
     /// <summary>A clip's plan came back checked.</summary>
     public sealed record Planned(int Clip, int Of) : ClipAutopilotProgress;
     /// <summary>That clip's checked plan, sent the moment it is ready and before <see cref="Planned"/>, while the other clips are still
@@ -125,8 +127,8 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 progress?.Invoke(new ClipAutopilotProgress.Planning(0, 1));
                 var prepared = await ShowingAsync(text, frames, 0, resources, ct).ConfigureAwait(false);
                 var reply = await SendAsync(prepared, all[0], model, ct).ConfigureAwait(false);
-                var plan = ClipAutopilotValidator.Plan(reply.Object, prepared.Context)
-                    ?? throw LlmErrors.Create(LlmErrorKind.InvalidOutput, "", model, LlmFeature.ClipAutopilot, detail: "The plan has no words of the clip.");
+                var plan = ClipAutopilotValidator.Plan(reply.Object, prepared.Context, out var failure)
+                    ?? throw LlmErrors.Create(LlmErrorKind.InvalidOutput, "", model, LlmFeature.ClipAutopilot, detail: failure ?? "The plan has no words of the clip.");
                 progress?.Invoke(new ClipAutopilotProgress.Planned(0, 1));
                 return Result(new ClipAutopilotSeries([plan]), [reply], reply.Model, resources);
             }
@@ -229,7 +231,8 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 {
                     var shown = await ShowingAsync(items[item], frames, item, resources, linked.Token).ConfigureAwait(false);
                     var reply = await SendSeriesPlanAsync(shown, connector, model, item, items.Count, Report, linked.Token).ConfigureAwait(false);
-                    var plan = ClipAutopilotValidator.Plan(reply.Object, shown.Context);
+                    Report(new ClipAutopilotProgress.Checking(item));
+                    var plan = ClipAutopilotValidator.Plan(reply.Object, shown.Context, out var failure);
                     var dimFace = ClipAutopilotValidator.DimFace(shown.Context);
                     if (plan is not null && dimFace) plan = plan with { HasDimFace = true };
                     lock (gate)
@@ -238,7 +241,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                         replies[item] = reply;
                         plans[item] = plan;
                         if (dimFace) dimFaces.Add(item);
-                        if (plan is null) failures[item] = "the plan has no words of the clip";
+                        if (plan is null) failures[item] = failure ?? "the plan has no words of the clip";
                         if (plan is not null) progress?.Invoke(new ClipAutopilotProgress.Ready(item, items.Count, plan));
                         progress?.Invoke(plan is null ? new ClipAutopilotProgress.Failed(item, items.Count) : new ClipAutopilotProgress.Planned(item, items.Count));
                     }
@@ -359,6 +362,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             resources.Styles.Select(style => style.Id).ToHashSet(StringComparer.Ordinal), resources.Fonts, input.CaptionPreference, prompt, moments ? null : input.Tone, shown)
         {
             OfferedParts = moments ? null : moment?.Moment.Parts ?? input.SelectedParts ?? [new(rendered.Scope.Start, rendered.Scope.End)],
+            KeepsOfferedShape = moment?.Moment.OrderedParts is null,
             Kind = moment?.Moment.Kind ?? input.SelectedKind, MissingFromTake = moment?.Moment.MissingFromTake,
             Recordings = input.Recordings,
             PacingKeepIds = input.PacingKeepIds,

@@ -144,6 +144,7 @@ public struct ClipAutopilotContext: Sendable {
     public var musicTrackIDs: Set<String> = []
     public var missingFromTake: String?
     var mayChooseShape = false
+    var keepsOfferedShape = false
     var pacingKeepIDs: Set<String> = []
 
     public init(words: [TimedWord], corrections: [String: String] = [:], cutWordIDs: Set<String> = [], pauses: [Pause] = [],
@@ -176,7 +177,7 @@ public struct ClipAutopilotContext: Sendable {
                                     pauseKeepSeconds: pauseKeepSeconds, scope: scope, styleIDs: styleIDs, fonts: fonts,
                                     preference: preference, prompt: prompt, tone: tone, frames: frames, footageSources: footageSources)
         copy.offeredParts = offeredParts; copy.kind = kind; copy.musicTrackIDs = musicTrackIDs; copy.missingFromTake = missingFromTake
-        copy.recordings = recordings; copy.pacingKeepIDs = pacingKeepIDs
+        copy.recordings = recordings; copy.pacingKeepIDs = pacingKeepIDs; copy.keepsOfferedShape = keepsOfferedShape
         return copy
     }
 
@@ -186,7 +187,7 @@ public struct ClipAutopilotContext: Sendable {
                              pauseKeepSeconds: pauseKeepSeconds, scope: scope, styleIDs: styleIDs, fonts: fonts, preference: preference,
                              prompt: prompt, tone: tone, frames: frames, footageSources: footageSources)
         copy.offeredParts = offeredParts; copy.kind = kind; copy.musicTrackIDs = musicTrackIDs; copy.missingFromTake = missingFromTake
-        copy.recordings = recordings; copy.pacingKeepIDs = pacingKeepIDs
+        copy.recordings = recordings; copy.pacingKeepIDs = pacingKeepIDs; copy.keepsOfferedShape = keepsOfferedShape
         return copy
     }
 }
@@ -406,7 +407,7 @@ public enum ClipAutopilotRequestBuilder {
     }
 
     /// The listed words that are not fillers, and the time they take once fillers and pauses are cut (ai.md §16.3): the
-    /// scope's time less every listed filler, event and unlabeled item, and less each detected pause beyond the kept length.
+    /// scope's time less every listed filler and event, and less each detected pause beyond the kept length.
     static func spokenTime(words: [TimedWord], listed: [Int], corrections: [String: String], pauses: [Pause],
                            keepSeconds: Double, pacing: [Pause] = []) -> (words: Int, seconds: Double) {
         guard let firstIndex = listed.first, let lastIndex = listed.last else { return (0, 0) }
@@ -415,7 +416,7 @@ public enum ClipAutopilotRequestBuilder {
         for index in listed {
             let word = words[index]
             if word.kind == .word && !EditingPrimitives.filler(corrections[word.id] ?? word.text) { spoken += 1 }
-            else { seconds -= word.end - word.start }
+            else if !word.isUnclearSpeech { seconds -= word.end - word.start }
         }
         let scope = firstIndex..<lastIndex
         for pause in pauses where scope.contains(pause.afterIndex) { seconds -= max(0, pause.end - pause.start - keepSeconds) }
@@ -447,6 +448,8 @@ public enum ClipAutopilotRequestBuilder {
             switch word.kind {
             case .word:
                 token = try ClipAutopilotPrompt.fill(EditingPrimitives.filler(shown) ? fillerTemplate : wordTemplate, ["index": String(index), "text": shown])
+            case .unlabeledSpeech where word.isUnclearSpeech:
+                token = try ClipAutopilotPrompt.fill(wordTemplate, ["index": String(index), "text": "[unclear]"])
             case .event, .unlabeledSpeech:
                 let label = shown.trimmingCharacters(in: CharacterSet(charactersIn: "[]()"))
                 token = try ClipAutopilotPrompt.fill(eventTemplate, ["index": String(index), "text": label.isEmpty ? "…" : label])

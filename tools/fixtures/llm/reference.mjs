@@ -88,7 +88,9 @@ export function prepareEntries(items, { feature = 'clipFinder', cutWordIds = [],
   const cuts = new Set(cutWordIds)
   return items.flatMap((item, index) => {
     if (feature === 'aiTighten' && (cuts.has(item.id) || item.kind === 'unlabeledSpeech' || (scope && (index < scope[0] || index > scope[1])))) return []
-    const text = item.kind === 'unlabeledSpeech' ? '…' : item.kind === 'event' ? item.text : (item.correction ?? item.text)
+    // Unlabeled speech longer than 0.6 s (at centisecond precision) is kept and sent as "[unclear]", as in TimedWord.isUnclearSpeech.
+    const unclear = Math.round((item.end - item.start) * 100) > 60
+    const text = item.kind === 'unlabeledSpeech' ? (unclear ? '[unclear]' : '…') : item.kind === 'event' ? item.text : (item.correction ?? item.text)
     return [{ id: item.id, index, text: truncateUTF16(text, maxWordTextLength), start: item.start, end: item.end }]
   })
 }

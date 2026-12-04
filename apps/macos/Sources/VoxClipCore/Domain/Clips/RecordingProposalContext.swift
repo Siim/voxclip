@@ -46,7 +46,11 @@ public struct RecordingProposalContext: Codable, Equatable, Sendable {
     public var canCompare: Bool { recordings.count >= 2 }
 
     func contains(_ range: ClosedRange<Int>) -> Bool {
-        recordings.contains { $0.words.contains(range.lowerBound) && $0.words.contains(range.upperBound) }
+        recordingWords(containing: range) != nil
+    }
+
+    func recordingWords(containing range: ClosedRange<Int>) -> ClosedRange<Int>? {
+        recordings.first { $0.words.contains(range.lowerBound) && $0.words.contains(range.upperBound) }?.words
     }
 
     func beatIDs(in range: ClosedRange<Int>) -> [String] {

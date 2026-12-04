@@ -45,6 +45,8 @@
     <Content Include="$(MSBuildThisFileDirectory)..\..\..\..\shared\**\*"
              Exclude="$(MSBuildThisFileDirectory)..\..\..\..\shared\fixtures\**"
              LinkBase="shared" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="$(MSBuildThisFileDirectory)..\..\..\..\shared\fixtures\agent-activity\step-labels.json"
+             Link="shared\fixtures\agent-activity\step-labels.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <Target Name="VerifyXamlResources" AfterTargets="Build" Condition="'$(OS)' == 'Windows_NT'">
     <Error Condition="!Exists('$(TargetDir)$(TargetName).pri')" Text="WinUI $(TargetName).pri is missing from the unpackaged output. Check SDK BuildTools and PRI generation before launching VoxClip." />

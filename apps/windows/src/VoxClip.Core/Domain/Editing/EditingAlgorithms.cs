@@ -70,6 +70,14 @@ public static partial class EditingAlgorithms
     /// <summary>Absolute-anchor, ASCII-only hesitation rule, editing §4.11.</summary>
     public static bool IsFillerText(string text) => FillerPattern().IsMatch(text);
 
+    /// <summary>Filler classification for a timed item and its optional correction.</summary>
+    public static bool IsFiller(TimedWord word, string? correctedText = null) => word.Kind switch
+    {
+        WordKind.UnlabeledSpeech => !word.IsUnclearSpeech,
+        WordKind.Word => IsFillerText(correctedText ?? word.Text),
+        _ => false
+    };
+
     /// <summary>Words a manual clip's title takes from its selection, design §6.2.</summary>
     public const int ClipTitleWords = 7;
 

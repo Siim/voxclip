@@ -24,6 +24,17 @@ import Foundation
 
     public private(set) var project: Project
     public private(set) var status: Status = .idle
+    public var activity: AgentChatActivity { activity(withWorkers: agentWorkers.snapshot) }
+    public func activity(withWorkers workers: [AgentChatActivity.Worker]) -> AgentChatActivity {
+        .init(state: status, turnID: activityTurnID, startedAt: activityStartedAt, endedAt: activityEndedAt,
+              activeStep: activeStep, finishedSteps: finishedSteps, workers: workers)
+    }
+    private let agentWorkers: AgentChatWorkers
+    private var activityTurnID: String?
+    private var activityStartedAt: Date?
+    private var activityEndedAt: Date?
+    private var activeStep: AgentChatActivity.Step?
+    private var finishedSteps: [AgentChatActivity.FinishedStep] = []
     public private(set) var next: [String] = []
     public var context: Context
     public var onChange: (() -> Void)?
@@ -86,8 +97,10 @@ import Foundation
                 music: HarnessMusicLibrary? = nil,
                 check: (@Sendable (Project, String, [String]) throws -> JSONValue)? = nil,
                 now: @Sendable @escaping () -> Date = { Date() },
-                delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) throws {
+                delay: @Sendable @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+                agentWorkers: AgentChatWorkers = .init()) throws {
         self.project = project; self.shared = shared; self.connector = connector; self.model = model
+        self.agentWorkers = agentWorkers
         self.estimatedUSD = estimatedUSD
         self.effort = effort; self.stepBudget = max(1, stepBudget); self.defaultMode = defaultMode; self.context = context
         self.projectURL = projectURL; self.decodeFrames = decodeFrames
@@ -152,12 +165,12 @@ import Foundation
             if stopping || Task.isCancelled {
                 queue.removeFirst()
                 steering.removeAll()
-                setStatus(.stopped)
+                setPreflightStatus(.stopped)
                 break
             }
             if let blocker {
                 if case .approvalRequired = blocker {} else { queue.removeFirst() }
-                setStatus(blocker)
+                setPreflightStatus(blocker)
                 break
             }
             let request = queue.removeFirst()
@@ -175,6 +188,12 @@ import Foundation
         }
         var run = initial
         next = []
+        if activityTurnID != run.turn.id {
+            activityTurnID = run.turn.id
+            activityStartedAt = now()
+            activityEndedAt = nil
+            finishedSteps.removeAll()
+        }
         do {
             try save(run.turn)
             var index = 0
@@ -211,6 +230,8 @@ import Foundation
                 if !reply.done { setStatus(.running(reply.say, step: activeStep)) }
                 for call in reply.calls {
                     if stopping || Task.isCancelled { break }
+                    beginActivityStep(call)
+                    defer { finishActivityStep() }
                     if let applied = try await perform(call, run: &run, expectedProposalInputs: expectedProposalInputs) {
                         expectedProposalInputs = applied
                     }
@@ -349,7 +370,40 @@ import Foundation
 
     var openClipID: String? { context.clipID ?? project.edits.clips.first(where: \.selected)?.id }
 
-    private func setStatus(_ value: Status) { status = value; onChange?() }
+    private func setPreflightStatus(_ value: Status) {
+        activityTurnID = nil
+        activityStartedAt = nil
+        activityEndedAt = nil
+        activeStep = nil
+        finishedSteps = []
+        setStatus(value)
+    }
+
+    private func setStatus(_ value: Status) {
+        if case .running = value { activityEndedAt = nil }
+        else if activityStartedAt != nil, activityEndedAt == nil { activityEndedAt = now() }
+        status = value
+        onChange?()
+    }
+
+    private func beginActivityStep(_ call: AgentChatReply.Call) {
+        let kind = HarnessTool(rawValue: call.tool)
+        var target = call.args[ai: "clipId"].aiString
+        if kind == .proposeTimeline, case .array(let timelines) = call.args[ai: "timelines"] {
+            let targets = Set(timelines.compactMap { $0[ai: "clipId"].aiString })
+            target = targets.count == 1 ? targets.first : nil
+        }
+        activeStep = .init(ordinal: finishedSteps.count + 1, kind: kind,
+                           labelKey: call.tool, targetClipID: target, startedAt: now())
+        onChange?()
+    }
+
+    private func finishActivityStep() {
+        guard let activeStep else { return }
+        finishedSteps.append(.init(step: activeStep, endedAt: now()))
+        self.activeStep = nil
+        onChange?()
+    }
 
     func appendCheck(_ line: String, to turn: inout AgentTurn) {
         turn.check = .init(ok: false, lines: (turn.check?.lines ?? []) + [line])

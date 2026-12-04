@@ -4,6 +4,16 @@ import VoxClipTestSupport
 @testable import VoxClipCore
 
 @Suite(.offlineFixtures) struct AgentChatProtocolTests {
+    @Test func stepLabelsCoverExactlyTheChatTools() throws {
+        let labels = try FixtureLoader.decode([String: String].self, at: "fixtures/agent-activity/step-labels.json")
+        let tools = try HarnessTool.agentDefinitions(shared: SharedResources.locate())
+        #expect(Set(labels.keys) == Set(tools.compactMap { $0[ai: "name"].aiString }))
+        #expect(labels.values.allSatisfy { !$0.isEmpty })
+        #expect(labels["read_transcript"] == "Reading the transcript")
+        #expect(labels["find_music"] == "Looking for music")
+        #expect(labels["propose_timeline"] == "Proposing {target}")
+    }
+
     @Test @MainActor func liveProposalReportsTheAppliedClipIDAndChanges() async throws {
         let project = try ProjectJSON.decode(FixtureLoader.data("fixtures/projects/clip-from-long-take.voxclip"))
         let session = try AgentChatSession(project: project, shared: SharedResources.locate(),

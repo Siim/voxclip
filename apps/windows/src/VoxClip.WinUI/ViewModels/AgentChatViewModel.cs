@@ -102,7 +102,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     });
     internal event EventHandler? Changed;
 
-    internal void AttachSession(AgentChatSession next)
+    internal void AttachSession(AgentChatSession next, string? activitySharedRoot = null)
     {
         if (session is not null)
         {
@@ -113,6 +113,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         session.UpdateProject(project());
         session.SaveProposal = saveProposal;
         session.OnChange = SessionChanged;
+        stepLabels = LoadStepLabels(activitySharedRoot);
+        announcedActivityStep = null;
         announcedStatus = null;
         lastObservedTurn = next.Project.AgentThread?.Turns.LastOrDefault()?.Id;
         foreach (var turn in project().AgentThread?.Turns ?? [])
@@ -145,6 +147,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             current.UpdateProject(project());
         }
         Refresh();
+        AnnounceActivityStep();
         AnnounceSessionChange(current);
     }
 
