@@ -28,7 +28,7 @@ internal sealed partial class RewriteSession
 {
     internal bool HasPaidTakes => RestoredTakesPending > 0 || HasSessionTakes;
     internal bool HoldsPaidWork => HasPaidTakes || HoldsWholeClipWork;
-    internal bool HasWorkInFlight => IsProposing || WordingFitRunning || Reasking is not null || threads.Count != 0 || WholeClipBusy ||
+    internal bool HasWorkInFlight => IsProposing || WordingFitRunning || Reasking is not null || Thread.Sending is not null || WholeClipBusy ||
         IsGeneratingBatch || AutoFix.Work is not null || generationWindows.Any(window => window.IsRunning || window.IsPreparing);
     /// <summary>The paid takes a change of the review discards; 0 while the first ones are still being made.</summary>
     internal int PaidTakeCount => Math.Max(RestoredTakesPending, generationWindows.Sum(window => window.PaidTakeCount));
