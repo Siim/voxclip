@@ -1199,7 +1199,7 @@ The sidebar list is the clip range layer (editing §2.5 and §10.6), presented a
 
 **Find Clips.**
 
-- **Ways in:** the toolbar button, the sidebar action, ⇧⌘K or Ctrl+Shift+K, and Clip > Find Clips…. They open the same inline form in the Stage on macOS and the existing inline job on Windows. It holds:
+- **Ways in:** the toolbar button, the sidebar action, ⇧⌘K or Ctrl+Shift+K, and Clip > Find Clips…. They open the same inline form in the Stage on macOS and the existing inline job on Windows. On macOS, Close returns to an open Rewrite or Voice task without dismissing it. On Windows, if the current job cannot close, the editor explains why Find Clips did not open. The form holds:
   - the title "Find clips in this take";
   - **Connector**: a read-only line, for example "Claude Code · Ready", from the selected `llm.connector` and its status ("● Ready", "● Key missing", "● Not running", "● Not found", "● Not signed in", "● Too old"), with **Change…**, which opens Settings → AI. The status refreshes after a key or server setting changes. It is advisory: Find Clips runs the connector's preflight when pressed;
   - **Instructions**: a field reading "Anything specific? (optional)" (at most 500 characters). A note steers the search without choosing a mode;
