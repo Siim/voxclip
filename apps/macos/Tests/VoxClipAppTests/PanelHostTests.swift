@@ -70,6 +70,22 @@ import Testing
         #expect(editor.focusedPane == .chat)
     }
 
+    @Test(arguments: [WorkspaceVariant.chatCentre, .stageCentre])
+    func enteringCanvasRevealsTheFocusedTimeline(variant: WorkspaceVariant) async throws {
+        let (shell, editor) = try await openShell()
+        shell.selectWorkspaceVariant(.twoPaneFocus)
+        shell.selectCanvasTab(.viewer)
+        shell.toggleTimeline()
+        #expect(!shell.timelineShown)
+        shell.selectWorkspaceVariant(variant)
+        #expect(shell.timelineShown)
+        editor.focusedPane = .timeline
+
+        shell.selectWorkspaceVariant(.twoPaneFocus)
+
+        #expect(shell.layout.canvasTab == .viewer && shell.timelineShown)
+    }
+
     @Test func canvasTimelineStaysReachableWithTheSplitStageHidden() async throws {
         let (shell, editor) = try await openShell()
         let work = EditorWorkController(model: editor, shell: shell)

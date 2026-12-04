@@ -51,6 +51,15 @@ public sealed class WindowsShellV2Tests
     }
 
     [Fact]
+    public void EnteringTheCanvasRevealsTheFocusedTimeline()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var shell = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.Shell.cs"));
+        Assert.Contains("var timelineHasFocus = InputState.DescendsFrom(focused, TimelineHost);", shell);
+        Assert.Contains("if (timelineHasFocus) canvasTimelineVisible = true;", shell);
+    }
+
+    [Fact]
     public void HidingTheCanvasViewerDoesNotSelectTheTranscript()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;

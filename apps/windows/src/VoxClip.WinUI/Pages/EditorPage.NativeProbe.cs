@@ -96,6 +96,17 @@ public sealed partial class EditorPage
             NativeRequire(CanvasTimelineRow.Height.Value > normalCanvasHeight && timelineMaximized == splitMaximized,
                 "Maximizing must grow the canvas timeline without overwriting split-view sizing.");
             ToggleTimelineMaximized();
+            foreach (var split in new[] { WorkspaceVariant.ChatCentre, WorkspaceVariant.StageCentre })
+            {
+                ToggleShellTimeline();
+                NativeRequire(!TimelineShown, "The canvas timeline must be hidden before switching layouts.");
+                ApplyWorkspaceLayout(split);
+                UpdateLayout();
+                NativeRequire(TimelineShown && Timeline.FocusTarget.Focus(FocusState.Keyboard), "The split timeline must take keyboard focus.");
+                ApplyWorkspaceLayout(WorkspaceVariant.TwoPaneFocus);
+                NativeRequire(canvasTab == WorkspaceCanvasTab.Viewer && TimelineHost.Visibility == Visibility.Visible,
+                    "Entering Two-Pane Focus must reveal the focused timeline.");
+            }
             SelectCanvasTab(WorkspaceCanvasTab.Transcript);
             NativeRequire(CanvasTranscript.Focus(FocusState.Programmatic), "The Transcript canvas tab must take focus.");
             ApplyWorkspaceLayout(WorkspaceVariant.StageCentre);
