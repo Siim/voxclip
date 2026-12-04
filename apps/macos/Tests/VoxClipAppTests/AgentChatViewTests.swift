@@ -243,7 +243,10 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(editor.agentChat.activity.state == .finished)
         #expect(editor.agentChat.activity.finishedSteps.map(\.step.labelKey) == ["propose_timeline", "propose_timeline"])
         #expect(editor.agentChat.foldedActivitySummary?.range(of: #"^2 steps · [0-9]+:[0-5][0-9]$"#, options: .regularExpression) != nil)
+        #expect(editor.agentChat.stepAnnouncement == "Proposing the edit")
+        #if DEBUG
         #expect(editor.announcements.filter { $0 == "Proposing the edit" }.count == 2)
+        #endif
         #expect(turn.steps.first?.digest.contains("Choose a bundled caption font.") == true)
         #expect(turn.state == .pending)
         #expect(editor.project.edits.clips.contains { $0.title == "Retried cut" })
