@@ -152,6 +152,22 @@ import Testing
         #expect(shell.panelJob(for: editor) == .transcript && editor.findVisible)
     }
 
+    @Test func clipsHaveADedicatedStripInTheTimelineWorkspace() async throws {
+        let (shell, editor) = try await openShell()
+        defer { editor.close() }
+        let work = EditorWorkController(model: editor, shell: shell)
+        func containsClipStrip(_ view: NSView) -> Bool {
+            view.identifier?.rawValue == "voxclip.shell.clipStrip" || view.subviews.contains(where: containsClipStrip)
+        }
+        #expect(containsClipStrip(work.view))
+        #expect(editor.workspaceClipState("five-1") == .kept)
+        #expect(editor.workspaceClipState("five-5") == .pending)
+        shell.choose(.clip("five-5"), byClick: true)
+        #expect(editor.activeClip?.id == "five-5")
+        #expect(editor.actOnWorkspaceClip("five-5", keep: true))
+        #expect(editor.workspaceClipState("five-5") == .kept)
+    }
+
     @Test func theViewerAndPanelRowsAreTheNotesRegionsAt1280() async throws {
         let (shell, editor) = try await openShell()
         defer { shell.editor?.close() }

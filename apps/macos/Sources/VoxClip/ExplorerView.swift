@@ -155,68 +155,6 @@ import VoxClipCore
                 }
             } header: { ExplorerHeader(shell: shell, section: .take, count: 1) }
             .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.take.accessibilityLabel(count: 1, title: shell.projectTitle))
-            Section {
-                if shell.explorerExpanded(.clips) {
-                    if editor.showsClipsModeCard { ClipsModeCard(editor: editor).selectionDisabled() }
-                    if editor.claudeModeOn, editor.claudeMode.phase != .idle { ClaudeModeCard(editor: editor).selectionDisabled() }
-                    if editor.showsClipStyleCard { ClipStyleCard(editor: editor).selectionDisabled() }
-                    if editor.keptClips.isEmpty && !editor.words.isEmpty {
-                        Text("No clips yet. Select words and press ⌥⌘K.")
-                            .font(.system(size: 11)).foregroundStyle(DesignValues.color("text.tertiary")).selectionDisabled()
-                    }
-                    ForEach(editor.keptClips, id: \.id) { clip in
-                        ClipRow(shell: shell, editor: editor, clip: clip, suggested: false, selectedFocused: shell.selection == .clip(clip.id) && listFocused)
-                            .tag(SidebarItem.clip(clip.id)).id(SidebarItem.clip(clip.id))
-                    }
-                }
-            } header: { ExplorerHeader(shell: shell, section: .clips, count: editor.keptClips.count) }
-            .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.clips.accessibilityLabel(count: editor.keptClips.count))
-            let outline = shell.outlineEntries
-            Section {
-                if shell.explorerExpanded(.outline) {
-                    if let heading = editor.storyRecordingHeading {
-                        Text(heading).font(.system(size: 11, weight: .semibold))
-                            .fixedSize(horizontal: false, vertical: true).selectionDisabled()
-                    }
-                    ForEach(editor.activeClip == nil && editor.hasSeveralRecordings ? [] : outline) { entry in
-                        Group {
-                            if entry.partID != nil {
-                                StoryOutlineRow(shell: shell, editor: editor, entry: entry)
-                            } else {
-                                ExplorerOutlineRow(entry: entry, selectedFocused: shell.selection == .outline(entry.id) && listFocused)
-                            }
-                        }.tag(SidebarItem.outline(entry.id)).id(SidebarItem.outline(entry.id))
-                        if editor.hasSeveralRecordings, let part = editor.activeClip?.parts?.first(where: { $0.id == entry.partID }) {
-                            RecordingPartVersions(editor: editor, part: part).selectionDisabled()
-                        }
-                    }
-                    if editor.activeClip != nil {
-                        if editor.hasSeveralRecordings { OtherRecordingLines(editor: editor).selectionDisabled() }
-                        StoryOutlineAdd(editor: editor).selectionDisabled()
-                    }
-                    else {
-                        if editor.hasSeveralRecordings { RecordingStartOutline(editor: editor).selectionDisabled() }
-                        AddRecordingMenu(editor: editor).selectionDisabled()
-                    }
-                }
-            } header: { ExplorerHeader(shell: shell, section: .outline, count: outline.count) }
-            .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.outline.accessibilityLabel(count: outline.count))
-            let suggestions = editor.suggestedClips
-            Section {
-                if shell.explorerExpanded(.suggested) {
-                    if let note = editor.fallbackNote, !suggestions.isEmpty { FallbackNote(note: note).selectionDisabled() }
-                    if editor.finding { FindingRow(editor: editor).selectionDisabled() }
-                    if editor.clipError == EditorModel.noClipsMatched { NoMatchRow(editor: editor).selectionDisabled() }
-                    if suggestions.count > 1, editor.capabilities.ai { MakeTopRow(editor: editor, count: min(3, suggestions.count)).selectionDisabled() }
-                    ForEach(suggestions, id: \.id) { clip in
-                        SuggestedClipCard(shell: shell, editor: editor, clip: clip, focused: listFocused && editor.focusedSuggestion == clip.id,
-                                          selectedFocused: shell.selection == .clip(clip.id) && listFocused)
-                            .tag(SidebarItem.clip(clip.id)).id(SidebarItem.clip(clip.id))
-                    }
-                }
-            } header: { SuggestedHeader(shell: shell, editor: editor, keepAll: !suggestions.isEmpty) }
-            .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.suggested.accessibilityLabel(count: suggestions.count))
-            if !shell.showsHome { SidebarActions(editor: editor).selectionDisabled() }
         }
         .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
         .listRowSeparator(.hidden)
@@ -325,6 +263,141 @@ import VoxClipCore
 /// place, and hover or keyboard focus shows them on any row; the title truncates first. A
 /// suggestion's Rewrite and Export keep it first (one undo step). Keep/Dismiss also live in
 /// the clip bar. A focused suggestion draws the keyboard focus ring without becoming selected.
+enum WorkspaceClipState: String {
+    case pending = "Pending"
+    case kept = "Kept"
+    case exported = "Exported"
+    case notHoldingTogether = "Not holding together"
+}
+
+extension EditorModel {
+    func workspaceClipState(_ id: String) -> WorkspaceClipState {
+        if isSuggestion(id) { return .pending }
+        return exportRowStatus(id) == .exported ? .exported : .kept
+    }
+
+    func actOnWorkspaceClip(_ id: String, keep: Bool) -> Bool {
+        guard isSuggestion(id) else { return false }
+        focusedSuggestion = id
+        return actOnFocusedSuggestion(keep: keep)
+    }
+}
+
+@MainActor struct WorkspaceClipStrip: View {
+    @Bindable var shell: WorkspaceShell
+    let editor: EditorModel
+    @State private var showsOutline = false
+    @State private var showsActions = false
+    @FocusState private var focusedClip: String?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button("Full Take") { shell.choose(.fullTake) }
+                .disabled(shell.selection == .fullTake)
+            Button("Outline", systemImage: "list.bullet.indent") { showsOutline.toggle() }
+                .labelStyle(.iconOnly)
+                .popover(isPresented: $showsOutline) { outline }
+            Button("Clip actions", systemImage: "ellipsis.circle") { showsActions.toggle() }
+                .labelStyle(.iconOnly)
+                .popover(isPresented: $showsActions) { actions }
+            ScrollViewReader { scroll in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(editor.keptClips + editor.suggestedClips, id: \.id) { clip in
+                            card(clip).id(clip.id)
+                        }
+                    }.padding(.vertical, 4)
+                }
+                .scrollIndicators(.hidden)
+                .onChange(of: shell.selection, initial: true) { _, selection in
+                    if case .clip(let id) = selection { scroll.scrollTo(id) }
+                }
+                .onChange(of: editor.focusedSuggestion) { _, id in
+                    if let id { scroll.scrollTo(id); focusedClip = id }
+                }
+            }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(DesignValues.color("bg.window"))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Clips")
+        .onChange(of: editor.showFindClips) { _, shows in
+            if shows, editor.findClipsAnchor == .sidebar { showsActions = true }
+        }
+    }
+
+    private func card(_ clip: ClipRange) -> some View {
+        let selected = editor.activeClip?.id == clip.id
+        let row = ClipRow(shell: shell, editor: editor, clip: clip, suggested: editor.isSuggestion(clip.id), strip: true)
+        return Group {
+            if shell.renaming == clip.id { row }
+            else {
+                Button {
+                    shell.choose(.clip(clip.id))
+                } label: { row }
+                .buttonStyle(.plain)
+                .focused($focusedClip, equals: clip.id)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .onKeyPress(.return) { editor.actOnWorkspaceClip(clip.id, keep: true) ? .handled : .ignored }
+                .onKeyPress(.delete) { editor.actOnWorkspaceClip(clip.id, keep: false) ? .handled : .ignored }
+            }
+        }
+        .frame(width: 212)
+        .padding(.horizontal, 8)
+        .background(selected ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.08), in: .rect(cornerRadius: 6))
+    }
+
+    private var outline: some View {
+        List(selection: Binding(get: { shell.selection }, set: { choice in
+            if let choice { shell.choose(choice, byClick: false) }
+        })) {
+            if let heading = editor.storyRecordingHeading { Text(heading).fontWeight(.semibold) }
+            ForEach(editor.activeClip == nil && editor.hasSeveralRecordings ? [] : shell.outlineEntries) { entry in
+                Group {
+                    if entry.partID != nil {
+                        StoryOutlineRow(shell: shell, editor: editor, entry: entry)
+                            .contextMenu { StoryOutlineMenu(shell: shell, editor: editor, entry: entry) }
+                    } else {
+                        ExplorerOutlineRow(entry: entry, selectedFocused: false)
+                    }
+                }.tag(SidebarItem.outline(entry.id))
+                if editor.hasSeveralRecordings, let part = editor.activeClip?.parts?.first(where: { $0.id == entry.partID }) {
+                    RecordingPartVersions(editor: editor, part: part).selectionDisabled()
+                }
+            }
+            if editor.activeClip != nil {
+                if editor.hasSeveralRecordings { OtherRecordingLines(editor: editor).selectionDisabled() }
+                StoryOutlineAdd(editor: editor).selectionDisabled()
+            } else {
+                if editor.hasSeveralRecordings { RecordingStartOutline(editor: editor).selectionDisabled() }
+                AddRecordingMenu(editor: editor).selectionDisabled()
+            }
+        }
+        .frame(width: 330, height: 300)
+        .accessibilityLabel("Outline")
+    }
+
+    private var actions: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SidebarActions(editor: editor)
+            if editor.showsClipsModeCard { ClipsModeCard(editor: editor) }
+            if editor.claudeModeOn, editor.claudeMode.phase != .idle { ClaudeModeCard(editor: editor) }
+            if editor.showsClipStyleCard { ClipStyleCard(editor: editor) }
+            if let note = editor.fallbackNote, !editor.suggestedClips.isEmpty { FallbackNote(note: note) }
+            if editor.finding { FindingRow(editor: editor) }
+            if editor.clipError == EditorModel.noClipsMatched { NoMatchRow(editor: editor) }
+            if editor.suggestedClips.count > 1, editor.capabilities.ai {
+                MakeTopRow(editor: editor, count: min(3, editor.suggestedClips.count))
+            }
+            if !editor.suggestedClips.isEmpty {
+                Button("Keep All") { editor.keepAll() }.disabled(!editor.capabilities.edit)
+            }
+        }.padding(12).frame(width: 300)
+    }
+}
+
 @MainActor struct ClipRow: View {
     @Bindable var shell: WorkspaceShell
     let editor: EditorModel
@@ -332,6 +405,7 @@ import VoxClipCore
     let suggested: Bool
     var focused = false
     var selectedFocused = false
+    var strip = false
     @State var hovering = false
     @FocusState private var editing: Bool
     @Environment(\.controlActiveState) private var activeState
@@ -365,7 +439,12 @@ import VoxClipCore
                     .columnLayoutEvidence("explorer.clipParts", text: badge)
             }
             if editor.containsAISpeech(clipID: clip.id) { ExplorerVoiceGlyph() }
-            if showsActions, metadata.badge == nil {
+            if strip {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(metadata.length).font(DesignValues.mono(10))
+                    Text(editor.workspaceClipState(clip.id).rawValue).font(.system(size: 10))
+                }.foregroundStyle(.secondary).fixedSize()
+            } else if showsActions, metadata.badge == nil {
                 HStack(spacing: 2) {
                     if editor.showsMakeItPostable(clip.id) {
                         MakeItRowButton(model: editor, clipID: clip.id) { editor.makeItPostable(clip.id) }
@@ -414,9 +493,15 @@ import VoxClipCore
         .onChange(of: editing) { _, editing in if !editing, shell.renaming == clip.id { shell.endRename() } }
         .onHover { hovering = $0 }
         .help(suggested ? reason : exportStatus.label)
-        .contextMenu { ExplorerClipMenu(shell: shell, editor: editor, clip: clip, suggested: suggested) }
+        .contextMenu {
+            ExplorerClipMenu(shell: shell, editor: editor, clip: clip, suggested: suggested)
+            if strip {
+                Divider()
+                Button("Keep Tab Open") { shell.pinExplorerRows([.clip(clip.id)]) }
+            }
+        }
         .accessibilityElement(children: shell.renaming == clip.id ? .contain : .combine)
-        .accessibilityLabel((suggested ? "Suggested clip \(number), \(title), \(SidebarStyle.spokenDuration(duration))" : "Clip \(number), \(title), \(SidebarStyle.spokenDuration(duration))") + (editor.containsAISpeech(clipID: clip.id) ? ", AI modified" : ""))
+        .accessibilityLabel((suggested ? "Suggested clip \(number), \(title), \(SidebarStyle.spokenDuration(duration))" : "Clip \(number), \(title), \(SidebarStyle.spokenDuration(duration))") + (strip ? ", \(editor.workspaceClipState(clip.id).rawValue)" : "") + (editor.containsAISpeech(clipID: clip.id) ? ", AI modified" : ""))
         .accessibilityHint((suggested ? reason : exportStatus.label) + (editor.containsAISpeech(clipID: clip.id) ? ", AI modified" : ""))
         .accessibilityActions {
             if editor.showsMakeItPostable(clip.id) {

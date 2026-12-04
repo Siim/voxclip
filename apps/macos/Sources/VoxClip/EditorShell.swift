@@ -923,7 +923,11 @@ struct EditorShellState: Equatable {
         timelineStack.setFrameSize(NSSize(width: width, height: layout.timelineHeight))
         top = ShellOverlayView(columns.view)
         top.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.columns")
-        topController = ShellViewController(top, children: [columns])
+        let clips = ShellHost.controller(WorkspaceClipStrip(shell: shell, editor: model), app: app)
+        clips.view.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.clipStrip")
+        let upperWorkspace = ShellStackView(fill: "bg.window")
+        upperWorkspace.set(top: [], fill: top, bottom: [(clips.view, 40)])
+        topController = ShellViewController(upperWorkspace, children: [columns, clips])
         topItem = Self.item(topController, holding: 250, collapses: false)
         topItem.minimumThickness = ShellMetrics.topMinimum
         timelineItem = Self.item(timelinePane, thickness: CGFloat(WorkspaceLayout.timelineRange.lowerBound)...CGFloat(WorkspaceLayout.timelineRange.upperBound), holding: 251, collapses: true)
