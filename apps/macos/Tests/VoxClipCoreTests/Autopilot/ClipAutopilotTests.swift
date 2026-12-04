@@ -6,6 +6,23 @@ import Testing
 /// operation mapping and pricing. Shared vectors: shared/fixtures/autopilot/plan-validation-cases.json. No send leaves
 /// the process: every connector here is a stub.
 @Suite struct ClipAutopilotTests {
+    @Test func listenThroughContract() throws {
+        let url = try FixtureLoader.sharedRoot().appendingPathComponent("prompts/clip-listen-through.json")
+        let document = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(document["id"] as? String == "clip-listen-through")
+        #expect(document["promptVersion"] as? Int == 1)
+        #expect(document["schemaName"] as? String == "clip_listen_through")
+        #expect((document["system"] as? String)?.contains("part boundaries") == true)
+        #expect((document["repairInstruction"] as? String)?.contains("one clip") == true)
+        let schema = try #require(document["schema"] as? [String: Any])
+        #expect(schema["required"] as? [String] == ["problems"])
+        let properties = try #require(schema["properties"] as? [String: Any])
+        let problems = try #require(properties["problems"] as? [String: Any])
+        let items = try #require(problems["items"] as? [String: Any])
+        #expect(problems["type"] as? String == "array")
+        #expect(items["required"] as? [String] == ["kind", "reason"])
+    }
+
     static func shared() throws -> SharedResources { SharedResources(root: try FixtureLoader.sharedRoot()) }
 
     static func fixture() throws -> JSONValue {

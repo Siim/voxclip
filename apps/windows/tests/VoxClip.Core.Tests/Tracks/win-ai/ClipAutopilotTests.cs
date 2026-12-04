@@ -21,6 +21,22 @@ namespace VoxClip.Core.Tests.Tracks.WinAi;
 /// plan-v2-cases.json and plan-tone-cases.json. No send leaves the process: every connector is a stub.</summary>
 public sealed class ClipAutopilotTests
 {
+    [Fact]
+    public void ListenThroughContract()
+    {
+        var document = JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "prompts", "clip-listen-through.json")))!;
+        Assert.Equal("clip-listen-through", document["id"]!.GetValue<string>());
+        Assert.Equal(1, document["promptVersion"]!.GetValue<int>());
+        Assert.Equal("clip_listen_through", document["schemaName"]!.GetValue<string>());
+        Assert.Contains("part boundaries", document["system"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.Contains("one clip", document["repairInstruction"]!.GetValue<string>(), StringComparison.Ordinal);
+        var schema = document["schema"]!;
+        Assert.Equal(new[] { "problems" }, schema["required"]!.AsArray().Select(value => value!.GetValue<string>()));
+        var problems = schema["properties"]!["problems"]!;
+        Assert.Equal("array", problems["type"]!.GetValue<string>());
+        Assert.Equal(new[] { "kind", "reason" }, problems["items"]!["required"]!.AsArray().Select(value => value!.GetValue<string>()));
+    }
+
     internal static string Root => FixtureLoader.SharedRoot;
     internal static JsonObject Fixture(string name) => JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "fixtures", "autopilot", name)))!.AsObject();
     private static JsonObject Validation() => Fixture("plan-validation-cases.json");
