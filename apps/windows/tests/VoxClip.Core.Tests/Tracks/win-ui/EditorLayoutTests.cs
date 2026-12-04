@@ -9,6 +9,33 @@ namespace VoxClip.Ui.Tests;
 /// <summary>The editor layout rules of implementation step 7: delta §3.3, §3.5, §3.7 and §5.1.</summary>
 public sealed class EditorLayoutTests
 {
+    [Theory]
+    [InlineData(960, 48, true)]
+    [InlineData(1100, 48, false)]
+    [InlineData(1280, 224, false)]
+    [InlineData(1440, 224, false)]
+    public void ProjectsCollapseBeforePanelTabs(double windowWidth, double projectsWidth, bool panelMenu)
+    {
+        var layout = EditorLayout.WorkspaceLayout(windowWidth);
+        Assert.Equal(panelMenu, layout.PanelMenu);
+        Assert.Equal(projectsWidth, layout.ProjectsWidth);
+        Assert.Equal(projectsWidth == 48, layout.ProjectsRail);
+    }
+
+    [Theory]
+    [InlineData(960, 324)]
+    [InlineData(1280, 404)]
+    [InlineData(1440, 444)]
+    public void ChatAndViewerKeepTheirSpace(double windowWidth, double expectedStageWidth)
+    {
+        var layout = EditorLayout.WorkspaceLayout(windowWidth);
+        var editorWidth = windowWidth - layout.ProjectsWidth;
+        var preferredStageWidth = EditorLayout.RightColumnWidth(windowWidth, 300, 560);
+        var stage = EditorLayout.WorkspaceStageWidth(editorWidth, 420, 12, 300, preferredStageWidth);
+        Assert.Equal(expectedStageWidth, stage);
+        Assert.True(editorWidth - stage - 12 >= 420);
+    }
+
     [Fact]
     public void ChatAndStageShareTheTimeline()
     {

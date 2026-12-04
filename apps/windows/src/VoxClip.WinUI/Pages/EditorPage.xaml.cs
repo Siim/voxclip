@@ -1394,10 +1394,13 @@ public sealed partial class EditorPage : Page
     private void FitViewer(double pageWidth)
     {
         if (owner is null) return;
-        var layout = EditorLayout.ChatLayout(XamlRoot?.Size.Width ?? 1280);
-        SyncChatLayout(layout.Compact);
-        var maximum = Math.Max(RightColumn.MinWidth, pageWidth - ChatColumn.MinWidth - ViewerSplitter.Width);
-        RightColumn.Width = new(Math.Min(StoredRightWidth() ?? DefaultRightWidth(), maximum));
+        var windowWidth = XamlRoot?.Size.Width ?? 1280;
+        SyncChatLayout(EditorLayout.ChatLayout(windowWidth).Compact);
+        rightContent?.SetCompactTabs(EditorLayout.WorkspaceLayout(windowWidth).PanelMenu);
+        if (pageWidth <= 0) return;
+        RightColumn.MinWidth = Math.Min(Token("VcSizeRightColumnMin"), Math.Max(0, pageWidth - ChatColumn.MinWidth - ViewerSplitter.Width));
+        RightColumn.Width = new(EditorLayout.WorkspaceStageWidth(pageWidth, ChatColumn.MinWidth,
+            ViewerSplitter.Width, RightColumn.MinWidth, StoredRightWidth() ?? DefaultRightWidth()));
     }
     /// <summary>Enter collapses the viewer; the splitter's arrow keys step 16 (delta §3.3).</summary>
     private void SplitterKeyDown(object sender, KeyRoutedEventArgs args)

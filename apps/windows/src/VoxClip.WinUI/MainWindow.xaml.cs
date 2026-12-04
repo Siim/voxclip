@@ -121,6 +121,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Closed += WindowClosed;
         Closed += (_, _) => textFocus.Dispose();
         Root.SizeChanged += RootSizeChanged;
+        Nav.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => RefreshProjectsChrome());
         // F6 is the window's, wherever focus is; a page that handles the key first doesn't stop the cycle.
         Root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(RegionKeyDown), true);
         // The editor's accelerators are scoped to its page, so the ones design §11.1 keeps working from the sidebar pane are
@@ -512,7 +513,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (fromHome && !fromPane) current.FocusTranscript();
     }
     private bool FocusInPane() => FocusManager.GetFocusedElement(Root.XamlRoot) is DependencyObject focused
-        && (InputState.DescendsFrom(focused, Nav) || InputState.DescendsFrom(focused, ProjectsDropTarget)) && !InputState.DescendsFrom(focused, ContentLayer);
+        && InputState.DescendsFrom(focused, ExplorerColumn);
     /// <summary>A refused leave keeps the project open and editable. From Home its editor comes back, so the explanation it
     /// shows is seen and heard (design §2).</summary>
     private void ShowRefusedLeave(EditorPage open)
@@ -554,7 +555,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Shell.NoneFound = editor?.FindClips.NoneFound;
         home.ViewModel.HasOpenProject = editor is not null;
         Shell.Update(editor?.ViewModel, ShowingHome, home.ViewModel.RecentProjects, ProjectPath);
-        ProjectsFooter.Visibility = ShowingHome ? Visibility.Collapsed : Visibility.Visible;
+        ProjectsRailCurrent.DataContext = home.ViewModel.RecentProjects.FirstOrDefault(recent => recent.Path.Equals(ProjectPath, StringComparison.OrdinalIgnoreCase));
+        FitProjects(Root.ActualWidth);
         if (Shell.Callout is null || ShowingHome) CalloutTip.IsOpen = false;
         SyncSelection();
         UpdateShellChrome();
@@ -999,13 +1001,16 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void PaneToggleRequested(TitleBar sender, object args) => ToggleExplorer();
     private void RootSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        if (args.NewSize.Width < 1000 && args.PreviousSize.Width >= 1000) Nav.IsPaneOpen = false;
+        if (ShowingHome && args.NewSize.Width < 1000 && args.PreviousSize.Width >= 1000) Nav.IsPaneOpen = false;
+        FitProjects(args.NewSize.Width);
         if (Workspace.ActualHeight > 0) Palette.MaxHeight = Math.Max(120, Workspace.ActualHeight - 32);
     }
     private void SettingsClicked(object sender, RoutedEventArgs args) => App.OpenSettings();
     private void WindowNoticeClosed(InfoBar sender, object args) => RefreshShellStatus();
     private void CommandPaletteClicked(object sender, RoutedEventArgs args) => OpenCommandPalette();
     private void ExplorerClicked(object sender, RoutedEventArgs args) => ToggleExplorer();
+
+    private void ProjectsHomeClicked(object sender, RoutedEventArgs args) => ShowHome(ShellPath.SidebarHome);
 
     private async void ProjectsDropTargetClicked(object sender, RoutedEventArgs args) => await ChooseAsync(false);
     internal void ShowError(Exception exception, string action)

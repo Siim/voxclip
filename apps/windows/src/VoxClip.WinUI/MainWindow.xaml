@@ -278,21 +278,32 @@
         </TitleBar>
         <ContentControl x:Name="WorkspaceGate" Grid.Row="1" IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
         <Grid x:Name="Workspace" Background="{ThemeResource VcBgWindowBrush}">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition x:Name="ProjectsColumn" Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <!-- The clip style card sits above the clip list (design §6.6; MainWindow.ClipStyle.cs). -->
-            <Grid x:Name="ExplorerColumn">
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid x:Name="ExplorerColumn" HorizontalAlignment="Left" Background="{ThemeResource VcBgWindowBrush}">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Button x:Name="ProjectsRailToggle" Content="◧" Width="40" Margin="4,4,0,4" Style="{ThemeResource SubtleButtonStyle}"
+                    Visibility="Collapsed" Click="ExplorerClicked" AutomationProperties.Name="Toggle projects sidebar" ToolTipService.ToolTip="Projects"/>
                 <!-- Claude mode's cards (design §6.7; MainWindow.ClipStyle.cs): who makes the clips, the run, and Export all. -->
-                <ContentControl x:Name="ClaudeModeHost" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
+                <ContentControl x:Name="ClaudeModeHost" Grid.Row="1" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
                     BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
-                <ContentControl x:Name="ClipStyleHost" Grid.Row="1" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
+                <ContentControl x:Name="ClipStyleHost" Grid.Row="2" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
                     BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
-                <controls:ExplorerPane x:Name="Nav" Grid.Row="2" Width="224" ItemsSource="{x:Bind Shell.ProjectRows}" ItemTemplateSelector="{StaticResource SidebarTemplates}"
+                <controls:ExplorerPane x:Name="Nav" Grid.Row="3" Width="224" ItemsSource="{x:Bind Shell.ProjectRows}" ItemTemplateSelector="{StaticResource SidebarTemplates}"
                     SelectionChanged="NavSelectionChanged" ItemClick="NavItemInvoked" AutomationProperties.Name="Projects" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
-                <Grid x:Name="ProjectsFooter" Grid.Row="3" Visibility="Collapsed">
+                <StackPanel x:Name="ProjectsRailShortcuts" Grid.Row="3" Margin="4,0,4,0" Spacing="4" Visibility="Collapsed">
+                    <Button Width="40" Style="{ThemeResource SubtleButtonStyle}" Click="ProjectsHomeClicked" AutomationProperties.Name="Home" ToolTipService.ToolTip="Home">
+                        <SymbolIcon Symbol="Home"/>
+                    </Button>
+                    <controls:MediaThumbnail x:Name="ProjectsRailCurrent" Width="24" Height="18" HorizontalAlignment="Center" CornerRadius="3" Surface="Sidebar"
+                        Media="{Binding Media}" AutomationProperties.Name="{Binding Title}" ToolTipService.ToolTip="{Binding Title}"/>
+                    <Button Width="40" Style="{ThemeResource SubtleButtonStyle}" Click="ProjectsDropTargetClicked" AutomationProperties.Name="Import a video" ToolTipService.ToolTip="Drop or import a video">
+                        <SymbolIcon Symbol="Add"/>
+                    </Button>
+                </StackPanel>
+                <Grid x:Name="ProjectsFooter" Grid.Row="4" Visibility="Collapsed">
                     <Button x:Name="ProjectsDropTarget" AutomationProperties.Name="Drop a video to start a project" Click="ProjectsDropTargetClicked"
-                        Margin="8" Padding="8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center"
-                        Visibility="{Binding Visibility, ElementName=Nav}">
+                        Margin="8" Padding="8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
                         <TextBlock Text="Drop a video to start a project" TextWrapping="Wrap" TextAlignment="Center"/>
                     </Button>
                 </Grid>

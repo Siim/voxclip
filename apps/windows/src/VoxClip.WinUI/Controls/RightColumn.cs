@@ -17,6 +17,13 @@ internal sealed class RightColumn : Grid
     private readonly ScrollViewer? music;
     private readonly RightColumnTabs tabs;
     private readonly SelectorBar selector = new();
+    private readonly ScrollViewer tabScroll;
+    private readonly MenuFlyout compactTabs = new();
+    private readonly DropDownButton panelMenu = new()
+    {
+        Content = "Transcript & panels", Visibility = Visibility.Collapsed,
+        HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new(8, 0, 8, 4),
+    };
     private bool syncingTabs;
     private RewritePanel? rewrite;
     private InlineEditorJob? job;
@@ -78,9 +85,23 @@ internal sealed class RightColumn : Grid
         {
             if (!syncingTabs && selector.SelectedItem?.Tag is string tab) Select(tab);
         };
-        var tabScroll = new ScrollViewer { Content = selector, HorizontalScrollMode = ScrollMode.Enabled,
+        tabScroll = new ScrollViewer { Content = selector, HorizontalScrollMode = ScrollMode.Enabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled };
         SetRow(tabScroll, 1); Children.Add(tabScroll);
+        panelMenu.Flyout = compactTabs;
+        AutomationProperties.SetAutomationId(panelMenu, "Panel.Menu");
+        compactTabs.Opening += (_, _) =>
+        {
+            compactTabs.Items.Clear();
+            foreach (var tab in tabs.Available)
+            {
+                var menuItem = new RadioMenuFlyoutItem { Text = PanelLabel(tab), GroupName = "StagePanels", IsChecked = tab == tabs.Selected };
+                AutomationProperties.SetAutomationId(menuItem, "Panel." + tab);
+                menuItem.Click += (_, _) => Select(tab);
+                compactTabs.Items.Add(menuItem);
+            }
+        };
+        SetRow(panelMenu, 1); Children.Add(panelMenu);
         Attach(transcript); Attach(captions); Attach(director); Attach(voice);
         if (music is not null) Attach(music);
         SetRow(surface, 2); SetRow(fade, 2);
@@ -122,6 +143,15 @@ internal sealed class RightColumn : Grid
     }
 
     private bool CloseJob() => job is null || job.RequestClose();
+    internal void SetCompactTabs(bool compact)
+    {
+        var visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+        if (panelMenu.Visibility == visibility) return;
+        if (!compact) compactTabs.Hide();
+        panelMenu.Visibility = visibility;
+        tabScroll.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     internal void ShowCaptions() => Select(RightColumnTabs.Captions);
     internal void ShowMusic() => Select(RightColumnTabs.Music);
     internal bool ShowPicture() => captions.Editor.Picture.IsAvailable && Select("Picture");

@@ -78,6 +78,36 @@ public sealed partial class MainWindow
         }
     }
 
+    private bool projectsRail;
+    private bool restoreProjectsPane;
+
+    private void FitProjects(double windowWidth)
+    {
+        var layout = EditorLayout.WorkspaceLayout(windowWidth);
+        var useRail = !ShowingHome && windowWidth > 0 && layout.ProjectsRail;
+        if (projectsRail != useRail)
+        {
+            projectsRail = useRail;
+            if (useRail)
+            {
+                restoreProjectsPane = Nav.IsPaneOpen;
+                Nav.IsPaneOpen = false;
+            }
+            else Nav.IsPaneOpen = restoreProjectsPane && (!ShowingHome || windowWidth >= 1000);
+            ProjectsColumn.Width = useRail ? new(layout.ProjectsWidth) : GridLength.Auto;
+            Grid.SetColumnSpan(ExplorerColumn, useRail ? 2 : 1);
+            Canvas.SetZIndex(ExplorerColumn, useRail ? 1 : 0);
+        }
+        RefreshProjectsChrome();
+    }
+
+    private void RefreshProjectsChrome()
+    {
+        ProjectsRailToggle.Visibility = projectsRail ? Visibility.Visible : Visibility.Collapsed;
+        ProjectsRailShortcuts.Visibility = projectsRail && !Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        ProjectsFooter.Visibility = !ShowingHome && Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void ToggleExplorer()
     {
         var restore = FocusInPane();
