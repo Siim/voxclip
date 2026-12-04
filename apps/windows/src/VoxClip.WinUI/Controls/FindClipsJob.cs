@@ -26,7 +26,7 @@ internal sealed class FindClipsJob
     private readonly TextBlock connector = Ui.Text("");
     private readonly HyperlinkButton change = new() { Content = "Change…", Padding = new(6, 0, 6, 0), Height = 32 };
     private bool compareVersions;
-    private readonly TextBox instructions = new() { Header = "Anything specific? (optional)", MaxLength = 500, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBox instructions = new() { Header = "Anything specific? (optional)", TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock footnote = Ui.Text("", "HelperText");
     private readonly TextBlock problem = Ui.Text("", "HelperText");
     private readonly Button find = new() { Content = "Find clips", HorizontalAlignment = HorizontalAlignment.Right };
@@ -54,7 +54,15 @@ internal sealed class FindClipsJob
         AutomationProperties.SetName(change, "Change connector");
         AutomationProperties.SetName(busy, "AI request in progress");
         change.Click += (_, _) => { host?.RequestClose(); App.OpenSettings("Providers & Keys"); };
-        instructions.TextChanged += (_, _) => InputsChanged();
+        instructions.TextChanged += (_, _) =>
+        {
+            if (instructions.Text.Length > EditorViewModel.FindClipsNoteLimit)
+            {
+                instructions.Text = EditorViewModel.NormalizeFindClipsNote(instructions.Text);
+                return;
+            }
+            InputsChanged();
+        };
         instructions.KeyDown += (_, args) =>
         {
             if (host?.OwnsComposition == true || args.Handled || args.KeyStatus.WasKeyDown) return;
@@ -318,7 +326,7 @@ internal sealed class FindClipsJob
         var chosenModel = App.Services.Get("llm.model." + chosen.WireId, chosen.DefaultModel);
         var address = App.Services.Get("llm.baseUrl." + chosen.WireId, "");
         var selectedPreset = storyCount is null && compareVersions ? ClipPreset.BestTakes : ClipPreset.Best;
-        var instruction = storyCount is null ? instructions.Text.Trim() : null;
+        var instruction = storyCount is null ? EditorViewModel.NormalizeFindClipsNote(instructions.Text) : null;
         LlmConnector? requestConnector = null;
         CliSignIn? requestSignIn = null;
         bool Current() => !retired && !model.IsLeaving && !model.IsReadOnly && ReferenceEquals(captured, model.Project) &&

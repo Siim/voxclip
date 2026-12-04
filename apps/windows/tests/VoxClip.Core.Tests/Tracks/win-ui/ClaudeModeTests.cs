@@ -861,8 +861,10 @@ public sealed class ClaudeModeTests
         Assert.True(JsonNode.DeepEquals(verdict, roundTrip!["edits"]!["clips"]!.AsArray().Last()!["listenThrough"]));
     }
 
-    [Fact]
-    public async Task ManualFindSendsTheNoteWithTheMomentRequest()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManualFindSendsTheTrimmedAndCappedNoteWithTheMomentRequest(bool pasteLongNote)
     {
         var (editor, _, _) = Video();
         var transcript = editor.Project.Transcript;
@@ -870,8 +872,10 @@ public sealed class ClaudeModeTests
         var connector = new ScriptedConnector([JsonNode.Parse("{\"clips\":[]}")]);
         var catalog = LlmCatalog.Load(Root);
         var service = new ClipAutopilotService(new LlmRunner(new WindowedFindConnector(), catalog, new Redactor()), catalog, Root);
-        await service.PickMomentsAsync(editor.MakeStoryRequest(transcript, "hooks only"), connector, "synthetic", TestContext.Current.CancellationToken);
-        Assert.Contains("hooks only", Assert.Single(connector.Requests).Instruction, StringComparison.Ordinal);
+        var expected = pasteLongNote ? "hooks only " + new string('a', 489) : "hooks only";
+        var pasted = pasteLongNote ? " \t" + expected + "suffix " : expected;
+        await service.PickMomentsAsync(editor.MakeStoryRequest(transcript, pasted), connector, "synthetic", TestContext.Current.CancellationToken);
+        Assert.EndsWith($"The creator adds: {expected}", Assert.Single(connector.Requests).Instruction, StringComparison.Ordinal);
     }
 
     private sealed class WindowedFindConnector : ILlmConnector, IKeyProvider

@@ -368,10 +368,20 @@ public sealed partial class EditorViewModel
         return LaunchPostableSeries(moments, budget, clock, storyFirst: false);
     }
 
+    internal const int FindClipsNoteLimit = 500;
+
+    internal static string NormalizeFindClipsNote(string note)
+    {
+        var trimmed = EditingAlgorithms.JsTrim(note);
+        if (trimmed.Length <= FindClipsNoteLimit) return trimmed;
+        var length = char.IsHighSurrogate(trimmed[FindClipsNoteLimit - 1]) ? FindClipsNoteLimit - 1 : FindClipsNoteLimit;
+        return trimmed[..length];
+    }
+
     internal ClipAutopilotRequest MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript transcript, string? findNote = null) =>
         new(transcript, EditsForStoryTranscript(transcript), new ClipAutopilotMode.Series(null))
         {
-            CaptionPreference = MakeItStyle.CaptionPreference, Note = findNote ?? MakeItNoteText(), Tone = MakeItPlannerTone(),
+            CaptionPreference = MakeItStyle.CaptionPreference, Note = findNote is null ? MakeItNoteText() : NormalizeFindClipsNote(findNote), Tone = MakeItPlannerTone(),
             FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments
         };
 

@@ -434,9 +434,15 @@ private final class ClaudeCalls: Sendable {
         try await checkStoryFirst(automatic: false, rateLimited: false, manualNote: "hooks only")
     }
 
+    @Test func manualFindTrimsBeforeLimitingTheNote() async throws {
+        let expected = "hooks only " + String(repeating: "a", count: 489)
+        let pasted = " \t" + expected + "suffix "
+        try await checkStoryFirst(automatic: false, rateLimited: false, manualNote: pasted, expectedNote: expected)
+    }
+
     private func checkStoryFirst(automatic: Bool, rateLimited: Bool, retrySelection: Bool = false, longTake: Bool = false,
                                  olderSuggestion: Bool = false, includeFragment: Bool = false,
-                                 draftChange: Bool? = nil, manualNote: String? = nil) async throws {
+                                 draftChange: Bool? = nil, manualNote: String? = nil, expectedNote: String? = nil) async throws {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())
         app.loadCatalogue()
@@ -508,7 +514,8 @@ private final class ClaudeCalls: Sendable {
             await editor.findTask?.value
             let request = try #require(await stub.requests.first)
             #expect(request.feature == .clipAutopilot)
-            #expect(request.instruction.contains("The creator adds: \(manualNote)"))
+            let note = expectedNote ?? manualNote
+            #expect(request.instruction.hasSuffix("The creator adds: \(note)"))
             #expect(editor.project.ai.results.first { $0.id == "old-hooks" }?.preset == .hooks)
             #expect(editor.project.ai.results.last?.clips.first?.parts?.count == StoryDropConnector.story.count)
             return
