@@ -26,6 +26,7 @@ struct ProjectGroup: Identifiable, Equatable {
 
 struct ProjectGroups: Equatable {
     static let key = "ui.projectGroups"
+    static let importsKey = "ui.projectImports"
     private(set) var entries: [ProjectGroup] = []
 
     init(_ value: JSONValue?) {
@@ -158,6 +159,32 @@ struct ProjectGroups: Equatable {
         return calendar.dateInterval(of: .day, for: now)?.end ?? now.addingTimeInterval(60)
     }
 
+    static func readImports(_ value: JSONValue?) -> [Imported] {
+        guard case let .array(records) = value else { return [] }
+        return records.compactMap { record in
+            guard case let .object(fields) = record, case let .object(reference) = fields["reference"],
+                  case let .string(id) = reference["id"], case let .string(path) = reference["path"],
+                  case let .number(created) = fields["created"], created.isFinite,
+                  case let .string(folder) = fields["folder"] else { return nil }
+            return Imported(reference: .init(id: id, path: path), created: Date(timeIntervalSince1970: created), folder: folder)
+        }
+    }
+
+    static func encodeImports(_ imports: [Imported]) -> JSONValue {
+        .array(imports.map { item in
+            .object(["reference": .object(["id": .string(item.reference.id), "path": item.reference.path.map(JSONValue.string) ?? .null]),
+                     "created": .number(item.created.timeIntervalSince1970), "folder": item.folder.map(JSONValue.string) ?? .null])
+        })
+    }
+
+    static func automaticProjects(imports: [Imported], recent: [Imported]) -> [Imported] {
+        var known = Set(imports.map(\.reference.id))
+        return imports + recent.compactMap { project in
+            guard known.insert(project.reference.id).inserted else { return nil }
+            return Imported(reference: project.reference, created: project.created, folder: nil)
+        }
+    }
+
     static func automatic(_ projects: [Imported], now: Date = .now, timeZone: TimeZone = .current) -> [ProjectGroup] {
         var calendar = Calendar(identifier: .iso8601)
         calendar.timeZone = timeZone
@@ -188,6 +215,23 @@ extension AppModel {
     var projectGroups: ProjectGroups {
         get { ProjectGroups(settings.values[ProjectGroups.key]) }
         set { set(ProjectGroups.key, newValue.value) }
+    }
+
+    var projectImports: [ProjectGroups.Imported] { ProjectGroups.readImports(settings.values[ProjectGroups.importsKey]) }
+
+    func recordProjectImport(_ project: Project, at url: URL, folder: URL) {
+        let entry = ProjectGroups.Imported(reference: .init(id: project.id, path: url.standardizedFileURL.path),
+                                           created: project.createdAt, folder: folder.standardizedFileURL.path)
+        set(ProjectGroups.importsKey, ProjectGroups.encodeImports(projectImports.filter { $0.reference.id != project.id } + [entry]))
+    }
+
+    func updateProjectImportPath(id: String, to url: URL) {
+        var imports = projectImports
+        let path = url.standardizedFileURL.path
+        guard let index = imports.firstIndex(where: { $0.reference.id == id }), imports[index].reference.path != path else { return }
+        let entry = imports[index]
+        imports[index] = .init(reference: .init(id: id, path: path), created: entry.created, folder: entry.folder)
+        set(ProjectGroups.importsKey, ProjectGroups.encodeImports(imports))
     }
 }
 

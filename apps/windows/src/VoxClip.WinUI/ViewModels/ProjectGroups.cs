@@ -11,6 +11,7 @@ internal sealed record ImportedProject(ProjectGroupReference Reference, DateTime
 internal sealed class ProjectGroups
 {
     public const string Key = "ui.projectGroups";
+    public const string ImportsKey = "ui.projectImports";
     private static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
     private readonly List<ProjectGroup> entries;
 
@@ -36,6 +37,30 @@ internal sealed class ProjectGroups
     }
 
     public JsonElement Encode() => JsonSerializer.SerializeToElement(entries, Json);
+
+    private sealed record StoredImport(ProjectGroupReference Reference, double Created, string Folder);
+
+    public static List<ImportedProject> ReadImports(AppSettings settings)
+    {
+        if (!settings.Values.TryGetValue(ImportsKey, out var value)) return [];
+        try
+        {
+            var stored = value.Deserialize<List<StoredImport>>(Json) ?? [];
+            return stored.Where(item => item is { Reference: { Id: not null, Path: not null }, Folder: not null }
+                    && item.Created is >= -62135596800 and < 253402300800)
+                .Select(item => new ImportedProject(item.Reference, DateTimeOffset.UnixEpoch.AddSeconds(item.Created), item.Folder)).ToList();
+        }
+        catch (JsonException) { return []; }
+    }
+
+    public static JsonElement EncodeImports(IEnumerable<ImportedProject> imports) => JsonSerializer.SerializeToElement(
+        imports.Select(item => new StoredImport(item.Reference, (item.Created - DateTimeOffset.UnixEpoch).TotalSeconds, item.Folder!)), Json);
+
+    public static IEnumerable<ImportedProject> AutomaticProjects(IReadOnlyList<ImportedProject> imports, IEnumerable<ImportedProject> recent)
+    {
+        var known = imports.Select(item => item.Reference.Id).ToHashSet(StringComparer.Ordinal);
+        return imports.Concat(recent.Where(item => known.Add(item.Reference.Id)).Select(item => item with { Folder = null })).ToArray();
+    }
 
     public string? ValidName(string input, string? excluding = null)
     {

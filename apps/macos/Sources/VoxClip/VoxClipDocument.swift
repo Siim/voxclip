@@ -36,6 +36,7 @@ extension UTType {
     }
     private let state: Mutex<State>
     @MainActor var importClock: ClaudeModeClock?
+    @MainActor var projectImportFolder: URL?
     @MainActor private var retainedVoiceLabFiles: Set<String> = []
     @MainActor private var voiceLabActivity: VoiceLabAssetActivity?
     @MainActor private var voiceLabActivityReady = false

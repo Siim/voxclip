@@ -19,6 +19,22 @@ namespace VoxClip.Ui.Tests;
 public sealed class ShellViewModelTests
 {
     [Fact]
+    public void ImportSectionsSurviveRecentEvictionAndSettingsRoundTrip()
+    {
+        var day = DateTimeOffset.FromUnixTimeSeconds(1780000000);
+        var imports = Enumerable.Range(1, 25).Select(number => new ImportedProject(
+            new($"card-{number}", $"/saved/{number}.voxclip"), day, "/card/Product tips")).ToArray();
+        var unrelated = new ImportedProject(new("unrelated", "/other/new.voxclip"), day, "/other");
+        var legacy = new AppSettings("voxclip-settings/1");
+        Assert.Empty(ProjectGroups.ReadImports(legacy));
+        var restored = ProjectGroups.ReadImports(legacy.With(ProjectGroups.ImportsKey, ProjectGroups.EncodeImports(imports)));
+        Assert.Equal(imports, restored);
+        var sections = ProjectGroups.Automatic(ProjectGroups.AutomaticProjects(restored, [unrelated]), day, TimeZoneInfo.Utc);
+        Assert.Equal(25, Assert.Single(sections.Skip(1)).Projects.Count);
+        Assert.Equal(26, sections[0].Projects.Count);
+    }
+
+    [Fact]
     public void ProjectGroupsAdvanceAtLocalMondayMidnightAndRezone()
     {
         var sunday = new DateTimeOffset(2026, 3, 8, 23, 59, 55, TimeSpan.Zero);

@@ -402,6 +402,7 @@ private extension URL {
                 let url = local.deletingPathExtension().appendingPathExtension("voxclip")
                 _ = try await saveFirstSnapshot(project, to: url)
                 recording.url = url
+                app.recordProjectImport(project, at: url, folder: folder ?? file.url.deletingLastPathComponent())
                 app.noteRecent(url)
                 copied += 1; recording.status = "Copied"; recording.detail = "Saved on this Mac"
                 document.fileURL = url
@@ -583,6 +584,7 @@ private extension URL {
             receipt.didSave(try await saveFirstSnapshot(project, to: url))
             if !receipt.sources.isEmpty { importedFiles[url.cardFileKey]?.retakes = receipt }
             combinedURL = url
+            app.recordProjectImport(project, at: url, folder: folder ?? destination)
             app.noteRecent(url)
             let editor = try await openCombined(project, at: url, app: app, receipt: receipt)
             combinedEditor = editor

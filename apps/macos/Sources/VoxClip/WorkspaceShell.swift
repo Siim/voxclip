@@ -273,6 +273,12 @@ enum SidebarItem: Hashable {
         guard changed === document else { return }
         if let url = changed.fileURL {
             editGroups { $0.updatePath(for: changed.project.id, to: url.standardizedFileURL.path) }
+            if let folder = changed.projectImportFolder {
+                app.recordProjectImport(changed.project, at: url, folder: folder)
+                changed.projectImportFolder = nil
+            } else {
+                app.updateProjectImportPath(id: changed.project.id, to: url)
+            }
         }
         (windowController as? MainWindowController)?.restorationDidChange()
     }
@@ -362,6 +368,7 @@ enum SidebarItem: Hashable {
             do {
                 let imported = try await importedDocument(url, app: app, clock: clock)
                 try Task.checkCancellation()
+                imported.projectImportFolder = url.deletingLastPathComponent()
                 NSDocumentController.shared.addDocument(imported)
                 let opened: @MainActor () async -> Void = { [weak self] in
                     guard let self else { return }
@@ -410,8 +417,12 @@ enum SidebarItem: Hashable {
             let (opened, alreadyOpen) = try await openDocumentForSwitch(at: url)
             guard let next = opened as? VoxClipDocument else { return false }
             let refused: @MainActor () -> Void = { if !alreadyOpen { next.close() } }
-            if await replaceProject(with: next, attached: { [weak self] in self?.app.noteRecent(url) }, refused: refused) {
-                app.noteRecent(url); return true
+            let rememberLocation: @MainActor () async -> Void = { [weak self] in
+                self?.app.noteRecent(url)
+                self?.app.updateProjectImportPath(id: next.project.id, to: url)
+            }
+            if await replaceProject(with: next, attached: rememberLocation, refused: refused) {
+                await rememberLocation(); return true
             }
             if !holdsForPaidWork(next) { refused() }
             return false

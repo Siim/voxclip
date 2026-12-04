@@ -352,9 +352,11 @@ How it is built:
 
 On Mac, the Clips, Outline and Suggested navigation described here is available from the clip strip, its Outline and Clip actions buttons, and clip context menus. The Projects sidebar is for project navigation and import.
 
-**Project groups (Mac and Windows).** This week uses the project creation date (Monday to Sunday, local time). Import sections use the source's parent folder and the project's local creation day. Neither automatic section needs setup. Manual groups use an ordered list under `ui.projectGroups` in local app settings, with project IDs and paths; they don't change portable project files. Older settings can omit the list. Create, rename, move or delete a group inline. Use a project row's context menu to add or remove it, drag a project onto a group heading to add it, or drag a member onto **Drop here to remove from group**. Deleting a group leaves its projects and Recent unchanged.
+**Project groups (Mac and Windows).** This week uses the project creation date (Monday to Sunday, local time). Import sections use the import's source folder and the project's local creation day. Neither automatic section needs setup. Manual groups use an ordered list under `ui.projectGroups` in local app settings, with project IDs and paths; they don't change portable project files. Older settings can omit the list. Create, rename, move or delete a group inline. Use a project row's context menu to add or remove it, drag a project onto a group heading to add it, or drag a member onto **Drop here to remove from group**. Deleting a group leaves its projects and Recent unchanged.
 
 Groups follow a moved project by ID when its new path is known and save that path in settings. A missing file cannot be opened; its group membership can still be removed. Automatic sections refresh at local midnight, when the time zone changes, and when the window becomes active again.
+
+New imports remember their source folder and project location under `ui.projectImports` in local settings, even after they leave Recent. A folder import keeps the selected folder name when its footage is copied elsewhere. Older settings can omit these records.
 
 After import, a configured connector may suggest a group once the first words are available. The request sends only the title and up to 24 opening words. It uses the listen-through billing guard, so unknown billing and metered connectors don't send a suggestion. The **Add to …** chip creates or reuses the named group only on click; without a connector or a suggestion there is no chip.
 

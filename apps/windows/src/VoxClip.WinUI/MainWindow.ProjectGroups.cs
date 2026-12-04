@@ -131,6 +131,42 @@ public sealed partial class MainWindow
         catch (Exception exception) { ShowError(exception, "Project groups"); }
     }
 
+    private async Task ChangeProjectImportsAsync(Func<List<ImportedProject>, bool> change, CancellationToken ct)
+    {
+        await projectGroupWrites.WaitAsync(ct);
+        try
+        {
+            var imports = ProjectGroups.ReadImports(App.Services.Settings);
+            if (change(imports)) await App.Services.SetAsync(ProjectGroups.ImportsKey, ProjectGroups.EncodeImports(imports), ct);
+        }
+        finally { projectGroupWrites.Release(); }
+        SyncProjectGroups();
+    }
+
+    private Task RecordProjectImportAsync(Project project, string path, string folder, CancellationToken ct) =>
+        ChangeProjectImportsAsync(imports =>
+        {
+            imports.RemoveAll(item => item.Reference.Id == project.Id);
+            imports.Add(new(new(project.Id, path), project.CreatedAt, folder));
+            return true;
+        }, ct);
+
+    private Task UpdateProjectImportPathAsync(string projectId, string path, CancellationToken ct) =>
+        ChangeProjectImportsAsync(imports =>
+        {
+            var index = imports.FindIndex(item => item.Reference.Id == projectId);
+            if (index < 0 || imports[index].Reference.Path == path) return false;
+            imports[index] = imports[index] with { Reference = imports[index].Reference with { Path = path } };
+            return true;
+        }, ct);
+
+    private async void MoveProjectImport(string projectId, string path)
+    {
+        try { await UpdateProjectImportPathAsync(projectId, path, lifetime.Token); }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+        catch (Exception exception) { ShowError(exception, "Project groups"); }
+    }
+
     private void SyncProjectGroups()
     {
         var recent = home.ViewModel.RecentProjects;
@@ -146,7 +182,8 @@ public sealed partial class MainWindow
         var imported = recent.Select(item => item.Import).OfType<ImportedProject>()
             .Where(item => current is null || !ProjectGroups.Matches(item.Reference, current.Reference)).ToList();
         if (current is not null) imported.Add(current);
-        var automatic = ProjectGroups.Automatic(imported, DateTimeOffset.Now, TimeZoneInfo.Local);
+        var imports = ProjectGroups.ReadImports(App.Services.Settings);
+        var automatic = ProjectGroups.Automatic(ProjectGroups.AutomaticProjects(imports, imported), DateTimeOffset.Now, TimeZoneInfo.Local);
         var groups = ProjectGroups.Read(App.Services.Settings);
         var known = GroupProjectLocations();
         var repair = groups.RepairPaths(known, File.Exists);

@@ -430,6 +430,9 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             {
                 try
                 {
+                    if (newImport && Path.GetDirectoryName(project.Media.Source.AbsolutePath) is { } sourceFolder)
+                        await RecordProjectImportAsync(project, fullPath, sourceFolder, lifetime.Token);
+                    else await UpdateProjectImportPathAsync(project.Id, fullPath, lifetime.Token);
                     await App.Services.RememberAsync(fullPath, lifetime.Token);
                     home.RefreshRecents();
                 }
@@ -470,7 +473,10 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     {
         ProjectPath = path;
         if (editor is { IsDemo: false } current)
+        {
             ChangeProjectGroups(groups => groups.UpdatePath(current.ViewModel.Project.Id, path));
+            MoveProjectImport(current.ViewModel.Project.Id, path);
+        }
     }
     internal async Task LocateProjectAsync(string path)
     {

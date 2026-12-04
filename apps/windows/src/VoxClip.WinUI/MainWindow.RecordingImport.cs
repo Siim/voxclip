@@ -125,7 +125,7 @@ public sealed partial class MainWindow
             if (choiceResult == FolderImportChoice.Cancel || !home.IsLoaded || lifetime.IsCancellationRequested) return;
             var destination = choiceResult == FolderImportChoice.Copy
                 ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyVideos), "VoxClip", "Received") : null;
-            await ImportSelectedRecordingsAsync(selected, destination);
+            await ImportSelectedRecordingsAsync(selected, destination, folder);
 
             void UpdateSelection() => copy.IsEnabled = open.IsEnabled = rows.Any(row => row.Choice.IsChecked == true);
             void Complete(FolderImportChoice choice)
@@ -175,7 +175,7 @@ public sealed partial class MainWindow
         }
     }
 
-    private async Task ImportSelectedRecordingsAsync(IEnumerable<FolderRecording> selected, string? destination)
+    private async Task ImportSelectedRecordingsAsync(IEnumerable<FolderRecording> selected, string? destination, string folder)
     {
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
         var ct = cancellation.Token;
@@ -208,6 +208,7 @@ public sealed partial class MainWindow
                     var saved = await RecordingImportRow.SaveNewAsync(project, prepared.Transcript, recording.Preview, target,
                         App.Services.Data.Autosave, App.Services.Projects, ct);
                     folderImports[saved.Path] = saved;
+                    await RecordProjectImportAsync(project, saved.Path, folder, ct);
                     await App.Services.RememberAsync(saved.Path, ct);
                     first ??= saved.Path;
                 }

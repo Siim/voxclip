@@ -46,7 +46,7 @@ struct ProjectGroupDrag: Codable, Transferable {
         let current = shell.currentGroupedProject
         let recent = shell.app.recent.compactMap { shell.app.recentProjects.items[$0]?.importedProject }
         let projects = current.map { selected in [selected] + recent.filter { !ProjectGroups.matches(selected.reference, $0.reference) } } ?? recent
-        return ProjectGroups.automatic(projects, now: calendarRefresh)
+        return ProjectGroups.automatic(ProjectGroups.automaticProjects(imports: shell.app.projectImports, recent: projects), now: calendarRefresh)
     }
 
     var body: some View {
@@ -156,8 +156,13 @@ struct ProjectGroupDrag: Codable, Transferable {
                         case .available(let path):
                             let url = URL(fileURLWithPath: path)
                             let recents = shell.app.recentProjects
-                            RecentRow(url: url, item: recents.items[url], sources: recents.sources(url, row: true), status: recents.status(url),
-                                      shell: shell, emphasized: false, groupDrag: drag)
+                            if manual || recents.items[url] != nil || shell.app.recent.contains(url) {
+                                RecentRow(url: url, item: recents.items[url], sources: recents.sources(url, row: true), status: recents.status(url),
+                                          shell: shell, emphasized: false, groupDrag: drag)
+                            } else {
+                                Button(url.deletingPathExtension().lastPathComponent) { Task { await shell.openRecent(url) } }
+                                    .buttonStyle(.plain).draggable(drag)
+                            }
                         case .missing:
                             HStack {
                                 let title = project.path.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? "Project"

@@ -8,6 +8,23 @@ import Testing
 /// that keeps its saves in memory.
 @Suite("v2 shell layout", .offlineFixtures)
 @MainActor struct WorkspaceLayoutTests {
+    @Test func importSectionsSurviveRecentEvictionAndSettingsRoundTrip() {
+        let day = Date(timeIntervalSince1970: 1_780_000_000)
+        let imports = (1...25).map { number in
+            ProjectGroups.Imported(reference: .init(id: "card-\(number)", path: "/saved/\(number).voxclip"),
+                                   created: day, folder: "/card/Product tips")
+        }
+        let other = ProjectGroups.Imported(reference: .init(id: "unrelated", path: "/other/new.voxclip"), created: day, folder: "/other")
+        let restored = ProjectGroups.readImports(ProjectGroups.encodeImports(imports))
+        #expect(ProjectGroups.readImports(nil).isEmpty)
+        #expect(restored == imports)
+        let candidates = ProjectGroups.automaticProjects(imports: restored, recent: [other])
+        let sections = ProjectGroups.automatic(candidates, now: day)
+        #expect(sections.dropFirst().count == 1)
+        #expect(sections.dropFirst().first?.projects.count == 25)
+        #expect(sections.first?.projects.count == 26)
+    }
+
     @Test func projectGroupsAdvanceAtLocalMondayMidnightAndRezone() throws {
         let formatter = ISO8601DateFormatter()
         let sunday = try #require(formatter.date(from: "2026-03-08T23:59:55Z"))
