@@ -1475,10 +1475,18 @@
     "clipListenThroughVerdict": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["holdsTogether"],
+      "required": [
+        "holdsTogether"
+      ],
       "properties": {
-        "holdsTogether": { "type": "boolean" },
-        "reason": { "type": "string", "minLength": 1, "maxLength": 486 }
+        "holdsTogether": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 486
+        }
       }
     },
     "clipRange": {
