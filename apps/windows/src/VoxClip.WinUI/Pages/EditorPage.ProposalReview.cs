@@ -68,7 +68,7 @@ public sealed partial class EditorPage
     {
         if (agentChat is not { } chat || media is null) return;
         var request = ++reviewRequest;
-        await chat.PlayClipAsync(id, clip => SelectScope(clip),
+        await chat.PlayClipAsync(id, () => SetViewerVisible(true), clip => SelectScope(clip),
             () => ReviewPreviewIsLoaded() ? Task.CompletedTask : UpdatePreviewAsync(),
             () => request == reviewRequest && ReviewPreviewIsLoaded(),
             play => SourceTransportAsync(async token =>

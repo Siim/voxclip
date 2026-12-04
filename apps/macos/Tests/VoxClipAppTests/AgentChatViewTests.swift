@@ -654,6 +654,28 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(editor.agentPreviewMode == .proposed)
     }
 
+    @Test func playingClipCardRevealsViewerHiddenBesideTranscript() async throws {
+        let seed = try open(ScriptedConnector(replies: [reply([proposal("Lantern story", word: 14)])]), syntheticWords: true)
+        defer { seed.close() }
+        let shell = WorkspaceShell(app: seed.app)
+        shell.windowWidth = 1440
+        await shell.attachForTesting(seed.document, selection: .fullTake, preview: DemoPreviewEngine())
+        let editor = try #require(shell.editor)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make a lantern clip")
+        let turn = try #require(chat.turns.last)
+        let card = try #require(chat.clipCards(for: turn).first)
+        if !shell.viewerShown { shell.toggleViewer() }
+        shell.toggleViewerPane()
+        try #require(shell.viewerShown && !shell.viewerPaneShown)
+
+        chat.playClip(card, in: shell)
+
+        #expect(shell.viewerPaneShown)
+        #expect(await TestDeadline.until { editor.preview.isPlaying })
+    }
+
     @Test func findClipsRecordsAContinuousClipWithoutSendingChat() throws {
         let editor = try open(syntheticWords: true)
         defer { editor.close() }

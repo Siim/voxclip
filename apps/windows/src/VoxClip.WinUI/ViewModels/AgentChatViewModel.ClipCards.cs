@@ -81,12 +81,13 @@ internal sealed partial class AgentChatViewModel
         if (LiveClipCard(id) is { PlayReason: null }) ClipPlayRequested?.Invoke(id);
     }
 
-    internal async Task PlayClipAsync(string id, Action<string> selectScope, Func<Task> loadPreview, Func<bool> isCurrent,
+    internal async Task PlayClipAsync(string id, Action revealViewer, Action<string> selectScope, Func<Task> loadPreview, Func<bool> isCurrent,
         Func<Func<IPreviewEngine, CancellationToken, Task>, Task> transport)
     {
         if (ComparingBefore) SetBefore(false);
         if (id != project().Edits.ActiveClipId) selectScope(id);
         if (id != project().Edits.ActiveClipId || PlaybackReason() is not null) return;
+        revealViewer();
         var proposed = project();
         bool StillProposed() => isCurrent() && !ComparingBefore && ReferenceEquals(proposed, project()) && PlaybackReason() is null;
         await loadPreview();

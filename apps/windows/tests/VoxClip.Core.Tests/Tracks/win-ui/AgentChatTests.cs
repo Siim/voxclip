@@ -1163,11 +1163,18 @@ public sealed class AgentChatTests
         }
         await LoadPreview();
         Assert.NotEqual(proposed.Duration, loaded!.Duration);
-        await chat.PlayClipAsync(card.Id, id => editor.SetScope(id), LoadPreview, () => true, play => play(preview, token));
+        await chat.PlayClipAsync(card.Id, () => { }, id => editor.SetScope(id), LoadPreview, () => true, play => play(preview, token));
         Assert.True(preview.Position.IsPlaying);
         Assert.Equal(proposed.Duration, loaded!.Duration);
         Assert.InRange(preview.Position.SourceTime, proposed.SourceTime(0), proposed.SourceTime(0) + 0.25);
         Assert.False(chat.ComparingBefore);
+        await preview.PauseAsync(token);
+        var viewerVisible = false;
+        await chat.PlayClipAsync(card.Id, () => viewerVisible = true, id => editor.SetScope(id), LoadPreview, () => true, play =>
+        {
+            Assert.True(viewerVisible, "The viewer must be revealed before playback.");
+            return play(preview, token);
+        });
         var verdicts = new (ClipListenThroughVerdict Verdict, string Line)[]
         {
             (new(true, null), "Holds together ✓"),

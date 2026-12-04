@@ -71,9 +71,13 @@ extension AgentChatViewModel {
         focusComposer(includeSelection: false)
     }
 
-    func playClip(_ card: AgentChatClipCard) {
+    func playClip(_ card: AgentChatClipCard, in shell: WorkspaceShell? = nil) {
         guard card.playReason == nil, editor.playbackRecordingHold == nil,
               editor.project.edits.clips.contains(where: { $0.id == card.id }) else { return }
+        if let shell {
+            if !shell.viewerPaneShown { shell.toggleViewerPane() }
+            shell.choose(.clip(card.id), byClick: false)
+        }
         editor.playProposedClip(card.id)
     }
 }
@@ -102,9 +106,7 @@ extension AgentChatViewModel {
                 ChatAction(title: "Undo", reason: card.undoReason == card.actionReason ? nil : card.undoReason) { chat.undoClip(card) }
                     .disabled(card.actionReason != nil)
                 ChatAction(title: "▶ Play", reason: card.playReason == card.actionReason ? nil : card.playReason) {
-                    if !shell.viewerShown { shell.toggleViewer() }
-                    shell.choose(.clip(card.id), byClick: false)
-                    chat.playClip(card)
+                    chat.playClip(card, in: shell)
                 }
                 .disabled(card.actionReason != nil)
             }
