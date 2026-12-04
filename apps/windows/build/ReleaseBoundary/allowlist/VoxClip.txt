@@ -1173,6 +1173,7 @@ member VoxClip.App.Controls.RewritePanel :: method private get_FallbackShown()
 member VoxClip.App.Controls.RewritePanel :: method private get_RemoteLocal()
 member VoxClip.App.Controls.RewritePanel :: method private get_SendLine()
 member VoxClip.App.Controls.RewritePanel :: method private set_ReturnFocusOnClose(bool)
+member VoxClip.App.Controls.RightColumn :: field private ChromeSizeChanged
 member VoxClip.App.Controls.RightColumn :: field private SourcePlaybackRequested
 member VoxClip.App.Controls.RightColumn :: field private captions
 member VoxClip.App.Controls.RightColumn :: field private compactTabs
@@ -1197,6 +1198,7 @@ member VoxClip.App.Controls.RightColumn :: field private transcript
 member VoxClip.App.Controls.RightColumn :: field private voice
 member VoxClip.App.Controls.RightColumn :: method internal .ctor(VoxClip.App.Controls.CaptionsPanel,VoxClip.App.Controls.MusicSection,Microsoft.UI.Xaml.FrameworkElement,System.Func`1<System.Threading.Tasks.Task>)
 member VoxClip.App.Controls.RightColumn :: method internal CloseRewrite()
+member VoxClip.App.Controls.RightColumn :: method internal ConstrainActivePanel()
 member VoxClip.App.Controls.RightColumn :: method internal RequestSourcePlayback(VoxClip.App.ViewModels.EditorViewModel)
 member VoxClip.App.Controls.RightColumn :: method internal RevealJob(VoxClip.App.ViewModels.EditorViewModel,VoxClip.App.Controls.InlineEditorJob)
 member VoxClip.App.Controls.RightColumn :: method internal RevealRewrite(VoxClip.App.Controls.RewritePanel)
@@ -1207,11 +1209,14 @@ member VoxClip.App.Controls.RightColumn :: method internal ShowMusic()
 member VoxClip.App.Controls.RightColumn :: method internal ShowPicture()
 member VoxClip.App.Controls.RightColumn :: method internal ShowRewrite(VoxClip.App.Controls.RewritePanel)
 member VoxClip.App.Controls.RightColumn :: method internal TryShow(VoxClip.App.ViewModels.EditorViewModel,VoxClip.App.Controls.InlineEditorJob)
+member VoxClip.App.Controls.RightColumn :: method internal add_ChromeSizeChanged(System.EventHandler)
 member VoxClip.App.Controls.RightColumn :: method internal add_SourcePlaybackRequested(System.EventHandler)
+member VoxClip.App.Controls.RightColumn :: method internal get_ChromeHeight()
 member VoxClip.App.Controls.RightColumn :: method internal get_FocusTarget()
 member VoxClip.App.Controls.RightColumn :: method internal get_HeldJobLabel()
 member VoxClip.App.Controls.RightColumn :: method internal get_Picture()
 member VoxClip.App.Controls.RightColumn :: method internal get_ShowsPicture()
+member VoxClip.App.Controls.RightColumn :: method internal remove_ChromeSizeChanged(System.EventHandler)
 member VoxClip.App.Controls.RightColumn :: method internal remove_SourcePlaybackRequested(System.EventHandler)
 member VoxClip.App.Controls.RightColumn :: method private .cctor()
 member VoxClip.App.Controls.RightColumn :: method private Attach(Microsoft.UI.Xaml.UIElement)
@@ -1441,6 +1446,7 @@ member VoxClip.App.Controls.TimelineView :: field private itemWaveformRequest
 member VoxClip.App.Controls.TimelineView :: field private itemWaveforms
 member VoxClip.App.Controls.TimelineView :: field private keyframeNodes
 member VoxClip.App.Controls.TimelineView :: field private laneDrawing
+member VoxClip.App.Controls.TimelineView :: field private laneScroll
 member VoxClip.App.Controls.TimelineView :: field private laneTransform
 member VoxClip.App.Controls.TimelineView :: field private lastItemWidth
 member VoxClip.App.Controls.TimelineView :: field private lastItemWindow
@@ -2891,6 +2897,7 @@ member VoxClip.App.Pages.EditorPage :: method private ShowRewriteRestoredByUndo(
 member VoxClip.App.Pages.EditorPage :: method private ShowRewriteSession(VoxClip.App.ViewModels.RewriteSession,string)
 member VoxClip.App.Pages.EditorPage :: method private ShowViewer(bool)
 member VoxClip.App.Pages.EditorPage :: method private SizeStage()
+member VoxClip.App.Pages.EditorPage :: method private SizeStageLayout()
 member VoxClip.App.Pages.EditorPage :: method private SnapshotAsync(System.Threading.CancellationToken,VoxClip.Core.Domain.Editing.EditState,VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.Pages.EditorPage :: method private SourcePlaybackRequested(object,System.EventArgs)
 member VoxClip.App.Pages.EditorPage :: method private SourceTransportAsync(System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task>)
@@ -2927,7 +2934,6 @@ member VoxClip.App.Pages.EditorPage :: method private UpdateMakeItCommand()
 member VoxClip.App.Pages.EditorPage :: method private UpdatePreviewAsync()
 member VoxClip.App.Pages.EditorPage :: method private UpdateRecordingPlayback()
 member VoxClip.App.Pages.EditorPage :: method private UpdateRewriteCommand()
-member VoxClip.App.Pages.EditorPage :: method private UpdateTimelineHeight()
 member VoxClip.App.Pages.EditorPage :: method private UpdateToneButton()
 member VoxClip.App.Pages.EditorPage :: method private ViewerClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private WorkflowStatusChanged(object,System.EventArgs)
@@ -4966,6 +4972,7 @@ member VoxClip.App.ViewModels.EditorFocusRegion :: field public value__
 member VoxClip.App.ViewModels.EditorInitialSelection :: method internal ApplyAsync(VoxClip.Core.Domain.Shared.ExportAspect,System.Threading.Tasks.Task,System.Action`1<int>,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.EditorLayout :: method internal ChatLayout(double)
 member VoxClip.App.ViewModels.EditorLayout :: method internal WorkspaceLayout(double)
+member VoxClip.App.ViewModels.EditorLayout :: method internal WorkspaceStageHeights(double,double,double,double)
 member VoxClip.App.ViewModels.EditorLayout :: method internal WorkspaceStageWidth(double,double,double,double,double)
 member VoxClip.App.ViewModels.EditorLayout :: method private .cctor()
 member VoxClip.App.ViewModels.EditorLayout :: method public CaptionHeaderViewport(double,double,double)
@@ -5217,7 +5224,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal PresentedWord(i
 member VoxClip.App.ViewModels.EditorViewModel :: method internal PreviewCutRange()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ProjectWithLocalOperations(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.EditOperation>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ProposalRecordingReasons(VoxClip.Core.Domain.Editing.ClipRange)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal PurchaseMakeItPostableAsync(VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,VoxClip.App.ViewModels.AgentChatViewModel,System.Threading.CancellationToken,System.Action`1<System.Decimal>,System.Action)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal PurchaseMakeItPostableAsync(VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,VoxClip.App.ViewModels.AgentChatViewModel,System.Threading.CancellationToken,System.Action)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal PutBackRecordingLine(VoxClip.App.ViewModels.OmittedRecordingLine)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal RangeTime(double)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ReadHarnessProposal(string)
@@ -7142,7 +7149,7 @@ member VoxClip.App.ViewModels.MusicPanelModel :: method private Notify()
 member VoxClip.App.ViewModels.MusicPanelModel :: method private Restart()
 member VoxClip.App.ViewModels.MusicPanelModel :: method private Run(System.Func`1<System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.MusicPanelModel :: method private SuggestAsync(VoxClip.Core.Domain.Music.MusicBrief,string,VoxClip.App.ViewModels.MusicPanelModel+ChatReview)
-member VoxClip.App.ViewModels.MusicPanelModel :: method private UseTrackAsync(VoxClip.Core.Domain.Music.MusicCandidate,VoxClip.App.ViewModels.MusicPanelServices,System.Nullable`1<double>,string,VoxClip.Core.Domain.Autopilot.ClipPlanMusicShape,System.Action`1<VoxClip.Core.Services.LLM.AgentOffers+Receipt>,string,System.Nullable`1<double>)
+member VoxClip.App.ViewModels.MusicPanelModel :: method private UseTrackAsync(VoxClip.Core.Domain.Music.MusicCandidate,VoxClip.App.ViewModels.MusicPanelServices,System.Nullable`1<double>,string,VoxClip.Core.Domain.Autopilot.ClipPlanMusicShape,System.Action`1<System.Decimal>,string,System.Nullable`1<double>,System.Action`1<string>)
 member VoxClip.App.ViewModels.MusicPanelModel :: method private set_Brief(VoxClip.Core.Domain.Music.MusicBrief)
 member VoxClip.App.ViewModels.MusicPanelModel :: method private set_Candidates(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Music.MusicCandidate>)
 member VoxClip.App.ViewModels.MusicPanelModel :: method private set_Failure(string)
