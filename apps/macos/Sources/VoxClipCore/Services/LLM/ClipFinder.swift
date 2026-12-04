@@ -49,6 +49,29 @@ extension ClipFinder {
         catch is CancellationError { throw LLMError.cancelled }
     }
 
+    package static func playback(of clip: ProjectAIClip, in transcript: Transcript, cuts: Set<String>, corrections: [String: String]) -> [String]? {
+        let parts = clip.parts ?? [.init(startWordId: clip.startWordId, endWordId: clip.endWordId)]
+        guard let indices = StoryClips.indices(parts.map { ($0.startWordId, $0.endWordId) }, words: transcript.words) else { return nil }
+        return ClipListenThrough.heardParts(indices, words: transcript.words,
+            excluded: { cuts.contains(transcript.words[$0].id) }, text: { corrections[transcript.words[$0].id] ?? transcript.words[$0].text })
+    }
+
+    package func checkRemapped(_ input: ProjectAIResult, transcript: Transcript, cuts: Set<String>, corrections: [String: String],
+                               connector: any LLMConnector, model: String, allowed: Bool) async throws -> ProjectAIResult {
+        var result = input
+        let check = allowed ? ClipListenThrough.load(shared) : nil
+        let deadline = ContinuousClock.now.advanced(by: check?.timeLimit ?? .zero)
+        for index in result.clips.indices where result.clips[index].listenThrough == nil {
+            guard let check, let playback = Self.playback(of: result.clips[index], in: transcript, cuts: cuts, corrections: corrections) else {
+                result.clips[index].listenThrough = .init(notChecked: .unavailable)
+                continue
+            }
+            result.clips[index].listenThrough = try await check.check(playback, feature: .clipFinder, runner: runner,
+                connector: connector, model: model, timeout: ContinuousClock.now.duration(to: deadline), language: transcript.language)
+        }
+        return result
+    }
+
     private func prepareRequests(_ request: ClipFinderRequest, connector: any LLMConnector, model: String) async throws -> [LLMRequest] {
         let prompt = try loadPrompt()
         let catalog = try LLMCatalog(shared: shared)

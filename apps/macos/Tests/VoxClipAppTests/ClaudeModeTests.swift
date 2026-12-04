@@ -425,8 +425,14 @@ private final class ClaudeCalls: Sendable {
         try await checkStoryFirst(automatic: true, rateLimited: false, includeFragment: true)
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [false, true])
+    func draftWindowedClipsKeepOrRefreshListenThrough(_ changesSpeech: Bool) async throws {
+        try await checkStoryFirst(automatic: true, rateLimited: false, longTake: true, draftChange: changesSpeech)
+    }
+
     private func checkStoryFirst(automatic: Bool, rateLimited: Bool, retrySelection: Bool = false, longTake: Bool = false,
-                                 findPreset: ClipPresetID = .best, olderSuggestion: Bool = false, includeFragment: Bool = false) async throws {
+                                 findPreset: ClipPresetID = .best, olderSuggestion: Bool = false, includeFragment: Bool = false,
+                                 draftChange: Bool? = nil) async throws {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())
         app.loadCatalogue()
@@ -445,6 +451,7 @@ private final class ClaudeCalls: Sendable {
             return TimedWord(id: "w\(index)", text: "w\(index)\(stop)", kind: .word, start: start, end: start + (longTake ? 0.28 : 1))
         }
         transcript.durationSeconds = Double(wordCount) * wordSeconds
+        if draftChange != nil { transcript.language = "en" }
         project.transcript = transcript
         project.edits = ProjectEdits()
         project.ai.results = []
@@ -466,7 +473,14 @@ private final class ClaudeCalls: Sendable {
         app.connectorConsentOverride = { _, _, _ in true }
         let provider = try #require(app.providers.first { $0.id == "claude-code" })
         _ = await app.connectorStatus(provider, using: connector)
-        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        let document = VoxClipDocument(project: project, demo: true)
+        if draftChange != nil {
+            project.transcript = nil
+            document.replaceProject(project)
+            document.importClock = ClaudeModeClock()
+            #expect(app.set("llm.cloudConsent.claude-code", .bool(true)))
+        }
+        let editor = EditorModel(document: document, app: app, preview: DemoPreviewEngine())
         defer { editor.close() }
         editor.preset = findPreset
         editor.mediaResolved = true; editor.refresh()
@@ -482,7 +496,19 @@ private final class ClaudeCalls: Sendable {
             checked = result
             return result
         }, voice: { _, _ in MakeItRewriteOutcome(result: .voiced(segments: []), spent: 0) }, voiceAvailable: { _ in false })
-        if automatic {
+        if let changesSpeech = draftChange {
+            var draft = transcript
+            for index in draft.words.indices { draft.words[index].id = "draft-\(index)" }
+            if changesSpeech { draft.words[7].text = "draft-lantern" }
+            editor.transcription.phase = .choosing
+            editor.transcription.engine = "local"
+            editor.transcription.language = "en"
+            editor.transcription.readinessOverride = { _ in .ready }
+            editor.transcription.runOverride = { $0.engine == .appleSpeech ? draft : transcript }
+            editor.armClaudeMode()
+            editor.transcription.startApprovedRun()
+            await editor.workTask?.value
+        } else if automatic {
             editor.armClaudeMode()
             if olderSuggestion {
                 editor.findClips(storyCount: editor.clipsAutopilot.count)
@@ -507,6 +533,13 @@ private final class ClaudeCalls: Sendable {
             #expect(names.filter { $0 == "clips" }.count > 1)
             #expect(names.allSatisfy { $0 == "clips" || $0 == "clip_listen_through" })
             #expect(editor.announcements.contains("Long take: finding clips in parts"))
+            if let changesSpeech = draftChange {
+                let checks = await stub.requests.filter { $0.schemaName == "clip_listen_through" }
+                #expect(checks.count == (changesSpeech ? 3 : 2))
+                #expect(checks.contains { $0.instruction.contains("draft-lantern") } == changesSpeech)
+                #expect(checks.contains { $0.instruction.contains(" w7 ") })
+                #expect(editor.project.edits.clips.filter { $0.listenThrough?.holdsTogether == true }.count == 2)
+            }
             guard case .clips(let spans)? = planModes.first else { Issue.record("Expected windowed suggestions to enter the clips planner"); return }
             #expect(planModes.count == 1 && spans == [0...79, 80...159])
             if olderSuggestion { #expect(editor.suggestedClips.first?.id == "old-clip") }

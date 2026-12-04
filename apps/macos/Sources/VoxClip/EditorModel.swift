@@ -2457,14 +2457,18 @@ extension EditorModel {
                               let confirmedCuts = draft.request.confirmedCutWordIds,
                               project.edits.corrections == corrections, Set(project.edits.cutWordIds) == confirmedCuts,
                               rewriteConnectorSignature == selectedSignature else { return }
-                        result = try Self.confirmDraftRanges(result, from: transcript, with: confirmed, preset: preset, cutWordIds: confirmedCuts)
+                        result = try Self.confirmDraftRanges(result, from: transcript, with: confirmed, preset: preset,
+                            draftCuts: requestCuts, cutWordIds: confirmedCuts, corrections: corrections)
                         if result.clips.isEmpty {
                             guard canSearchClaudeDraft(provider) else { outcome = .needsApproval; return }
                             claudeMode.clock?.begin(.find)
                             result = try await finder.find(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts, preset: preset, instruction: instructions), connector: connector, model: selectedModel)
-                            guard project.transcript == confirmed, project.edits.corrections == corrections,
-                                  Set(project.edits.cutWordIds) == confirmedCuts, rewriteConnectorSignature == selectedSignature else { return }
+                        } else {
+                            result = try await finder.checkRemapped(result, transcript: confirmed, cuts: confirmedCuts, corrections: corrections,
+                                connector: connector, model: selectedModel, allowed: canSearchClaudeDraft(provider))
                         }
+                        guard project.transcript == confirmed, project.edits.corrections == corrections,
+                              Set(project.edits.cutWordIds) == confirmedCuts, rewriteConnectorSignature == selectedSignature else { return }
                     }
                     try Task.checkCancellation()
                     let usedFallback = await finder.lastUsedFallback == true && result.model != selectedModel
@@ -2600,7 +2604,8 @@ extension EditorModel {
     }
 
     private nonisolated static func confirmDraftRanges(_ result: ProjectAIResult, from draft: Transcript, with confirmed: Transcript,
-                                                       preset: ClipPreset, cutWordIds: Set<String>) throws -> ProjectAIResult {
+                                                       preset: ClipPreset, draftCuts: Set<String>, cutWordIds: Set<String>,
+                                                       corrections: [String: String]) throws -> ProjectAIResult {
         var updated = result
         updated.language = confirmed.language
         if let firstLanguage = draft.language, let finalLanguage = confirmed.language,
@@ -2609,6 +2614,7 @@ extension EditorModel {
             return updated
         }
         let draftByID = Dictionary(draft.words.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var originals: [[ClosedRange<Int>]: ProjectAIClip] = [:]
         let candidates: [ClipCandidate] = result.clips.compactMap { clip in
             let parts = (clip.parts ?? [.init(startWordId: clip.startWordId, endWordId: clip.endWordId)]).compactMap { part -> ClipCandidatePart? in
                 guard let first = draftByID[part.startWordId], let last = draftByID[part.endWordId],
@@ -2617,14 +2623,25 @@ extension EditorModel {
                 return .init(startWord: Double(start), endWord: Double(end))
             }
             guard let first = parts.first else { return nil }
+            let key = parts.map { Int($0.startWord)...Int($0.endWord) }
+            if originals[key].map({ $0.score < clip.score }) ?? true { originals[key] = clip }
             let title = confirmed.words[Int(first.startWord)...Int(first.endWord)].lazy
                 .filter { $0.kind == .word && !cutWordIds.contains($0.id) }.prefix(6).map(\.text).joined(separator: " ")
             return ClipCandidate(title: title, reason: "Suggested moment", score: Double(clip.score), parts: parts, notInTake: clip.notInTake)
         }
         let validated = try finalizeClips(candidates, words: confirmed.words, preset: preset, lines: [], options: FinalizeClipsOptions(snap: false, cutWordIds: cutWordIds))
-        updated.clips = validated.map { ProjectAIClip(title: $0.title, reason: $0.reason, score: $0.score,
-                                                       startWordId: confirmed.words[$0.startWord].id, endWordId: confirmed.words[$0.endWord].id,
-                                                       parts: $0.parts?.map { .init(startWordId: confirmed.words[$0.lowerBound].id, endWordId: confirmed.words[$0.upperBound].id) }, notInTake: $0.notInTake) }
+        updated.clips = validated.map { suggestion in
+            var clip = ProjectAIClip(title: suggestion.title, reason: suggestion.reason, score: suggestion.score,
+                startWordId: confirmed.words[suggestion.startWord].id, endWordId: confirmed.words[suggestion.endWord].id,
+                parts: suggestion.parts?.map { .init(startWordId: confirmed.words[$0.lowerBound].id, endWordId: confirmed.words[$0.upperBound].id) },
+                notInTake: suggestion.notInTake)
+            if let original = originals[suggestion.playParts],
+               let heard = ClipFinder.playback(of: original, in: draft, cuts: draftCuts, corrections: corrections),
+               heard == ClipFinder.playback(of: clip, in: confirmed, cuts: cutWordIds, corrections: corrections) {
+                clip.listenThrough = original.listenThrough
+            }
+            return clip
+        }
         return updated
     }
 }
