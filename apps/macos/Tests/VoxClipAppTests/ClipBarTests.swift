@@ -230,6 +230,22 @@ private actor HookFixtureConnector: LLMConnector {
         #expect(editor.instruction == "only the jokes" && !editor.showFindClips)
         #expect(!editor.finding && !editor.llmRuns.isBusy)
     }
+    @Test func findClipsTrimsAndBoundsTheNoteBeforeValidation() async throws {
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        let fake = HookFixtureConnector(id: .claudeCode, authMethod: nil)
+        app.connectorOverride = { _ in fake }
+        app.set("llm.connector", .string("claude-code"))
+        let shared = try SharedResources.locate()
+        let fixture = try DemoEditing.loadFixture(shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip"))
+        let editor = DebugConnectorRequests.makeEditor(fixture: fixture, app: app)
+        defer { editor.close() }
+        let words = String(repeating: "🎬", count: 249)
+        editor.instruction = " \t" + words + "abc\n"
+        editor.findClips(allowThinTranscript: true)
+        #expect(editor.lastFindRequest?.instruction == words + "ab")
+        await editor.findTask?.value
+    }
+
     /// A Hook that fails (Claude Code signed out) shows the Explorer's error with Retry, and Retry sends Hooks again, not
     /// the popover's style and instructions.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil, "Use an isolated VOXCLIP_DATA_DIR; only stub connectors are called."))

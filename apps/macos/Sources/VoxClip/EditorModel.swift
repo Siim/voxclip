@@ -2281,6 +2281,10 @@ extension EditorModel {
     var hasThinTranscript: Bool { TranscriptSpeechQuality.isThin(words) }
     var hasPendingThinFind: Bool { pendingThinFind != nil }
     static let noClipsMatched = "No clips matched. Try another style or describe what you want."
+    static let findClipsNoteLimit = 500
+    static func normalizedFindClipsNote(_ note: String) -> String {
+        AIText.prefix(AIText.trim(note), utf16: findClipsNoteLimit)
+    }
     /// The chosen clip-finding connector, nil when none is set up.
     var findConnector: ProviderChoice? { app.providers.first { $0.id == app.string("llm.connector") } }
     func requestFindClips(from anchor: FindClipsAnchor) {
@@ -2375,7 +2379,7 @@ extension EditorModel {
         let selectedSignature = rewriteConnectorSignature
         let comparesRecordings = storyCount == nil && compareVersions
         let selectedPreset: ClipPresetID = comparesRecordings ? .bestTakes : .best
-        let instructions = storyCount == nil ? requestedInstruction ?? instruction : ""
+        let instructions = storyCount == nil ? Self.normalizedFindClipsNote(requestedInstruction ?? instruction) : ""
         let comparisonClock = selectedPreset == .bestTakes ? recordingClock : nil
         let comparison = comparisonClock.flatMap(RecordingProposalContext.init(clock:))
         lastFindRequest = (comparesRecordings, instructions, storyCount, postAfterFind, fromHook)

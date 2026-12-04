@@ -47,7 +47,9 @@ import VoxClipCore
                 .focused($noteFocused)
                 .onAppear { noteFocused = true }
                 .onSubmit { run() }
-                .onChange(of: model.instruction) { _, value in if value.count > 500 { model.instruction = String(value.prefix(500)) } }
+                .onChange(of: model.instruction) { _, value in
+                    if value.utf16.count > EditorModel.findClipsNoteLimit { model.instruction = EditorModel.normalizedFindClipsNote(value) }
+                }
             Text(Self.footnote(connector, serverHost: connector.flatMap { model.app.localServerHost($0) }))
                 .font(.caption).foregroundStyle(DesignValues.color("text.secondary"))
             if model.hasThinTranscript {
