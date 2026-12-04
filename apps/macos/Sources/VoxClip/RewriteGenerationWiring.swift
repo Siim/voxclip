@@ -48,7 +48,15 @@ extension RewriteSession {
             await generation?.discover(language: language)
         } catch { generationProblem(error) }
     }
-    func prepareTakes() async {
+    func voiceChangeOrdinals(for phrase: ClipTakePlan.Phrase) -> Set<Int> {
+        Set(phrase.indices.compactMap { index in
+            guard takePlanOrdinals.indices.contains(index) else { return nil }
+            let ordinal = takePlanOrdinals[index]
+            return changes.indices.contains(ordinal - 1) && changes[ordinal - 1].hunk.kind == .voice ? ordinal : nil
+        })
+    }
+
+    func prepareTakes(preserving ownWords: [Set<Int>: String] = [:]) async {
         guard !wordingIsLocked, wholeClipReplacement == nil else { return }
         if let reviewing { await reviewing.value }
         if let ordinal = surroundingSentenceOrdinal, acceptedSpeechContext == nil {
@@ -145,6 +153,11 @@ extension RewriteSession {
                 guard let plan else { throw CancellationError() }
                 try await plan.dispatch(request, start: start)
             })
+            for phrase in plan.phrases {
+                guard let text = ownWords[voiceChangeOrdinals(for: phrase)] else { continue }
+                plan.editOwnWords(text, phrase: phrase.id)
+                plan.chooseWording(.ownWords, phrase: phrase.id)
+            }
             takePlan = plan
             if let contextReview {
                 takeQuotePhrase = contextReview.targetPhraseID

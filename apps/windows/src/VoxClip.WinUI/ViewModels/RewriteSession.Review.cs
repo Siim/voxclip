@@ -234,6 +234,7 @@ internal sealed partial class RewriteSession
         if (DeferPaidReviewChange(() => Task.FromResult(SetChangeIncluded(ordinal, included)))) return false;
         InvalidateProposal();
         priceOverrides.Clear();
+        automaticallyUnavailable.Remove(UnavailableKey(Review.Diff.Hunks[ordinal - 1]));
         changeStates[ordinal] = included ? TranscriptChangeState.Pending : TranscriptChangeState.Excluded;
         // A change left out has no thread (design.md §6.3 "Where").
         if (!included) ForgetThread(ordinal);
@@ -256,6 +257,7 @@ internal sealed partial class RewriteSession
         var including = state == TranscriptChangeState.Excluded;
         if (including && DeferPaidReviewChange(() => Task.FromResult(KeepChange(ordinal)))) return false;
         if (including) { InvalidateProposal(); priceOverrides.Clear(); }
+        automaticallyUnavailable.Remove(UnavailableKey(Review.Diff.Hunks[ordinal - 1]));
         changeStates[ordinal] = TranscriptChangeState.Kept;
         ForgetThread(ordinal);
         if (including) { RefreshReview(); InvalidateGenerationInputs(); }

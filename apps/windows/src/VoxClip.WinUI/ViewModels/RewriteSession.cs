@@ -429,6 +429,7 @@ internal sealed partial class RewriteSession : IDisposable
                 nextActions = result.NextActions;
             }
             changeStates.Clear();
+            automaticallyUnavailable.Clear();
             priceOverrides.Clear();
             ResetWordingFit();
             AutoFix.Reset();
@@ -459,7 +460,7 @@ internal sealed partial class RewriteSession : IDisposable
             cancellation.Dispose();
             IsProposing = false;
             if (IsOpen) InvalidateGenerationInputs();
-            if (IsOpen)
+            if (IsOpen && !RestoreMatchingSetAsideDraft(Editor.Project))
             {
                 Prepared = null;
                 Changed?.Invoke(this, EventArgs.Empty);
@@ -498,6 +499,7 @@ internal sealed partial class RewriteSession : IDisposable
         try
         {
             Review = RewriteReview.Build(this, prices, synthesisModel);
+            automaticallyUnavailable.IntersectWith(takePlanReview!.Diff.Hunks.Select(UnavailableKey));
             // A change that can't be joined to the recording keeps its original words, and the rest are placed again without it.
             for (var pass = 0; pass < takePlanReview!.Diff.Hunks.Count && KeepUnplaceable(); pass++) Review = RewriteReview.Build(this, prices, synthesisModel);
         }
@@ -560,14 +562,9 @@ internal sealed partial class RewriteSession : IDisposable
         var wordingMatches = ProjectVoiceTakeIdentity.RewriteInputsKey(next, identityScope, identityClipId) == wordingInputs;
         if (preparingRewriteAgain && !wordingMatches && (!IsProposing || !dispatched))
             CancelRewriteAgainPreparation();
-        if (!preparingRewriteAgain && setAsideDraft is { } draft)
+        if (!preparingRewriteAgain && setAsideDraft is not null)
         {
-            if (draft.Inputs != DraftInputs(next)) return;
-            setAsideDraft = null;
-            ResetScopeInputs(next);
-            wordingInputsCurrent = true;
-            RestoreProposal(draft);
-            Changed?.Invoke(this, EventArgs.Empty);
+            RestoreMatchingSetAsideDraft(next);
             return;
         }
         if (wordingInputsCurrent && !wordingMatches) proposalInputs ??= proposalStore?.Inputs(Project);
@@ -595,6 +592,20 @@ internal sealed partial class RewriteSession : IDisposable
         }
         CheckWholeClipCurrent();
         Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private bool RestoreMatchingSetAsideDraft(Project next)
+    {
+        if (setAsideDraft is not { } draft || draft.Inputs != DraftInputs(next)) return false;
+        preparingRewriteAgain = false;
+        setAsideDraft = null;
+        ResetScopeInputs(next);
+        wordingInputsCurrent = true;
+        Prepared = null;
+        Estimate = null;
+        RestoreProposal(draft);
+        Changed?.Invoke(this, EventArgs.Empty);
+        return true;
     }
 
     private void ResetScopeInputs(Project next)
