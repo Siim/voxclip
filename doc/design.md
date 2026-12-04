@@ -2587,7 +2587,11 @@ Recording (M2) adds **Record…** (`⌥⌘N` / `Ctrl+Shift+N`) next to Import Vi
 
 ### 7.1 Inline Transcribe and the untranscribed state
 
-If the transcript is too thin, Find Clips and Claude mode offer **Transcribe again…** inline instead of sending a request.
+If the transcript is too thin, Find Clips and Claude mode offer **Transcribe again…** inline instead of sending a request. When the transcript has `[unclear n.n s]` markers, **Transcribe these spots again** is the preferred action beside it. The same action in a marker’s word menu retries just that marker.
+
+The retry uses the project’s transcription engine and processes only the chosen stretches, with 0.15 seconds of surrounding audio on each side, limited to the source duration. The action says **Free on this Mac** or **Free on this PC** for a local engine. For ElevenLabs, it shows the estimated price for those excerpts inline and asks before uploading any audio or incurring a charge.
+
+Recovered words replace their marker; an empty recovery leaves the marker in place. Other words keep their IDs, timings and corrections, and existing cuts and clip ranges stay in place. Undo restores all the markers changed by one retry.
 
 Opening a video makes it playable at once. On Mac v2, Transcribe is part of the transcript buffer (v5 f20–f21/f25), with no sheet, fill, ring or radius. Its text starts on the transcript's x 80 text column; glyphs sit in the gutter. The block pushes existing words down for Transcribe Again. Windows retains its current import dialog until this flow is ported.
 
