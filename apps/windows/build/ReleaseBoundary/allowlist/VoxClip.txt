@@ -2635,6 +2635,7 @@ member VoxClip.App.Pages.EditorPage :: field private canDiscardUnappliedRewrite
 member VoxClip.App.Pages.EditorPage :: field private canvasTab
 member VoxClip.App.Pages.EditorPage :: field private canvasTimelineMaximized
 member VoxClip.App.Pages.EditorPage :: field private canvasTimelineVisible
+member VoxClip.App.Pages.EditorPage :: field private canvasViewerVisible
 member VoxClip.App.Pages.EditorPage :: field private captions
 member VoxClip.App.Pages.EditorPage :: field private chatAvailability
 member VoxClip.App.Pages.EditorPage :: field private chatProbeKey
