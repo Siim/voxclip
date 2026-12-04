@@ -19,6 +19,7 @@ public struct TranscriptionSpot: Equatable, Sendable {
         var result = state
         var usedIds = Set(state.transcript.words.map(\.id))
         var endIds: [String: String] = [:]
+        var markerByWord: [String: String] = [:]
         result.transcript.words = state.transcript.words.flatMap { marker -> [TimedWord] in
             guard marker.isUnclearSpeech, state.corrections[marker.id] == nil, let candidates = recovered[marker.id] else { return [marker] }
             var accepted: [TimedWord] = []
@@ -35,6 +36,7 @@ public struct TranscriptionSpot: Equatable, Sendable {
                         word.id = String(marker.id.prefix(64 - ending.count)) + ending
                         suffix += 1
                     } while !usedIds.insert(word.id).inserted
+                    markerByWord[word.id] = marker.id
                 }
                 if state.cutWordIds.contains(marker.id) { result.cutWordIds.insert(word.id) }
                 accepted.append(word)
@@ -46,6 +48,19 @@ public struct TranscriptionSpot: Equatable, Sendable {
             return accepted
         }
         guard !endIds.isEmpty else { return state }
+        func remapPause(_ id: String) -> String {
+            let prefix = "pause-after-"
+            guard id.hasPrefix(prefix), let end = endIds[String(id.dropFirst(prefix.count))] else { return id }
+            return pauseId(after: end)
+        }
+        result.cutPauseIds = Set(state.cutPauseIds.map(remapPause))
+        result.keptPauseIds = Set(state.keptPauseIds.map(remapPause))
+        let words = result.transcript.words
+        result.pauses = (try? detectPauses(words, thresholdSeconds: state.pauseThresholdSeconds))?.filter { pause in
+            guard let clock = state.projectClock else { return true }
+            let before = words[pause.afterIndex].id, after = words[pause.afterIndex + 1].id
+            return clock.region(of: markerByWord[before] ?? before) == clock.region(of: markerByWord[after] ?? after)
+        } ?? state.pauses
         for index in result.clips.indices {
             if let end = endIds[result.clips[index].endWordId] { result.clips[index].endWordId = end }
             if var parts = result.clips[index].parts {
@@ -53,6 +68,9 @@ public struct TranscriptionSpot: Equatable, Sendable {
                     if let end = endIds[parts[part].endWordId] { parts[part].endWordId = end }
                 }
                 result.clips[index].parts = parts
+            }
+            result.clips[index].pacingPauseCuts = result.clips[index].pacingPauseCuts.map { cuts in
+                Dictionary(uniqueKeysWithValues: cuts.map { (remapPause($0.key), $0.value) })
             }
         }
         return result

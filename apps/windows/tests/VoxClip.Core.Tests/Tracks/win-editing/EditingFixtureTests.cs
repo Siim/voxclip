@@ -371,18 +371,35 @@ public sealed class EditingFixtureTests
             Corrections = new Dictionary<string, string> { ["before"] = "Orchard" },
             Clips = [new("clip", "before", input.GetProperty("boundary").GetBoolean() ? "spot" : "before", null, ClipOrigin.Manual, null, null, true)],
         };
+        var cutPause = input.TryGetProperty("cutPause", out var cutPauseValue) && cutPauseValue.GetBoolean();
+        if (cutPause) before = before with
+        {
+            CutPauseIds = new HashSet<string> { "pause-after-spot" },
+            KeptPauseIds = new HashSet<string> { "pause-after-spot" },
+            Clips = [before.Clips[0] with { PacingPauseCuts = new Dictionary<string, bool> { ["pause-after-spot"] = true } }],
+        };
         var after = EditingEngine.Reduce(before, new EditOperation.MergeTranscribedSpots(
             new Dictionary<string, IReadOnlyList<TimedWord>> { ["spot"] = Words(input.GetProperty("candidate")) }));
         var merged = after.Transcript.Words;
         static TimeRange? Bounds(EditState state) => state.Clips[0].PlayPartIndices(state.Transcript.Words) is { } parts
             ? EditingAlgorithms.ClipTimes(state.Transcript.Words, parts[0].Start, parts[0].End) : null;
+        EditState? reloaded = null;
+        if (cutPause)
+        {
+            var project = ProjectSerialization.Deserialize(File.ReadAllText(TestStorage.ProjectPath("interview-take.voxclip")));
+            reloaded = EditingEngine.FromProject(EditingEngine.ApplyToProject(project, after));
+        }
         return new
         {
             text = merged.Select(word => word.Text), unclear = merged.Any(word => word.IsUnclearSpeech),
             cutText = merged.Where(word => after.CutWordIds.Contains(word.Id)).Select(word => word.Text),
-            unchangedWords = merged.Where(word => word.Id is "before" or "after").SequenceEqual([original[0], original[2]]),
+            unchangedWords = merged.Where(word => word.Id is "before" or "after").SequenceEqual(original.Where(word => word.Id is "before" or "after")),
             unchangedCorrection = after.Corrections.SequenceEqual(before.Corrections), unchangedClipTimes = Bounds(before) == Bounds(after),
             uniqueIds = merged.Select(word => word.Id).Distinct().Count() == merged.Count,
+            pauseId = reloaded?.CutPauseIds.SingleOrDefault(),
+            pauseIndex = after.Pauses.SingleOrDefault(pause => pause.Id == reloaded?.CutPauseIds.SingleOrDefault())?.AfterIndex,
+            keptPause = after.KeptPauseIds.SingleOrDefault(),
+            clipPause = after.Clips[0].PacingPauseCuts?.SingleOrDefault(pair => pair.Value).Key,
         };
     }
 

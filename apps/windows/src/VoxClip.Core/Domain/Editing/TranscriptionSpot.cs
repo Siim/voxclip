@@ -20,6 +20,7 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
         var usedIds = state.Transcript.Words.Select(word => word.Id).ToHashSet(StringComparer.Ordinal);
         var cut = state.CutWordIds.ToHashSet(StringComparer.Ordinal);
         var endIds = new Dictionary<string, string>(StringComparer.Ordinal);
+        var markerByWord = new Dictionary<string, string>(StringComparer.Ordinal);
         var words = new List<TimedWord>();
         foreach (var marker in state.Transcript.Words)
         {
@@ -45,6 +46,7 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
                         var ending = $"-spot-{suffix++}";
                         id = marker.Id[..Math.Min(marker.Id.Length, 64 - ending.Length)] + ending;
                     } while (!usedIds.Add(id));
+                    markerByWord.Add(id, marker.Id);
                 }
                 if (state.CutWordIds.Contains(marker.Id)) cut.Add(id);
                 accepted.Add(word with { Id = id });
@@ -60,11 +62,27 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
             words.AddRange(accepted);
         }
         if (endIds.Count == 0) return state;
+        string RemapPause(string id)
+        {
+            const string prefix = "pause-after-";
+            return id.StartsWith(prefix, StringComparison.Ordinal) && endIds.TryGetValue(id[prefix.Length..], out var end)
+                ? EditingAlgorithms.PauseId(end) : id;
+        }
         var clips = state.Clips.Select(clip => clip with
         {
             EndWordId = endIds.GetValueOrDefault(clip.EndWordId, clip.EndWordId),
             Parts = clip.Parts?.Select(part => part with { EndWordId = endIds.GetValueOrDefault(part.EndWordId, part.EndWordId) }).ToArray(),
+            PacingPauseCuts = clip.PacingPauseCuts?.ToDictionary(pair => RemapPause(pair.Key), pair => pair.Value, StringComparer.Ordinal),
         }).ToArray();
-        return state with { Transcript = state.Transcript with { Words = words }, CutWordIds = cut, Clips = clips };
+        var pauses = EditingAlgorithms.DetectPauses(words, state.PauseThresholdSeconds).Where(pause =>
+        {
+            if (state.ProjectClock is not { } clock) return true;
+            var before = words[pause.AfterIndex].Id;
+            var after = words[pause.AfterIndex + 1].Id;
+            return clock.RegionOf(markerByWord.GetValueOrDefault(before, before)) == clock.RegionOf(markerByWord.GetValueOrDefault(after, after));
+        }).ToArray();
+        return state with { Transcript = state.Transcript with { Words = words }, CutWordIds = cut, Clips = clips, Pauses = pauses,
+            CutPauseIds = state.CutPauseIds.Select(RemapPause).ToHashSet(StringComparer.Ordinal),
+            KeptPauseIds = state.KeptPauseIds.Select(RemapPause).ToHashSet(StringComparer.Ordinal) };
     }
 }

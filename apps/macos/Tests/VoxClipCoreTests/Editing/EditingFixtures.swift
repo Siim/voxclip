@@ -124,10 +124,15 @@ struct FixtureValue {
             #expect(TranscriptSpeechQuality.isThin(words(input["words"])) == expected["thin"].bool)
         case "retranscribe-spots":
             let original = words(input["words"])
-            var before = EditState(transcript: transcript(original, duration: 5), pauses: [], pauseThresholdSeconds: 1)
+            var before = try EditState(transcript: transcript(original, duration: 5), edits: ProjectEdits())
             before.corrections = ["before": "Orchard"]
             before.cutWordIds = input["cut"].bool ? ["spot", "after"] : ["after"]
             before.clips = [ClipRange(id: "clip", startWordId: "before", endWordId: input["boundary"].bool ? "spot" : "before")]
+            if input["cutPause"].bool {
+                before.cutPauseIds = ["pause-after-spot"]
+                before.clips[0].pacingPauseCuts = ["pause-after-spot": true]
+                before.keptPauseIds = ["pause-after-spot"]
+            }
             let after = EditReducer.reduce(before, command: .mergeTranscribedSpots(["spot": words(input["candidate"]["words"])]))
             let merged = after.transcript.words
             func bounds(_ state: EditState) throws -> TimeRange? {
@@ -137,10 +142,19 @@ struct FixtureValue {
             #expect(merged.map(\.text) == expected["text"].array.map(\.string))
             #expect(merged.contains(where: \.isUnclearSpeech) == expected["unclear"].bool)
             #expect(merged.filter { after.cutWordIds.contains($0.id) }.map(\.text) == expected["cutText"].array.map(\.string))
-            #expect((merged.filter { $0.id == "before" || $0.id == "after" } == [original[0], original[2]]) == expected["unchangedWords"].bool)
+            #expect((merged.filter { $0.id == "before" || $0.id == "after" } == original.filter { $0.id == "before" || $0.id == "after" }) == expected["unchangedWords"].bool)
             #expect((after.corrections == before.corrections) == expected["unchangedCorrection"].bool)
             #expect((try bounds(before) == bounds(after)) == expected["unchangedClipTimes"].bool)
             #expect((Set(merged.map(\.id)).count == merged.count) == expected["uniqueIds"].bool)
+            if input["cutPause"].bool {
+                let edits = try JSONDecoder().decode(ProjectEdits.self, from: JSONEncoder().encode(after.projectEdits))
+                let reloaded = try EditState(transcript: after.transcript, edits: edits)
+                let pause = expected["pauseId"].string
+                #expect(after.pauses.first { $0.id == pause }?.afterIndex == Int(expected["pauseIndex"].number))
+                #expect(reloaded.cutPauseIds == [pause])
+                #expect(reloaded.keptPauseIds == [pause])
+                #expect(reloaded.clips[0].pacingPauseCuts == [pause: true])
+            }
         default: Issue.record("Unknown editing fixture kind: \(fixture["kind"].string)")
         }
     }
