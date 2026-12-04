@@ -23092,6 +23092,7 @@ member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public
 member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public Remove()
 member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public Save(VoxClip.Core.Services.VoiceLab.SavedRewriteProposal,System.DateTimeOffset)
 member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public ScopeKey(VoxClip.Core.Domain.VoiceLab.RewriteScope,string)
+member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public SnapshotKey(VoxClip.Core.Services.VoiceLab.SavedRewriteProposal)
 member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public SweepStale(string,System.DateTimeOffset)
 member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public UnappliedDrafts(string,string,System.DateTimeOffset)
 member VoxClip.Core.Services.VoiceLab.SavedRewriteProposalStore :: method public UnappliedScopes(string,string,System.DateTimeOffset)
