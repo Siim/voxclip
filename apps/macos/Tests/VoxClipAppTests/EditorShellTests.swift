@@ -37,8 +37,10 @@ private final class FullScreenStandIn: NSWindow {
         shell.toggleTimeline()
         #expect(shell.layout.timelineVisible)
         shell.toggleChat(for: model)
-        #expect(!shell.layout.rightVisible)
+        #expect(!shell.layout.chatVisible && !shell.paneOrder.contains(.chat))
+        #expect(shell.layout.rightVisible && shell.paneOrder.contains(.transcript))
         shell.toggleChat(for: model)
+        #expect(shell.layout.chatVisible && shell.paneOrder.contains(.chat))
         #expect(shell.layout.rightVisible && !shell.paneOrder.contains(.viewer))
         work.rightToggle.performClick(nil)
         #expect(shell.layout.rightVisible && shell.paneOrder.contains(.viewer))
@@ -63,12 +65,15 @@ private final class FullScreenStandIn: NSWindow {
         #expect(button.title == "Chat")
         #expect(row.trailing.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "$2.00 left" })
         button.performClick(nil)
-        #expect(!shell.viewerShown)
-        work.apply(rightVisible: false, timelineVisible: true)
+        #expect(!shell.layout.chatVisible && shell.viewerShown)
+        work.apply(rightVisible: true, timelineVisible: true)
         #expect(button.title == "Chat  1")
+        #expect(row.trailing.contains(button))
+        work.apply(rightVisible: false, timelineVisible: true)
         #expect(work.tabRow.trailing.contains(button))
+        #expect(button.title == "Chat  1")
         button.performClick(nil)
-        #expect(shell.viewerShown)
+        #expect(shell.layout.chatVisible && shell.viewerShown)
         work.apply(rightVisible: true, timelineVisible: true)
         #expect(button.title == "Chat")
     }
@@ -446,9 +451,7 @@ private final class FullScreenStandIn: NSWindow {
         model.showFindClips = false
     }
 
-    /// VoiceOver reads the shell as five groups, in this order (impl-plan V1b), with the clip
-    /// bar's "Full Take tools" in the editor (design.md §10, V3b).
-    @Test func theShellReadsAsFiveNamedGroups() async throws {
+    @Test func voiceOverReadsTheChatFirstWorkspaceGroupsInOrder() async throws {
         let (shell, controller, _) = try await openShell()
         defer { controller.tearDown(); shell.editor?.close() }
         func groups(_ view: NSView) -> [String] {
@@ -456,7 +459,7 @@ private final class FullScreenStandIn: NSWindow {
             let own = view.isAccessibilityElement() && view.accessibilityRole() == .group && !label.isEmpty ? [label] : []
             return own + view.subviews.flatMap(groups)
         }
-        #expect(groups(controller.view) == ["Explorer", "Editor", "Full Take tools", "Viewer and panel", "Timeline", "Status"])
+        #expect(groups(controller.view) == ["Explorer", "Chat", "Full Take tools", "Stage", "Timeline", "Status"])
         let explorer = try #require(view("voxclip.shell.explorer", in: controller.view))
         #expect(!(explorer.accessibilityChildren() ?? []).isEmpty)
     }
@@ -488,6 +491,10 @@ private final class FullScreenStandIn: NSWindow {
         shell.movePaneFocus(backward: false)
         #expect(editor.focusedPane == .status)
         window.makeFirstResponder(work.overflow)
+        editor.focusedPane = .panel
+        shell.movePaneFocus(backward: false)
+        #expect(editor.focusedPane == .chat)
+        window.makeFirstResponder(nil)
         editor.focusedPane = .panel
         shell.movePaneFocus(backward: false)
         #expect(editor.focusedPane == .transcript)

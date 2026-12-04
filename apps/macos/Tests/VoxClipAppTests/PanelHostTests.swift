@@ -168,7 +168,7 @@ import Testing
         #expect(editor.workspaceClipState("five-5") == .kept)
     }
 
-    @Test func theViewerAndPanelRowsAreTheNotesRegionsAt1280() async throws {
+    @Test func theStageRowsLineUpAboveTheSharedTimelineAt1280() async throws {
         let (shell, editor) = try await openShell()
         defer { shell.editor?.close() }
         shell.windowWidth = 1280
@@ -181,23 +181,29 @@ import Testing
         window.contentView = controller.view
         controller.view.frame = NSRect(x: 0, y: 0, width: 1280, height: 800)
         controller.apply(EditorShellState(shell: shell))
-        func matches(_ region: ShellRegion, _ regions: [ShellRegion: CGRect]) -> Bool {
-            guard let frame = regions[region] else { return false }
-            let reference = region.reference
-            return abs(frame.minX - reference.minX) <= 1 && abs(frame.minY - reference.minY) <= 1 && abs(frame.width - reference.width) <= 1 && abs(frame.height - reference.height) <= 1
-        }
         var regions: [ShellRegion: CGRect] = [:]
-        // The dividers are placed a turn after the first layout; give it up to 200 turns.
         for _ in 0..<200 {
             controller.view.layoutSubtreeIfNeeded()
             regions = DebugShell.regions(in: window)
-            if [ShellRegion.viewer, .panelHeader, .panelBody, .rightTitle].allSatisfy({ matches($0, regions) }) { break }
+            if let viewer = regions[.viewer], abs(viewer.width - shell.layout.rightWidth) <= 1,
+               regions[.panelBody] != nil, regions[.timeline] != nil { break }
             await Task.yield()
         }
-        #expect(ShellRegion.viewer.reference == CGRect(x: 876, y: 38, width: 404, height: 227))
-        for region in [ShellRegion.rightTitle, .viewer, .panelHeader, .panelBody] {
-            #expect(matches(region, regions), Comment(rawValue: "\(region): \(regions[region].map { "\($0)" } ?? "missing") vs \(region.reference)"))
+        let projects = try #require(regions[.explorer])
+        let stage = try #require(regions[.rightTitle])
+        let viewer = try #require(regions[.viewer])
+        let header = try #require(regions[.panelHeader])
+        let body = try #require(regions[.panelBody])
+        let timeline = try #require(regions[.timeline])
+        #expect(abs(stage.maxX - 1280) <= 1 && abs(stage.width - 380) <= 1)
+        #expect(stage.minX - projects.maxX >= 420)
+        for row in [viewer, header, body] {
+            #expect(abs(row.minX - stage.minX) <= 1 && abs(row.maxX - stage.maxX) <= 1)
         }
+        #expect(abs(stage.maxY - viewer.minY) <= 1 && abs(viewer.maxY - header.minY) <= 1)
+        #expect(abs(header.maxY - body.minY) <= 1 && body.height >= 160)
+        #expect(abs(timeline.minX - projects.maxX) <= 1 && abs(timeline.maxX - stage.maxX) <= 1)
+        #expect(body.maxY <= timeline.minY)
     }
 
     // MARK: The one tag
@@ -339,19 +345,18 @@ import Testing
 
     // MARK: The panel's job
 
-    @Test func cyclingToTheChatPanelRequestsComposerFocus() async throws {
+    @Test func cyclingToTheCentreChatRequestsComposerFocus() async throws {
         let (shell, editor) = try await openShell()
         defer { editor.close() }
         editor.app.settings.values["llm.connector"] = .string("claude-code")
         try #require(editor.agentChat.disabledReason == nil)
-        let size = CGSize(width: 380, height: 700)
-        let (window, host) = windowed(PanelHost(model: editor, shell: shell, width: size.width, height: size.height), size: size)
+        let size = CGSize(width: 420, height: 600)
+        let (window, host) = windowed(WorkspaceChatRegion(model: editor, shell: shell), size: size)
         defer { window.close() }
-        await settle(host) { DebugRightColumn.markers(in: host)["panel.body"] != nil }
         let revision = editor.agentChat.focusRevision
-        editor.focusedPane = .viewer
+        editor.focusedPane = .tabs
         shell.movePaneFocus(backward: false)
-        #expect(editor.focusedPane == .panel)
+        #expect(editor.focusedPane == .chat)
         let requested = await settle(host) { editor.agentChat.focusRevision == revision + 1 }
         #expect(requested)
     }
@@ -381,9 +386,12 @@ import Testing
         shell.choosePanelJob(job, for: editor)
         let restoredJob = shell.panelJob(for: editor)
         #expect(restoredJob == job)
+        let revision = editor.agentChat.focusRevision
+        shell.toggleChat(for: editor)
+        #expect(!shell.layout.chatVisible)
         shell.focusChat(for: editor)
-        let focusedTab = shell.panelJob(for: editor)
-        #expect(focusedTab == .transcript)
+        #expect(shell.layout.chatVisible && editor.agentChat.focusRevision == revision + 1)
+        #expect(shell.panelJob(for: editor) == job)
         if job == .rewrite {
             #expect(rewrite.isOpen && rewrite.task.confirm?.question == "Discard changes?")
         } else {
@@ -568,8 +576,8 @@ import Testing
             #expect(frame.width > 0 && frame.minX >= 0 && frame.maxX <= 300)
         }
         shell.selection = .clip("five-2")
-        await settle(host) { shown() == ["Chat", "Clip 2"] }
-        #expect(shown() == ["Chat", "Clip 2"])
+        await settle(host) { shown() == ["Transcript", "Clip 2"] }
+        #expect(shown() == ["Transcript", "Clip 2"])
     }
 
     /// impl-plan V4: "the stage label is unchanged". The stage reads as before V4: the scope,
