@@ -93,6 +93,7 @@ public sealed partial class EditorViewModel
     {
         if (ClaudeMode.Phase != ClaudeModePhase.Idle || IsReadOnly) return;
         ClaudeMode.Armed = true;
+        ClaudeMode.ApprovedThinTranscript = null;
         // Numbers only: the transcribe stage runs from the video's arming until its transcript is in.
         ClaudeMode.Clock = importClock ?? new();
         if (!HasTranscript) ClaudeMode.Clock.Begin(ClaudeModeStage.Transcribe);
@@ -151,6 +152,7 @@ public sealed partial class EditorViewModel
         if (ClaudeMode.Services is not { } services || !ClaudeMode.Armed || !ClaudeModeOn || IsReadOnly || isLeaving || !HasTranscript) return;
         ClaudeMode.Clock?.End(ClaudeModeStage.Transcribe);
         if (ClaudeMode.FindPending || services.Finding()) { ClaudeMode.Phase = ClaudeModePhase.Waiting; MakeItNotify(); return; }
+        if (HasThinTranscript && !ClaudeModeAllowsThinTranscript) { Block(new ClaudeModeBlocker.ThinTranscript()); return; }
         if (!retry && (fallbackClipIds?.Count ?? story?.Count ?? SuggestedClips.Count) > 0) { StartClaudeMode(story, fallbackClipIds); return; }
         if (!retry && (project.Ai.Results.Count > 0 || services.FindProblem() is not null || ClaudeMode.Searched))
         {
@@ -175,11 +177,27 @@ public sealed partial class EditorViewModel
         MakeItNotify();
     }
 
-    /// <summary>The blocked card's one action.</summary>
+    internal bool ClaudeModeAllowsThinTranscript => ClaudeModeOn && ClaudeMode.Armed && project.Transcript is not null &&
+        ReferenceEquals(ClaudeMode.ApprovedThinTranscript, project.Transcript);
+
+    internal void AllowThinTranscriptForClaudeMode()
+    {
+        if (ClaudeModeOn && ClaudeMode.Armed) ClaudeMode.ApprovedThinTranscript = project.Transcript;
+    }
+
+    public Task ContinueClaudeModeDespiteThinTranscriptAsync()
+    {
+        if (ClaudeMode.Phase != ClaudeModePhase.Blocked || ClaudeMode.Blocker is not ClaudeModeBlocker.ThinTranscript)
+            return Task.CompletedTask;
+        AllowThinTranscriptForClaudeMode();
+        ClaudeMode.Blocker = null;
+        return ClaudeModeContinueAsync();
+    }
+
     public void FixClaudeModeBlocker()
     {
         if (ClaudeMode.Phase != ClaudeModePhase.Blocked || ClaudeMode.Blocker is not { } blocker || ClaudeMode.Services is not { } services) return;
-        if (blocker is not (ClaudeModeBlocker.SetUp or ClaudeModeBlocker.AiSettings))
+        if (blocker is not (ClaudeModeBlocker.SetUp or ClaudeModeBlocker.AiSettings or ClaudeModeBlocker.ThinTranscript))
         {
             ClaudeMode.FindRetries = 0;
             ClaudeMode.Phase = ClaudeModePhase.Waiting;
@@ -208,6 +226,7 @@ public sealed partial class EditorViewModel
             return;
         }
         ClaudeMode.Armed = false;
+        ClaudeMode.ApprovedThinTranscript = null;
         ClaudeMode.Budget = budget;
         ClaudeMode.ClipIds = MakeIt.Series;
         ClaudeMode.Phase = ClaudeModePhase.Running;

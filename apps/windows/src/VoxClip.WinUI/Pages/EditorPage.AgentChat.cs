@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
 using VoxClip.App.Controls;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
@@ -37,8 +38,10 @@ public sealed partial class EditorPage
         chat.DefaultMode = () => ViewModel.ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose;
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
-        chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity);
+        chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity,
+            announcement.Queue ? AutomationNotificationProcessing.All : AutomationNotificationProcessing.MostRecent);
         ViewModel.LlmRuns.Changed += (_, _) => chat.Refresh();
+        ViewModel.MakeItWorkerActivityChanged += (_, snapshot) => DispatcherQueue.TryEnqueue(() => chat.UpdateWorkerActivity(snapshot));
         ViewModel.OpenAskClaudeInChat = AskInChat;
         chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
@@ -164,7 +167,8 @@ public sealed partial class EditorPage
                 {
                     var connector = App.Services.Connector(provider.Id);
                     (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
-                    current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode, estimatedUSD: estimate, projectPath: owner.ProjectPath));
+                    current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode,
+                        estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers), root);
                     agentChatProvider = key;
                 }
             }

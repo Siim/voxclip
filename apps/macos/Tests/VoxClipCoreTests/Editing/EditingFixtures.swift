@@ -110,6 +110,18 @@ struct FixtureValue {
         case "cut-edges": try runCutEdges(input, expected)
         case "cut-edge-session": try runCutEdgeSession(input, expected)
         case "cut-edge-project": try runCutEdgeProject(input, expected, root: root)
+        case "untranscribed-speech":
+            let items = words(input["words"])
+            let take = transcript(items, duration: 5)
+            let state = EditReducer.reduce(EditState(transcript: take, pauses: [], pauseThresholdSeconds: 1), command: .cutFillers)
+            let prompt = try ClipPromptDocument(data: FixtureLoader.data("prompts/clip-finder.json"))
+            let clipText = ClipRequestBuilder(prompt: prompt).clipWords(take).map(\.text)
+            for (index, word) in items.enumerated() {
+                #expect(state.cutWordIds.contains(word.id) == expected["cut"].array[index].bool)
+                #expect(clipText[index] == expected["clipText"].array[index].string)
+            }
+        case "thin-transcript":
+            #expect(TranscriptSpeechQuality.isThin(words(input["words"])) == expected["thin"].bool)
         default: Issue.record("Unknown editing fixture kind: \(fixture["kind"].string)")
         }
     }

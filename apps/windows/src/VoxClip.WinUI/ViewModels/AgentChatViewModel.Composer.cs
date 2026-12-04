@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
@@ -8,7 +9,7 @@ using Status = VoxClip.Core.Services.LLM.AgentChatSession.SessionStatus;
 namespace VoxClip.App.ViewModels;
 
 internal sealed record AgentChatAgent(ConnectorId Id, string Name, string Billing, string? InstallHint = null, string? SignInHint = null);
-internal sealed record AgentChatAnnouncement(string Text, string Activity);
+internal sealed record AgentChatAnnouncement(string Text, string Activity, bool Queue = false);
 internal enum AgentChatKey { None, Send, Steer, Stop }
 
 internal sealed partial class AgentChatViewModel
@@ -18,6 +19,9 @@ internal sealed partial class AgentChatViewModel
     private readonly HashSet<(string Turn, string Offer)> announcedOffers = [];
     private Status? announcedStatus;
     private (string Turn, int Step)? announcedProgress;
+    private (string Turn, int Step)? announcedActivityStep;
+    private IReadOnlyList<AgentChatActivity.Worker> workerActivity = [];
+    private Dictionary<string, string> stepLabels = [];
     private string? lastObservedTurn;
     private AgentMode? chosenMode;
     private bool dispatching;
@@ -35,8 +39,71 @@ internal sealed partial class AgentChatViewModel
     internal string? DraftReason => SendReason ?? (string.IsNullOrWhiteSpace(Draft) ? "Enter a message to send." : null);
     internal string? OptionReason => Approval is not null ? "Answer the key approval first." :
         dispatching ? "Stop the running turn to change this setting." : editReason();
-    internal string? ProgressLine => session?.Status is Status.Running { Progress.Length: > 0 } running ? $"Working · {running.Progress}" : null;
+    internal string? ProgressLine => CurrentStepLabel ??
+        (session?.Status is Status.Running { Progress.Length: > 0 } running ? $"Working · {running.Progress}" : null);
     internal bool CanStop => IsRunning && !stopRequested;
+    internal bool StopAvailable => IsRunning;
+    internal AgentChatActivity Activity => session?.GetActivity(workerActivity) ??
+        new(new Status.Idle(), null, null, null, null, [], workerActivity);
+
+    internal TimeSpan ElapsedTime(DateTimeOffset? at = null)
+    {
+        var snapshot = Activity;
+        if (snapshot.StartedAt is not { } start) return TimeSpan.Zero;
+        var elapsed = (snapshot.EndedAt ?? at ?? DateTimeOffset.UtcNow) - start;
+        return elapsed < TimeSpan.Zero ? TimeSpan.Zero : elapsed;
+    }
+
+    internal string? CurrentStepLabel
+    {
+        get
+        {
+            if (Activity.ActiveStep is not { } step) return null;
+            var label = stepLabels.GetValueOrDefault(step.LabelKey, "Working");
+            var clips = project().Edits.Clips;
+            var match = clips.Select((clip, index) => (clip, index)).FirstOrDefault(item => item.clip.Id == step.TargetClipId);
+            var target = match.clip is not { } clip ? "the edit" : string.IsNullOrEmpty(clip.Title) ? $"Clip {match.index + 1}" : clip.Title;
+            return label.Replace("{target}", target, StringComparison.Ordinal);
+        }
+    }
+
+    internal string? FoldedActivitySummary
+    {
+        get
+        {
+            var steps = Activity.FinishedSteps;
+            if (steps.Count == 0) return null;
+            var seconds = (long)steps.Sum(step => Math.Max(0, (step.EndedAt - step.Step.StartedAt).TotalSeconds));
+            return $"{steps.Count} {(steps.Count == 1 ? "step" : "steps")} · {seconds / 60}:{seconds % 60:00}";
+        }
+    }
+
+    internal static string WorkerLabel(AgentChatActivity.Worker worker) => $"Clip {worker.ClipNumber}";
+    internal void UpdateWorkerActivity(IReadOnlyList<AgentChatActivity.Worker> workers)
+    {
+        workerActivity = workers;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private static Dictionary<string, string> LoadStepLabels(string? sharedRoot)
+    {
+        if (sharedRoot is null) return [];
+        try
+        {
+            var path = Path.Combine(sharedRoot, "fixtures", "agent-activity", "step-labels.json");
+            return JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(path)) ?? [];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return []; }
+    }
+
+    private void AnnounceActivityStep()
+    {
+        var snapshot = Activity;
+        if (snapshot.TurnId is not { } id || snapshot.ActiveStep is not { } step || announcedActivityStep == (id, step.Ordinal) ||
+            CurrentStepLabel is not { } label) return;
+        announcedActivityStep = (id, step.Ordinal);
+        Announced?.Invoke(this, new(label, "chat.step", Queue: true));
+    }
     internal AgentMode Mode => project().AgentThread?.Mode ?? chosenMode ?? DefaultMode();
     internal string? CapLine => cap() is { } funds ? $"Cap {Dollars(funds.Cap)} · {Dollars(funds.Remaining)} left" : null;
 

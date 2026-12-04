@@ -413,6 +413,7 @@ struct MakeItRow: Identifiable, Equatable {
 
 /// The editor's Make it postable state: the runs by clip, the queue of a series, and the scores the planner gave.
 @MainActor @Observable final class MakeItController {
+    let agentWorkers = AgentChatWorkers()
     private(set) var runs: [String: MakeItRun] = [:]
     /// The clip the panel shows.
     var shownClipID: String?
@@ -640,7 +641,12 @@ extension EditorModel {
         let services = makeIt.services ?? .live
         let lookHistory = seriesLookHistory ?? MakeItSeriesLookHistory()
         seriesLookHistory = lookHistory
+        let agentWorkers = makeIt.agentWorkers
+        let activityID = agentWorkers.begin(clipIDs: runs.map(\.clipID)) { [weak self] snapshot in
+            DispatchQueue.main.async { [weak self] in self?.agentChat.updateWorkerActivity(snapshot) }
+        }
         defer {
+            agentWorkers.finish(activityID)
             for run in runs {
                 run.seriesColourPending = false
                 if run.running { run.phase = .stopped }
@@ -656,6 +662,7 @@ extension EditorModel {
         let (ready, plans) = AsyncStream.makeStream(of: (Int, ClipAutopilotPlan).self)
         let lines = progress(runs)
         let report: @Sendable (ClipAutopilotProgress) -> Void = { event in
+            agentWorkers.report(event, in: activityID)
             switch event {
             case .planning(let clip, _): clock?.begin(.plan, clip: clip + 1)
             case .ready(let clip, _, let plan): clock?.end(.plan, clip: clip + 1); plans.yield((clip, plan))
@@ -841,6 +848,7 @@ extension EditorModel {
                 case .waitingForRateLimit(let clip, let seconds):
                     guard runs.indices.contains(clip) else { return }
                     runs[clip].line("Waiting for Claude (rate limited) · retrying in \(seconds) s")
+                case .checking: break
                 case .planned(let clip, let total):
                     guard runs.indices.contains(clip) else { return }
                     runs[clip].line(total > 1 ? "Planned clip \(clip + 1) of \(total)." : "Planned.")

@@ -120,6 +120,14 @@ public func detectPauses(_ words: [TimedWord], thresholdSeconds: Double) throws 
 
 public func isFillerText(_ text: String) throws -> Bool { EditingPrimitives.filler(text) }
 
+public func isFiller(_ word: TimedWord, correctedText: String? = nil) -> Bool {
+    switch word.kind {
+    case .unlabeledSpeech: !word.isUnclearSpeech
+    case .word: EditingPrimitives.filler(correctedText ?? word.text)
+    case .event: false
+    }
+}
+
 public func alignTranscriptWords(_ words: [RawWord], finalText: String) throws -> [RawWord] {
     let tokens = EditingPrimitives.splitWords(finalText)
     let matches = tokens.count == words.count && zip(words, tokens).allSatisfy {

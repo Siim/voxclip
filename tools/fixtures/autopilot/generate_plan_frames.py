@@ -93,7 +93,7 @@ def recording_parts_vector():
     spoken = media['spokenSources'][0]
     media['additionalSources'].append(deepcopy(companion))
     media['spokenSources'].append(deepcopy(spoken))
-    opening = 'The lighthouse keeps ships away from the rocks.'
+    opening = 'The lighthouse keeps ships away from the rocks. It worked.'
     turning_point = 'We replaced the old lamp during the winter storms.'
     punchline = 'The smallest bulb saved the largest ship that night.'
     takes = [[opening, turning_point], [opening, turning_point, punchline], [opening, turning_point]]
@@ -111,13 +111,13 @@ def recording_parts_vector():
         for sentence in sentences:
             start = cursor
             for text in sentence.split():
-                begin, end = len(words) / 2, (len(words) + 1) / 2
+                begin, end = len(words), len(words) + 1
                 words.append(dict(template, id=f'w{len(words)}', text=text, start=begin, end=end, rawStart=begin, rawEnd=end))
                 cursor += 1
             ranges.append([start, cursor - 1])
-        source['durationSeconds'] = transcript['durationSeconds'] = len(words) / 2
+        source['durationSeconds'] = transcript['durationSeconds'] = len(words)
         transcript['words'] = words
-        offset += (len(words) + 1) // 2 + 1
+        offset += len(words) + 1
         spans.append(ranges)
 
     def part(span, reason=None):
@@ -130,10 +130,53 @@ def recording_parts_vector():
                   captionStyle='karaoke', captionReason='', score=8, verdict='post', scoreReason='',
                   parts=[part(alternate, reasons[0]), part(spans[0][0]), part(spans[0][1], '“A whale knocked it over”'), part(unique, reasons[2])])
     tightened = [[alternate[0] + 1, alternate[1]], story[1], unique]
+    last_sentence = spans[0][-1]
+    next_sentence = [alternate[0], alternate[0] + 7]
     return dict(project=project, momentsReply={'clips': [moment]}, momentParts=story, momentReasons=reasons,
                 crossRecordingReply={'clips': [{**moment, 'parts': [part([spans[0][0][0], alternate[1]])]}]},
-                planReply={'parts': [part(span) for span in tightened]}, planParts=tightened,
-                planReasons=[None, None, reasons[2]])
+                planReply={'parts': [part(span) for span in tightened], 'cuts': []}, planParts=tightened,
+                planReasons=[None, None, reasons[2]],
+                shapeMinimumCase=shape_case('sentences-stop-at-recording-boundaries', [last_sentence, next_sentence],
+                                            [last_sentence, next_sentence], word_text={last_sentence[1]: 'storms'}))
+
+
+def shape_case(identifier, parts, kept, dropped=None, *, word_text=None, cut_word_ids=None, offered=None, **edits):
+    return {'id': identifier, 'reply': {'parts': [{'startWord': start, 'endWord': end} for start, end in parts], **edits},
+            'kept': kept, 'dropped': dropped, **({'wordText': word_text} if word_text else {}),
+            **({'cutWordIds': cut_word_ids} if cut_word_ids else {}), **({'offered': offered} if offered else {})}
+
+
+def shape_minimum_vectors():
+    text = ('Copper lanterns all glowed brightly beside the pond. '
+            'Silver lanterns lit up too. '
+            'The keeper shut the gate and walked along the shore.').split()
+
+    case = shape_case
+
+    return {'words': [{'id': f'w{index}', 'text': word, 'start': index, 'end': index + 1}
+                      for index, word in enumerate(text)],
+            'cases': [
+                case('five-second-sentence', [[8, 12], [0, 7]], [[0, 7]], 'parts[0]'),
+                case('long-fragment-at-sentence-start', [[13, 21], [0, 7]], [[0, 7]], 'parts[0]'),
+                case('long-fragment-at-sentence-end', [[14, 22], [0, 7]], [[0, 7]], 'parts[0]'),
+                case('short-after-cut', [[0, 7], [13, 22]], [[13, 22]], 'parts[0]',
+                     cuts=[{'startWord': 2, 'endWord': 3, 'reason': 'Trim the aside.'}]),
+                case('short-after-speed', [[0, 7], [13, 22]], [[13, 22]], 'parts[0]', speed=1.25),
+                case('complete-stretch-at-eight-seconds', [[0, 7]], [[0, 7]]),
+                case('complete-story', [[13, 22], [0, 7]], [[13, 22], [0, 7]]),
+                case('no-complete-part', [[8, 12]], []),
+                case('cut-removes-sentence-opening', [[13, 22], [0, 7]], [[0, 7]], 'parts[0]',
+                     cuts=[{'startWord': 13, 'endWord': 13, 'reason': 'Trim the opening.'}]),
+                case('cut-removes-sentence-ending', [[13, 22], [0, 7]], [[0, 7]], 'parts[0]',
+                     cuts=[{'startWord': 22, 'endWord': 22, 'reason': 'Trim the ending.'}]),
+                case('saved-selection-with-cut-edge', [[8, 12]], [[9, 12]], cut_word_ids=['w8'], offered=[[8, 12]]),
+                case('saved-selection-with-normalized-cut-edge', [[9, 12]], [[9, 12]], cut_word_ids=['w8'], offered=[[8, 12]]),
+                case('unpunctuated-final-sentence', [[13, 22]], [[13, 22]], word_text={22: 'shore'}),
+                *[case(identifier, [[0, 7]], [[0, 7]], word_text={7: ending}) for identifier, ending in [
+                    ('arabic-question-mark', 'pond؟'), ('closing-guillemet', 'pond!»'),
+                    ('quoted-ellipsis', "pond…'"), ('closing-brackets', 'pond.])'),
+                ]],
+            ]}
 
 
 def parts_vectors():
@@ -152,9 +195,11 @@ def parts_vectors():
                    'segments': [{'startWord': 14, 'endWord': 18, 'songFrom': 2, 'loop': False, 'gainDb': -3}]}
     return {
         'schema': 'voxclip-autopilot-parts/1', 'sources': {'shared/prompts/clip-autopilot.json': prompt_sha()},
-        'transcript': {'words': [{'id': f'w{index}', 'text': f'beat{index}', 'start': index / 2, 'end': (index + 1) / 2}
+        'transcript': {'words': [{'id': f'w{index}', 'text': f'beat{index}' + ('.' if index in {0, 6, 7, 8, 15, 23, 25, 31, 35, 43} else ''),
+                                 'start': index / 2, 'end': (index + 1) / 2}
                                  for index in range(60)]},
         'scope': [0, 59], 'footageSources': {'companion': 12}, 'musicTrackId': 'saved-bed',
+        'shapeMinimum': shape_minimum_vectors(),
         'withRecordings': recording_parts_vector(),
         'moments': [
             {'reply': {'clips': [{'kind': 'story', 'parts': ranges(story), 'not_in_take': 'The slogan was not spoken.'},
@@ -168,20 +213,21 @@ def parts_vectors():
              'expect': [{'kind': 'showreel', 'parts': paced_showreel}]},
         ],
         'plans': [
-            {'id': 'effect-seam-and-footage', 'offered': ranges(story),
+            {'id': 'effect-seam-and-footage', 'offered': ranges(story), 'wordSeconds': 1.5,
              'reply': {'parts': ranges(story), 'effects': [effect('motionTitle', 6, 25, text='Crosses the seam'),
                         effect('bRoll', 36, 37, footage={'sourceKey': 'companion', 'start': 1}),
                         effect('screenshot', 0, 1, footage={'sourceKey': 'companion', 'start': 2}),
                         effect('videoStack', 24, 25, footage={'sourceKey': 'companion', 'start': 3}),
                         effect('bRoll', 2, 3, footage={'sourceKey': 'not-offered', 'start': 1})]},
-             'expect': {'kind': 'story', 'parts': story, 'seconds': 12, 'effects': ['bRoll', 'screenshot', 'videoStack']}},
-            {'id': 'can-tighten-drop-and-reorder', 'offered': ranges(story), 'reply': {'parts': ranges([[1, 6], [26, 31]])},
-             'expect': {'kind': 'story', 'parts': [[1, 6], [26, 31]], 'seconds': 6, 'effects': []}},
-            {'id': 'adjacent-parts-keep-their-seam', 'offered': ranges([[8, 15], [0, 7]]),
+             'expect': {'kind': 'story', 'parts': story, 'seconds': 36, 'effects': ['bRoll', 'screenshot', 'videoStack']}},
+            {'id': 'can-tighten-drop-and-reorder', 'offered': ranges(story), 'wordSeconds': 1.5,
+             'reply': {'parts': ranges([[1, 6], [26, 31]])},
+             'expect': {'kind': 'story', 'parts': [[1, 6], [26, 31]], 'seconds': 18, 'effects': []}},
+            {'id': 'adjacent-parts-keep-their-seam', 'offered': ranges([[8, 15], [0, 7]]), 'wordSeconds': 1.5,
              'reply': {'parts': ranges([[8, 15], [0, 7]]),
                        'cuts': [{**part, 'kind': 'filler', 'reason': 'Remove a filler.'} for part in ranges([[7, 7], [8, 8]])],
                        'corrections': [{'word': 6, 'heard': 'beat8', 'text': 'fixed', 'reason': 'Correct the spelling.'}]},
-             'expect': {'kind': 'story', 'parts': [[8, 15], [0, 7]], 'seconds': 7, 'effects': [], 'cuts': [[7, 7], [8, 8]], 'corrections': []}},
+             'expect': {'kind': 'story', 'parts': [[8, 15], [0, 7]], 'seconds': 21, 'effects': [], 'cuts': [[7, 7], [8, 8]], 'corrections': []}},
             {'id': 'cannot-extend-into-gap', 'offered': ranges(story), 'reply': {'parts': ranges([[35, 43]])}, 'expect': None},
             {'id': 'showreel-with-saved-bed', 'kind': 'showreel', 'offered': ranges(showreel), 'reply': valid_showreel,
              'expect': {'kind': 'showreel', 'parts': showreel, 'seconds': 16, 'effects': ['motionTemplate'], 'musicTrackId': 'saved-bed'}},
@@ -220,7 +266,8 @@ def graphics_vectors():
     too_long = 'hook title exceeds 6 words'
     long_title = 'Can we do this in only six weeks?'
     return {'id': 'voxclip-autopilot-graphics/1', 'transcript': {'words': [
-                {'id': f'w{index}', 'text': 'word', 'start': index, 'end': index + 1} for index in range(40)]},
+                {'id': f'w{index}', 'text': 'word.' if index in {9, 24, 34} else 'word', 'start': index, 'end': index + 1}
+                for index in range(40)]},
             'cases': [
                 case('hook-word-limit', [], [], [['hook', 'repaired', 'cut to 6 words']],
                      hook='Can we\n do this in only six weeks?', kept_hook='Can we\n do this in only'),

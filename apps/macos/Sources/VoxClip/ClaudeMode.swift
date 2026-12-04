@@ -17,9 +17,13 @@ enum ClaudeModeBlocker: Equatable {
     case approveSend(String)
     /// Find Clips failed or found nothing: Find Clips again.
     case findAgain(String)
+    case thinTranscript
 
     var reason: String {
-        switch self { case .setUp(let text), .aiSettings(let text), .approveSend(let text), .findAgain(let text): text }
+        switch self {
+        case .setUp(let text), .aiSettings(let text), .approveSend(let text), .findAgain(let text): text
+        case .thinTranscript: "This transcript may be missing speech. Transcribe it again for better results, or continue with this transcript."
+        }
     }
     var action: String {
         switch self {
@@ -27,6 +31,7 @@ enum ClaudeModeBlocker: Equatable {
         case .aiSettings: "AI Settings…"
         case .approveSend: "Find Clips"
         case .findAgain: "Find Clips Again"
+        case .thinTranscript: "Transcribe again…"
         }
     }
 }
@@ -65,6 +70,7 @@ enum ClaudeModeFindOutcome {
     /// Going on once Find Clips' task has ended.
     @ObservationIgnored var afterFind: Task<Void, Never>?
     @ObservationIgnored var findNeedsAction = false
+    @ObservationIgnored var approvedThinTranscript: Transcript?
     @ObservationIgnored var findRetries = 0
     @ObservationIgnored var waitForFindRetry: @MainActor (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
 
@@ -153,6 +159,7 @@ extension EditorModel {
     func armClaudeMode() {
         guard claudeMode.phase == .idle, !document.isVersion else { return }
         claudeMode.armed = true
+        claudeMode.approvedThinTranscript = nil
         claudeMode.clock = document.importClock ?? ClaudeModeClock()
         claudeMode.clock?.end(.ingest)
         document.importClock = nil
@@ -237,11 +244,19 @@ extension EditorModel {
         claudeMode.phase = .blocked(blocker)
     }
 
+    private func blockClaudeModeForThinTranscript() -> Bool {
+        guard hasThinTranscript, !claudeModeAllowsThinTranscript else { return false }
+        claudeMode.findNeedsAction = false
+        claudeMode.phase = .blocked(.thinTranscript)
+        return true
+    }
+
     /// Goes as far as it can: starts the run when there are suggestions, starts Find Clips when it is free, else says
     /// what blocks it.
     func claudeModeContinue() {
         guard claudeMode.armed, claudeModeOn, capabilities.edit, transcribed || project.transcript != nil else { return }
         if finding || claudeMode.afterFind != nil { claudeMode.phase = .waiting; return }
+        if blockClaudeModeForThinTranscript() { return }
         if !suggestedClips.isEmpty { startClaudeMode(); return }
         guard !claudeMode.findNeedsAction else { return }
         if claudeModeChecksConnector() { claudeMode.phase = .waiting; return }
@@ -340,10 +355,20 @@ extension EditorModel {
         }
     }
 
-    /// The blocked card's one action.
+    var claudeModeAllowsThinTranscript: Bool {
+        claudeModeWaitsForTranscript && project.transcript != nil && project.transcript == claudeMode.approvedThinTranscript
+    }
+
+    func continueClaudeModeDespiteThinTranscript() {
+        guard claudeMode.phase == .blocked(.thinTranscript) else { return }
+        claudeMode.approvedThinTranscript = project.transcript
+        claudeModeContinue()
+    }
+
     func fixClaudeModeBlocker() {
         guard case .blocked(let blocker) = claudeMode.phase else { return }
         switch blocker {
+        case .thinTranscript: openRetranscription()
         case .setUp: openVoxClipSettings(pane: "ai")
         case .aiSettings:
             app.settingsPane = "ai"
@@ -352,15 +377,16 @@ extension EditorModel {
             claudeMode.phase = .waiting
             clipError = nil
             claudeMode.clock?.begin(.find)
-            retryFindClips(storyCount: clipsAutopilot.count)
+            retryFindClips(storyCount: clipsAutopilot.count, allowThinTranscript: claudeModeAllowsThinTranscript)
         }
     }
 
     /// Make top N postable with the per-video cap as its budget: the cap is the approval for paid voice and music.
     private func startClaudeMode(story: [MakeItSeriesMoment]? = nil, only clipIDs: Set<String>? = nil) {
-        guard claudeMode.armed, makeIt.active == nil, capabilities.ai, capabilities.edit else { return }
+        guard claudeMode.armed, makeIt.active == nil, capabilities.ai, capabilities.edit, !blockClaudeModeForThinTranscript() else { return }
         let budget = videoSpendBudget
         claudeMode.armed = false
+        claudeMode.approvedThinTranscript = nil
         claudeMode.found = clipIDs?.count ?? suggestedClips.count
         claudeMode.budget = budget
         let clock = claudeMode.clock ?? ClaudeModeClock()

@@ -103,6 +103,7 @@ public sealed partial class EditorViewModel
     public MakeItController MakeIt { get; } = new();
     /// <summary>A run or its review changed: the panel redraws.</summary>
     public event EventHandler? MakeItChanged;
+    internal event EventHandler<IReadOnlyList<AgentChatActivity.Worker>>? MakeItWorkerActivityChanged;
     /// <summary>A run started: the page shows the Make it postable panel.</summary>
     public event EventHandler? MakeItShown;
     /// <summary>▶ on a review row: the page seeks to this source time and plays.</summary>
@@ -396,6 +397,8 @@ public sealed partial class EditorViewModel
     private async Task PerformSeriesAsync(MakeItRun[] runs, WordSpan[] spans, ClipAutopilotRequest request, MakeItServices services, ClaudeModeClock? clock,
         Project musicProject, bool offerTracks)
     {
+        var agentWorkers = MakeIt.AgentWorkers;
+        var activityId = agentWorkers.Begin(runs.Select(run => run.ClipId), snapshot => MakeItWorkerActivityChanged?.Invoke(this, snapshot));
         var applied = new HashSet<int>();
         var lookHistory = seriesLookHistory ??= new MakeItSeriesLookHistory();
         var deferredLooks = new Dictionary<int, MakeItDeferredLook>();
@@ -417,6 +420,7 @@ public sealed partial class EditorViewModel
             var lines = Progress(runs);
             var report = new InlineProgress<ClipAutopilotProgress>(progress =>
             {
+                agentWorkers.Report(progress, activityId);
                 switch (progress)
                 {
                     case ClipAutopilotProgress.Planning planning: clock?.Begin(ClaudeModeStage.Plan, planning.Clip + 1); break;
@@ -497,6 +501,7 @@ public sealed partial class EditorViewModel
         }
         finally
         {
+            agentWorkers.Finish(activityId);
             foreach (var look in deferredLooks.Values) look.ReadyProject = null;
             foreach (var run in runs)
             {

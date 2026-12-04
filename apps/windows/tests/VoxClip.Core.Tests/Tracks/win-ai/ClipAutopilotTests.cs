@@ -144,6 +144,45 @@ public sealed class ClipAutopilotTests
 
     // MARK: Prompt file
 
+    public static TheoryData<string> MinimumPartSizeCases() =>
+        [.. Fixture("plan-parts-cases.json")["shapeMinimum"]!["cases"]!.AsArray().Select(vector => vector!["id"]!.GetValue<string>())];
+
+    [Theory]
+    [MemberData(nameof(MinimumPartSizeCases))]
+    public void ReplaysMinimumPartSize(string id)
+    {
+        var fixture = Fixture("plan-parts-cases.json")["shapeMinimum"]!;
+        var transcript = Transcript(new JsonObject { ["transcript"] = fixture.DeepClone() }, fixture["words"]!.AsArray().Count);
+        var vector = fixture["cases"]!.AsArray().Single(item => item!["id"]!.GetValue<string>() == id)!;
+        ExpectMinimumPartSize(vector, transcript);
+    }
+
+    [Fact]
+    public void ReplaysMinimumPartSizeAcrossRecordings()
+    {
+        var fixture = Fixture("plan-parts-cases.json")["withRecordings"]!;
+        var project = ProjectSerialization.Deserialize(fixture["project"]!.ToJsonString());
+        var clock = ProjectClock.Build(project);
+        ExpectMinimumPartSize(fixture["shapeMinimumCase"]!, Assert.IsType<Transcript>(clock.Transcript),
+            Assert.IsType<RecordingProposalContext>(RecordingProposalContext.Create(clock)));
+    }
+
+    private static void ExpectMinimumPartSize(JsonNode vector, Transcript transcript, RecordingProposalContext? recordings = null)
+    {
+        var words = transcript.Words.Select((word, index) => vector["wordText"]?[index.ToString(System.Globalization.CultureInfo.InvariantCulture)] is { } text
+            ? word with { Text = text.GetValue<string>() } : word).ToArray();
+        var context = Context(transcript, new(0, words.Length - 1), Edits(vector)) with
+        {
+            Words = words, Recordings = recordings, KeepsOfferedShape = vector["offered"] is not null,
+            OfferedParts = vector["offered"]?.AsArray().Select(item => Range(item)).Select(part => new ClipProposal.Part(part.Start, part.End)).ToArray(),
+        };
+        var plan = ClipAutopilotValidator.Plan(vector["reply"], context);
+        var kept = vector["kept"]!.AsArray().Select(Range).ToArray();
+        Assert.Equal(kept, plan?.Parts.Select(part => new WordSpan(part.StartWord, part.EndWord)).ToArray() ?? []);
+        if (vector["dropped"]?.GetValue<string>() is { } field)
+            Assert.Contains(plan!.Repairs, repair => repair.Field == field && repair.Dropped);
+    }
+
     [Fact]
     public void ReplaysPartsThroughTheCanonicalReader()
     {
@@ -179,6 +218,8 @@ public sealed class ClipAutopilotTests
                 Kind = vector!["kind"]?.GetValue<string>(),
                 OfferedParts = vector["offered"]?.AsArray().Select(part => new ClipProposal.Part(part!["startWord"]!.GetValue<int>(), part["endWord"]!.GetValue<int>())).ToArray()
             };
+            if (vector["wordSeconds"]?.GetValue<double>() is { } wordSeconds)
+                scoped = scoped with { Words = context.Words.Select((word, index) => word with { Start = index * wordSeconds, End = (index + 1) * wordSeconds }).ToArray() };
             var checkedPlan = ClipAutopilotValidator.Plan(vector["reply"], scoped);
             if (vector["expect"] is not { } expected) { Assert.Null(checkedPlan); continue; }
             Assert.NotNull(checkedPlan);
@@ -234,11 +275,18 @@ public sealed class ClipAutopilotTests
             MotionTemplate.Read(new JsonObject { ["name"] = "counter", ["from"] = from, ["to"] = to });
     }
 
+    [Theory]
+    [InlineData("Every part carries at least one complete thought.")]
+    [InlineData("In takes under about 6 minutes of speech, prefer one continuous stretch. Join parts only with a stated reason.")]
+    [InlineData("Use at most one jump per 30 seconds of clip, except in a showreel.")]
+    public void PromptStatesTheShapeRules(string rule) =>
+        Assert.Contains(rule, ClipAutopilotPrompt.Load(Root).MomentsSystem, StringComparison.Ordinal);
+
     [Fact]
     public void PromptFileFillsItsLimitsAndEveryFixturePinsIt()
     {
         var prompt = ClipAutopilotPrompt.Load(Root);
-        Assert.Equal(19, prompt.PromptVersion);
+        Assert.Equal(20, prompt.PromptVersion);
         foreach (var system in new[] { prompt.System, prompt.MomentsSystem })
         {
             Assert.DoesNotContain("{", system, StringComparison.Ordinal);
@@ -916,7 +964,7 @@ public sealed class ClipAutopilotTests
         var stub = Stub("not json", Sendable(Reply("overlaps")).ToJsonString());
         var result = await Service().PlanAsync(new(Transcript(), Edits(), new ClipAutopilotMode.Clip(new(0, 29))), stub, "fixture", ct: TestContext.Current.CancellationToken);
         Assert.Equal((1, 2), (result.Plan!.Rewrites.Count, result.Plan.Cuts.Count));
-        Assert.Equal((19, 64), (result.PromptVersion, result.PromptSha256.Length));
+        Assert.Equal((20, 64), (result.PromptVersion, result.PromptSha256.Length));
         Assert.Equal(2, stub.Requests.Count);
         Assert.All(stub.Requests, request => Assert.Equal((Effort.XHigh, LlmFeature.ClipAutopilot), (request.Effort!.Value, request.Feature)));
         Assert.Contains("Your previous reply was not valid JSON", stub.Requests[1].Instruction, StringComparison.Ordinal);
@@ -948,6 +996,7 @@ public sealed class ClipAutopilotTests
         var input = new ClipAutopilotRequest(transcript, project.Edits, new ClipAutopilotMode.Series(null)) { Recordings = recordings };
         var planReply = Sendable(Reply("valid-clip"));
         planReply["parts"] = vector["planReply"]!["parts"]!.DeepClone();
+        planReply["cuts"] = vector["planReply"]!["cuts"]!.DeepClone();
         var stub = Stub(vector["momentsReply"]!.ToJsonString(), planReply.ToJsonString());
         var result = await Service().PlanAsync(input, stub, "fixture", ct: TestContext.Current.CancellationToken);
         var moment = Assert.Single(result.Series.Moments);
@@ -989,8 +1038,9 @@ public sealed class ClipAutopilotTests
                     File.Copy(source, destination);
                 }
             var path = Path.Combine(temporary.FullName, ClipAutopilotPrompt.Path);
-            const string storyFirstRules = "\n- When the take has one through-line spread over minutes, the first clip is a story of its strongest beats, in the order that lands best. Bookend when the opening tension pays off later.\n- Prefer one strong story to five single stretches that each hold a fragment of it.";
+            const string storyFirstRules = "\n- When the take has one through-line spread over minutes, the first clip is a story of its strongest beats, in the order that lands best. Bookend when the opening tension pays off later.\n- Prefer one strong story to five single stretches that each hold a fragment of it.\n- Every part carries at least one complete thought. For a stretch or story, keep at least one complete sentence and 8 seconds of played time per part.\n- In takes under about 6 minutes of speech, prefer one continuous stretch. Join parts only with a stated reason. In the moment's idea, say why the parts need to be together.\n- Use at most one jump per 30 seconds of clip, except in a showreel.";
             const string pacingRule = "\n- For a story or showreel, the app tightens pauses of 0.4 s or longer inside each part, keeping 0.12 s. Honor the creator’s pause edits. Estimate the expected edited length from the kept words and the Pace line after tightening, not the recorded span.";
+            const string partMinimumRule = "\n- For a stretch or story, keep at least one complete sentence and at least 8 seconds of played time per part after cuts, pause tightening, and speed changes. Existing selections and showreels are exempt.";
             var sourcePrompt = File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
             var graphics = JsonNode.Parse(sourcePrompt)!["sections"]!["graphics"]!.GetValue<string>();
             const string placementRule = "Leave template.position empty for face-safe placement of counters, kinetic captions and logo stings, or set it to top, center or bottom to override. Leave it empty for titleCard. With any other effect use empty name, text and position and zero from/to.";
@@ -999,10 +1049,11 @@ public sealed class ClipAutopilotTests
             var version12 = string.Join('\n', sourcePrompt.Split('\n').Where(line =>
                 !line.StartsWith("    \"takes\":", StringComparison.Ordinal) && !line.StartsWith("  \"takeReason\":", StringComparison.Ordinal)
                 && !line.StartsWith("    \"graphics\":", StringComparison.Ordinal) && line != "      \"graphics\","))
-                .Replace("\"promptVersion\": 19", "\"promptVersion\": 12", StringComparison.Ordinal)
+                .Replace("\"promptVersion\": 20", "\"promptVersion\": 12", StringComparison.Ordinal)
                 .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal)
                 .Replace(storyFirstRules.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
                 .Replace(pacingRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
+                .Replace(partMinimumRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
                 .Replace(placementRule, legacyTemplateRule, StringComparison.Ordinal)
                 .Replace("[\"name\", \"text\", \"from\", \"to\", \"position\"]", "[\"name\", \"text\", \"from\", \"to\"]", StringComparison.Ordinal)
                 .Replace(",\n              \"position\": {\"type\": \"string\", \"enum\": [\"\", \"top\", \"center\", \"bottom\"]}", "", StringComparison.Ordinal);
@@ -1019,7 +1070,9 @@ public sealed class ClipAutopilotTests
             {
                 var input = new ClipAutopilotRequest(transcript, project.Edits, mode);
                 var after = current.Request(input, ConnectorId.ClaudeCode);
+                if (mode is ClipAutopilotMode.Clip) Assert.Contains(partMinimumRule, after.System, StringComparison.Ordinal);
                 var legacySystem = after.System.Replace(storyFirstRules, "", StringComparison.Ordinal).Replace(pacingRule, "", StringComparison.Ordinal)
+                    .Replace(partMinimumRule, "", StringComparison.Ordinal)
                     .Replace(graphics + "\n\n", "", StringComparison.Ordinal)
                     .Replace(placementRule, legacyTemplateRule, StringComparison.Ordinal)
                     .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal);

@@ -91,6 +91,7 @@ public sealed partial class EditorPage
             blocker =>
             {
                 if (blocker is ClaudeModeBlocker.SetUp or ClaudeModeBlocker.AiSettings) App.OpenSettings(SettingsSections.ProvidersAndKeys);
+                else if (blocker is ClaudeModeBlocker.ThinTranscript) _ = PromptTranscriptionAsync();
                 else _ = RunAsync(() => FindClips.ShowAsync(FindClipsCommand.IsInOverflow ? Commands : FindClipsCommand, claudeStory: true), "Find clips");
             })
         {

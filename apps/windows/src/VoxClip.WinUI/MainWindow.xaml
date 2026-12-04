@@ -200,7 +200,13 @@
             <DataTemplate x:Key="CalloutRow" x:DataType="vm:SidebarRow">
                 <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}">
                     <InfoBar IsOpen="True" Severity="Informational" Title="{x:Bind Title, Mode=OneWay}" Message="{x:Bind Detail, Mode=OneWay}" CloseButtonClick="CalloutClosed">
-                        <InfoBar.ActionButton><Button Content="{x:Bind Action, Mode=OneWay}" Click="CalloutActionClicked" IsEnabled="{x:Bind IsEnabled, Mode=OneWay}" Visibility="{x:Bind HasAction, Mode=OneWay}"/></InfoBar.ActionButton>
+                        <InfoBar.ActionButton>
+                            <Button Content="{x:Bind Action, Mode=OneWay}" Click="CalloutActionClicked" IsEnabled="{x:Bind IsEnabled, Mode=OneWay}" Visibility="{x:Bind HasAction, Mode=OneWay}"/>
+                        </InfoBar.ActionButton>
+                        <!-- ActionButton takes one button, so the thin-transcript note's second action sits in the content. -->
+                        <InfoBar.Content>
+                            <Button Content="Continue anyway" Margin="0,0,0,8" Click="ContinueFindClicked" Visibility="{x:Bind CanContinueFind, Mode=OneWay}"/>
+                        </InfoBar.Content>
                     </InfoBar>
                 </ContentControl>
             </DataTemplate>

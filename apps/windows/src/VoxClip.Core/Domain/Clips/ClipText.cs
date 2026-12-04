@@ -37,7 +37,7 @@ internal static class ClipText
     internal static IReadOnlyList<ClipWord> Entries(IReadOnlyList<TimedWord> words, IReadOnlyDictionary<string, string> corrections, int maxWordTextLength = 100) =>
         words.Select((word, index) => new ClipWord(index, Limit(word.Kind switch
         {
-            WordKind.UnlabeledSpeech => "…",
+            WordKind.UnlabeledSpeech => word.IsUnclearSpeech ? "[unclear]" : "…",
             WordKind.Word => corrections.GetValueOrDefault(word.Id) ?? word.Text,
             _ => word.Text
         }, maxWordTextLength), word.Start, word.End)).ToArray();

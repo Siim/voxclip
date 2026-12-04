@@ -756,6 +756,32 @@ function edgeProject({ id, description, base, ops, clip, commit }) {
   }
 }
 
+add({ id: 'speech-quality/untranscribed', kind: 'untranscribed-speech', origin: 'voxclip', source: 'doc/spec/editing.md',
+  description: 'Cut fillers keeps longer untranscribed speech and the clip finder sees its marker.',
+  input: { words: [
+    { id: 'boundary', text: '…', kind: 'unlabeledSpeech', start: 30 * 0.01, end: 90 * 0.01, timing: 'detected' },
+    { id: 'short', text: '…', kind: 'unlabeledSpeech', start: 1, end: 1.59, timing: 'detected' },
+    { id: 'over-boundary', text: '…', kind: 'unlabeledSpeech', start: 1.7, end: 2.31, timing: 'detected' },
+    { id: 'long', text: '…', kind: 'unlabeledSpeech', start: 2.5, end: 3.7 },
+    { id: 'spoken', text: 'Orchards bloom.', start: 4, end: 5 },
+  ] }, expected: { cut: [true, true, false, false, false], clipText: ['…', '…', '[unclear]', '[unclear]', 'Orchards bloom.'] } })
+
+const qualityWords = (ranges) => ranges.map(([start, end], index) => ({ text: ['Clouds', 'bring', 'rain.'][index], start, end }))
+const unclearRange = (start, end) => ({ text: '…', kind: 'unlabeledSpeech', start, end })
+const unclearMiddle = (end) => [...qualityWords([[0, 1], [end, 3], [3, 4]]), unclearRange(1, end)].sort((left, right) => left.start - right.start)
+const speechAfterIntro = qualityWords([[12, 13], [13, 14], [14, 15]])
+for (const [name, words, thin] of [
+  ['thin-word-rate', qualityWords([[0, 1], [1, 2], [2, 4.01]]), true],
+  ['thin-unclear-share', unclearMiddle(2.41), true],
+  ['healthy-at-boundaries', unclearMiddle(2.4), false],
+  ['healthy-with-pauses', qualityWords([[0, 1], [30, 31], [60, 61]]), false],
+  ['healthy-with-music-intro', [unclearRange(0, 12), ...speechAfterIntro], false],
+  ['healthy-with-music-outro', [...speechAfterIntro, unclearRange(15, 27)], false],
+]) {
+  add({ id: `speech-quality/${name}`, kind: 'thin-transcript', origin: 'voxclip', source: 'doc/spec/editing.md',
+    description: 'Gate on fewer than 45 words per speech minute or more than 35% unclear speech.', input: { words }, expected: { thin } })
+}
+
 // ---------- write or check ----------
 const voiceInputs = JSON.parse(readFileSync(new URL('./voice-take-identity-inputs.json', import.meta.url), 'utf8'))
 const voiceProject = JSON.parse(readFileSync(new URL(`shared/${voiceInputs.project}`, ROOT), 'utf8'))
