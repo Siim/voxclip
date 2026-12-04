@@ -19561,7 +19561,7 @@ member VoxClip.Core.Services.LLM.AgentOffers :: field private buying
 member VoxClip.Core.Services.LLM.AgentOffers :: method private UpdateOffer(VoxClip.Core.Domain.Shared.Project,string,string,VoxClip.Core.Domain.Editing.AgentOffer)
 member VoxClip.Core.Services.LLM.AgentOffers :: method public .ctor(System.Func`1<VoxClip.Core.Domain.Shared.Project>,System.Action`1<VoxClip.Core.Domain.Shared.Project>,string,System.Func`1<System.Nullable`1<System.Decimal>>,System.Func`4<VoxClip.Core.Domain.Editing.AgentOffer,System.Decimal,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<string>>,System.Action`1<VoxClip.Core.Domain.Editing.AgentOffer>,System.Func`1<System.DateTimeOffset>)
 member VoxClip.Core.Services.LLM.AgentOffers :: method public BuyAsync(string,System.Threading.CancellationToken)
-member VoxClip.Core.Services.LLM.AgentOffers :: method public RecordPurchase(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.AgentOffer,VoxClip.Core.Services.LLM.AgentOffers+Receipt,System.DateTimeOffset)
+member VoxClip.Core.Services.LLM.AgentOffers :: method public RecordPurchase(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.AgentOffer,VoxClip.Core.Services.LLM.AgentOffers+Receipt,System.DateTimeOffset,bool)
 member VoxClip.Core.Services.LLM.AgentOffers :: method public Spent(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method private .ctor(VoxClip.Core.Services.LLM.AgentOffers+Receipt)
 member VoxClip.Core.Services.LLM.AgentOffers+Receipt :: method private PrintMembers(System.Text.StringBuilder)

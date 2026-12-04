@@ -6866,6 +6866,7 @@ member VoxClip.App.ViewModels.MakeItRowKind :: field public Note
 member VoxClip.App.ViewModels.MakeItRowKind :: field public Question
 member VoxClip.App.ViewModels.MakeItRowKind :: field public value__
 member VoxClip.App.ViewModels.MakeItRun :: field private reserved
+member VoxClip.App.ViewModels.MakeItRun :: method internal AttachPurchasedAsset(string)
 member VoxClip.App.ViewModels.MakeItRun :: method internal ReserveSpend(System.Decimal)
 member VoxClip.App.ViewModels.MakeItRun :: method internal get_Cancellation()
 member VoxClip.App.ViewModels.MakeItRun :: method internal get_ChatApproved()
@@ -6918,8 +6919,11 @@ member VoxClip.App.ViewModels.MakeItRun :: method public get_Running()
 member VoxClip.App.ViewModels.MakeItRun :: method public get_Seconds()
 member VoxClip.App.ViewModels.MakeItRun :: method public get_Spent()
 member VoxClip.App.ViewModels.MakeItRun :: method public get_VoiceSpent()
+member VoxClip.App.ViewModels.MakeItRun+Spend :: field private charged
 member VoxClip.App.ViewModels.MakeItRun+Spend :: field private finished
+member VoxClip.App.ViewModels.MakeItRun+Spend :: field private held
 member VoxClip.App.ViewModels.MakeItRun+Spend :: method internal AttachAsset(string)
+member VoxClip.App.ViewModels.MakeItRun+Spend :: method internal Capture(System.Decimal,string)
 member VoxClip.App.ViewModels.MakeItRun+Spend :: method internal Settle(System.Decimal,string)
 member VoxClip.App.ViewModels.MakeItRun+Spend :: method public .ctor(VoxClip.App.ViewModels.MakeItRun,System.Decimal,VoxClip.App.ViewModels.MakeItBudget+Purchase)
 member VoxClip.App.ViewModels.MakeItRun+Spend :: method public Dispose()
@@ -7067,7 +7071,7 @@ member VoxClip.App.ViewModels.MusicPanelModel :: method public SettledAsync()
 member VoxClip.App.ViewModels.MusicPanelModel :: method public StopAudition()
 member VoxClip.App.ViewModels.MusicPanelModel :: method public SuggestAsync(VoxClip.Core.Domain.Music.MusicBrief,string)
 member VoxClip.App.ViewModels.MusicPanelModel :: method public ToggleAudition(VoxClip.Core.Domain.Music.MusicCandidate)
-member VoxClip.App.ViewModels.MusicPanelModel :: method public UseAsync(VoxClip.Core.Domain.Music.MusicCandidate,System.Nullable`1<double>,string,VoxClip.Core.Domain.Autopilot.ClipPlanMusicShape,System.Action`1<VoxClip.Core.Services.LLM.AgentOffers+Receipt>,string,System.Nullable`1<double>)
+member VoxClip.App.ViewModels.MusicPanelModel :: method public UseAsync(VoxClip.Core.Domain.Music.MusicCandidate,System.Nullable`1<double>,string,VoxClip.Core.Domain.Autopilot.ClipPlanMusicShape,System.Action`1<System.Decimal>,string,System.Nullable`1<double>,System.Action`1<string>)
 member VoxClip.App.ViewModels.MusicPanelModel :: method public UsingRowId(VoxClip.Core.Domain.Music.ProjectMusic)
 member VoxClip.App.ViewModels.MusicPanelModel :: method public add_Changed(System.EventHandler)
 member VoxClip.App.ViewModels.MusicPanelModel :: method public get_Audition()
