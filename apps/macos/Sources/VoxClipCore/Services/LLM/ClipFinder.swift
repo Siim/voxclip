@@ -57,10 +57,9 @@ extension ClipFinder {
     }
 
     package func checkRemapped(_ input: ProjectAIResult, transcript: Transcript, cuts: Set<String>, corrections: [String: String],
-                               connector: any LLMConnector, model: String, allowed: Bool) async throws -> ProjectAIResult {
+                               connector: any LLMConnector, model: String, allowed: Bool, deadline: ContinuousClock.Instant) async throws -> ProjectAIResult {
         var result = input
         let check = allowed ? ClipListenThrough.load(shared) : nil
-        let deadline = ContinuousClock.now.advanced(by: check?.timeLimit ?? .zero)
         for index in result.clips.indices where result.clips[index].listenThrough == nil {
             guard let check, let playback = Self.playback(of: result.clips[index], in: transcript, cuts: cuts, corrections: corrections) else {
                 result.clips[index].listenThrough = .init(notChecked: .unavailable)
@@ -89,7 +88,8 @@ extension ClipFinder {
         }
     }
 
-    func execute(_ request: ClipFinderRequest, connector: any LLMConnector, model: String) async throws -> ProjectAIResult {
+    func execute(_ request: ClipFinderRequest, connector: any LLMConnector, model: String,
+                 deadline: ContinuousClock.Instant?) async throws -> (ProjectAIResult, ContinuousClock.Instant) {
         guard !active else { throw LLMError.unavailable(reason: "Clip finder is already running.") }
         active = true
         lastRun = nil
@@ -150,8 +150,9 @@ extension ClipFinder {
         }
         var suggestions = try validated(candidates)
         var verdicts = [ClipListenThroughVerdict?](repeating: .init(notChecked: .unavailable), count: suggestions.count)
-        if let check = ClipListenThrough.load(shared) {
-            let deadline = ContinuousClock.now.advanced(by: check.timeLimit)
+        let check = ClipListenThrough.load(shared)
+        let deadline = deadline ?? ContinuousClock.now.advanced(by: check?.timeLimit ?? .zero)
+        if let check {
             func remaining() -> Duration { ContinuousClock.now.duration(to: deadline) }
             func heard(_ clip: ClipSuggestion) -> [String] {
                 ClipListenThrough.heardParts(clip.playParts, words: request.transcript.words,
@@ -218,7 +219,7 @@ extension ClipFinder {
                           notInTake: clip.notInTake, listenThrough: verdicts[position])
         })
         lastRun = ClipFinderRunSummary(model: result.model, usedFallback: fallback, droppedItems: dropped, inputSHA256: result.inputSha256, windowCount: windows.count)
-        return result
+        return (result, deadline)
     }
 
     package static func checkGates(_ request: ClipFinderRequest, builder: ClipRequestBuilder) throws {

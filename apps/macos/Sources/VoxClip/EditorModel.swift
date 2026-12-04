@@ -2448,7 +2448,8 @@ extension EditorModel {
                     let finder = ClipFinder(runner: LLMRunner(keys: app.secrets, catalog: catalog, log: app.log), shared: shared)
                     let presets = try await finder.presets()
                     guard let preset = presets.first(where: { $0.id == selectedPreset }) else { throw ClipFinderGateError.needInstructions(message: "Choose a clip preset.") }
-                    var result = try await finder.find(ClipFinderRequest(transcript: comparisonClock?.transcript ?? transcript, corrections: corrections, cutWordIds: requestCuts, preset: preset, instruction: instructions, recordings: comparison), connector: connector, model: selectedModel)
+                    let found = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: comparisonClock?.transcript ?? transcript, corrections: corrections, cutWordIds: requestCuts, preset: preset, instruction: instructions, recordings: comparison), connector: connector, model: selectedModel)
+                    var result = found.result
                     if let draft {
                         claudeMode.clock?.end(.find)
                         await draft.work.value
@@ -2462,10 +2463,10 @@ extension EditorModel {
                         if result.clips.isEmpty {
                             guard canSearchClaudeDraft(provider) else { outcome = .needsApproval; return }
                             claudeMode.clock?.begin(.find)
-                            result = try await finder.find(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts, preset: preset, instruction: instructions), connector: connector, model: selectedModel)
+                            result = try await finder.findWithListenThroughDeadline(ClipFinderRequest(transcript: confirmed, corrections: corrections, cutWordIds: confirmedCuts, preset: preset, instruction: instructions), connector: connector, model: selectedModel, deadline: found.deadline).result
                         } else {
                             result = try await finder.checkRemapped(result, transcript: confirmed, cuts: confirmedCuts, corrections: corrections,
-                                connector: connector, model: selectedModel, allowed: canSearchClaudeDraft(provider))
+                                connector: connector, model: selectedModel, allowed: canSearchClaudeDraft(provider), deadline: found.deadline)
                         }
                         guard project.transcript == confirmed, project.edits.corrections == corrections,
                               Set(project.edits.cutWordIds) == confirmedCuts, rewriteConnectorSignature == selectedSignature else { return }

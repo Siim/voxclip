@@ -63,6 +63,30 @@ private actor AIIntegrationConnector: LLMConnector, LLMTokenCounting {
     #expect(await connector.requests.map(\.schemaName) == ["clips", "clip_listen_through", "clip_listen_through", "clips"])
 }
 
+@Test func aiFinderRemappedClipsUseRemainingCheckBudget() async throws {
+    let (finder, _) = try aiIntegrationSetup()
+    let request = try aiIntegrationRequest()
+    let connector = AIIntegrationConnector(id: .ollama)
+    await connector.setResponse { request in
+        if request.schemaName == "clip_listen_through" { return .object(["problems": .array([])]) }
+        return aiIntegrationReply(start: 1, end: 3, title: "Lantern")
+    }
+    let batch = try await finder.findWithListenThroughDeadline(request, connector: connector, model: "qwen")
+    var result = batch.result
+    try #require(!result.clips.isEmpty)
+    result.clips[0].listenThrough = nil
+    try await Task.sleep(for: .milliseconds(150))
+    let remapped = try await finder.checkRemapped(result, transcript: request.transcript, cuts: [], corrections: ["w0": "Confirmed"],
+        connector: connector, model: "qwen", allowed: true, deadline: batch.deadline)
+    #expect(remapped.clips[0].listenThrough?.holdsTogether == true)
+    let expired = try await finder.checkRemapped(result, transcript: request.transcript, cuts: [], corrections: ["w0": "Confirmed"],
+        connector: connector, model: "qwen", allowed: true, deadline: ContinuousClock.now)
+    #expect(expired.clips[0].listenThrough?.notChecked == .unavailable)
+    let checks = await connector.requests.filter { $0.schemaName == "clip_listen_through" }
+    try #require(checks.count == 2)
+    #expect(checks[1].timeout < checks[0].timeout - .milliseconds(100))
+}
+
 private func aiIntegrationSetup() throws -> (ClipFinder, ClipRequestBuilder) {
     let shared = try SharedResources(root: FixtureLoader.sharedRoot())
     let catalog = try LLMCatalog(shared: shared)
