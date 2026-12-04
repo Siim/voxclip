@@ -66,17 +66,17 @@ public sealed partial class EditorPage
 
     private async Task PlayChatClipAsync(string id)
     {
+        if (agentChat is not { } chat || media is null) return;
         var request = ++reviewRequest;
-        if (id != ViewModel.State?.ActiveClipId) SelectScope(id);
-        if (id != ViewModel.State?.ActiveClipId || media is null || RecordingPlaybackHold is not null) return;
-        if (!ReviewPreviewIsLoaded()) await UpdatePreviewAsync();
-        await SourceTransportAsync(async token =>
-        {
-            if (request != reviewRequest || preview is null || !ReviewPreviewIsLoaded() || RecordingPlaybackHold is not null) return;
-            previewStop = null;
-            await preview.SeekAsync(0, true, token);
-            if (request == reviewRequest) await preview.PlayAsync(token);
-        });
+        await chat.PlayClipAsync(id, clip => SelectScope(clip),
+            () => ReviewPreviewIsLoaded() ? Task.CompletedTask : UpdatePreviewAsync(),
+            () => request == reviewRequest && ReviewPreviewIsLoaded(),
+            play => SourceTransportAsync(async token =>
+            {
+                if (request != reviewRequest || preview is not { } engine || !ReviewPreviewIsLoaded() || RecordingPlaybackHold is not null) return;
+                previewStop = null;
+                await play(engine, token);
+            }));
     }
 
     private async Task RevealProposalAsync(AgentProposalChange entry, bool play)

@@ -4,6 +4,7 @@ using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.Text.Json.Nodes;
 using VoxClip.App.Controls;
+using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Editing;
@@ -1112,6 +1113,29 @@ public sealed class AgentChatTests
         Assert.Equal(card.Id, Assert.Single(chat.Attachments).ClipId);
         Assert.Equal(1, focus);
         Assert.Equal(card.Id, played);
+        Assert.True(editor.SetScope(card.Id));
+        chat.SetBefore(true);
+        Assert.True(chat.ComparingBefore);
+        var proposed = RenderCallerInputs.PlacementPlan(editor.Project, card.Id);
+        var size = new PixelSize(640, 360);
+        await using var preview = new DemoPreviewEngine();
+        var token = TestContext.Current.CancellationToken;
+        EditPlan? loaded = null;
+        Task LoadPreview()
+        {
+            var project = chat.PreviewProject();
+            var duration = project.Media.Source.DurationSeconds;
+            loaded = RenderCallerInputs.PlacementPlan(project, project.Edits.ActiveClipId);
+            return preview.LoadAsync(new(new("synthetic", duration, null, null, size, null, null, false, 0, -1, 0),
+                loaded, null, new(size, 30, 1_000_000)), null, token);
+        }
+        await LoadPreview();
+        Assert.NotEqual(proposed.Duration, loaded!.Duration);
+        await chat.PlayClipAsync(card.Id, id => editor.SetScope(id), LoadPreview, () => true, play => play(preview, token));
+        Assert.True(preview.Position.IsPlaying);
+        Assert.Equal(proposed.Duration, loaded!.Duration);
+        Assert.InRange(preview.Position.SourceTime, proposed.SourceTime(0), proposed.SourceTime(0) + 0.25);
+        Assert.False(chat.ComparingBefore);
         var verdicts = new (ClipListenThroughVerdict Verdict, string Line)[]
         {
             (new(true, null), "Holds together ✓"),

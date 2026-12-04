@@ -68,9 +68,8 @@ extension AgentChatViewModel {
 
     func playClip(_ card: AgentChatClipCard) {
         guard card.playReason == nil, editor.playbackRecordingHold == nil,
-              editor.project.edits.clips.contains(where: { $0.id == card.id }), editor.setScope(card.id),
-              let timeline = editor.renderTimeline else { return }
-        editor.seekPreview(edited: 0, source: timeline.sourceTime(0), on: timeline, stop: timeline.duration, play: true)
+              editor.project.edits.clips.contains(where: { $0.id == card.id }) else { return }
+        editor.playProposedClip(card.id)
     }
 }
 

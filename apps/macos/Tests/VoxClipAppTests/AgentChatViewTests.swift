@@ -609,6 +609,28 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(reopened.agentChat.clipCards(for: restoredTurn).first?.actionReason == removed.actionReason)
     }
 
+    @Test func playingClipCardReplacesBeforeWithTheEditedCut() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Lantern story", word: 14)])]), syntheticWords: true)
+        defer { editor.close() }
+        #expect(editor.setScope(nil))
+        await editor.start()
+        let before = try #require(editor.preview.installedTimeline)
+        let chat = editor.agentChat
+        await chat.send("Make a lantern clip")
+        let turn = try #require(chat.turns.last)
+        let card = try #require(chat.clipCards(for: turn).first)
+        #expect(editor.setScope(card.id))
+        let edited = try #require(editor.renderTimeline)
+        #expect(edited != before)
+        editor.setAgentPreviewMode(.before)
+        try #require(await TestDeadline.until { editor.preview.installedTimeline == before })
+
+        chat.playClip(card)
+
+        #expect(await TestDeadline.until { editor.preview.isPlaying && editor.preview.installedTimeline == edited })
+        #expect(editor.agentPreviewMode == .proposed)
+    }
+
     @Test func findClipsRecordsAContinuousClipWithoutSendingChat() throws {
         let editor = try open(syntheticWords: true)
         defer { editor.close() }

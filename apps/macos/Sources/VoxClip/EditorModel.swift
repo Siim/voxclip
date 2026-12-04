@@ -1937,6 +1937,21 @@ struct EditorRenderSnapshot {
         }
     }
 
+    func playProposedClip(_ id: String) {
+        setAgentPreviewMode(.proposed)
+        guard setScope(id) else { return }
+        seekIntent &+= 1
+        let intent = seekIntent
+        let update = updateTask
+        Task { [weak self] in
+            await update?.value
+            guard let self, isCurrentSeek(intent), agentPreviewMode == .proposed,
+                  project.edits.activeClipId == id, beforePreviewTimeline == nil,
+                  let timeline = renderTimeline, preview.installedTimeline == timeline else { return }
+            seekPreview(edited: 0, source: timeline.sourceTime(0), on: timeline, stop: timeline.duration, play: true)
+        }
+    }
+
     private func isCurrentSeek(_ intent: UInt64) -> Bool {
         seekIntent == intent && !Task.isCancelled && !isLeaving && !cacheLeaseEnded && playbackRecordingHold == nil
     }
