@@ -1150,8 +1150,7 @@ public sealed class MakeItPostableTests
         foreach (var key in new[] { "ClipRow", "SuggestionRow" })
         {
             var template = window.Split($"x:Key=\"{key}\"")[1].Split("</DataTemplate>")[0];
-            Assert.Contains("Click=\"MakeItClipClicked\" Tapped=\"RowButtonTapped\"", template);
-            Assert.Contains("AutomationProperties.Name=\"{x:Bind MakeItName, Mode=OneWay}\"", template);
+            Assert.Contains("<ContentControl.ContextFlyout>", template);
             var menu = template.Split("</MenuFlyout>")[0];
             Assert.Contains("Text=\"{x:Bind MakeItName, Mode=OneWay}\" Tag=\"{x:Bind ClipId}\" Click=\"MakeItClipClicked\"", menu);
             Assert.Contains("Click=\"RewriteClipClicked\"", menu);
