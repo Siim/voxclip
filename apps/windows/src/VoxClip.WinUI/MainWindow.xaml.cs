@@ -141,13 +141,14 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         home.Attach(this);
         home.ViewModel.RecentProjects.CollectionChanged += (_, _) => UpdateShell();
         ShowContent(home);
+        StartProjectGroupCalendar();
         _ = CheckUpdatesAsync();
     }
 
     private void SettingsChanged(object? sender, EventArgs args)
     {
         App.Services.ApplyTheme(Root);
-        StartProjectGroupCalendar();
+        SyncProjectGroups();
         if (editor is not null) takeRefresh.Start();
     }
     private void TranscriptionChanged(object? sender, EventArgs args) => ApplyTake();
@@ -1245,6 +1246,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     }
     private async void WindowClosed(object sender, WindowEventArgs args)
     {
+        App.Services.SettingsChanged -= SettingsChanged;
+        StopWatchingProjectGroups();
         effects.Dispose();
         await lifetime.CancelAsync();
         takeRefresh.Stop();
@@ -1252,8 +1255,6 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         TranscriptionActivity.Changed -= TranscriptionChanged;
         home.Detach();
         if (editor is not null) await editor.CloseAsync();
-        App.Services.SettingsChanged -= SettingsChanged;
-        StopWatchingProjectGroups();
         App.Services.BusyChanged -= BusyChanged;
         App.Windows.Remove(this);
         if (App.Windows.Count == 0) { App.Settings?.Close(); await App.Services.DisposeAsync(); }
