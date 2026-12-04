@@ -30,8 +30,7 @@ extension AgentChatViewModel {
             let aspect = editor.project.export.aspect == .source ? "Source" : editor.project.export.aspect.rawValue
             let partCount = clip.playParts.count
             let parts = partCount == 1 ? "1 continuous part" : "\(partCount) parts"
-            let pending = editor.isSuggestion(clip.id) || (turn.isPending && reference.wasKept != true)
-            let state = editor.workspaceClipState(clip.id, pending: pending).rawValue
+            let state = editor.workspaceClipState(clip.id).rawValue
             let verdict = clip.listenThrough.map { $0.holdsTogether ? "\($0.label) ✓" : $0.label } ?? "Not checked"
             let words = editor.words
             let outline = (clip.parts ?? []).enumerated().compactMap { offset, part -> String? in
@@ -43,7 +42,7 @@ extension AgentChatViewModel {
             return .init(id: clip.id, title: title, meta: "\(durationLabel(duration)) · \(aspect) · \(parts) · \(state)",
                          verdict: verdict, outline: outline,
                          spokenLabel: "Clip \(number), \(clip.title ?? "Untitled clip"), \(SidebarStyle.spokenDuration(duration)), \(aspect), \(parts), \(state), \(verdict)",
-                         actionReason: nil, keepReason: editReason ?? (pending ? nil : "This clip is already kept."),
+                         actionReason: nil, keepReason: editReason ?? editor.workspaceClipKeepReason(clip.id),
                          undoReason: editReason,
                          playReason: editor.recordingRenderReason(for: .clip(clip.id)) ?? editor.playbackRecordingHold ??
                             (editor.capabilities.media ? nil : "Locate the recording to play this clip."))
@@ -51,12 +50,8 @@ extension AgentChatViewModel {
     }
 
     func keepClip(_ card: AgentChatClipCard) {
-        guard card.keepReason == nil, !isRunning, editor.capabilities.edit else { return }
-        if let next = editor.project.keepingPendingAgentClip(card.id) {
-            if editor.replace(next, name: "Keep clip", fromAgentChat: true) != nil { editor.announce("Clip kept.") }
-        } else if editor.isSuggestion(card.id) {
-            editor.keep(card.id)
-        }
+        guard card.keepReason == nil, !isRunning else { return }
+        editor.keep(card.id)
     }
 
     func undoClip(_ card: AgentChatClipCard) {

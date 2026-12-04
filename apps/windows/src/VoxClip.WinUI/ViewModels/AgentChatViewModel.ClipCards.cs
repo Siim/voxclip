@@ -34,9 +34,8 @@ internal sealed partial class AgentChatViewModel
             var duration = row?.DurationSeconds ?? 0;
             var aspect = current.Export.Aspect switch { ExportAspect.Portrait => "9:16", ExportAspect.Square => "1:1", ExportAspect.Landscape => "16:9", _ => "Source" };
             var parts = clip.PlayParts.Count == 1 ? "1 continuous part" : $"{clip.PlayParts.Count} parts";
-            var pending = (clip.Origin == ClipOrigin.Ai && !clip.Selected) || (turn.IsPending && !reference.WasKept);
-            var state = clip.ListenThrough?.HasProblems == true ? "Not holding together" : pending ? "Pending"
-                : editor?.ExportStatus(clip.Id).State == ClipExportState.Exported ? "Exported" : "Kept";
+            var pending = AgentClipReference.IsPending(current, clip);
+            var state = SidebarRow.StripStateLabel(ShellViewModel.ClipState(clip, pending, editor?.ExportStatus(clip.Id).State == ClipExportState.Exported));
             var verdict = clip.ListenThrough is { } check ? check.Label + (check.HoldsTogether ? " ✓" : "") : "Not checked";
             List<string> outline = [];
             if (editor is not null && clip.Parts is { } story)
@@ -65,9 +64,7 @@ internal sealed partial class AgentChatViewModel
     internal void KeepClip(string id)
     {
         if (LiveClipCard(id) is not { KeepReason: null } || WorkspaceEditor is not { } editor) return;
-        var current = project();
-        if (AgentClipReference.KeepingPendingClip(current, id) is { } kept) Edit("Keep clip", candidate => ReferenceEquals(candidate, current) ? kept : candidate);
-        else editor.Keep(id);
+        if (editor.Keep(id)) UpdateProject();
     }
 
     internal void UndoClip(string id)

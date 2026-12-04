@@ -288,9 +288,9 @@ enum WorkspaceClipState: String {
 }
 
 extension EditorModel {
-    func workspaceClipState(_ id: String, pending: Bool? = nil) -> WorkspaceClipState {
+    func workspaceClipState(_ id: String) -> WorkspaceClipState {
         if project.edits.clips.first(where: { $0.id == id })?.listenThrough?.hasProblems == true { return .notHoldingTogether }
-        if pending ?? isSuggestion(id) { return .pending }
+        if workspaceClipIsPending(id) { return .pending }
         return exportRowStatus(id) == .exported ? .exported : .kept
     }
 
@@ -704,8 +704,9 @@ extension EditorModel {
         Button("Export Clip…") { shell.exportExplorerClip(clip.id) }.disabled(!shell.canExportExplorerClip(clip.id))
             .help(editor.recordingRenderReason(for: .clip(clip.id)) ?? "")
         Divider()
+        let keepReason = editor.workspaceClipKeepReason(clip.id)
+        Button("Keep Clip") { editor.keep(clip.id) }.disabled(keepReason != nil).help(keepReason ?? "")
         if suggested {
-            Button("Keep Clip") { editor.keep(clip.id) }.disabled(!editor.capabilities.edit)
             Button("Dismiss") { editor.dismiss(clip.id) }.disabled(!editor.capabilities.edit)
         } else {
             if editor.exportRowStatus(clip.id) == .failed {

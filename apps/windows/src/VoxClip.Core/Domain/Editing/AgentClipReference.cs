@@ -13,12 +13,19 @@ public sealed record AgentClipReference(string Id, int Number, string Title)
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool WasKept { get; init; }
 
+    private static bool ProposesPendingClip(AgentTurn turn, string id) =>
+        turn.IsPending && turn.ProposedClips?.Any(clip => clip.Id == id && !clip.WasKept) == true;
+
+    /// <summary>Whether the clip is an unkept suggestion or an unresolved chat proposal.</summary>
+    public static bool IsPending(Project project, ClipRange clip) => (clip.Origin == ClipOrigin.Ai && !clip.Selected) ||
+        project.AgentThread?.Turns.Any(turn => ProposesPendingClip(turn, clip.Id)) == true;
+
     /// <summary>Keeps this clip without resolving its sibling proposals, or returns null when it is not pending.</summary>
     public static Project? KeepingPendingClip(Project project, string id)
     {
         if (project.AgentThread is not { } thread || !project.Edits.Clips.Any(clip => clip.Id == id)) return null;
         var turns = thread.Turns.ToArray();
-        var index = Array.FindIndex(turns, turn => turn.IsPending && turn.ProposedClips?.Any(clip => clip.Id == id && !clip.WasKept) == true);
+        var index = Array.FindIndex(turns, turn => ProposesPendingClip(turn, id));
         if (index < 0) return null;
         var turn = turns[index];
         turns[index] = AgentTurns.ResolveKeptClipChanges(turn with

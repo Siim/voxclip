@@ -705,6 +705,9 @@ public sealed partial class EditorViewModel : ObservableObject
     /// <summary>Keep a suggestion: it becomes the next numbered clip.</summary>
     public bool Keep(string id)
     {
+        if (IsReadOnly || project.Edits.Clips.FirstOrDefault(clip => clip.Id == id) is not { } target || !AgentClipReference.IsPending(project, target)) return false;
+        if (AgentClipReference.KeepingPendingClip(project, id) is { } kept)
+            return Announce(ReplaceChatProject(kept, "Keep clip"), () => $"Clip {Number(id)} kept.");
         if (HasSeveralRecordings && state is { } current && current.Clips.Any(clip => clip.Id == id && !clip.Selected))
         {
             var next = reduce(current, new EditOperation.SetClipSelected(id, true));

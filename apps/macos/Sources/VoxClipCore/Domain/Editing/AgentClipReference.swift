@@ -8,6 +8,10 @@ public struct AgentClipReference: Codable, Sendable, Equatable {
 }
 
 extension AgentTurn {
+    fileprivate func proposesPendingClip(_ id: String) -> Bool {
+        isPending && proposedClips?.contains(where: { $0.id == id && $0.wasKept != true }) == true
+    }
+
     public func isIndividuallyKept(_ change: AgentChange) -> Bool {
         proposedClips?.contains { clip in
             guard clip.wasKept == true else { return false }
@@ -28,9 +32,13 @@ extension AgentTurn {
 }
 
 extension Project {
+    public func isPendingAgentClip(_ id: String) -> Bool {
+        agentThread?.turns.contains { $0.proposesPendingClip(id) } == true
+    }
+
     public func keepingPendingAgentClip(_ id: String) -> Project? {
         guard var thread = agentThread, let clip = edits.clips.firstIndex(where: { $0.id == id }),
-              let turn = thread.turns.firstIndex(where: { $0.isPending && $0.proposedClips?.contains(where: { $0.id == id && $0.wasKept != true }) == true }),
+              let turn = thread.turns.firstIndex(where: { $0.proposesPendingClip(id) }),
               var references = thread.turns[turn].proposedClips,
               let reference = references.firstIndex(where: { $0.id == id }) else { return nil }
         references[reference].wasKept = true

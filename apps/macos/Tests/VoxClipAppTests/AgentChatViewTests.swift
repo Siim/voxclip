@@ -650,6 +650,30 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(reopened.agentChat.proposalBar == nil)
     }
 
+    @Test func clipStripAndCardAgreeOnPendingAndKeep() async throws {
+        let editor = try open(ScriptedConnector(replies: [reply([proposal("Lantern story", word: 14)])]), syntheticWords: true)
+        defer { editor.close() }
+        let chat = editor.agentChat
+        await chat.send("Make a lantern clip")
+        let turn = try #require(chat.turns.last)
+        let card = try #require(chat.clipCards(for: turn).first)
+        let clip = try #require(editor.project.edits.clips.first { $0.id == card.id })
+        #expect(card.meta.hasSuffix("Pending"))
+        #expect(editor.workspaceClipState(clip.id) == .pending)
+        #expect(editor.workspaceClipSpokenLabel(clip, suggested: false, strip: true, number: 1, duration: 1).contains("Pending"))
+        let undo = UndoManager()
+        editor.undoManager = undo
+
+        editor.keep(clip.id)
+
+        #expect(editor.workspaceClipState(clip.id) == .kept)
+        #expect(chat.clipCards(for: turn).first?.meta.hasSuffix("Kept") == true)
+        #expect(chat.proposalBar == nil)
+        undo.undo()
+        #expect(editor.workspaceClipState(clip.id) == .pending)
+        #expect(chat.clipCards(for: turn).first?.keepReason == nil)
+    }
+
     @Test func playingClipCardReplacesBeforeWithTheEditedCut() async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Lantern story", word: 14)])]), syntheticWords: true)
         defer { editor.close() }
