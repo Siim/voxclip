@@ -985,12 +985,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             case SidebarKind.Home: ShowHome(ShellPath.SidebarHome); break;
             case SidebarKind.FullTake: ShowScope(null); break;
             case SidebarKind.Clip or SidebarKind.Suggestion: ShowScope(row.ClipId); break;
-            case SidebarKind.Outline:
-                ShowScope(editor?.ViewModel.State?.ActiveClipId, keepSelection: true);
-                if (row.PartId is { } partId) editor?.ViewModel.SelectPart(partId);
-                editor?.RevealOutline(row.WordIndex);
-                SyncSelection();
-                break;
+            case SidebarKind.Outline: SelectOutlineRow(row); break;
             default: SyncSelection(); break;
         }
     }

@@ -60,7 +60,7 @@ public sealed partial class MainWindow
         else if (row.Kind == SidebarKind.Outline)
         {
             clipToolsButton?.Flyout?.Hide();
-            editor?.RevealOutline(row.WordIndex);
+            SelectOutlineRow(row);
             editor?.FocusTranscript();
         }
         else if (row.Kind == SidebarKind.Action)
@@ -68,6 +68,15 @@ public sealed partial class MainWindow
             clipToolsButton?.Flyout?.Hide();
             await InvokeRowAsync(row);
         }
+    }
+
+    private void SelectOutlineRow(SidebarRow row)
+    {
+        if (editor is not { IsEnabled: true } page) return;
+        ShowScope(page.ViewModel.State?.ActiveClipId, keepSelection: true);
+        if (row.PartId is { } partId) page.ViewModel.SelectPart(partId);
+        page.RevealOutline(row.WordIndex);
+        SyncSelection();
     }
 
     private WeakReference<Control>? paletteReturnFocus;

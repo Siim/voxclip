@@ -1039,7 +1039,11 @@ public sealed partial class EditorPage : Page
     }
     private void CutSelectionClicked(object sender, RoutedEventArgs args) => ViewModel.CutSelection();
     private void RestoreSelectionClicked(object sender, RoutedEventArgs args) => ViewModel.CutSelection(true);
-    private void CorrectClicked(object sender, RoutedEventArgs args) => Transcript.BeginCorrection();
+    private void CorrectClicked(object sender, RoutedEventArgs args)
+    {
+        RevealTranscript();
+        Transcript.BeginCorrection();
+    }
     private async void PreviewCutClicked(object sender, RoutedEventArgs args) => await RunAsync(PreviewCutAsync, "Preview");
     private async void PlayFromHereClicked(object sender, RoutedEventArgs args) => await RunAsync(PlayFromHereAsync, "Preview");
     private async Task PlayFromHereAsync()
