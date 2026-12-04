@@ -22,6 +22,23 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 /// The planner, the voice and the export are stubs: nothing is sent or paid.</summary>
 public sealed class MakeItPostableTests
 {
+    [Fact]
+    public void WorkerSnapshotsKeepCheckingBeforeDone()
+    {
+        var editor = Editor();
+        var chat = new AgentChatViewModel(() => editor.Project, (_, _) => true);
+        var workers = editor.MakeIt.AgentWorkers;
+        var queued = new List<IReadOnlyList<AgentChatActivity.Worker>>();
+        var run = workers.Begin(["clip-paper"], queued.Add);
+        workers.Report(new ClipAutopilotProgress.Checking(0), run);
+        workers.Report(new ClipAutopilotProgress.Planned(0, 1), run);
+
+        Assert.Equal(AgentChatActivity.WorkerState.Done, Assert.Single(workers.Snapshot).State);
+        var delivered = new List<AgentChatActivity.WorkerState>();
+        chat.Changed += (_, _) => delivered.AddRange(chat.Activity.Workers.Select(worker => worker.State));
+        foreach (var snapshot in queued) chat.UpdateWorkerActivity(snapshot);
+        Assert.Equal(new[] { AgentChatActivity.WorkerState.Checking, AgentChatActivity.WorkerState.Done }, delivered);
+    }
     internal static string Root => SharedResources.ResolveRoot();
 
     /// <summary>The 80-word editor with clip c1 on words 10–40 (a suggestion when <paramref name="suggested"/>), and nothing to undo.</summary>

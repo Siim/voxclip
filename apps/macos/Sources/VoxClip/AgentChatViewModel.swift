@@ -17,6 +17,7 @@ import VoxClipCore
     private(set) var status: AgentChatSession.Status = .idle
     private(set) var activity = AgentChatActivity.idle()
     private(set) var stepAnnouncement: (text: String, priority: NSAccessibilityPriorityLevel)?
+    @ObservationIgnored private var workerActivity: [AgentChatActivity.Worker] = []
     @ObservationIgnored private var announcedActivityStep: String?
     @ObservationIgnored private lazy var stepLabels: [String: String] = {
         guard let shared = editor.app.shared,
@@ -80,8 +81,13 @@ import VoxClipCore
 
     func workerLabel(_ worker: AgentChatActivity.Worker) -> String { "Clip \(worker.clipNumber)" }
 
-    func refreshActivity() {
-        let snapshot = session?.activity ?? .idle(workers: editor.makeIt.agentWorkers.snapshot)
+    func updateWorkerActivity(_ workers: [AgentChatActivity.Worker]) {
+        workerActivity = workers
+        refreshActivity()
+    }
+
+    private func refreshActivity() {
+        let snapshot = session?.activity(withWorkers: workerActivity) ?? .idle(workers: workerActivity)
         if activity != snapshot { activity = snapshot }
         guard let turnID = snapshot.turnID, let step = snapshot.activeStep, let label = currentStepLabel else { return }
         let key = "\(turnID):\(step.ordinal)"

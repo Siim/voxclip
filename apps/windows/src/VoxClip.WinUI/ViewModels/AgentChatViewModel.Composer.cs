@@ -20,7 +20,7 @@ internal sealed partial class AgentChatViewModel
     private Status? announcedStatus;
     private (string Turn, int Step)? announcedProgress;
     private (string Turn, int Step)? announcedActivityStep;
-    private readonly AgentChatWorkers? agentWorkers;
+    private IReadOnlyList<AgentChatActivity.Worker> workerActivity = [];
     private Dictionary<string, string> stepLabels = [];
     private string? lastObservedTurn;
     private AgentMode? chosenMode;
@@ -43,8 +43,8 @@ internal sealed partial class AgentChatViewModel
         (session?.Status is Status.Running { Progress.Length: > 0 } running ? $"Working · {running.Progress}" : null);
     internal bool CanStop => IsRunning && !stopRequested;
     internal bool StopAvailable => IsRunning;
-    internal AgentChatActivity Activity => session?.Activity ??
-        new(new Status.Idle(), null, null, null, null, [], agentWorkers?.Snapshot ?? []);
+    internal AgentChatActivity Activity => session?.GetActivity(workerActivity) ??
+        new(new Status.Idle(), null, null, null, null, [], workerActivity);
 
     internal TimeSpan ElapsedTime(DateTimeOffset? at = null)
     {
@@ -79,7 +79,11 @@ internal sealed partial class AgentChatViewModel
     }
 
     internal static string WorkerLabel(AgentChatActivity.Worker worker) => $"Clip {worker.ClipNumber}";
-    internal void RefreshActivity() => Changed?.Invoke(this, EventArgs.Empty);
+    internal void UpdateWorkerActivity(IReadOnlyList<AgentChatActivity.Worker> workers)
+    {
+        workerActivity = workers;
+        Changed?.Invoke(this, EventArgs.Empty);
+    }
 
     private static Dictionary<string, string> LoadStepLabels(string? sharedRoot)
     {

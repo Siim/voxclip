@@ -24,9 +24,10 @@ import Foundation
 
     public private(set) var project: Project
     public private(set) var status: Status = .idle
-    public var activity: AgentChatActivity {
+    public var activity: AgentChatActivity { activity(withWorkers: agentWorkers.snapshot) }
+    public func activity(withWorkers workers: [AgentChatActivity.Worker]) -> AgentChatActivity {
         .init(state: status, turnID: activityTurnID, startedAt: activityStartedAt, endedAt: activityEndedAt,
-              activeStep: activeStep, finishedSteps: finishedSteps, workers: agentWorkers.snapshot)
+              activeStep: activeStep, finishedSteps: finishedSteps, workers: workers)
     }
     private let agentWorkers: AgentChatWorkers
     private var activityTurnID: String?

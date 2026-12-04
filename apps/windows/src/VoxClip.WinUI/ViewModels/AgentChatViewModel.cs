@@ -63,10 +63,9 @@ internal sealed partial class AgentChatViewModel : ObservableObject
         Func<AgentOffer, CancellationToken, Task>? openOffer = null, Func<int>? duration = null,
         Func<AgentSuggestions.Transcription?>? transcribing = null, Func<(decimal Left, decimal Cap)?>? cap = null,
         Func<string?>? sendReason = null, Func<decimal, bool>? approveTopUp = null,
-        Func<Project, Project?>? saveProposal = null, AgentChatWorkers? agentWorkers = null)
+        Func<Project, Project?>? saveProposal = null)
     {
         this.project = project;
-        this.agentWorkers = agentWorkers;
         this.replaceProject = replaceProject;
         this.saveProposal = saveProposal ?? (next => replaceProject(next, "Chat proposal") ? project() : null);
         this.editReason = editReason ?? (() => null);

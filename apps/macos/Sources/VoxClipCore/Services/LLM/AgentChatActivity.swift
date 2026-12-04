@@ -46,6 +46,9 @@ public final class AgentChatWorkers: Sendable {
         var id: UUID?
         var clipIDs: [String] = []
         var workers: [Int: AgentChatActivity.Worker] = [:]
+        var enqueueSnapshot: (@Sendable ([AgentChatActivity.Worker]) -> Void)?
+
+        var snapshot: [AgentChatActivity.Worker] { workers.values.sorted { $0.clipNumber < $1.clipNumber } }
     }
 
     private let series = Mutex(Series())
@@ -53,12 +56,15 @@ public final class AgentChatWorkers: Sendable {
     public init() {}
 
     public var snapshot: [AgentChatActivity.Worker] {
-        series.withLock { $0.workers.values.sorted { $0.clipNumber < $1.clipNumber } }
+        series.withLock { $0.snapshot }
     }
 
-    public func begin(clipIDs: [String]) -> UUID {
+    public func begin(clipIDs: [String], enqueueSnapshot: (@Sendable ([AgentChatActivity.Worker]) -> Void)? = nil) -> UUID {
         let id = UUID()
-        series.withLock { $0 = Series(id: id, clipIDs: clipIDs) }
+        series.withLock {
+            $0 = Series(id: id, clipIDs: clipIDs, enqueueSnapshot: enqueueSnapshot)
+            $0.enqueueSnapshot?([])
+        }
         return id
     }
 
@@ -74,8 +80,11 @@ public final class AgentChatWorkers: Sendable {
         let (clip, state) = update
         series.withLock { series in
             guard series.id == id, series.clipIDs.indices.contains(clip), series.workers[clip]?.endedAt == nil else { return }
-            series.workers[clip] = .init(id: series.clipIDs[clip], clipNumber: clip + 1, state: state,
+            let worker = AgentChatActivity.Worker(id: series.clipIDs[clip], clipNumber: clip + 1, state: state,
                 startedAt: series.workers[clip]?.startedAt ?? at, endedAt: state == .done || state == .failed ? at : nil)
+            guard series.workers[clip] != worker else { return }
+            series.workers[clip] = worker
+            series.enqueueSnapshot?(series.snapshot)
         }
     }
 
@@ -83,10 +92,13 @@ public final class AgentChatWorkers: Sendable {
         series.withLock { series in
             guard series.id == id else { return }
             series.id = nil
+            defer { series.enqueueSnapshot = nil }
+            guard series.workers.values.contains(where: { $0.endedAt == nil }) else { return }
             series.workers = series.workers.mapValues { worker in
                 worker.endedAt != nil ? worker : .init(id: worker.id, clipNumber: worker.clipNumber, state: .failed,
                     startedAt: worker.startedAt, endedAt: at)
             }
+            series.enqueueSnapshot?(series.snapshot)
         }
     }
 }

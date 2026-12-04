@@ -103,6 +103,7 @@ public sealed partial class EditorViewModel
     public MakeItController MakeIt { get; } = new();
     /// <summary>A run or its review changed: the panel redraws.</summary>
     public event EventHandler? MakeItChanged;
+    internal event EventHandler<IReadOnlyList<AgentChatActivity.Worker>>? MakeItWorkerActivityChanged;
     /// <summary>A run started: the page shows the Make it postable panel.</summary>
     public event EventHandler? MakeItShown;
     /// <summary>▶ on a review row: the page seeks to this source time and plays.</summary>
@@ -393,7 +394,7 @@ public sealed partial class EditorViewModel
         Project musicProject, bool offerTracks)
     {
         var agentWorkers = MakeIt.AgentWorkers;
-        var activityId = agentWorkers.Begin(runs.Select(run => run.ClipId));
+        var activityId = agentWorkers.Begin(runs.Select(run => run.ClipId), snapshot => MakeItWorkerActivityChanged?.Invoke(this, snapshot));
         var applied = new HashSet<int>();
         var lookHistory = seriesLookHistory ??= new MakeItSeriesLookHistory();
         var deferredLooks = new Dictionary<int, MakeItDeferredLook>();

@@ -30,8 +30,9 @@ public sealed partial class AgentChatSession
 
     public ClipProject Project { get; private set; }
     public SessionStatus Status { get; private set; } = new SessionStatus.Idle();
-    public AgentChatActivity Activity => new(Status, activityTurnId, activityStartedAt, activityEndedAt,
-        activeStep, finishedSteps, agentWorkers.Snapshot);
+    public AgentChatActivity Activity => GetActivity(agentWorkers.Snapshot);
+    public AgentChatActivity GetActivity(IReadOnlyList<AgentChatActivity.Worker> workers) => new(Status,
+        activityTurnId, activityStartedAt, activityEndedAt, activeStep, finishedSteps, workers);
     private readonly AgentChatWorkers agentWorkers;
     private string? activityTurnId;
     private DateTimeOffset? activityStartedAt;

@@ -24,13 +24,16 @@ public sealed class AgentChatWorkers
     private Guid? seriesId;
     private string[] clipIds = [];
     private readonly SortedDictionary<int, AgentChatActivity.Worker> workers = [];
+    private Action<IReadOnlyList<AgentChatActivity.Worker>>? enqueueSnapshot;
 
     public IReadOnlyList<AgentChatActivity.Worker> Snapshot
     {
-        get { lock (gate) return Array.AsReadOnly(workers.Values.ToArray()); }
+        get { lock (gate) return Capture(); }
     }
 
-    public Guid Begin(IEnumerable<string> clips)
+    private IReadOnlyList<AgentChatActivity.Worker> Capture() => Array.AsReadOnly(workers.Values.ToArray());
+
+    public Guid Begin(IEnumerable<string> clips, Action<IReadOnlyList<AgentChatActivity.Worker>>? enqueueSnapshot = null)
     {
         lock (gate)
         {
@@ -38,6 +41,8 @@ public sealed class AgentChatWorkers
             workers.Clear();
             var id = Guid.NewGuid();
             seriesId = id;
+            this.enqueueSnapshot = enqueueSnapshot;
+            this.enqueueSnapshot?.Invoke([]);
             return id;
         }
     }
@@ -62,7 +67,10 @@ public sealed class AgentChatWorkers
             var previous = workers.GetValueOrDefault(clip);
             if (previous?.EndedAt is not null) return;
             var ended = state is AgentChatActivity.WorkerState.Done or AgentChatActivity.WorkerState.Failed;
-            workers[clip] = new(clipIds[clip], clip + 1, state, previous?.StartedAt ?? time, ended ? time : null, retryAt);
+            var next = new AgentChatActivity.Worker(clipIds[clip], clip + 1, state, previous?.StartedAt ?? time, ended ? time : null, retryAt);
+            if (next == previous) return;
+            workers[clip] = next;
+            enqueueSnapshot?.Invoke(Capture());
         }
     }
 
@@ -73,12 +81,14 @@ public sealed class AgentChatWorkers
             if (seriesId != id) return;
             seriesId = null;
             var time = at ?? DateTimeOffset.UtcNow;
-            foreach (var clip in workers.Keys.ToArray())
+            var unfinished = workers.Where(entry => entry.Value.EndedAt is null).Select(entry => entry.Key).ToArray();
+            foreach (var clip in unfinished)
             {
                 var worker = workers[clip];
-                if (worker.EndedAt is null)
-                    workers[clip] = worker with { State = AgentChatActivity.WorkerState.Failed, EndedAt = time, RetryAt = null };
+                workers[clip] = worker with { State = AgentChatActivity.WorkerState.Failed, EndedAt = time, RetryAt = null };
             }
+            if (unfinished.Length > 0) enqueueSnapshot?.Invoke(Capture());
+            enqueueSnapshot = null;
         }
     }
 }

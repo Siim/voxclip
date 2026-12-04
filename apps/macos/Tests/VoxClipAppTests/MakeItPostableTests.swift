@@ -30,6 +30,24 @@ private struct RefusingAssetHTTP: MusicHTTP {
 /// music sources are stubs, so nothing is sent, paid or read from the keychain.
 @Suite("Make it postable", .serialized, .offlineFixtures)
 @MainActor struct MakeItPostableTests {
+    @Test func workerSnapshotsKeepCheckingBeforeDone() throws {
+        let fixture = try fixture()
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let workers = fixture.editor.makeIt.agentWorkers
+        let queued = Mutex<[[AgentChatActivity.Worker]]>([])
+        let run = workers.begin(clipIDs: ["clip-paper"]) { snapshot in
+            queued.withLock { $0.append(snapshot) }
+        }
+        workers.report(.checking(clip: 0), in: run)
+        workers.report(.planned(clip: 0, of: 1), in: run)
+
+        #expect(workers.snapshot.first?.state == .done)
+        let delivered = queued.withLock { $0 }.compactMap { snapshot in
+            fixture.editor.agentChat.updateWorkerActivity(snapshot)
+            return fixture.editor.agentChat.activity.workers.first?.state
+        }
+        #expect(delivered == [.checking, .done])
+    }
     private struct Fixture {
         let root: URL
         let editor: EditorModel
