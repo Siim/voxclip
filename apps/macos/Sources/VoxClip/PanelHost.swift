@@ -235,6 +235,7 @@ extension WorkspaceShell {
         // A story clip's Voice panel shows its disabled options instead of the task, unless a question is open.
         let storyVoice: ClipRange? = job == .voice && model.voiceChange == nil ? model.storyClip(for: nil) : nil
         VStack(spacing: 0) {
+            workspaceNotices
             if shell.showsViewerPane(for: job) {
                 viewer.modifier(EditorPaneFocus(model: model, pane: .viewer))
             }
@@ -343,6 +344,26 @@ extension WorkspaceShell {
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private var workspaceNotices: some View {
+        VStack(spacing: 0) {
+            if let notice = shell.notice {
+                HStack {
+                    InlineNotice(text: notice)
+                    if let action = shell.leaveNoticeAction {
+                        Button(action, action: shell.stopWorkFromLeaveNotice).padding(.trailing, 12)
+                    }
+                }
+            }
+            if let notice = model.projectSaveNotice { InlineNotice(text: notice) }
+            if let error = model.error, !error.isEmpty { InlineNotice(text: error) }
+            if let error = model.previewError, !error.isEmpty, model.stagePreviewError == nil { InlineNotice(text: error) }
+            MediaRelinkBanner(model: model)
+            if !model.document.demo, model.mediaMissing {
+                Button("Locate…") { model.locateMedia() }.accessibilityIdentifier("voxclip.relink.locate")
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
     private var viewer: ViewerSection {
         #if DEBUG

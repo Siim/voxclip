@@ -84,6 +84,16 @@ import Testing
     /// box gives way so the panel keeps a usable body: Captions' gallery scrolls in more than
     /// two rows' height under its fixed header (it was 4 pt with the full box), and so does
     /// Rewrite's scroll above its footer.
+    @Test func outlineRevealsTranscriptFromAnotherStageTab() async throws {
+        let (shell, editor) = try await openShell()
+        defer { editor.close() }
+        shell.choosePanelJob(.captions, for: editor)
+        let first = try #require(shell.outlineEntries.first)
+        shell.choose(.outline(first.id), byClick: false)
+        #expect(shell.panelJob(for: editor) == .transcript)
+        #expect(editor.outlineScrollWordID == editor.words[first.words.lowerBound].id)
+    }
+
     @Test func theShortestColumnKeepsThePanelUsable() async throws {
         let (shell, editor) = try await openShell()
         defer { editor.close() }

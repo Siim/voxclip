@@ -262,6 +262,8 @@ L1 **Chat centre** is the default project workspace on Mac and the Windows layou
 
 On Mac, opening another project uses the same leave check as Close Project. A running Chat turn, pending key approval or paid job keeps the current project open. An inline notice explains what to finish or stop. Once a switch starts, edits and new jobs stay locked until it completes or fails.
 
+Project notices and media relinking stay visible when the Stage tab changes. Correct Spelling and Outline jumps reveal Transcript before editing or scrolling. When the full selection bar does not fit, Make Clip, Cut and Ask Claude stay visible for word ranges, and the remaining actions move into More selection actions.
+
 | Region | Mac | Role |
 |---|---|---|
 | Window | Default 1280×800; minimum 960×600 | Restores its size and position independently of the project. |

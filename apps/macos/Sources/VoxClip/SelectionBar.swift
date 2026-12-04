@@ -17,6 +17,7 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
 @MainActor struct SelectionBar: View {
     let model: EditorModel
     var focusRequest = 0
+    var compact = false
     var forceOpaque = false
     var policyOverride: EditorAccessibilityPolicy?
     var editWord: (() -> Void)?
@@ -43,6 +44,19 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
     }
     private var controls: some View {
         HStack(spacing: 4) {
+            if compact {
+                compactActions
+            } else {
+                expandedActions
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.capabilities.edit)
+        .font(.system(size: 13))
+        .foregroundStyle(DesignValues.color("text.primary"))
+        .padding(.horizontal, 6)
+    }
+    @ViewBuilder private var expandedActions: some View {
             if let editWord {
                 Button(action: editWord) { label("Edit word", "") }
                     .focused($focused)
@@ -76,12 +90,42 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
             } else {
                 rangeActions
             }
+    }
+    @ViewBuilder private var compactActions: some View {
+        if let editWord {
+            Button(action: editWord) { label("Edit word", "") }
+                .focused($focused)
+                .accessibilityIdentifier("voxclip.selectionBar.editWord")
+        } else {
+            Button { makeClip() } label: { label("Make Clip", "") }
+                .focused($focused)
+                .help(makeClipHelp)
+            Button { cut() } label: { label("Cut", "") }
+            if model.askClaudeWordSelection != nil {
+                Button { askClaude() } label: { label("Ask Claude", "") }
+                    .accessibilityIdentifier("voxclip.selectionBar.askClaude")
+            }
         }
-        .buttonStyle(.plain)
-        .disabled(!model.capabilities.edit)
-        .font(.system(size: 13))
-        .foregroundStyle(DesignValues.color("text.primary"))
-        .padding(.horizontal, 6)
+        Menu {
+            if let reason = model.storyRewriteReason(), !model.selectedIDs.isEmpty {
+                Button("Rewrite as") {}.disabled(true).accessibilityHint(reason)
+            } else if let rewriteAs, !model.selectedIDs.isEmpty, model.capabilities.ai {
+                Button(stripOpen ? "Hide Rewrite Tones" : "Rewrite as", action: rewriteAs)
+            }
+            if let title = model.recordingPartSelectionTitle {
+                Button(title) { model.addSelectionAsStoryPart(); dismiss() }
+                    .disabled(model.addStoryPartReason != nil)
+                    .accessibilityHint(model.addStoryPartReason ?? "")
+            }
+            if editWord != nil {
+                if model.askClaudeWordSelection != nil { Button("Ask Claude") { askClaude() } }
+                Button("Make Clip") { makeClip() }
+                Button("Cut") { cut() }
+            }
+            Button("Restore") { restore() }.disabled(!canRestore)
+        } label: { Image(systemName: "ellipsis").frame(minWidth: 26, minHeight: 26) }
+            .menuStyle(.borderlessButton).fixedSize()
+            .accessibilityLabel("More selection actions").help("More selection actions")
         .frame(height: 36)
     }
     private func askClaude() { model.openAskClaudeOnSelection(); dismiss() }

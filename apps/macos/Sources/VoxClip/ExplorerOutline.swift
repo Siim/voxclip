@@ -72,6 +72,7 @@ extension WorkspaceShell {
 
     func scrollToOutline(_ index: Int) {
         guard let editor, let entry = outlineEntries.first(where: { $0.id == index }) else { return }
+        revealTranscript(for: editor)
         if let partID = entry.partID { editor.selectedStoryPartID = partID }
         if let region = entry.recording {
             editor.chooseRecordingTranscript(.recording(region.key), scrollTo: editor.words[entry.words.lowerBound].id)

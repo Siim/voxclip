@@ -76,6 +76,7 @@ import VoxClipCore
 /// default first), then "Type your own…", which opens an inline field. A chip rewrites the selected words at once.
 @MainActor struct SelectionRewriteStrip: View {
     let model: EditorModel
+    var width = Self.width
     let dismiss: () -> Void
     @State private var typing = false
     @State private var text = ""
@@ -114,7 +115,7 @@ import VoxClipCore
             }
         }
         .padding(VCTokens.spacingCardPadding)
-        .frame(width: Self.width, alignment: .leading)
+        .frame(width: width, alignment: .leading)
         .background(DesignValues.color("bg.elevated"), in: RoundedRectangle(cornerRadius: 10))
         .overlay { RoundedRectangle(cornerRadius: 10).stroke(DesignValues.color("line.strong"), lineWidth: 1) }
         .disabled(!model.capabilities.ai || !model.capabilities.edit)

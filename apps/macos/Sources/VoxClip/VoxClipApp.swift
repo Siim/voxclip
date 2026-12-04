@@ -390,7 +390,7 @@ import VoxClipCore
             if !MenuCommandIndex.isInvoking, commandEvent?.type == .keyDown { editor.toggleSelectionCut() }
             else { editor.cutSelection() }
         case 2: editor.cutSelection(restore: true)
-        case 3: editor.beginCorrection()
+        case 3: shell.revealTranscript(for: editor); editor.beginCorrection()
         case 4: shell.revealTranscript(for: editor, find: true)
         case 5: shell.revealTranscript(for: editor); editor.findNext()
         case 6: shell.revealTranscript(for: editor); editor.findNext(backward: true)
