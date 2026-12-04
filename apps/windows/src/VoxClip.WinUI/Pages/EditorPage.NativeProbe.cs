@@ -133,6 +133,12 @@ public sealed partial class EditorPage
                         && commands.All(command => command.IsEnabled || !string.IsNullOrWhiteSpace(command.UnavailableReason)), "Every editor action must be reachable or explain why it is unavailable.");
                     if (variant.TimelineInCanvas())
                     {
+                        ShowViewer(false);
+                        NativeRequire(canvasTab == WorkspaceCanvasTab.Viewer && PreviewPane.Visibility == Visibility.Collapsed
+                            && TimelineHost.Visibility == Visibility.Visible && captions?.Visibility == Visibility.Visible,
+                            "Hide Viewer must leave Timeline and the selected panel in place.");
+                        ShowViewer(true);
+                        NativeRequire(PreviewPane.Visibility == Visibility.Visible, "Show Viewer must restore the live canvas viewer.");
                         ToggleShellTimeline();
                         NativeRequire(canvasTab == WorkspaceCanvasTab.Viewer && PreviewPane.Visibility == Visibility.Visible
                             && TimelineHost.Visibility == Visibility.Collapsed && captions?.Visibility == Visibility.Visible,

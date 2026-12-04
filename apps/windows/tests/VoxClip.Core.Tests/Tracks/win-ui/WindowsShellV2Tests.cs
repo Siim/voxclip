@@ -51,6 +51,14 @@ public sealed class WindowsShellV2Tests
     }
 
     [Fact]
+    public void HidingTheCanvasViewerDoesNotSelectTheTranscript()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var editor = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.xaml.cs"));
+        Assert.DoesNotContain("SelectCanvasTab(visible ? WorkspaceCanvasTab.Viewer : WorkspaceCanvasTab.Transcript)", editor);
+    }
+
+    [Fact]
     public void HidingTheCanvasTimelineDoesNotSwitchToTranscript()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;

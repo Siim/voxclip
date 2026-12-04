@@ -1402,7 +1402,9 @@ public sealed partial class EditorPage : Page
     {
         if (workspaceVariant.TimelineInCanvas())
         {
-            SelectCanvasTab(visible ? WorkspaceCanvasTab.Viewer : WorkspaceCanvasTab.Transcript);
+            canvasViewerVisible = visible;
+            if (visible) SelectCanvasTab(WorkspaceCanvasTab.Viewer);
+            else UpdateCanvasPresentation();
             return;
         }
         Viewer.IsChecked = visible;

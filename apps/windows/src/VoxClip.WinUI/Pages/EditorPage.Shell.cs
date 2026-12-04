@@ -23,6 +23,7 @@ public sealed partial class EditorPage
     private bool timelineVisible = true;
     private WorkspaceVariant workspaceVariant;
     private WorkspaceCanvasTab canvasTab;
+    private bool canvasViewerVisible = true;
     private bool canvasTimelineVisible = true;
     private bool viewerBeforeCanvas;
 
@@ -105,11 +106,11 @@ public sealed partial class EditorPage
         if (canvas)
         {
             SelectedCanvasButton.IsChecked = true;
-            Viewer.IsChecked = canvasTab == WorkspaceCanvasTab.Viewer;
+            Viewer.IsChecked = canvasTab == WorkspaceCanvasTab.Viewer && canvasViewerVisible;
         }
         TimelineHost.Visibility = TimelineShown ? Visibility.Visible : Visibility.Collapsed;
         rightContent?.AllowTranscriptBody(!canvas || canvasTab == WorkspaceCanvasTab.Transcript);
-        PreviewPane.Visibility = FrameRow.Visibility = (canvas ? canvasTab == WorkspaceCanvasTab.Viewer : Viewer.IsChecked == true)
+        PreviewPane.Visibility = FrameRow.Visibility = Viewer.IsChecked == true
             ? Visibility.Visible : Visibility.Collapsed;
         FitViewer(ActualWidth);
         SizeStageLayout();

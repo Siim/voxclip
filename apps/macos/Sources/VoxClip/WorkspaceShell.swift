@@ -101,6 +101,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     var usesCompactPanelMenu: Bool { windowWidth < Self.chatWideBreakpoint && prefersChatWidth() }
     var variant: WorkspaceVariant { WorkspaceVariant(rawValue: app.string(Self.variantKey)) ?? .chatCentre }
     var canvasTab: WorkspaceCanvasTab = .viewer
+    var canvasViewerVisible = true
     var canvasTimelineVisible = true
     var projectsRailThickness: Double {
         !explorerVisible && (usesCompactPanelMenu || (variant.timelineInCanvas && prefersChatWidth())) ? Self.projectsRailWidth : 0
@@ -672,7 +673,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     }
 
     func showsViewerPane(for job: PanelJob) -> Bool {
-        if layout.variant.timelineInCanvas { return layout.canvasTab == .viewer }
+        if layout.variant.timelineInCanvas { return layout.canvasTab == .viewer && layout.canvasViewerVisible }
         return job != .transcript || !chatViewerHidden
     }
     var viewerPaneShown: Bool { viewerShown && (editor.map { showsViewerPane(for: panelJob(for: $0)) } ?? true) }
@@ -700,7 +701,11 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         if byClick { sidebarOverlay = false }
     }
     func toggleViewerPane() {
-        if layout.variant.timelineInCanvas { selectCanvasTab(layout.canvasTab == .viewer ? .transcript : .viewer); return }
+        if layout.variant.timelineInCanvas {
+            layout.canvasViewerVisible = !viewerPaneShown
+            if layout.canvasViewerVisible { selectCanvasTab(.viewer) }
+            return
+        }
         if let editor, panelJob(for: editor) == .transcript {
             if viewerShown {
                 chatViewerHidden.toggle()

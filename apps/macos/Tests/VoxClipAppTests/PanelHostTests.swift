@@ -92,6 +92,22 @@ import Testing
         }
     }
 
+    @Test func hidingTheCanvasViewerKeepsTheTimelineEditorOpen() async throws {
+        let (shell, editor) = try await openShell()
+        shell.selectWorkspaceVariant(.twoPaneFocus)
+        shell.selectCanvasTab(.viewer)
+        shell.selection = .clip("five-1")
+        editor.openTimelineEditor(.trim)
+        #expect(editor.timelineEditor?.mode == .trim && shell.panelJob(for: editor) == .timelineEdit)
+
+        shell.toggleViewerPane()
+
+        #expect(!shell.viewerPaneShown && shell.timelineShown && shell.layout.canvasTab == .viewer)
+        #expect(editor.timelineEditor?.mode == .trim && shell.panelJob(for: editor) == .timelineEdit)
+        shell.toggleViewerPane()
+        #expect(shell.viewerPaneShown && shell.panelJob(for: editor) == .timelineEdit)
+    }
+
     @Test func liveLayoutActionsAndStateSurviveSwitches() async throws {
         let (shell, editor) = try await openShell()
         let work = EditorWorkController(model: editor, shell: shell)
