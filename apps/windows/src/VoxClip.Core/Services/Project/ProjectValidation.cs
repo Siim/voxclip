@@ -527,7 +527,12 @@ internal static class ProjectValidation
         if (!clip.TryGetProperty("listenThrough", out var verdict)) return;
         Object(verdict, "holdsTogether", "reason notChecked", path + "/listenThrough");
         Boolean(verdict.GetProperty("holdsTogether"), path + "/listenThrough/holdsTogether");
-        if (verdict.TryGetProperty("notChecked", out var skipped)) Choice(skipped, path + "/listenThrough/notChecked", "unavailable", "metered");
+        if (verdict.TryGetProperty("notChecked", out var skipped))
+        {
+            Choice(skipped, path + "/listenThrough/notChecked", "unavailable", "metered");
+            if (verdict.GetProperty("holdsTogether").GetBoolean() || verdict.TryGetProperty("reason", out _))
+                throw Problem(path + "/listenThrough/notChecked", "invalid unchecked verdict");
+        }
         if (verdict.TryGetProperty("reason", out var reason)) Text(reason, path + "/listenThrough/reason", 1, 486);
     }
 

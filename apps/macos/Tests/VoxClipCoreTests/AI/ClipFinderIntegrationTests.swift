@@ -182,9 +182,12 @@ func aiFinderInvalidAnsweringModel(_ answeringModel: String) async throws {
     project.ai.results = [result]
     project.edits.clips = [ClipRange(id: "ai-clip", startWordId: clip.startWordId, endWordId: clip.endWordId,
                                    origin: .ai, aiResultId: result.id, aiClipIndex: 0)]
+    project.edits.clips[0].listenThrough = clip.listenThrough
     let decoded = try JSONProjectStore.decode(JSONProjectStore.encode(project))
     #expect(decoded.ai.results.first?.model == "chosen")
     #expect(decoded.edits.clips.first?.aiResultId == result.id)
+    #expect(decoded.ai.results.first?.clips.first?.listenThrough?.notChecked == .metered)
+    #expect(decoded.edits.clips.first?.listenThrough?.notChecked == .metered)
 }
 
 @Test("Failed later windows discard all earlier clip suggestions")

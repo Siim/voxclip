@@ -375,8 +375,14 @@ enum ProjectValidation {
     static func require(_ condition: Bool, _ reason: String) throws { if !condition { try fail(reason) } }
     private static func validateListenThrough(_ value: JSONValue?, at path: String) throws {
         guard let value else { return }
-        let fields = try object(value, required: "holdsTogether", optional: "reason", at: path)
+        let fields = try object(value, required: "holdsTogether", optional: "reason notChecked", at: path)
         guard case .bool? = fields["holdsTogether"] else { try fail("expected a boolean", at: "\(path)/holdsTogether") }
+        if let skipped = fields["notChecked"] {
+            guard let reason = skipped.aiString, ClipListenThroughVerdict.NotChecked(rawValue: reason) != nil,
+                  fields["holdsTogether"] == .bool(false), fields["reason"] == nil else {
+                try fail("invalid unchecked verdict", at: "\(path)/notChecked")
+            }
+        }
         if let reason = fields["reason"] { try text(reason.aiString, min: 1, max: 486, at: "\(path)/reason") }
     }
 

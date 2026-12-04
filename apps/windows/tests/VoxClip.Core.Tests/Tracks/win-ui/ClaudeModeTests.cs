@@ -629,8 +629,11 @@ public sealed class ClaudeModeTests
         Assert.DoesNotContain("the silver gate", check.Instruction, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void ListenThroughVerdictSurvivesOlderProjectRoundTrip()
+    [Theory]
+    [InlineData(null, "Doesn’t hold together: The lanterns need an introduction.")]
+    [InlineData("unavailable", "Check unavailable")]
+    [InlineData("metered", "Not checked: the connector is billed per request")]
+    public void ListenThroughVerdictSurvivesOlderProjectRoundTrip(string? skipped, string label)
     {
         var (editor, _, _) = Video();
         var older = ProjectSerialization.Serialize(editor.Project);
@@ -639,14 +642,19 @@ public sealed class ClaudeModeTests
         Assert.Equal(older, ProjectSerialization.Serialize(original));
         var modified = JsonNode.Parse(older)!;
         var words = original.Transcript!.Words;
+        var verdict = new JsonObject { ["holdsTogether"] = false };
+        if (skipped is null) verdict["reason"] = "The lanterns need an introduction.";
+        else verdict["notChecked"] = skipped;
         modified["edits"]!["clips"]!.AsArray().Add(new JsonObject
         {
             ["id"] = "listen-fixture", ["startWordId"] = words[0].Id, ["endWordId"] = words[7].Id,
             ["title"] = "Lanterns", ["origin"] = "manual", ["selected"] = true, ["aiResultId"] = null, ["aiClipIndex"] = null,
-            ["listenThrough"] = new JsonObject { ["holdsTogether"] = false, ["reason"] = "The lanterns need an introduction." }
+            ["listenThrough"] = verdict
         });
         var reopened = ProjectSerialization.Deserialize(modified.ToJsonString());
-        Assert.Contains("The lanterns need an introduction.", ProjectSerialization.Serialize(reopened), StringComparison.Ordinal);
+        Assert.Equal(label, reopened.Edits.Clips.Single(clip => clip.Id == "listen-fixture").ListenThrough?.Label);
+        var roundTrip = JsonNode.Parse(ProjectSerialization.Serialize(reopened));
+        Assert.True(JsonNode.DeepEquals(verdict, roundTrip!["edits"]!["clips"]!.AsArray().Last()!["listenThrough"]));
     }
 
     private sealed class WindowedFindConnector : ILlmConnector, IKeyProvider
