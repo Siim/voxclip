@@ -69,13 +69,16 @@ private actor LatencyStub: LLMConnector {
     nonisolated let id = ConnectorID.ollama
     let timeline: Timeline
     let shape: LatencyShape
+    var simulateSelectionLatency = true
     let findReply: String
     /// Each plan's request by rank: how many images it carried and whether it named its frames.
     private(set) var shown: [Int: (images: Int, frames: Bool)] = [:]
     private(set) var findImages = 0
+    private(set) var selectionRequest: LLMRequest?
     private(set) var checkRequests: [LLMFeature: Int] = [:]
     init(timeline: Timeline, shape: LatencyShape, findReply: String) { self.timeline = timeline; self.shape = shape; self.findReply = findReply }
     func status() -> ConnectorStatus { .ready }
+    func skipSelectionLatency() { simulateSelectionLatency = false }
     func supportsImages() -> Bool { true }
     func models(refresh: Bool) -> [LLMModel] { [.init(id: "fixture", name: "Fixture", contextTokens: 200_000, source: .curated)] }
     func contextTokens(model: String) -> Int? { 200_000 }
@@ -84,9 +87,10 @@ private actor LatencyStub: LLMConnector {
             checkRequests[request.feature, default: 0] += 1
             return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
         }
-        if request.feature == .clipFinder {
+        if request.schemaName == "clip_autopilot_moments" {
+            selectionRequest = request
             findImages += request.images.count
-            await timeline.sleep(shape.seconds(shape.findTokens), tag: "find")
+            if simulateSelectionLatency { await timeline.sleep(shape.seconds(shape.findTokens), tag: "find") }
             return RawCompletion(text: findReply, model: model, stop: .complete)
         }
         guard let span = request.instruction.firstMatch(of: #/Plan the clip from word (\d+) to word (\d+)/#), let start = Int(span.1), let end = Int(span.2),
@@ -178,8 +182,9 @@ private func findReply(_ transcript: Transcript) throws -> String {
     let clips: [[String: Any]] = (0..<5).map { index in
         let first = words.firstIndex { $0.start >= Double(index) * 330 + 30 } ?? 0
         let last = words.lastIndex { $0.end <= words[first].start + 35 } ?? first
-        let lines = ClipRequestBuilder.lineRange(of: first...last, words: words)
-        return ["title": "Moment \(index + 1)", "reason": "Idea \(index + 1).", "score": 9 - index, "parts": [["start_line": lines.lowerBound, "end_line": lines.upperBound]], "not_in_take": ""]
+        return ["title": "Moment \(index + 1)", "idea": "Idea \(index + 1).", "score": 9 - index,
+                "kind": "stretch", "parts": [["startWord": first, "endWord": last]], "not_in_take": "",
+                "captionStyle": "karaoke", "captionReason": "", "verdict": "post", "scoreReason": ""]
     }
     return String(decoding: try JSONSerialization.data(withJSONObject: ["clips": clips]), as: UTF8.self)
 }
@@ -266,7 +271,7 @@ struct CLIAutopilotTests {
         let finished = await timeline.finished
         var checks: [LLMFeature: Int] = [:]
         for stub in [main] + lanes { checks.merge(await stub.checkRequests, uniquingKeysWith: +) }
-        #expect(finished.filter { $0.tag.hasPrefix("plan") }.count == 3 && checks == [.clipFinder: 5, .clipAutopilot: 3])
+        #expect(finished.filter { $0.tag.hasPrefix("plan") }.count == 3 && checks == [.clipAutopilot: 3])
         let plans = (1...3).map { rank in finished.first { $0.tag == "plan\(rank)" }?.at ?? -1 }
         var shown: [Int: (images: Int, frames: Bool)] = [:]
         for stub in [main] + lanes { for (rank, value) in await stub.shown { shown[rank] = value } }
@@ -276,6 +281,21 @@ struct CLIAutopilotTests {
                    mostPlansAtOnce: await timeline.mostPlansAtOnce, timings: clock.json(), clips: made.clips, music: made.project.music,
                    exportedGrades: await timeline.exportedGrades,
                    frames: finished.first { $0.tag == "frames" }?.at ?? -1, frameCount: pass?.frameCount ?? 0, shown: shown, findImages: findImages)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func legacyPresetBecomesAShapePlannerNote() async throws {
+        let project = try benchmarkProject(benchmarkTranscript())
+        let shared = try SharedResources.locate()
+        let dataRoot = try cliDirectory()
+        defer { try? FileManager.default.removeItem(at: dataRoot) }
+        let stub = LatencyStub(timeline: Timeline(), shape: LatencyShape(), findReply: #"{"clips":[]}"#)
+        await stub.skipSelectionLatency()
+        _ = try await CLIWorkflow.autopilot(project: project, connector: stub, lanes: [], model: "fixture", preset: .hooks, count: 3,
+                                            shared: shared, catalog: LLMCatalog(shared: shared), clock: ClaudeModeClock(),
+                                            report: AutopilotReport(quiet: true), dataRoot: dataRoot) { _, _, _ in [] }
+        let request = try #require(await stub.selectionRequest)
+        #expect(request.schemaName == "clip_autopilot_moments" && request.instruction.contains("first sentence is a hook"))
     }
 
     @Test(.timeLimit(.minutes(1)))

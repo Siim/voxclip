@@ -244,7 +244,7 @@ internal static class CliApplication
         Add(autopilot, "--connector", "Connector catalog id.", true);
         Add(autopilot, "--model", "LLM model id.");
         Add(autopilot, "--count", "How many top clips to make (1-12; default 3).");
-        Choice(autopilot, "--preset", "Find Clips preset: best (the default), hooks, topics or quotes.", "best", "hooks", "topics", "quotes");
+        Choice(autopilot, "--preset", "Shape planner note: hooks, topics or quotes; best (default) adds no note.", "best", "hooks", "topics", "quotes");
         Add(autopilot, "--transcript", "Fixture words JSON instead of transcription.");
         Choice(autopilot, "--engine", "Transcription engine (apple is macOS-only).", "whisper", "apple", "elevenlabs");
         Add(autopilot, "--transcription-model", "Installed transcription model catalog id.");

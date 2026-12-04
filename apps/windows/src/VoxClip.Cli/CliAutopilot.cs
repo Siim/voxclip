@@ -85,25 +85,28 @@ internal static class CliAutopilot
         using var passStop = new PassStop(frames);
         var images = id is ConnectorId.ClaudeCode or ConnectorId.Codex or ConnectorId.Ollama or ConnectorId.LmStudio && main.SupportsImages;
 
-        // Find Clips.
+        string? note = null;
+        if (preset != ClipPreset.Best)
+        {
+            var prompts = JsonNode.Parse(File.ReadAllText(Path.Combine(root, "prompts", "clip-finder.json")))!;
+            var presetId = preset.ToString().ToLowerInvariant();
+            note = prompts["presets"]!.AsArray().Single(item => item!["id"]!.GetValue<string>() == presetId)!["instruction"]!.GetValue<string>();
+        }
         Line("Finding clips…");
-        var finder = new ClipFinder(runner, wanted => wanted == id ? main : Make(wanted), root);
-        var found = await clock.TimedAsync(ClaudeModeStage.Find, null, () => finder.FindClipsAsync(new(transcript.Words, project.Edits.Corrections,
-            project.Edits.CutWordIds.ToHashSet(StringComparer.Ordinal), preset, null, transcript.Language, id, model), null, ct)).ConfigureAwait(false);
-        // Best first by Find Clips' score; equal scores keep transcript order, as the app's Suggested list does.
-        var ranked = found.Clips.Select((clip, order) => (Clip: clip, Order: order)).OrderByDescending(item => item.Clip.Score).ThenBy(item => item.Order)
-            .Select(item => (item.Clip, First: IndexOf(transcript, item.Clip.StartWordId), Last: IndexOf(transcript, item.Clip.EndWordId)))
-            .Where(item => item.First >= 0 && item.Last >= item.First).Take(count)
-            .Select(item => (Span: new WordSpan(item.First, item.Last), Moment: ClipAutopilotMoment.Found(new(item.First, item.Last), item.Clip.Title, item.Clip.Reason, item.Clip.Score)))
-            .ToArray();
-        var fields = new JsonObject { ["clips"] = new JsonArray(), ["found"] = found.Clips.Count, ["model"] = found.Model };
+        var request = new ClipAutopilotRequest(transcript, project.Edits, new ClipAutopilotMode.Series(null)) { Note = note };
+        var service = new ClipAutopilotService(runner, catalog, root);
+        var (found, _) = await clock.TimedAsync(ClaudeModeStage.Find, null,
+            () => service.PickMomentsAsync(request, main, model, ct)).ConfigureAwait(false);
+        var foundCount = found.Series.Moments.Count;
+        var ranked = found.Series.Moments.OrderByDescending(moment => moment.Score).Take(count).ToArray();
+        var fields = new JsonObject { ["clips"] = new JsonArray(), ["found"] = foundCount, ["model"] = found.Model };
         // Each exported clip is checked (ADR-R49) beside the next clips' work; --no-check skips it.
         var checks = outDir is not null && !arguments.GetValue<bool>("--no-check") ? new ClipChecks(transcript, clock, ct) : null;
         if (ranked.Length > 0)
         {
-            Line($"Found {found.Clips.Count} clips. Planning the top {ranked.Length}…");
+            Line($"Found {foundCount} clips. Planning the top {ranked.Length}…");
             var exports = new ClipExportRoute(openExport, prepareExport, checks);
-            var (clips, plannedModel, applied) = await PlanAndApplyAsync(project, transcript, ranked, main, lanes, model, catalog, runner, root, clock, Line,
+            var (clips, plannedModel, applied) = await PlanAndApplyAsync(project, request with { Moments = ranked }, main, lanes, model, catalog, runner, root, clock, Line,
                 async (made, clipId, rank) => outDir is null ? [] : await ExportClipAsync(made, clipId, rank, outDir, aspect, quiet, clock, exports, ct).ConfigureAwait(false), ct,
                 frames, images, [CliAutopilotFrames.Shape(aspect)], dataRoot ?? DataLocations.Resolve().Root).ConfigureAwait(false);
             // Each exported clip's self-check, which ran beside the other clips' work.
@@ -137,31 +140,24 @@ internal static class CliAutopilot
     private static Task<Project> Transcribe(MediaInfo media, ParseResult arguments, ClaudeModeClock clock, CancellationToken ct) =>
         CliOperations.TranscribeMediaAsync(media, arguments, arguments.GetValue<string?>("--transcription-model"), false, true, clock, ct);
 
-    private static int IndexOf(Core.Domain.Transcript.Transcript transcript, string id)
-    {
-        for (var index = 0; index < transcript.Words.Count; index++) if (transcript.Words[index].Id == id) return index;
-        return -1;
-    }
-
     /// <summary>The top clips planned at once on <paramref name="main"/> and <paramref name="lanes"/>. Each clip's edits are applied
     /// as they are ready; <paramref name="export"/> waits for the assembled series look. A clip whose plan failed is
     /// listed with the reason; the others go on. With <paramref name="frames"/> each request takes its clip's frames from the pass
     /// (<paramref name="images"/> sends them as pictures, else the text summary) and its opening scan starts beside it; a clip whose request
     /// carried frames gets the picture decisions for <paramref name="shapes"/> after the plan's own edits, and its JSON <c>frames</c> and
     /// <c>picture</c>.</summary>
-    internal static async Task<(JsonArray Clips, string Model, Project Project)> PlanAndApplyAsync(Project start, Core.Domain.Transcript.Transcript transcript,
-        IReadOnlyList<(WordSpan Span, ClipAutopilotMoment Moment)> ranked, ILlmConnector main, IReadOnlyList<ILlmConnector> lanes, string model,
+    internal static async Task<(JsonArray Clips, string Model, Project Project)> PlanAndApplyAsync(Project start, ClipAutopilotRequest request,
+        ILlmConnector main, IReadOnlyList<ILlmConnector> lanes, string model,
         LlmCatalog catalog, LlmRunner runner, string root, ClaudeModeClock clock, Action<string> line,
         Func<Project, string, int, Task<IReadOnlyList<string>>> export, CancellationToken ct,
         Media.Frames.VideoFramePass? frames, bool images, IReadOnlyList<ExportAspect>? shapes, string dataRoot)
     {
         IReadOnlyList<ExportAspect> exported = shapes ?? [ExportAspect.Portrait];
+        var transcript = request.Transcript;
         var sent = new CliAutopilotFrames.Sent();
         var source = frames is null ? null
             : CliAutopilotFrames.Source(frames, transcript.Words, start.Edits.CutWordIds.ToHashSet(StringComparer.Ordinal), images, clock, sent);
         var project = start;
-        var request = new ClipAutopilotRequest(transcript, project.Edits, new ClipAutopilotMode.Clips(ranked.Select(item => item.Span).ToArray()))
-        { Moments = ranked.Select(item => item.Moment).ToArray() };
         var service = new ClipAutopilotService(runner, catalog, root);
         var fonts = ClipAutopilotFonts.Load(root);
         var stickers = AskClaudePrompt.Load(root).Stickers;
@@ -249,7 +245,7 @@ internal static class CliAutopilot
             var outputs = await export(project, clipId, index + 1).ConfigureAwait(false);
             clips[index]["outputs"] = new JsonArray(outputs.Select(path => (JsonNode)JsonValue.Create(path)!).ToArray());
         }
-        for (var index = 0; index < ranked.Count; index++)
+        for (var index = 0; index < request.Moments.Count; index++)
             if (!clips.ContainsKey(index)) clips[index] = new JsonObject { ["rank"] = index + 1, ["error"] = "planFailed" };
         return (new JsonArray(clips.Values.ToArray()), outcome.Model, project);
     }
