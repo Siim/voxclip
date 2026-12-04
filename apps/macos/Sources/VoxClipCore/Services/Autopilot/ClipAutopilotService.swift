@@ -298,13 +298,40 @@ public actor ClipAutopilotService {
     static func listenThrough(_ initial: ClipAutopilotPlan, prepared: Prepared, lane: Lane, model: String, resources: Resources) async throws -> ClipAutopilotPlan {
         guard let check = resources.listenThrough else { return initial }
         var plan = initial
-        let context = prepared.context.correcting(plan.corrections)
-        let heard = ClipListenThrough.heardParts(plan.parts.map { $0.startWord...$0.endWord }, words: context.words,
-            excluded: { index in !context.isListed(index) || (!context.words[index].isUnclearSpeech &&
-                plan.cuts.contains { $0.startWord...$0.endWord ~= index }) }, text: context.text)
-        plan.listenThrough = try await check.check(heard, feature: .clipAutopilot, runner: lane.runner, connector: lane.connector,
-            model: model, timeout: prepared.request.timeout, language: prepared.request.language)
-        return plan
+        func heard(_ candidate: ClipAutopilotPlan, in source: Prepared) -> [String] {
+            let context = source.context.correcting(candidate.corrections)
+            return ClipListenThrough.heardParts(candidate.parts.map { $0.startWord...$0.endWord }, words: context.words,
+                excluded: { index in !context.isListed(index) || (!context.words[index].isUnclearSpeech &&
+                    candidate.cuts.contains { $0.startWord...$0.endWord ~= index }) }, text: context.text)
+        }
+        func verdict(_ parts: [String]) async throws -> ClipListenThroughVerdict? {
+            try await check.check(parts, feature: .clipAutopilot, runner: lane.runner, connector: lane.connector,
+                                  model: model, timeout: prepared.request.timeout, language: prepared.request.language)
+        }
+        let playback = heard(plan, in: prepared)
+        plan.listenThrough = try await verdict(playback)
+        guard let failure = plan.listenThrough, !failure.holdsTogether else { return plan }
+        do {
+            var input = prepared.input
+            let scope = prepared.context.scope
+            let edge = check.repairContextWords
+            input.mode = .clip(max(0, scope.lowerBound - edge)...min(prepared.context.words.count - 1, scope.upperBound + edge))
+            input.selectedParts = nil
+            input.creativeShapes = true
+            let repair = try prepare(input, resources: resources, connector: lane.connector.id, frames: prepared.context.frames)
+            var request = repair.request
+            request.instruction += try check.feedback(heard: playback, verdict: failure)
+            let reply = try await lane.runner.run(request, on: lane.connector, model: model)
+            guard var revised = ClipAutopilotValidator.checkedPlan(reply.object, context: repair.context).plan,
+                  let result = try await verdict(heard(revised, in: repair)) else { return plan }
+            revised.listenThrough = result
+            return revised
+        } catch LLMError.cancelled {
+            throw LLMError.cancelled
+        } catch {
+            try Task.checkCancellation()
+            return plan
+        }
     }
 
     static func sendSeriesPlan(_ prepared: Prepared, lane: Lane, model: String, catalog: LLMCatalog, clip: Int, total: Int,

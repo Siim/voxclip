@@ -9,6 +9,17 @@ namespace VoxClip.Core.Services.LLM;
 internal sealed class ClipListenThrough(JsonObject document)
 {
     internal string RepairInstruction => document["repairInstruction"]!.GetValue<string>();
+    internal int RepairContextWords => document["repairContextWords"]!.GetValue<int>();
+
+    internal string Feedback(IReadOnlyList<string> heard, ClipListenThroughVerdict verdict)
+    {
+        var report = new JsonObject
+        {
+            ["parts"] = new JsonArray(heard.Select(part => (JsonNode?)JsonValue.Create(part)).ToArray()),
+            ["problem"] = verdict.Reason
+        }.ToJsonString(LlmRuntime.CompactJson);
+        return $"\n\n{RepairInstruction}\n{report}";
+    }
 
     internal static ClipListenThrough? Load(string root)
     {

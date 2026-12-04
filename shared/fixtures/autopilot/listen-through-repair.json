@@ -1,0 +1,7 @@
+{
+  "words": "Copper lanterns all glowed brightly beside the pond. Meanwhile the watchkeeper raised a red flag. That was the sign to leave before dawn.",
+  "initialParts": [{"startWord": 0, "endWord": 7}, {"startWord": 15, "endWord": 22}],
+  "repairedParts": [{"startWord": 0, "endWord": 7}, {"startWord": 8, "endWord": 22}],
+  "failure": {"problems": [{"kind": "missing_setup", "reason": "Introduce the watchkeeper's red flag."}]},
+  "pass": {"problems": []}
+}

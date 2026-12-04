@@ -114,7 +114,7 @@ func aiFinderTopicsAcrossWindows() async throws {
     let request = try aiIntegrationRequest(count: 20000, preset: .topics)
     let connector = AIIntegrationConnector(replies: [aiIntegrationReply(start: 1, end: 5), aiIntegrationReply(start: 7, end: 12)])
     _ = try await finder.find(request, connector: connector, model: "chosen")
-    let requests = await connector.requests
+    let requests = await connector.requests.filter { $0.schemaName == "clips" }
     #expect(requests.count > 1)
     #expect(!requests[0].instruction.contains("Topics up to line"))
     #expect(requests[1].instruction.hasSuffix("Topics up to line 5 are already covered. Start at line 6 or later."))

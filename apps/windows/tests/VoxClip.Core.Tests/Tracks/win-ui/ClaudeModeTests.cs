@@ -556,11 +556,16 @@ public sealed class ClaudeModeTests
         Assert.True(planned.Start > 9, "Only this run's new suggestion should be planned.");
     }
 
-    [Fact]
-    public async Task DropsFiveSecondFragmentFromClaudeStory()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChecksAndRepairsClaudeStory(bool? repaired)
     {
         var (editor, _, _) = Video();
-        var text = "Copper lanterns all glowed brightly beside the pond. And past the silver gate they faded.".Split(' ');
+        var vector = JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "fixtures", "autopilot", "listen-through-repair.json")))!;
+        var text = (repaired.HasValue ? vector["words"]!.GetValue<string>() :
+            "Copper lanterns all glowed brightly beside the pond. And past the silver gate they faded.").Split(' ');
         var words = text.Select((word, index) => new TimedWord($"w{index}", word, WordKind.Word, index, index + 1,
             null, null, null, null, TimingSource.Native)).ToArray();
         var transcript = editor.Project.Transcript! with { Words = words, DurationSeconds = words.Length };
@@ -575,14 +580,32 @@ public sealed class ClaudeModeTests
              "lookAlternatives":[],"lookReason":"","speed":1,"speedReason":"","zooms":[],"music":[],"musicPick":0,"musicTrackId":"",
              "postText":"Synthetic post","questions":[],"frames":{"blur":[],"cover":{"id":"","reason":""}}}
             """)!;
+        if (repaired.HasValue) moment["parts"] = vector["initialParts"]!.DeepClone();
         reply["parts"] = moment["parts"]!.DeepClone();
-        var connector = new ScriptedConnector(new JsonNode?[] { new JsonObject { ["clips"] = new JsonArray(moment) }, reply, new JsonObject { ["problems"] = new JsonArray() } });
+        var revised = reply.DeepClone();
+        revised["parts"] = vector["repairedParts"]!.DeepClone();
+        var selection = new JsonObject { ["clips"] = new JsonArray(moment) };
+        var connector = new ScriptedConnector(repaired.HasValue
+            ? new JsonNode?[] { selection, reply, vector["failure"], revised, vector[repaired.Value ? "pass" : "failure"] }
+            : new JsonNode?[] { selection, reply, vector["pass"] });
         var catalog = LlmCatalog.Load(Root);
         var service = new ClipAutopilotService(new LlmRunner(new WindowedFindConnector(), catalog, new Redactor()), catalog, Root);
         var result = await service.PlanAsync(editor.MakeStoryRequest(transcript), connector, "synthetic", ct: TestContext.Current.CancellationToken);
 
         Assert.True(result.Series.Plans.Count == 1, string.Join("; ", result.Series.Repairs.Select(repair => repair.Detail)));
         var plan = result.Series.Plans[0];
+        if (repaired.HasValue)
+        {
+            Assert.Equal(new[] { "clip_autopilot_moments", "clip_autopilot_plan", "clip_listen_through", "clip_autopilot_plan", "clip_listen_through" },
+                connector.Requests.Select(request => request.SchemaName));
+            Assert.Equal(new[] { (0, 7), (8, 22) }, plan.Parts.Select(part => (part.StartWord, part.EndWord)));
+            Assert.Equal(repaired, plan.ListenThrough?.HoldsTogether);
+            Assert.Equal(repaired.Value ? null : "Introduce the watchkeeper's red flag.", plan.ListenThrough?.Reason);
+            Assert.Contains("Introduce the watchkeeper's red flag.", connector.Requests[3].Instruction, StringComparison.Ordinal);
+            Assert.DoesNotContain("raised a red flag", connector.Requests[2].Instruction, StringComparison.Ordinal);
+            Assert.Contains("raised a red flag", connector.Requests[4].Instruction, StringComparison.Ordinal);
+            return;
+        }
         var part = Assert.Single(plan.Parts);
         Assert.Equal((0, 7), (part.StartWord, part.EndWord));
         Assert.Contains(plan.Repairs, repair => repair is { Field: "parts[1]", Dropped: true });

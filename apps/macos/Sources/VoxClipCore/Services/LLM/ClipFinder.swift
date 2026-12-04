@@ -119,23 +119,59 @@ extension ClipFinder {
             index += 1
         }
         try Task.checkCancellation()
-        var suggestions = try finalizeClips(candidates, words: request.transcript.words, preset: request.preset, lines: lines.lines, options: FinalizeClipsOptions(snap: request.snap, cutWordIds: request.cutWordIds, windowCount: windows.count, limits: prompt.document[ai: "limits"]), corrections: request.corrections, recordings: request.recordings)
+        func validated(_ items: [ClipCandidate]) throws -> [ClipSuggestion] {
+            try finalizeClips(items, words: request.transcript.words, preset: request.preset, lines: lines.lines,
+                options: FinalizeClipsOptions(snap: request.snap, cutWordIds: request.cutWordIds, windowCount: windows.count,
+                    limits: prompt.document[ai: "limits"]), corrections: request.corrections, recordings: request.recordings)
+        }
+        var suggestions = try validated(candidates)
+        var verdicts = [ClipListenThroughVerdict?](repeating: nil, count: suggestions.count)
+        if let check = ClipListenThrough.load(shared) {
+            let timeout = catalog.timeout(for: connector.id, feature: .clipFinder)
+            func heard(_ clip: ClipSuggestion) -> [String] {
+                ClipListenThrough.heardParts(clip.playParts, words: request.transcript.words,
+                    excluded: { request.cutWordIds.contains(request.transcript.words[$0].id) },
+                    text: { request.corrections[request.transcript.words[$0].id] ?? request.transcript.words[$0].text })
+            }
+            func verdict(_ parts: [String]) async throws -> ClipListenThroughVerdict? {
+                try await check.check(parts, feature: .clipFinder, runner: runner, connector: connector,
+                                      model: model, timeout: timeout, language: request.transcript.language)
+            }
+            for (position, clip) in suggestions.enumerated() {
+                let playback = heard(clip)
+                verdicts[position] = try await verdict(playback)
+                let start = clip.playParts.map(\.lowerBound).min() ?? clip.startWord
+                let end = clip.playParts.map(\.upperBound).max() ?? clip.endWord
+                guard let failure = verdicts[position], !failure.holdsTogether,
+                      let windowIndex = windows.firstIndex(where: { window in
+                          (window.lines.first?.firstIndex ?? Int.max) <= start && end <= (window.lines.last?.lastIndex ?? -1)
+                      }) else { continue }
+                do {
+                    var repair = builder.request(words: words, window: windows[windowIndex], preset: request.preset,
+                        instruction: request.instruction, windowIndex: windowIndex, windowCount: windows.count,
+                        lastTopicEnd: nil, timeout: timeout, language: request.transcript.language, recordings: request.recordings)
+                    repair.instruction += try check.feedback(heard: playback, verdict: failure)
+                    let reply = try await runner.run(repair, on: connector, model: model)
+                    let items = try JSONDecoder().decode([ClipLineCandidate].self, from: reply.object[ai: "clips"].aiEncoded())
+                    guard items.count == 1, var revised = try validated(items.map { $0.candidate(lines: lines.lines) }).first,
+                          revised.playParts.allSatisfy({ $0.lowerBound >= start - check.repairContextWords && $0.upperBound <= end + check.repairContextWords }),
+                          let checked = try await verdict(heard(revised)) else { continue }
+                    revised.score = clip.score
+                    suggestions[position] = revised
+                    verdicts[position] = checked
+                } catch LLMError.cancelled {
+                    throw LLMError.cancelled
+                } catch {
+                    try Task.checkCancellation()
+                }
+            }
+        }
         for position in suggestions.indices where suggestions[position].title.isEmpty {
             let clip = suggestions[position]
             let ownText = clip.playParts.flatMap { words[$0].map(\.text) }.joined(separator: " ")
             var title = AIText.prefix(ownText, utf16: prompt.document[ai: "limits"][ai: "titleMaxLength"].aiInt ?? 120)
             if title.utf16.count < ownText.utf16.count, let space = title.lastIndex(of: " ") { title = String(title[..<space]) }
             suggestions[position].title = AIText.trim(title).isEmpty ? "…" : AIText.trim(title)
-        }
-        var verdicts = [ClipListenThroughVerdict?](repeating: nil, count: suggestions.count)
-        if let check = ClipListenThrough.load(shared) {
-            for (position, clip) in suggestions.enumerated() {
-                let heard = ClipListenThrough.heardParts(clip.playParts, words: request.transcript.words,
-                    excluded: { request.cutWordIds.contains(request.transcript.words[$0].id) },
-                    text: { request.corrections[request.transcript.words[$0].id] ?? request.transcript.words[$0].text })
-                verdicts[position] = try await check.check(heard, feature: .clipFinder, runner: runner, connector: connector,
-                    model: model, timeout: catalog.timeout(for: connector.id, feature: .clipFinder), language: request.transcript.language)
-            }
         }
         let block = builder.sentenceBlock(words: words, lines: lines.lines)
         let instructions = builder.instructions(request.instruction)

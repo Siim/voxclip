@@ -16,11 +16,13 @@ private actor StoryDropConnector: LLMConnector {
     private var failSelection: Bool
     private let windowClips: [ClosedRange<Int>]
     private let includeFragment: Bool
+    private var scripted: [String]?
 
-    init(failSelection: Bool = false, windowClips: [ClosedRange<Int>] = [], includeFragment: Bool = false) {
+    init(failSelection: Bool = false, windowClips: [ClosedRange<Int>] = [], includeFragment: Bool = false, scripted: [String]? = nil) {
         self.failSelection = failSelection
         self.windowClips = windowClips
         self.includeFragment = includeFragment
+        self.scripted = scripted
     }
 
     func status() -> ConnectorStatus { .ready }
@@ -30,6 +32,10 @@ private actor StoryDropConnector: LLMConnector {
 
     func send(_ request: LLMRequest, model: String) throws -> RawCompletion {
         requests.append(request)
+        if scripted != nil {
+            let reply = scripted?.isEmpty == false ? scripted?.removeFirst() : nil
+            return RawCompletion(text: reply ?? "", model: model, stop: .complete)
+        }
         if request.schemaName == "clip_listen_through" {
             return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
         }
@@ -57,12 +63,12 @@ private actor StoryDropConnector: LLMConnector {
         return String(decoding: try JSONSerialization.data(withJSONObject: reply), as: UTF8.self)
     }
 
-    private static func reply(_ parts: [ClosedRange<Int>], title: String, kind: String, score: Int) -> [String: Any] {
+    fileprivate static func reply(_ parts: [ClosedRange<Int>], title: String, kind: String, score: Int) -> [String: Any] {
         ["parts": parts.map { ["startWord": $0.lowerBound, "endWord": $0.upperBound] }, "title": title, "kind": kind,
          "idea": title, "score": score, "verdict": "post", "captionStyle": "karaoke", "not_in_take": "", "captionReason": "", "scoreReason": ""]
     }
 
-    private static func plan(_ moment: [String: Any]) -> [String: Any] {
+    fileprivate static func plan(_ moment: [String: Any]) -> [String: Any] {
         var plan = moment
         plan.removeValue(forKey: "idea")
         for key in ["corrections", "cuts", "pauseCuts", "rewrites", "zooms", "music", "questions", "lookAlternatives"] { plan[key] = [String]() }
@@ -342,6 +348,46 @@ private final class ClaudeCalls: Sendable {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false], [false, true])
     func storyFirstDropPlansTheFourPartsInPlayOrder(_ automatic: Bool, rateLimited: Bool) async throws {
         try await checkStoryFirst(automatic: automatic, rateLimited: rateLimited)
+    }
+
+    @Test(arguments: [true, false])
+    func listenThroughRepairsAStitchOnce(repaired: Bool) async throws {
+        let shared = try SharedResources.locate()
+        let catalog = try LLMCatalog(shared: shared)
+        let fixture = try Data(contentsOf: shared.root.appendingPathComponent("fixtures/autopilot/listen-through-repair.json"))
+        let vector = try #require(JSONSerialization.jsonObject(with: fixture) as? [String: Any])
+        func parts(_ name: String) throws -> [ClosedRange<Int>] {
+            try #require(vector[name] as? [[String: Int]]).map { try #require($0["startWord"])...#require($0["endWord"]) }
+        }
+        func json(_ value: Any) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
+        }
+        let initial = StoryDropConnector.reply(try parts("initialParts"), title: "Lanterns", kind: "story", score: 9)
+        let revised = StoryDropConnector.reply(try parts("repairedParts"), title: "Lanterns", kind: "story", score: 9)
+        let failure = try #require(vector["failure"] as? [String: Any])
+        let connector = StoryDropConnector(scripted: [try json(["clips": [initial]]), try json(StoryDropConnector.plan(initial)),
+            try json(failure), try json(StoryDropConnector.plan(revised)), try json(#require(vector[repaired ? "pass" : "failure"]))])
+        let project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        var transcript = try #require(project.transcript)
+        transcript.words = try #require(vector["words"] as? String).split(separator: " ").enumerated().map { index, word in
+            TimedWord(id: "w\(index)", text: String(word), kind: .word, start: Double(index), end: Double(index + 1))
+        }
+        transcript.durationSeconds = Double(transcript.words.count)
+        let runner = LLMRunner(keys: LLMEnvironmentKeyProvider(catalog: catalog), catalog: catalog, log: RedactingLogger(homeDirectory: NSHomeDirectory()))
+        let result = try await ClipAutopilotService(runner: runner, shared: shared).plan(.init(transcript: transcript, mode: .series(nil)),
+            connector: connector, model: "fixture")
+        let requests = await connector.requests
+        #expect(requests.map(\.schemaName) == ["clip_autopilot_moments", "clip_autopilot_plan", "clip_listen_through", "clip_autopilot_plan", "clip_listen_through"])
+        let plan = try #require(result.series.plans.first)
+        let repairedParts = try parts("repairedParts")
+        #expect(plan.parts.map { $0.startWord...$0.endWord } == repairedParts)
+        #expect(plan.listenThrough?.holdsTogether == repaired)
+        #expect(plan.listenThrough?.reason == (repaired ? nil : "Introduce the watchkeeper's red flag."))
+        if requests.count == 5 {
+            #expect(requests[3].instruction.contains("Introduce the watchkeeper's red flag."))
+            #expect(!requests[2].instruction.contains("raised a red flag"))
+            #expect(requests[4].instruction.contains("raised a red flag"))
+        }
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil))

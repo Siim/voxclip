@@ -6,6 +6,15 @@ struct ClipListenThrough: Decodable, Sendable {
     let schema: JSONValue
     let maxOutputTokens: Int
     let repairInstruction: String
+    let repairContextWords: Int
+
+    func feedback(heard: [String], verdict: ClipListenThroughVerdict) throws -> String {
+        let report = try JSONValue.object([
+            "parts": .array(heard.map(JSONValue.string)),
+            "problem": verdict.reason.map(JSONValue.string) ?? .null
+        ]).aiCompact()
+        return "\n\n\(repairInstruction)\n\(report)"
+    }
 
     static func load(_ shared: SharedResources) -> Self? {
         guard let data = try? Data(contentsOf: shared.root.appendingPathComponent("prompts/clip-listen-through.json")) else { return nil }
