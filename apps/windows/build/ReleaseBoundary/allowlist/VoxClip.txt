@@ -8772,6 +8772,7 @@ member VoxClip.App.ViewModels.RewriteSession :: field private answeredInstructio
 member VoxClip.App.ViewModels.RewriteSession :: field private applyingBatch
 member VoxClip.App.ViewModels.RewriteSession :: field private applyingMixedTextFixes
 member VoxClip.App.ViewModels.RewriteSession :: field private audioTags
+member VoxClip.App.ViewModels.RewriteSession :: field private automaticallyUnavailable
 member VoxClip.App.ViewModels.RewriteSession :: field private batchCancelled
 member VoxClip.App.ViewModels.RewriteSession :: field private billedChatRequests
 member VoxClip.App.ViewModels.RewriteSession :: field private calibratedTakes
@@ -9325,6 +9326,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method private ResetThreads()
 member VoxClip.App.ViewModels.RewriteSession :: method private ResetWordingFit(System.Nullable`1<int>)
 member VoxClip.App.ViewModels.RewriteSession :: method private ResetWordings()
 member VoxClip.App.ViewModels.RewriteSession :: method private ResolverOwns(int)
+member VoxClip.App.ViewModels.RewriteSession :: method private RestoreMatchingSetAsideDraft(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.RewriteSession :: method private RestoreMixedDraft(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Services.VoiceLab.SavedRewriteProposal)
 member VoxClip.App.ViewModels.RewriteSession :: method private RestoreProposal(VoxClip.Core.Services.VoiceLab.SavedRewriteProposal,bool)
 member VoxClip.App.ViewModels.RewriteSession :: method private RestoreThreadHistory(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Services.VoiceLab.SavedRewritePhraseThread>)
@@ -9341,8 +9343,9 @@ member VoxClip.App.ViewModels.RewriteSession :: method private RunThreadAsync(Vo
 member VoxClip.App.ViewModels.RewriteSession :: method private SameVoicePhrase(VoxClip.App.ViewModels.RewriteHunkReview,VoxClip.App.ViewModels.RewriteHunkReview)
 member VoxClip.App.ViewModels.RewriteSession :: method private SameWindows()
 member VoxClip.App.ViewModels.RewriteSession :: method private SaveOnChanged(object,System.EventArgs)
+member VoxClip.App.ViewModels.RewriteSession :: method private SaveRebasedDraft(VoxClip.Core.Services.VoiceLab.SavedRewriteProposal)
 member VoxClip.App.ViewModels.RewriteSession :: method private SaveThreadHistory()
-member VoxClip.App.ViewModels.RewriteSession :: method private SavedChanges(VoxClip.App.ViewModels.RewriteReview)
+member VoxClip.App.ViewModels.RewriteSession :: method private SavedChanges(VoxClip.App.ViewModels.RewriteReview,bool)
 member VoxClip.App.ViewModels.RewriteSession :: method private SavedOwnWords()
 member VoxClip.App.ViewModels.RewriteSession :: method private ScreenWindowsAsync(System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.RewriteGeneration>)
 member VoxClip.App.ViewModels.RewriteSession :: method private SendReaskAsync(VoxClip.App.ViewModels.RewriteReask,System.Threading.CancellationToken)
@@ -9360,6 +9363,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method private StoreThread(int,V
 member VoxClip.App.ViewModels.RewriteSession :: method private SuspendTakeReview()
 member VoxClip.App.ViewModels.RewriteSession :: method private ThreadWaiting(VoxClip.App.ViewModels.RewriteThreadKey)
 member VoxClip.App.ViewModels.RewriteSession :: method private TryApplyReviewedWindowsAsync(System.Collections.Generic.HashSet`1<int>)
+member VoxClip.App.ViewModels.RewriteSession :: method private UnavailableKey(VoxClip.Core.Domain.VoiceLab.VoiceLabDiffHunk)
 member VoxClip.App.ViewModels.RewriteSession :: method private UndecidedDurations()
 member VoxClip.App.ViewModels.RewriteSession :: method private UseAnchorForVideosAsync()
 member VoxClip.App.ViewModels.RewriteSession :: method private VideoVoiceLabChanged(object,System.EventArgs)
