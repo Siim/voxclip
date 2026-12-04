@@ -43,6 +43,12 @@ internal sealed class WaveWriter : IDisposable
         writer.Write("data"u8); writer.Write(length);
     }
 
+    internal void WritePcm16(ReadOnlySpan<byte> data)
+    {
+        writer.Write(data);
+        Samples += data.Length / (sizeof(short) * channels);
+    }
+
     public void Dispose()
     {
         stream.Position = 0; Header(checked((uint)(Samples * channels * bits / 8)));

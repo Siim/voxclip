@@ -20,7 +20,8 @@
       ]
     },
     "cut": false,
-    "boundary": false
+    "boundary": false,
+    "spotPaddingSeconds": 0.15
   },
   "expected": {
     "text": ["Orchards", "bloom", "in", "spring."],

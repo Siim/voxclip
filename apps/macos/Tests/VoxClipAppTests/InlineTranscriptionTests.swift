@@ -46,6 +46,39 @@ private actor InlineTranscriptionKeys: ProviderKeyStore {
 
 @Suite("Inline Transcribe", .serialized, .enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), .offlineFixtures)
 @MainActor struct InlineTranscriptionTests {
+    @Test(arguments: [false, true])
+    func targetedTranscriptionQuotesAndOnlyMergesApprovedSpots(paid: Bool) async throws {
+        let model = try editor(transcribed: true); defer { model.close() }
+        var project = model.project
+        var transcript = try #require(project.transcript)
+        transcript.engine.id = paid ? .elevenlabs : .whispercpp
+        let original = [TimedWord(id: "spot", text: "", kind: .unlabeledSpeech, start: 1, end: 2),
+                        TimedWord(id: "other", text: "", kind: .unlabeledSpeech, start: 3, end: 4)]
+        transcript.words = original
+        project.transcript = transcript; project.edits = ProjectEdits()
+        model.replace(project, name: "Fixture")
+        let undo = UndoManager(); model.undoManager = undo
+        let flow = model.transcription
+        let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures/editing/speech-quality/retranscribe-recovered.json")
+        let vector = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: fixtures)) as? [String: Any])
+        let input = try #require(vector["input"] as? [String: Any])
+        let padding = try #require(input["spotPaddingSeconds"] as? Double)
+        var requested = [Double]()
+        let recognize: (TranscriptionSpot) async throws -> [TimedWord] = { spot in
+            requested += [spot.start, spot.end]
+            return [TimedWord(id: "new", text: "orchard", start: 1.2, end: 1.8)]
+        }
+        _ = try await flow.transcribeSpots(ids: ["spot"], paidApproved: false, recognize: recognize)
+        let callsBeforeApproval = requested.count
+        if paid { _ = try await flow.transcribeSpots(ids: ["spot"], paidApproved: true, recognize: recognize) }
+        let words = model.project.transcript?.words
+        undo.undo()
+        #expect(flow.spotPriceLabel(estimatedCost: 0.24) == (paid ? "≈ $0.24" : "Free on this Mac") &&
+                callsBeforeApproval == (paid ? 0 : 2) && requested == [1 - padding, 2 + padding] &&
+                words?.first?.text == "orchard" && words?.last == original.last &&
+                model.project.transcript?.words == original)
+    }
+
     @Test(arguments: ["missing", "unreadable", "relink", "version", "duration"])
     func integratedMediaGuardsRefuseTranscriptionAndKeepCurrentProject(reason: String) async throws {
         let model = try editor(); defer { model.close() }

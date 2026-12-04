@@ -1,0 +1,159 @@
+import AppKit
+import AVFoundation
+import CryptoKit
+import VoxClipCore
+import VoxClipMedia
+
+extension InlineTranscription {
+    var paidSpots: Bool { model.project.transcript?.engine.id == .elevenlabs }
+    var canTranscribeSpots: Bool { mediaReady && model.capabilities.ai && !model.capabilities.exporting && !isRunning }
+
+    func spotActionTitle(ids: Set<String>? = nil) -> String {
+        "Transcribe these spots again · " + spotPriceLabel(estimatedCost: spotEstimate(spotTargets(ids: ids)))
+    }
+
+    private func spotEstimate(_ spots: [TranscriptionSpot]) -> Double? {
+        guard paidSpots, let shared = model.app.shared, let catalog = try? VoiceLabPriceCatalog.load(shared: shared),
+              let cost = try? VoiceLabPricing.estimate(operation: .elevenLabsSpeechToText, model: ElevenLabsScribe.modelID,
+                                                        units: spots.reduce(0) { $0 + $1.end - $1.start }, catalog: catalog),
+              let amount = cost.usd else { return nil }
+        return NSDecimalNumber(decimal: amount).doubleValue
+    }
+
+    func retrySpots(ids: Set<String>? = nil) {
+        let spots = spotTargets(ids: ids)
+        guard canTranscribeSpots, !spots.isEmpty, let transcript = model.project.transcript else { return }
+        let baseline = model.project
+        let paid = paidSpots
+        let quote = spotEstimate(spots)
+        guard !paid || (quote != nil && model.window != nil) else {
+            spotNotice = "Price unavailable. No audio was sent."
+            return
+        }
+        model.showFindClips = false
+        spotNotice = nil
+        spotRunActive = true
+        model.workTask = Task {
+            defer { spotRunActive = false; model.workTask = nil }
+            if paid {
+                guard let window = model.window else { return }
+                let prompt = NSAlert()
+                prompt.messageText = "Transcribe these spots again?"
+                prompt.informativeText = "Only these unclear spots and a little surrounding audio are sent to ElevenLabs. Estimated cost: \(spotPriceLabel(estimatedCost: quote))."
+                prompt.addButton(withTitle: "Upload and Transcribe"); prompt.addButton(withTitle: "Cancel")
+                guard await prompt.beginSheetModal(for: window) == .alertFirstButtonReturn else { return }
+            }
+            guard !Task.isCancelled, baseline == model.project, mediaReady else { return }
+            model.progress = "Transcribing unclear spots…"
+            defer { model.progress = nil }
+            do {
+                let source = baseline.media.source
+                let lease = await model.app.cacheKeys.lease(source.contentKey)
+                defer { lease.release() }
+                let audio = try await CacheStore(locations: model.app.locations).extractAudio(
+                    sourceURL: URL(fileURLWithPath: source.absolutePath), contentKey: source.contentKey,
+                    durationSeconds: source.durationSeconds, using: AVAudioExtractor()) { _ in }
+                let plan = TranscriptionPlan(engine: transcript.engine.id, model: transcript.engine.modelId,
+                    language: transcript.language.flatMap { $0 == "auto" || $0.isEmpty ? nil : .forced($0) } ?? .auto)
+                let engine = await adapter(for: plan)
+                try Task.checkCancellation()
+                guard baseline == model.project, mediaReady else { return }
+                let service = TranscriptionService(locations: model.app.locations)
+                let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+                defer { try? FileManager.default.removeItem(at: folder) }
+                let day = Date()
+                let recovered = try await transcribeSpots(ids: Set(spots.map(\.id)), paidApproved: paid) { spot in
+                    let path = folder.appendingPathComponent("spot.wav")
+                    defer { try? FileManager.default.removeItem(at: path) }
+                    let (slice, offset) = try await Self.sliceAudio(audio.audio, spot: spot, output: path)
+                    let input = "\(source.contentKey)-spot-\(offset)-\(slice.sampleCount)"
+                    let key = SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
+                    let evidence = TranscriptionEvidence()
+                    let request = TranscriptionRequest(plan: plan, audio: slice, contentKey: key)
+                    let cost = quote.map { $0 * (spot.end - spot.start) / spots.reduce(0) { $0 + $1.end - $1.start } }
+                    do {
+                        let result = try await service.transcribeResult(request, using: engine, envelope: nil, evidence: evidence,
+                            validate: { try await self.validateSpotProject(baseline) })
+                        if let cost, evidence.snapshot.uploadStarted, !evidence.snapshot.fromCache {
+                            _ = await model.app.transcriptionSpend.record(cost, uncertain: false, at: day)
+                        }
+                        return result.transcript.words.map { word in
+                            var sourceWord = word
+                            sourceWord.start += offset; sourceWord.end += offset
+                            sourceWord.rawStart = word.rawStart.map { $0 + offset }; sourceWord.rawEnd = word.rawEnd.map { $0 + offset }
+                            return sourceWord
+                        }
+                    } catch {
+                        if let cost, evidence.snapshot.uploadStarted, !evidence.snapshot.fromCache {
+                            _ = await model.app.transcriptionSpend.record(cost, uncertain: true, at: day)
+                        }
+                        throw error
+                    }
+                }
+                spotNotice = recovered == 0 ? "No more words found." : "Recovered words in \(recovered) unclear spots."
+                model.announce(spotNotice ?? "")
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled else { return }
+                spotNotice = await model.app.safeError(error, context: .transcribe)
+                model.announce(spotNotice ?? "Couldn’t transcribe these spots. Your media and edits are safe.")
+            }
+        }
+    }
+
+    private func validateSpotProject(_ baseline: Project) throws {
+        try Task.checkCancellation()
+        guard baseline == model.project, mediaReady else { throw CancellationError() }
+    }
+
+    private nonisolated static func sliceAudio(_ audio: ExtractedAudio, spot: TranscriptionSpot, output: URL) async throws -> (ExtractedAudio, Double) {
+        let input = try AVAudioFile(forReading: audio.wav16k)
+        let format = input.processingFormat
+        let rate = format.sampleRate
+        let start = min(input.length, AVAudioFramePosition((spot.start * rate).rounded(.down)))
+        let end = min(input.length, AVAudioFramePosition((spot.end * rate).rounded(.up)))
+        guard end > start, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000) else {
+            throw VoxClipError.transcriptionFailed("This spot has no audio.")
+        }
+        input.framePosition = start
+        let writer = try AVAudioFile(forWriting: output, settings: input.fileFormat.settings,
+                                     commonFormat: format.commonFormat, interleaved: format.isInterleaved)
+        while input.framePosition < end {
+            try Task.checkCancellation()
+            try input.read(into: buffer, frameCount: AVAudioFrameCount(min(end - input.framePosition, 16_000)))
+            guard buffer.frameLength > 0 else { throw VoxClipError.transcriptionFailed("Couldn’t read this spot’s audio.") }
+            try writer.write(from: buffer)
+        }
+        return (ExtractedAudio(wav16k: output, sampleCount: end - start, durationSeconds: Double(end - start) / rate,
+                               audioTrackIndex: audio.audioTrackIndex), Double(start) / rate)
+    }
+
+    func spotPriceLabel(estimatedCost: Double?) -> String {
+        guard paidSpots else { return "Free on this Mac" }
+        return estimatedCost.map { $0 < 0.01 ? Self.money($0) : "≈ " + Self.money($0) } ?? "Price unavailable"
+    }
+
+    func spotTargets(ids: Set<String>? = nil) -> [TranscriptionSpot] {
+        guard let transcript = model.project.transcript else { return [] }
+        return TranscriptionSpot.targets(in: transcript, ids: ids).filter { model.project.edits.corrections[$0.id] == nil }
+    }
+
+    @discardableResult
+    func transcribeSpots(ids: Set<String>?, paidApproved: Bool,
+                         recognize: (TranscriptionSpot) async throws -> [TimedWord]) async throws -> Int {
+        guard model.capabilities.edit, !paidSpots || paidApproved else { return 0 }
+        let project = model.project
+        var recovered: [String: [TimedWord]] = [:]
+        for spot in spotTargets(ids: ids) {
+            try Task.checkCancellation()
+            guard model.project == project else { return 0 }
+            recovered[spot.id] = try await recognize(spot)
+        }
+        try Task.checkCancellation()
+        guard model.project == project, !recovered.isEmpty else { return 0 }
+        model.apply(.mergeTranscribedSpots(recovered), name: "Transcribe these spots again")
+        let remaining = Set(spotTargets(ids: ids).map(\.id))
+        return recovered.keys.filter { !remaining.contains($0) }.count
+    }
+}

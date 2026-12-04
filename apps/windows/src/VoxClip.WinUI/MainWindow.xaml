@@ -205,7 +205,12 @@
                         </InfoBar.ActionButton>
                         <!-- ActionButton takes one button, so the thin-transcript note's second action sits in the content. -->
                         <InfoBar.Content>
-                            <Button Content="Continue anyway" Margin="0,0,0,8" Click="ContinueFindClicked" Visibility="{x:Bind CanContinueFind, Mode=OneWay}"/>
+                            <StackPanel Spacing="8" Margin="0,0,0,8">
+                                <Button Style="{StaticResource AccentButtonStyle}" Click="TranscribeSpotsClicked" Visibility="{x:Bind HasSpotAction, Mode=OneWay}">
+                                    <TextBlock Text="{x:Bind SpotAction, Mode=OneWay}" TextWrapping="Wrap"/>
+                                </Button>
+                                <Button Content="Continue anyway" Click="ContinueFindClicked" Visibility="{x:Bind CanContinueFind, Mode=OneWay}"/>
+                            </StackPanel>
                         </InfoBar.Content>
                     </InfoBar>
                 </ContentControl>

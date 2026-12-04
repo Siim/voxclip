@@ -5,6 +5,7 @@ using VoxClip.App.ViewModels;
 using VoxClip.Core.Tests.Tracks.WinAi;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
+using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
@@ -20,6 +21,35 @@ namespace VoxClip.Core.Tests.Tracks.WinUi;
 /// card D exports every ready clip with its post text beside it. Stub services only: nothing is sent or paid.</summary>
 public sealed class ClaudeModeTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TargetedTranscriptionQuotesAndOnlyMergesApprovedSpots(bool paid)
+    {
+        var project = RewriteAutoFixTests.Editor().Project;
+        TimedWord[] original = [new("spot", "", WordKind.UnlabeledSpeech, 1, 2, null, null, null, null, TimingSource.Native),
+                                new("other", "", WordKind.UnlabeledSpeech, 3, 4, null, null, null, null, TimingSource.Native)];
+        var transcript = project.Transcript! with { Engine = project.Transcript.Engine with { Id = paid ? TranscriptEngine.Elevenlabs : TranscriptEngine.Whispercpp }, Words = original };
+        var editor = new EditorViewModel(project with { Transcript = transcript });
+        using var vector = JsonDocument.Parse(File.ReadAllText(Path.Combine(Root, "fixtures", "editing", "speech-quality", "retranscribe-recovered.json")));
+        var padding = vector.RootElement.GetProperty("input").GetProperty("spotPaddingSeconds").GetDouble();
+        var requested = new List<double>();
+        Task<IReadOnlyList<TimedWord>> Recognize(TranscriptionSpot spot, CancellationToken token)
+        {
+            requested.AddRange([spot.Start, spot.End]);
+            return Task.FromResult<IReadOnlyList<TimedWord>>([original[0] with { Id = "new", Kind = WordKind.Word, Text = "orchard", Start = 1.2, End = 1.8 }]);
+        }
+        var ct = TestContext.Current.CancellationToken;
+        await editor.TranscribeSpotsAsync(new HashSet<string> { "spot" }, false, Recognize, ct);
+        var beforeApproval = requested.Count;
+        if (paid) await editor.TranscribeSpotsAsync(new HashSet<string> { "spot" }, true, Recognize, ct);
+        var words = editor.Project.Transcript!.Words;
+        editor.Undo();
+        Assert.Equal((paid ? "≈ $0.24" : "Free on this PC", paid ? 0 : 2, 2, 1 - padding, 2 + padding, "orchard", original[1], true),
+            (editor.TranscriptionSpotPriceLabel(0.24m), beforeApproval, requested.Count, requested.FirstOrDefault(), requested.LastOrDefault(),
+                words[0].Text, words[^1], editor.Project.Transcript!.Words.SequenceEqual(original)));
+    }
+
     /// <summary>In-memory settings and a stub Find Clips that adds four suggestions once its gate opens.</summary>
     internal sealed class Claude
     {

@@ -130,6 +130,7 @@ public sealed partial class TranscriptView : UserControl
     }
     public event EventHandler? PreviewCutRequested;
     public event EventHandler? RewriteRequested;
+    internal event Action<IReadOnlySet<string>>? RetryTranscriptionSpotRequested;
     private EventHandler? unsupportedInsertionSubscriber;
     public event EventHandler? InsertWordsRequested
     {
@@ -529,6 +530,12 @@ public sealed partial class TranscriptView : UserControl
             return item;
         }
         Add("Make clip", () => MakeClipRequested?.Invoke(this, EventArgs.Empty), model is { IsReadOnly: false, Busy: false, HasSelection: true });
+        if (model is not null && contextIndex >= 0 && contextIndex < model.Words.Count && RetryTranscriptionSpotRequested is not null)
+        {
+            var ids = new HashSet<string>(StringComparer.Ordinal) { model.Words[contextIndex].Id };
+            if (model.TranscriptionSpotsAction(ids) is { } title)
+                Add(title, () => RetryTranscriptionSpotRequested?.Invoke(ids), !model.IsReadOnly && !model.Busy);
+        }
         if (RewriteRequested is not null)
         {
             var story = model?.StoryVoice();

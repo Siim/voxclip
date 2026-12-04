@@ -843,6 +843,11 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     }
     private void CalloutTipActionClicked(TeachingTip sender, object args) => CalloutActionClicked(sender, new RoutedEventArgs());
 
+    private async void TranscribeSpotsClicked(object sender, RoutedEventArgs args)
+    {
+        if (editor is { } current) await current.RetryTranscriptionSpotsAsync();
+    }
+
     private async void ContinueFindClicked(object sender, RoutedEventArgs args)
     {
         if (editor is { } current) await current.FindClips.ContinueDespiteThinTranscriptAsync();

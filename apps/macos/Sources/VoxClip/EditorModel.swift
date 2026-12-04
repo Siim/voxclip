@@ -1507,6 +1507,7 @@ struct EditorRenderSnapshot {
         history?.apply(command, aiResults: next.ai.results)
         guard let changed = history?.state else { return }
         guard changed != state || next != project else { return }
+        if case .mergeTranscribedSpots = command { next.transcript = changed.transcript }
         next.edits = changed.projectEdits
         if case .removeClip(let id) = command {
             next.motionCues.removeAll { $0.clipID == id }; next.music.removeAll { $0.clipId == id }

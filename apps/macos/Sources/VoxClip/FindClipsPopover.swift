@@ -55,6 +55,10 @@ import VoxClipCore
                 Text(ClaudeModeBlocker.thinTranscript.reason)
                     .font(.caption).foregroundStyle(DesignValues.color("text.secondary"))
                     .fixedSize(horizontal: false, vertical: true)
+                if !model.transcription.spotTargets().isEmpty {
+                    Button(model.transcription.spotActionTitle()) { model.transcription.retrySpots() }
+                        .buttonStyle(.borderedProminent).disabled(!model.transcription.canTranscribeSpots)
+                }
                 Button(ClaudeModeBlocker.thinTranscript.action) {
                     model.showFindClips = false
                     model.openRetranscription()

@@ -801,7 +801,7 @@ for (const [name, recovered, cut, boundary] of [
 ]) {
   add({ id: `speech-quality/retranscribe-${name}`, kind: 'retranscribe-spots', origin: 'voxclip', source: 'doc/spec/editing.md',
     description: 'Recover unclear speech without moving existing words or edits.',
-    input: { words: spotWords, candidate: { words: recovered }, cut, boundary },
+    input: { words: spotWords, candidate: { words: recovered }, cut, boundary, spotPaddingSeconds: 0.15 },
     expected: { text: recovered.length ? ['Orchards', 'bloom', 'in', 'spring.'] : ['Orchards', '…', 'spring.'],
       unclear: recovered.length === 0, cutText: cut ? ['bloom', 'in', 'spring.'] : ['spring.'],
       unchangedWords: true, unchangedCorrection: true, unchangedClipTimes: true, uniqueIds: true } })

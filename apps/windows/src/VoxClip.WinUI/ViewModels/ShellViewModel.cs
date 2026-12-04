@@ -151,6 +151,9 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     public bool ShowsKeepAll { get => showsKeepAll; set => SetProperty(ref showsKeepAll, value); }
     public bool HasAction => Action.Length > 0;
     public bool CanContinueFind => Action == ClipCallouts.TranscribeAgain;
+    private string? spotAction;
+    public string? SpotAction { get => spotAction; set { if (SetProperty(ref spotAction, value)) OnPropertyChanged(nameof(HasSpotAction)); } }
+    public bool HasSpotAction => SpotAction is not null;
     public override string ToString() => AccessibleName.Length > 0 ? AccessibleName : Title;
 }
 
@@ -402,6 +405,7 @@ public sealed class ShellViewModel
                     row.Title = callout.Title;
                     row.Detail = callout.Message;
                     row.Action = callout.Action;
+                    row.SpotAction = row.CanContinueFind ? editor.TranscriptionSpotsAction() : null;
                     row.AccessibleName = $"{callout.Title} {callout.Message}".Trim();
                     row.IsEnabled = callout.Action != "Retry" || editor.CanFindClips;
                     next.Add(row);
