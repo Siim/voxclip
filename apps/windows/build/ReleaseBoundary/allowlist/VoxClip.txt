@@ -65,6 +65,7 @@ member VoxClip.App.Controls.AgentChatView :: method internal FocusComposer()
 member VoxClip.App.Controls.AgentChatView :: method internal FocusMode()
 member VoxClip.App.Controls.AgentChatView :: method internal SetAgents(System.Collections.Generic.IReadOnlyList`1<VoxClip.App.ViewModels.AgentChatAgent>)
 member VoxClip.App.Controls.AgentChatView :: method internal get_ThreadItems()
+member VoxClip.App.Controls.AgentChatView :: method internal get_WorkspaceFocusTarget()
 member VoxClip.App.Controls.AgentChatView :: method private ActionButton(string,string,System.Action,string,string)
 member VoxClip.App.Controls.AgentChatView :: method private ActionRow(string,string,System.Action,string,string)
 member VoxClip.App.Controls.AgentChatView :: method private AnswerApproval(bool)
@@ -2347,6 +2348,7 @@ member VoxClip.App.MainWindow :: method internal ShowHome(VoxClip.App.ViewModels
 member VoxClip.App.MainWindow :: method internal ShowKeyboardHelpAsync()
 member VoxClip.App.MainWindow :: method internal ShowOnboardingAsync()
 member VoxClip.App.MainWindow :: method internal ShowScope(string,bool,VoxClip.App.ViewModels.ShellPath)
+member VoxClip.App.MainWindow :: method internal get_ClipStripFocusTarget()
 member VoxClip.App.MainWindow :: method internal get_CurrentScreen()
 member VoxClip.App.MainWindow :: method internal get_ProjectPath()
 member VoxClip.App.MainWindow :: method internal get_Shell()
@@ -2367,6 +2369,7 @@ member VoxClip.App.MainWindow :: method private CaptionsClipClicked(object,Micro
 member VoxClip.App.MainWindow :: method private ClaudeModeChangedAsync(System.Func`2<VoxClip.App.ViewModels.EditorViewModel,System.Threading.Tasks.Task>)
 member VoxClip.App.MainWindow :: method private ClearFileDrag()
 member VoxClip.App.MainWindow :: method private ClipCommand(string,System.Func`2<VoxClip.App.ViewModels.EditorViewModel,bool>)
+member VoxClip.App.MainWindow :: method private ClipListKeyDown(object,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
 member VoxClip.App.MainWindow :: method private ClipMenuOpening(object,object)
 member VoxClip.App.MainWindow :: method private ClipRowPointerEntered(object,Microsoft.UI.Xaml.Input.PointerRoutedEventArgs)
 member VoxClip.App.MainWindow :: method private ClipRowPointerExited(object,Microsoft.UI.Xaml.Input.PointerRoutedEventArgs)
@@ -2398,14 +2401,15 @@ member VoxClip.App.MainWindow :: method private FindClipsAgainClicked(object,Mic
 member VoxClip.App.MainWindow :: method private FindMoreClipsClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private FinishInlineRename(bool,bool)
 member VoxClip.App.MainWindow :: method private FitProjects(double)
+member VoxClip.App.MainWindow :: method private FocusClipTileOrTools(VoxClip.App.ViewModels.SidebarRow)
 member VoxClip.App.MainWindow :: method private FocusInDialog()
 member VoxClip.App.MainWindow :: method private FocusInPane()
-member VoxClip.App.MainWindow :: method private FocusPartRow(string)
+member VoxClip.App.MainWindow :: method private FocusPartRow(Microsoft.UI.Xaml.Controls.ListView,string)
 member VoxClip.App.MainWindow :: method private FocusRow(VoxClip.App.ViewModels.SidebarRow)
 member VoxClip.App.MainWindow :: method private FocusStayingRow(object,VoxClip.App.ViewModels.SidebarRow)
-member VoxClip.App.MainWindow :: method private FocusedRow()
+member VoxClip.App.MainWindow :: method private FocusedRow(Microsoft.UI.Xaml.Controls.ListView,Microsoft.UI.Xaml.DependencyObject)
 member VoxClip.App.MainWindow :: method private GetDpiForWindow(nint)
-member VoxClip.App.MainWindow :: method private HandlePartKey(VoxClip.App.ViewModels.SidebarRow,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs,VoxClip.App.ViewModels.EditorViewModel)
+member VoxClip.App.MainWindow :: method private HandlePartKey(VoxClip.App.ViewModels.SidebarRow,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs,VoxClip.App.ViewModels.EditorViewModel,Microsoft.UI.Xaml.Controls.ListView)
 member VoxClip.App.MainWindow :: method private ImportSelectedRecordingsAsync(System.Collections.Generic.IEnumerable`1<VoxClip.Media.Pipeline.FolderRecording>,string)
 member VoxClip.App.MainWindow :: method private InvokeRowAsync(VoxClip.App.ViewModels.SidebarRow)
 member VoxClip.App.MainWindow :: method private KeepAllClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
@@ -2422,7 +2426,6 @@ member VoxClip.App.MainWindow :: method private ObserveRecordingRows(Microsoft.U
 member VoxClip.App.MainWindow :: method private OpenCommandPalette()
 member VoxClip.App.MainWindow :: method private OutlineRecordingRowsLoaded(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private PaneAccelerator(string)
-member VoxClip.App.MainWindow :: method private PaneRowKeyDown(object,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
 member VoxClip.App.MainWindow :: method private PaneToggleRequested(Microsoft.UI.Xaml.Controls.TitleBar,object)
 member VoxClip.App.MainWindow :: method private PartBadgeLoaded(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private PartDragLeave(object,Microsoft.UI.Xaml.DragEventArgs)
@@ -2435,7 +2438,10 @@ member VoxClip.App.MainWindow :: method private PartRecordingLabelLoaded(object,
 member VoxClip.App.MainWindow :: method private PartRowLoaded(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private PartVersionRowsLoaded(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private ProjectsDropTargetClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.MainWindow :: method private ProjectsFocusTarget()
 member VoxClip.App.MainWindow :: method private ProjectsHomeClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.MainWindow :: method private ProjectsVideoDragOver(object,Microsoft.UI.Xaml.DragEventArgs)
+member VoxClip.App.MainWindow :: method private ProjectsVideoDropped(object,Microsoft.UI.Xaml.DragEventArgs)
 member VoxClip.App.MainWindow :: method private PutBackRecordingLineClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private RefreshClaudeModeCard(VoxClip.App.ViewModels.EditorViewModel)
 member VoxClip.App.MainWindow :: method private RefreshClipStyle()
@@ -2458,6 +2464,7 @@ member VoxClip.App.MainWindow :: method private RequestCloseAsync(VoxClip.App.Vi
 member VoxClip.App.MainWindow :: method private RetryExportClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private RewriteClipClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private RootSizeChanged(object,Microsoft.UI.Xaml.SizeChangedEventArgs)
+member VoxClip.App.MainWindow :: method private RouteProjectsVideoDropAsync(Microsoft.UI.Xaml.DragEventArgs,bool)
 member VoxClip.App.MainWindow :: method private RowButtonTapped(object,Microsoft.UI.Xaml.Input.TappedRoutedEventArgs)
 member VoxClip.App.MainWindow :: method private RowCommand(Microsoft.UI.Xaml.Input.KeyboardAcceleratorInvokedEventArgs,System.Func`3<VoxClip.App.ViewModels.EditorViewModel,string,bool>)
 member VoxClip.App.MainWindow :: method private RowEdits(VoxClip.App.ViewModels.SidebarKind)
@@ -2465,6 +2472,7 @@ member VoxClip.App.MainWindow :: method private RowEdits(string)
 member VoxClip.App.MainWindow :: method private SaveRightColumnWidthAsync(double)
 member VoxClip.App.MainWindow :: method private SavedClipStyle()
 member VoxClip.App.MainWindow :: method private ScopeRowKeys(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.MainWindow :: method private SelectOutlineRow(VoxClip.App.ViewModels.SidebarRow)
 member VoxClip.App.MainWindow :: method private SettingsChanged(object,System.EventArgs)
 member VoxClip.App.MainWindow :: method private SettingsClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private ShowContent(Microsoft.UI.Xaml.Controls.Page)
@@ -2649,8 +2657,10 @@ member VoxClip.App.Pages.EditorPage :: method internal ToggleShellTimeline()
 member VoxClip.App.Pages.EditorPage :: method internal TranscribeCompanion(VoxClip.Core.Domain.Shared.MediaReference)
 member VoxClip.App.Pages.EditorPage :: method internal TrySaveBeforeLeavingAsync()
 member VoxClip.App.Pages.EditorPage :: method internal UpdateShellChrome()
+member VoxClip.App.Pages.EditorPage :: method internal get_ClipStripRegion()
 member VoxClip.App.Pages.EditorPage :: method internal get_CorrectionOpen()
 member VoxClip.App.Pages.EditorPage :: method internal get_FindClips()
+member VoxClip.App.Pages.EditorPage :: method internal get_HasBusyWorkToLeave()
 member VoxClip.App.Pages.EditorPage :: method internal get_IsDemo()
 member VoxClip.App.Pages.EditorPage :: method internal get_LeaveHeldByPaidWork()
 member VoxClip.App.Pages.EditorPage :: method internal get_MediaPath()
@@ -4906,13 +4916,14 @@ member VoxClip.App.ViewModels.DirectorTaskSnapshot :: method public set_CanApply
 member VoxClip.App.ViewModels.DirectorTaskSnapshot :: method public set_Id(System.Guid)
 member VoxClip.App.ViewModels.DirectorTaskSnapshot :: method public set_Phase(VoxClip.App.ViewModels.DirectorTaskPhase)
 member VoxClip.App.ViewModels.DirectorTaskSnapshot :: method public set_Status(string)
-member VoxClip.App.ViewModels.EditorFocusRegion :: field public Captions
+member VoxClip.App.ViewModels.EditorFocusRegion :: field public Chat
+member VoxClip.App.ViewModels.EditorFocusRegion :: field public ClipStrip
 member VoxClip.App.ViewModels.EditorFocusRegion :: field public CommandBar
 member VoxClip.App.ViewModels.EditorFocusRegion :: field public Pane
+member VoxClip.App.ViewModels.EditorFocusRegion :: field public Stage
 member VoxClip.App.ViewModels.EditorFocusRegion :: field public Status
 member VoxClip.App.ViewModels.EditorFocusRegion :: field public Tabs
 member VoxClip.App.ViewModels.EditorFocusRegion :: field public Timeline
-member VoxClip.App.ViewModels.EditorFocusRegion :: field public Transcript
 member VoxClip.App.ViewModels.EditorFocusRegion :: field public Viewer
 member VoxClip.App.ViewModels.EditorFocusRegion :: field public value__
 member VoxClip.App.ViewModels.EditorInitialSelection :: method internal ApplyAsync(VoxClip.Core.Domain.Shared.ExportAspect,System.Threading.Tasks.Task,System.Action`1<int>,System.Threading.CancellationToken)
@@ -5284,6 +5295,8 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ExactRangeR
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ExactRangeSource()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HarnessKeepBlocked()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasOpenRewrite()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasPaidRewriteTakes()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasRewriteWorkInFlight()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasSeveralRecordings()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasSpokenCompanions()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_IsScopeChange()
@@ -5985,6 +5998,7 @@ member VoxClip.App.ViewModels.FalCleanupNotice :: method internal MarkDenied(str
 member VoxClip.App.ViewModels.FalCleanupNotice :: method internal add_Changed(System.Action)
 member VoxClip.App.ViewModels.FalCleanupNotice :: method internal remove_Changed(System.Action)
 member VoxClip.App.ViewModels.FalCleanupNotice :: method public .ctor()
+member VoxClip.App.ViewModels.FocusCycle :: method internal ClipStripIndexAfterChange(int,int)
 member VoxClip.App.ViewModels.FocusCycle :: method internal NextIndices(int,int,bool)
 member VoxClip.App.ViewModels.FocusCycle :: method internal Regions(bool)
 member VoxClip.App.ViewModels.FocusCycle :: method internal RestoreRewriteFocus(bool,bool,bool)
@@ -7626,15 +7640,19 @@ member VoxClip.App.ViewModels.PreviewTransportCoordinator :: method internal Sou
 member VoxClip.App.ViewModels.PreviewTransportCoordinator :: method private TransitionAsync(bool,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.PreviewTransportCoordinator :: method public .ctor(System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task>,System.Func`2<System.Threading.CancellationToken,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.PreviewTransportCoordinator :: method public DisposeAsync()
+member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method internal get_HasBusyWork()
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method internal get_HoldsPaidWork()
+member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method internal get_IsHeldByPaidTakes()
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method internal set_HoldsPaidWork(System.Func`1<bool>)
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method private set_IsLeaving(bool)
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method public .ctor(VoxClip.App.ViewModels.EditorViewModel)
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method public BeginAsync(System.Func`1<System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method public Resume()
 member VoxClip.App.ViewModels.ProjectLeaveBoundary :: method public get_IsLeaving()
+member VoxClip.App.ViewModels.ProjectLeaveHeldException :: field internal BusyCopy
 member VoxClip.App.ViewModels.ProjectLeaveHeldException :: field internal Copy
-member VoxClip.App.ViewModels.ProjectLeaveHeldException :: method public .ctor()
+member VoxClip.App.ViewModels.ProjectLeaveHeldException :: field internal InFlightCopy
+member VoxClip.App.ViewModels.ProjectLeaveHeldException :: method public .ctor(string)
 member VoxClip.App.ViewModels.ProjectLlmRuns :: field private Changed
 member VoxClip.App.ViewModels.ProjectLlmRuns :: field private gate
 member VoxClip.App.ViewModels.ProjectLlmRuns :: field private guests
@@ -9068,6 +9086,7 @@ member VoxClip.App.ViewModels.RewriteSession :: method internal get_HasChatOffer
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_HasPaidTakes()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_HasPhrasesToPrice()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_HasRestoredProposal()
+member VoxClip.App.ViewModels.RewriteSession :: method internal get_HasWorkInFlight()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_Header()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_HoldsPaidWork()
 member VoxClip.App.ViewModels.RewriteSession :: method internal get_HoldsWholeClipWork()
@@ -9903,6 +9922,7 @@ member VoxClip.App.ViewModels.ShellJobRequest :: method public set_StartPendingE
 member VoxClip.App.ViewModels.ShellJobRequest :: method public set_WordIds(System.Collections.Generic.IReadOnlyList`1<string>)
 member VoxClip.App.ViewModels.ShellNavigation :: method private .cctor()
 member VoxClip.App.ViewModels.ShellNavigation :: method private Open(bool,bool)
+member VoxClip.App.ViewModels.ShellNavigation :: method private get_VideoExtensions()
 member VoxClip.App.ViewModels.ShellNavigation :: method public LeaveAsync(VoxClip.App.ViewModels.ShellRoute,bool,System.Func`1<System.Threading.Tasks.Task`1<bool>>)
 member VoxClip.App.ViewModels.ShellNavigation :: method public Route(VoxClip.App.ViewModels.ShellPath,bool,bool,string)
 member VoxClip.App.ViewModels.ShellNavigation :: method public UnsupportedDrop(string)
@@ -9919,6 +9939,7 @@ member VoxClip.App.ViewModels.ShellPath :: field public HomeTileOpen
 member VoxClip.App.ViewModels.ShellPath :: field public ImportVideo
 member VoxClip.App.ViewModels.ShellPath :: field public Launch
 member VoxClip.App.ViewModels.ShellPath :: field public OpenProject
+member VoxClip.App.ViewModels.ShellPath :: field public ProjectsVideoDrop
 member VoxClip.App.ViewModels.ShellPath :: field public RecentRow
 member VoxClip.App.ViewModels.ShellPath :: field public ScopeRow
 member VoxClip.App.ViewModels.ShellPath :: field public SidebarHome
