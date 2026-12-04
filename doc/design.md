@@ -2182,6 +2182,8 @@ A suggestion is kept first, in the same undo step as everything the run applies.
    A series waits for all its plans before buying music, shares one new bed per mood, and names each bed once in the summary: “Music: ‘Warm piano’ for 3 clips”.
    A story or showreel gets one continuous bed whether it is made on its own or in a series.
 
+**Clip shapes.** Every newly proposed stretch or story part must span a complete sentence and play for at least 8 s after cuts and pacing; showreels keep their shorter beats. Claude uses at most one jump per 30 s outside showreels, and in takes under about six minutes of speech it prefers one continuous stretch and explains any join.
+
 **Pacing.** Claude mode and Make it postable tighten pauses of 0.4 s or longer within each story or showreel part to 0.12 s, leaving single stretches and the creator’s pause edits alone. Turning a story or showreel into one stretch disables its pacing cuts. A pause restored in the full take or a single stretch stays restored when a story or showreel uses it. The Pace line and duration checks count restored pauses at their full length. One Undo reverts the plan and its pacing cuts together. Undo on the pacing row leaves pauses the creator later restored or cut again as they left them.
 
 The active story or showreel shows its paced pauses inline, even below the project’s pause threshold. Restore an individual pause from its transcript marker. Undo on the pacing row reverses only the pause changes made by that row, leaving later pause edits alone. Series discovery checks the lengths of multi-part clips and showreel parts after pacing, not against the recorded spans.
