@@ -401,7 +401,9 @@ extension WorkspaceShell {
     private func row(_ context: String) -> some View {
         let jobs = PanelJob.available(in: model)
         return Group {
-            if job != .export, model.clipSpeedBadge != nil {
+            if shell.layout.usesCompactPanelMenu {
+                rowContent(context) { workspacePanelMenu(jobs) }
+            } else if job != .export, model.clipSpeedBadge != nil {
                 ViewThatFits(in: .horizontal) {
                     rowContent(context) { fullSwitcher(jobs) }
                     rowContent(context) { compactSwitcher(jobs) }
@@ -456,6 +458,18 @@ extension WorkspaceShell {
                     .columnLayoutEvidence("panel.speed", text: speed)
             }
         }
+    }
+
+    private func workspacePanelMenu(_ jobs: [PanelJob]) -> some View {
+        Menu("Panels") {
+            ForEach(jobs, id: \.self) { item in
+                Button { shell.choosePanelJob(item, for: model) } label: {
+                    if item == job { Label(item.title, systemImage: "checkmark") } else { Text(item.title) }
+                }
+            }
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+        .accessibilityValue(job.title)
     }
 
     private func fullSwitcher(_ jobs: [PanelJob]) -> some View {

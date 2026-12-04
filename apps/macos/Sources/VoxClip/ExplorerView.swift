@@ -873,6 +873,33 @@ private struct ExplorerVoiceGlyph: View {
 /// On Home: up to 12 recent projects other than the open one. A click, or Return on the
 /// selected row, opens the project in place; a missing video reads "Not found" and opens
 /// Locate….
+@MainActor struct ProjectsRail: View {
+    let shell: WorkspaceShell
+
+    var body: some View {
+        let recents = shell.app.recentProjects
+        VStack(spacing: 10) {
+            Button { shell.toggleSidebar() } label: { Label("Projects", systemImage: "sidebar.left").labelStyle(.iconOnly) }
+                .accessibilityValue(shell.sidebarOverlay ? "Expanded" : "Collapsed")
+                .help("Projects")
+            ForEach(shell.app.recent.prefix(3), id: \.self) { url in
+                let title = recents.items[url]?.title ?? url.deletingPathExtension().lastPathComponent
+                Button { Task { await shell.openRecent(url) } } label: {
+                    MediaThumbnail(status: recents.status(url), sources: recents.sources(url, row: true), surface: .row,
+                                   unread: recents.items[url] == nil, cornerRadius: 3).frame(width: 26, height: 18)
+                }
+                .accessibilityLabel(title).help(title)
+            }
+            Spacer(minLength: 0)
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignValues.color("bg.window"))
+        .task(id: shell.app.recent) { recents.refresh(shell.app.recent) }
+    }
+}
+
 @MainActor private struct RecentSection: View {
     let shell: WorkspaceShell
     let listFocused: Bool

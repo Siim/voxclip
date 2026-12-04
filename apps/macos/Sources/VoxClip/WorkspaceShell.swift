@@ -49,6 +49,7 @@ enum SidebarItem: Hashable {
     static let rightRange = Double(VCTokens.sizeRightColumnMin)...Double(VCTokens.sizeRightColumnMax)
     static let chatWideBreakpoint = 1200.0
     static let chatMinimum = 420.0
+    static let projectsRailWidth = 56.0
     static let timelineDefault = 346.0
     static let timelineCompactDefault = 300.0
     static let timelineRange = Double(ShellMetrics.timelineMinimum)...640.0
@@ -76,7 +77,10 @@ enum SidebarItem: Hashable {
     }
     /// The Explorer pane's width: where the user last dragged its divider, else 224.
     var explorerWidth: Double { app.number(Self.explorerWidthKey, fallback: Double(VCTokens.sizeSidebarIdeal)).clamped(to: Self.explorerRange) }
-    private var narrowChatWidth: Double? { windowWidth < Self.chatWideBreakpoint && prefersChatWidth() ? 360 : nil }
+    var usesCompactPanelMenu: Bool { windowWidth < Self.chatWideBreakpoint && prefersChatWidth() }
+    var projectsRailThickness: Double { !explorerVisible && usesCompactPanelMenu ? Self.projectsRailWidth : 0 }
+    var projectsNavigationWidth: Double { explorerVisible ? explorerWidth : projectsRailThickness }
+    private var narrowChatWidth: Double? { usesCompactPanelMenu ? 360 : nil }
     var rightMinimumWidth: Double { narrowChatWidth ?? Self.rightRange.lowerBound }
 
     /// The right column's width: where the user last dragged its divider, else its starting
@@ -124,7 +128,12 @@ enum SidebarItem: Hashable {
     let cardImport: CardImport
     private(set) var document: VoxClipDocument?
     private(set) var editor: EditorModel?
-    var selection: SidebarItem = .home { didSet { if selection != oldValue { followSelection() } } }
+    var selection: SidebarItem = .home {
+        didSet {
+            if selection.showsHome != oldValue.showsHome { fitColumns() }
+            if selection != oldValue { followSelection() }
+        }
+    }
     /// The shell's regions and sizes (impl-plan V1a).
     let layout: WorkspaceLayout
     /// The editor's tabs in this window (impl-plan V3a), Full Take only until the open
@@ -183,7 +192,7 @@ enum SidebarItem: Hashable {
     /// Below this window width the Explorer collapses to its overlay: the Explorer's width
     /// beside both minimums, 1,128 with a 224 Explorer.
     var explorerCollapseWidth: Double { layout.prefersChatWidth() ? WorkspaceLayout.chatWideBreakpoint : layout.explorerWidth + Self.rightCollapseWidth }
-    var rightColumnCollapseWidth: Double { layout.prefersChatWidth() ? 0 : Self.rightCollapseWidth }
+    var rightColumnCollapseWidth: Double { Self.rightCollapseWidth }
     var compactChat: Bool { layout.rightVisible && layout.prefersChatWidth() && windowWidth < 1040 }
     /// The widest the Explorer's divider can be dragged in this window: the room left beside
     /// the editor's and the right column's minimums (296 at 1200), within 220–320. So a drag
@@ -214,8 +223,7 @@ enum SidebarItem: Hashable {
         self.cardImport = cardImport
         layout = WorkspaceLayout(app: app)
         layout.prefersChatWidth = { [weak self] in
-            guard let self, let editor else { return false }
-            return panelJob(for: editor) == .transcript
+            self?.editor != nil && self?.showsHome == false
         }
         tabs.hasWork = { [weak self] tab in
             guard let self else { return false }

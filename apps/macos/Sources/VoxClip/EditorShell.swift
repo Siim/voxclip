@@ -504,6 +504,7 @@ struct EditorShellState: Equatable {
     var editor: ObjectIdentifier?
     var showsHome: Bool
     var explorerVisible: Bool
+    var projectsRailThickness: CGFloat
     var sidebarOverlay: Bool
     var rightVisible: Bool
     var rightOverlay: Bool
@@ -513,6 +514,7 @@ struct EditorShellState: Equatable {
         editor = shell.editor.map(ObjectIdentifier.init)
         showsHome = shell.showsHome
         explorerVisible = shell.layout.explorerVisible
+        projectsRailThickness = shell.layout.projectsRailThickness
         sidebarOverlay = shell.sidebarOverlay
         rightVisible = shell.layout.rightVisible
         rightOverlay = shell.rightOverlay
@@ -547,6 +549,8 @@ struct EditorShellState: Equatable {
     private let workArea = ShellStackView(fill: "bg.window")
     private var workHost: ShellViewController?
     private var workController: NSViewController?
+    private var projectsRail: NSView?
+    private var projectsRailWidth: NSLayoutConstraint?
     private(set) var statusBar: StatusBarView?
     private var applied: EditorShellState?
     private var sizedContent = false
@@ -612,7 +616,29 @@ struct EditorShellState: Equatable {
         let status = StatusBarView(shell: shell)
         status.shellGroup("Status")
         statusBar = status
-        root.set(top: [], fill: content.view, bottom: [(status, ShellMetrics.statusBar)])
+        let rail = ShellHost.controller(ProjectsRail(shell: shell), app: shell.app)
+        rail.view.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.projectsRail")
+        rail.view.isHidden = true
+        projectsRail = rail.view
+        addChild(rail)
+        let workspace = NSView()
+        for column in [rail.view, content.view] {
+            column.translatesAutoresizingMaskIntoConstraints = false
+            workspace.addSubview(column)
+            NSLayoutConstraint.activate([
+                column.topAnchor.constraint(equalTo: workspace.topAnchor),
+                column.bottomAnchor.constraint(equalTo: workspace.bottomAnchor),
+            ])
+        }
+        let railWidth = rail.view.widthAnchor.constraint(equalToConstant: 0)
+        projectsRailWidth = railWidth
+        NSLayoutConstraint.activate([
+            railWidth,
+            rail.view.leadingAnchor.constraint(equalTo: workspace.leadingAnchor),
+            content.view.leadingAnchor.constraint(equalTo: rail.view.trailingAnchor),
+            content.view.trailingAnchor.constraint(equalTo: workspace.trailingAnchor),
+        ])
+        root.set(top: [], fill: workspace, bottom: [(status, ShellMetrics.statusBar)])
         explorerHeader.trailingInset = 8
         explorerToggle.target = self
         explorerToggle.action = #selector(toggleExplorer)
@@ -637,6 +663,8 @@ struct EditorShellState: Equatable {
         if rebuild { buildWorkArea() }
         explorerShown = state.explorerVisible
         if let explorerItem { ShellSplitController.setCollapsed(explorerItem, !state.explorerVisible) }
+        projectsRail?.isHidden = state.projectsRailThickness == 0
+        projectsRailWidth?.constant = state.projectsRailThickness
         editorWork?.apply(rightVisible: state.rightVisible, timelineVisible: state.timelineVisible, rightOverlay: state.rightOverlay)
         if homeSearch.stringValue != state.homeQuery { homeSearch.stringValue = state.homeQuery }
         placeChrome()

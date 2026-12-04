@@ -8,6 +8,19 @@ import Testing
 /// that keeps its saves in memory.
 @Suite("v2 shell layout", .offlineFixtures)
 @MainActor struct WorkspaceLayoutTests {
+    @Test func projectsKeepsNavigationAt960AndDocksAt1280And1440() {
+        let shell = WorkspaceShell(app: AppModel(settingsStore: InMemoryTestSettings()))
+        shell.layout.prefersChatWidth = { true }
+        for width in [960.0, 1280, 1440] {
+            shell.windowWidth = width
+            let projectsWidth = shell.layout.projectsNavigationWidth
+            #expect(projectsWidth == (width == 960 ? 56 : shell.layout.explorerWidth))
+            #expect(shell.layout.usesCompactPanelMenu == (width == 960))
+            #expect(shell.layout.rightVisible)
+            #expect(width - projectsWidth - shell.layout.rightWidth >= WorkspaceLayout.chatMinimum)
+        }
+    }
+
     @Test func chatKeepsTheRightColumnAtNarrowWidths() {
         let shell = WorkspaceShell(app: AppModel(settingsStore: InMemoryTestSettings()))
         shell.layout.prefersChatWidth = { true }
