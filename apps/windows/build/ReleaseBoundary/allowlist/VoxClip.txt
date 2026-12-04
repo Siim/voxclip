@@ -573,6 +573,7 @@ member VoxClip.App.Controls.FindClipsJob :: method private RunStoryPostableAsync
 member VoxClip.App.Controls.FindClipsJob :: method private SendNeeds(VoxClip.App.Services.ProviderEntry,VoxClip.Core.Services.LLM.LlmConnector)
 member VoxClip.App.Controls.FindClipsJob :: method private Set(VoxClip.App.ViewModels.SidebarCallout)
 member VoxClip.App.Controls.FindClipsJob :: method private Show(VoxClip.App.ViewModels.SidebarCallout)
+member VoxClip.App.Controls.FindClipsJob :: method private ShowThinTranscript()
 member VoxClip.App.Controls.FindClipsJob :: method private Start()
 member VoxClip.App.Controls.FindClipsJob :: method private StartStory(int,Microsoft.UI.Xaml.FrameworkElement)
 member VoxClip.App.Controls.FindClipsJob :: method private set_Callout(VoxClip.App.ViewModels.SidebarCallout)
@@ -4394,6 +4395,17 @@ member VoxClip.App.ViewModels.ClaudeModeBlocker+SetUp :: method public get_Text(
 member VoxClip.App.ViewModels.ClaudeModeBlocker+SetUp :: method public op_Equality(VoxClip.App.ViewModels.ClaudeModeBlocker+SetUp,VoxClip.App.ViewModels.ClaudeModeBlocker+SetUp)
 member VoxClip.App.ViewModels.ClaudeModeBlocker+SetUp :: method public op_Inequality(VoxClip.App.ViewModels.ClaudeModeBlocker+SetUp,VoxClip.App.ViewModels.ClaudeModeBlocker+SetUp)
 member VoxClip.App.ViewModels.ClaudeModeBlocker+SetUp :: method public set_Text(string)
+member VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript :: method private .ctor(VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript)
+member VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript :: method protected PrintMembers(System.Text.StringBuilder)
+member VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript :: method protected get_EqualityContract()
+member VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript :: method public .ctor()
+member VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript :: method public Equals(VoxClip.App.ViewModels.ClaudeModeBlocker)
+member VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript :: method public Equals(VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript)
+member VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript :: method public Equals(object)
+member VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript :: method public GetHashCode()
+member VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript :: method public ToString()
+member VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript :: method public op_Equality(VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript,VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript)
+member VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript :: method public op_Inequality(VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript,VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript)
 member VoxClip.App.ViewModels.ClaudeModePhase :: field public Blocked
 member VoxClip.App.ViewModels.ClaudeModePhase :: field public Done
 member VoxClip.App.ViewModels.ClaudeModePhase :: field public Idle
@@ -4489,10 +4501,13 @@ member VoxClip.App.ViewModels.ClaudeModeStepState :: field public Todo
 member VoxClip.App.ViewModels.ClaudeModeStepState :: field public value__
 member VoxClip.App.ViewModels.ClipAnnouncements :: field internal NoResults
 member VoxClip.App.ViewModels.ClipAnnouncements :: method internal Found(int,string)
+member VoxClip.App.ViewModels.ClipCallouts :: field internal ThinTranscriptMessage
+member VoxClip.App.ViewModels.ClipCallouts :: field internal TranscribeAgain
 member VoxClip.App.ViewModels.ClipCallouts :: field private Saved
 member VoxClip.App.ViewModels.ClipCallouts :: field public Retry
 member VoxClip.App.ViewModels.ClipCallouts :: field public SetUp
 member VoxClip.App.ViewModels.ClipCallouts :: field public SignInHelp
+member VoxClip.App.ViewModels.ClipCallouts :: method internal get_ThinTranscript()
 member VoxClip.App.ViewModels.ClipCallouts :: method private .cctor()
 member VoxClip.App.ViewModels.ClipCallouts :: method private Problem(string,string)
 member VoxClip.App.ViewModels.ClipCallouts :: method public Chosen`1(string,System.Collections.Generic.IEnumerable`1<!!0>,System.Func`2<!!0,string>)
@@ -5263,6 +5278,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HarnessKeep
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasOpenRewrite()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasSeveralRecordings()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasSpokenCompanions()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_HasThinTranscript()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_IsScopeChange()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_IsStoryClip()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_LlmRuns()
@@ -12114,6 +12130,7 @@ type VoxClip.App.ViewModels.ClaudeModeBlocker+AiSettings
 type VoxClip.App.ViewModels.ClaudeModeBlocker+ApproveSend
 type VoxClip.App.ViewModels.ClaudeModeBlocker+FindAgain
 type VoxClip.App.ViewModels.ClaudeModeBlocker+SetUp
+type VoxClip.App.ViewModels.ClaudeModeBlocker+ThinTranscript
 type VoxClip.App.ViewModels.ClaudeModePhase
 type VoxClip.App.ViewModels.ClaudeModeServices
 type VoxClip.App.ViewModels.ClaudeModeState
