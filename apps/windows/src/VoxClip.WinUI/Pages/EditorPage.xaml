@@ -111,10 +111,9 @@
             </toolkit:GridSplitter>
             <!-- Right column (delta §3.6): the viewer, a hairline, then Captions filling the rest. -->
             <Grid x:Name="StageRegion" Grid.Column="2">
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition x:Name="CanvasTimelineRow" Height="0"/></Grid.RowDefinitions>
                 <StackPanel x:Name="CanvasTabs" Orientation="Horizontal" Padding="8,4" Spacing="4" Visibility="Collapsed" AutomationProperties.Name="Canvas view">
-                    <RadioButton x:Name="CanvasViewer" Content="Viewer" GroupName="Canvas" MinWidth="0" Click="CanvasTabClicked"/>
-                    <RadioButton x:Name="CanvasTimeline" Content="Timeline" GroupName="Canvas" MinWidth="0" Click="CanvasTabClicked"/>
+                    <RadioButton x:Name="CanvasViewer" Content="Viewer + Timeline" GroupName="Canvas" MinWidth="0" Click="CanvasTabClicked"/>
                     <RadioButton x:Name="CanvasTranscript" Content="Transcript" GroupName="Canvas" MinWidth="0" Click="CanvasTabClicked"/>
                 </StackPanel>
             <Grid x:Name="RightPane" Grid.Row="1" SizeChanged="RightPaneSizeChanged">

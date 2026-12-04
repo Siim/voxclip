@@ -4,7 +4,7 @@ using VoxClip.Core.Services.Settings;
 namespace VoxClip.App.ViewModels;
 
 internal enum WorkspaceVariant { ChatCentre, StageCentre, TwoPaneFocus }
-internal enum WorkspaceCanvasTab { Viewer, Timeline, Transcript }
+internal enum WorkspaceCanvasTab { Viewer, Transcript }
 
 internal static class WorkspaceLayouts
 {

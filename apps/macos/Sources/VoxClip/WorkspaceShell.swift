@@ -35,7 +35,7 @@ enum WorkspaceVariant: String, CaseIterable {
 }
 
 enum WorkspaceCanvasTab: String, CaseIterable {
-    case viewer = "Viewer", timeline = "Timeline", transcript = "Transcript"
+    case viewer = "Viewer + Timeline", transcript = "Transcript"
 }
 
 @MainActor @Observable final class WorkspaceLayout {
@@ -648,7 +648,6 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         guard layout.variant != variant else { return }
         if variant.timelineInCanvas {
             switch editor?.focusedPane {
-            case .timeline: layout.canvasTab = .timeline
             case .transcript: layout.canvasTab = .transcript
             default: layout.canvasTab = .viewer
             }
@@ -678,8 +677,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         return ordered
             .filter { $0 != .viewer || viewerPaneShown }
             .filter { $0 != .chat || layout.chatVisible }
-            .filter { $0 != .panel || !canvas || layout.canvasTab != .timeline }
-            .filter { $0 != .timeline || !canvas || layout.canvasTab == .timeline }
+            .filter { $0 != .timeline || !canvas || layout.canvasTab == .viewer }
             .filter { $0 != .transcript || viewerShown && (!canvas || layout.canvasTab == .transcript) && editor.map { panelJob(for: $0) == .transcript } == true }
     }
     /// A row the user chose in the sidebar list. A click on a row also hides the overlay
@@ -693,7 +691,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         if byClick { sidebarOverlay = false }
     }
     func toggleViewerPane() {
-        if layout.variant.timelineInCanvas { selectCanvasTab(layout.canvasTab == .viewer ? .timeline : .viewer); return }
+        if layout.variant.timelineInCanvas { selectCanvasTab(layout.canvasTab == .viewer ? .transcript : .viewer); return }
         if let editor, panelJob(for: editor) == .transcript {
             if viewerShown {
                 chatViewerHidden.toggle()
@@ -720,7 +718,7 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     /// and while it is hidden the viewer's hover transport does (impl-plan V4). With the right
     /// column hidden too nothing would, so the panel does not hide then.
     func toggleTimeline() {
-        if layout.variant.timelineInCanvas { selectCanvasTab(layout.canvasTab == .timeline ? .viewer : .timeline); return }
+        if layout.variant.timelineInCanvas { toggleViewerPane(); return }
         guard canHideTimeline || !layout.timelineVisible else { return }
         layout.timelineVisible.toggle()
     }

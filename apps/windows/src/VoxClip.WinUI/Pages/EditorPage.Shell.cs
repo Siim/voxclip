@@ -27,12 +27,11 @@ public sealed partial class EditorPage
 
     private RadioButton SelectedCanvasButton => canvasTab switch
     {
-        WorkspaceCanvasTab.Timeline => CanvasTimeline,
         WorkspaceCanvasTab.Transcript => CanvasTranscript,
         _ => CanvasViewer
     };
 
-    private bool TimelineShown => workspaceVariant.TimelineInCanvas() ? canvasTab == WorkspaceCanvasTab.Timeline : timelineVisible;
+    private bool TimelineShown => workspaceVariant.TimelineInCanvas() ? canvasTab == WorkspaceCanvasTab.Viewer : timelineVisible;
 
     internal void ApplyWorkspaceLayout(WorkspaceVariant variant)
     {
@@ -56,11 +55,10 @@ public sealed partial class EditorPage
             if (variant.TimelineInCanvas())
             {
                 viewerBeforeCanvas = Viewer.IsChecked == true;
-                canvasTab = focused is not null && InputState.DescendsFrom(focused, TimelineHost) ? WorkspaceCanvasTab.Timeline
-                    : focused is not null && InputState.DescendsFrom(focused, TranscriptPane) ? WorkspaceCanvasTab.Transcript
+                canvasTab = focused is not null && InputState.DescendsFrom(focused, TranscriptPane) ? WorkspaceCanvasTab.Transcript
                     : WorkspaceCanvasTab.Viewer;
                 WorkArea.Children.Remove(TimelineHost);
-                Grid.SetRow(TimelineHost, 1);
+                Grid.SetRow(TimelineHost, 2);
                 Grid.SetColumnSpan(TimelineHost, 1);
                 StageRegion.Children.Add(TimelineHost);
             }
@@ -79,8 +77,8 @@ public sealed partial class EditorPage
             SelectedCanvasButton.Focus(FocusState.Programmatic);
     }
 
-    private void CanvasTabClicked(object sender, RoutedEventArgs args) => SelectCanvasTab(ReferenceEquals(sender, CanvasTimeline)
-        ? WorkspaceCanvasTab.Timeline : ReferenceEquals(sender, CanvasTranscript) ? WorkspaceCanvasTab.Transcript : WorkspaceCanvasTab.Viewer);
+    private void CanvasTabClicked(object sender, RoutedEventArgs args) => SelectCanvasTab(
+        ReferenceEquals(sender, CanvasTranscript) ? WorkspaceCanvasTab.Transcript : WorkspaceCanvasTab.Viewer);
 
     private void SelectCanvasTab(WorkspaceCanvasTab tab)
     {
@@ -99,7 +97,6 @@ public sealed partial class EditorPage
             SelectedCanvasButton.IsChecked = true;
             Viewer.IsChecked = canvasTab == WorkspaceCanvasTab.Viewer;
         }
-        RightPane.Visibility = !canvas || canvasTab != WorkspaceCanvasTab.Timeline ? Visibility.Visible : Visibility.Collapsed;
         TimelineHost.Visibility = TimelineShown ? Visibility.Visible : Visibility.Collapsed;
         TranscriptPane.Visibility = !canvas || canvasTab == WorkspaceCanvasTab.Transcript ? Visibility.Visible : Visibility.Collapsed;
         PreviewPane.Visibility = FrameRow.Visibility = (canvas ? canvasTab == WorkspaceCanvasTab.Viewer : Viewer.IsChecked == true)
@@ -351,7 +348,7 @@ public sealed partial class EditorPage
         var inside = InputState.DescendsFrom(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject, TimelineHost);
         if (workspaceVariant.TimelineInCanvas())
         {
-            SelectCanvasTab(TimelineShown ? WorkspaceCanvasTab.Viewer : WorkspaceCanvasTab.Timeline);
+            SelectCanvasTab(TimelineShown ? WorkspaceCanvasTab.Transcript : WorkspaceCanvasTab.Viewer);
             if (inside) SelectedCanvasButton.Focus(FocusState.Programmatic);
             owner.RefreshShellChrome();
             return;

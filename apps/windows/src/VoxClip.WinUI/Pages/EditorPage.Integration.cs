@@ -107,12 +107,14 @@ public sealed partial class EditorPage
         if (showViewer)
             chromeHeight += padding.Top + padding.Bottom + PreviewPane.RowSpacing + FrameRow.ActualHeight + FrameRow.Margin.Top + FrameRow.Margin.Bottom;
         var timelineHeight = Timeline.PreferredPanelHeight + TimelineHost.BorderThickness.Top;
-        if (timelineMaximized) timelineHeight = Math.Max(timelineHeight, EditorRoot.ActualHeight * 0.6);
+        var timelineInCanvas = workspaceVariant.TimelineInCanvas();
+        if (timelineMaximized && !timelineInCanvas) timelineHeight = Math.Max(timelineHeight, EditorRoot.ActualHeight * 0.6);
         var layout = EditorLayout.WorkspaceStageHeights(innerWidth, WorkArea.ActualHeight - ClipStripHost.ActualHeight - CanvasTabs.ActualHeight,
-            chromeHeight, timelineVisible && !workspaceVariant.TimelineInCanvas() ? timelineHeight : 0,
-            Timeline.MinimumPanelHeight + TimelineHost.BorderThickness.Top, timelineMaximized && !workspaceVariant.TimelineInCanvas());
+            chromeHeight, TimelineShown ? timelineHeight : 0,
+            Timeline.MinimumPanelHeight + TimelineHost.BorderThickness.Top, timelineMaximized && !timelineInCanvas);
 
-        TimelineRow.Height = new(layout.TimelineHeight);
+        TimelineRow.Height = new(timelineInCanvas ? 0 : layout.TimelineHeight);
+        CanvasTimelineRow.Height = new(timelineInCanvas ? layout.TimelineHeight : 0);
         viewerHost.Width = innerWidth;
         viewerHost.Height = layout.ViewerHeight;
         viewerHost.Visibility = layout.ViewerHeight > 0 ? Visibility.Visible : Visibility.Collapsed;

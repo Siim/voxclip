@@ -577,7 +577,7 @@ import VoxClipCore
             case 56:
                 // While the right column is hidden the timeline carries play and the timecode, so it stays (WorkspaceShell.toggleTimeline).
                 let shell = model.shell
-                let showing = shell.layout.variant.timelineInCanvas ? shell.layout.canvasTab == .timeline : shell.layout.timelineVisible
+                let showing = shell.layout.variant.timelineInCanvas ? shell.layout.canvasTab == .viewer : shell.layout.timelineVisible
                 item.title = showing ? "Hide Timeline" : "Show Timeline"
                 return mainWindowIsKey && shell.editor != nil && !shell.showsHome && (shell.canHideTimeline || !shell.layout.timelineVisible)
             case 35, 36, 61: return true

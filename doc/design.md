@@ -520,7 +520,7 @@ The column background is the page (`bg.surface` on Windows). On macOS it is the 
 
 - **Chat Centre (default):** Projects, Chat, then Stage. The clip strip and timeline span Chat and Stage.
 - **Stage Centre:** Projects, Stage, then Chat. The right Chat column targets 484 at regular widths and 435 in compact mode. The same clip strip and timeline still span Chat and Stage.
-- **Two-Pane Focus:** Chat sits beside a larger canvas, with **Viewer**, **Timeline** and **Transcript** tabs. The existing job tabs remain in the canvas. Projects remains collapsible and keeps its shortcuts in a rail when closed. The clip strip stays reachable below both columns.
+- **Two-Pane Focus:** Chat sits beside a larger canvas, with **Viewer + Timeline** and **Transcript** tabs. The existing job tabs remain in the canvas. Projects remains collapsible and keeps its shortcuts in a rail when closed. The clip strip stays reachable below both columns.
 
 Layout switching keeps the open project, the chat and its draft, playback position and selected job. Focus stays on the control where possible, or moves to its region or the canvas tabs. F6 and assistive technology follow the displayed region order. Use the same shortcuts and command buttons in all three layouts.
 

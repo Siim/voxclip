@@ -143,6 +143,12 @@ extension NSView {
         addSubview(view)
         needsLayout = true
     }
+    func setBottom(_ view: NSView, height: CGFloat) {
+        guard bottom.first?.view !== view || bottom.first?.height != height else { return }
+        bottom = height > 0 ? [(view, height)] : []
+        if height > 0 { reclaim(view) }
+        needsLayout = true
+    }
     override func layout() {
         super.layout()
         if let overlay = commandOverlay {
@@ -1050,14 +1056,15 @@ struct EditorShellState: Equatable {
         timelineShown = timelineVisible && !variant.timelineInCanvas
         Self.setCollapsed(timelineItem, !timelineShown)
         showRightOverlay(rightOverlay && !rightVisible && !timelineInStage)
-        timelineToggle.describe(((variant.timelineInCanvas ? canvasTab == .timeline : timelineVisible) ? EditorIconAction.hideTimeline : .showTimeline).name)
+        rightStack.setBottom(timelineContent, height: timelineInStage ? CGFloat(shell.layout.timelineHeight) : 0)
+        timelineToggle.describe(((variant.timelineInCanvas ? canvasTab == .viewer : timelineVisible) ? EditorIconAction.hideTimeline : .showTimeline).name)
         placeTabRow(explorerToggle: explorerToggle)
         renderChatToolbar()
         renderViewerControls()
     }
 
     private func applyArrangement(_ next: WorkspaceVariant, canvasTab: WorkspaceCanvasTab) {
-        let nextTimelineInStage = next.timelineInCanvas && canvasTab == .timeline
+        let nextTimelineInStage = next.timelineInCanvas && canvasTab == .viewer
         canvasSwitcher.selectedSegment = WorkspaceCanvasTab.allCases.firstIndex(of: canvasTab) ?? 0
         guard variant != next || timelineInStage != nextTimelineInStage else { return }
         let window = view.window
@@ -1073,10 +1080,8 @@ struct EditorShellState: Equatable {
         variant = next
         timelineInStage = nextTimelineInStage
         rightStack.setTopHeight(next.timelineInCanvas ? 30 : 0, for: canvasSwitcher)
-        if timelineInStage {
-            rightStack.setFill(timelineContent)
-        } else {
-            rightStack.setFill(rightColumnHost.view)
+        if !timelineInStage {
+            rightStack.setBottom(timelineContent, height: 0)
             timelineStack.reclaim(timelineContent)
         }
         schedulePlacement()

@@ -10,6 +10,15 @@ namespace VoxClip.Ui.Tests;
 public sealed class WindowsShellV2Tests
 {
     [Fact]
+    public void CanvasOffersViewerAndTimelineTogether()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var page = System.Xml.Linq.XDocument.Load(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.xaml"));
+        var tabs = page.Descendants().Where(element => (string?)element.Attribute("GroupName") == "Canvas");
+        Assert.Equal(new[] { "Viewer + Timeline", "Transcript" }, tabs.Select(tab => (string?)tab.Attribute("Content")));
+    }
+
+    [Fact]
     public void WorkspaceVariantsFitSharedWidthsAndFollowReadingOrder()
     {
         using var fixture = FixtureLoader.ReadJson("fixtures/workspace/layouts.json");

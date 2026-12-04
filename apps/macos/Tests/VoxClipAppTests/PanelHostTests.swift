@@ -6,6 +6,10 @@ import Testing
 @testable import VoxClipCore
 @testable import VoxClip
 
+@MainActor @Test func canvasTabsShareViewerAndTimeline() async throws {
+    #expect(WorkspaceCanvasTab.allCases.map(\.rawValue) == ["Viewer + Timeline", "Transcript"])
+}
+
 /// The right column under its title row (impl-plan V4): the viewer as a fixed 16:9 box of
 /// the column's width with the frame fitted in it, the panel header and its job switcher,
 /// and the hover transport only with the timeline hidden. Nothing is shown and settings
@@ -28,7 +32,8 @@ import Testing
             #expect(shell.paneOrder.contains(.chat))
         }
         shell.selectWorkspaceVariant(.twoPaneFocus)
-        shell.selectCanvasTab(.timeline)
+        shell.selectCanvasTab(.viewer)
+        #expect(shell.paneOrder.contains(.viewer))
         #expect(shell.paneOrder.contains(.timeline))
         shell.selectCanvasTab(.transcript)
         #expect(shell.paneOrder.contains(.transcript))
