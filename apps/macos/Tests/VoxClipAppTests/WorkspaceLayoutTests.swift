@@ -8,6 +8,19 @@ import Testing
 /// that keeps its saves in memory.
 @Suite("v2 shell layout", .offlineFixtures)
 @MainActor struct WorkspaceLayoutTests {
+    @Test func projectGroupsAdvanceAtLocalMondayMidnightAndRezone() throws {
+        let formatter = ISO8601DateFormatter()
+        let sunday = try #require(formatter.date(from: "2026-03-08T23:59:55Z"))
+        let sundayProject = ProjectGroups.Imported(reference: .init(id: "sunday", path: nil), created: sunday, folder: nil)
+        let utc = try #require(TimeZone(secondsFromGMT: 0))
+        let east = try #require(TimeZone(secondsFromGMT: 7200))
+        let midnight = ProjectGroups.nextLocalMidnight(after: sunday, timeZone: utc)
+        #expect(midnight.timeIntervalSince(sunday) == 5)
+        #expect(ProjectGroups.automatic([sundayProject], now: sunday, timeZone: utc)[0].projects.count == 1)
+        #expect(ProjectGroups.automatic([sundayProject], now: midnight, timeZone: utc)[0].projects.isEmpty)
+        #expect(ProjectGroups.nextLocalMidnight(after: sunday, timeZone: east).timeIntervalSince(sunday) == 79_205)
+    }
+
     @Test func groupedMissingFileDoesNotUseStaleProjectPath() {
         let project = ProjectGroupReference(id: "first", path: "/old/first.voxclip")
         #expect(ProjectGroups.memberFile(project, resolvedPath: nil) == .missing)

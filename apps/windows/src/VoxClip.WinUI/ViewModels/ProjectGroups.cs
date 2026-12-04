@@ -121,6 +121,14 @@ internal sealed class ProjectGroups
 
     private int Index(string id) => entries.FindIndex(group => group.Id == id);
 
+    public static DateTimeOffset NextLocalMidnight(DateTimeOffset now, TimeZoneInfo timeZone)
+    {
+        var midnight = TimeZoneInfo.ConvertTime(now, timeZone).Date.AddDays(1);
+        while (timeZone.IsInvalidTime(midnight)) midnight = midnight.AddMinutes(1);
+        var offset = timeZone.IsAmbiguousTime(midnight) ? timeZone.GetAmbiguousTimeOffsets(midnight).Max() : timeZone.GetUtcOffset(midnight);
+        return new(midnight, offset);
+    }
+
     public static IReadOnlyList<ProjectGroup> Automatic(IEnumerable<ImportedProject> projects, DateTimeOffset now, TimeZoneInfo timeZone)
     {
         var today = TimeZoneInfo.ConvertTime(now, timeZone).Date;

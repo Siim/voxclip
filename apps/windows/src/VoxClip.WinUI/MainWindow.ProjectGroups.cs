@@ -1,5 +1,7 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Text.Json;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -26,6 +28,47 @@ public sealed partial class MainWindow
     private string? projectWaitingForGroupSuggestion;
     private CancellationTokenSource? groupSuggestionRequest;
     private GroupOffer? projectGroupOffer;
+    private DispatcherQueueTimer? projectCalendarTimer;
+    private GroupCalendarWindowProc? projectCalendarHook;
+
+    private delegate nint GroupCalendarWindowProc(nint window, uint message, nuint wParam, nint lParam, nuint id, nuint data);
+
+    [DllImport("comctl32.dll", ExactSpelling = true)]
+    private static extern bool SetWindowSubclass(nint window, GroupCalendarWindowProc procedure, nuint id, nuint data);
+    [DllImport("comctl32.dll", ExactSpelling = true)]
+    private static extern bool RemoveWindowSubclass(nint window, GroupCalendarWindowProc procedure, nuint id);
+    [DllImport("comctl32.dll", ExactSpelling = true)]
+    private static extern nint DefSubclassProc(nint window, uint message, nuint wParam, nint lParam);
+
+    private void StartProjectGroupCalendar()
+    {
+        projectCalendarTimer = DispatcherQueue.CreateTimer();
+        projectCalendarTimer.IsRepeating = false;
+        projectCalendarTimer.Tick += (_, _) => RefreshProjectGroupCalendar();
+        projectCalendarHook = ProjectGroupCalendarMessage;
+        if (!SetWindowSubclass(WinRT.Interop.WindowNative.GetWindowHandle(this), projectCalendarHook, 1, 0)) projectCalendarHook = null;
+        RefreshProjectGroupCalendar();
+    }
+
+    private nint ProjectGroupCalendarMessage(nint window, uint message, nuint wParam, nint lParam, nuint id, nuint data)
+    {
+        const uint settingChange = 0x001A;
+        const uint timeChange = 0x001E;
+        if (message is settingChange or timeChange) DispatcherQueue.TryEnqueue(RefreshProjectGroupCalendar);
+        return DefSubclassProc(window, message, wParam, lParam);
+    }
+
+    private void RefreshProjectGroupCalendar()
+    {
+        if (projectCalendarTimer is not { } timer) return;
+        TimeZoneInfo.ClearCachedData();
+        var now = DateTimeOffset.UtcNow;
+        var untilMidnight = ProjectGroups.NextLocalMidnight(now, TimeZoneInfo.Local) - now;
+        timer.Stop();
+        timer.Interval = projectCalendarHook is null && untilMidnight > TimeSpan.FromMinutes(1) ? TimeSpan.FromMinutes(1) : untilMidnight;
+        timer.Start();
+        SyncProjectGroups();
+    }
 
     private sealed record GroupDrag(ProjectGroupReference Project, string? GroupId);
     private sealed record GroupOffer(string ProjectId, string ConnectorId, string Name);
@@ -176,6 +219,11 @@ public sealed partial class MainWindow
 
     private void StopWatchingProjectGroups()
     {
+        projectCalendarTimer?.Stop();
+        projectCalendarTimer = null;
+        if (projectCalendarHook is { } hook)
+            RemoveWindowSubclass(WinRT.Interop.WindowNative.GetWindowHandle(this), hook, 1);
+        projectCalendarHook = null;
         ResetProjectGroupSuggestion(null);
         foreach (var item in watchedProjectGroupRecents) item.PropertyChanged -= GroupRecentChanged;
         watchedProjectGroupRecents.Clear();

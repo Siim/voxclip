@@ -68,6 +68,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Activated += (_, args) =>
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated) return;
+            RefreshProjectGroupCalendar();
             editor?.RefreshRecordingMedia();
             editor?.RefreshChatAvailability();
             if (ContentFrame.Content is HomePage) home.RefreshCachedConnector(activated: true);
@@ -146,7 +147,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void SettingsChanged(object? sender, EventArgs args)
     {
         App.Services.ApplyTheme(Root);
-        SyncProjectGroups();
+        StartProjectGroupCalendar();
         if (editor is not null) takeRefresh.Start();
     }
     private void TranscriptionChanged(object? sender, EventArgs args) => ApplyTake();

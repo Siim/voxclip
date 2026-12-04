@@ -19,6 +19,19 @@ namespace VoxClip.Ui.Tests;
 public sealed class ShellViewModelTests
 {
     [Fact]
+    public void ProjectGroupsAdvanceAtLocalMondayMidnightAndRezone()
+    {
+        var sunday = new DateTimeOffset(2026, 3, 8, 23, 59, 55, TimeSpan.Zero);
+        var project = new ImportedProject(new("sunday", null), sunday, null);
+        var east = TimeZoneInfo.CreateCustomTimeZone("East", TimeSpan.FromHours(2), "East", "East");
+        var midnight = ProjectGroups.NextLocalMidnight(sunday, TimeZoneInfo.Utc);
+        Assert.Equal(TimeSpan.FromSeconds(5), midnight - sunday);
+        Assert.Single(ProjectGroups.Automatic([project], sunday, TimeZoneInfo.Utc)[0].Projects);
+        Assert.Empty(ProjectGroups.Automatic([project], midnight, TimeZoneInfo.Utc)[0].Projects);
+        Assert.Equal(TimeSpan.FromSeconds(79205), ProjectGroups.NextLocalMidnight(sunday, east) - sunday);
+    }
+
+    [Fact]
     public void RecentMembershipMenuIsInstalledByTheListOnFocusableContainers()
     {
         const string relativePath = "apps/windows/src/VoxClip.WinUI/MainWindow.xaml";

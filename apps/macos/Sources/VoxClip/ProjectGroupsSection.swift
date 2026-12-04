@@ -35,6 +35,7 @@ struct ProjectGroupDrag: Codable, Transferable {
     let shell: WorkspaceShell
     @State private var newName = ""
     @State private var collapsed: Set<String> = []
+    @State private var calendarRefresh = Date.now
 
     private var knownLocations: [ProjectGroupReference] {
         [shell.currentGroupedProject?.reference].compactMap { $0 }
@@ -45,7 +46,7 @@ struct ProjectGroupDrag: Codable, Transferable {
         let current = shell.currentGroupedProject
         let recent = shell.app.recent.compactMap { shell.app.recentProjects.items[$0]?.importedProject }
         let projects = current.map { selected in [selected] + recent.filter { !ProjectGroups.matches(selected.reference, $0.reference) } } ?? recent
-        return ProjectGroups.automatic(projects)
+        return ProjectGroups.automatic(projects, now: calendarRefresh)
     }
 
     var body: some View {
@@ -104,6 +105,16 @@ struct ProjectGroupDrag: Codable, Transferable {
         }
         .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
         .listRowSeparator(.hidden)
+        .task(id: calendarRefresh) {
+            let midnight = ProjectGroups.nextLocalMidnight(after: calendarRefresh, timeZone: .current)
+            do {
+                try await Task.sleep(for: .seconds(max(0, midnight.timeIntervalSinceNow)))
+                calendarRefresh = .now
+            } catch is CancellationError {} catch {}
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in calendarRefresh = .now }
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in calendarRefresh = .now }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in calendarRefresh = .now }
         .onChange(of: knownLocations, initial: true) { _, known in
             shell.editGroups { $0.repairPaths(from: known, exists: FileManager.default.fileExists(atPath:)) }
         }

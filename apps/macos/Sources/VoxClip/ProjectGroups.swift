@@ -152,6 +152,12 @@ struct ProjectGroups: Equatable {
         }
     }
 
+    static func nextLocalMidnight(after now: Date, timeZone: TimeZone) -> Date {
+        var calendar = Calendar(identifier: .iso8601)
+        calendar.timeZone = timeZone
+        return calendar.dateInterval(of: .day, for: now)?.end ?? now.addingTimeInterval(60)
+    }
+
     static func automatic(_ projects: [Imported], now: Date = .now, timeZone: TimeZone = .current) -> [ProjectGroup] {
         var calendar = Calendar(identifier: .iso8601)
         calendar.timeZone = timeZone
