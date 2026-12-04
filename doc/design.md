@@ -501,7 +501,7 @@ From the top:
 
 1. **The viewer** (§5.1): the stage, the viewer bar and the Frame row.
 2. **A hairline.**
-3. **Panel tabs.** On Mac, Transcript opens by default. Captions, Look, Music, Rewrite and other available jobs share the Stage panel, not the Chat region. Switching tabs leaves running work in place.
+3. **Panel tabs.** On Mac, Transcript opens by default. Captions, Look, Music, Rewrite and other available jobs share the Stage panel, not the Chat region. Tabs that do not fit move to More panels, or all tabs move to Panels when the header is too narrow. The offscreen audit checks the switcher in each form. Switching tabs leaves running work in place.
 
 Chat shows the project's messages, replies and changes in order. New changes are applied as pending proposals; Keep accepts them and Undo takes them back. Individual changes can be undone and redone on the card. Suggested prompts send like typed messages. A priced offer opens the relevant approval flow only when clicked.
 

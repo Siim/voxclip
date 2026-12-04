@@ -491,7 +491,7 @@ extension WorkspaceShell {
         .menuStyle(.borderlessButton).fixedSize()
         .accessibilityValue(job.title)
         .accessibilityIdentifier("voxclip.panel.menu")
-        .columnLayoutEvidence("panel.menu")
+        .columnLayoutEvidence("panel.menu", text: jobs.map(\.rawValue).joined(separator: ","))
     }
 
     private func fullSwitcher(_ jobs: [PanelJob]) -> some View {
@@ -503,10 +503,11 @@ extension WorkspaceShell {
             jobButtons(jobs, compactChat: true)
         } else {
             let pinned = jobs.filter { $0 == .transcript || $0 == .captions || $0 == .music || $0 == .picture || $0 == job }
+            let overflow = jobs.filter { !pinned.contains($0) }
             HStack(spacing: 2) {
                 jobButtons(pinned, compactChat: true)
                 Menu {
-                    ForEach(jobs.filter { !pinned.contains($0) }, id: \.self) { item in
+                    ForEach(overflow, id: \.self) { item in
                         Button { shell.choosePanelJob(item, for: model) } label: {
                             Label(item.title, systemImage: item == job ? "checkmark" : item.symbol)
                         }
@@ -514,7 +515,7 @@ extension WorkspaceShell {
                 } label: { Image(systemName: "ellipsis.circle").frame(width: 26, height: 22) }
                 .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 .help("More panels").accessibilityLabel("More panels")
-                .columnLayoutEvidence("panel.more")
+                .columnLayoutEvidence("panel.more", text: overflow.map(\.rawValue).joined(separator: ","))
             }
         }
     }
