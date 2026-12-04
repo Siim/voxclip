@@ -216,6 +216,8 @@ public sealed partial class MainWindow
         if (Palette.Visibility == Visibility.Visible) Palette.UpdateCommands(CurrentShellCommands());
     }
 
+    private void WorkspaceLayoutChanged(object? sender, EventArgs args) => SyncWorkspaceLayout();
+
     private void OpenCommandPalette()
     {
         if (Palette.Visibility == Visibility.Visible || App.Restart.IsPreparing || textFocus.OwnsComposition || FocusInDialog()) return;

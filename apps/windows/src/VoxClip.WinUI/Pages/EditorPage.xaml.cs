@@ -205,7 +205,7 @@ public sealed partial class EditorPage : Page
         CaptionsHost.Children.Remove(TranscriptPane);
         rightContent = new(captions, timelineMusicSection, TranscriptPane, () => OpenRewriteAsync(insertion: false));
         rightContent.ChromeSizeChanged += (_, _) => SizeStageLayout();
-        rightContent.SelectedTabChanged += (_, _) =>
+        rightContent.TabRequested += (_, _) =>
         {
             if (workspaceVariant.TimelineInCanvas()) SelectCanvasTab(rightContent.IsTranscript ? WorkspaceCanvasTab.Transcript : WorkspaceCanvasTab.Viewer);
         };

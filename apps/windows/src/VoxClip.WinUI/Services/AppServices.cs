@@ -73,6 +73,7 @@ internal sealed class AppServices : IAsyncDisposable
     internal event EventHandler? BusyChanged;
     internal static string Version => Assembly.GetEntryAssembly()?.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? "unknown";
     internal event EventHandler? SettingsChanged;
+    internal event EventHandler? WorkspaceLayoutChanged;
     private readonly SettingsWriteQueue settingsWrites;
 #if DEBUG
     internal SettingsWriteQueue DebugSettingsWrites => settingsWrites;
@@ -214,7 +215,8 @@ internal sealed class AppServices : IAsyncDisposable
         {
             if (key == "transcription.elevenlabs.region" && localSpeech is not null) ConfigureCloudSpeech();
             // Window layout (ui.*, such as the splitter's width) changes nothing the listeners show.
-            if (key is ProjectGroups.Key or WorkspaceLayouts.SettingKey || !key.StartsWith("ui.", StringComparison.Ordinal)) SettingsChanged?.Invoke(this, EventArgs.Empty);
+            if (key == WorkspaceLayouts.SettingKey) WorkspaceLayoutChanged?.Invoke(this, EventArgs.Empty);
+            if (key == ProjectGroups.Key || !key.StartsWith("ui.", StringComparison.Ordinal)) SettingsChanged?.Invoke(this, EventArgs.Empty);
             if (key is "voiceLab.enabled" or "voiceLab.betaNoticeAccepted")
                 _ = VoiceLab.RefreshEnabledStateAsync();
         };

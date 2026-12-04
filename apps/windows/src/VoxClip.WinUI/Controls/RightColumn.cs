@@ -128,7 +128,7 @@ internal sealed class RightColumn : Grid
 
     internal double ChromeHeight => RowDefinitions[0].ActualHeight + RowDefinitions[1].ActualHeight;
     internal event EventHandler? ChromeSizeChanged;
-    internal event EventHandler? SelectedTabChanged;
+    internal event EventHandler? TabRequested;
 
     internal void ConstrainActivePanel()
     {
@@ -168,18 +168,17 @@ internal sealed class RightColumn : Grid
     internal void ShowMusic() => Select(RightColumnTabs.Music);
     internal bool ShowPicture() => captions.Editor.Picture.IsAvailable && Select("Picture");
 
-    internal bool Select(string tab)
+    internal bool Select(string tab, bool requested = true)
     {
-        var previous = tabs.Selected;
         if (!tabs.Select(tab)) return false;
         if (tab == "Voice" && (voice.Content is not DirectorVoiceSteps steps || steps.ShowsStory != captions.Editor.IsStoryClip))
             voice.Show(new DirectorVoiceSteps(captions.Editor));
         RefreshHeader();
-        if (tabs.Selected != previous) SelectedTabChanged?.Invoke(this, EventArgs.Empty);
+        if (requested) TabRequested?.Invoke(this, EventArgs.Empty);
         return true;
     }
 
-    private void EditorChanged(object? sender, EventArgs args) => Select(tabs.Selected);
+    private void EditorChanged(object? sender, EventArgs args) => Select(tabs.Selected, requested: false);
 
     private void RefreshHeader()
     {
