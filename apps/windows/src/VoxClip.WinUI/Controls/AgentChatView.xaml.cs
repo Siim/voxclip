@@ -79,16 +79,50 @@ public sealed partial class AgentChatView : UserControl
 
     private void RefreshSuggestions()
     {
-        var chips = model.Chips.Select(chip => chip with { Label = model.ChipTitle(chip), Reason = model.ChipReason(chip) }).ToArray();
+        var chips = model.Chips.Select(chip =>
+        {
+            var reason = model.ChipReason(chip);
+            return chip with { Label = model.ChipTitle(chip), Reason = reason, Enabled = reason is null };
+        }).ToArray();
         if (shownChips.SequenceEqual(chips)) return;
         shownChips = chips;
-        SuggestionChips.Children.Clear();
-        foreach (var chip in chips)
+        var children = SuggestionChips.Children;
+        var button = XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as Button : null;
+        var focused = button is null ? null : children.OfType<StackPanel>().FirstOrDefault(row => ReferenceEquals(row.Children[0], button));
+        var focusState = button is { FocusState: not FocusState.Unfocused } ? button.FocusState : FocusState.Programmatic;
+        var target = ChatChipStrip.Reconcile<UIElement>(children, chips, row => ((AgentSuggestions.Chip)((StackPanel)row).Tag).Id,
+            CreateChip, (row, chip) => UpdateChip((StackPanel)row, chip), focused);
+        if (focused is not null && !ReferenceEquals(target, focused) &&
+            (target is not StackPanel next || !((Button)next.Children[0]).Focus(focusState)))
+            WorkspaceFocusTarget.Focus(focusState);
+    }
+
+    private StackPanel CreateChip(AgentSuggestions.Chip chip)
+    {
+        var row = Ui.Stack(2);
+        row.MaxWidth = 180;
+        row.Children.Add(ActionButton(chip.Label, chip.Reason,
+            () => _ = model.UseChipAsync((AgentSuggestions.Chip)row.Tag, send), actionId: "Chat.Chip." + chip.Id));
+        row.Children.Add(Line("", small: true));
+        return row;
+    }
+
+    private static void UpdateChip(StackPanel row, AgentSuggestions.Chip chip)
+    {
+        if (Equals(row.Tag, chip)) return;
+        var previous = row.Tag as AgentSuggestions.Chip;
+        row.Tag = chip;
+        var button = (Button)row.Children[0];
+        if (previous?.Label != chip.Label)
         {
-            var row = ActionRow(chip.Label, chip.Reason, () => _ = model.UseChipAsync(chip, send), actionId: "Chat.Chip." + chip.Id);
-            row.MaxWidth = 180;
-            SuggestionChips.Children.Add(row);
+            ((TextBlock)button.Content).Text = chip.Label;
+            AutomationProperties.SetName(button, chip.Label);
         }
+        button.IsEnabled = chip.Enabled;
+        var note = (TextBlock)row.Children[1];
+        note.Text = chip.Reason ?? "";
+        note.Visibility = chip.Reason is null ? Visibility.Collapsed : Visibility.Visible;
+        AutomationProperties.SetHelpText(button, note.Text);
     }
 
     private async void StepsClicked(object sender, RoutedEventArgs args)

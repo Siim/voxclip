@@ -1,5 +1,8 @@
 #if WIN_UI_TESTS
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Text.Json.Nodes;
+using VoxClip.App.Controls;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
@@ -14,6 +17,61 @@ namespace VoxClip.Core.Tests;
 
 public sealed class AgentChatTests
 {
+    private sealed class ChipControl(AgentSuggestions.Chip chip)
+    {
+        internal AgentSuggestions.Chip Chip { get; set; } = chip;
+    }
+
+    [Fact]
+    public void RefreshingChipLabelsAndOrderKeepsTheFocusedControlAttached()
+    {
+        var filler = AgentSuggestions.CutFillers.Chip(null);
+        var tighten = AgentSuggestions.TightenPauses.Chip(null);
+        var find = AgentSuggestions.FindClips.Chip(null);
+        var focused = new ChipControl(tighten);
+        ObservableCollection<ChipControl> controls = [new(filler), focused, new(find)];
+        controls.CollectionChanged += (_, change) =>
+        {
+            Assert.NotEqual(NotifyCollectionChangedAction.Reset, change.Action);
+            Assert.False(change.OldItems?.Contains(focused) == true);
+        };
+
+        var target = UpdateChips(controls, [tighten with { Label = "Tighten these pauses" }, find, filler], focused);
+
+        Assert.Same(focused, target);
+        Assert.Same(focused, controls[0]);
+        Assert.Equal("Tighten these pauses", focused.Chip.Label);
+        Assert.Equal(new[] { tighten.Id, find.Id, filler.Id }, controls.Select(control => control.Chip.Id));
+    }
+
+    [Fact]
+    public void DisablingOrRemovingAFocusedChipMovesForwardOrBackToTheComposer()
+    {
+        var filler = AgentSuggestions.CutFillers.Chip(null);
+        var tighten = AgentSuggestions.TightenPauses.Chip("No pauses to tighten here.");
+        var find = AgentSuggestions.FindClips.Chip(null);
+        var next = new ChipControl(find);
+        ObservableCollection<ChipControl> controls = [new(filler), new(tighten), next];
+
+        Assert.Same(next, UpdateChips(controls, [filler with { Enabled = false }, tighten, find], controls[0]));
+        Assert.Same(next, UpdateChips(controls, [tighten, find], controls[0]));
+        Assert.Null(UpdateChips(controls, [tighten], next));
+    }
+
+    private static ChipControl? UpdateChips(ObservableCollection<ChipControl> controls, IReadOnlyList<AgentSuggestions.Chip> chips, ChipControl focused) =>
+        ChatChipStrip.Reconcile(controls, chips, control => control.Chip.Id, chip => new(chip), (control, chip) => control.Chip = chip, focused);
+
+    [Fact]
+    public void TheChipStripUpdatesExistingControlsAndFallsBackToTheComposer()
+    {
+        var path = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Controls/AgentChatView.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        Assert.DoesNotContain("SuggestionChips.Children.Clear()", source);
+        Assert.Contains("ChatChipStrip.Reconcile", source);
+        Assert.Contains("WorkspaceFocusTarget.Focus(focusState)", source);
+    }
+
     [Fact]
     public void FindClipsChipOpensTheMenuFlowWithoutBlockingThinTranscripts()
     {

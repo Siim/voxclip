@@ -2441,6 +2441,8 @@ Each action appears once. If a clip suggests cutting its fillers, that suggestio
 
 **Tighten Scope** cuts fillers and tightens pauses together as one Undo step. It is also available in the Mac Edit menu (⇧⌘T) and the Windows command palette (Ctrl+Shift+T).
 
+On Windows, keyboard and screen-reader focus stays on a suggestion while its label changes. If that suggestion is disabled or removed, focus moves to the next available suggestion or back to the composer.
+
 **Composer.** “Tell VoxClip what to make…” The row shows **Propose**, “Claude Code · on your plan” and “$2.00 left” when applicable. Return sends; while a turn is running, the field reads “Queue a follow-up…”, Return queues, and ⌘Return steers. **Stop** ends the turn at the next safe point without discarding changes already proposed.
 
 **Thread and preview.** The newest reply names what changed. Tool calls fold under “▸ 6 steps · 14 s”. Failed steps, questions and offers never fold. **Before | Proposed** compares the same viewer and **▶ Play** plays the proposed cut. The card, proposal bar, dashed lane ghosts and transcript underlines show the same pending turn. **Keep** accepts it; **Undo** takes it back. **✕** undoes a single change such as “Warm look”; the row stays struck through with **Redo**. A hand trim on a proposal or the open clip appears as “You trimmed part 3's end by 1.2 s · Trim part” under the reducer's undo name.

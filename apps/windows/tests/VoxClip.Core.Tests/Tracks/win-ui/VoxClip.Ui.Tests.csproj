@@ -22,6 +22,7 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <Compile Include="ViewModelTests.cs" />
     <Compile Include="AgentChatTests.cs" />
+    <Compile Include="../../../../src/VoxClip.WinUI/Controls/ChatChipStrip.cs" Link="App/ChatChipStrip.cs" />
     <Compile Include="AgentChatReferenceTaskTests.cs" />
     <Compile Include="../win-ai/ScriptedConnector.cs" Link="Support/ScriptedConnector.cs" />
     <Compile Include="HarnessReviewTests.cs" />
