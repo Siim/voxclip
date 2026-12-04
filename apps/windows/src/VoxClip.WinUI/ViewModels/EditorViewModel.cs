@@ -702,10 +702,17 @@ public sealed partial class EditorViewModel : ObservableObject
         return Announce(ApplyBatch([new EditOperation.AddClip(new(id, start, end, title, ClipOrigin.Manual, null, null, true)), new EditOperation.SetActiveClip(id)],
             range is null ? null : "Make clip"), () => $"Clip {Number(id)} made.") ? id : null;
     }
+    private bool agentChatRunning;
+    internal bool AgentChatRunning { get => agentChatRunning; set => SetProperty(ref agentChatRunning, value); }
+
+    internal string? WorkspaceClipKeepReason(ClipRange clip) => AgentChatRunning ? AgentChatViewModel.RunningEditReason
+        : IsReadOnly ? "This project can't be edited."
+        : AgentClipReference.IsPending(project, clip) ? null : "This clip is already kept.";
+
     /// <summary>Keep a suggestion: it becomes the next numbered clip.</summary>
     public bool Keep(string id)
     {
-        if (IsReadOnly || project.Edits.Clips.FirstOrDefault(clip => clip.Id == id) is not { } target || !AgentClipReference.IsPending(project, target)) return false;
+        if (project.Edits.Clips.FirstOrDefault(clip => clip.Id == id) is not { } target || WorkspaceClipKeepReason(target) is not null) return false;
         if (AgentClipReference.KeepingPendingClip(project, id) is { } kept)
             return Announce(ReplaceChatProject(kept, "Keep clip"), () => $"Clip {Number(id)} kept.");
         if (HasSeveralRecordings && state is { } current && current.Clips.Any(clip => clip.Id == id && !clip.Selected))

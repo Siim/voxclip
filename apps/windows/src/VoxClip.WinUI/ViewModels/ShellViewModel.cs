@@ -282,8 +282,7 @@ public sealed class ShellViewModel
                 var export = suggestion ? new ExportRowState(ClipExportState.None) : editor.ExportStatus(clip.Id);
                 row.ExportState = export.State; row.ExportProgress = export.Progress;
                 row.StripState = ClipState(clip.Clip, pending, export.State == ClipExportState.Exported);
-                row.KeepReason = showingHome || editor.IsReadOnly ? "This project can't be edited."
-                    : pending ? null : "This clip is already kept.";
+                row.KeepReason = showingHome ? "This project can't be edited." : editor.WorkspaceClipKeepReason(clip.Clip);
                 if (export.State is ClipExportState.Exported or ClipExportState.Exporting) row.MetaStatus += " · " + export.Label;
                 // Claude mode's pill while it makes the clip (design §6.7): Ready, Making…, Waiting.
                 var claude = editor.ClaudeClipStateFor(clip.Id);

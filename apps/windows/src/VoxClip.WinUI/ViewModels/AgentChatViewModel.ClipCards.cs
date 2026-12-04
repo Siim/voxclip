@@ -55,7 +55,7 @@ internal sealed partial class AgentChatViewModel
             var meta = $"{EditorViewModel.Duration(duration)} · {aspect} · {parts} · {state}";
             var spoken = $"Clip {number}, {clipTitle}, {EditorViewModel.Duration(duration)}, {aspect}, {parts}, {state}, {verdict}";
             return new AgentChatClipCard(clip.Id, title, meta, verdict, outline, spoken, null,
-                edit ?? (pending ? null : "This clip is already kept."), edit, editor?.RecordingRenderReason(clip.Id) ?? PlaybackReason());
+                editor is null ? edit : editor.WorkspaceClipKeepReason(clip), edit, editor?.RecordingRenderReason(clip.Id) ?? PlaybackReason());
         }).ToArray();
     }
 

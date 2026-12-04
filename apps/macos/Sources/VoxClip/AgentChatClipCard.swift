@@ -38,11 +38,11 @@ extension AgentChatViewModel {
                 let excerpt = words[start...min(end, start + 7)].map(\.text).joined(separator: " ")
                 return "Part \(offset + 1) · \(durationLabel(words[start].start))–\(durationLabel(words[end].end)) · \(part.takeReason ?? excerpt)"
             }
-            let editReason = isRunning ? "Stop the running turn to change this proposal." : editor.capabilities.edit ? nil : "This project can't be edited."
+            let editReason = isRunning ? Self.runningEditReason : editor.capabilities.edit ? nil : "This project can't be edited."
             return .init(id: clip.id, title: title, meta: "\(durationLabel(duration)) · \(aspect) · \(parts) · \(state)",
                          verdict: verdict, outline: outline,
                          spokenLabel: "Clip \(number), \(clip.title ?? "Untitled clip"), \(SidebarStyle.spokenDuration(duration)), \(aspect), \(parts), \(state), \(verdict)",
-                         actionReason: nil, keepReason: editReason ?? editor.workspaceClipKeepReason(clip.id),
+                         actionReason: nil, keepReason: editor.workspaceClipKeepReason(clip.id),
                          undoReason: editReason,
                          playReason: editor.recordingRenderReason(for: .clip(clip.id)) ?? editor.playbackRecordingHold ??
                             (editor.capabilities.media ? nil : "Locate the recording to play this clip."))
@@ -50,7 +50,7 @@ extension AgentChatViewModel {
     }
 
     func keepClip(_ card: AgentChatClipCard) {
-        guard card.keepReason == nil, !isRunning else { return }
+        guard card.keepReason == nil else { return }
         editor.keep(card.id)
     }
 

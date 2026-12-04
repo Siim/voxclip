@@ -1080,6 +1080,63 @@ public sealed class AgentChatTests
         chat.Redo("turn", "change"); Assert.Equal(["w2"], editor.Project.Edits.CutWordIds);
     }
 
+    [Fact]
+    public async Task RunningTurnBlocksKeepFromCardAndStrip()
+    {
+        var editor = new EditorViewModel(Basis());
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject) { WorkspaceEditor = editor };
+        editor.Changed += (_, _) => chat.UpdateProject();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var first = true;
+        var connector = new ScriptedConnector(ConnectorId.ClaudeCode, async (_, model, cancellation) =>
+        {
+            if (first)
+            {
+                first = false;
+                return new RawCompletion(null, new JsonObject { ["say"] = "A clip", ["done"] = true,
+                    ["calls"] = new JsonArray(new JsonObject { ["tool"] = "propose_timeline",
+                        ["args"] = new JsonObject { ["newClip"] = new JsonObject { ["kind"] = "stretch", ["title"] = "Copper" },
+                            ["parts"] = new JsonArray(new JsonObject { ["startWord"] = 14, ["endWord"] = 16 }), ["reason"] = "Copper" } }) },
+                    model, new StopKind.Complete(), null, null);
+            }
+            entered.SetResult();
+            await release.Task.WaitAsync(cancellation);
+            return Completion(model);
+        });
+        chat.AttachSession(new(editor.Project, FixtureLoader.SharedRoot, connector, "fixture"));
+        var cancellation = TestContext.Current.CancellationToken;
+        await chat.SendAsync("Make a clip", cancellation);
+        var clip = Assert.Single(Assert.Single(chat.Turns).ClipCards);
+        var shell = new ShellViewModel();
+        shell.Update(editor, false, [], null);
+        editor.PropertyChanged += (_, _) => shell.Update(editor, false, [], null);
+        SidebarRow StripRow() => Assert.Single(shell.ClipStripRows, row => row.ClipId == clip.Id);
+
+        var running = chat.SendAsync("Tell me about this clip", cancellation);
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), cancellation);
+            Assert.True(chat.IsRunning);
+            const string reason = "Stop the running turn to change this proposal.";
+            Assert.Equal(reason, Assert.Single(chat.Turns[0].ClipCards).KeepReason);
+            chat.KeepClip(clip.Id);
+            var stripReason = StripRow().KeepReason;
+            Assert.False(editor.Keep(clip.Id));
+            Assert.Equal(reason, stripReason);
+            Assert.EndsWith("Pending", Assert.Single(chat.Turns[0].ClipCards).Meta);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await running;
+        }
+        Assert.Null(StripRow().KeepReason);
+        Assert.Null(Assert.Single(chat.Turns[0].ClipCards).KeepReason);
+        chat.KeepClip(clip.Id);
+        Assert.EndsWith("Kept", Assert.Single(chat.Turns[0].ClipCards).Meta);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

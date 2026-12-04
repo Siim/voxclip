@@ -614,6 +614,44 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(restored.id == first.id && restored.actionReason == nil && restored.meta.hasSuffix("Exported"))
     }
 
+    @Test func runningTurnBlocksKeepFromCardAndStrip() async throws {
+        let (entered, observe) = AsyncStream<Void>.makeStream()
+        let (release, allow) = AsyncStream<Void>.makeStream()
+        let first = reply([proposal("Copper", word: 14)])
+        let done = reply([])
+        let connector = ScriptedConnector(script: [
+            { _, model in RawCompletion(object: first, model: model, stop: .complete) },
+            { _, model in
+                observe.yield(); observe.finish()
+                for await _ in release { break }
+                return RawCompletion(object: done, model: model, stop: .complete)
+            }
+        ])
+        let editor = try open(connector, syntheticWords: true)
+        defer { editor.close(); allow.finish() }
+        let chat = editor.agentChat
+        await chat.send("Make a clip")
+        let turn = try #require(chat.turns.last)
+        let card = try #require(chat.clipCards(for: turn).first)
+        let run = Task { defer { observe.finish() }; await chat.send("Tell me about this clip") }
+        for await _ in entered { break }
+        #expect(chat.isRunning)
+
+        let reason = "Stop the running turn to change this proposal."
+        #expect(chat.clipCards(for: turn).first?.keepReason == reason)
+        #expect(editor.workspaceClipKeepReason(card.id) == reason)
+        chat.keepClip(card)
+        editor.keep(card.id)
+        #expect(editor.workspaceClipIsPending(card.id))
+
+        allow.finish()
+        await run.value
+        #expect(editor.workspaceClipKeepReason(card.id) == nil)
+        #expect(chat.clipCards(for: turn).first?.keepReason == nil)
+        chat.keepClip(card)
+        #expect(!editor.workspaceClipIsPending(card.id))
+    }
+
     @Test(arguments: [false, true]) func keepingOneCardLeavesItsSiblingPending(revised: Bool) async throws {
         let editor = try open(ScriptedConnector(replies: [reply([proposal("Copper", word: 14), proposal("Lantern", word: 9)])]), syntheticWords: true)
         defer { editor.close() }

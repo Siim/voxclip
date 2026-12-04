@@ -125,7 +125,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
     internal int PendingCount => Turns.Count(row => row.Turn.IsPending);
     internal bool IsRunning => session?.Status is Status.Running || dispatching && Approval is null && Question is null;
-    internal string? EditReason => editReason() ?? (IsRunning ? "Stop the running turn to change this proposal." : null);
+    internal const string RunningEditReason = "Stop the running turn to change this proposal.";
+    internal string? EditReason => editReason() ?? (IsRunning ? RunningEditReason : null);
     internal string? SendReason => sendReason() ?? (session?.Status switch
     {
         Status.ApprovalRequired => "Approve this key for the thread to send.",
@@ -185,6 +186,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal void Refresh()
     {
+        if (WorkspaceEditor is { } editor) editor.AgentChatRunning = IsRunning;
         var current = project();
         var sameProject = ReferenceEquals(presentedProject, current);
         RefreshReview(current);
