@@ -2151,6 +2151,8 @@ A new project's card starts from the Settings default, or from Auto when there i
 
 ### 6.7 Make it postable
 
+The planning worker shows **Checking** while the connector reads the clip as a viewer will hear it: after cuts, in playback order, with the part boundaries marked. Find Clips suggestions get the same check. If a clip doesn’t hold together, the planner tries once to restore the missing setup or smooth the transition, then checks it again. The check and repair aren’t priced actions. A clip that still fails stays in the list. Existing clip rows show **Holds together** or **Doesn’t hold together** with a short reason. The project saves the verdict; older projects open without one.
+
 User, 2026-11-04: "still too hard. too many click to actually use it. claude code should make the best decisions. in extra high effort level." The approved mockups "One-click postable clips" (parts 1–3 and 5) and "Fewer moves, music and captions" (part A) set the target: **four moves from drop to post** (drop, click a clip, ✦ Make it postable, Export). Questions never block; the review says "Claude chose X · Change". The planner is ai.md §16.
 
 **Before the click.**

@@ -20,7 +20,7 @@ The macOS and Windows apps send the same prompts to every LLM connector. The pro
 
 `clip-autopilot.json` includes directional zooms. The canonical reader accepts legacy entries without `direction`; strict output modes require it.
 
-`clip-listen-through.json` (`promptVersion` 1) defines the shared `clip_listen_through` reply. An empty `problems` array means the clip holds together; each problem names its kind and gives a short reason. The repair instruction is sent with the original planner schema, not the verdict schema.
+`clip-listen-through.json` (`promptVersion` 1) defines the shared `clip_listen_through` reply. An empty `problems` array means the clip holds together; each problem names its kind and gives a short reason. On a failure, send `repairInstruction` once with the original planner schema, the heard parts, and the reason. `repairContextWords` bounds the nearby source context for the repair. Check the revised clip once and keep it even if the second verdict lists a problem.
 
 | File | Feature | Milestone |
 | --- | --- | --- |
