@@ -125,7 +125,7 @@ import VoxClipCore
             check("the next key view the window finds after the tab is in the clip bar (\(String(describing: type(of: next))))", next.isDescendant(of: bar))
         }
 
-        // Find Clips from the menus, ⇧⌘K and ⋯ opens its popover at Hook.
+        // Find Clips from the menus and ⇧⌘K opens its popover at Hook.
         editor.requestFindClips(from: .clipBar)
         for _ in 0..<40 where work.findClipsPopover?.isShown != true { try await Task.sleep(for: .milliseconds(25)) }
         check("Find Clips opens its popover at the clip bar's Hook", work.findClipsPopover?.isShown == true && bar.findClipsAnchorView === bar.hook)

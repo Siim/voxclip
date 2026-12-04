@@ -2079,8 +2079,15 @@ public sealed class RewritePanelTests
         Assert.Equal(enabled, shell.Rows.Single(row => row.Kind == SidebarKind.Callout).IsEnabled);
         var app = Path.Combine(Path.GetDirectoryName(Shared)!, "apps/windows/src/VoxClip.WinUI");
         var page = File.ReadAllText(Path.Combine(app, "Pages/EditorPage.xaml.cs"));
-        Assert.Contains("FindClipsCommand.IsEnabled = ViewModel.CanFindClips", page);
-        Assert.Contains("FindClipsBusy.IsActive = ViewModel.LlmRuns.IsBusy", page);
+        var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false)
+        {
+            WorkspaceEditor = editor,
+            WorkspaceJobReason = _ => editor.CanFindClips ? null : "Wait for the current work to finish."
+        };
+        chat.Refresh();
+        var chip = Assert.Single(chat.Chips, item => item.Id == "find-clips");
+        Assert.Equal(enabled, chip.Enabled);
+        Assert.Equal(enabled, chip.Reason is null);
         Assert.Contains("RewriteCommand.IsEnabled = ShellJobAvailable(ShellJob.Rewrite)", page);
         Assert.Contains("IsActive=\"{x:Bind IsLlmBusy, Mode=OneWay}\"", File.ReadAllText(Path.Combine(app, "MainWindow.xaml")));
     }

@@ -76,7 +76,7 @@ public sealed partial class EditorPage
         {
             case ShellJob.Rewrite: await OpenRewriteAsync(false, request.Instruction); break;
             case ShellJob.Hook: await FindClips.ShowAsync(HookCommand, hooks: true); break;
-            case ShellJob.FindClips: await FindClips.ShowAsync(FindClipsCommand); break;
+            case ShellJob.FindClips: await FindClips.ShowAsync(Commands); break;
             case ShellJob.Export: await ExportAsync(request.ClipId, request.StartPendingExport); break;
         }
     }

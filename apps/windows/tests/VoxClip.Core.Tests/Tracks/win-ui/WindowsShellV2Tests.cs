@@ -2,6 +2,7 @@
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Tests.Support;
 using Xunit;
 
 namespace VoxClip.Ui.Tests;
@@ -413,7 +414,7 @@ public sealed class WindowsShellV2Tests
     }
 
     [Fact]
-    public void OneTightenUndoRestoresBothKindsOfCutsAndNoOtherScope()
+    public async Task OneTightenUndoRestoresBothKindsOfCutsAndNoOtherScope()
     {
         var model = Model();
         var project = model.Project;
@@ -421,7 +422,10 @@ public sealed class WindowsShellV2Tests
         model = new(project with { Transcript = transcript with { Words = transcript.Words.Select((word, index) => index is 0 or 17 ? word with { Text = "um" } : word).ToArray() } });
         Assert.True(model.SetScope(model.Clips[1].Id));
         var before = model.State!;
-        Assert.True(model.ApplyBatch([new EditOperation.CutFillers(), new EditOperation.TightenPauses()]));
+        var chat = new AgentChatViewModel(() => model.Project, (_, _) => false) { WorkspaceEditor = model };
+        chat.Refresh();
+        var chip = Assert.Single(chat.Chips, item => item.Id == "tighten-scope");
+        await chat.UseChipAsync(chip, (_, _) => throw new InvalidOperationException("Local actions never send chat requests."));
         var after = model.State!;
         Assert.Contains(model.Words[17].Id, after.CutWordIds);
         Assert.DoesNotContain(model.Words[0].Id, after.CutWordIds);
@@ -430,6 +434,19 @@ public sealed class WindowsShellV2Tests
         Assert.Equal(before, model.State);
         Assert.False(model.CanUndo);
         Assert.False(model.IsDirty);
+    }
+
+    [Fact]
+    public void CombinedTightenIsReachableWithoutAToolbarButton()
+    {
+        var pages = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Pages"));
+        var toolbar = File.ReadAllText(Path.Combine(pages, "EditorPage.xaml"));
+        var shell = File.ReadAllText(Path.Combine(pages, "EditorPage.Shell.cs"));
+        var shortcuts = File.ReadAllText(Path.Combine(pages, "EditorPage.xaml.cs"));
+
+        Assert.DoesNotContain("Label=\"Tighten\"", toolbar);
+        Assert.Contains("Command(\"edit.tighten\", \"Tighten scope (local)\", ShortcutPolicy.TightenScopeGesture", shell);
+        Assert.Contains("Add(VirtualKey.T, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, TightenScope)", shortcuts);
     }
 
     [Fact]

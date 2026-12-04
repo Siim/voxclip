@@ -106,6 +106,7 @@ internal sealed partial class AgentChatViewModel
     }
     internal AgentMode Mode => project().AgentThread?.Mode ?? chosenMode ?? DefaultMode();
     internal string? CapLine => cap() is { } funds ? $"Cap {Dollars(funds.Cap)} · {Dollars(funds.Remaining)} left" : null;
+    internal string? CapRemainingLabel => cap() is { } funds ? $"{Dollars(funds.Remaining)} left" : null;
 
     internal void DetachSession()
     {

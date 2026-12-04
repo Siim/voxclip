@@ -1,6 +1,9 @@
 #if WIN_UI_TESTS
 using System.Text.Json;
+using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Text.Json.Nodes;
+using VoxClip.App.Controls;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
@@ -16,6 +19,133 @@ namespace VoxClip.Core.Tests;
 
 public sealed class AgentChatTests
 {
+    private sealed class ChipControl(AgentSuggestions.Chip chip)
+    {
+        internal AgentSuggestions.Chip Chip { get; set; } = chip;
+    }
+
+    [Fact]
+    public void RefreshingChipLabelsAndOrderKeepsTheFocusedControlAttached()
+    {
+        var filler = AgentSuggestions.CutFillers.Chip(null);
+        var tighten = AgentSuggestions.TightenPauses.Chip(null);
+        var find = AgentSuggestions.FindClips.Chip(null);
+        var focused = new ChipControl(tighten);
+        ObservableCollection<ChipControl> controls = [new(filler), focused, new(find)];
+        controls.CollectionChanged += (_, change) =>
+        {
+            Assert.NotEqual(NotifyCollectionChangedAction.Reset, change.Action);
+            Assert.False(change.OldItems?.Contains(focused) == true);
+        };
+
+        var target = UpdateChips(controls, [tighten with { Label = "Tighten these pauses" }, find, filler], focused);
+
+        Assert.Same(focused, target);
+        Assert.Same(focused, controls[0]);
+        Assert.Equal("Tighten these pauses", focused.Chip.Label);
+        Assert.Equal(new[] { tighten.Id, find.Id, filler.Id }, controls.Select(control => control.Chip.Id));
+    }
+
+    [Fact]
+    public void DisablingOrRemovingAFocusedChipMovesForwardOrBackToTheComposer()
+    {
+        var filler = AgentSuggestions.CutFillers.Chip(null);
+        var tighten = AgentSuggestions.TightenPauses.Chip("No pauses to tighten here.");
+        var find = AgentSuggestions.FindClips.Chip(null);
+        var next = new ChipControl(find);
+        ObservableCollection<ChipControl> controls = [new(filler), new(tighten), next];
+
+        Assert.Same(next, UpdateChips(controls, [filler with { Enabled = false }, tighten, find], controls[0]));
+        Assert.Same(next, UpdateChips(controls, [tighten, find], controls[0]));
+        Assert.Null(UpdateChips(controls, [tighten], next));
+    }
+
+    private static ChipControl? UpdateChips(ObservableCollection<ChipControl> controls, IReadOnlyList<AgentSuggestions.Chip> chips, ChipControl focused) =>
+        ChatChipStrip.Reconcile(controls, chips, control => control.Chip.Id, chip => new(chip), (control, chip) => control.Chip = chip, focused);
+
+    [Fact]
+    public void TheChipStripUpdatesExistingControlsAndFallsBackToTheComposer()
+    {
+        var path = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Controls/AgentChatView.xaml.cs"));
+        var source = File.ReadAllText(path);
+
+        Assert.DoesNotContain("SuggestionChips.Children.Clear()", source);
+        Assert.Contains("ChatChipStrip.Reconcile", source);
+        Assert.Contains("WorkspaceFocusTarget.Focus(focusState)", source);
+    }
+
+    [Fact]
+    public void FindClipsChipOpensTheMenuFlowWithoutBlockingThinTranscripts()
+    {
+        var pages = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Pages"));
+        var chat = File.ReadAllText(Path.Combine(pages, "EditorPage.AgentChat.cs"));
+        var shell = File.ReadAllText(Path.Combine(pages, "EditorPage.Shell.cs"));
+
+        Assert.DoesNotContain("HasThinTranscript", chat);
+        Assert.Contains("OpenShellJobAsync(ShellJob.FindClips)", chat);
+        Assert.Contains("OpenShellJobAsync(ShellJob.FindClips)", shell);
+    }
+
+    [Fact]
+    public void WorkspaceActionsStayFindableWithoutAnAgent()
+    {
+        var (editor, _) = AskClaudeAppTests.Open();
+        var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false) { WorkspaceEditor = editor };
+        chat.Refresh();
+        var expected = JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot,
+            "fixtures/agent-chat/workspace-actions.json")))!.AsArray();
+        Assert.Equal(expected.Where(action => action!["selection"]!.GetValue<bool>()).Select(action => action!["id"]!.GetValue<string>()),
+            AgentSuggestions.WorkspaceActions.Where(action => action.Edit is not null).Select(action => action.Id));
+        foreach (var action in expected)
+        {
+            var chip = Assert.Single(chat.Chips, item => item.Id == action!["id"]!.GetValue<string>());
+            Assert.Equal(action!["label"]!.GetValue<string>(), chip.Label);
+            if (!chip.Enabled) Assert.False(string.IsNullOrWhiteSpace(chip.Reason));
+        }
+    }
+
+    [Fact]
+    public void OpenClipsWithManyFillersHaveOneLocalCutFillersChip()
+    {
+        var editor = new EditorViewModel(Basis());
+        for (var number = 10; number <= 13; number++)
+            Assert.True(editor.Apply(new EditOperation.Correct($"w{number}", "um")));
+        var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false) { WorkspaceEditor = editor };
+        chat.Refresh();
+
+        var chip = Assert.Single(chat.Chips, item => item.Id == "cut-fillers");
+        Assert.Equal("Cut Fillers", chip.Label);
+        Assert.Empty(chip.Prompt);
+    }
+
+    [Fact]
+    public async Task ALocalChipAndSelectionEditsKeepOrdinaryUndoWithoutSending()
+    {
+        var (editor, _) = AskClaudeAppTests.Open();
+        var selected = editor.Words[10].Id;
+        var outside = editor.Words[14].Id;
+        Assert.True(editor.Apply(new EditOperation.Correct(selected, "um")));
+        Assert.True(editor.Apply(new EditOperation.Correct(outside, "um")));
+        editor.Select(10);
+        var before = editor.Project.Edits;
+        var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false) { WorkspaceEditor = editor };
+        chat.Refresh();
+        var chip = Assert.Single(chat.Chips, item => item.Id == "cut-fillers");
+        Assert.Null(chat.ChipReason(chip));
+        await chat.UseChipAsync(chip, (_, _) => throw new InvalidOperationException("Local actions never send chat requests."));
+        Assert.Contains(selected, editor.Project.Edits.CutWordIds);
+        Assert.Contains(outside, editor.Project.Edits.CutWordIds);
+        Assert.Empty(chat.Turns);
+        editor.Undo();
+        Assert.Equal(before.CutWordIds, editor.Project.Edits.CutWordIds);
+        editor.Select(10);
+        Assert.True(editor.RunWorkspaceEdit(AgentSuggestions.CutFillers, selection: true));
+        Assert.Equal(before.CutWordIds.Append(selected).ToHashSet(), editor.Project.Edits.CutWordIds.ToHashSet());
+        Assert.True(editor.RunWorkspaceEdit(AgentSuggestions.RestoreCuts, selection: true));
+        Assert.Equal(before.CutWordIds, editor.Project.Edits.CutWordIds);
+        Assert.Equal(before.Corrections, editor.Project.Edits.Corrections);
+    }
+
     [Fact]
     public async Task ProjectGroupSuggestionIsPrivateUnmeteredAndOptIn()
     {

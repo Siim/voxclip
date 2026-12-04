@@ -44,7 +44,7 @@ public sealed partial class EditorPage
         ViewModel.MakeIt.Services = new MakeItServices(MakeItPlanAsync, MakeItVoiceAsync, MakeItVoiceAvailable, MakeItExportAsync, ShareHelpers.Copy)
         {
             SharedRoot = root, Prices = prices, Tones = tones, Assets = PlanAssets(root), Looks = App.Services.Looks, PictureTab = true,
-            FindStory = count => FindClips.MakeStoryPostable(count, FindClipsCommand.IsInOverflow ? Commands : FindClipsCommand),
+            FindStory = count => FindClips.MakeStoryPostable(count, Commands),
             SavedTones = MyRewriteTones.Decode(App.Services.Settings.Values.TryGetValue(RewriteToneCatalog.SettingsKey, out var saved) ? saved : null),
             FramePass = faces is null ? null : project => MakeItFramePass(faces, project)
         };
@@ -92,7 +92,7 @@ public sealed partial class EditorPage
             {
                 if (blocker is ClaudeModeBlocker.SetUp or ClaudeModeBlocker.AiSettings) App.OpenSettings(SettingsSections.ProvidersAndKeys);
                 else if (blocker is ClaudeModeBlocker.ThinTranscript) _ = PromptTranscriptionAsync();
-                else _ = RunAsync(() => FindClips.ShowAsync(FindClipsCommand.IsInOverflow ? Commands : FindClipsCommand, claudeStory: true), "Find clips");
+                else _ = RunAsync(() => FindClips.ShowAsync(Commands, claudeStory: true), "Find clips");
             })
         {
             FindErrorKind = () => FindClips.FailureKind,
