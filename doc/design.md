@@ -232,6 +232,7 @@ Main window (macOS: exactly one. Windows: one per process window; Ctrl+N opens a
 - **Busy work.** An export, a transcription or a clip search must finish or be cancelled before the project is replaced or closed. No export can start while a project is leaving, and late results cannot change it.
 - **Windows project switches.** A running Rewrite stays open with an inline explanation. Once the editor starts the leave, its controls stay disabled through the save and incoming project load; if either fails, the controls are enabled again.
 - **Windows Projects drop target.** Dropping on “Drop a video to start a project” accepts one supported video. Drop project files and recording folders elsewhere in the window.
+- **Windows Projects rail.** Collapsing Projects, including when the window narrows to a rail, also hides the Clip Style and Claude Mode cards. Reopening Projects restores the applicable card.
 - **Windows workspace keyboard focus.** F6 cycles through Projects (sidebar or rail), the toolbar, Chat, the viewer and active Stage tab, the clip strip, the timeline and status. Shift+F6 reverses the order. The clip strip and Clips flyout keep the clip-stepping shortcuts; the Outline rows keep part reorder and removal. After removing or dismissing a clip tile, focus goes to the nearest remaining tile, or to the Clips button if the strip is empty.
 - **Home** never runs the leave boundary.
 - **Windows.** Opening a project that is already open in another Windows main window activates that window.

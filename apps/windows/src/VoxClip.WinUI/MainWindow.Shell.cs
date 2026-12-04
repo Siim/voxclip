@@ -125,6 +125,11 @@ public sealed partial class MainWindow
         ProjectsRailToggle.Visibility = projectsRail ? Visibility.Visible : Visibility.Collapsed;
         ProjectsRailShortcuts.Visibility = projectsRail && !Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
         ProjectsFooter.Visibility = !ShowingHome && Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        if (!Nav.IsPaneOpen)
+        {
+            ClipStyleHost.Visibility = Visibility.Collapsed;
+            ClaudeModeHost.Visibility = Visibility.Collapsed;
+        }
     }
 
     private void ToggleExplorer()

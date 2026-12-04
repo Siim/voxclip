@@ -121,7 +121,11 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Closed += WindowClosed;
         Closed += (_, _) => textFocus.Dispose();
         Root.SizeChanged += RootSizeChanged;
-        Nav.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => RefreshProjectsChrome());
+        Nav.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) =>
+        {
+            RefreshProjectsChrome();
+            if (Nav.IsPaneOpen) RefreshClipStyle();
+        });
         // F6 is the window's, wherever focus is; a page that handles the key first doesn't stop the cycle.
         Root.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler(RegionKeyDown), true);
         // The editor's accelerators are scoped to its page, so the ones design §11.1 keeps working from the sidebar pane are
