@@ -198,9 +198,14 @@ import VoxClipCore
     }
 
     var chips: [AgentSuggestions.Chip] {
-        AgentSuggestions.chips(state: .init(project: editor.project, lengthSeconds: Int(editor.sourceDuration.rounded()),
-                                           transcribing: transcription, next: next))
-            + AgentSuggestions.WorkspaceAction.allCases.map { $0.chip(reason: workspaceActionReason($0)) }
+        var chips = AgentSuggestions.chips(state: .init(project: editor.project, lengthSeconds: Int(editor.sourceDuration.rounded()),
+                                                       transcribing: transcription, next: next))
+        for action in AgentSuggestions.WorkspaceAction.allCases {
+            let chip = action.chip(reason: workspaceActionReason(action))
+            if let index = chips.firstIndex(where: { $0.id == chip.id }) { chips[index] = chip }
+            else { chips.append(chip) }
+        }
+        return chips
     }
 
     func chipReason(_ chip: AgentSuggestions.Chip) -> String? {

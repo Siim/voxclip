@@ -197,8 +197,15 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             var next = Present(turn, index, turns.Count, turn.Id == bulkTurnId, sameProject ? previous : null);
             return previous is not null && next.SameCard(previous) ? previous : next;
         }).ToArray();
-        Chips = [.. AgentSuggestions.Chips(new(current, duration(), Transcribing: transcribing(), Next: session?.Next)),
-            .. AgentSuggestions.WorkspaceActions.Select(action => action.Chip(WorkspaceActionReason(action)))];
+        var chips = AgentSuggestions.Chips(new(current, duration(), Transcribing: transcribing(), Next: session?.Next)).ToList();
+        foreach (var action in AgentSuggestions.WorkspaceActions)
+        {
+            var chip = action.Chip(WorkspaceActionReason(action));
+            var index = chips.FindIndex(existing => existing.Id == chip.Id);
+            if (index >= 0) chips[index] = chip;
+            else chips.Add(chip);
+        }
+        Chips = chips;
         Notice = localNotice ?? (session?.Status switch
         {
             Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue"),

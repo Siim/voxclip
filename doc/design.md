@@ -2437,6 +2437,8 @@ The macOS DEBUG scene audit captures `chat-frame-1` through `chat-frame-6`; the 
 
 **Suggestions by the composer.** **Cut Fillers**, **Tighten Pauses**, and **Restore Cuts** act on the open scope as local, undoable edits without sending a message. **Find Clips** opens its usual preset picker, and **Make it postable** uses the open clip's existing planning and spend cap. Unavailable suggestions remain visible with a reason. The edit and clip menu commands and their existing shortcuts remain. The toolbar still offers **Keep All and Export** while turns are pending.
 
+Each action appears once. If a clip suggests cutting its fillers, that suggestion is the local **Cut Fillers** action.
+
 **Composer.** “Tell VoxClip what to make…” The row shows **Propose**, “Claude Code · on your plan” and “$2.00 left” when applicable. Return sends; while a turn is running, the field reads “Queue a follow-up…”, Return queues, and ⌘Return steers. **Stop** ends the turn at the next safe point without discarding changes already proposed.
 
 **Thread and preview.** The newest reply names what changed. Tool calls fold under “▸ 6 steps · 14 s”. Failed steps, questions and offers never fold. **Before | Proposed** compares the same viewer and **▶ Play** plays the proposed cut. The card, proposal bar, dashed lane ghosts and transcript underlines show the same pending turn. **Keep** accepts it; **Undo** takes it back. **✕** undoes a single change such as “Warm look”; the row stays struck through with **Redo**. A hand trim on a proposal or the open clip appears as “You trimmed part 3's end by 1.2 s · Trim part” under the reducer's undo name.

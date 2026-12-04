@@ -375,6 +375,19 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(editor.instruction == "Show the lanterns.")
     }
 
+    @Test func openClipsWithManyFillersHaveOneLocalCutFillersChip() throws {
+        let editor = try open()
+        defer { editor.close() }
+        for number in 10...13 {
+            editor.apply(.correct(id: "w\(number)", text: "um"), name: "Fixture filler")
+        }
+
+        let chips = editor.agentChat.chips.filter { $0.id == "cut-fillers" }
+        try #require(chips.count == 1)
+        #expect(chips[0].label == "Cut Fillers")
+        #expect(chips[0].prompt.isEmpty)
+    }
+
     @Test func aLocalChipAndSelectionEditsKeepOrdinaryUndoWithoutSending() async throws {
         let editor = try open()
         defer { editor.close() }

@@ -45,6 +45,20 @@ public sealed class AgentChatTests
     }
 
     [Fact]
+    public void OpenClipsWithManyFillersHaveOneLocalCutFillersChip()
+    {
+        var editor = new EditorViewModel(Basis());
+        for (var number = 10; number <= 13; number++)
+            Assert.True(editor.Apply(new EditOperation.Correct($"w{number}", "um")));
+        var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false) { WorkspaceEditor = editor };
+        chat.Refresh();
+
+        var chip = Assert.Single(chat.Chips, item => item.Id == "cut-fillers");
+        Assert.Equal("Cut Fillers", chip.Label);
+        Assert.Empty(chip.Prompt);
+    }
+
+    [Fact]
     public async Task ALocalChipAndSelectionEditsKeepOrdinaryUndoWithoutSending()
     {
         var (editor, _) = AskClaudeAppTests.Open();
