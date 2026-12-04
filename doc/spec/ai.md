@@ -1850,6 +1850,8 @@ Version 2 of the plan (planner v2, 2026-11-05) answers the first live evaluation
 
 ### 16.3 Request
 
+In v20, moment discovery asks for a complete thought per part and prefers one continuous stretch in takes under about six minutes of speech. For a join, explain why the parts belong together in the moment's idea; there is no separate join-reason field. Use at most one jump per 30 s of clip outside showreels.
+
 `ClipAutopilotRequest` holds the transcript, the project's edits, a mode, the creator's caption preference, the language (the transcript's when nil), an optional note of at most `maxNoteBytes` and an optional `tone` (v6). The modes:
 
 - `clip(span)`: one send, the clip plan at `effort` `xhigh`.

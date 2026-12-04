@@ -87,7 +87,7 @@ import Testing
     @Test func plannerOffersOrderedMomentParts() throws {
         let prompt = try ClipAutopilotPrompt(shared: ClipAutopilotTests.shared())
         let fields = prompt.momentsSchema[ai: "properties"][ai: "clips"][ai: "items"][ai: "properties"]
-        #expect(prompt.promptVersion == 19)
+        #expect(prompt.promptVersion == 20)
         for system in [prompt.system, prompt.momentsSystem] {
             #expect(system.contains("pauses of 0.4 s or longer inside each part, keeping 0.12 s"))
             #expect(system.contains("the Pace line after tightening, not the recorded span"))
@@ -96,6 +96,9 @@ import Testing
         #expect(prompt.momentsSystem.contains("showreel"))
         #expect(prompt.momentsSystem.contains("Bookend when the opening tension pays off later."))
         #expect(prompt.momentsSystem.contains("Prefer one strong story to five single stretches that each hold a fragment of it."))
+        #expect(prompt.momentsSystem.contains("Every part carries at least one complete thought."))
+        #expect(prompt.momentsSystem.contains("In takes under about 6 minutes of speech, prefer one continuous stretch. Join parts only with a stated reason."))
+        #expect(prompt.momentsSystem.contains("Use at most one jump per 30 seconds of clip, except in a showreel."))
     }
 
     @Test func replaysMinimumPartSize() throws {
