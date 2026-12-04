@@ -49,6 +49,17 @@ import Testing
         project.export.aspect = .landscape
         return project
     }
+    @Test func leavingCanvasRestoresTheSelectedRegion() async throws {
+        let (shell, editor) = try await openShell()
+        for (tab, pane) in [(WorkspaceCanvasTab.viewer, EditorPane.viewer), (.transcript, .transcript)] {
+            shell.selectWorkspaceVariant(.twoPaneFocus)
+            shell.selectCanvasTab(tab)
+            editor.focusedPane = .canvas
+            shell.selectWorkspaceVariant(.stageCentre)
+            #expect(editor.focusedPane == pane)
+        }
+    }
+
     private func openShell() async throws -> (WorkspaceShell, EditorModel) {
         _ = NSApplication.shared
         let shell = WorkspaceShell(app: AppModel())

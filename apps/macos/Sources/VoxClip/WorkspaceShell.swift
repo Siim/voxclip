@@ -646,6 +646,8 @@ enum WorkspaceCanvasTab: String, CaseIterable {
     var viewerShown: Bool { layout.rightVisible || rightOverlay }
     func selectWorkspaceVariant(_ variant: WorkspaceVariant) {
         guard layout.variant != variant else { return }
+        let leavingCanvasFocus = layout.variant.timelineInCanvas && !variant.timelineInCanvas
+            && (chromeFocus?.paneHoldingFocus() ?? editor?.focusedPane) == .canvas
         if variant.timelineInCanvas {
             switch editor?.focusedPane {
             case .transcript: layout.canvasTab = .transcript
@@ -654,6 +656,11 @@ enum WorkspaceCanvasTab: String, CaseIterable {
         }
         app.set(WorkspaceLayout.variantKey, .string(variant.rawValue))
         fitColumns()
+        if leavingCanvasFocus, let editor {
+            let preferred: EditorPane = layout.canvasTab == .transcript ? .transcript : .viewer
+            editor.focusedPane = [preferred, .timeline, .panel, .chat].first(where: paneOrder.contains) ?? .chat
+            editor.paneFocusRequest += 1
+        }
     }
 
     func selectCanvasTab(_ tab: WorkspaceCanvasTab) {

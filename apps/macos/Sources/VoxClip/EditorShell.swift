@@ -1069,6 +1069,7 @@ struct EditorShellState: Equatable {
         guard variant != next || timelineInStage != nextTimelineInStage else { return }
         let window = view.window
         let responder = window?.firstResponder as? NSView
+        let leavingCanvasFocus = !next.timelineInCanvas && responder?.isDescendant(of: canvasSwitcher) == true
         let previousPane = model.focusedPane
         rearranging = true
         defer { rearranging = false }
@@ -1085,6 +1086,11 @@ struct EditorShellState: Equatable {
             timelineStack.reclaim(timelineContent)
         }
         schedulePlacement()
+        if leavingCanvasFocus {
+            window?.makeFirstResponder(nil)
+            if previousPane == .transcript { _ = focusTranscript(in: window) }
+            return
+        }
         if let window, let responder, responder.window === window, window.makeFirstResponder(responder) { return }
         if previousPane == .chat { shell.focusChat(for: model, includeSelection: false) }
         else if let window, next.timelineInCanvas { window.makeFirstResponder(canvasSwitcher) }

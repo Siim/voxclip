@@ -80,6 +80,11 @@ public sealed partial class EditorPage
                 }
             }
             await File.WriteAllTextAsync(Path.Combine(output, "layout-geometry.json"), JsonSerializer.Serialize(observations, new JsonSerializerOptions { WriteIndented = true }));
+            ApplyWorkspaceLayout(WorkspaceVariant.TwoPaneFocus);
+            SelectCanvasTab(WorkspaceCanvasTab.Transcript);
+            NativeRequire(CanvasTranscript.Focus(FocusState.Programmatic), "The Transcript canvas tab must take focus.");
+            ApplyWorkspaceLayout(WorkspaceVariant.StageCentre);
+            NativeRequire(ReferenceEquals(FocusManager.GetFocusedElement(XamlRoot), Transcript), "Leaving the Transcript canvas tab must focus the transcript.");
             rightContent?.Select(RightColumnTabs.Music);
             foreach (var variant in Enum.GetValues<WorkspaceVariant>())
             {

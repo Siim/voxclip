@@ -38,6 +38,7 @@ public sealed partial class EditorPage
         if (!ready || workspaceVariant == variant) return;
         var focused = XamlRoot is null ? null : FocusManager.GetFocusedElement(XamlRoot) as Control;
         var previous = workspaceVariant;
+        var leavingCanvasFocus = previous.TimelineInCanvas() && !variant.TimelineInCanvas() && InputState.DescendsFrom(focused, CanvasTabs);
         workspaceVariant = variant;
         if (previous.StageBeforeChat() != variant.StageBeforeChat())
         {
@@ -73,7 +74,13 @@ public sealed partial class EditorPage
         }
         RightColumn.MaxWidth = variant == WorkspaceVariant.ChatCentre ? Token("VcSizeRightColumnMax") : double.PositiveInfinity;
         UpdateCanvasPresentation();
-        if (focused is not null && !focused.Focus(FocusState.Programmatic) && variant.TimelineInCanvas())
+        if (leavingCanvasFocus)
+        {
+            if (canvasTab == WorkspaceCanvasTab.Transcript) FocusTranscript();
+            else if (!PreviewPlay.Focus(FocusState.Programmatic) && !Timeline.FocusTarget.Focus(FocusState.Programmatic))
+                rightContent?.FocusTarget.Focus(FocusState.Programmatic);
+        }
+        else if (focused is not null && !focused.Focus(FocusState.Programmatic) && variant.TimelineInCanvas())
             SelectedCanvasButton.Focus(FocusState.Programmatic);
     }
 
