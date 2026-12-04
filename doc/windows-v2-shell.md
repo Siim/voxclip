@@ -66,8 +66,9 @@ guards. Correction fields keep their existing native behavior. Escape in the
 palette dismisses it, not the active clip. Rename is inline, validates the existing
 120-code-point limit, and refuses a stale or no-longer-editable row.
 
-Tighten invokes the existing scoped Cut Fillers and Tighten Pauses operations as
-one Undo step. No connector is called by Tighten, palette opening or filtering.
+Tighten Scope in Chat and the command palette (Ctrl+Shift+T) invokes the existing
+scoped Cut Fillers and Tighten Pauses operations as one Undo step. No connector
+is called by Tighten Scope, palette opening or filtering.
 No production Insert Words route is registered. This patch adds no confirmation,
 export, transcription, consent or paid-action popups. The integrated workflow
 surfaces occupy the single inline right-column host.

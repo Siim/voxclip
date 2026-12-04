@@ -33,7 +33,12 @@ public sealed partial class EditorPage
             editReason: () => ViewModel.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null,
             offerReason: ChatOfferReason, openOffer: OpenChatOfferAsync,
             duration: () => (int)Math.Round(ViewModel.ProjectClockDuration), cap: () => ViewModel.VideoSpendBudget, sendReason: ChatSendReason, approveTopUp: ApproveChatTopUp,
-            saveProposal: ViewModel.SaveChatProposal);
+            saveProposal: ViewModel.SaveChatProposal)
+        {
+            WorkspaceEditor = ViewModel,
+            WorkspaceJobReason = ChatWorkspaceJobReason,
+            RunWorkspaceJob = RunChatWorkspaceJobAsync
+        };
         if (Enum.TryParse<AgentChatSteps>(App.Services.Get("ui.chat.steps", ""), out var steps)) chat.Steps = steps;
         chat.DefaultMode = () => ViewModel.ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose;
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
@@ -66,6 +71,23 @@ public sealed partial class EditorPage
             return $"The chat needs Claude Code, Codex or an Anthropic or OpenAI key for now. Ask Claude and Find Clips still use {ChatModel(provider)}.";
         return chatAvailability is { } availability ? AgentChatViewModel.ConnectorReason(availability, agentChat?.Provider) : null;
     }
+
+    private string? ChatWorkspaceJobReason(AgentSuggestions.WorkspaceAction action)
+    {
+        if (ViewModel.IsReadOnly || ViewModel.IsLeaving) return "This project isn't editable.";
+        if (!ViewModel.HasTranscript) return ShellViewModel.TranscribeFirst;
+        if (!ShellReady || ViewModel.Busy) return "Wait for the current work to finish.";
+        if (action == AgentSuggestions.FindClips)
+            return ShellJobAvailable(ShellJob.FindClips) ? null : "Find Clips isn't ready yet.";
+        if (ViewModel.State?.ActiveClipId is not { } clip) return "Open a clip to make it postable.";
+        return ViewModel.CanMakeItPostable(clip) ? null : ViewModel.MakeItRecordingReason(clip) ?? "Open a clip with words to keep, and finish the current task first.";
+    }
+
+    private Task RunChatWorkspaceJobAsync(AgentSuggestions.WorkspaceAction action) => RunAsync(async () =>
+    {
+        if (action == AgentSuggestions.FindClips) await OpenShellJobAsync(ShellJob.FindClips);
+        else if (ViewModel.State?.ActiveClipId is { } clip) MakeItPostable(clip);
+    }, action.Label);
 
     private string? ChatSendReason()
     {

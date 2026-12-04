@@ -144,7 +144,7 @@ public sealed partial class TranscriptView : UserControl
         IsTabStop = true;
         UseSystemFocusVisuals = true;
         selectionFlyout = new(this, () => MakeClipRequested?.Invoke(this, EventArgs.Empty), () => model?.CutSelection(),
-            () => model?.CutSelection(true), RequestRewrite);
+            action => model?.RunWorkspaceEdit(action, selection: true), RequestRewrite);
         selectionFlyout.Tones = () => model is { ShowsToneStrip: true } editor ? editor.RewriteStripItems : [];
         selectionFlyout.RewriteAs = item => model?.RewriteSelectionAs(item);
         selectionFlyout.MakePart = () => model?.MakeClipsOfParts(model.SelectedPart?.Id);
@@ -320,11 +320,9 @@ public sealed partial class TranscriptView : UserControl
         var before = model.Clips.Any(clip => model.Index(clip.Clip.StartWordId) < model.SelectionStart && model.Index(clip.Clip.EndWordId) >= model.SelectionStart - 1);
         var after = model.Clips.Any(clip => model.Index(clip.Clip.StartWordId) <= model.SelectionEnd + 1 && model.Index(clip.Clip.EndWordId) > model.SelectionEnd);
         if (SelectionBarLayout.Below(top, bottom, ActualHeight, before, after) is not { } below) return;
-        var cut = model.Words.Skip(model.SelectionStart).Take(model.SelectionEnd - model.SelectionStart + 1).Any(word => model.State!.CutWordIds.Contains(word.Id))
-            || pausesByIndex.Values.Any(pause => pause.AfterIndex >= model.SelectionStart && pause.AfterIndex < model.SelectionEnd && transcriptCutPauseIds.Contains(pause.Id));
         selectionFlyout.AddRecordingPart = () => model.AddSelectionAsPart();
         selectionFlyout.Show(new(first.X, top, Math.Max(1, first.Width), bottom - top), below, keyboard, !model.IsReadOnly && !model.Busy,
-            cut, RewriteRequested is not null, CanRewrite,
+            action => model.WorkspaceEditReason(action, selection: true), RewriteRequested is not null, CanRewrite,
             model.Clips.FirstOrDefault(clip => clip.Clip.Parts is null && model.Index(clip.Clip.StartWordId) == model.SelectionStart && model.Index(clip.Clip.EndWordId) == model.SelectionEnd) is { } existing
                 ? $"Clip {existing.Number} already covers these words." : null, model.StoryVoice(), model.RecordingPartSelectionTitle, model.AddPartHelp);
     }

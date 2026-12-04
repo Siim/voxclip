@@ -35,12 +35,10 @@
                         </ResourceDictionary.ThemeDictionaries>
                     </ResourceDictionary>
                 </controls:ClipBar.Resources>
-                <!-- Restore cuts, then Tighten pauses, move to the overflow first as the row narrows (delta §3.7). -->
                 <!-- ✦ Make it postable on the open clip (design §6.7), titled with its cap; "✦ Review" once its run has finished. -->
                 <AppBarButton x:Name="MakeItCommand" Label="✦ Make it postable" Click="MakeItCommandClicked" IsEnabled="False" DynamicOverflowOrder="6">
                     <AppBarButton.Icon><FontIcon Glyph="&#xE945;"/></AppBarButton.Icon>
                 </AppBarButton>
-                <AppBarButton x:Name="TightenCommand" Icon="Trim" Label="Tighten" Click="TightenClicked" ToolTipService.ToolTip="Cut fillers and tighten pauses in this scope (local, one Undo)" DynamicOverflowOrder="2"/>
                 <AppBarButton x:Name="HookCommand" Icon="Find" Label="Hook" Click="HookClicked" IsEnabled="False" DynamicOverflowOrder="3"/>
                 <AppBarElementContainer x:Name="AskHost" DynamicOverflowOrder="1">
                     <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
@@ -57,18 +55,9 @@
                         </StackPanel>
                     </StackPanel>
                 </AppBarElementContainer>
-                <AppBarButton x:Name="FindClipsCommand" Label="Find clips" Click="FindClipsClicked" ToolTipService.ToolTip="Find clips (Ctrl+Shift+K)" DynamicOverflowOrder="4">
-                    <AppBarButton.Icon><FontIcon Glyph="&#xE721;"/></AppBarButton.Icon>
-                </AppBarButton>
-                <AppBarElementContainer x:Name="FindClipsBusyHost" Visibility="Collapsed">
-                    <ProgressRing x:Name="FindClipsBusy" Width="16" Height="16" Margin="4,0" IsActive="False" Foreground="{ThemeResource VcAccentTextBrush}" AutomationProperties.Name="Finish the current task first."/>
-                </AppBarElementContainer>
                 <AppBarToggleButton x:Name="Viewer" Icon="OpenPane" Label="Viewer" IsChecked="True" Click="ViewerClicked" ToolTipService.ToolTip="Show or hide the viewer (Ctrl+Shift+I)" DynamicOverflowOrder="5"/>
                 <AppBarToggleButton x:Name="ChatToggle" Icon="Comment" Label="Chat" IsChecked="True" Click="ToggleChatClicked" DynamicOverflowOrder="4" AutomationProperties.AutomationId="Chat.Toggle" AutomationProperties.AcceleratorKey="Ctrl+Shift+C"/>
                 <controls:ClipBar.SecondaryCommands>
-                    <AppBarButton Label="Cut fillers" Click="FillersClicked" KeyboardAcceleratorTextOverride="Ctrl+Shift+U"/>
-                    <AppBarButton Label="Tighten pauses" Click="PausesClicked" KeyboardAcceleratorTextOverride="Ctrl+Shift+P"/>
-                    <AppBarButton Label="Restore cuts" Click="RestoreClicked" KeyboardAcceleratorTextOverride="Ctrl+Shift+R"/>
                     <AppBarButton x:Name="FixCutEdgesCommand" Label="Fix cut edges" IsEnabled="False" Click="FixCutEdgesClicked"/>
                     <AppBarButton Label="Show or hide timeline" Click="TimelineClicked" KeyboardAcceleratorTextOverride="Ctrl+J"/>
                     <AppBarButton x:Name="MakeClipCommand" Label="Make clip" KeyboardAcceleratorTextOverride="Ctrl+Alt+K" IsEnabled="False" Click="MakeClipClicked"/>
@@ -306,7 +295,7 @@
                         </Grid>
                         <StackPanel x:Name="Untranscribed" Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="380" Spacing="{StaticResource VcSpacingGroupGap}" Padding="{StaticResource VcSpacing7Thickness}">
                             <TextBlock Text="This video isn't transcribed yet." TextWrapping="Wrap" Style="{ThemeResource SubtitleTextBlockStyle}"/>
-                            <TextBlock Text="Choose on this PC or ElevenLabs to turn the video into words. Then select words to make a clip, or use Find clips." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <TextBlock Text="Choose on this PC or ElevenLabs to turn the video into words. Then select words to make a clip, or choose Find Clips in Chat." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <Button Content="Choose Transcription…" Click="TranscribeClicked" AutomationProperties.Name="Choose local or cloud transcription" HorizontalAlignment="Left"/>
                         </StackPanel>
                     </Grid>

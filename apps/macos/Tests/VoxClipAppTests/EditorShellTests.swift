@@ -392,9 +392,9 @@ private final class FullScreenStandIn: NSWindow {
         #expect(!shell.dismissOverlaysOnEscape(in: window) && shell.rightOverlay)
         fieldEditor.removeFromSuperview()
         // Focus in the tab row, outside the overlay: Escape hides it and is used up.
-        #expect(window.makeFirstResponder(work.overflow))
+        #expect(window.makeFirstResponder(work.showCuts))
         window.sendEvent(try escape(in: window))
-        #expect(!shell.rightOverlay && window.firstResponder === work.overflow)
+        #expect(!shell.rightOverlay && window.firstResponder === work.showCuts)
         controller.apply(EditorShellState(shell: shell))
         #expect(work.rightOverlay == nil)
         // With no overlay open, Escape is not the shell's.
@@ -432,7 +432,7 @@ private final class FullScreenStandIn: NSWindow {
 
     /// ⇧⌘K in the transcript and ⋯ › Find Clips… both ask for the popover at the clip bar. The Clip
     /// menu's item (tag 34) is DebugMenus' check; the popover itself is DebugShell's.
-    @Test func findClipsFromTheTranscriptAndFromOverflowAnchorsAtTheClipBar() throws {
+    @Test func findClipsShortcutFromTheTranscriptStillAnchorsAtTheClipBar() throws {
         _ = NSApplication.shared
         let app = AppModel()
         let model = try editor(app)
@@ -445,14 +445,6 @@ private final class FullScreenStandIn: NSWindow {
         #expect(model.showFindClips && model.findClipsAnchor == .clipBar)
         model.showFindClips = false
 
-        let work = EditorWorkController(model: model, shell: WorkspaceShell(app: app))
-        defer { work.tearDown() }
-        let menu = work.overflowMenu()
-        let index = try #require(menu.items.firstIndex { $0.title == "Find Clips…" })
-        #expect(menu.items[index].isEnabled)
-        menu.performActionForItem(at: index)
-        #expect(model.showFindClips && model.findClipsAnchor == .clipBar)
-        model.showFindClips = false
     }
 
     @Test func voiceOverReadsTheChatFirstWorkspaceGroupsInOrder() async throws {
@@ -494,7 +486,7 @@ private final class FullScreenStandIn: NSWindow {
         #expect(window.firstResponder !== controller.statusBar && controller.paneHoldingFocus() == nil)
         shell.movePaneFocus(backward: false)
         #expect(editor.focusedPane == .status)
-        window.makeFirstResponder(work.overflow)
+        window.makeFirstResponder(work.showCuts)
         editor.focusedPane = .panel
         shell.movePaneFocus(backward: false)
         #expect(editor.focusedPane == .chat)

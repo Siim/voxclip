@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using VoxClip.Core.Domain.Editing;
 using Windows.Foundation;
 using Windows.System;
 
@@ -16,6 +17,8 @@ internal sealed class SelectionFlyout
     private readonly AppBarButton make;
     private readonly AppBarButton cut;
     private readonly AppBarButton restore;
+    private readonly AppBarButton fillers;
+    private readonly AppBarButton pauses;
     private readonly AppBarButton rewrite;
     private readonly AppBarButton rewriteAs;
     private readonly AppBarButton rewriteReason = new() { IsEnabled = false, Visibility = Visibility.Collapsed };
@@ -42,14 +45,16 @@ internal sealed class SelectionFlyout
     private readonly KeyEventHandler escape;
     internal bool IsOpen => flyout.IsOpen;
 
-    internal SelectionFlyout(FrameworkElement owner, Action makeClip, Action cutWords, Action restoreWords, Action rewriteWords)
+    internal SelectionFlyout(FrameworkElement owner, Action makeClip, Action cutWords, Action<AgentSuggestions.WorkspaceAction> edit, Action rewriteWords)
     {
         this.owner = owner;
         escape = Escape;
         make = Button("Make clip", Symbol.Add, makeClip, true);
         addRecordingPart = Button("", Symbol.Add, () => AddRecordingPart?.Invoke());
         cut = Button("Cut", Symbol.Cut, cutWords);
-        restore = Button("Restore", Symbol.Undo, restoreWords);
+        restore = Button(AgentSuggestions.RestoreCuts.Label, Symbol.Undo, () => edit(AgentSuggestions.RestoreCuts));
+        fillers = Button(AgentSuggestions.CutFillers.Label, Symbol.Clear, () => edit(AgentSuggestions.CutFillers));
+        pauses = Button(AgentSuggestions.TightenPauses.Label, Symbol.Trim, () => edit(AgentSuggestions.TightenPauses));
         rewrite = Button("Rewrite…", Symbol.Edit, rewriteWords, true);
         // "✦ Rewrite as ▾": the strip as a menu; "Rewrite…" stays for typing your own (design §6.3.1).
         rewriteAs = new AppBarButton { Label = "✦ Rewrite as", Icon = new SymbolIcon(Symbol.Edit), Height = 40, MinHeight = 40, Flyout = tones };
@@ -59,13 +64,14 @@ internal sealed class SelectionFlyout
         ToolTipService.SetToolTip(askClaude, "Ask Claude to edit these words: bleep, blur, a title, a rewrite…");
         AutomationProperties.SetAutomationId(rewriteAs, "Selection.RewriteAs");
         ToolTipService.SetToolTip(cut, "Cut (Delete)");
-        ToolTipService.SetToolTip(restore, "Restore (Shift+Backspace)");
         ToolTipService.SetToolTip(rewrite, "Rewrite… (Ctrl+R)");
         flyout.PrimaryCommands.Add(askClaude);
         flyout.PrimaryCommands.Add(askSeparator);
         flyout.PrimaryCommands.Add(make);
         flyout.PrimaryCommands.Add(addRecordingPart);
         flyout.PrimaryCommands.Add(cut);
+        flyout.PrimaryCommands.Add(fillers);
+        flyout.PrimaryCommands.Add(pauses);
         flyout.PrimaryCommands.Add(restore);
         flyout.PrimaryCommands.Add(separator);
         flyout.PrimaryCommands.Add(rewrite);
@@ -104,7 +110,8 @@ internal sealed class SelectionFlyout
         if (!owner.IsLoaded || owner.XamlRoot is null || flyout.IsOpen) return;
         var focused = FocusManager.GetFocusedElement(owner.XamlRoot);
         if (focused is null || ReferenceEquals(focused, owner) || ReferenceEquals(focused, make) || ReferenceEquals(focused, cut) ||
-            ReferenceEquals(focused, restore) || ReferenceEquals(focused, rewrite) || ReferenceEquals(focused, rewriteAs) || ReferenceEquals(focused, askClaude)) owner.Focus(FocusState.Keyboard);
+            ReferenceEquals(focused, restore) || ReferenceEquals(focused, fillers) || ReferenceEquals(focused, pauses) ||
+            ReferenceEquals(focused, rewrite) || ReferenceEquals(focused, rewriteAs) || ReferenceEquals(focused, askClaude)) owner.Focus(FocusState.Keyboard);
     }
 
     private void EffectsChanged(object? sender, EventArgs args) => owner.DispatcherQueue.TryEnqueue(ApplyEffects);
@@ -151,7 +158,16 @@ internal sealed class SelectionFlyout
         if (focus && owner.IsLoaded) owner.Focus(FocusState.Keyboard);
     }
 
-    internal void Show(Rect selection, bool below, bool keyboard, bool editable, bool canRestore, bool voiceLab, bool rewriteAvailable, string? existingClip,
+    private static void UpdateEditButton(AppBarButton button, AgentSuggestions.WorkspaceAction action, Func<AgentSuggestions.WorkspaceAction, string?> editReason)
+    {
+        var reason = editReason(action);
+        button.IsEnabled = reason is null;
+        ToolTipService.SetToolTip(button, reason ?? (action == AgentSuggestions.RestoreCuts ? "Restore Cuts (Shift+Backspace)" : action.Label));
+        AutomationProperties.SetAutomationId(button, "Selection." + action.Id);
+        AutomationProperties.SetHelpText(button, reason ?? "");
+    }
+
+    internal void Show(Rect selection, bool below, bool keyboard, bool editable, Func<AgentSuggestions.WorkspaceAction, string?> editReason, bool voiceLab, bool rewriteAvailable, string? existingClip,
         VoxClip.App.ViewModels.StoryVoiceActions? story = null, string? recordingPart = null, string? recordingPartReason = null)
     {
         restoreFocus = false;
@@ -167,7 +183,9 @@ internal sealed class SelectionFlyout
         AutomationProperties.SetHelpText(addRecordingPart, recordingPartReason ?? "");
         // Shown only when it can act: an AI is chosen and the project can change.
         askClaude.Visibility = askSeparator.Visibility = editable && CanAskClaude?.Invoke() == true ? Visibility.Visible : Visibility.Collapsed;
-        restore.IsEnabled = editable && canRestore;
+        UpdateEditButton(fillers, AgentSuggestions.CutFillers, editReason);
+        UpdateEditButton(pauses, AgentSuggestions.TightenPauses, editReason);
+        UpdateEditButton(restore, AgentSuggestions.RestoreCuts, editReason);
         rewrite.Visibility = separator.Visibility = voiceLab || story is not null ? Visibility.Visible : Visibility.Collapsed;
         rewrite.IsEnabled = story is null && editable && rewriteAvailable;
         ToolTipService.SetToolTip(rewrite, story?.RewriteReason ?? (rewriteAvailable ? "Rewrite… (Ctrl+R)" : "Rewrite is not available in this build."));

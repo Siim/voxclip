@@ -1,0 +1,8 @@
+[
+  { "id": "cut-fillers", "label": "Cut Fillers", "selection": true },
+  { "id": "tighten-pauses", "label": "Tighten Pauses", "selection": true },
+  { "id": "restore-cuts", "label": "Restore Cuts", "selection": true },
+  { "id": "tighten-scope", "label": "Tighten Scope", "selection": false },
+  { "id": "find-clips", "label": "Find Clips", "selection": false },
+  { "id": "make-it-postable", "label": "Make it postable", "selection": false }
+]

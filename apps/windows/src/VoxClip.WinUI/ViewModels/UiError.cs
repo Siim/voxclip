@@ -158,8 +158,9 @@ public static class ShortcutPolicy
     /// <summary>The editor shortcuts that also act while focus is in the sidebar pane (design §11.1), written as gestures. The
     /// window forwards them to the attached editor; single-letter keys stay with the editor.</summary>
     public static IReadOnlyList<string> PaneGestures { get; } =
-        ["Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+R", "Ctrl+E", "Ctrl+Shift+K", "Ctrl+Shift+I", "Ctrl+Shift+U", "Ctrl+Shift+P", "Ctrl+Shift+R", "F1", ChatFocusGesture, ChatModeGesture, ChatToggleGesture, "Alt+J", "Alt+K"];
+        ["Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+R", "Ctrl+E", "Ctrl+Shift+K", "Ctrl+Shift+I", "Ctrl+Shift+U", "Ctrl+Shift+P", "Ctrl+Shift+R", TightenScopeGesture, "F1", ChatFocusGesture, ChatModeGesture, ChatToggleGesture, "Alt+J", "Alt+K"];
 
+    internal const string TightenScopeGesture = "Ctrl+Shift+T";
     internal const string ChatFocusGesture = "Ctrl+L";
     internal const string ChatModeGesture = "Ctrl+Shift+M";
     internal const string ChatToggleGesture = "Ctrl+Shift+C";
