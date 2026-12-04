@@ -79,6 +79,7 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
         public IReadOnlyList<TimedWord> ReplaceWords(IReadOnlyList<TimedWord> original, string prefix)
         {
             var words = new List<TimedWord>();
+            var replacementEnd = 0.0;
             var markers = original.Where(word => word.IsUnclearSpeech && !state.Corrections.ContainsKey(prefix + word.Id) && recovered.ContainsKey(prefix + word.Id)).ToArray();
             if (markers.Length == 0) return original;
             var owned = new Dictionary<string, List<TimedWord>>(StringComparer.Ordinal);
@@ -102,11 +103,13 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
                     continue;
                 }
                 var accepted = new List<TimedWord>();
-                var lastEnd = marker.Start;
+                var anchor = Math.Max(marker.Start, replacementEnd);
+                var lastEnd = anchor;
                 var suffix = 2;
                 foreach (var word in candidates.OrderBy(word => word.Start))
                 {
-                    if (word.Start < lastEnd || word.Start >= word.End) continue;
+                    var start = Math.Max(word.Start, anchor);
+                    if (start < lastEnd || start >= word.End) continue;
                     lastEnd = word.End;
                     var id = marker.Id;
                     if (accepted.Count != 0)
@@ -118,19 +121,20 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
                         } while (!usedIds.Add(prefix + id));
                         markerByWord.Add(prefix + id, prefix + marker.Id);
                     }
-                    accepted.Add(word with { Id = id });
+                    accepted.Add(word with { Id = id, Start = start });
                 }
                 if (accepted.Count == 0)
                 {
                     words.Add(marker);
                     continue;
                 }
-                accepted[0] = accepted[0] with { Start = marker.Start };
+                accepted[0] = accepted[0] with { Start = anchor };
                 accepted[^1] = accepted[^1] with { End = marker.End };
+                replacementEnd = marker.End;
                 endIds[prefix + marker.Id] = prefix + accepted[^1].Id;
                 words.AddRange(accepted);
             }
-            return words;
+            return words.OrderBy(word => word.Start).ToArray();
         }
 
         public EditState RemapEdits(EditState before)

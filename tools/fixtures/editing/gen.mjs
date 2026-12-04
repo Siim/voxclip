@@ -807,6 +807,32 @@ for (const [name, recovered, cut, boundary] of [
       unchangedWords: true, unchangedCorrection: true, unchangedClipTimes: true, uniqueIds: true } })
 }
 
+const spotEdits = { unclear: false, cutText: ['spring.'], unchangedWords: true, unchangedCorrection: true,
+  unchangedClipTimes: true, uniqueIds: true }
+const recoveredBloom = { text: 'bloom', start: 2.25, end: 2.35 }
+add({ id: 'speech-quality/retranscribe-overlapping-excerpts', kind: 'retranscribe-spots', origin: 'voxclip', source: 'doc/spec/editing.md',
+  description: 'Assign a recovered word to one marker even when padded excerpts overlap.',
+  input: { words: [spotWords[0], spotWords[1], { id: 'second', text: '…', kind: 'unlabeledSpeech', start: 2.2, end: 3.3 },
+    { ...spotWords[2], start: 3.5, end: 4 }], candidate: { words: [{ text: 'padding', start: 0.85, end: 0.95 },
+    recoveredBloom, { text: 'in', start: 2.42, end: 2.5 }] }, secondCandidate: { words: [recoveredBloom] }, cut: false, boundary: true },
+  expected: { text: ['Orchards', 'bloom', 'in', 'spring.'], ...spotEdits } })
+
+const pauseAfterSplit = (id, index) => ({ pauseId: id, pauseIndex: index, keptPause: id, clipPause: id })
+add({ id: 'speech-quality/retranscribe-keeps-pause-cut', kind: 'retranscribe-spots', origin: 'voxclip', source: 'doc/spec/editing.md',
+  description: 'Splitting a marker preserves the saved pause decisions after it.',
+  input: { words: [spotWords[0], spotWords[1], { ...spotWords[2], start: 3.8, end: 4 }],
+    candidate: { words: recoveredSpot.slice(1, 3).map(({ text, start, end }) => ({ text, start, end })) }, cut: false, boundary: true, cutPause: true },
+  expected: { text: ['Orchards', 'bloom', 'in', 'spring.'], ...spotEdits, ...pauseAfterSplit('pause-after-spot-spot-2', 2) } })
+
+const recoveredIn = { text: 'in', start: 2.4, end: 2.55 }
+add({ id: 'speech-quality/retranscribe-interleaved-overlapping-markers', kind: 'retranscribe-spots', origin: 'voxclip', source: 'doc/spec/editing.md',
+  description: 'Overlapping markers recover interleaved words in saveable order and preserve the pause after them.',
+  input: { words: [spotWords[0], { ...spotWords[1], end: 3 }, { id: 'second', text: '…', kind: 'unlabeledSpeech', start: 2, end: 4 },
+    { ...spotWords[2], start: 5.2, end: 5.5 }], candidate: { words: [{ text: 'bloom', start: 1.4, end: 1.6 }, recoveredIn,
+    { text: 'late', start: 3.02, end: 3.13 }] }, secondCandidate: { words: [recoveredIn, { text: 'April', start: 3.4, end: 3.6 }] },
+    cut: false, boundary: true, cutPause: true, pauseMarker: 'second', validateSave: true },
+  expected: { text: ['Orchards', 'bloom', 'in', 'late', 'April', 'spring.'], ...spotEdits, ...pauseAfterSplit('pause-after-second-spot-2', 4) } })
+
 // ---------- write or check ----------
 const voiceInputs = JSON.parse(readFileSync(new URL('./voice-take-identity-inputs.json', import.meta.url), 'utf8'))
 const voiceProject = JSON.parse(readFileSync(new URL(`shared/${voiceInputs.project}`, ROOT), 'utf8'))

@@ -365,18 +365,19 @@ public sealed class EditingFixtureTests
     private static object RetranscribeSpots(JsonElement input)
     {
         var original = Words(input);
-        var before = State(original) with
+        var before = State(original, duration: 6) with
         {
             CutWordIds = input.GetProperty("cut").GetBoolean() ? new HashSet<string> { "spot", "after" } : new HashSet<string> { "after" },
             Corrections = new Dictionary<string, string> { ["before"] = "Orchard" },
             Clips = [new("clip", "before", input.GetProperty("boundary").GetBoolean() ? "spot" : "before", null, ClipOrigin.Manual, null, null, true)],
         };
         var cutPause = input.TryGetProperty("cutPause", out var cutPauseValue) && cutPauseValue.GetBoolean();
+        var pauseId = "pause-after-" + (input.TryGetProperty("pauseMarker", out var pauseMarker) ? pauseMarker.GetString() : "spot");
         if (cutPause) before = before with
         {
-            CutPauseIds = new HashSet<string> { "pause-after-spot" },
-            KeptPauseIds = new HashSet<string> { "pause-after-spot" },
-            Clips = [before.Clips[0] with { PacingPauseCuts = new Dictionary<string, bool> { ["pause-after-spot"] = true } }],
+            CutPauseIds = new HashSet<string> { pauseId },
+            KeptPauseIds = new HashSet<string> { pauseId },
+            Clips = [before.Clips[0] with { PacingPauseCuts = new Dictionary<string, bool> { [pauseId] = true } }],
         };
         var candidates = new Dictionary<string, IReadOnlyList<TimedWord>> { ["spot"] = Words(input.GetProperty("candidate")) };
         if (input.TryGetProperty("secondCandidate", out var second)) candidates["second"] = Words(second);
@@ -388,7 +389,10 @@ public sealed class EditingFixtureTests
         if (cutPause)
         {
             var project = ProjectSerialization.Deserialize(File.ReadAllText(TestStorage.ProjectPath("interview-take.voxclip")));
-            reloaded = EditingEngine.FromProject(EditingEngine.ApplyToProject(project, after));
+            project = EditingEngine.ApplyToProject(project, after);
+            if (input.TryGetProperty("validateSave", out var validateSave) && validateSave.GetBoolean())
+                project = ProjectSerialization.Deserialize(ProjectSerialization.Serialize(project));
+            reloaded = EditingEngine.FromProject(project);
         }
         return new
         {

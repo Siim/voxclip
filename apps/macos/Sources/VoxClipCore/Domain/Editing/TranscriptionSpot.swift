@@ -102,12 +102,15 @@ public struct TranscriptionSpot: Equatable, Sendable {
                     owned[owner.id, default: []].append(word)
                 }
             }
-            return words.flatMap { marker -> [TimedWord] in
+            var replacementEnd = 0.0
+            let merged = words.flatMap { marker -> [TimedWord] in
                 guard let candidates = owned[marker.id] else { return [marker] }
+                let anchor = max(marker.start, replacementEnd)
                 var accepted: [TimedWord] = []
-                var lastEnd = marker.start
+                var lastEnd = anchor
                 var suffix = 2
                 for var word in candidates.sorted(by: { $0.start < $1.start }) {
+                    word.start = max(word.start, anchor)
                     guard word.start >= lastEnd, word.start < word.end else { continue }
                     lastEnd = word.end
                     if accepted.isEmpty { word.id = marker.id } else {
@@ -121,11 +124,13 @@ public struct TranscriptionSpot: Equatable, Sendable {
                     accepted.append(word)
                 }
                 guard !accepted.isEmpty else { return [marker] }
-                accepted[0].start = marker.start
+                accepted[0].start = anchor
                 accepted[accepted.count - 1].end = marker.end
+                replacementEnd = marker.end
                 endIds[prefix + marker.id] = prefix + accepted[accepted.count - 1].id
                 return accepted
             }
+            return merged.sorted { $0.start < $1.start }
         }
 
         func remapEdits(_ state: EditState) -> EditState {

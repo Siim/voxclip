@@ -1,0 +1,38 @@
+{
+  "schema": "voxclip-editing-fixture/1",
+  "id": "speech-quality/retranscribe-interleaved-overlapping-markers",
+  "kind": "retranscribe-spots",
+  "origin": "voxclip",
+  "source": "doc/spec/editing.md",
+  "description": "Overlapping markers recover interleaved words in saveable order and preserve the pause after them.",
+  "input": {
+    "words": [
+      {"id": "before", "text": "Orchards", "start": 0.4, "end": 0.8},
+      {"id": "spot", "text": "…", "kind": "unlabeledSpeech", "start": 1, "end": 3},
+      {"id": "second", "text": "…", "kind": "unlabeledSpeech", "start": 2, "end": 4},
+      {"id": "after", "text": "spring.", "start": 5.2, "end": 5.5}
+    ],
+    "candidate": {
+      "words": [{"text": "bloom", "start": 1.4, "end": 1.6}, {"text": "in", "start": 2.4, "end": 2.55}, {"text": "late", "start": 3.02, "end": 3.13}]
+    },
+    "secondCandidate": {"words": [{"text": "in", "start": 2.4, "end": 2.55}, {"text": "April", "start": 3.4, "end": 3.6}]},
+    "cut": false,
+    "boundary": true,
+    "cutPause": true,
+    "pauseMarker": "second",
+    "validateSave": true
+  },
+  "expected": {
+    "text": ["Orchards", "bloom", "in", "late", "April", "spring."],
+    "unclear": false,
+    "cutText": ["spring."],
+    "unchangedWords": true,
+    "unchangedCorrection": true,
+    "unchangedClipTimes": true,
+    "uniqueIds": true,
+    "pauseId": "pause-after-second-spot-2",
+    "pauseIndex": 4,
+    "keptPause": "pause-after-second-spot-2",
+    "clipPause": "pause-after-second-spot-2"
+  }
+}

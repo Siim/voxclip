@@ -124,19 +124,27 @@ struct FixtureValue {
             #expect(TranscriptSpeechQuality.isThin(words(input["words"])) == expected["thin"].bool)
         case "retranscribe-spots":
             let original = words(input["words"])
-            var before = try EditState(transcript: transcript(original, duration: 5), edits: ProjectEdits())
+            var before = try EditState(transcript: transcript(original, duration: 6), edits: ProjectEdits())
             before.corrections = ["before": "Orchard"]
             before.cutWordIds = input["cut"].bool ? ["spot", "after"] : ["after"]
             before.clips = [ClipRange(id: "clip", startWordId: "before", endWordId: input["boundary"].bool ? "spot" : "before")]
             if input["cutPause"].bool {
-                before.cutPauseIds = ["pause-after-spot"]
-                before.clips[0].pacingPauseCuts = ["pause-after-spot": true]
-                before.keptPauseIds = ["pause-after-spot"]
+                let marker = input["pauseMarker"].string
+                let pause = "pause-after-\(marker.isEmpty ? "spot" : marker)"
+                before.cutPauseIds = [pause]
+                before.clips[0].pacingPauseCuts = [pause: true]
+                before.keptPauseIds = [pause]
             }
             var candidates = ["spot": words(input["candidate"]["words"])]
             if !input["secondCandidate"]["words"].array.isEmpty { candidates["second"] = words(input["secondCandidate"]["words"]) }
             let after = EditReducer.reduce(before, command: .mergeTranscribedSpots(candidates))
             let merged = after.transcript.words
+            if input["validateSave"].bool {
+                var project = try JSONProjectStore.decode(FixtureLoader.data("fixtures/projects/interview-take.voxclip"))
+                project.transcript = after.transcript
+                project.edits = after.projectEdits
+                _ = try JSONProjectStore.encode(project)
+            }
             func bounds(_ state: EditState) throws -> TimeRange? {
                 guard let part = state.clips.first?.playPartIndices(in: state.transcript.words)?.first else { return nil }
                 return try clipTimes(state.transcript.words, startIndex: part.lowerBound, endIndex: part.upperBound)

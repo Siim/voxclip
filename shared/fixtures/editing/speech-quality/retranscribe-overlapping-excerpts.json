@@ -4,7 +4,7 @@
   "kind": "retranscribe-spots",
   "origin": "voxclip",
   "source": "doc/spec/editing.md",
-  "description": "Overlapping excerpts share recovered words by midpoint without duplicates or padding.",
+  "description": "Assign a recovered word to one marker even when padded excerpts overlap.",
   "input": {
     "words": [
       {"id": "before", "text": "Orchards", "start": 0.4, "end": 0.8},
@@ -12,11 +12,13 @@
       {"id": "second", "text": "…", "kind": "unlabeledSpeech", "start": 2.2, "end": 3.3},
       {"id": "after", "text": "spring.", "start": 3.5, "end": 4}
     ],
-    "candidate": {"words": [
-      {"text": "padding", "start": 0.85, "end": 0.95},
-      {"text": "bloom", "start": 2.25, "end": 2.35},
-      {"text": "in", "start": 2.42, "end": 2.5}
-    ]},
+    "candidate": {
+      "words": [
+        {"text": "padding", "start": 0.85, "end": 0.95},
+        {"text": "bloom", "start": 2.25, "end": 2.35},
+        {"text": "in", "start": 2.42, "end": 2.5}
+      ]
+    },
     "secondCandidate": {"words": [{"text": "bloom", "start": 2.25, "end": 2.35}]},
     "cut": false,
     "boundary": true
