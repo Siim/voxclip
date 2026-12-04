@@ -707,8 +707,8 @@ public sealed class ClaudeModeTests
     {
         var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");
         var find = File.ReadAllText(Path.Combine(app, "Controls", "FindClipsJob.cs"));
-        Assert.Contains("var selectedPreset = storyCount is null && !defaultRequest ? (ClipPreset)Math.Max(0, preset.SelectedIndex) : ClipPreset.Best;", find);
-        Assert.Contains("var instruction = storyCount is null && !defaultRequest ? instructions.Text : \"\";", find);
+        Assert.Contains("var selectedPreset = storyCount is null ? (ClipPreset)Math.Max(0, preset.SelectedIndex) : ClipPreset.Best;", find);
+        Assert.Contains("var instruction = storyCount is null ? instructions.Text : \"\";", find);
     }
 
     [Theory]
@@ -762,7 +762,7 @@ public sealed class ClaudeModeTests
         }
 
         Assert.Contains("find.Click += (_, _) => _ = Start();", find);
-        Assert.Contains("if (!defaultRequest && preset.SelectedIndex == (int)ClipPreset.Custom && string.IsNullOrWhiteSpace(instructions.Text))", find);
+        Assert.Contains("if (preset.SelectedIndex == (int)ClipPreset.Custom && string.IsNullOrWhiteSpace(instructions.Text))", find);
         Assert.Contains("Problem(\"Describe the clips you want.\");", find);
         await Find(useStory: false);
         Assert.Equal("Describe the clips you want.", problem);

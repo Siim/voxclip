@@ -2780,6 +2780,7 @@ On Mac, **⌥⌘0** chooses All Recordings in the transcript and **⌥⌘1–6**
 | Select all / copy text | ⌘A / ⌘C | Ctrl+A / Ctrl+C | Copy takes the selection's transcript text |
 | Cut fillers | ⌥⌘U | Ctrl+Shift+U | |
 | Tighten pauses | ⌥⌘P | Ctrl+Shift+P | |
+| Tighten Scope | ⇧⌘T | Ctrl+Shift+T | Cuts fillers and tightens pauses in one undo step. |
 | Restore all cuts | ⌥⌘R | Ctrl+Shift+R | Keeps corrections |
 | Show / hide cuts | ⌥⌘C | Ctrl+Shift+H | macOS: View › Show Cuts, the tab row's toggle, or the timeline's Edited / Source (one switch for both views); Windows: Show/Hide Cut Words |
 | Find / next / previous | ⌘F / ⌘G / ⇧⌘G | Ctrl+F / F3 / Shift+F3 | "Cut all N" in the find bar |

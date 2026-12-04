@@ -369,7 +369,7 @@ public sealed class ViewModelTests
     {
         // Design §11.1: these act from the sidebar pane while an editor is attached; single-letter keys and text shortcuts
         // (Ctrl+A, Ctrl+C, Ctrl+F) stay with the editor.
-        Assert.Equal(["Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+R", "Ctrl+E", "Ctrl+Shift+K", "Ctrl+Shift+I", "Ctrl+Shift+U", "Ctrl+Shift+P", "Ctrl+Shift+R", "F1",
+        Assert.Equal(["Ctrl+Z", "Ctrl+Y", "Ctrl+Shift+Z", "Ctrl+R", "Ctrl+E", "Ctrl+Shift+K", "Ctrl+Shift+I", "Ctrl+Shift+U", "Ctrl+Shift+P", "Ctrl+Shift+R", "Ctrl+Shift+T", "F1",
             "Ctrl+L", "Ctrl+Shift+M", "Ctrl+Shift+C", "Alt+J", "Alt+K"], ShortcutPolicy.PaneGestures);
         // EditorPage files each accelerator under VirtualKey.ToString() and its modifiers; MainWindow parses the same strings.
         Assert.Equal("Ctrl+Shift+Z", ShortcutPolicy.Gesture("Z", true, true));
