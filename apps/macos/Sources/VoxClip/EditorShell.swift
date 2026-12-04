@@ -842,7 +842,7 @@ struct EditorShellState: Equatable {
 /// hosts every editor state under the clip-bar row (`TranscriptColumn`). Below 904 the
 /// right column's viewer and panel show over the editor on request: the same host, lent
 /// to the overlay, so there is only ever one.
-@MainActor final class EditorWorkController: ShellSplitController, NSPopoverDelegate {
+@MainActor final class EditorWorkController: ShellSplitController {
     let model: EditorModel
     let shell: WorkspaceShell
     /// The editor column beside the right column.
@@ -883,7 +883,6 @@ struct EditorShellState: Equatable {
     private var rightShown = true
     private var timelineShown = true
     private var observations: [ShellObservation] = []
-    private(set) var findClipsPopover: NSPopover?
     private lazy var commandLauncher = CommandPaletteLauncher(shell: shell)
     private var explorerToggle: NSView?
     private var sized = false
@@ -993,7 +992,6 @@ struct EditorShellState: Equatable {
         observations.append(ShellObservation { [weak self] in self?.renderExport() })
         observations.append(ShellObservation { [weak self] in self?.renderChatToolbar() })
         observations.append(ShellObservation { [weak self] in self?.renderViewerControls() })
-        observations.append(ShellObservation { [weak self] in self?.renderFindClips() })
         observations.append(ShellObservation { [weak self] in self?.followSizes() })
         observations.append(ShellObservation { [weak self] in self?.showCuts.render() })
         observations.append(ShellObservation { [weak self] in self?.renderSurroundingContext() })
@@ -1005,7 +1003,6 @@ struct EditorShellState: Equatable {
         observations = []
         tabBar.tearDown()
         clipBar.tearDown()
-        findClipsPopover?.close()
         showRightOverlay(false, refocus: false)
     }
 
@@ -1113,28 +1110,6 @@ struct EditorShellState: Equatable {
     @objc private func toggleTimeline() { shell.toggleTimeline() }
     @objc private func toggleRight() { shell.toggleViewerPane() }
     @objc private func toggleChat() { shell.toggleChat(for: model) }
-
-    /// The Find Clips popover from the menus, ⇧⌘K and Hook with no AI chosen opens at
-    /// the clip bar's Hook (impl-plan item 17).
-    private func renderFindClips() {
-        let wanted = model.showFindClips && model.findClipsAnchor == .clipBar
-        let anchor = clipBar.findClipsAnchorView
-        if wanted, findClipsPopover?.isShown != true, anchor.window != nil {
-            let popover = NSPopover()
-            popover.behavior = .transient
-            popover.contentViewController = ShellHost.controller(FindClipsPopover(model: model), app: shell.app, sizing: [.preferredContentSize])
-            popover.delegate = self
-            findClipsPopover = popover
-            clipBar.layoutSubtreeIfNeeded()
-            popover.show(relativeTo: anchor.bounds, of: anchor, preferredEdge: .maxY)
-        } else if !wanted, let popover = findClipsPopover, popover.isShown {
-            popover.close()
-        }
-    }
-    func popoverDidClose(_ notification: Notification) {
-        findClipsPopover = nil
-        if model.showFindClips && model.findClipsAnchor == .clipBar { model.showFindClips = false }
-    }
 
     // MARK: Sizes
 

@@ -356,9 +356,6 @@ extension EditorModel {
         .accessibilityLabel("Clips")
         .modifier(EditorPaneFocus(model: editor, pane: .clipStrip))
         .onChange(of: focusedClip) { _, id in if id != nil { editor.focusedPane = .clipStrip } }
-        .onChange(of: editor.showFindClips) { _, shows in
-            if shows, editor.findClipsAnchor == .sidebar { showsActions = true }
-        }
     }
 
     private func card(_ clip: ClipRange) -> some View {
@@ -814,7 +811,7 @@ private struct ExplorerVoiceGlyph: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(EditorModel.noClipsMatched).font(.system(size: 13)).fixedSize(horizontal: false, vertical: true)
-            Button { editor.requestFindClips(from: .sidebar) } label: { Text("Find Clips…").modifier(SidebarActionTarget()) }.controlSize(.small)
+            Button { editor.requestFindClips() } label: { Text("Find Clips…").modifier(SidebarActionTarget()) }.controlSize(.small)
         }
         .padding(.vertical, 4)
     }
@@ -828,10 +825,7 @@ private struct ExplorerVoiceGlyph: View {
         VStack(alignment: .leading, spacing: 0) {
             let untranscribed = SidebarStyle.untranscribedReason(editor)
             SidebarAction(title: "New Clip from Selection", symbol: "plus", hint: "⌥⌘K", enabled: !editor.selectedIDs.isEmpty, reason: untranscribed) { editor.makeClip() }
-            SidebarAction(title: "Find Clips with AI", symbol: "sparkles", hint: "⇧⌘K", enabled: !editor.words.isEmpty && !editor.finding, reason: untranscribed) { editor.requestFindClips(from: .sidebar) }
-                .popover(isPresented: Binding(get: { editor.showFindClips && editor.findClipsAnchor == .sidebar }, set: { if !$0 { editor.showFindClips = false } }), arrowEdge: .trailing) {
-                    FindClipsPopover(model: editor)
-                }
+            SidebarAction(title: "Find Clips with AI", symbol: "sparkles", hint: "⇧⌘K", enabled: !editor.words.isEmpty && !editor.finding, reason: untranscribed) { editor.requestFindClips() }
             if editor.showAISetup {
                 SidebarCallout {
                     Text("Choose how VoxClip finds clips: your API key, a model on this computer, or an installed CLI.")

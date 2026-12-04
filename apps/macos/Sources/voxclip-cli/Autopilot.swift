@@ -20,7 +20,7 @@ struct Autopilot: AsyncParsableCommand {
     @Option(help: "Connector ID.") var connector: String
     @Option(help: "LLM model ID.") var model: String?
     @Option(help: "How many top clips to make (1–12).") var count = 3
-    @Option(help: "Find Clips preset: best, hooks, topics or quotes.") var preset = "best"
+    @Option(help: "Shape planner note: hooks, topics or quotes; best (default) adds no note.") var preset = "best"
     @Option(help: "Fixture words JSON instead of transcription.") var transcript: String?
     @Option(help: "whisper, apple or elevenlabs.") var engine: String?
     @Option(name: .customLong("transcription-model"), help: "Transcription catalog model ID.") var transcriptionModel: String?
@@ -150,24 +150,29 @@ extension CLIWorkflow {
         defer { if let frames { Task { await frames.cancel() } } }
         let logger = RedactingLogger(homeDirectory: FileManager.default.homeDirectoryForCurrentUser.path)
         let runner = LLMRunner(keys: LLMEnvironmentKeyProvider(catalog: catalog), catalog: catalog, log: logger)
-        let prompt = try ClipPromptDocument(data: Data(contentsOf: shared.root.appendingPathComponent("prompts/clip-finder.json")))
-        guard let chosen = prompt.presets.first(where: { $0.id == preset }) else { throw ValidationError("Unknown clip preset") }
+        var request = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .series(nil))
+        if preset != .best {
+            let prompt = try ClipPromptDocument(data: Data(contentsOf: shared.root.appendingPathComponent("prompts/clip-finder.json")))
+            guard let note = prompt.autopilotNote(for: preset) else { throw ValidationError("Unknown clip preset") }
+            request.note = note
+        }
         report.line("Finding clips…")
         let findStart = clock.elapsed
-        let found = try await ClipFinder(runner: runner, shared: shared).find(ClipFinderRequest(transcript: transcript, corrections: project.edits.corrections,
-            cutWordIds: Set(project.edits.cutWordIds), preset: chosen, snap: true), connector: connector, model: model)
-        clock.record(.find, since: findStart)
-        // Best first by Find Clips' score; equal scores keep transcript order, as the app's Suggested list does.
-        let ranked = found.clips.enumerated().sorted { $0.element.score == $1.element.score ? $0.offset < $1.offset : $0.element.score > $1.element.score }
-            .prefix(count).compactMap { _, clip -> (span: ClosedRange<Int>, moment: ClipAutopilotMoment)? in
-                guard let lower = transcript.words.firstIndex(where: { $0.id == clip.startWordId }),
-                      let upper = transcript.words.firstIndex(where: { $0.id == clip.endWordId }), lower <= upper else { return nil }
-                return (lower...upper, ClipAutopilotMoment.found(lower...upper, title: clip.title, reason: clip.reason, score: clip.score))
-            }
-        guard !ranked.isEmpty else { return ([], found.clips.count, found.model, project) }
-        report.line("Found \(found.clips.count) clips. Planning the top \(ranked.count)…")
-        let request = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: .clips(ranked.map(\.span)), moments: ranked.map(\.moment))
         let service = ClipAutopilotService(runner: runner, shared: shared)
+        let found: (moments: [ClipAutopilotMoment], model: String)
+        do {
+            let (selection, _) = try await service.pickMoments(request, connector: connector, model: model)
+            found = (selection.series.moments, selection.model)
+        } catch ClipAutopilotRequestBuilder.StorySelectionError.transcriptTooLong {
+            report.line("Long take: finding clips in parts")
+            found = try await findInWindows(request, finder: ClipFinder(runner: runner, shared: shared), connector: connector, model: model)
+        }
+        clock.record(.find, since: findStart)
+        let foundCount = found.moments.count
+        let ranked = Array(found.moments.sorted { $0.score > $1.score }.prefix(count))
+        guard !ranked.isEmpty else { return ([], foundCount, found.model, project) }
+        report.line("Found \(foundCount) clips. Planning the top \(ranked.count)…")
+        request.moments = ranked
         let fonts = try ClipAutopilotFonts.load(shared: shared)
         let looks = try ClipLookLibrary.load(shared: shared)
         let (ready, plans) = AsyncStream.makeStream(of: (Int, ClipAutopilotPlan).self)
@@ -258,7 +263,32 @@ extension CLIWorkflow {
                 clips[index] = .object(fields)
             }
         }
-        return (clips.keys.sorted().compactMap { clips[$0] }, found.clips.count, outcome.model, project)
+        return (clips.keys.sorted().compactMap { clips[$0] }, foundCount, outcome.model, project)
+    }
+
+    private static func findInWindows(_ request: ClipAutopilotRequest, finder: ClipFinder, connector: any LLMConnector, model: String) async throws
+        -> (moments: [ClipAutopilotMoment], model: String) {
+        let presetID: ClipPresetID = request.note == nil ? .best : .custom
+        guard let preset = try await finder.presets().first(where: { $0.id == presetID }) else { throw ValidationError("Unknown clip preset") }
+        let transcript = request.transcript
+        let found = try await finder.find(ClipFinderRequest(transcript: transcript, corrections: request.edits.corrections,
+            cutWordIds: Set(request.edits.cutWordIds), preset: preset, instruction: request.note), connector: connector, model: model)
+        let indices = Dictionary(transcript.words.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        let moments = found.clips.compactMap { clip -> ClipAutopilotMoment? in
+            guard let start = indices[clip.startWordId], let end = indices[clip.endWordId], start <= end else { return nil }
+            var moment = ClipAutopilotMoment.found(start...end, title: clip.title, reason: clip.reason, score: clip.score)
+            if let parts = clip.parts {
+                let ordered = parts.compactMap { part -> ClipProposal.Part? in
+                    guard let first = indices[part.startWordId], let last = indices[part.endWordId], first <= last else { return nil }
+                    return .init(startWord: first, endWord: last)
+                }
+                guard ordered.count == parts.count else { return nil }
+                moment.orderedParts = ordered
+            }
+            moment.missingFromTake = clip.notInTake
+            return moment
+        }
+        return (moments, found.model)
     }
 
     /// Each clip's frames as its request is sent: from the pass (waiting for it while it runs), the opening scan started

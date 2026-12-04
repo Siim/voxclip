@@ -12,6 +12,10 @@ public struct ClipPromptDocument: Sendable, Equatable {
         presets = try JSONDecoder().decode([ClipPreset].self, from: value[ai: "presets"].aiEncoded())
     }
 
+    public func autopilotNote(for id: ClipPresetID) -> String? {
+        document[ai: "autopilotNotes"][ai: id.rawValue].aiString ?? presets.first { $0.id == id }?.instruction
+    }
+
     func schema(for preset: ClipPresetID) -> JSONValue {
         let output = document[ai: "output"]
         let schema = output[ai: "schema"]

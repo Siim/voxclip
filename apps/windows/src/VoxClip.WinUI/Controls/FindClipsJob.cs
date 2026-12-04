@@ -25,8 +25,8 @@ internal sealed class FindClipsJob
     private long presentationRevision;
     private readonly TextBlock connector = Ui.Text("");
     private readonly HyperlinkButton change = new() { Content = "Change…", Padding = new(6, 0, 6, 0), Height = 32 };
-    private readonly ComboBox preset = Ui.Choice("Preset", ["Best moments", "Hooks", "One per topic", "Quotes", "Custom", "Best versions"]);
-    private readonly TextBox instructions = new() { Header = "Anything specific? (optional)", MaxLength = 500, TextWrapping = TextWrapping.Wrap };
+    private bool compareVersions;
+    private readonly TextBox instructions = new() { Header = "Anything specific? (optional)", TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock footnote = Ui.Text("", "HelperText");
     private readonly TextBlock problem = Ui.Text("", "HelperText");
     private readonly Button find = new() { Content = "Find clips", HorizontalAlignment = HorizontalAlignment.Right };
@@ -54,12 +54,15 @@ internal sealed class FindClipsJob
         AutomationProperties.SetName(change, "Change connector");
         AutomationProperties.SetName(busy, "AI request in progress");
         change.Click += (_, _) => { host?.RequestClose(); App.OpenSettings("Providers & Keys"); };
-        preset.SelectionChanged += (_, _) =>
+        instructions.TextChanged += (_, _) =>
         {
-            instructions.Header = preset.SelectedIndex == 4 ? "Describe the clips you want" : "Anything specific? (optional)";
+            if (instructions.Text.Length > EditorViewModel.FindClipsNoteLimit)
+            {
+                instructions.Text = EditorViewModel.NormalizeFindClipsNote(instructions.Text);
+                return;
+            }
             InputsChanged();
         };
-        instructions.TextChanged += (_, _) => InputsChanged();
         instructions.KeyDown += (_, args) =>
         {
             if (host?.OwnsComposition == true || args.Handled || args.KeyStatus.WasKeyDown) return;
@@ -70,7 +73,7 @@ internal sealed class FindClipsJob
         problem.Foreground = Ui.ThemeBrush(problem, "VcStatusWarningBrush");
         problem.Visibility = Visibility.Collapsed;
         find.Click += (_, _) => _ = Start();
-        foreach (var child in new UIElement[] { title, line, preset, instructions, footnote, problem, busy, find, confirmation }) body.Children.Add(child);
+        foreach (var child in new UIElement[] { title, line, instructions, footnote, problem, busy, find, confirmation }) body.Children.Add(child);
     }
 
     /// <summary>The connector line while a search runs: "{connector} · reading {m:ss} of transcript"; null otherwise.</summary>
@@ -101,12 +104,9 @@ internal sealed class FindClipsJob
             await StartStory(model.ClipsAutopilot.Count);
             return;
         }
-        if (bestVersions)
-        {
-            if (BestVersionsDisabledReason is not null) return;
-            preset.SelectedIndex = (int)ClipPreset.BestTakes;
-        }
-        else if (hooks) preset.SelectedIndex = (int)ClipPreset.Hooks;
+        if (bestVersions && BestVersionsDisabledReason is not null) return;
+        compareVersions = bestVersions;
+        instructions.Text = hooks ? "Hooks only" : "";
         host?.RequestClose();
         host?.ReleaseBody();
         var presentation = ++presentationRevision;
@@ -155,14 +155,6 @@ internal sealed class FindClipsJob
     private Task Start(bool allowThinTranscript = false)
     {
         if (starting || Running is not null || model.Busy || model.IsLeaving || model.State is null) return Task.CompletedTask;
-        if (model.ClaudeModeOn && model.ClaudeMode.Armed && preset.SelectedIndex <= (int)ClipPreset.Best)
-            return StartStory(model.ClipsAutopilot.Count, allowThinTranscript: allowThinTranscript);
-        if (preset.SelectedIndex == (int)ClipPreset.Custom && string.IsNullOrWhiteSpace(instructions.Text))
-        {
-            Problem("Describe the clips you want.");
-            instructions.Focus(FocusState.Programmatic);
-            return Task.CompletedTask;
-        }
         if (!allowThinTranscript && ShowThinTranscript(() => Start(allowThinTranscript: true))) return Task.CompletedTask;
         FailureKind = null;
         NeedsApproval = false;
@@ -287,7 +279,7 @@ internal sealed class FindClipsJob
             retryStoryPostable = null;
             retryClaudeStory = null;
         }
-        if (storyCount is null && preset.SelectedIndex == (int)ClipPreset.BestTakes && !model.HasSeveralRecordings)
+        if (storyCount is null && compareVersions && !model.HasSeveralRecordings)
         {
             Problem("Add another recording of the same idea to compare versions.");
             return;
@@ -333,8 +325,8 @@ internal sealed class FindClipsJob
         var presentation = presentationRevision;
         var chosenModel = App.Services.Get("llm.model." + chosen.WireId, chosen.DefaultModel);
         var address = App.Services.Get("llm.baseUrl." + chosen.WireId, "");
-        var selectedPreset = storyCount is null ? (ClipPreset)Math.Max(0, preset.SelectedIndex) : ClipPreset.Best;
-        var instruction = storyCount is null ? instructions.Text : "";
+        var selectedPreset = storyCount is null && compareVersions ? ClipPreset.BestTakes : ClipPreset.Best;
+        var instruction = storyCount is null ? EditorViewModel.NormalizeFindClipsNote(instructions.Text) : null;
         LlmConnector? requestConnector = null;
         CliSignIn? requestSignIn = null;
         bool Current() => !retired && !model.IsLeaving && !model.IsReadOnly && ReferenceEquals(captured, model.Project) &&
@@ -373,7 +365,7 @@ internal sealed class FindClipsJob
         Announcement?.Invoke(this, "Finding clips");
         try
         {
-            if (storyCount is { } count)
+            if (selectedPreset != ClipPreset.BestTakes)
             {
                 if (!await authorize(search.Token).WaitAsync(search.Token))
                 {
@@ -386,10 +378,11 @@ internal sealed class FindClipsJob
                 var service = new ClipAutopilotService(new LlmRunner(App.Services.Keys, catalog, new Redactor()), catalog, root);
                 try
                 {
-                    var selection = await service.PickMomentsAsync(model.MakeStoryRequest(state.Transcript), requestConnector!, chosenModel, search.Token);
+                    var selection = await service.PickMomentsAsync(model.MakeStoryRequest(state.Transcript, instruction), requestConnector!, chosenModel, search.Token);
                     search.Token.ThrowIfCancellationRequested();
                     if (!Current()) return;
-                    var picked = model.InstallStoryMoments(selection.Result.Series.Moments.Take(count).ToArray(), chosen.WireId,
+                    var moments = selection.Result.Series.Moments;
+                    var picked = model.InstallStoryMoments(storyCount is { } count ? moments.Take(count).ToArray() : moments, chosen.WireId,
                         selection.Result.Model, selection.InputSha256);
                     NoneFound = picked.Count == 0 ? ClipAnnouncements.NoResults : null;
                     Announcement?.Invoke(this, ClipAnnouncements.Found(picked.Count, NoneFound));

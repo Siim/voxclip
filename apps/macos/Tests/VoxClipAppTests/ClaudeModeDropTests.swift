@@ -66,7 +66,6 @@ import VoxClipMedia
         var copiedPost = ""
         var moves = ["Drop video"]
         editor.pasteboardOverride = { copiedPost = $0 }
-        editor.preset = .quotes
         editor.transcription.readinessOverride = { _ in .ready }
         var engines: [TranscriptEngine] = []
         editor.transcription.runOverrideUsesAudio = true

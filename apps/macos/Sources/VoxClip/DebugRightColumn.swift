@@ -482,6 +482,24 @@ import VoxClipMedia
         visit(host)
         return texts
     }
+    static func waitForFindClipsForm(in host: NSView, visible: Bool = true) async -> Bool {
+        for _ in 0..<40 {
+            host.layoutSubtreeIfNeeded()
+            let shown = markers(in: host)["findClips.form"].map { !$0.isEmpty && host.bounds.intersects($0) } ?? false
+            if shown == visible { return true }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return false
+    }
+
+    static func findClipsFormVisible(for model: EditorModel, in shell: WorkspaceShell) async -> Bool {
+        guard shell.viewerShown else { return false }
+        let size = CGSize(width: 404, height: 525)
+        let host = NSHostingView(rootView: PanelHost(model: model, shell: shell, width: size.width, height: size.height))
+        host.frame = CGRect(origin: .zero, size: size)
+        return await waitForFindClipsForm(in: host)
+    }
+
     static func markers(in host: NSView) -> [String: CGRect] {
         var frames: [String: CGRect] = [:]
         func visit(_ view: NSView) {

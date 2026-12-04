@@ -227,7 +227,7 @@ import VoxClipCore
         }
         switch action {
         case .cutFillers, .tightenPauses, .restoreCuts, .tightenScope: editor.runWorkspaceEdit(action)
-        case .findClips: editor.requestFindClips(from: .clipBar)
+        case .findClips: editor.requestFindClips()
         case .makeItPostable:
             if let clip = editor.renderedActiveClipID { editor.makeItPostable(clip) }
         }

@@ -136,7 +136,7 @@ import VoxClipCore
         check("a click in the clip-bar row reaches the clip bar, which does not move the window (\(clipBarHit.map { String(describing: type(of: $0)) } ?? "nothing"))",
               view("voxclip.shell.clipBar", in: root).map { bar in clipBarHit?.isDescendant(of: bar) == true } == true && clipBarHit?.mouseDownCanMoveWindow == false)
 
-        // Find Clips from ⇧⌘K in the transcript opens its popover at the clip bar. The Clip
+        // Find Clips from ⇧⌘K in the transcript opens in the Stage. The Clip
         // menu's Find Clips… (tag 34) is DebugMenus' check.
         func popoverShown() -> Bool { NSApp.windows.contains { $0.isVisible && String(describing: type(of: $0)).contains("Popover") } }
         let work = view("voxclip.shell.work", in: root)?.nextResponder as? EditorWorkController
@@ -148,11 +148,11 @@ import VoxClipCore
                                                       windowNumber: window.windowNumber, context: nil, characters: "K", charactersIgnoringModifiers: "K", isARepeat: false, keyCode: 40) {
             transcript.keyDown(with: key)
         }
-        for _ in 0..<40 where !popoverShown() { try await Task.sleep(for: .milliseconds(25)) }
-        check("⇧⌘K in the transcript opens Find Clips in its popover at the clip bar", editor.showFindClips && editor.findClipsAnchor == .clipBar && work?.findClipsPopover?.isShown == true && popoverShown())
+        let transcriptFindClips = await DebugRightColumn.waitForFindClipsForm(in: root)
+        check("⇧⌘K in the transcript opens Find Clips inline", transcriptFindClips && shell.viewerShown && !popoverShown())
         editor.showFindClips = false
-        for _ in 0..<40 where work?.findClipsPopover?.isShown == true { try await Task.sleep(for: .milliseconds(25)) }
-        check("closing Find Clips closes the popover", work?.findClipsPopover?.isShown != true)
+        let closedTranscriptForm = await DebugRightColumn.waitForFindClipsForm(in: root, visible: false)
+        check("the inline Find Clips form closes", closedTranscriptForm)
         check("Chat offers the workspace actions", Set(AgentSuggestions.WorkspaceAction.allCases.map(\.rawValue)).isSubset(of: editor.agentChat.chips.map(\.id)))
 
         // The layout toggles: hide and show the right column and the timeline; the right

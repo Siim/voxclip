@@ -10,19 +10,15 @@ import Testing
 private actor PictureStub: LLMConnector {
     nonisolated let id = ConnectorID.ollama
     let images: Bool
-    /// Find Clips' lines that hold the whole transcript.
-    let lines: ClosedRange<Int>
+    let selectedWords: ClosedRange<Int>
     private(set) var planImages = 0
-    init(images: Bool, lines: ClosedRange<Int>) { self.images = images; self.lines = lines }
+    init(images: Bool, selectedWords: ClosedRange<Int>) { self.images = images; self.selectedWords = selectedWords }
     func status() -> ConnectorStatus { .ready }
     func supportsImages() -> Bool { images }
     func models(refresh: Bool) -> [LLMModel] { [.init(id: "fixture", name: "Fixture", contextTokens: 200_000, source: .curated)] }
     func contextTokens(model: String) -> Int? { 200_000 }
     func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
-        if request.feature == .clipFinder {
-            let clips: [[String: Any]] = [["title": "Ship day", "reason": "A clear line.", "score": 8, "parts": [["start_line": lines.lowerBound, "end_line": lines.upperBound]], "not_in_take": ""]]
-            return RawCompletion(text: String(decoding: try JSONSerialization.data(withJSONObject: ["clips": clips]), as: UTF8.self), model: model, stop: .complete)
-        }
+        if request.schemaName == "clip_autopilot_moments" { return try cliSingleStretchSelection(selectedWords, model: model) }
         guard let span = request.instruction.firstMatch(of: #/Plan the clip from word (\d+) to word (\d+)/#), let start = Int(span.1), let end = Int(span.2) else {
             throw LLMError.invalidOutput(reason: "not a Claude mode clip plan")
         }
@@ -74,15 +70,16 @@ private struct GreyFrameReader: FrameReading {
     }
 }
 
-/// "We ship the clipper today, and it shows you." over 0.8–4.6 s of speech-bursts.mov (6 s, 16:9), after 0.8 s of silence.
-private func pictureProject(source: URL) async throws -> Project {
-    let texts = ["We", "ship", "the", "clipper", "today,", "and", "it", "shows", "you."]
+func cliLongSpeechProject(source: URL) async throws -> Project {
+    let texts = ["We", "ship", "the", "clipper", "today,", "and", "it", "shows", "you.",
+                 "These", "previews", "make", "every", "edit", "easier", "to", "check", "later", "on", "the", "timeline."]
     let words = texts.enumerated().map { index, text in
         TimedWord(id: "w\(index)", text: text, start: 0.8 + Double(index) * 0.42, end: 1.1 + Double(index) * 0.42)
     }
-    let transcript = Transcript(words: words, durationSeconds: 6, engine: EngineRef(id: .elevenlabs, engineVersion: "synthetic-fixture"),
-                                rawKey: String(repeating: "0", count: 64), createdAt: Date(timeIntervalSince1970: 0))
     let probe = try await AVMediaProbe().probe(source)
+    let transcript = Transcript(words: words, language: "en", durationSeconds: probe.durationSeconds,
+                                engine: EngineRef(id: .elevenlabs, engineVersion: "synthetic-fixture"),
+                                rawKey: String(repeating: "0", count: 64), createdAt: Date(timeIntervalSince1970: 0))
     let attributes = try FileManager.default.attributesOfItem(atPath: source.path)
     return Project(id: UUID().uuidString.lowercased(), createdAt: Date(), modifiedAt: Date(), savedBy: ProjectWriter(version: "9.8.7"),
         media: ProjectMedia(source: MediaReference(absolutePath: source.path,
@@ -104,13 +101,13 @@ extension HeavyMediaTests {
     /// The CLI's own pipeline on the stub connector and analyzer; with `export`, each clip is exported at 9:16 into
     /// `directory` through the export command's path.
     private func pictureRun(images: Bool, face: Bool = true, aspect: AspectRatio = .portrait, export: Bool, directory: URL) async throws -> PictureRun {
-        let source = try await NativeMediaFixtures.shared.file("speech-bursts.mov")
-        let project = try await pictureProject(source: source)
+        let source = try await NativeMediaFixtures.shared.file("speech-bursts-long.mov")
+        let project = try await cliLongSpeechProject(source: source)
         let shared = try SharedResources.locate()
         let catalog = try LLMCatalog(shared: shared)
         let clock = ClaudeModeClock()
         let words = project.transcript?.words ?? []
-        let stub = PictureStub(images: images, lines: ClipRequestBuilder.lineRange(of: 0...(words.count - 1), words: words))
+        let stub = PictureStub(images: images, selectedWords: 0...(words.count - 1))
         let pass = VideoFramePass(analyzer: FrameAnalyzer(vision: ScheduledVision(face: face), decoder: GreyFrames(), cache: nil),
                                   source: source, contentKey: project.media.source.contentKey, words: project.transcript?.words ?? [])
         let made = try await CLIWorkflow.autopilot(project: project, connector: stub, lanes: [], model: "fixture", preset: .quotes, count: 1,
@@ -144,7 +141,9 @@ extension HeavyMediaTests {
         #expect(controls.reframe == .face(x: 0.4, y: 0.5))
         // The blur Claude confirmed, over the screen's span and box.
         let blur = try #require(run.project.clipEffects.first { $0.kind == .blur })
-        #expect(blur.id == ClipPicture.blurEffectID(clipID: clipID, candidate: "B1") && blur.rect == .init(x: 0.62, y: 0.3, width: 0.12, height: 0.4))
+        #expect(blur.id == ClipPicture.blurEffectID(clipID: clipID, candidate: "B1"))
+        let rect = try #require(blur.rect)
+        #expect(zip([rect.x, rect.y, rect.width, rect.height], [0.62, 0.3, 0.12, 0.4]).allSatisfy { abs($0.0 - $0.1) < 1e-9 })
         // The cover: Claude's pick, written beside the export and embedded.
         let coverTime = try #require(controls.coverSeconds)
         let picture = run.clip[ai: "picture"]

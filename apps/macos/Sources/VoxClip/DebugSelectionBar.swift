@@ -52,12 +52,14 @@ import VoxClipCore
         model.document.replaceProject(escapeProject); model.refresh(); coordinator.renderer.rebuild(model: model)
         let clipsBeforeFind = model.project.edits.clips
         if let find = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0, windowNumber: textWindow.windowNumber, context: nil, characters: "K", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40) { text.keyDown(with: find) }
-        results.append(.init(name: "transcript Shift-Command-K opens Find Clips rather than making a clip", passed: model.showFindClips && model.project.edits.clips == clipsBeforeFind))
+        let transcriptFindClips = await DebugRightColumn.findClipsFormVisible(for: model, in: app.shell)
+        results.append(.init(name: "transcript Shift-Command-K opens Find Clips rather than making a clip", passed: transcriptFindClips && model.project.edits.clips == clipsBeforeFind))
         model.showFindClips = false
         let previousConnector = app.string("llm.connector")
         app.set("llm.connector", .string(""))
-        model.requestFindClips(from: .clipBar)
-        results.append(.init(name: "Find Clips opens immediately without a connector and preserves clips", passed: model.showFindClips && !model.showAISetup && model.project.edits.clips == clipsBeforeFind))
+        model.requestFindClips()
+        let inlineWithoutConnector = await DebugRightColumn.findClipsFormVisible(for: model, in: app.shell)
+        results.append(.init(name: "Find Clips opens inline without a connector and preserves clips", passed: inlineWithoutConnector && !model.showAISetup && model.project.edits.clips == clipsBeforeFind))
         model.showFindClips = false
         app.set("llm.connector", .string(previousConnector))
         model.findVisible = true; text.showSelectionBar()

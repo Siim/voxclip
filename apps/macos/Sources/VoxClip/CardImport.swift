@@ -599,7 +599,7 @@ private extension URL {
             editor.cardPlanConnector = CardPlanConnector(app: app, provider: provider, route: route, confirmation: editor.sendConfirmation,
                                                         frames: frames, verb: "Make one clip", budget: budget)
             stage = .making
-            editor.findClips(preset: .bestTakes, instruction: "One clip from the best take of each line.")
+            editor.findClips(compareVersions: true, instruction: "One clip from the best take of each line.")
             await editor.findTask?.value
             if let clip = editor.suggestedClips.first {
                 var final = try await rebasedProposal(editor.project, clip: clip, recordings: recordings)

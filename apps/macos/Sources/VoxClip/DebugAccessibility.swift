@@ -130,7 +130,7 @@ import VoxClipMedia
             try DebugRound4.bitmap(panel, name: "rewrite-partial-native-fields-unsupported-\(name)", width: 360, height: 680, scheme: scheme, directory: directory)
             app.settings.values["llm.connector"] = .string("codex")
             app.settings.values["llm.cloudConsent.codex"] = .bool(false)
-            try DebugRound4.bitmap(FindClipsPopover(model: editor), name: "find-clips-unprobed-component-\(name)", width: 380, height: 330, scheme: scheme, directory: directory)
+            try DebugRound4.bitmap(FindClipsForm(model: editor), name: "find-clips-unprobed-component-\(name)", width: 380, height: 330, scheme: scheme, directory: directory)
             for provider in app.providers.filter({ ["anthropic", "claude-code", "codex"].contains($0.id) }) {
                 for action in [ConnectorConsentAction.findClips, .rewrite] {
                     for method in provider.group == "cli" ? ["plan", "api_key"] : ["api_key"] {
