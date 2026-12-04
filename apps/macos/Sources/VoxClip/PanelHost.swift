@@ -403,18 +403,14 @@ extension WorkspaceShell {
         return Group {
             if shell.layout.usesCompactPanelMenu {
                 rowContent(context) { workspacePanelMenu(jobs) }
-            } else if job != .export, model.clipSpeedBadge != nil {
+            } else {
                 ViewThatFits(in: .horizontal) {
                     rowContent(context) { fullSwitcher(jobs) }
                     rowContent(context) { compactSwitcher(jobs) }
-                    rowContent(context, showScope: false) { compactSwitcher(jobs) }
-                }
-            } else {
-                rowContent(context) {
-                    ViewThatFits(in: .horizontal) {
-                        fullSwitcher(jobs)
-                        compactSwitcher(jobs)
+                    if job != .export, model.clipSpeedBadge != nil {
+                        rowContent(context, showScope: false) { compactSwitcher(jobs) }
                     }
+                    rowContent(context) { workspacePanelMenu(jobs) }
                 }
             }
         }
@@ -470,6 +466,8 @@ extension WorkspaceShell {
         }
         .menuStyle(.borderlessButton).fixedSize()
         .accessibilityValue(job.title)
+        .accessibilityIdentifier("voxclip.panel.menu")
+        .columnLayoutEvidence("panel.menu")
     }
 
     private func fullSwitcher(_ jobs: [PanelJob]) -> some View {

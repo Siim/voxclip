@@ -505,6 +505,8 @@ The column background is the page (`bg.surface` on Windows). On macOS it is the 
 | Below 1200 pt, including 960 pt | Projects becomes a 56 pt rail with recent shortcuts and a button to open the full sidebar. Stage tabs fold under Panels. The viewer stays visible at 960 pt and Chat still has at least 420 pt. |
 | Below 904 pt in Split View | The viewer can collapse; Show Viewer opens it as an overlay. |
 
+If the Stage is resized too narrow for inline tabs, the header uses the same Panels menu. The active tab and the other available jobs stay reachable without pushing the viewer or panel body out of the column.
+
 ---
 
 ## 4. The transcript editor (primary surface)

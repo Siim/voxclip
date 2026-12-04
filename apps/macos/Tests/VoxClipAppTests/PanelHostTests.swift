@@ -538,10 +538,10 @@ import Testing
             #expect(context.width >= 45 && context.maxX <= music.minX && picture.maxX <= 300)
         }
         let narrow = markers(PanelHeader(model: editor, shell: shell, job: .captions).frame(width: 300), size: CGSize(width: 300, height: 30))
-        let narrowChat = try #require(narrow["panel.job.transcript"])
+        let narrowMenu = try #require(narrow["panel.menu"])
         let narrowTitle = try #require(narrow["panel.title"])
-        #expect(narrowTitle.minX >= 0 && narrowTitle.maxX <= narrowChat.minX)
-        #expect(narrow.filter { $0.key.hasPrefix("panel.job.") || $0.key == "panel.more" }.values.allSatisfy { $0.maxX <= 300 })
+        #expect(narrowTitle.minX >= 0 && narrowTitle.maxX <= narrowMenu.minX && narrowMenu.maxX <= 300)
+        #expect(narrow.keys.allSatisfy { !$0.hasPrefix("panel.job.") })
         let found = markers(PanelHeader(model: editor, shell: shell, job: .captions).frame(width: 404), size: CGSize(width: 404, height: 30))
         #expect(found["panel.header"]?.size == CGSize(width: 404, height: 30))
         #expect(found["panel.job.captions"]?.size == CGSize(width: 26, height: 22))
@@ -571,10 +571,11 @@ import Testing
         let rewrite = markers(PanelHeader(model: editor, shell: shell, job: .rewrite), size: CGSize(width: 300, height: 30))
         let rewriteHeader = try #require(rewrite["panel.header"])
         #expect(abs(rewriteHeader.width - 300) <= 0.5)
-        for item in ["title", "job.transcript", "job.captions", "job.music", "job.picture", "job.rewrite", "more"] {
+        for item in ["title", "menu"] {
             let frame = try #require(rewrite["panel.\(item)"])
             #expect(frame.width > 0 && frame.minX >= 0 && frame.maxX <= 300)
         }
+        #expect(rewrite.keys.allSatisfy { !$0.hasPrefix("panel.job.") })
         shell.selection = .clip("five-2")
         await settle(host) { shown() == ["Transcript", "Clip 2"] }
         #expect(shown() == ["Transcript", "Clip 2"])
