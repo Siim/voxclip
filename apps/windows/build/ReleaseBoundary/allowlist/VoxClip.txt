@@ -73,6 +73,7 @@ member VoxClip.App.Controls.AgentChatView :: method private AnswerApproval(bool)
 member VoxClip.App.Controls.AgentChatView :: method private ChooseMode(VoxClip.Core.Domain.Editing.AgentMode)
 member VoxClip.App.Controls.AgentChatView :: method private ComposerKeyDown(object,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs)
 member VoxClip.App.Controls.AgentChatView :: method private ContainsElement(Microsoft.UI.Xaml.DependencyObject,Microsoft.UI.Xaml.DependencyObject)
+member VoxClip.App.Controls.AgentChatView :: method private CreateChip(VoxClip.Core.Domain.Editing.AgentSuggestions+Chip)
 member VoxClip.App.Controls.AgentChatView :: method private DetailLine(string,bool)
 member VoxClip.App.Controls.AgentChatView :: method private Fold(string,string,System.Collections.Generic.HashSet`1<string>,System.Func`1<Microsoft.UI.Xaml.UIElement>)
 member VoxClip.App.Controls.AgentChatView :: method private InitializeComposer(System.Func`1<System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,System.Func`1<System.Threading.Tasks.Task>>>>,System.Action`1<VoxClip.Core.Domain.Editing.AgentMode>,System.Func`2<VoxClip.Core.Services.LLM.ConnectorId,System.Threading.Tasks.Task>)
@@ -97,6 +98,7 @@ member VoxClip.App.Controls.AgentChatView :: method private ThreadItemChanged(Mi
 member VoxClip.App.Controls.AgentChatView :: method private ToggleModeOptions()
 member VoxClip.App.Controls.AgentChatView :: method private TurnBody(VoxClip.App.ViewModels.AgentChatTurnRow)
 member VoxClip.App.Controls.AgentChatView :: method private TurnCard(VoxClip.App.ViewModels.AgentChatTurnRow)
+member VoxClip.App.Controls.AgentChatView :: method private UpdateChip(Microsoft.UI.Xaml.Controls.StackPanel,VoxClip.Core.Domain.Editing.AgentSuggestions+Chip)
 member VoxClip.App.Controls.AgentChatView :: method private UpdateMentions()
 member VoxClip.App.Controls.AgentChatView+Starter :: method private .ctor(VoxClip.App.Controls.AgentChatView+Starter)
 member VoxClip.App.Controls.AgentChatView+Starter :: method private PrintMembers(System.Text.StringBuilder)
@@ -273,6 +275,7 @@ member VoxClip.App.Controls.CaptionsPanel+Tile :: method public get_Selected()
 member VoxClip.App.Controls.CaptionsPanel+Tile :: method public remove_PropertyChanged(System.ComponentModel.PropertyChangedEventHandler)
 member VoxClip.App.Controls.CaptionsPanel+Tile :: method public set_Bitmap(Microsoft.UI.Xaml.Media.ImageSource)
 member VoxClip.App.Controls.CaptionsPanel+Tile :: method public set_Selected(Microsoft.UI.Xaml.Visibility)
+member VoxClip.App.Controls.ChatChipStrip :: method internal Reconcile`1(System.Collections.Generic.IList`1<!!0>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Editing.AgentSuggestions+Chip>,System.Func`2<!!0,string>,System.Func`2<VoxClip.Core.Domain.Editing.AgentSuggestions+Chip,!!0>,System.Action`2<!!0,VoxClip.Core.Domain.Editing.AgentSuggestions+Chip>,!!0)
 member VoxClip.App.Controls.ClaudeModeCard :: method internal .ctor()
 member VoxClip.App.Controls.ClaudeModeCard :: method internal Show(VoxClip.App.ViewModels.EditorViewModel)
 member VoxClip.App.Controls.ClaudeModeCard :: method internal Shows(VoxClip.App.ViewModels.EditorViewModel)
@@ -536,7 +539,6 @@ member VoxClip.App.Controls.FindClipsJob :: field private preset
 member VoxClip.App.Controls.FindClipsJob :: field private problem
 member VoxClip.App.Controls.FindClipsJob :: field private retired
 member VoxClip.App.Controls.FindClipsJob :: field private retryClaudeStory
-member VoxClip.App.Controls.FindClipsJob :: field private retryDefaultRequest
 member VoxClip.App.Controls.FindClipsJob :: field private retryStoryPostable
 member VoxClip.App.Controls.FindClipsJob :: field private search
 member VoxClip.App.Controls.FindClipsJob :: field private starting
@@ -549,7 +551,6 @@ member VoxClip.App.Controls.FindClipsJob :: method internal FindIfFreeAsync()
 member VoxClip.App.Controls.FindClipsJob :: method internal MakeStoryPostable(int,Microsoft.UI.Xaml.FrameworkElement)
 member VoxClip.App.Controls.FindClipsJob :: method internal RetryAsync()
 member VoxClip.App.Controls.FindClipsJob :: method internal ShowAsync(Microsoft.UI.Xaml.FrameworkElement,bool,bool,bool)
-member VoxClip.App.Controls.FindClipsJob :: method internal StartFromChatAsync(Microsoft.UI.Xaml.FrameworkElement)
 member VoxClip.App.Controls.FindClipsJob :: method internal add_Announcement(System.EventHandler`1<string>)
 member VoxClip.App.Controls.FindClipsJob :: method internal add_CalloutShown(System.EventHandler`1<Microsoft.UI.Xaml.FrameworkElement>)
 member VoxClip.App.Controls.FindClipsJob :: method internal add_Changed(System.EventHandler)
@@ -567,13 +568,13 @@ member VoxClip.App.Controls.FindClipsJob :: method internal remove_CalloutShown(
 member VoxClip.App.Controls.FindClipsJob :: method internal remove_Changed(System.EventHandler)
 member VoxClip.App.Controls.FindClipsJob :: method internal remove_Found(System.EventHandler`1<string>)
 member VoxClip.App.Controls.FindClipsJob :: method internal remove_Started(System.EventHandler`1<System.Threading.Tasks.Task>)
-member VoxClip.App.Controls.FindClipsJob :: method private ApproveSendAsync(VoxClip.App.Services.ProviderEntry,VoxClip.Core.Services.LLM.LlmConnector,object,System.Func`1<bool>,System.Threading.CancellationToken,bool,bool)
+member VoxClip.App.Controls.FindClipsJob :: method private ApproveSendAsync(VoxClip.App.Services.ProviderEntry,VoxClip.Core.Services.LLM.LlmConnector,object,System.Func`1<bool>,System.Threading.CancellationToken,bool)
 member VoxClip.App.Controls.FindClipsJob :: method private BusyChanged(object,System.ComponentModel.PropertyChangedEventArgs)
 member VoxClip.App.Controls.FindClipsJob :: method private ChosenAsync()
 member VoxClip.App.Controls.FindClipsJob :: method private CliHint(VoxClip.App.Services.ProviderEntry,string)
 member VoxClip.App.Controls.FindClipsJob :: method private Fail(System.Exception)
-member VoxClip.App.Controls.FindClipsJob :: method private FindAsync(System.Nullable`1<int>,System.Action`2<System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>>,System.Collections.Generic.IReadOnlyList`1<string>>,bool,bool)
-member VoxClip.App.Controls.FindClipsJob :: method private FindWithAsync(VoxClip.App.Services.ProviderEntry,System.Nullable`1<int>,System.Action`2<System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>>,System.Collections.Generic.IReadOnlyList`1<string>>,bool,bool)
+member VoxClip.App.Controls.FindClipsJob :: method private FindAsync(System.Nullable`1<int>,System.Action`2<System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>>,System.Collections.Generic.IReadOnlyList`1<string>>,bool)
+member VoxClip.App.Controls.FindClipsJob :: method private FindWithAsync(VoxClip.App.Services.ProviderEntry,System.Nullable`1<int>,System.Action`2<System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>>,System.Collections.Generic.IReadOnlyList`1<string>>,bool)
 member VoxClip.App.Controls.FindClipsJob :: method private InputsChanged()
 member VoxClip.App.Controls.FindClipsJob :: method private Problem(string)
 member VoxClip.App.Controls.FindClipsJob :: method private RunStoryPostableAsync(int,Microsoft.UI.Xaml.FrameworkElement,bool)
@@ -581,15 +582,14 @@ member VoxClip.App.Controls.FindClipsJob :: method private SendNeeds(VoxClip.App
 member VoxClip.App.Controls.FindClipsJob :: method private Set(VoxClip.App.ViewModels.SidebarCallout)
 member VoxClip.App.Controls.FindClipsJob :: method private Show(VoxClip.App.ViewModels.SidebarCallout)
 member VoxClip.App.Controls.FindClipsJob :: method private ShowThinTranscript(System.Func`1<System.Threading.Tasks.Task>)
-member VoxClip.App.Controls.FindClipsJob :: method private Start(bool,bool)
-member VoxClip.App.Controls.FindClipsJob :: method private StartStory(int,Microsoft.UI.Xaml.FrameworkElement,bool,bool)
+member VoxClip.App.Controls.FindClipsJob :: method private Start(bool)
+member VoxClip.App.Controls.FindClipsJob :: method private StartStory(int,Microsoft.UI.Xaml.FrameworkElement,bool)
 member VoxClip.App.Controls.FindClipsJob :: method private set_Callout(VoxClip.App.ViewModels.SidebarCallout)
 member VoxClip.App.Controls.FindClipsJob :: method private set_FailureKind(System.Nullable`1<VoxClip.Core.Services.LLM.LlmErrorKind>)
 member VoxClip.App.Controls.FindClipsJob :: method private set_NeedsApproval(bool)
 member VoxClip.App.Controls.FindClipsJob :: method private set_NoneFound(string)
 member VoxClip.App.Controls.FindClipsJob :: method private set_Running(string)
 member VoxClip.App.Controls.FindClipsJob+InlineFindJob :: method internal .ctor(VoxClip.App.ViewModels.EditorViewModel,Microsoft.UI.Xaml.Controls.StackPanel,System.Action)
-member VoxClip.App.Controls.FindClipsJob+InlineFindJob :: method internal Finish()
 member VoxClip.App.Controls.FindClipsJob+InlineFindJob :: method internal ReleaseBody()
 member VoxClip.App.Controls.FlowPanel :: method internal get_Spacing()
 member VoxClip.App.Controls.FlowPanel :: method internal set_Spacing(double)
@@ -2932,7 +2932,6 @@ member VoxClip.App.Pages.EditorPage :: method private StopRecordingAuditionAsync
 member VoxClip.App.Pages.EditorPage :: method private StoredRightWidth()
 member VoxClip.App.Pages.EditorPage :: method private SupportsChat(VoxClip.App.Services.ProviderEntry)
 member VoxClip.App.Pages.EditorPage :: method private SyncChatLayout(bool)
-member VoxClip.App.Pages.EditorPage :: method private TightenClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private TightenScope()
 member VoxClip.App.Pages.EditorPage :: method private TimelineClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.Pages.EditorPage :: method private ToggleChatClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
@@ -10153,6 +10152,7 @@ member VoxClip.App.ViewModels.ShortcutPolicy :: field internal ChatFocusGesture
 member VoxClip.App.ViewModels.ShortcutPolicy :: field internal ChatModeGesture
 member VoxClip.App.ViewModels.ShortcutPolicy :: field internal ChatToggleGesture
 member VoxClip.App.ViewModels.ShortcutPolicy :: field internal RecordingVersionsGesture
+member VoxClip.App.ViewModels.ShortcutPolicy :: field internal TightenScopeGesture
 member VoxClip.App.ViewModels.ShortcutPolicy :: method internal ChatFromAnywhere(string)
 member VoxClip.App.ViewModels.ShortcutPolicy :: method internal OpensRecordingVersions(string,bool,bool,bool,bool,bool)
 member VoxClip.App.ViewModels.ShortcutPolicy :: method internal ProposalGesture(string)
@@ -12185,6 +12185,7 @@ type VoxClip.App.Controls.CaptionPositionOverlay
 type VoxClip.App.Controls.CaptionsPanel
 type VoxClip.App.Controls.CaptionsPanel+Group
 type VoxClip.App.Controls.CaptionsPanel+Tile
+type VoxClip.App.Controls.ChatChipStrip
 type VoxClip.App.Controls.ClaudeModeCard
 type VoxClip.App.Controls.ClipBar
 type VoxClip.App.Controls.ClipStyleCardPanel
