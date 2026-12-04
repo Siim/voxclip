@@ -188,11 +188,11 @@ public sealed partial class MainWindow
         var automatic = ProjectGroups.Automatic(ProjectGroups.AutomaticProjects(imports, imported), DateTimeOffset.Now, TimeZoneInfo.Local);
         var groups = ProjectGroups.Read(App.Services.Settings);
         var known = GroupProjectLocations();
-        var repair = groups.RepairPaths(known, File.Exists);
+        var repair = groups.RepairPaths(known);
         SyncProjectGroupOffer(groups);
         var snapshot = JsonSerializer.Serialize(new { manual = groups.Encode(), automatic, current, title = editor?.ViewModel.Project.Title,
             recents = recent.Select(item => item.Path), locations = groups.Entries.Concat(automatic)
-                .SelectMany(group => group.Projects).Select(project => ProjectGroups.ResolvePath(project, known, File.Exists)) });
+                .SelectMany(group => group.Projects).Select(project => ProjectGroups.ResolvePath(project, known)) });
         if (snapshot == projectGroupsSnapshot) return;
         projectGroupsSnapshot = snapshot;
         foreach (var (groupId, field) in projectRenameFields)
@@ -238,7 +238,7 @@ public sealed partial class MainWindow
         if (groups.Entries.Count > 0) GroupDropTarget(remove, removing: true, (updated, drag) => updated.Remove(drag.GroupId!, drag.Project.Id));
         ProjectGroupsHost.Children.Add(remove);
         RestoreGroupRenameFocus();
-        if (repair) ChangeProjectGroups(updated => updated.RepairPaths(GroupProjectLocations(), File.Exists));
+        if (repair) ChangeProjectGroups(updated => updated.RepairPaths(GroupProjectLocations()));
     }
 
     private void RefreshProjectGroupOffer() => SyncProjectGroupOffer(ProjectGroups.Read(App.Services.Settings));
@@ -367,12 +367,17 @@ public sealed partial class MainWindow
 
     private FrameworkElement GroupProjectRow(ProjectGroupReference project, string? groupId)
     {
-        var path = ProjectGroups.ResolvePath(project, GroupProjectLocations(), File.Exists);
+        var path = ProjectGroups.ResolvePath(project, GroupProjectLocations());
         var recent = path is null ? null : home.ViewModel.RecentProjects.FirstOrDefault(item => item.Path.Equals(path, StringComparison.OrdinalIgnoreCase));
-        var current = CurrentGroupedProject is { } active && ProjectGroups.Matches(project, active.Reference);
+        var current = CurrentGroupedProject?.Reference.Id == project.Id;
         var title = (current ? editor?.ViewModel.Project.Title : null) ?? recent?.Title ?? Path.GetFileNameWithoutExtension(project.Path) ?? "Unsaved project";
         var missing = path is null && project.Path is not null;
-        var row = GroupButton(title, async () => { if (path is not null) await OpenPathAsync(path, ShellPath.RecentRow); });
+        var row = GroupButton(title, async () =>
+        {
+            var verifiedPath = ProjectGroups.ResolvePath(project, GroupProjectLocations());
+            if (verifiedPath is not null) await OpenPathAsync(verifiedPath, ShellPath.RecentRow);
+            else SyncProjectGroups();
+        });
         row.HorizontalAlignment = HorizontalAlignment.Stretch;
         row.HorizontalContentAlignment = HorizontalAlignment.Left;
         row.Content = new TextBlock { Text = missing ? $"{title} · Missing project" : title, TextTrimming = TextTrimming.CharacterEllipsis };

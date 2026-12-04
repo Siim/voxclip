@@ -170,15 +170,33 @@ internal sealed class ProjectGroups
     public static ProjectGroupReference? MembershipTarget(SidebarRow row) =>
         row.Kind == SidebarKind.Recent ? row.Recent?.GroupReference : null;
 
-    public static string? ResolvePath(ProjectGroupReference project, IEnumerable<ProjectGroupReference> known, Func<string, bool> exists) =>
-        known.Where(candidate => candidate.Id == project.Id).Select(candidate => candidate.Path)
-            .Append(project.Path).FirstOrDefault(path => path is not null && exists(path));
+    private static string? ReadProjectId(string path)
+    {
+        try
+        {
+            using var json = JsonDocument.Parse(File.ReadAllText(path));
+            var root = json.RootElement;
+            return root.ValueKind == JsonValueKind.Object && root.TryGetProperty("id", out var id)
+                && id.ValueKind == JsonValueKind.String ? id.GetString() : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or JsonException)
+        {
+            return null;
+        }
+    }
 
-    public bool RepairPaths(IReadOnlyList<ProjectGroupReference> known, Func<string, bool> exists)
+    public static string? ResolvePath(ProjectGroupReference project, IEnumerable<ProjectGroupReference> known, Func<string, string?>? projectIdAtPath = null)
+    {
+        projectIdAtPath ??= ReadProjectId;
+        return known.Where(candidate => candidate.Id == project.Id).Select(candidate => candidate.Path)
+            .Append(project.Path).FirstOrDefault(path => path is not null && projectIdAtPath(path) == project.Id);
+    }
+
+    public bool RepairPaths(IReadOnlyList<ProjectGroupReference> known, Func<string, string?>? projectIdAtPath = null)
     {
         var changed = false;
         foreach (var id in entries.SelectMany(group => group.Projects).Select(project => project.Id).Distinct().ToArray())
-            if (ResolvePath(new(id, null), known, exists) is { } path) changed |= UpdatePath(id, path);
+            if (ResolvePath(new(id, null), known, projectIdAtPath) is { } path) changed |= UpdatePath(id, path);
         return changed;
     }
 

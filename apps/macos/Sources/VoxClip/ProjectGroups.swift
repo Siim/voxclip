@@ -114,19 +114,29 @@ struct ProjectGroups: Equatable {
         first.id == second.id || (first.path != nil && first.path == second.path)
     }
 
-    static func resolvePath(_ project: ProjectGroupReference, known: [ProjectGroupReference], exists: (String) -> Bool) -> String? {
-        known.lazy.filter { $0.id == project.id }.compactMap(\.path).first(where: exists)
-            ?? project.path.flatMap { exists($0) ? $0 : nil }
+    private struct ProjectIdentity: Decodable { let id: String }
+
+    static func projectID(atPath path: String) -> String? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else { return nil }
+        return (try? JSONDecoder().decode(ProjectIdentity.self, from: data))?.id
+    }
+
+    static func resolvePath(_ project: ProjectGroupReference, known: [ProjectGroupReference],
+                            projectIDAtPath: (String) -> String? = ProjectGroups.projectID(atPath:)) -> String? {
+        func matches(_ path: String) -> Bool { projectIDAtPath(path) == project.id }
+        return known.lazy.filter { $0.id == project.id }.compactMap(\.path).first(where: matches)
+            ?? project.path.flatMap { matches($0) ? $0 : nil }
     }
 
     static func memberFile(_ project: ProjectGroupReference, resolvedPath: String?) -> GroupProjectFile {
         resolvedPath.map(GroupProjectFile.available) ?? (project.path == nil ? .unsaved : .missing)
     }
 
-    mutating func repairPaths(from known: [ProjectGroupReference], exists: (String) -> Bool) -> Bool {
+    mutating func repairPaths(from known: [ProjectGroupReference],
+                              projectIDAtPath: (String) -> String? = ProjectGroups.projectID(atPath:)) -> Bool {
         var changed = false
         for id in Set(entries.flatMap(\.projects).map(\.id)) {
-            if let path = Self.resolvePath(.init(id: id, path: nil), known: known, exists: exists), updatePath(for: id, to: path) {
+            if let path = Self.resolvePath(.init(id: id, path: nil), known: known, projectIDAtPath: projectIDAtPath), updatePath(for: id, to: path) {
                 changed = true
             }
         }

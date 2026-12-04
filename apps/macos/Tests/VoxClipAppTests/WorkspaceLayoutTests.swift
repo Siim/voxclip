@@ -54,11 +54,28 @@ import Testing
         let unrelated = ProjectGroupReference(id: "other", path: "/new/other.voxclip")
         let added = groups.add(original, to: group)
         #expect(added)
-        #expect(ProjectGroups.resolvePath(original, known: [unrelated, moved], exists: { $0 == moved.path }) == moved.path)
-        let repaired = groups.repairPaths(from: [unrelated, moved], exists: { $0 == moved.path })
+        func projectID(_ path: String) -> String? { path == moved.path ? moved.id : nil }
+        #expect(ProjectGroups.resolvePath(original, known: [unrelated, moved], projectIDAtPath: projectID) == moved.path)
+        let repaired = groups.repairPaths(from: [unrelated, moved], projectIDAtPath: projectID)
         #expect(repaired)
         #expect(groups.entries[0].projects == [moved])
-        #expect(ProjectGroups.resolvePath(original, known: [unrelated], exists: { _ in false }) == nil)
+        #expect(ProjectGroups.resolvePath(original, known: [unrelated], projectIDAtPath: projectID) == nil)
+    }
+
+    @Test func groupedProjectRejectsReusedPathAndFindsVerifiedMove() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        let old = folder.appendingPathComponent("old.voxclip")
+        let moved = folder.appendingPathComponent("moved.voxclip")
+        try Data(#"{"id":"replacement"}"#.utf8).write(to: old)
+        try Data(#"{"id":"original"}"#.utf8).write(to: moved)
+        let original = ProjectGroupReference(id: "original", path: old.path)
+        let relocated = ProjectGroupReference(id: original.id, path: moved.path)
+
+        #expect(ProjectGroups.resolvePath(original, known: []) == nil)
+        #expect(ProjectGroups.resolvePath(original, known: [original, relocated]) == moved.path)
     }
 
     @Test func projectGroupsRoundTripWithoutChangingOtherSettings() throws {

@@ -959,7 +959,7 @@ private struct ExplorerVoiceGlyph: View {
 
     var body: some View {
         Button {
-            Task { await shell.openRecent(url) }
+            Task { await shell.openRecent(url, expectedProjectID: groupDrag?.project.id) }
         } label: {
             HStack(spacing: 8) {
                 MediaThumbnail(status: status, sources: sources, surface: .row, unread: item == nil, cornerRadius: 3).frame(width: 36, height: 20)

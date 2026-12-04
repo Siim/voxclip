@@ -116,7 +116,7 @@ struct ProjectGroupDrag: Codable, Transferable {
         .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange)) { _ in calendarRefresh = .now }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in calendarRefresh = .now }
         .onChange(of: knownLocations, initial: true) { _, known in
-            shell.editGroups { $0.repairPaths(from: known, exists: FileManager.default.fileExists(atPath:)) }
+            shell.editGroups { $0.repairPaths(from: known) }
         }
     }
 
@@ -144,11 +144,11 @@ struct ProjectGroupDrag: Codable, Transferable {
                     .font(.caption).foregroundStyle(.secondary)
             }
             ForEach(group.projects, id: \.id) { project in
-                let path = ProjectGroups.resolvePath(project, known: knownLocations, exists: FileManager.default.fileExists(atPath:))
+                let path = ProjectGroups.resolvePath(project, known: knownLocations)
                 let resolved = ProjectGroupReference(id: project.id, path: path ?? project.path)
                 let drag = ProjectGroupDrag(project: resolved, groupID: manual ? group.id : nil)
                 Group {
-                    if let current = shell.currentGroupedProject, ProjectGroups.matches(current.reference, project) {
+                    if shell.currentGroupedProject?.reference.id == project.id {
                         Button(shell.projectTitle) { shell.choose(.fullTake) }
                             .buttonStyle(.plain).draggable(drag)
                     } else {
@@ -160,7 +160,9 @@ struct ProjectGroupDrag: Codable, Transferable {
                                 RecentRow(url: url, item: recents.items[url], sources: recents.sources(url, row: true), status: recents.status(url),
                                           shell: shell, emphasized: false, groupDrag: drag)
                             } else {
-                                Button(url.deletingPathExtension().lastPathComponent) { Task { await shell.openRecent(url) } }
+                                Button(url.deletingPathExtension().lastPathComponent) {
+                                    Task { await shell.openRecent(url, expectedProjectID: project.id) }
+                                }
                                     .buttonStyle(.plain).draggable(drag)
                             }
                         case .missing:

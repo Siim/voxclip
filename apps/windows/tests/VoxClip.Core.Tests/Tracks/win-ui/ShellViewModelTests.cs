@@ -90,10 +90,30 @@ public sealed class ShellViewModelTests
         var moved = new ProjectGroupReference("first", "/new/first.voxclip");
         var unrelated = new ProjectGroupReference("other", "/new/other.voxclip");
         Assert.True(groups.Add(group, original));
-        Assert.Equal(moved.Path, ProjectGroups.ResolvePath(original, [unrelated, moved], path => path == moved.Path));
-        Assert.True(groups.RepairPaths([unrelated, moved], path => path == moved.Path));
+        string? ProjectId(string path) => path == moved.Path ? moved.Id : null;
+        Assert.Equal(moved.Path, ProjectGroups.ResolvePath(original, [unrelated, moved], ProjectId));
+        Assert.True(groups.RepairPaths([unrelated, moved], ProjectId));
         Assert.Equal(moved, Assert.Single(Assert.Single(groups.Entries).Projects));
-        Assert.Null(ProjectGroups.ResolvePath(original, [unrelated], _ => false));
+        Assert.Null(ProjectGroups.ResolvePath(original, [unrelated], ProjectId));
+    }
+
+    [Fact]
+    public void GroupedProjectRejectsReusedPathAndFindsVerifiedMove()
+    {
+        var folder = Directory.CreateTempSubdirectory("voxclip-groups-");
+        try
+        {
+            var oldPath = Path.Combine(folder.FullName, "old.voxclip");
+            var movedPath = Path.Combine(folder.FullName, "moved.voxclip");
+            File.WriteAllText(oldPath, """{"id":"replacement"}""");
+            File.WriteAllText(movedPath, """{"id":"original"}""");
+            var original = new ProjectGroupReference("original", oldPath);
+            var relocated = new ProjectGroupReference(original.Id, movedPath);
+
+            Assert.Null(ProjectGroups.ResolvePath(original, []));
+            Assert.Equal(movedPath, ProjectGroups.ResolvePath(original, [original, relocated]));
+        }
+        finally { folder.Delete(recursive: true); }
     }
 
     [Fact]

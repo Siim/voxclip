@@ -443,7 +443,8 @@ enum SidebarItem: Hashable {
 
     /// A Recent row (design §3.4 and §7): opens the project, or Locate… when its video is
     /// missing or can't be read.
-    func openRecent(_ url: URL) async {
+    func openRecent(_ url: URL, expectedProjectID: String? = nil) async {
+        if let expectedProjectID, ProjectGroups.projectID(atPath: url.path) != expectedProjectID { return }
         let status = app.recentProjects.status(url)
         if status == .missing || status == .unreadable { await locateMedia(for: url) } else { await openProject(at: url) }
     }
