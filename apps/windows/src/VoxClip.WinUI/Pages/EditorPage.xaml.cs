@@ -116,7 +116,7 @@ public sealed partial class EditorPage : Page
         App.Services.ExportLedger.Changed += LedgerChanged;
         LocateMedia.Visibility = ViewModel.IsReadOnly ? Visibility.Visible : Visibility.Collapsed;
         // A leave never starts over the open Rewrite's paid takes (Mac WorkspaceShell.leave): the notice says how to go on.
-        leave = new(ViewModel) { HoldsPaidWork = () => rewrite is { IsOpen: true, HoldsPaidWork: true } };
+        leave = new(ViewModel);
         FindClips = new(ViewModel, lifetime.Token);
         FindClips.Announcement += (_, text) => Transcript.Announce(text);
         previewStage = new((level, category, message) => App.Services.Log.Write(level, category, message), text => Transcript.Announce(text));
@@ -1459,7 +1459,7 @@ public sealed partial class EditorPage : Page
     }
     /// <summary>The open Rewrite holds paid takes not used or discarded yet, so a leave (a close, another project, a restart) never
     /// starts: <see cref="TrySaveBeforeLeavingAsync"/> says so in the editor and returns false without saving.</summary>
-    internal bool LeaveHeldByPaidWork => leave.HoldsPaidWork?.Invoke() == true;
+    internal bool LeaveHeldByPaidWork => leave.IsHeldByPaidTakes;
     internal async Task<bool> TrySaveBeforeLeavingAsync()
     {
         if (ViewModel.Busy)
@@ -1472,6 +1472,7 @@ public sealed partial class EditorPage : Page
         {
             await leave.BeginAsync(async () =>
             {
+                IsEnabled = false;
                 autosave?.Cancel();
                 await pendingSave;
                 await SaveAsync(CancellationToken.None);
@@ -1488,6 +1489,7 @@ public sealed partial class EditorPage : Page
         }
         catch (Exception)
         {
+            IsEnabled = true;
             EditorSettingsChanged(this, EventArgs.Empty);
             EditorNotice.Severity = InfoBarSeverity.Error;
             ViewModel.Notice = "Couldn't save this project. Your edits are still open. Check the folder or use Save project as…, then try again.";
@@ -1498,6 +1500,7 @@ public sealed partial class EditorPage : Page
     internal void ResumeAfterFailedLeave()
     {
         leave.Resume();
+        IsEnabled = true;
         EditorSettingsChanged(this, EventArgs.Empty);
         ViewModel.Notice = "This project is still open. You can keep editing.";
     }

@@ -171,7 +171,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         catch (Exception exception) { editor?.ResumeAfterFailedLeave(); ShowError(exception, "Close project"); }
         finally { closingInProgress = false; }
     }
-    bool IUpdateRestartWindow.IsBusyForRestart => editor?.ViewModel?.Busy == true || App.Services.IsBusy;
+    bool IUpdateRestartWindow.IsBusyForRestart => editor?.ViewModel is { Busy: true } or { HasRewriteWorkInFlight: true } || App.Services.IsBusy;
     async Task<RestartPreparation> IUpdateRestartWindow.PrepareForRestartAsync()
     {
         if (!navigation.Wait(0)) return RestartPreparation.TransitionActive;
@@ -180,7 +180,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             if (closingInProgress) return RestartPreparation.TransitionActive;
             if (editor is { } current)
             {
-                if (current.ViewModel.Busy) return RestartPreparation.Busy;
+                if (current.ViewModel.Busy || current.ViewModel.HasRewriteWorkInFlight) return RestartPreparation.Busy;
                 // Paid takes in the open Rewrite hold the leave before it starts: nothing was saved, so nothing failed to save.
                 if (!await current.TrySaveBeforeLeavingAsync()) return current.LeaveHeldByPaidWork ? RestartPreparation.HeldByPaidWork : RestartPreparation.SaveFailed;
             }
