@@ -91,6 +91,23 @@ import UniformTypeIdentifiers
         #expect(fixture.session.current && plan.generating)
     }
 
+    /// Round 3 N3: a paid Wording Fit response in flight keeps the project open, so Recent never locks the editor and turns
+    /// the response stale; once the fit settles, the switch goes on to the usual questions.
+    @Test func recentWaitsForAPaidWordingFitResponse() async throws {
+        let fixture = try await fixture(.takes)
+        defer { fixture.close() }
+        let missing = fixture.root.appendingPathComponent("Other.voxclip")
+        let busy = "Wait for Rewrite to finish saving its results, or stop it in Rewrite."
+        fixture.session.wordingFit.running = true
+
+        #expect(await fixture.shell.openProject(at: missing) == false)
+        #expect(fixture.shell.notice == busy)
+        #expect(fixture.session.current)
+        fixture.session.wordingFit.running = false
+        #expect(await fixture.shell.openProject(at: missing) == false)
+        #expect(fixture.shell.notice != busy)
+    }
+
     @Test(arguments: [false, true]) func projectSwitchWaitsForLipSyncToSettle(cancelled: Bool) async throws {
         let fixture = try await fixture(.takes)
         defer { fixture.close() }
