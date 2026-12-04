@@ -1,7 +1,6 @@
 #if WIN_UI_TESTS
 using System.Collections.Specialized;
 using System.Text.Json;
-using System.Xml.Linq;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
@@ -48,40 +47,38 @@ public sealed class ShellViewModelTests
     }
 
     [Fact]
-    public void RecentMembershipMenuIsInstalledByTheListOnFocusableContainers()
+    public void KeyboardMembershipRequestTargetsTheFocusedRecentProject()
     {
-        var xaml = XDocument.Load(WinUiSource("MainWindow.xaml"));
-        XNamespace markup = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var nav = Assert.Single(xaml.Descendants(), node => (string?)node.Attribute(markup + "Name") == "Nav");
-        var recent = Assert.Single(xaml.Descendants(), node => (string?)node.Attribute(markup + "Key") == "RecentRow");
-        Assert.Equal("ProjectContainerChanging", (string?)nav.Attribute("ContainerContentChanging"));
-        Assert.DoesNotContain(recent.Descendants(), node => node.Attribute("ContextRequested") is not null);
+        var editor = WithSuggestion();
+        var shell = new ShellViewModel();
+        var open = new RecentProject(@"C:\Takes\open.voxclip", "Open");
+        var focused = new RecentProject(@"C:\Takes\focused.voxclip", "Focused");
+        shell.Update(editor, false, [open, focused], open.Path);
+        var row = Assert.Single(shell.ProjectRows, item => item.Recent == focused);
+        var otherRow = Assert.Single(shell.ProjectRows, item => item.Kind == SidebarKind.RecentHeader);
+        Assert.Equal(focused.GroupReference, ProjectGroups.MembershipTarget(row));
+        Assert.Null(ProjectGroups.MembershipTarget(otherRow));
     }
 
     [Fact]
-    public void ArrivingSuggestionUpdatesItsOwnHostWithoutRebuildingTheRenameFields()
+    public void ArrivingSuggestionPreservesTheGroupRenameDraftAndSelection()
     {
-        var source = File.ReadAllText(WinUiSource("MainWindow.ProjectGroups.cs"));
-        var start = source.IndexOf("projectGroupOffer = new(project.Id, selected, name);", StringComparison.Ordinal);
-        var end = source.IndexOf("catch (Exception)", start, StringComparison.Ordinal);
-        Assert.Contains("SyncProjectGroupOffer(", source[start..end], StringComparison.Ordinal);
-        Assert.DoesNotContain("SyncProjectGroups(", source[start..end], StringComparison.Ordinal);
-
-        XNamespace markup = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var xaml = XDocument.Load(WinUiSource("MainWindow.xaml"));
-        var offer = Assert.Single(xaml.Descendants(), node => (string?)node.Attribute(markup + "Name") == "ProjectGroupOfferHost");
-        var groups = Assert.Single(xaml.Descendants(), node => (string?)node.Attribute(markup + "Name") == "ProjectGroupsHost");
-        Assert.Same(groups.Parent, offer.Parent);
-    }
-
-    private static string WinUiSource(string file)
-    {
-        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null; directory = directory.Parent)
-        {
-            var path = Path.Combine(directory.FullName, "apps", "windows", "src", "VoxClip.WinUI", file);
-            if (File.Exists(path)) return path;
-        }
-        throw new FileNotFoundException("WinUI source not found.", file);
+        var sidebar = new ProjectGroupSidebarState();
+        var group = new ProjectGroup("tips", "Tips", []);
+        var offer = new ProjectGroupOffer("new-project", "scripted", "Interviews");
+        var selection = new ProjectGroupRenameFocus(group.Id, 3, 4);
+        sidebar.EditRename(group, "New tips");
+        sidebar.RenameFocus = selection;
+        var offerUpdates = new List<ProjectGroupOffer?>();
+        sidebar.OfferChanged += () => offerUpdates.Add(sidebar.Offer);
+        sidebar.SetOffer(offer);
+        sidebar.SetOffer(offer);
+        Assert.Equal(offer, Assert.Single(offerUpdates));
+        Assert.Equal("New tips", sidebar.RenameText(group));
+        Assert.Equal(selection, sidebar.RenameFocus);
+        Assert.Equal("Other", sidebar.RenameText(new("other", "Other", [])));
+        Assert.Equal("New tips", sidebar.RenameText(group with { Name = "New tips" }));
+        Assert.Equal("Saved elsewhere", sidebar.RenameText(group with { Name = "Saved elsewhere" }));
     }
 
     [Fact]

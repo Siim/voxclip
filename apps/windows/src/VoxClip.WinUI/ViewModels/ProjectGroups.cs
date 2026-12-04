@@ -7,6 +7,41 @@ namespace VoxClip.App.ViewModels;
 internal sealed record ProjectGroupReference(string Id, string? Path);
 internal sealed record ProjectGroup(string Id, string Name, List<ProjectGroupReference> Projects);
 internal sealed record ImportedProject(ProjectGroupReference Reference, DateTimeOffset Created, string? Folder);
+internal sealed record ProjectGroupOffer(string ProjectId, string ConnectorId, string Name);
+internal sealed record ProjectGroupRenameFocus(string GroupId, int Start, int Length);
+
+internal sealed class ProjectGroupSidebarState
+{
+    private readonly Dictionary<string, string> renameDrafts = [];
+    public ProjectGroupRenameFocus? RenameFocus { get; set; }
+    public ProjectGroupOffer? Offer { get; private set; }
+    public event Action? OfferChanged;
+
+    public void SetOffer(ProjectGroupOffer? next)
+    {
+        if (next == Offer) return;
+        Offer = next;
+        OfferChanged?.Invoke();
+    }
+
+    public string RenameText(ProjectGroup group)
+    {
+        if (renameDrafts.GetValueOrDefault(group.Id)?.Trim() == group.Name) renameDrafts.Remove(group.Id);
+        return renameDrafts.GetValueOrDefault(group.Id, group.Name);
+    }
+
+    public void EditRename(ProjectGroup group, string text)
+    {
+        if (text == group.Name) renameDrafts.Remove(group.Id);
+        else renameDrafts[group.Id] = text;
+    }
+
+    public void KeepExistingDrafts(IEnumerable<ProjectGroup> groups)
+    {
+        var ids = groups.Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
+        foreach (var id in renameDrafts.Keys.Where(id => !ids.Contains(id)).ToArray()) renameDrafts.Remove(id);
+    }
+}
 
 internal sealed class ProjectGroups
 {
@@ -131,6 +166,9 @@ internal sealed class ProjectGroups
 
     public static bool Matches(ProjectGroupReference first, ProjectGroupReference second) => first.Id == second.Id
         || (first.Path is not null && first.Path.Equals(second.Path, StringComparison.OrdinalIgnoreCase));
+
+    public static ProjectGroupReference? MembershipTarget(SidebarRow row) =>
+        row.Kind == SidebarKind.Recent ? row.Recent?.GroupReference : null;
 
     public static string? ResolvePath(ProjectGroupReference project, IEnumerable<ProjectGroupReference> known, Func<string, bool> exists) =>
         known.Where(candidate => candidate.Id == project.Id).Select(candidate => candidate.Path)
