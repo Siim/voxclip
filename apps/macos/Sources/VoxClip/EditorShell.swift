@@ -1139,7 +1139,7 @@ struct EditorShellState: Equatable {
     @objc private func cutFillers() { model.apply(.cutFillers, name: "Cut fillers") }
     @objc private func tightenPauses() { model.apply(.tightenPauses, name: "Tighten pauses") }
     @objc private func restoreCuts() { model.apply(.restoreCuts, name: "Restore cuts") }
-    @objc private func findClips() { model.requestFindClips(from: .clipBar) }
+    @objc private func findClips() { model.requestFindClips() }
     @objc private func toggleTimeline() { shell.toggleTimeline() }
     @objc private func toggleRight() { shell.toggleViewerPane() }
     @objc private func toggleChat() { shell.toggleChat(for: model) }

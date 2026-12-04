@@ -415,7 +415,7 @@ import VoxClipCore
             else { editor.setClipEdge(start: item.tag == 30) }
         case 32: editor.moveClip(-1)
         case 33: editor.moveClip(1)
-        case 34: editor.requestFindClips(from: .clipBar)
+        case 34: editor.requestFindClips()
         case 37: openRetranscription()
         case 38: editor.rewriteShortcut()
         case 40: if let id = selectedClipID { editor.keep(id) }

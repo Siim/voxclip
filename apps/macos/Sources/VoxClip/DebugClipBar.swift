@@ -125,8 +125,9 @@ import VoxClipCore
             check("the next key view the window finds after the tab is in the clip bar (\(String(describing: type(of: next))))", next.isDescendant(of: bar))
         }
 
-        editor.requestFindClips(from: .clipBar)
-        check("Find Clips opens inline in the Stage", editor.showFindClips && shell.viewerShown)
+        editor.requestFindClips()
+        let inlineFindClips = await DebugRightColumn.waitForFindClipsForm(in: root)
+        check("Find Clips opens inline in the Stage", inlineFindClips && shell.viewerShown)
         editor.showFindClips = false
 
         // Tighten: one step on the clip, then its toast. Clip 2 has two cut fillers; restore them first.

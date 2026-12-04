@@ -281,14 +281,15 @@ private actor HookFixtureConnector: LLMConnector {
     }
 
     /// With no AI chosen, Hook opens the Find Clips popover at the clip bar on Hooks; ⇧⌘K, the menu and ⋯ anchor there too.
-    @Test func hookWithNoAIOpensFindClipsAtTheClipBar() async throws {
-        let (_, editor, _, bar) = try await open(try fiveQuestions())
+    @Test func hookWithNoAIOpensFindClipsInline() async throws {
+        let (shell, editor, _, bar) = try await open(try fiveQuestions())
         defer { bar.tearDown(); editor.close() }
         editor.app.set("llm.connector", .string(""))
         bar.render()
         #expect(shows(bar.hook) && bar.picker.status.name == "Choose AI" && bar.picker.accessibilityLabel() == "Choose AI")
         bar.hook.performClick(nil)
-        #expect(editor.showFindClips && editor.findClipsAnchor == .clipBar && editor.instruction == "Hooks only" && editor.findTask == nil)
+        #expect(await DebugRightColumn.findClipsFormVisible(for: editor, in: shell))
+        #expect(editor.instruction == "Hooks only" && editor.findTask == nil)
     }
 
     // MARK: The harness picker

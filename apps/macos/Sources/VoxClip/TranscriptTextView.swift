@@ -1319,7 +1319,7 @@ final class TranscriptViewportRelay: NSObject, NSTextViewportLayoutControllerDel
         if event.modifierFlags.contains(.command) {
             if event.charactersIgnoringModifiers?.lowercased() == "k" {
                 let modifiers = event.modifierFlags.intersection([.command, .option, .shift, .control])
-                if modifiers == [.command, .shift] { model.requestFindClips(from: .clipBar) }
+                if modifiers == [.command, .shift] { model.requestFindClips() }
                 else if modifiers == [.command, .option] { model.makeClip() }
                 else if modifiers == .command {
                     let shell = (window?.windowController as? ShellWindowController)?.shell ?? model.app.shell

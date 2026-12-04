@@ -777,6 +777,10 @@ enum SidebarItem: Hashable {
             tabs.keepOpen(tab)
         }
         model.onNeedsSidebar = { [weak self] in self?.revealSidebar() }
+        model.onRevealStage = { [weak self] in
+            guard let self, !self.viewerShown else { return }
+            self.toggleViewer()
+        }
         model.onPresentExport = { [weak self, weak model] in
             guard let self, let model else { return }
             self.choosePanelJob(.export, for: model)

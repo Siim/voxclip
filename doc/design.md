@@ -3141,7 +3141,7 @@ Rules:
 | Fine Tune | `DisclosureGroup` | `Expander` |
 | Gallery | `LazyVGrid` with a `Picker` accessibility representation | `GridView` over a grouped `CollectionViewSource` |
 | Timeline | `Canvas` + `Slider` accessibility representation | `Canvas` shapes or Composition visuals with a `RangeValue` peer |
-| Find Clips | `.popover` | `Flyout` |
+| Find Clips | Inline Stage form | Inline right-column job |
 | Rewrite scope bar field | `TextField` with `textInputSuggestions` | `AutoSuggestBox` |
 | AI picker | `Menu` | `DropDownButton` with a `MenuFlyout` of `RadioMenuFlyoutItem`s |
 | Rewrite change list | rows with `Toggle(.checkbox)` | `ListView` with `CheckBox` templates |

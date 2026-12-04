@@ -659,7 +659,7 @@ import ApplicationServices
     private static func statusSummary(in window: NSWindow) -> StatusItemView? {
         window.contentView.flatMap { DebugShell.view("voxclip.status.summary", in: $0) as? StatusItemView }
     }
-    /// Find Clips readiness in the popover (design §6.2), as main's Clips inspector
+    /// Find Clips readiness in the inline form (design §6.2), as main's Clips inspector
     /// checked it: a missing key, saving and forgetting it, a stopped local service, a
     /// changed server URL and a late status from the previous connector. The popover's
     /// accessibility needs this process to be a trusted accessibility client.
@@ -696,8 +696,8 @@ import ApplicationServices
             app.providerKeyStoreOverride = nil
         }
         app.set("llm.connector", .string("openai"))
-        editor.requestFindClips(from: .clipBar)
-        check("Find Clips shows a missing key in its popover", await hasInspectorStatus("Key missing", in: window))
+        editor.requestFindClips()
+        check("Find Clips shows a missing key inline", await hasInspectorStatus("Key missing", in: window))
         check("Find Clips stays actionable with a missing key", inspectorElement("findClipsAction", in: window)?.enabled == true)
         do {
             try await app.saveProviderKey("offline-test-key", for: "openai")

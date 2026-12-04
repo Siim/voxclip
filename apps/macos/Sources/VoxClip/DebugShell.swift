@@ -136,7 +136,7 @@ import VoxClipCore
         check("a click in the clip-bar row reaches the clip bar, which does not move the window (\(clipBarHit.map { String(describing: type(of: $0)) } ?? "nothing"))",
               view("voxclip.shell.clipBar", in: root).map { bar in clipBarHit?.isDescendant(of: bar) == true } == true && clipBarHit?.mouseDownCanMoveWindow == false)
 
-        // Find Clips from ⇧⌘K in the transcript and from ⋯ opens its popover at the clip bar. The Clip
+        // Find Clips from ⇧⌘K in the transcript and from ⋯ opens in the Stage. The Clip
         // menu's Find Clips… (tag 34) is DebugMenus' check.
         func popoverShown() -> Bool { NSApp.windows.contains { $0.isVisible && String(describing: type(of: $0)).contains("Popover") } }
         let work = view("voxclip.shell.work", in: root)?.nextResponder as? EditorWorkController
@@ -148,12 +148,16 @@ import VoxClipCore
                                                       windowNumber: window.windowNumber, context: nil, characters: "K", charactersIgnoringModifiers: "K", isARepeat: false, keyCode: 40) {
             transcript.keyDown(with: key)
         }
-        check("⇧⌘K in the transcript opens Find Clips inline", editor.showFindClips && shell.viewerShown && !popoverShown())
+        let transcriptFindClips = await DebugRightColumn.waitForFindClipsForm(in: root)
+        check("⇧⌘K in the transcript opens Find Clips inline", transcriptFindClips && shell.viewerShown && !popoverShown())
         editor.showFindClips = false
+        let closedTranscriptForm = await DebugRightColumn.waitForFindClipsForm(in: root, visible: false)
+        check("the inline Find Clips form closes", closedTranscriptForm)
         if let menu = work?.overflowMenu(), let index = menu.items.firstIndex(where: { $0.title == "Find Clips…" }) {
             check("⋯ lists the toolbar's commands and Find Clips…", menu.items.map(\.title).filter { !$0.isEmpty }.map { $0.hasPrefix("Cut Fillers") ? "Cut Fillers" : $0 } == ["Cut Fillers", "Tighten Pauses", "Restore Cuts", "Find Clips…"])
             menu.performActionForItem(at: index)
-            check("⋯ › Find Clips… opens the popover at the clip bar", editor.showFindClips && editor.findClipsAnchor == .clipBar)
+            let overflowFindClips = await DebugRightColumn.waitForFindClipsForm(in: root)
+            check("⋯ › Find Clips… opens Find Clips inline", overflowFindClips && shell.viewerShown && !popoverShown())
             editor.showFindClips = false
         } else { check("⋯ › Find Clips… exists", false) }
 

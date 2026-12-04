@@ -100,7 +100,7 @@ import Testing
         editor.rewrite = rewrite
         try #require(editor.panelTask === rewrite.task)
         try #require(shell.panelJob(for: editor) == .rewrite)
-        editor.requestFindClips(from: .clipBar)
+        editor.requestFindClips()
         let size = CGSize(width: 404, height: 525)
         let (window, host) = windowed(PanelHost(model: editor, shell: shell, width: size.width, height: size.height), size: size)
         defer { window.close() }

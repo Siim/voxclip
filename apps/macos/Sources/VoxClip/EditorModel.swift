@@ -15,7 +15,6 @@ struct EditorRenderSnapshot {
     let document: VoxClipDocument
     let app: AppModel
     var showFindClips = false
-    var findClipsAnchor = FindClipsAnchor.clipBar
     /// The sidebar's "Choose how VoxClip finds clips…" callout (no connector chosen).
     var showAISetup = false
     /// Each clip's answer to "How should it sound?" this session, with the Rewrite proposal it was given for: a new proposal
@@ -195,6 +194,7 @@ struct EditorRenderSnapshot {
     /// The window shows the Make it postable job, a panel job, or a clip's inline rename.
     @ObservationIgnored var onShowMakeIt: (() -> Void)?
     @ObservationIgnored var onShowPanelJob: ((PanelJob) -> Void)?
+    @ObservationIgnored var onRevealStage: (() -> Void)?
     @ObservationIgnored var onRenameClip: ((String) -> Void)?
     #if DEBUG
     /// The smoke and tests give Make it postable's Rewrite session their scripted voice and speaker check, and watch each
@@ -2277,7 +2277,6 @@ struct EditorRenderSnapshot {
 extension EditorModel {
     /// Where the Find Clips popover opens: the clip bar, at Hook (the menus, ⇧⌘K, ⋯ and Hook
     /// with no AI chosen; impl-plan item 17), or the sidebar's action.
-    enum FindClipsAnchor { case clipBar, sidebar }
     var hasThinTranscript: Bool { TranscriptSpeechQuality.isThin(words) }
     var hasPendingThinFind: Bool { pendingThinFind != nil }
     static let noClipsMatched = "No clips matched. Try another style or describe what you want."
@@ -2287,20 +2286,20 @@ extension EditorModel {
     }
     /// The chosen clip-finding connector, nil when none is set up.
     var findConnector: ProviderChoice? { app.providers.first { $0.id == app.string("llm.connector") } }
-    func requestFindClips(from anchor: FindClipsAnchor) {
+    func requestFindClips() {
         guard capabilities.ai, !words.isEmpty else { return }
         pendingThinFind = nil
         showAISetup = false
-        findClipsAnchor = anchor
         showFindClips = true
-        if !app.shell.viewerShown { app.shell.toggleViewer() }
+        if let onRevealStage { onRevealStage() }
+        else if !app.shell.viewerShown { app.shell.toggleViewer() }
     }
     func runHook() {
         guard capabilities.ai, !words.isEmpty else { return }
         let note = "Hooks only"
         guard findConnector != nil else {
             instruction = note
-            requestFindClips(from: .clipBar)
+            requestFindClips()
             return
         }
         showFindClips = false
@@ -2339,7 +2338,7 @@ extension EditorModel {
         return findTask
     }
 
-    /// Asks the chosen connector for clips with `preset` and `instruction`, the popover's when nil. They arrive as
+    /// Asks the chosen connector for clips with `preset` and `instruction`, the inline form's when nil. They arrive as
     /// suggestions in one undo step.
     func findClips(compareVersions: Bool = false, instruction requestedInstruction: String? = nil, draft: ClaudeDraft? = nil,
                    storyCount: Int? = nil, postAfterFind: Bool = false, allowThinTranscript: Bool = false, fromHook: Bool = false) {
@@ -2359,7 +2358,7 @@ extension EditorModel {
         guard canStart, let transcript = draft?.transcript ?? project.transcript else { return }
         if !allowThinTranscript && TranscriptSpeechQuality.isThin(transcript.words) {
             if draft == nil && (!claudeModeWaitsForTranscript || storyCount == nil || postAfterFind) {
-                requestFindClips(from: findClipsAnchor)
+                requestFindClips()
                 pendingThinFind = { [weak self] in
                     guard let self, project.transcript == transcript else { return }
                     findClips(compareVersions: compareVersions, instruction: requestedInstruction, storyCount: storyCount,

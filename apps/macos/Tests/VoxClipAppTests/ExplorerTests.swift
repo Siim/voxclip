@@ -1372,7 +1372,7 @@ import Testing
         editor.app.settings.values["llm.connector"] = .string("")
         #expect(shell.canFindMoreClips)
         shell.findMoreClips()
-        #expect(editor.showFindClips && editor.findClipsAnchor == .sidebar)
+        #expect(await DebugRightColumn.findClipsFormVisible(for: editor, in: shell))
         editor.finding = true
         #expect(!shell.canFindMoreClips)
         editor.finding = false
