@@ -15,6 +15,30 @@ public sealed partial class EditorViewModel
     public List<string> ClaudeExportProblems { get; } = [];
 
     internal ClipsAutopilotSettings ClipsAutopilot => ClaudeMode.Services?.Settings() ?? new();
+
+    private readonly Dictionary<string, MakeItBudget> videoSpendBudgets = new(StringComparer.Ordinal);
+
+    internal MakeItBudget VideoSpendBudget
+    {
+        get
+        {
+            if (ClaudeMode.Budget is { } active) return active;
+            if (videoSpendBudgets.TryGetValue(project.Id, out var existing)) return existing;
+            var budget = new MakeItBudget(ClipsAutopilot.CapUsd, configuredCap: () => ClipsAutopilot.CapUsd);
+            budget.Charge(AgentOffers.Spent(project));
+            return videoSpendBudgets[project.Id] = budget;
+        }
+    }
+
+    private void DetachClaudeSpendBudget()
+    {
+        if (ClaudeMode.Budget is not { } budget) return;
+        ClaudeMode.Budget = null;
+        budget.Changed -= ClaudeSpendBudgetChanged;
+        budget.Decline();
+    }
+
+    private void ClaudeSpendBudgetChanged(object? sender, EventArgs args) => MakeItNotify();
     public bool ClaudeModeOn => ClipsAutopilot.Mode == ClipsMode.Claude;
 
     // MARK: The remembered choice
@@ -69,6 +93,7 @@ public sealed partial class EditorViewModel
     {
         if (ClaudeMode.Phase != ClaudeModePhase.Idle || IsReadOnly) return;
         ClaudeMode.Armed = true;
+        ClaudeMode.ApprovedThinTranscript = null;
         // Numbers only: the transcribe stage runs from the video's arming until its transcript is in.
         ClaudeMode.Clock = importClock ?? new();
         if (!HasTranscript) ClaudeMode.Clock.Begin(ClaudeModeStage.Transcribe);
@@ -127,6 +152,7 @@ public sealed partial class EditorViewModel
         if (ClaudeMode.Services is not { } services || !ClaudeMode.Armed || !ClaudeModeOn || IsReadOnly || isLeaving || !HasTranscript) return;
         ClaudeMode.Clock?.End(ClaudeModeStage.Transcribe);
         if (ClaudeMode.FindPending || services.Finding()) { ClaudeMode.Phase = ClaudeModePhase.Waiting; MakeItNotify(); return; }
+        if (HasThinTranscript && !ClaudeModeAllowsThinTranscript) { Block(new ClaudeModeBlocker.ThinTranscript()); return; }
         if (!retry && (fallbackClipIds?.Count ?? story?.Count ?? SuggestedClips.Count) > 0) { StartClaudeMode(story, fallbackClipIds); return; }
         if (!retry && (project.Ai.Results.Count > 0 || services.FindProblem() is not null || ClaudeMode.Searched))
         {
@@ -151,11 +177,27 @@ public sealed partial class EditorViewModel
         MakeItNotify();
     }
 
-    /// <summary>The blocked card's one action.</summary>
+    internal bool ClaudeModeAllowsThinTranscript => ClaudeModeOn && ClaudeMode.Armed && project.Transcript is not null &&
+        ReferenceEquals(ClaudeMode.ApprovedThinTranscript, project.Transcript);
+
+    internal void AllowThinTranscriptForClaudeMode()
+    {
+        if (ClaudeModeOn && ClaudeMode.Armed) ClaudeMode.ApprovedThinTranscript = project.Transcript;
+    }
+
+    public Task ContinueClaudeModeDespiteThinTranscriptAsync()
+    {
+        if (ClaudeMode.Phase != ClaudeModePhase.Blocked || ClaudeMode.Blocker is not ClaudeModeBlocker.ThinTranscript)
+            return Task.CompletedTask;
+        AllowThinTranscriptForClaudeMode();
+        ClaudeMode.Blocker = null;
+        return ClaudeModeContinueAsync();
+    }
+
     public void FixClaudeModeBlocker()
     {
         if (ClaudeMode.Phase != ClaudeModePhase.Blocked || ClaudeMode.Blocker is not { } blocker || ClaudeMode.Services is not { } services) return;
-        if (blocker is not (ClaudeModeBlocker.SetUp or ClaudeModeBlocker.AiSettings))
+        if (blocker is not (ClaudeModeBlocker.SetUp or ClaudeModeBlocker.AiSettings or ClaudeModeBlocker.ThinTranscript))
         {
             ClaudeMode.FindRetries = 0;
             ClaudeMode.Phase = ClaudeModePhase.Waiting;
@@ -169,16 +211,14 @@ public sealed partial class EditorViewModel
     private void StartClaudeMode(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? story, IReadOnlyList<string>? fallbackClipIds)
     {
         if (!ClaudeMode.Armed || MakeIt.Active is not null) return;
-        var settings = ClipsAutopilot;
-        var budget = new MakeItBudget(settings.CapUsd);
-        budget.Charge(AgentOffers.Spent(project));
+        var budget = VideoSpendBudget;
         // The card follows the pool from the first ask: a plan that is ready at once may reach the cap before the run returns.
-        budget.Changed += (_, _) => MakeItNotify();
+        if (ClaudeMode.Budget != budget) budget.Changed += ClaudeSpendBudgetChanged;
         ClaudeMode.Found = fallbackClipIds?.Count ?? story?.Count ?? SuggestedClips.Count;
         ClaudeMode.Budget = budget;
         ClaudeMode.Clock ??= new();
         var started = story is null
-            ? MakeTopPostable(settings.Count, budget, ClaudeMode.Clock, fallbackClipIds)
+            ? MakeTopPostable(ClipsAutopilot.Count, budget, ClaudeMode.Clock, fallbackClipIds)
             : MakeStoryPostable(story, budget, ClaudeMode.Clock);
         if (!started)
         {
@@ -186,6 +226,7 @@ public sealed partial class EditorViewModel
             return;
         }
         ClaudeMode.Armed = false;
+        ClaudeMode.ApprovedThinTranscript = null;
         ClaudeMode.Budget = budget;
         ClaudeMode.ClipIds = MakeIt.Series;
         ClaudeMode.Phase = ClaudeModePhase.Running;

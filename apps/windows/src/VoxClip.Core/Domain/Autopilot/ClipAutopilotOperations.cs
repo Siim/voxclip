@@ -189,7 +189,7 @@ public static partial class ClipAutopilotMapping
             var cut = cuts[index];
             if (cut.StartWord < 0 || cut.EndWord >= words.Count || cut.StartWord > cut.EndWord || strictScope && Scope(cut.StartWord, cut.EndWord) is null)
                 throw new HarnessException("A cut is outside a clip part.");
-            var spoken = new WordSpan(cut.StartWord, cut.EndWord).Indices.Select(position => words[position]).Where(word => plan is not null || word.Kind == WordKind.Word).Select(word => word.Id).ToArray();
+            var spoken = new WordSpan(cut.StartWord, cut.EndWord).Indices.Select(position => words[position]).Where(word => !word.IsUnclearSpeech && (plan is not null || word.Kind == WordKind.Word)).Select(word => word.Id).ToArray();
             if (plan is null && (spoken.Length == 0 || requestedCuts.Overlaps(spoken))) throw new HarnessException("Cuts must name distinct spoken words.");
             requestedCuts.UnionWith(spoken);
             var ids = spoken.Where(cutIds.Add).ToArray();

@@ -103,6 +103,7 @@ public sealed partial class EditorViewModel
     public MakeItController MakeIt { get; } = new();
     /// <summary>A run or its review changed: the panel redraws.</summary>
     public event EventHandler? MakeItChanged;
+    internal event EventHandler<IReadOnlyList<AgentChatActivity.Worker>>? MakeItWorkerActivityChanged;
     /// <summary>A run started: the page shows the Make it postable panel.</summary>
     public event EventHandler? MakeItShown;
     /// <summary>▶ on a review row: the page seeks to this source time and plays.</summary>
@@ -203,8 +204,10 @@ public sealed partial class EditorViewModel
         }
         else if (!joinsEarlierUndo) PushHistory(name, ReferenceEquals(next.AgentThread, project.AgentThread) ? null : next.AgentThread);
         state = nextState;
+        var switchedProject = next.Id != project.Id;
         var saved = next with { ModifiedAt = modifiedAt > project.ModifiedAt ? modifiedAt : project.ModifiedAt.AddTicks(1) };
         project = saved;
+        if (switchedProject) DetachClaudeSpendBudget();
         Refresh();
         return saved;
     }
@@ -280,7 +283,7 @@ public sealed partial class EditorViewModel
     internal bool MakeItPostable(string clipId, bool beginsGroup) => StartMakeIt(clipId, beginsGroup) is not null;
 
     internal async Task<bool> PurchaseMakeItPostableAsync(AgentOffer offer, decimal approved, AgentChatViewModel chat,
-        CancellationToken ct, Action<decimal>? charge = null, Action? starting = null)
+        CancellationToken ct, Action? starting = null)
     {
         if (offer.Target is not { } clipId) return false;
         using var hold = TryHoldProjectWork();
@@ -289,7 +292,7 @@ public sealed partial class EditorViewModel
         {
             starting?.Invoke();
             return BuyMakeItPostableAsync(clipId, approved, token);
-        }, ct, charge);
+        }, ct);
         if (settled) await SaveProjectWorkAsync();
         return settled;
     }
@@ -307,7 +310,8 @@ public sealed partial class EditorViewModel
     {
         if (!CanMakeItPostable(clipId) || MakeIt.Services is not { } services) return null;
         // Build the run before holding the project, so a setup failure can never leave the leave guard held.
-        var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved) { ChatApproved = approved is not null };
+        var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved,
+            videoBudget: approved is null ? VideoSpendBudget : null) { ChatApproved = approved is not null };
         var hold = TryHoldProjectWork();
         if (hold is null) return null;
         run.Task = PerformAndSaveMakeItAsync(hold, () =>
@@ -403,7 +407,8 @@ public sealed partial class EditorViewModel
         var hold = TryHoldProjectWork();
         if (hold is null) return false;
         var spans = ranked.Select(item => new WordSpan(item.Moment.StartWord, item.Moment.EndWord)).ToArray();
-        var runs = ranked.Select(item => new MakeItRun(item.Id, budget?.Cap ?? MakeItCap(item.Id), budget)).ToArray();
+        var runs = ranked.Select(item => new MakeItRun(item.Id, budget?.Cap ?? MakeItCap(item.Id), budget,
+            videoBudget: budget is null ? VideoSpendBudget : null)).ToArray();
         var task = PerformAndSaveMakeItAsync(hold, () =>
         {
             MakeIt.SetSeries(ranked.Select(item => item.Id).ToArray(), budget);
@@ -428,6 +433,8 @@ public sealed partial class EditorViewModel
     private async Task PerformSeriesAsync(MakeItRun[] runs, WordSpan[] spans, ClipAutopilotRequest request, MakeItServices services, ClaudeModeClock? clock,
         Project musicProject, bool offerTracks)
     {
+        var agentWorkers = MakeIt.AgentWorkers;
+        var activityId = agentWorkers.Begin(runs.Select(run => run.ClipId), snapshot => MakeItWorkerActivityChanged?.Invoke(this, snapshot));
         var applied = new HashSet<int>();
         var lookHistory = seriesLookHistory ??= new MakeItSeriesLookHistory();
         var deferredLooks = new Dictionary<int, MakeItDeferredLook>();
@@ -449,6 +456,7 @@ public sealed partial class EditorViewModel
             var lines = Progress(runs);
             var report = new InlineProgress<ClipAutopilotProgress>(progress =>
             {
+                agentWorkers.Report(progress, activityId);
                 switch (progress)
                 {
                     case ClipAutopilotProgress.Planning planning: clock?.Begin(ClaudeModeStage.Plan, planning.Clip + 1); break;
@@ -529,6 +537,7 @@ public sealed partial class EditorViewModel
         }
         finally
         {
+            agentWorkers.Finish(activityId);
             foreach (var look in deferredLooks.Values) look.ReadyProject = null;
             foreach (var run in runs)
             {
@@ -1120,13 +1129,15 @@ public sealed partial class EditorViewModel
             if (run.Remaining is { } remaining && usd <= remaining) candidate = made;
             else if (run.Budget is { } budget && !MakeItStopped(run) && await WaitAtCapAsync(run, budget, usd - budget.Remaining) && usd <= budget.Remaining) candidate = made;
         }
-        if (candidate is null || MakeItStopped(run))
+        using var spend = !MakeItStopped(run) && candidate is { NeedsGeneration: true, Estimate.Usd: { } price }
+            ? run.ReserveSpend(price) : null;
+        if (candidate is null || MakeItStopped(run) || (candidate.NeedsGeneration && spend is null))
             return row with { Kind = MakeItRowKind.Note, Text = $"No free track fit “{brief.Mood}”",
                 Detail = pick is null ? "The plan had no music cue, so only free tracks were tried. Change to pick one." :
                     panel.Notes.Count > 0 ? panel.Notes[0] + " Change to pick one." : "A generated track would pass this clip's cap. Change to pick one." };
         if (candidate.NeedsGeneration && mood is not null) series?.Attempted.Add(mood);
         await panel.UseAsync(candidate, gain, run.ClipId, shape,
-            receipt => run.Charge(receipt.ChargeUSD, receipt.AssetId), pick?.Mood, length);
+            amount => spend?.Settle(amount), pick?.Mood, length, asset => spend?.AttachAsset(asset));
         if (Core.Domain.Music.MusicProject.Entry(run.ClipId, project) is not { } entry || entry == previous)
         {
             var reason = panel.Failure ?? "";
@@ -1209,21 +1220,30 @@ public sealed partial class EditorViewModel
 
         async Task<MakeItRewriteOutcome> VoiceAsync()
         {
+            var allowance = run.Remaining;
+            using var spend = run.ChatApproved ? null : run.ReserveSpend(allowance ?? 0);
+            if (!run.ChatApproved && spend is null) return new(new MakeItRewriteResult.OverCap(allowance));
             MakeItRewriteOutcome result;
             var observed = 0m;
             void Save(string? assetId, decimal amount)
             {
+                if (amount == 0)
+                {
+                    if (observed > 0 && assetId is not null) run.AttachPurchasedAsset(assetId);
+                    return;
+                }
                 observed += amount;
-                run.Charge(amount, assetId);
+                if (spend is null) run.Charge(amount, assetId);
+                else spend.Capture(amount, assetId);
                 run.VoiceSpent += amount;
             }
-            var request = new MakeItRewriteRequest(rewrite.Words.Start, rewrite.Words.End, text, run.ClipId, run.Remaining)
-                { PurchaseSaved = run.ChatApproved ? Save : null };
+            var request = new MakeItRewriteRequest(rewrite.Words.Start, rewrite.Words.End, text, run.ClipId, allowance)
+                { PurchaseSaved = Save };
             try { result = await services.Voice(request, run.Cancellation.Token); }
             catch (Exception exception) when (Cancelled(exception)) { result = new(new MakeItRewriteResult.NeedsYou("Stopped before this fix was voiced.")); }
             // With live charges every accepted request reports itself, so none means nothing was charged; the
             // driver's estimate is only a fallback when charges aren't reported.
-            if (observed == 0 && request.PurchaseSaved is null)
+            if (observed == 0 && !run.ChatApproved)
                 Save((result.Result as MakeItRewriteResult.Voiced)?.Segments.FirstOrDefault(), result.Spent);
             return result;
         }

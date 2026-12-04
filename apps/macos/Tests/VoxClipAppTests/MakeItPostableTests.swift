@@ -30,6 +30,24 @@ private struct RefusingAssetHTTP: MusicHTTP {
 /// music sources are stubs, so nothing is sent, paid or read from the keychain.
 @Suite("Make it postable", .serialized, .offlineFixtures)
 @MainActor struct MakeItPostableTests {
+    @Test func workerSnapshotsKeepCheckingBeforeDone() throws {
+        let fixture = try fixture()
+        defer { fixture.editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let workers = fixture.editor.makeIt.agentWorkers
+        let queued = Mutex<[[AgentChatActivity.Worker]]>([])
+        let run = workers.begin(clipIDs: ["clip-paper"]) { snapshot in
+            queued.withLock { $0.append(snapshot) }
+        }
+        workers.report(.checking(clip: 0), in: run)
+        workers.report(.planned(clip: 0, of: 1), in: run)
+
+        #expect(workers.snapshot.first?.state == .done)
+        let delivered = queued.withLock { $0 }.compactMap { snapshot in
+            fixture.editor.agentChat.updateWorkerActivity(snapshot)
+            return fixture.editor.agentChat.activity.workers.first?.state
+        }
+        #expect(delivered == [.checking, .done])
+    }
     private struct Fixture {
         let root: URL
         let editor: EditorModel
@@ -128,6 +146,128 @@ private struct RefusingAssetHTTP: MusicHTTP {
     }
 
     private func step(_ undo: UndoManager, _ action: () -> Void) { undo.beginUndoGrouping(); action(); undo.endUndoGrouping() }
+
+    enum ChatPurchaseOutcome: CaseIterable { case paid, overQuote, failed, cancelled }
+
+    @Test(arguments: ChatPurchaseOutcome.allCases)
+    func chatPurchaseHoldsTheVideoCap(_ outcome: ChatPurchaseOutcome) async throws {
+        let fixture = try fixture(plan: Self.plan(music: false))
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let editor = fixture.editor
+        editor.undoManager = nil
+        let budget = MakeItBudget(cap: 1)
+        editor.claudeMode.budget = budget
+        let competingRun = MakeItRun(clipID: "competing", cap: 1, budget: budget)
+        let standalone = MakeItRun(clipID: "standalone", cap: Decimal(string: "0.50")!, videoBudget: editor.videoSpendBudget)
+        let offer = AgentTurn.Offer(id: "chat", kind: .makeItPostable, label: "Make it postable", quoteUSD: "0.60", target: "clip-main")
+        var project = editor.project
+        project.agentThread = .init(id: "thread", turns: [
+            .init(id: "turn", createdAt: Date(), request: .init(text: "Make it postable"), connector: "fake", model: "fake", offers: [offer])
+        ])
+        editor.document.replaceProject(project)
+        await editor.makeIt.refreshVoiceReady(editor)
+        let charge: Decimal = switch outcome {
+        case .paid: Decimal(string: "0.25")!
+        case .overQuote: Decimal(string: "1.10")!
+        case .failed, .cancelled: 0
+        }
+        editor.makeIt.services?.voice = { request, editor in
+            #expect(request.budget == Decimal(string: "0.60"))
+            #expect(editor.agentChat.capLeft == Decimal(string: "0.40"))
+            #expect(competingRun.remaining == Decimal(string: "0.40"))
+            #expect(standalone.remaining == Decimal(string: "0.40"))
+            if outcome == .cancelled { editor.stopMakeIt() }
+            return MakeItRewriteOutcome(result: charge > 0 ? .voiced(segments: []) : .overCap(nextUSD: nil), spent: charge)
+        }
+
+        editor.agentChat.openOffer(offer)
+        let run = try #require(editor.makeIt.run(for: "clip-main"))
+        await run.task?.value
+        #expect(budget.spent == charge)
+        #expect(budget.remaining == max(0, 1 - charge))
+        #expect(editor.agentChat.turns.flatMap(\.events).compactMap(AgentChatViewModel.purchaseAmount) == (charge > 0 ? [charge] : []))
+    }
+
+    enum AutomaticMusicOutcome: CaseIterable { case success, failure, cancel }
+
+    @Test func automaticRewriteCountsEachAcceptedRequestEvenWhenCancelled() async throws {
+        let fixture = try fixture(plan: Self.plan(music: false), suggestion: true)
+        let editor = fixture.editor
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let budget = MakeItBudget(cap: 1)
+        var remainingWhileRunning: Decimal?
+        var services = try #require(editor.makeIt.services)
+        services.voice = { request, _ in
+            request.purchaseSaved?(0.02)
+            request.purchaseSaved?(0.03)
+            remainingWhileRunning = budget.remaining
+            return .init(result: .needsYou("Cancelled"))
+        }
+        editor.makeIt.services = services
+        await editor.makeIt.refreshVoiceReady(editor)
+        editor.makeTopPostable(1, budget: budget)
+        await editor.makeIt.waitForQueue()
+        #expect(remainingWhileRunning == 0)
+        #expect(budget.remaining == 0.95)
+    }
+
+    @Test(arguments: AutomaticMusicOutcome.allCases)
+    func automaticMusicHoldsTheVideoCap(_ outcome: AutomaticMusicOutcome) async throws {
+        let fixture = try fixture(plan: Self.plan(rewrite: false), candidates: [Self.generated("0.60")], suggestion: true)
+        let editor = fixture.editor
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let budget = MakeItBudget(cap: 1)
+        editor.claudeMode.budget = budget
+        var music = try #require(editor.musicPanel.services)
+        let fetch = music.fetch
+        let calls = fixture.calls
+        music.fetch = { candidate in
+            await MainActor.run {
+                calls.record("chat remaining \(editor.videoSpendBudget.remaining)")
+                let chat = editor.videoSpendBudget.reservePurchase(Decimal(string: "0.60")!, extra: 0)
+                calls.record("chat could buy \(chat != nil)")
+                chat?.release()
+            }
+            switch outcome {
+            case .success: return try await fetch(candidate)
+            case .failure: throw CocoaError(.fileReadUnknown)
+            case .cancel: throw CancellationError()
+            }
+        }
+        editor.musicPanel.services = music
+        await editor.makeIt.refreshVoiceReady(editor)
+        editor.makeTopPostable(1, budget: budget)
+        await editor.makeIt.waitForQueue()
+        #expect(calls.all.contains("chat remaining 0.4"))
+        #expect(calls.all.contains("chat could buy false"))
+        #expect(budget.remaining == (outcome == .success ? Decimal(string: "0.40")! : 1))
+    }
+
+    @Test(arguments: [false, true])
+    func aReloadKeepsLateSpendWithItsProject(claudeActive: Bool) async throws {
+        let fixture = try fixture(plan: Self.plan(music: false, rewrite: false))
+        let editor = fixture.editor
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let oldBudget = editor.videoSpendBudget
+        if claudeActive { editor.claudeMode.budget = oldBudget }
+        oldBudget.charge(0.20)
+        let purchase = try #require(oldBudget.reservePurchase(0.60, extra: 0))
+        defer { purchase.release() }
+
+        var replacement = editor.project
+        let oldID = replacement.id
+        replacement.id = UUID().uuidString
+        editor.document.replaceProject(replacement)
+        editor.reloadFromDocument(previousProjectID: oldID)
+
+        #expect(editor.claudeMode.budget == nil)
+        let newBudget = editor.videoSpendBudget
+        #expect(newBudget.remaining == newBudget.approved)
+        _ = purchase.capture(0.50)
+        #expect(oldBudget.spent == 0.70)
+        #expect(newBudget.spent == 0)
+        #expect(newBudget.remaining == newBudget.approved)
+    }
 
     @Test func anIllustrationOverTheCapDoesNotDispatch() async throws {
         let fixture = try fixture()
@@ -987,6 +1127,18 @@ private struct RefusingAssetHTTP: MusicHTTP {
         editor.makeIt.services?.plan = { request, _, _, progress in
             modes.append(request.mode)
             progress(.planning(clip: 0, of: 2)); progress(.planning(clip: 1, of: 2))
+            let beforeRetry = Date().addingTimeInterval(2)
+            progress(.waitingForRateLimit(clip: 0, retryInSeconds: 2))
+            let workers = editor.makeIt.agentWorkers.snapshot
+            #expect(workers.map(\.clipNumber) == [1, 2])
+            if case .waitingForRateLimit(let retryAt)? = workers.first?.state {
+                #expect(retryAt >= beforeRetry && retryAt <= Date().addingTimeInterval(2))
+            } else { Issue.record("Expected the first clip to be waiting for its retry") }
+            #expect(workers.last?.state == .planning)
+            progress(.planning(clip: 0, of: 2))
+            progress(.checking(clip: 0))
+            #expect(editor.makeIt.agentWorkers.snapshot.first?.state == .checking)
+            progress(.planned(clip: 0, of: 2)); progress(.planned(clip: 1, of: 2))
             // Ranked by score, as the service returns them.
             return ClipAutopilotSeries(plans: [
                 ClipAutopilotPlan(startWord: 0, endWord: 1, title: "Early", hook: "", captions: Self.plan().captions, postText: "Early.", score: 9, verdict: .postFirst),
@@ -998,6 +1150,8 @@ private struct RefusingAssetHTTP: MusicHTTP {
         #expect(editor.makeIt.series == ["clip-early", "clip-main"])
         await editor.makeIt.waitForQueue()
         #expect(modes == [.clips([0...1, 2...7])])
+        #expect(editor.makeIt.agentWorkers.snapshot.map(\.state) == [.done, .done])
+        #expect(editor.makeIt.agentWorkers.snapshot.allSatisfy { $0.endedAt != nil })
         #expect(editor.makeIt.run(for: "clip-early")?.phase == .ready && editor.makeIt.run(for: "clip-main")?.phase == .ready)
         #expect(editor.makeIt.run(for: "clip-early")?.lines.first == "Waiting for Claude…")
         #expect(editor.makeIt.run(for: "clip-early")?.lines.contains("Reading clip 1 of 2…") == true)

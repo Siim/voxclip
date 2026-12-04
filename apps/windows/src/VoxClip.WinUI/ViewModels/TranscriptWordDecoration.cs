@@ -6,7 +6,7 @@ internal readonly record struct TranscriptWordDecoration(string Foreground, bool
         IReadOnlyList<VoxClip.Core.Domain.Shared.TimedWord> words, IReadOnlyDictionary<string, string>? corrections)
     {
         var positions = words.Select((word, index) => (word.Id, Index: index)).ToDictionary(item => item.Id, item => item.Index, StringComparer.Ordinal);
-        var presented = words.Select((word, index) => new TranscriptSpeechWord(corrections?.GetValueOrDefault(word.Id) ?? word.Text,
+        var presented = words.Select((word, index) => new TranscriptSpeechWord(word.UnclearSpeechLabel ?? corrections?.GetValueOrDefault(word.Id) ?? word.Text,
             false, false, true, index)).ToArray();
         foreach (var segment in project.VoiceLab.Segments.Where(segment => segment.Enabled))
         {

@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
 using VoxClip.App.Controls;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
@@ -31,14 +32,16 @@ public sealed partial class EditorPage
             ViewModel.ReplaceChatProject,
             editReason: () => ViewModel.IsReadOnly ? "This project opened read-only, so the chat can't change it. Save a copy to edit." : null,
             offerReason: ChatOfferReason, openOffer: OpenChatOfferAsync,
-            duration: () => (int)Math.Round(ViewModel.ProjectClockDuration), cap: () => ChatDisplayCap(), sendReason: ChatSendReason, approveTopUp: ApproveChatTopUp,
+            duration: () => (int)Math.Round(ViewModel.ProjectClockDuration), cap: () => ViewModel.VideoSpendBudget, sendReason: ChatSendReason, approveTopUp: ApproveChatTopUp,
             saveProposal: ViewModel.SaveChatProposal);
         if (Enum.TryParse<AgentChatSteps>(App.Services.Get("ui.chat.steps", ""), out var steps)) chat.Steps = steps;
         chat.DefaultMode = () => ViewModel.ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose;
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
-        chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity);
+        chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity,
+            announcement.Queue ? AutomationNotificationProcessing.All : AutomationNotificationProcessing.MostRecent);
         ViewModel.LlmRuns.Changed += (_, _) => chat.Refresh();
+        ViewModel.MakeItWorkerActivityChanged += (_, snapshot) => DispatcherQueue.TryEnqueue(() => chat.UpdateWorkerActivity(snapshot));
         ViewModel.OpenAskClaudeInChat = AskInChat;
         chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
@@ -164,7 +167,8 @@ public sealed partial class EditorPage
                 {
                     var connector = App.Services.Connector(provider.Id);
                     (decimal Minimum, decimal Maximum)? estimate = model == "claude-sonnet-5-5" ? (0.02m, 0.06m) : null;
-                    current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode, estimatedUSD: estimate, projectPath: owner.ProjectPath));
+                    current.AttachSession(new(ViewModel.Project, root, connector, model, defaultMode: current.Mode,
+                        estimatedUSD: estimate, projectPath: owner.ProjectPath, agentWorkers: ViewModel.MakeIt.AgentWorkers), root);
                     agentChatProvider = key;
                 }
             }
@@ -196,7 +200,7 @@ public sealed partial class EditorPage
     private void UpdateChatContext(AgentChatViewModel chat)
     {
         if (chat.Session is { } session)
-            session.LiveContext = new(ViewModel.Project.Edits.ActiveClipId, ViewModel.SourceTime, CapLeft: ChatDisplayCap().Left);
+            session.LiveContext = new(ViewModel.Project.Edits.ActiveClipId, ViewModel.SourceTime, CapLeft: ViewModel.VideoSpendBudget.Remaining);
     }
 
     private async Task RunChatAsync(Func<AgentChatViewModel, CancellationToken, Task> action)
@@ -216,16 +220,6 @@ public sealed partial class EditorPage
             sendingChat = false;
             if (!disposed) { chat.Refresh(); _ = RefreshChatAgentsAsync(); }
         }
-    }
-
-    private (decimal Left, decimal Cap)? ChatCap() => ViewModel.ClaudeMode.Budget is { } budget ? (budget.Remaining, budget.Cap) : null;
-
-    private (decimal Left, decimal Cap) ChatDisplayCap()
-    {
-        if (ChatCap() is { } active) return active;
-        var cap = ViewModel.ClipsAutopilot.CapUsd;
-        var spent = AgentOffers.Spent(ViewModel.Project);
-        return (Math.Max(0, cap - spent), cap);
     }
 
     private async Task SelectChatAgentAsync(ConnectorId id, bool setup = false)
@@ -310,9 +304,7 @@ public sealed partial class EditorPage
                 break;
             case AgentOfferKind.MakeItPostable when ShellReady && agentChat is { } postable &&
                 decimal.TryParse(offer.QuoteUSD, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var approved):
-                var ledger = ViewModel.ClaudeMode.Budget;
-                await ViewModel.PurchaseMakeItPostableAsync(offer, approved, postable, ct,
-                    ledger is null ? null : ledger.Charge, () => Tabs.PinActive());
+                await ViewModel.PurchaseMakeItPostableAsync(offer, approved, postable, ct, () => Tabs.PinActive());
                 break;
             case AgentOfferKind.Illustration:
                 await ApplyChatIllustrationAsync(offer, clip, ct);

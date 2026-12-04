@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import VoxClipCore
@@ -14,6 +15,15 @@ import VoxClipCore
 
     unowned let editor: EditorModel
     private(set) var status: AgentChatSession.Status = .idle
+    private(set) var activity = AgentChatActivity.idle()
+    private(set) var stepAnnouncement: (text: String, priority: NSAccessibilityPriorityLevel)?
+    @ObservationIgnored private var workerActivity: [AgentChatActivity.Worker] = []
+    @ObservationIgnored private var announcedActivityStep: String?
+    @ObservationIgnored private lazy var stepLabels: [String: String] = {
+        guard let shared = editor.app.shared,
+              let data = try? Data(contentsOf: shared.root.appendingPathComponent("fixtures/agent-activity/step-labels.json")) else { return [:] }
+        return (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }()
     private(set) var next: [String] = []
     private(set) var undoConfirmation: AgentTurns.UndoPlan?
     var proposalCursor: ProposalCursor?
@@ -40,6 +50,53 @@ import VoxClipCore
     var turns: [AgentTurn] { _ = editor.projectRevision; return editor.project.agentThread?.turns ?? [] }
     var mode: AgentThread.Mode { editor.project.agentThread?.mode ?? chosenMode }
     var isRunning: Bool { if case .running = status { true } else { sending > 0 && !status.isApprovalRequired } }
+    var stopAvailable: Bool { isRunning }
+
+    func elapsedTime(at time: Date = Date()) -> TimeInterval {
+        activity.startedAt.map { max(0, (activity.endedAt ?? time).timeIntervalSince($0)) } ?? 0
+    }
+
+    var currentStepLabel: String? {
+        guard let step = activity.activeStep else { return nil }
+        let label = stepLabels[step.labelKey] ?? "Working"
+        let clips = editor.project.edits.clips
+        let target = clips.firstIndex { $0.id == step.targetClipID }.map { index in
+            clips[index].title.flatMap { $0.isEmpty ? nil : $0 } ?? "Clip \(index + 1)"
+        } ?? "the edit"
+        return label.replacingOccurrences(of: "{target}", with: target)
+    }
+
+    var foldedActivitySummary: String? {
+        let steps = activity.finishedSteps
+        guard !steps.isEmpty else { return nil }
+        let seconds = Int(steps.reduce(0) { $0 + max(0, $1.endedAt.timeIntervalSince($1.step.startedAt)) })
+        return "\(steps.count) \(steps.count == 1 ? "step" : "steps") · \(seconds / 60):\(String(format: "%02d", seconds % 60))"
+    }
+
+    var progressLine: String? {
+        if let currentStepLabel { return currentStepLabel }
+        if case .running(let progress, _) = status, !progress.isEmpty { return "Working · \(progress)" }
+        return nil
+    }
+
+    func workerLabel(_ worker: AgentChatActivity.Worker) -> String { "Clip \(worker.clipNumber)" }
+
+    func updateWorkerActivity(_ workers: [AgentChatActivity.Worker]) {
+        workerActivity = workers
+        refreshActivity()
+    }
+
+    private func refreshActivity() {
+        let snapshot = session?.activity(withWorkers: workerActivity) ?? .idle(workers: workerActivity)
+        if activity != snapshot { activity = snapshot }
+        guard let turnID = snapshot.turnID, let step = snapshot.activeStep, let label = currentStepLabel else { return }
+        let key = "\(turnID):\(step.ordinal)"
+        guard announcedActivityStep != key else { return }
+        announcedActivityStep = key
+        let priority = NSAccessibilityPriorityLevel.low
+        stepAnnouncement = (label, priority)
+        editor.announce(label, priority: priority)
+    }
     var pendingCount: Int { turns.filter(\.isPending).count }
     var steps: Steps {
         get { Steps(rawValue: editor.app.string("ui.chat.steps")) ?? .hideSuccessful }
@@ -145,16 +202,8 @@ import VoxClipCore
                                            transcribing: transcription, next: next))
     }
 
-    var spendCap: Decimal? {
-        if let cap = editor.claudeMode.budget?.cap { return cap }
-        return Decimal(editor.clipsAutopilot.capUSD)
-    }
-    var capLeft: Decimal? {
-        if let remaining = editor.claudeMode.budget?.remaining { return remaining }
-        guard let spendCap else { return nil }
-        let spent = turns.flatMap(\.events).compactMap(Self.purchaseAmount).reduce(Decimal(0), +)
-        return max(0, spendCap - spent)
-    }
+    var spendCap: Decimal? { editor.videoSpendBudget.cap }
+    var capLeft: Decimal? { editor.videoSpendBudget.remaining }
 
     nonisolated static func purchaseAmount(_ event: AgentTurn.Event) -> Decimal? {
         guard event.kind == .bought, let separator = event.undoName.lastIndex(of: "$") else { return nil }
@@ -324,6 +373,7 @@ import VoxClipCore
         closed = true
         session?.stop()
         session = nil
+        activity = .idle()
     }
 
     func stop() { session?.stop() }
@@ -361,7 +411,7 @@ import VoxClipCore
             let estimate: ClosedRange<Decimal>? = model == "claude-sonnet-5-5" ? (Decimal(2) / 100)...(Decimal(6) / 100) : nil
             let session = try AgentChatSession(project: editor.project, shared: shared, connector: connector,
                 model: model, effort: provider.decisionEffort ?? .high, defaultMode: mode,
-                estimatedUSD: estimate, projectURL: editor.document.fileURL)
+                estimatedUSD: estimate, projectURL: editor.document.fileURL, agentWorkers: editor.makeIt.agentWorkers)
             session.saveProposal = { [weak self, weak session] project in
                 guard let self, let session, self.session === session else { return nil }
                 return self.update(project, name: "Chat proposal")
@@ -371,6 +421,7 @@ import VoxClipCore
                 let previousStatus = self.status
                 let knownOffers = Set(self.turns.flatMap(\.offers).map(\.id))
                 self.status = session.status
+                self.refreshActivity()
                 self.next = session.next
                 self.update(session.project, name: "Chat proposal")
                 if let turn = self.turns.last {
@@ -382,6 +433,9 @@ import VoxClipCore
                 }
             }
             self.session = session
+            announcedActivityStep = nil
+            stepAnnouncement = nil
+            refreshActivity()
             sessionKey = key
             return session
         } catch { notice = error.localizedDescription; return nil }
@@ -657,12 +711,14 @@ import VoxClipCore
             editor.openGeneratedIllustrationReview(offerID: offer.id)
         case .makeItPostable:
             guard turns.lazy.flatMap(\.offers).first(where: { $0.id == offer.id }) == offer,
-                  let quote = Decimal(string: offer.quoteUSD), quote >= 0,
-                  let left = capLeft, quote <= left + (allowedTopUps[offer.id] ?? 0) else { return }
+                  editor.canMakeItPostable(clip.id), let quote = Decimal(string: offer.quoteUSD),
+                  let purchase = reservePurchase(offer.id, amount: quote) else { return }
             editor.launchMakeIt(clip.id, beginsGroup: true, approvedCap: quote) { [weak self] run in
+                defer { purchase.release() }
                 guard run.spent > 0 else { return }
                 let music = run.paidMusic.last(where: { $0.source == .generated })
-                self?.recordPurchase(offerID: offer.id, assetID: music?.id ?? run.clipID, title: offer.label, usd: run.spent)
+                let usedExtra = purchase.capture(run.spent)
+                self?.recordPurchase(offerID: offer.id, assetID: music?.id ?? run.clipID, title: offer.label, usd: run.spent, usedExtra: usedExtra)
             }
         }
     }
@@ -688,9 +744,14 @@ import VoxClipCore
         let reply = offer.brief ?? session.source.filter { $0.kind == .word }.map(\.text).joined(separator: " ")
         guard (try? session.receivePassage(reply)) != nil, editor.closeRewrite(returnFocus: false) else { return }
         editor.selectedWordIDs = wordIDs
-        session.onChatPurchase = { [weak self] assetID, usd in
-            self?.recordPurchase(offerID: offer.id, assetID: assetID, title: offer.label, usd: usd, continuing: true)
+        session.reserveChatPurchase = { [weak self] amount in
+            guard let purchase = self?.reservePurchase(offer.id, amount: amount) else { throw ClipTakePlan.Failure.chatSpendingCap }
+            return purchase
         }
+        session.onChatPurchase = { [weak self] assetID, usd, usedExtra in
+            self?.recordPurchase(offerID: offer.id, assetID: assetID, title: offer.label, usd: usd, usedExtra: usedExtra, continuing: true)
+        }
+        session.onChatPurchaseAsset = { [weak self] assetID in self?.attachPurchase(offerID: offer.id, assetID: assetID) }
         editor.openRewrite = session
         session.showReplyInTranscript()
         session.showProposal()
@@ -701,39 +762,51 @@ import VoxClipCore
 
     func musicQuoteReason(_ candidate: MusicCandidate) -> String? {
         guard let offer = matchingMusicOffer, candidate.source == .generated else { return nil }
-        guard let quoted = Decimal(string: offer.quoteUSD), let price = candidate.estimate?.usd, price <= quoted,
-              capLeft.map({ price <= $0 + (allowedTopUps[offer.id] ?? 0) }) != false else {
+        guard let quote = Decimal(string: offer.quoteUSD), let price = candidate.estimate?.usd, price <= quote,
+              price <= editor.videoSpendBudget.remaining + (allowedTopUps[offer.id] ?? 0) else {
             return "The price changed. The free track stays. Ask Chat for a new offer."
         }
         return nil
     }
 
-    private var matchingMusicOffer: AgentTurn.Offer? {
+    var matchingMusicOffer: AgentTurn.Offer? {
         guard let offer = musicOffer, offer.target == editor.renderedActiveClipID,
               offer.brief == nil || offer.brief == editor.musicPanel.prompt else { return nil }
         return offer
     }
 
-    func recordMusicPurchase(_ candidate: MusicCandidate, asset: ProjectMusic) {
-        guard candidate.source == .generated, let offer = matchingMusicOffer, let price = candidate.estimate?.usd else { return }
-        musicOffer = nil
-        recordPurchase(offerID: offer.id, assetID: asset.id, title: asset.title, usd: price)
+    func reservePurchase(_ offerID: String, amount: Decimal) -> MakeItBudget.Purchase? {
+        editor.videoSpendBudget.reservePurchase(amount, extra: allowedTopUps[offerID] ?? 0)
     }
 
-    func recordPurchase(offerID: String, assetID: String, title: String, usd: Decimal, continuing: Bool = false) {
+    func recordMusicPurchase(_ offer: AgentTurn.Offer, assetID: String?, title: String, price: Decimal, usedExtra: Decimal) {
+        if musicOffer?.id == offer.id { musicOffer = nil }
+        recordPurchase(offerID: offer.id, assetID: assetID, title: title, usd: price, usedExtra: usedExtra)
+    }
+
+    func recordPurchase(offerID: String, assetID: String?, title: String, usd: Decimal, usedExtra: Decimal = 0, continuing: Bool = false) {
         guard var thread = editor.project.agentThread,
               let index = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
               let offerIndex = thread.turns[index].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || continuing && $0.state == .bought) }) else { return }
-        thread.turns[index].offers[offerIndex].state = .bought
-        thread.turns[index].offers[offerIndex].assetId = assetID
+        if !continuing || assetID != nil { thread.turns[index].offers[offerIndex].state = .bought }
+        if let assetID { thread.turns[index].offers[offerIndex].assetId = assetID }
         thread.turns[index].events.append(.init(kind: .bought, undoName: "$" + NSDecimalNumber(decimal: usd).stringValue, target: title, at: Date()))
         let extra = allowedTopUps[offerID] ?? 0
-        let usedExtra = min(extra, max(0, usd - (capLeft ?? 0)))
-        editor.claudeMode.budget?.charge(usd - usedExtra)
         allowedTopUps[offerID] = continuing && extra > usedExtra ? extra - usedExtra : nil
         var project = editor.project
         project.agentThread = thread
         update(project, name: "Record chat purchase")
+    }
+
+    private func attachPurchase(offerID: String, assetID: String) {
+        var project = editor.project
+        guard var thread = project.agentThread,
+              let turn = thread.turns.firstIndex(where: { $0.offers.contains(where: { $0.id == offerID }) }),
+              let offer = thread.turns[turn].offers.firstIndex(where: { $0.id == offerID && ($0.state == .offered || $0.state == .bought) }) else { return }
+        thread.turns[turn].offers[offer].state = .bought
+        thread.turns[turn].offers[offer].assetId = assetID
+        project.agentThread = thread
+        update(project, name: "Attach chat purchase")
     }
 }
 

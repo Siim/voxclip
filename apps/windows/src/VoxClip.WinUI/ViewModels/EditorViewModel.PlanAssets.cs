@@ -12,9 +12,10 @@ internal sealed record PlanAssetServices(
     Func<CancellationToken, Task<string?>> Key,
     Func<ClipAutopilotAction.Asset, string, JsonElement?> Saved,
     Func<ClipAutopilotAction.Asset, string, CancellationToken, Task<JsonElement?>> Sound,
-    Func<ClipAutopilotAction.Asset, string, string, CancellationToken, Task<JsonElement>> Illustrate)
+    Func<ClipAutopilotAction.Asset, string, string, Action, CancellationToken, Task<JsonElement>> Illustrate)
 {
-    internal async Task<JsonElement?> CollectAsync(ClipAutopilotAction.Asset asset, string project, Func<decimal, bool> approve, CancellationToken ct)
+    internal async Task<JsonElement?> CollectAsync(ClipAutopilotAction.Asset asset, string project, Func<decimal, bool> approve, CancellationToken ct,
+        Action<decimal>? accepted = null)
     {
         ct.ThrowIfCancellationRequested();
         if (asset.Kind == "soundEffect") return await Sound(asset, project, ct);
@@ -22,7 +23,14 @@ internal sealed record PlanAssetServices(
         if (Saved(asset, project) is { } saved) return saved;
         if (Price is not { } price || await Key(ct) is not { Length: > 0 } key) return null;
         ct.ThrowIfCancellationRequested();
-        return approve(price) ? await Illustrate(asset, project, key, ct) : null;
+        if (!approve(price)) return null;
+        var billed = false;
+        return await Illustrate(asset, project, key, () =>
+        {
+            if (billed) return;
+            billed = true;
+            accepted?.Invoke(price);
+        }, ct);
     }
 }
 
@@ -41,18 +49,20 @@ public sealed partial class EditorViewModel
         run.Line(illustration ? "Making an illustration…" : "Finding a sound effect…");
         MakeItNotify();
         decimal charged = 0;
+        MakeItRun.Spend? spend = null;
         try
         {
             var result = await assets.CollectAsync(asset, snapshot.Id, quote =>
             {
-                if (MakeItStopped(run) || !ReferenceEquals(snapshot, project) || (run.Remaining ?? 0) < quote) return false;
+                if (MakeItStopped(run) || !ReferenceEquals(snapshot, project) || run.ReserveSpend(quote) is not { } hold) return false;
+                spend = hold;
                 charged = quote;
                 return true;
-            }, run.Cancellation.Token);
+            }, run.Cancellation.Token, price => spend?.Settle(price));
             if (result is not { } value)
                 return new(operation.Id, illustration ? "No illustration was placed" : "No licensed sound fit this beat")
                     { Detail = illustration && charged == 0 ? "Add a fal.ai key in Settings to generate an illustration." : "" };
-            run.Charge(charged, IllustrationAssetId(value, asset.Id));
+            spend?.AttachAsset(IllustrationAssetId(value, asset.Id));
             if (MakeItStopped(run) || !ReferenceEquals(snapshot, project) || !ReplaceProject(ClipEffects.Adding([value], project), "Make it postable"))
                 return new(operation.Id, title + " saved, not placed");
             var previous = snapshot.ClipEffects.FirstOrDefault(item => item.GetProperty("id").GetString() == asset.Id);
@@ -64,6 +74,7 @@ public sealed partial class EditorViewModel
         {
             return new(operation.Id, title + " wasn't placed");
         }
+        finally { spend?.Dispose(); }
     }
 
     private static string AssetPrice(decimal usd) => MakeItController.Dollars(decimal.Ceiling(usd * 100) / 100);
@@ -79,8 +90,7 @@ public sealed partial class EditorViewModel
 
         JsonElement? effect = null;
         var canPlace = false;
-        var ledger = ClaudeMode.Budget;
-        var settled = await chat.PurchaseOfferAsync(offer, amount, async token =>
+        var settled = await chat.PurchaseOfferAsync(offer, amount, async (token, bill) =>
         {
             decimal charged = 0;
             effect = await assets.CollectAsync(request, snapshot.Id, quote =>
@@ -88,7 +98,7 @@ public sealed partial class EditorViewModel
                 if (quote != amount || !Current()) return false;
                 charged = quote;
                 return true;
-            }, token);
+            }, token, bill);
             canPlace = Current();
             if (effect is not { } saved)
             {
@@ -96,7 +106,7 @@ public sealed partial class EditorViewModel
                 return null;
             }
             return new(IllustrationAssetId(saved, request.Id), charged);
-        }, ct, ledger is null ? null : ledger.Charge);
+        }, ct);
 
         if (!settled) return false;
         var placed = canPlace && !ct.IsCancellationRequested && HarnessKeepBlocked is null && ReferenceEquals(snapshot.Edits, project.Edits) &&

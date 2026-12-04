@@ -178,7 +178,7 @@ public enum ClipAutopilotMapping {
         for (index, cut) in (proposal.cuts ?? []).enumerated() {
             guard words.indices.contains(cut.startWord), words.indices.contains(cut.endWord), cut.startWord <= cut.endWord,
                   !strictScope || scope(cut.startWord, cut.endWord) != nil else { throw HarnessError.invalid("A cut is outside a clip part.") }
-            let spoken = words[cut.startWord...cut.endWord].filter { plan != nil || $0.kind == .word }.map(\.id)
+            let spoken = words[cut.startWord...cut.endWord].filter { !$0.isUnclearSpeech && (plan != nil || $0.kind == .word) }.map(\.id)
             if plan == nil && (spoken.isEmpty || !requestedCuts.isDisjoint(with: spoken)) {
                 throw HarnessError.invalid("Cuts must name distinct spoken words.")
             }

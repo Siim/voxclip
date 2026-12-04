@@ -93,7 +93,7 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     public string MetaLine => MetaStatus.TrimStart(' ', '·');
     public bool HasMetaStatus => MetaStatus.Length > 0;
     /// <summary>A callout's one action: "Set up AI…", "Sign-in help" or "Retry"; empty for none.</summary>
-    public string Action { get => action; set { if (SetProperty(ref action, value)) OnPropertyChanged(nameof(HasAction)); } }
+    public string Action { get => action; set { if (SetProperty(ref action, value)) { OnPropertyChanged(nameof(HasAction)); OnPropertyChanged(nameof(CanContinueFind)); } } }
     /// <summary>The Full take row offers Cancel while its video transcribes (design §3.4).</summary>
     public bool ShowsCancel { get => showsCancel; set => SetProperty(ref showsCancel, value); }
     public string CancelName { get => cancelName; set => SetProperty(ref cancelName, value); }
@@ -159,6 +159,7 @@ public sealed class SidebarRow(SidebarKind kind, string key) : ObservableObject
     /// <summary>The Suggested header offers Keep all from two suggestions up.</summary>
     public bool ShowsKeepAll { get => showsKeepAll; set => SetProperty(ref showsKeepAll, value); }
     public bool HasAction => Action.Length > 0;
+    public bool CanContinueFind => Action == ClipCallouts.TranscribeAgain;
     public override string ToString() => AccessibleName.Length > 0 ? AccessibleName : Title;
 }
 

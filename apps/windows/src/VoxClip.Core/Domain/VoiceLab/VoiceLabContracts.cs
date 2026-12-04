@@ -59,7 +59,7 @@ public sealed record VoiceLabPreparedAction
     public VoiceLabReview Review { get; }
 }
 /// <summary>Tracks a provider's accepted status line even if its response cannot produce a receipt.</summary>
-public sealed class VoiceLabRequestAcceptance
+public sealed class VoiceLabRequestAcceptance(Func<Task>? acceptedCallback = null)
 {
     private int accepted;
     private VoiceLabAudioResult? unalignedAudio;
@@ -67,7 +67,8 @@ public sealed class VoiceLabRequestAcceptance
     public VoiceLabAudioResult? UnalignedAudio => System.Threading.Volatile.Read(ref unalignedAudio);
     internal void Preserve(VoiceLabAudioResult audio) => System.Threading.Volatile.Write(ref unalignedAudio, audio);
     public bool Accepted => System.Threading.Volatile.Read(ref accepted) != 0;
-    internal void MarkAccepted() => System.Threading.Interlocked.Exchange(ref accepted, 1);
+    internal Task MarkAcceptedAsync() => System.Threading.Interlocked.Exchange(ref accepted, 1) == 0 && acceptedCallback is not null
+        ? acceptedCallback() : Task.CompletedTask;
 }
 public sealed record VoiceLabAuthorization
 {

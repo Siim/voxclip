@@ -63,7 +63,8 @@ public sealed class VoiceLabTakeRun : IVoiceLabTakeRunner
     /// <summary>Whether the host has opened the approved paid run.</summary>
     public Func<bool>? CanStartPaidRun { get; set; }
     /// <summary>Reports accepted synthesis and word checks against saved takes.</summary>
-    public Func<string?, decimal, Task>? PurchaseSaved { get; set; }
+    public Func<Guid, decimal, Task>? PurchaseAccepted { get; set; }
+    public Func<string, Task>? PurchaseAssetSaved { get; set; }
     public VoiceLabTakeRun(ElevenLabsVoiceLab client, VoiceConsentStore store, VoiceSpeakerCheck speaker,
         VoiceLabTakeStorage storage, VoiceLabDispatchGate inputGate, Func<CancellationToken, Task<bool>> inputsAreCurrent)
         : this(client, store, storage, inputGate, inputsAreCurrent, ProductionChecks(store, speaker)) { }
@@ -346,8 +347,10 @@ public sealed class VoiceLabTakeRun : IVoiceLabTakeRunner
             VoiceLabAudioResult? generated = null;
             VoiceLabReceipt? qaReceipt = null;
             VoiceLabTakeAudio? audio = null;
-            var synthesisAccepted = new VoiceLabRequestAcceptance();
-            var qaAccepted = new VoiceLabRequestAcceptance();
+                var synthesisAccepted = new VoiceLabRequestAcceptance(() => Accept(take.Synthesis.Review.RequestId, take.Synthesis.Estimate.Usd));
+            var qaAccepted = new VoiceLabRequestAcceptance(() => Accept(take.Qa.Review.RequestId, take.Qa.Estimate.Usd));
+            Task Accept(Guid request, decimal? estimate) => estimate is { } amount && PurchaseAccepted is { } accepted
+                ? accepted(request, amount) : Task.CompletedTask;
             // An adopted take's synthesis is approved and never sent: the row counts it, at no charge, so the set's progress adds up.
             IReadOnlySet<Guid> adoptedRequest = take.AdoptedAsset is null ? System.Collections.Frozen.FrozenSet<Guid>.Empty
                 : new[] { take.Synthesis.Review.RequestId }.ToFrozenSet();
@@ -358,20 +361,7 @@ public sealed class VoiceLabTakeRun : IVoiceLabTakeRunner
                 await ValidateAsync(value, ct).ConfigureAwait(false);
                 var qaPolicy = await checks.Authorize(value.Record, value.Speech, take.Qa, value.Binding, value.ModelRevision, ct).ConfigureAwait(false);
                 await Checkpoint("qaAuthorization", value, ct).ConfigureAwait(false);
-                VoiceLabQaTranscript transcript;
-                try
-                {
-                    transcript = await client.TranscribeQaAsync(samples, rate, value.Input.Language, qaPolicy, approvals[take.Index * 2 + 1], ct, qaAccepted, value.Input.HasRequestTags).ConfigureAwait(false);
-                }
-                finally
-                {
-                    if (qaAccepted.Accepted && take.Qa.Estimate.Usd is { } amount && PurchaseSaved is { } purchased)
-                    {
-                        string? asset;
-                        lock (sync) asset = paidAssets.GetValueOrDefault(take.Synthesis.Review.RequestId)?.Id;
-                        await purchased(asset, amount).ConfigureAwait(false);
-                    }
-                }
+                var transcript = await client.TranscribeQaAsync(samples, rate, value.Input.Language, qaPolicy, approvals[take.Index * 2 + 1], ct, qaAccepted, value.Input.HasRequestTags).ConfigureAwait(false);
                 await launchCleanup().ConfigureAwait(false);
                 value = current();
                 return transcript;
@@ -618,7 +608,7 @@ public sealed class VoiceLabTakeRun : IVoiceLabTakeRunner
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceLabException or VoiceLabAssetStoreException) { return (asset, false); }
         }, CancellationToken.None).ConfigureAwait(false);
         lock (sync) { paidAssets[requestId] = paid; journalAssets.Add(paid.File); }
-        if (estimate is { } amount && PurchaseSaved is { } purchased) await purchased(paid.Id, amount).ConfigureAwait(false);
+        if (PurchaseAssetSaved is { } attach) await attach(paid.Id).ConfigureAwait(false);
         VoiceLabTakeJournalClaims.Claim(VoiceLabTakeJournalClaims.Key(paid.File, storage.PaidRoot), claimOwner);
         if (!journaled) client.Note("voicelab take journal unwritten");
         else if (PaidAudioSaved is { } saved)

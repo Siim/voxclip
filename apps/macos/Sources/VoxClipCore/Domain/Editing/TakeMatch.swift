@@ -153,15 +153,11 @@ public enum TakeMatch {
         return Result(beats: beats, solo: soloRuns(ranges, takes: takes, matchedIds: matchedIds))
     }
 
-    private static func isFiller(_ word: TimedWord) -> Bool {
-        word.kind == .unlabeledSpeech || (word.kind == .word && EditingPrimitives.filler(word.text))
-    }
-
     private static func makeTake(key: String, sentence: Sentence, next: Sentence?) -> Take {
         let words = sentence.words
         let last = words[words.count - 1]
         let spoken = words.filter { $0.kind != .event }
-        let fillers = spoken.count(where: isFiller)
+        let fillers = spoken.count { isFiller($0) }
         let tokens = sentence.tokens
         let lexical = tokens.map(\.text)
         var flags: [String] = []

@@ -47,7 +47,8 @@ public struct ClipPlanAssets: Sendable {
         return Self.picture(request, path: path)
     }
 
-    public func illustration(_ request: ClipPlanAsset, projectID: String, root: URL, quote: ClipIllustrationQuote, key: String) async throws -> ClipEffect {
+    public func illustration(_ request: ClipPlanAsset, projectID: String, root: URL, quote: ClipIllustrationQuote, key: String,
+                             accepted: @escaping @Sendable () async -> Void = {}) async throws -> ClipEffect {
         let path = Self.illustrationPath(request, quote: quote, projectID: projectID)
         var call = URLRequest(url: quote.endpoint)
         call.httpMethod = "POST"
@@ -60,7 +61,11 @@ public struct ClipPlanAssets: Sendable {
             let images: [Image]
         }
         let (data, response) = try await http.send(call)
-        guard (200..<300).contains(response.statusCode), data.count <= 16 * 1024 * 1024 else {
+        guard (200..<300).contains(response.statusCode) else {
+            throw VoxClipError.providerError("Illustration generation did not finish", provider: "fal", status: response.statusCode)
+        }
+        await accepted()
+        guard data.count <= 16 * 1024 * 1024 else {
             throw VoxClipError.providerError("Illustration generation did not finish", provider: "fal", status: response.statusCode)
         }
         let reply = try JSONDecoder().decode(Reply.self, from: data)

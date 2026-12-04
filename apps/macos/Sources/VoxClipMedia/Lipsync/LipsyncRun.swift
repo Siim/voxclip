@@ -9,6 +9,7 @@ public struct LipsyncRun: Sendable {
     /// The window's face check; nil uses Vision. Tests and the DEBUG smoke stand in for a face their synthetic media lack.
     package var detector: LipsyncWindowPreparation.FaceDetector?
     package var beforeSubmit: (@Sendable (LipsyncQuote) async -> Void)?
+    package var accepted: (@MainActor @Sendable (String, Decimal) -> Void)?
     package var redoVersion: String?
 
     public init(provider: FalLipsyncProvider, consentStore: VoiceConsentStore, paidRoot: URL, scratchRoot: URL) {
@@ -101,6 +102,7 @@ public struct LipsyncRun: Sendable {
             throw LipsyncNotSubmitted.wrap(error)
         }
         var attempt = LipsyncAttempt(job: job, quote: quote, neededSeconds: prepared.neededSeconds)
+        if let price = attempt.estimate.usd { await accepted?(attempt.requestID, price) }
         attempt.picture = prepared.picture
         attempt.redoVersion = redoVersion
         var recorded = false

@@ -144,6 +144,31 @@ struct EditorRenderSnapshot {
     /// ✦ Ask Claude's field, run and Adjust state (design.md §6.8).
     let askClaude = AskClaudeState()
     @ObservationIgnored lazy var agentChat = AgentChatViewModel(editor: self)
+    @ObservationIgnored private var videoSpendProjectID: String
+    @ObservationIgnored private var videoSpendBudgets: [String: MakeItBudget] = [:]
+
+    var videoSpendBudget: MakeItBudget {
+        syncVideoSpendProject()
+        if let active = claudeMode.budget { return active }
+        if let existing = videoSpendBudgets[videoSpendProjectID] { return existing }
+        let cap = Decimal(clipsAutopilot.capUSD)
+        let budget = MakeItBudget(cap: cap, fixed: false, configuredCap: { [weak self] in
+            self.map { Decimal($0.clipsAutopilot.capUSD) } ?? cap
+        })
+        let spent = project.agentThread?.turns.flatMap(\.events).compactMap(AgentChatViewModel.purchaseAmount) ?? []
+        budget.charge(spent.reduce(0, +))
+        videoSpendBudgets[videoSpendProjectID] = budget
+        return budget
+    }
+
+    private func syncVideoSpendProject() {
+        let projectID = project.id
+        guard videoSpendProjectID != projectID else { return }
+        let active = claudeMode.budget
+        claudeMode.budget = nil
+        videoSpendProjectID = projectID
+        active?.decline()
+    }
     var agentPreviewChoice = AgentPreviewMode.proposed
     var agentPreviewNote: String?
     @ObservationIgnored private var beforePreviewTimeline: RenderTimeline?
@@ -550,6 +575,7 @@ struct EditorRenderSnapshot {
     var preset = ClipPresetID.best
     var instruction = ""
     @ObservationIgnored private(set) var lastFindRequest: (preset: ClipPresetID, instruction: String, storyCount: Int?, postAfterFind: Bool)?
+    @ObservationIgnored private var pendingThinFind: (() -> Void)?
     var clipError: String?
     /// "Answered by {fallback} because {model} was busy." after a Find Clips run that
     /// used the fallback model (ai.md §4.3), shown under the Suggested header.
@@ -839,6 +865,7 @@ struct EditorRenderSnapshot {
     init(document: VoxClipDocument, app: AppModel, preview: (any PreviewEngine)? = nil, exporter: (any Exporter)? = nil) {
         document.beginVoiceLabActivity(paidRoot: app.locations.root.appendingPathComponent("VoiceLab"))
         self.document = document
+        self.videoSpendProjectID = document.project.id
         self.app = app
         awaitsImportedRetakes = (document.importClock != nil || document.project.needsFirstTranscription)
             && document.project.transcript == nil && !document.isVersion
@@ -1056,6 +1083,7 @@ struct EditorRenderSnapshot {
         cacheLease?.release(); cacheLease = nil
     }
     func reloadFromDocument(previousProjectID: String) {
+        syncVideoSpendProject()
         spokenRetakeReview = document.isVersion ? nil : project.pendingSpokenRetakes
         if claudeModeOn { keepSpokenRetakes() }
         resetTimelineEditor()
@@ -1146,7 +1174,7 @@ struct EditorRenderSnapshot {
         if transcriptChanged || renderedEdits?.corrections != edits.corrections {
             transcriptLayoutRevision += 1
             fillerCandidateIDs = Set(words.filter { word in
-                word.kind == .unlabeledSpeech || word.kind == .word && (try? isFillerText(edits.corrections[word.id] ?? word.text)) == true
+                isFiller(word, correctedText: edits.corrections[word.id])
             }.map(\.id))
         }
         if transcriptChanged {
@@ -2031,12 +2059,12 @@ struct EditorRenderSnapshot {
     }
     func zoom(_ amount: Double) { textSize = (amount == 0 ? DesignValues.transcriptTextSize : textSize + amount).clamped(to: DesignValues.transcriptZoom); app.set("general.transcriptTextSize", .number(textSize)); transcriptRevision += 1 }
     func copySelection() { copyText(words.filter { selectedWordIDs.contains($0.id) }.map { text($0) }.joined(separator: " ")) }
-    func announce(_ message: String) {
+    func announce(_ message: String, priority: NSAccessibilityPriorityLevel = .medium) {
         #if DEBUG
         lastAnnouncement = message
         announcements.append(message)
         #endif
-        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested, userInfo: [.announcement: message, .priority: priority.rawValue])
     }
     func renderSnapshot() -> EditorRenderSnapshot {
         EditorRenderSnapshot(project: project, state: editState(), plan: plan, reduceMotion: EditorAccessibilityPolicy.system.reduceMotion)
@@ -2250,11 +2278,14 @@ extension EditorModel {
     /// Where the Find Clips popover opens: the clip bar, at Hook (the menus, ⇧⌘K, ⋯ and Hook
     /// with no AI chosen; impl-plan item 17), or the sidebar's action.
     enum FindClipsAnchor { case clipBar, sidebar }
+    var hasThinTranscript: Bool { TranscriptSpeechQuality.isThin(words) }
+    var hasPendingThinFind: Bool { pendingThinFind != nil }
     static let noClipsMatched = "No clips matched. Try another style or describe what you want."
     /// The chosen clip-finding connector, nil when none is set up.
     var findConnector: ProviderChoice? { app.providers.first { $0.id == app.string("llm.connector") } }
     func requestFindClips(from anchor: FindClipsAnchor) {
         guard capabilities.ai, !words.isEmpty else { return }
+        pendingThinFind = nil
         showAISetup = false
         findClipsAnchor = anchor
         showFindClips = true
@@ -2272,10 +2303,18 @@ extension EditorModel {
         showFindClips = false
         findClips(preset: .hooks, instruction: "")
     }
-    func retryFindClips(storyCount: Int? = nil) {
+    func continueFindClipsDespiteThinTranscript() {
+        guard showFindClips, hasThinTranscript else { return }
+        showFindClips = false
+        let resume = pendingThinFind
+        pendingThinFind = nil
+        if let resume { resume() } else { findClips(allowThinTranscript: true) }
+    }
+
+    func retryFindClips(storyCount: Int? = nil, allowThinTranscript: Bool = false) {
         findClips(preset: lastFindRequest?.preset, instruction: lastFindRequest?.instruction,
                   storyCount: storyCount ?? lastFindRequest?.storyCount,
-                  postAfterFind: storyCount == nil && lastFindRequest?.postAfterFind == true)
+                  postAfterFind: storyCount == nil && lastFindRequest?.postAfterFind == true, allowThinTranscript: allowThinTranscript)
     }
 
     struct ClaudeDraft {
@@ -2299,19 +2338,33 @@ extension EditorModel {
     /// Asks the chosen connector for clips with `preset` and `instruction`, the popover's when nil. They arrive as
     /// suggestions in one undo step.
     func findClips(preset requestedPreset: ClipPresetID? = nil, instruction requestedInstruction: String? = nil, draft: ClaudeDraft? = nil,
-                   storyCount: Int? = nil, postAfterFind: Bool = false) {
+                   storyCount: Int? = nil, postAfterFind: Bool = false, allowThinTranscript: Bool = false) {
         if sendConfirmation.isPresented {
             let pending = findTask, session = openRewrite
+            let approvedTranscript = allowThinTranscript ? project.transcript : nil
             sendConfirmation.cancel(); pending?.cancel(); closeRewrite(returnFocus: false)
             findTask = Task { [weak self] in
                 await pending?.value; await session?.waitForSend()
                 guard !Task.isCancelled else { return }
-                self?.findClips(preset: requestedPreset, instruction: requestedInstruction, storyCount: storyCount, postAfterFind: postAfterFind)
+                self?.findClips(preset: requestedPreset, instruction: requestedInstruction, storyCount: storyCount, postAfterFind: postAfterFind,
+                                allowThinTranscript: approvedTranscript != nil && self?.project.transcript == approvedTranscript)
             }
             return
         }
         let canStart = draft == nil ? capabilities.ai : capabilities.writable && capabilities.media && !llmRuns.isBusy
-        guard canStart, let shared = app.shared, let transcript = draft?.transcript ?? project.transcript, let provider = findConnector else { return }
+        guard canStart, let transcript = draft?.transcript ?? project.transcript else { return }
+        if !allowThinTranscript && TranscriptSpeechQuality.isThin(transcript.words) {
+            if draft == nil && (!claudeModeWaitsForTranscript || storyCount == nil || postAfterFind) {
+                requestFindClips(from: findClipsAnchor)
+                pendingThinFind = { [weak self] in
+                    guard let self, project.transcript == transcript else { return }
+                    findClips(preset: requestedPreset, instruction: requestedInstruction, storyCount: storyCount,
+                              postAfterFind: postAfterFind, allowThinTranscript: true)
+                }
+            }
+            return
+        }
+        guard let shared = app.shared, let provider = findConnector else { return }
         let edits = project.edits
         let corrections = edits.corrections
         let cuts = Set(edits.cutWordIds)

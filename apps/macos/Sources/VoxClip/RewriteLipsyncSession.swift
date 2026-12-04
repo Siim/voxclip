@@ -99,7 +99,8 @@ import VoxClipMedia
         let cap: @MainActor () async throws -> VoiceLabMonthlyCap?
         /// The window's lip sync: the request, window, consent record, model, whether it may pay (false for a free Try
         /// Again) and its progress.
-        let run: @MainActor (RenderRequest, LipsyncRenderWindow, String, WholeClipRevoice.Lipsync, Bool, @escaping @Sendable (Double?) async -> Void) async throws -> ImportedLipsyncResult
+        let run: @MainActor (RenderRequest, LipsyncRenderWindow, String, WholeClipRevoice.Lipsync, Bool,
+                            @escaping @MainActor @Sendable (String, Decimal) -> Void, @escaping @Sendable (Double?) async -> Void) async throws -> ImportedLipsyncResult
         let changed: @MainActor () async -> Void
         var indexedWindows: @MainActor (Offer) async -> Set<Int> = { _ in [] }
         /// One log line (an offer failure's kind, a result set aside): the app's log.
@@ -128,7 +129,10 @@ import VoxClipMedia
     /// The last offers refresh failed for a reason other than a change in the takes: the row offers Prepare Lip Sync Again.
     private(set) var offersFailed = false
     @ObservationIgnored var backend: Backend?
-    @ObservationIgnored var onPaidResult: (@MainActor (String, Decimal) -> Void)?
+    @ObservationIgnored var reserveChatPurchase: (@MainActor (Decimal) throws -> MakeItBudget.Purchase)?
+    @ObservationIgnored var onPaidResult: (@MainActor (String?, Decimal, Decimal) -> Void)?
+    @ObservationIgnored var onPaidAsset: (@MainActor (String) -> Void)?
+    @ObservationIgnored private var billedRequests: Set<String> = []
     @ObservationIgnored var automaticallyRefreshOffers = true
     @ObservationIgnored private var pending: [Offer] = []
     @ObservationIgnored private var active: Offer?
@@ -450,7 +454,13 @@ import VoxClipMedia
             active = offer
             let started = ContinuousClock.now
             var ran: Set<Int> = []
+            var purchase: MakeItBudget.Purchase?
+            defer { purchase?.release() }
             do {
+                if offer.mayPay, let reserveChatPurchase {
+                    guard let amount = offer.estimate.usd else { throw ClipTakePlan.Failure.unknownSpend }
+                    purchase = try reserveChatPurchase(amount)
+                }
                 for (index, window) in offer.windows.enumerated() {
                     try Task.checkCancellation()
                     guard offer.isCurrent(), !invalidated.contains(offer.id) else { throw CancellationError() }
@@ -461,7 +471,14 @@ import VoxClipMedia
                     let retried = phrases.contains(where: freeRetries.contains)
                     let reused = offer.freeWindows.contains(index) && !retried
                     let mayPay = offer.mayPay && !retried && !reused
-                    let run = Task { try await backend.run(offer.request, window, offer.recordID, offer.model, mayPay) { [weak self] progress in
+                    var charge: (price: Decimal, extra: Decimal)?
+                    var assetID: String?
+                    let bill: @MainActor @Sendable (String, Decimal) -> Void = { requestID, price in
+                        guard mayPay, self.billedRequests.insert(requestID).inserted else { return }
+                        charge = (price, purchase?.capture(price) ?? 0)
+                    }
+                    defer { if let charge { onPaidResult?(assetID, charge.price, charge.extra) } }
+                    let run = Task { try await backend.run(offer.request, window, offer.recordID, offer.model, mayPay, bill) { [weak self] progress in
                         await self?.progress(progress, phrases: phrases)
                     } }
                     currentRun = run
@@ -469,6 +486,9 @@ import VoxClipMedia
                     do { result = try await withTaskCancellationHandler { try await run.value } onCancel: { run.cancel() } }
                     catch {
                         currentRun = nil
+                        if let failure = error as? LipsyncAttemptFailure, let price = failure.attempt.estimate.usd {
+                            bill(failure.attempt.requestID, price)
+                        }
                         if reused, error is LipsyncRecoveryFailed { forget(window, of: offer) }
                         // Only this window's phrases ran: the failure, its charge and its free retry are theirs alone.
                         fail(phrases, offer: offer, mayPay: mayPay, reused: reused, error: error)
@@ -477,9 +497,11 @@ import VoxClipMedia
                     currentRun = nil
                     remember(window, of: offer)
                     if let receipt = receipts.firstIndex(where: { $0.id == offer.id }) { receipts[receipt].requestIDs.append(result.provenance.requestID) }
-                    if mayPay, !result.recovered, let price = result.provenance.estimate.usd {
-                        onPaidResult?(result.asset.id, price)
+                    if !result.recovered, let price = result.provenance.estimate.usd {
+                        bill(result.provenance.requestID, price)
                     }
+                    assetID = result.asset.id
+                    if charge == nil, billedRequests.contains(result.provenance.requestID) { onPaidAsset?(result.asset.id) }
                     // A result that came back was paid for: it goes in, or it is kept for a free Try Again. Never a cancel.
                     guard !run.isCancelled, !Task.isCancelled, offer.isCurrent(), !invalidated.contains(offer.id) else {
                         setAside(result, phrases: phrases, offer: offer, cancelled: run.isCancelled || Task.isCancelled)
@@ -494,9 +516,14 @@ import VoxClipMedia
                     }
                 }
             } catch {
+                let refusal = error as? ClipTakePlan.Failure
+                let capRefused = refusal == .chatSpendingCap || refusal == .spendingCap || refusal == .unknownSpend
+                if capRefused { receipts.removeAll { $0.id == offer.id } }
                 // Phrases of windows that never ran were never sent: they go back to their offers, with no charge.
                 for phrase in offer.phraseIDs where !ran.contains(phrase) && applied[phrase] == nil {
-                    states.removeValue(forKey: phrase); errors[phrase] = nil
+                    states[phrase] = capRefused ? .failed(reason: "The price or remaining cap changed. Nothing was bought.",
+                                                         price: offer.price, mayBill: false) : nil
+                    errors[phrase] = capRefused ? error : nil
                 }
             }
             await backend.changed()
@@ -712,7 +739,7 @@ import VoxClipMedia
         monthlyCap = state == "lipsync-first-use" ? VoiceLabMonthlyCap(limit: Decimal(string: "0.1")!, spent: 0) : nil
         let key = keyAvailable, consent = consentAccepted, cap = monthlyCap
         backend = .init(offers: { (individual, all) }, hasKey: { key }, hasConsent: { consent }, acceptConsent: {},
-            cap: { cap }, run: { _, _, _, _, _, _ in throw CancellationError() }, changed: {})
+            cap: { cap }, run: { _, _, _, _, _, _, _ in throw CancellationError() }, changed: {})
         usingTakes = state == "lipsync-waiting"
         for phrase in phrases {
             let price = individual[phrase.id]?.price ?? "$0.40"

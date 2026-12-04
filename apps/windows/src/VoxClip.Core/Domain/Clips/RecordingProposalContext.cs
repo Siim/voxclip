@@ -34,8 +34,10 @@ public sealed class RecordingProposalContext
     /// <summary>Whether at least two recordings have transcript words to compare.</summary>
     public bool CanCompare => recordings.Length >= 2;
 
-    internal bool Contains(ClipIndexRange range) => recordings.Any(recording =>
-        recording.Words.Start <= range.Start && recording.Words.End >= range.End);
+    internal bool Contains(ClipIndexRange range) => RecordingWords(range) is not null;
+
+    internal ClipIndexRange? RecordingWords(ClipIndexRange range) => recordings.FirstOrDefault(recording =>
+        recording.Words.Start <= range.Start && recording.Words.End >= range.End)?.Words;
 
     internal IEnumerable<string> BeatIds(ClipIndexRange range) => beats.Where(beat =>
         beat.Versions.Any(version => version.Words.Intersection(range) > 0)).Select(beat => beat.Id);

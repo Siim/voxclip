@@ -45,12 +45,12 @@ actor ClaudeModeSmokeConnector: LLMConnector {
     private(set) var requests: [LLMRequest] = []
     private(set) var plannedMoments: Set<Int> = []
 
-    init(words: [TimedWord]) throws {
-        moments = try Self.makeMoments(words: words)
+    init(words: [TimedWord], forPlans: Bool) throws {
+        moments = try Self.makeMoments(words: words, forPlans: forPlans)
     }
 
     static func momentsReply(words: [TimedWord]) throws -> String {
-        try encode(selection(for: makeMoments(words: words)))
+        try encode(selection(for: makeMoments(words: words, forPlans: false)))
     }
 
     private static func selection(for moments: [Moment]) -> [String: Any] {
@@ -61,21 +61,26 @@ actor ClaudeModeSmokeConnector: LLMConnector {
         String(decoding: try JSONSerialization.data(withJSONObject: reply), as: UTF8.self)
     }
 
-    private static func makeMoments(words: [TimedWord]) throws -> [Moment] {
+    private static func makeMoments(words: [TimedWord], forPlans: Bool) throws -> [Moment] {
         var moments: [Moment] = []
         var first = 0
         let scores = [6, 9, 7, 5]
         let styles = ["marker", "minimal", "punch-in"]
+        let minimumSourceSeconds = forPlans ? 10.0 : 6.0
         while moments.count < scores.count, first < words.count {
             var last = first
-            while last + 1 < words.count, words[last].end - words[first].start < 6 { last += 1 }
+            while last + 1 < words.count, words[last].end - words[first].start < minimumSourceSeconds { last += 1 }
             while last + 1 < words.count, !words[last].text.hasSuffix("."), words[last + 1].end - words[first].start <= 14 { last += 1 }
-            guard words[last].end - words[first].start >= 6 else { break }
+            guard words[last].end - words[first].start >= minimumSourceSeconds,
+                  !forPlans || words[last].text.hasSuffix(".") else { break }
             moments.append(Moment(span: first...last, title: "Moment \(moments.count + 1)", score: scores[moments.count],
                                   planScore: words[first].text.count % 3 + 7, style: styles[moments.count % styles.count]))
             first = last + 1
         }
-        guard moments.count >= 3 else { throw DebugRewriteSmoke.Failure.setup("the script is too short for three clips") }
+        let minimumCandidates = forPlans ? scores.count : 3
+        guard moments.count >= minimumCandidates else {
+            throw DebugRewriteSmoke.Failure.setup("the script is too short for \(minimumCandidates) candidate clips")
+        }
         return moments
     }
 
@@ -105,14 +110,19 @@ actor ClaudeModeSmokeConnector: LLMConnector {
 }
 
 extension DebugRewriteSmoke {
+    private static var claudeModeFixture: Fixture {
+        Fixture(script: "For this demo we filmed a short interview beside the window with only a phone and a small microphone. " + baseScript,
+                rewrites: [], voice: RewriteSmokeVoiceScript(exactFit: true))
+    }
+
     /// No takes are made, so the exact-length pass would only repeat it.
     static var claudeModeScenarios: [Definition] { [
         Definition(id: "S-claude-does-it-all", title: "✦ Claude does it all: drop a video, wait, then Export all, with no click in between",
-                   requiresCompletion: false, fixture: Fixture(rewrites: [], voice: RewriteSmokeVoiceScript(exactFit: true))) { harness in
+                   requiresCompletion: false, fixture: claudeModeFixture) { harness in
             try await harness.claudeDoesItAll()
         },
         Definition(id: "S-claude-check-pending", title: "✦ Claude does it all on a video transcribed before Claude Code's status check: it waits, then goes on",
-                   requiresCompletion: false, fixture: Fixture(rewrites: [], voice: RewriteSmokeVoiceScript(exactFit: true))) { harness in
+                   requiresCompletion: false, fixture: claudeModeFixture) { harness in
             try await harness.claudeModeCheckPending()
         },
     ] }
@@ -136,7 +146,7 @@ extension DebugRewriteSmoke.Harness {
         let keys = [ClipsMode.key, ClipsMode.countKey, ClipsMode.capKey, "llm.connector", "export.folder"]
         let before = keys.map { app.settings.values[$0] }
         let words = editor.project.transcript?.words ?? []
-        let fake = try ClaudeModeSmokeConnector(words: words)
+        let fake = try ClaudeModeSmokeConnector(words: words, forPlans: true)
         let consents = ConsentLog()
         let methods = app.knownCLIAuthMethods, statuses = app.detectedConnectorStatus
         app.connectorOverride = { _ in fake }
@@ -157,7 +167,6 @@ extension DebugRewriteSmoke.Harness {
         app.set(ClipsMode.key, .string(ClipsMode.claude.rawValue))
         app.set(ClipsMode.countKey, .number(3))
         app.set(ClipsMode.capKey, .number(2))
-        // The script's sentences are 4–8 s: Quotes (5–15 s) keeps them, where Best wants 20 s or more.
         editor.preset = .quotes
         if detected {
             // Detection, as the harness picker runs it: Claude Code on a plan, so Find Clips sends with no click.

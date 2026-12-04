@@ -914,6 +914,17 @@ public sealed partial class EditorPage : Page
             VoxClip.Media.Audio.PhraseCueOutput.DefaultOutputIsHeadphones, OnUi);
         session.ConfigureMicrophone(microphone, new(session.Project.Id, Path.Combine(data.Root, "VoiceLab"), Path.Combine(data.Root, "VoiceLabScratch")));
     }
+    private Task OnUi(Action action)
+    {
+        if (DispatcherQueue.HasThreadAccess) { action(); return Task.CompletedTask; }
+        var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (!DispatcherQueue.TryEnqueue(() =>
+        {
+            try { action(); completion.SetResult(); }
+            catch (Exception error) { completion.SetException(error); }
+        })) completion.SetException(new OperationCanceledException());
+        return completion.Task;
+    }
     private sealed class CueSpeaker : IPhraseCuePlayer
     {
         public Task PlayAsync(float[] samples, int sampleRate, CancellationToken ct) => VoxClip.Media.Audio.PhraseCueOutput.PlayAsync(samples, sampleRate, ct);
@@ -923,17 +934,6 @@ public sealed partial class EditorPage : Page
         var region = ElevenLabsRegions.FromSettings(App.Services.Settings, App.Services.Log);
         rewriteGenerationRegion = region;
         var consenting = false;
-        Task OnUi(Action action)
-        {
-            if (DispatcherQueue.HasThreadAccess) { action(); return Task.CompletedTask; }
-            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (!DispatcherQueue.TryEnqueue(() =>
-            {
-                try { action(); completion.SetResult(); }
-                catch (Exception error) { completion.SetException(error); }
-            })) completion.SetException(new OperationCanceledException());
-            return completion.Task;
-        }
         bool Current() => session.GenerationIsCurrent && App.Services.VoiceLabEnabled &&
             ElevenLabsRegions.FromSettings(App.Services.Settings, App.Services.Log) == region;
         var backend = new RewriteGenerationBackend(App.Services.Data, App.Services.Keys, App.Services.Log,
@@ -942,10 +942,14 @@ public sealed partial class EditorPage : Page
         if (session.HasChatOffer)
         {
             backend.Runner.CanStartPaidRun = () => session.ChatOfferApproved;
-            backend.Runner.PurchaseSaved = (asset, amount) => OnUi(() => session.RecordChatVoiceCharge(asset, amount));
+            backend.Runner.PurchaseAccepted = (request, amount) => OnUi(() => session.RecordChatVoiceCharge(request, amount));
+            backend.Runner.PurchaseAssetSaved = asset => OnUi(() => session.RecordChatVoiceAsset(asset));
         }
         else if (session.PostablePurchaseSaved is not null)
-            backend.Runner.PurchaseSaved = (asset, amount) => OnUi(() => session.PostablePurchaseSaved?.Invoke(asset, amount));
+        {
+            backend.Runner.PurchaseAccepted = (_, amount) => OnUi(() => session.PostablePurchaseSaved?.Invoke(null, amount));
+            backend.Runner.PurchaseAssetSaved = asset => OnUi(() => session.PostablePurchaseSaved?.Invoke(asset, 0));
+        }
         IVoiceLabTakeRunner runner = backend.Runner;
         Func<CancellationToken, Task<RewriteGenerationChoices>> discover = ct => backend.DiscoverAsync(session.Project.Transcript?.Language ?? "en", ct);
         var readSource = RewriteSourceRequest.Reader(() => media?.Path ?? "", VoiceLabSourceAudio.RewriteSourceAsync);

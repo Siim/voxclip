@@ -456,8 +456,7 @@ import VoxClipCore
     @objc private func revealLogs(_ sender: Any?) { model.revealLogs() }
     @objc private func copyDiagnostics(_ sender: Any?) { Task { copyText(await model.diagnostics()) } }
     private func openRetranscription() {
-        guard let editor else { return }
-        Task { await editor.transcription.open(again: true) }
+        editor?.openRetranscription()
     }
 
     static func retranscriptionWarning(for project: Project) -> String {

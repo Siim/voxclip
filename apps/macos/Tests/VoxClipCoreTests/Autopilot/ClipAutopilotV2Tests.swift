@@ -87,7 +87,7 @@ import Testing
     @Test func plannerOffersOrderedMomentParts() throws {
         let prompt = try ClipAutopilotPrompt(shared: ClipAutopilotTests.shared())
         let fields = prompt.momentsSchema[ai: "properties"][ai: "clips"][ai: "items"][ai: "properties"]
-        #expect(prompt.promptVersion == 19)
+        #expect(prompt.promptVersion == 20)
         for system in [prompt.system, prompt.momentsSystem] {
             #expect(system.contains("pauses of 0.4 s or longer inside each part, keeping 0.12 s"))
             #expect(system.contains("the Pace line after tightening, not the recorded span"))
@@ -96,6 +96,59 @@ import Testing
         #expect(prompt.momentsSystem.contains("showreel"))
         #expect(prompt.momentsSystem.contains("Bookend when the opening tension pays off later."))
         #expect(prompt.momentsSystem.contains("Prefer one strong story to five single stretches that each hold a fragment of it."))
+        #expect(prompt.momentsSystem.contains("Every part carries at least one complete thought."))
+        #expect(prompt.momentsSystem.contains("In takes under about 6 minutes of speech, prefer one continuous stretch. Join parts only with a stated reason."))
+        #expect(prompt.momentsSystem.contains("Use at most one jump per 30 seconds of clip, except in a showreel."))
+    }
+
+    @Test func replaysMinimumPartSize() throws {
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/plan-parts-cases.json"))[ai: "shapeMinimum"]
+        let words = try fixture[ai: "words"].aiArray.map { word in
+            TimedWord(id: try #require(word[ai: "id"].aiString), text: try #require(word[ai: "text"].aiString),
+                      start: try #require(word[ai: "start"].aiDouble), end: try #require(word[ai: "end"].aiDouble))
+        }
+        for vector in fixture[ai: "cases"].aiArray {
+            try expectMinimumPartSize(vector, words: words)
+        }
+    }
+
+    @Test func replaysMinimumPartSizeAcrossRecordings() throws {
+        let fixture = try ClipAutopilotTests.recordingsVector()
+        let input = try ClipAutopilotTests.recordingsInput(fixture)
+        try expectMinimumPartSize(fixture[ai: "shapeMinimumCase"], words: input.transcript.words, recordings: input.recordings)
+    }
+
+    @Test func correctedAndFramedContextsKeepTheUnchangedOffer() throws {
+        let prompt = try ClipAutopilotPrompt(shared: ClipAutopilotTests.shared())
+        let words = [TimedWord(id: "w0", text: "Hi.", kind: .word, start: 0, end: 1)]
+        var context = ClipAutopilotContext(words: words, scope: 0...0, styleIDs: [prompt.defaults.styleID], fonts: [:], prompt: prompt)
+        context.keepsOfferedShape = true
+        #expect(context.correcting([.init(word: 0, heard: "Hi.", text: "Hello.", reason: "name")]).keepsOfferedShape)
+        #expect(context.showing(nil).keepsOfferedShape)
+    }
+
+    private func expectMinimumPartSize(_ vector: JSONValue, words: [TimedWord], recordings: RecordingProposalContext? = nil) throws {
+        var words = words
+        for (index, text) in vector[ai: "wordText"].aiObject ?? [:] {
+            words[try #require(Int(index))].text = try #require(text.aiString)
+        }
+        let prompt = try ClipAutopilotPrompt(shared: ClipAutopilotTests.shared())
+        var context = ClipAutopilotContext(words: words, cutWordIDs: Set(vector[ai: "cutWordIds"].aiArray.compactMap(\.aiString)),
+                                           scope: 0...(words.count - 1), styleIDs: [prompt.defaults.styleID], fonts: [:], prompt: prompt)
+        context.recordings = recordings
+        if vector[ai: "offered"] != .null {
+            context.keepsOfferedShape = true
+            context.offeredParts = try vector[ai: "offered"].aiArray.map { part in
+                .init(startWord: try #require(part.aiArray.first?.aiInt), endWord: try #require(part.aiArray.last?.aiInt))
+            }
+        }
+        let id = Comment(rawValue: vector[ai: "id"].aiString ?? "")
+        let plan = ClipAutopilotValidator.plan(vector[ai: "reply"], context: context)
+        let expected = vector[ai: "kept"].aiArray.map { $0.aiArray.compactMap(\.aiInt) }
+        #expect(plan?.parts.map { [$0.startWord, $0.endWord] } ?? [] == expected, id)
+        if let field = vector[ai: "dropped"].aiString {
+            #expect(plan?.repairs.contains { $0.field == field && $0.action == .dropped } == true, id)
+        }
     }
 
     @Test func replaysPartsThroughTheCanonicalReader() throws {
@@ -131,6 +184,15 @@ import Testing
         for vector in fixture[ai: "plans"].aiArray {
             let id = Comment(rawValue: vector[ai: "id"].aiString ?? "")
             var scoped = context
+            if let wordSeconds = vector[ai: "wordSeconds"].aiDouble {
+                scoped = ClipAutopilotContext(words: words.enumerated().map { index, word in
+                    var timed = word
+                    timed.start = Double(index) * wordSeconds
+                    timed.end = Double(index + 1) * wordSeconds
+                    return timed
+                }, scope: context.scope, styleIDs: context.styleIDs, fonts: context.fonts, prompt: prompt, footageSources: context.footageSources)
+                scoped.musicTrackIDs = context.musicTrackIDs
+            }
             scoped.kind = vector[ai: "kind"].aiString.flatMap(ClipProposal.NewClip.Kind.init(rawValue:))
             if vector[ai: "offered"] != .null {
                 scoped.offeredParts = try vector[ai: "offered"].aiArray.map {
@@ -354,13 +416,15 @@ import Testing
         #expect(events.first == .pickingMoments)
         if case .picked(let picked) = events.dropFirst().first { #expect(picked.count == 4) } else { Issue.record("no picked event") }
         let later = Array(events.dropFirst(2))
-        #expect(later.count == 12)
+        // Per clip: planning, checking (the agent activity worker state, #71), ready and planned.
+        #expect(later.count == 16)
         for clip in 0..<4 {
             let planning = try #require(later.firstIndex(of: .planning(clip: clip, of: 4)))
+            let checking = try #require(later.firstIndex(of: .checking(clip: clip)))
             let planned = try #require(later.firstIndex(of: .planned(clip: clip, of: 4)))
             // Each checked plan is sent the moment it is ready, before `planned` (ai.md §16.12).
             let ready = try #require(later.firstIndex { if case .ready(clip, 4, _) = $0 { true } else { false } })
-            #expect(planning < ready && ready < planned)
+            #expect(planning < checking && checking < ready && ready < planned)
         }
     }
 

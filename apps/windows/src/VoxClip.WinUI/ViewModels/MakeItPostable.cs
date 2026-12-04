@@ -256,22 +256,56 @@ public sealed record MakeItRow(string Id, string Text)
 /// <summary>Claude mode's per-video spend (design §6.7): every run of the video draws on one pool. The cap is the approval for
 /// paid voice; a step that needs more waits at the cap until Continue approves exactly the shortfall, or Stop. Nothing is ever
 /// spent past <see cref="Approved"/>.</summary>
-public sealed class MakeItBudget(decimal cap, bool allowsTopUp = true)
+public sealed class MakeItBudget(decimal cap, bool allowsTopUp = true, Func<decimal>? configuredCap = null)
 {
     private TaskCompletionSource<bool>? waiting;
+    private decimal reserved;
+    private decimal addedApproval;
     /// <summary>The per-video cap the creator chose.</summary>
-    public decimal Cap { get; } = cap;
+    public decimal Cap => configuredCap?.Invoke() ?? cap;
     /// <summary>The cap plus every amount Continue approved.</summary>
-    public decimal Approved { get; private set; } = cap;
+    public decimal Approved => Cap + addedApproval;
     public decimal Spent { get; private set; }
     /// <summary>What the waiting step needs beyond what is left, in whole cents; null while nothing waits.</summary>
     public decimal? Needed { get; private set; }
-    public decimal Remaining => Math.Max(0, Approved - Spent);
+    public decimal Remaining => Math.Max(0, Approved - Spent - reserved);
     /// <summary>A $0 cap means no paid voice at all: fixes are cuts and wording only, and nothing asks for more.</summary>
     public bool PaidAllowed => Cap > 0;
     /// <summary>Raised when <see cref="Needed"/> changes.</summary>
     public event EventHandler? Changed;
     public void Charge(decimal usd) => Spent += usd;
+
+    internal Purchase? ReservePurchase(decimal amount)
+    {
+        if (amount < 0 || amount > Remaining) return null;
+        reserved += amount;
+        return new Purchase(this, amount);
+    }
+
+    internal sealed class Purchase(MakeItBudget budget, decimal amount) : IDisposable
+    {
+        private decimal held = amount;
+
+        internal void Capture(decimal actual)
+        {
+            var captured = Math.Min(held, actual);
+            budget.reserved -= captured;
+            held -= captured;
+            budget.Charge(actual);
+        }
+
+        internal void Settle(decimal actual)
+        {
+            Dispose();
+            budget.Charge(actual);
+        }
+
+        public void Dispose()
+        {
+            budget.reserved -= held;
+            held = 0;
+        }
+    }
 
     /// <summary>Waits at the cap: true once Continue approved <paramref name="shortfall"/> (rounded up to the cent), false after Stop.</summary>
     public Task<bool> AskAsync(decimal shortfall)
@@ -287,7 +321,7 @@ public sealed class MakeItBudget(decimal cap, bool allowsTopUp = true)
     public void ApproveNeeded()
     {
         if (Needed is not { } needed || waiting is not { } pending) return;
-        Approved += needed;
+        addedApproval += needed;
         Needed = null; waiting = null;
         Changed?.Invoke(this, EventArgs.Empty);
         pending.TrySetResult(true);
@@ -307,7 +341,7 @@ public sealed class MakeItBudget(decimal cap, bool allowsTopUp = true)
 public enum MakeItPhase { Planning, Applying, Ready, Stopped, Failed }
 
 /// <summary>One clip's run, from the click to the review.</summary>
-public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget = null)
+public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget = null, MakeItBudget? videoBudget = null)
 {
     public string ClipId { get; } = clipId;
     /// <summary>The click's approved ceiling, USD; null when nothing can cost anything.</summary>
@@ -343,15 +377,71 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
     public bool Cancelled { get; internal set; }
 
     public bool Running => Phase is MakeItPhase.Planning or MakeItPhase.Applying;
-    /// <summary>What the run may still spend: its own cap's rest, or the video pool's.</summary>
-    public decimal? Remaining => Budget is { } pool ? pool.Remaining : Cap is { } cap ? Math.Max(0, cap - Spent) : null;
+    private decimal reserved;
+    /// <summary>What the run may still spend from its approval and the video pool.</summary>
+    public decimal? Remaining => Budget is { } pool ? pool.Remaining : Cap is { } cap
+        ? Math.Min(Math.Max(0, cap - Spent - reserved), videoBudget?.Remaining ?? decimal.MaxValue) : null;
     internal bool ChatApproved { get; init; }
     internal string? PurchasedAssetId { get; private set; }
     public void Charge(decimal usd, string? assetId = null)
     {
+        (Budget ?? videoBudget)?.Charge(usd);
+        RecordCharge(usd, assetId);
+    }
+
+    private void RecordCharge(decimal usd, string? assetId)
+    {
         Spent += usd;
-        Budget?.Charge(usd);
-        if (usd > 0 && assetId is not null) PurchasedAssetId = assetId;
+        if (usd > 0 && assetId is not null) AttachPurchasedAsset(assetId);
+    }
+
+    internal void AttachPurchasedAsset(string assetId) => PurchasedAssetId = assetId;
+
+    internal Spend? ReserveSpend(decimal usd)
+    {
+        if (usd < 0 || usd > (Remaining ?? 0)) return null;
+        var pool = Budget ?? videoBudget;
+        var purchase = pool?.ReservePurchase(usd);
+        if (pool is not null && purchase is null) return null;
+        reserved += usd;
+        return new Spend(this, usd, purchase);
+    }
+
+    internal sealed class Spend(MakeItRun run, decimal usd, MakeItBudget.Purchase? purchase) : IDisposable
+    {
+        private bool finished;
+        private decimal held = usd;
+        private bool charged;
+
+        internal void Capture(decimal actual, string? assetId = null)
+        {
+            if (finished || actual <= 0) return;
+            var captured = Math.Min(held, actual);
+            held -= captured;
+            run.reserved -= captured;
+            purchase?.Capture(actual);
+            run.RecordCharge(actual, assetId);
+            charged = true;
+        }
+
+        internal void Settle(decimal actual, string? assetId = null)
+        {
+            Capture(actual, assetId);
+            Dispose();
+        }
+
+        internal void AttachAsset(string assetId)
+        {
+            if (charged) run.AttachPurchasedAsset(assetId);
+        }
+
+        public void Dispose()
+        {
+            if (finished) return;
+            finished = true;
+            purchase?.Dispose();
+            run.reserved -= held;
+        }
     }
     public void Line(string text) { if (Lines.Count == 0 || Lines[^1] != text) Lines.Add(text); }
 }
@@ -359,6 +449,7 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
 /// <summary>The editor's Make it postable state: the runs by clip, the series under way, and the scores the planner gave.</summary>
 public sealed class MakeItController
 {
+    internal AgentChatWorkers AgentWorkers { get; } = new();
     private readonly Dictionary<string, MakeItRun> runs = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (int Score, ClipAutopilotVerdict Verdict)> scores = new(StringComparer.Ordinal);
     /// <summary>The clip the panel shows.</summary>

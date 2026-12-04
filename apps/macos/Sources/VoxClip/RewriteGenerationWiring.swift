@@ -3,6 +3,8 @@ import VoxClipCore
 import VoxClipMedia
 
 extension RewriteSession {
+    func reportAutomaticTakeCharge(_ amount: Decimal) { onAutomaticTakeCharge?(amount) }
+
     func refreshCreatedVoice(_ record: VoiceConsentRecord) {
         let app = editor.app
         guard current else { return }
@@ -107,6 +109,7 @@ extension RewriteSession {
                     await app?.refreshMonthlySpend()
                 }, wordCheckFailures: wordCheckFailures)
             created = plan
+            plan.reserveChatPurchase = reserveChatPurchase
             plan.onPaidTake = onChatPurchase
             plan.onFailure = { [weak self] error in self?.logFailure(error, stage: "takes") }
             plan.describeStale = { [weak self, weak plan] in

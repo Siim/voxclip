@@ -600,7 +600,7 @@ On both platforms, an inline correction ends when focus leaves its field, on a c
 
 After every cut the edit summary updates (§3.5) and VoiceOver or Narrator announces "Cut 'um'". Undo groups by command: one Cut Fillers is one undo step.
 
-- **Cut fillers** cuts every item for which the editing spec's `isFiller` is true (section 6.2): VoxConvo's `um+, uh+, erm+, hmm+` with one optional trailing `, . ! ?`, plus every `…` (unlabeled speech) item. The rule is not editable in 0.1.0 (per-language lists are deferred, editing spec section 12). The label carries the count (§3.5); disabled at N = 0.
+- **Cut fillers** cuts every item for which the editing spec's `isFiller` is true (section 6.2): VoxConvo's `um+, uh+, erm+, hmm+` with one optional trailing `, . ! ?`, plus unlabeled speech up to 0.6 s; longer spans are kept and shown as `[unclear n.n s]`. The rule is not editable in 0.1.0 (per-language lists are deferred, editing spec section 12). The label carries the count (§3.5); disabled at N = 0.
 - **Tighten pauses** cuts every detected pause in the current scope and keeps a breath next to each kept word. The breath is a named choice in Settings → General (`editing.pauseBreath`) that sets the editing spec's `pauseKeepSeconds`: **Tight** 0.05 s · **Natural** 0.15 s (default, the editing spec default) · **Relaxed** 0.30 s. New projects take it at import; changing it applies to every open project (one undo step each).
 - **Restore cuts** restores the word and pause cuts in the current scope (the active clip, or the whole take) and keeps spelling corrections and clips.
 - **Find** (⌘F / Ctrl+F) opens a find bar above the transcript; matches highlight, ⌘G / ⇧⌘G (F3 / Shift+F3) step, and **Cut all N** cuts every match.
@@ -2160,6 +2160,8 @@ A suggestion is kept first, in the same undo step as everything the run applies.
    A series waits for all its plans before buying music, shares one new bed per mood, and names each bed once in the summary: “Music: ‘Warm piano’ for 3 clips”.
    A story or showreel gets one continuous bed whether it is made on its own or in a series.
 
+**Clip shapes.** Every newly proposed stretch or story part must span a complete sentence and play for at least 8 s after cuts and pacing; showreels keep their shorter beats. Claude uses at most one jump per 30 s outside showreels, and in takes under about six minutes of speech it prefers one continuous stretch and explains any join.
+
 **Pacing.** Claude mode and Make it postable tighten pauses of 0.4 s or longer within each story or showreel part to 0.12 s, leaving single stretches and the creator’s pause edits alone. Turning a story or showreel into one stretch disables its pacing cuts. A pause restored in the full take or a single stretch stays restored when a story or showreel uses it. The Pace line and duration checks count restored pauses at their full length. One Undo reverts the plan and its pacing cuts together. Undo on the pacing row leaves pauses the creator later restored or cut again as they left them.
 
 The active story or showreel shows its paced pauses inline, even below the project’s pause threshold. Restore an individual pause from its transcript marker. Undo on the pacing row reverses only the pause changes made by that row, leaving later pause edits alone. Series discovery checks the lengths of multi-part clips and showreel parts after pacing, not against the recorded spans.
@@ -2466,7 +2468,7 @@ Home is the sidebar's first row, in the main window. It is never a separate wind
 
 On macOS and Windows, when no project is open and no card import is staged, Home says “Drop a video. Get a postable clip.” and “Claude chooses the format. You keep control of the cut.” Open Project… and the primary Import Video… (⌘O on Mac, Ctrl+O on Windows) sit beside the heading. On Windows, the secondary Import folder… action sits with them. While an import runs, the actions stay visible but disabled below “Importing video…” and Cancel. On Windows this row covers reading the source and saving the new project.
 
-A fictional desk interview appears as a full 16:9 take beside a postable 9:16 clip from the same take. The source shows a crop guide, “Drop your video here,” and “Drop a video or folder” followed by the supported formats: “MOV, MP4, M4V” on Mac, “MP4, MOV, M4V, MKV, WEBM” on Windows. The clip shows a face-following crop, bold captions and the selected Story format alongside Showreel and Single stretch. On Windows, the result panel can grow beyond the source image's height to fit larger text. At narrower widths the cards stack in the same order.
+A generated photo of a fictional creator speaking to camera appears as a full 16:9 take beside a postable 9:16 clip from the same take. The source shows a crop guide, “Drop your video here,” and “Drop a video or folder” followed by the supported formats: “MOV, MP4, M4V” on Mac, “MP4, MOV, M4V, MKV, WEBM” on Windows. The clip shows a face-following crop, bold captions and the selected Story format alongside Showreel and Single stretch. On Windows, the result panel can grow beyond the source image's height to fit larger text. At narrower widths the cards stack in the same order.
 
 The next row says “Claude does it all” and “In Claude mode, Claude picks the structure and makes the first cut. Review it before you post.” It says “Connect to enable” until the selected connector is ready, then “Connected.” On Windows, returning to Home rereads the cached status without probing the connector. The AI setup or sign-in row below the tools gives the action, with or without recent projects. The six editor tools stay visible and say why they are unavailable, including Timeline agent chat marked “Coming · not available yet.” Media and edits stay on this Mac or PC.
 
@@ -2562,6 +2564,8 @@ There is no Recent header and no grid.
 Recording (M2) adds **Record…** (`⌥⌘N` / `Ctrl+Shift+N`) next to Import Video… in the drop bar.
 
 ### 7.1 Inline Transcribe and the untranscribed state
+
+If the transcript is too thin, Find Clips and Claude mode offer **Transcribe again…** inline instead of sending a request.
 
 Opening a video makes it playable at once. On Mac v2, Transcribe is part of the transcript buffer (v5 f20–f21/f25), with no sheet, fill, ring or radius. Its text starts on the transcript's x 80 text column; glyphs sit in the gutter. The block pushes existing words down for Transcribe Again. Windows retains its current import dialog until this flow is ported.
 

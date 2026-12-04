@@ -70,9 +70,11 @@ public sealed class HarnessReviewTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ChatIllustrationRecordsTheSavedAssetEvenWhenPlacementGoesStale(bool handEdit)
+    [InlineData(true, null)]
+    [InlineData(false, null)]
+    [InlineData(false, "write")]
+    [InlineData(false, "cancel")]
+    public async Task ChatIllustrationRecordsTheChargeEvenWhenTheAssetCannotBePlaced(bool handEdit, string? failure)
     {
         using var review = new ReviewProject();
         var editor = review.Editor;
@@ -91,11 +93,15 @@ public sealed class HarnessReviewTests
             Available = () => true,
             CostLine = () => "Fixture only",
             Assets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
-                (_, _, _) => throw new InvalidOperationException("No sound was requested."), async (_, _, _, _) =>
+                (_, _, _) => throw new InvalidOperationException("No sound was requested."), async (_, _, _, accepted, _) =>
                 {
                     sent++;
                     refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
                     leave.Resume();
+                    accepted();
+                    accepted();
+                    if (failure == "write") throw new IOException("Fixture could not save the PNG.");
+                    if (failure == "cancel") throw new OperationCanceledException();
                     if (handEdit)
                     {
                         var edited = editor.Project.Edits.Clips.Select(item => item.Id == clip ? item with { Title = "Hand edit" } : item).ToArray();
@@ -104,16 +110,20 @@ public sealed class HarnessReviewTests
                     return JsonSerializer.SerializeToElement(new { id = offer.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile });
                 })
         };
-        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (0.05m, 0.05m));
+        var budget = new MakeItBudget(0.05m);
+        var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => budget);
         var request = new ClipAutopilotAction.Asset(offer.Id, "illustration", clip, 1, 1.2, "A lighthouse");
 
-        Assert.Equal(!handEdit, await editor.BuyChatIllustrationAsync(offer, request, chat, TestContext.Current.CancellationToken));
+        if (failure is null)
+            Assert.Equal(!handEdit, await editor.BuyChatIllustrationAsync(offer, request, chat, TestContext.Current.CancellationToken));
+        else
+            Assert.NotNull(await Record.ExceptionAsync(() => editor.BuyChatIllustrationAsync(offer, request, chat, TestContext.Current.CancellationToken)));
 
         Assert.Equal(1, sent);
-        Assert.Equal(!handEdit, editor.Project.ClipEffects.Any(effect => effect.GetProperty("id").GetString() == offer.Id));
+        Assert.Equal(!handEdit && failure is null, editor.Project.ClipEffects.Any(effect => effect.GetProperty("id").GetString() == offer.Id));
         if (handEdit) Assert.Equal("Hand edit", editor.Project.Edits.Clips[0].Title);
         var bought = Assert.Single(Assert.Single(editor.Project.AgentThread!.Turns).Offers);
-        Assert.Equal((AgentOfferState.Bought, imageFile), (bought.State, bought.AssetId));
+        Assert.Equal((AgentOfferState.Bought, failure is null ? imageFile : null), (bought.State, bought.AssetId));
         Assert.Equal(0.03m, AgentOffers.Spent(editor.Project));
         Assert.IsType<ProjectLeaveHeldException>(refused);
     }
@@ -136,10 +146,11 @@ public sealed class HarnessReviewTests
             Available = () => true,
             CostLine = () => "Fixture only",
             Assets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
-                (_, _, _) => throw new InvalidOperationException("No sound was requested."), async (_, _, _, _) =>
+                (_, _, _) => throw new InvalidOperationException("No sound was requested."), async (_, _, _, accepted, _) =>
                 {
                     refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
                     leave.Resume();
+                    accepted();
                     return JsonSerializer.SerializeToElement(new { id = request.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile });
                 })
         };
@@ -167,8 +178,9 @@ public sealed class HarnessReviewTests
             Available = () => true,
             CostLine = () => "Fixture only",
             Assets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
-                (_, _, _) => throw new InvalidOperationException("No sound was requested."), (_, _, _, _) =>
+                (_, _, _) => throw new InvalidOperationException("No sound was requested."), (_, _, _, accepted, _) =>
                 {
+                    accepted();
                     sends++;
                     return Task.FromResult(JsonSerializer.SerializeToElement(new
                     {

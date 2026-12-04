@@ -57,7 +57,7 @@ struct RewriteLipsyncSessionTests {
             syncMode: .cutOff, seed: nil, submittedAt: Date(), importedAt: Date(), estimate: estimate)
         session.backend = .init(offers: { ([0: offer], offer) }, hasKey: { key }, hasConsent: { gate.consent },
             acceptConsent: { gate.consent = true }, cap: { .init(limit: Decimal(string: "0.3")!, spent: 0) },
-            run: { _, _, _, _, _, progress in
+            run: { _, _, _, _, _, _, progress in
                 if let failure { throw failure }
                 await gate.wait()
                 await progress(0.5)
@@ -114,7 +114,7 @@ struct RewriteLipsyncSessionTests {
             let fresh = RewriteLipsyncSession.Offer(id: UUID(), request: offer.request, windows: offer.windows, estimate: estimate,
                                                     recordID: offer.recordID, dependencies: offer.dependencies, isCurrent: { true })
             return ([0: fresh], fresh)
-        }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { _, _, _, _, mayPay, _ in
+        }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { _, _, _, _, mayPay, _, _ in
             log.pays.append(mayPay)
             if log.fail { log.fail = false; throw first }
             var result = Self.result(offer)
@@ -227,7 +227,7 @@ struct RewriteLipsyncSessionTests {
         session.backend = .init(offers: {
             if log.fail { throw ClipTakePlan.Failure.missingLipsyncRender }
             return ([0: offer], offer)
-        }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { _, _, _, _, _, _ in throw CancellationError() },
+        }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { _, _, _, _, _, _, _ in throw CancellationError() },
            changed: {}, report: { log.lines.append($0) })
         await session.refresh()
         #expect(session.problem == ClipTakePlan.copy(ClipTakePlan.Failure.missingLipsyncRender))
@@ -263,7 +263,7 @@ struct RewriteLipsyncSessionTests {
             estimate: template.estimate, recordID: template.recordID, dependencies: [0, 1], isCurrent: { true })
         var runs = 0
         session.backend = .init(offers: { ([:], all) }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil },
-            run: { _, _, _, _, _, _ in
+            run: { _, _, _, _, _, _, _ in
                 runs += 1
                 throw LipsyncAttemptFailure(error: LipsyncError.network, attempt: try self.keptAttempt(template), freeRetry: true)
             }, changed: {})
@@ -331,7 +331,7 @@ struct RewriteLipsyncSessionTests {
                 estimate: template.estimate, recordID: template.recordID, dependencies: template.dependencies, isCurrent: { true })
             return ([0: fresh], all?() ?? fresh)
         }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { .init(limit: Decimal(string: "0.3")!, spent: 0) },
-           run: { _, _, _, _, mayPay, _ in
+           run: { _, _, _, _, mayPay, _, _ in
             log.pays.append(mayPay)
             if log.gone, !mayPay { throw LipsyncRecoveryFailed(error: LipsyncError.unknownJob, settled: true) }
             var result = Self.result(template)
@@ -433,17 +433,22 @@ struct RewriteLipsyncSessionTests {
     /// may still charge" with a priced Try Again (Rewrite stopping), or "The job could not be completed." (the row's Cancel).
     @Test(arguments: [true, false]) func aStopAfterFalFinishedKeepsTheFreeRetry(closing: Bool) async throws {
         let (session, offer, gate) = try setup()
+        let budget = MakeItBudget(cap: 1)
+        session.reserveChatPurchase = { try #require(budget.reservePurchase($0, extra: 0)) }
         let attempt = try keptAttempt(offer)
         session.backend = .init(offers: { ([0: offer], offer) }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil },
-            run: { _, _, _, _, _, _ in
+            run: { _, _, _, _, _, accepted, _ in
+                accepted(attempt.requestID, try #require(attempt.estimate.usd))
                 await gate.wait()
                 throw LipsyncAttemptFailure(error: CancellationError(), attempt: attempt, freeRetry: true)
             }, changed: {})
         await session.refresh(); session.start(offer)
         await TestDeadline.until { gate.started }
+        #expect(budget.spent == Decimal(string: "0.45"))
         if closing { session.stop() } else { session.cancel(0) }
         gate.release()
         await session.waitForRun()
+        #expect(budget.spent == Decimal(string: "0.45"))
         guard case .failed(let reason, let price, let mayBill) = session.states[0] else {
             Issue.record("not kept: \(String(describing: session.states[0]))"); return
         }
@@ -506,7 +511,7 @@ struct RewriteLipsyncSessionTests {
     @Test func aFailureBeforeTheSubmitClaimsNoCharge() async throws {
         let (session, offer, _) = try setup()
         session.backend = .init(offers: { ([0: offer], offer) }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil },
-            run: { _, _, _, _, _, _ in throw LipsyncNotSubmitted(error: LipsyncError.invalidMedia) }, changed: {})
+            run: { _, _, _, _, _, _, _ in throw LipsyncNotSubmitted(error: LipsyncError.invalidMedia) }, changed: {})
         await session.refresh()
         session.start(offer)
         await session.waitForRun()
@@ -520,7 +525,7 @@ struct RewriteLipsyncSessionTests {
         var sent: [Bool] = []
         var offer = template; offer.mayPay = false
         session.backend = .init(offers: { ([0: template], template) }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil },
-            run: { _, _, _, _, mayPay, _ in sent.append(mayPay); throw LipsyncRecoveryFailed(error: LipsyncError.unknownJob) }, changed: {})
+            run: { _, _, _, _, mayPay, _, _ in sent.append(mayPay); throw LipsyncRecoveryFailed(error: LipsyncError.unknownJob) }, changed: {})
         await session.refresh(); session.start(offer); await session.waitForRun()
         #expect(sent == [false])
     }
@@ -532,7 +537,7 @@ struct RewriteLipsyncSessionTests {
             let next = RewriteLipsyncSession.Offer(id: UUID(), request: offer.request, windows: offer.windows, estimate: offer.estimate,
                 recordID: offer.recordID, dependencies: offer.dependencies, isCurrent: { true })
             return ([0: next], next)
-        }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { _, _, _, _, _, _ in
+        }, hasKey: { true }, hasConsent: { true }, acceptConsent: {}, cap: { nil }, run: { _, _, _, _, _, _, _ in
             submitted += 1; throw LipsyncError.submissionUncertain
         }, changed: {})
         await session.refresh(); session.start(offer); await session.waitForRun()
@@ -548,6 +553,31 @@ struct RewriteLipsyncSessionTests {
         try session.startAfterCheckingFal(fresh)
         await session.waitForRun()
         #expect(submitted == 2)
+    }
+
+    @Test func aChatCapRefusalStaysInlineAndAllowsTheSameOfferToRetry() async throws {
+        let (session, offer, gate) = try setup()
+        let budget = MakeItBudget(cap: 1)
+        let hold = try #require(budget.reservePurchase(Decimal(string: "0.9")!, extra: 0))
+        session.reserveChatPurchase = { amount in
+            guard let purchase = budget.reservePurchase(amount, extra: 0) else { throw ClipTakePlan.Failure.spendingCap }
+            return purchase
+        }
+        await session.refresh()
+        try #require(session.start(offer))
+        try await session.waitForUseTakes()
+        session.finishUseTakes()
+
+        #expect(!gate.started)
+        #expect(session.failureLine(0)?.contains("The price or remaining cap changed. Nothing was bought.") == true)
+        #expect(session.failedActions(0).contains(.tryAgain(free: false)))
+        hold.release()
+        try #require(session.start(offer))
+        await TestDeadline.until { gate.started }
+        gate.release()
+        try await session.waitForUseTakes()
+        session.finishUseTakes()
+        #expect(session.failureLine(0) == nil)
     }
 
     @Test func approvalKeyCapAndUndoKeepReceipt() async throws {

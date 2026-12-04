@@ -67,7 +67,7 @@ public sealed class AgentChatReferenceTaskTests
             await editor.RefreshRecordingMediaAsync(store, path, primary.AbsolutePath, ct);
             int purchases = 0;
             var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject,
-                duration: () => (int)editor.ProjectClockDuration, openOffer: (_, _) => { purchases++; return Task.CompletedTask; }, cap: () => (2, 2));
+                duration: () => (int)editor.ProjectClockDuration, openOffer: (_, _) => { purchases++; return Task.CompletedTask; }, cap: () => editor.VideoSpendBudget);
             editor.Changed += (_, _) => chat.UpdateProject();
             var replies = new Queue<JsonObject>();
             var connector = new ScriptedConnector(ConnectorId.ClaudeCode, (_, model, _) => Task.FromResult(new RawCompletion(null, replies.Dequeue(), model, new StopKind.Complete(), null, null)));

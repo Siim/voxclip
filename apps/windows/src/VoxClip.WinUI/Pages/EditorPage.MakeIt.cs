@@ -59,7 +59,7 @@ public sealed partial class EditorPage
         InitializeMusic();
     }
 
-    private static PlanAssetServices PlanAssets(string? shared)
+    private PlanAssetServices PlanAssets(string? shared)
     {
         ClipIllustrationQuote? quote = null;
         if (shared is not null)
@@ -70,7 +70,7 @@ public sealed partial class EditorPage
         return new(quote?.UsdPerImage, ct => App.Services.Keys.GetKeyAsync("fal-api-key", ct),
             (asset, project) => quote is null ? null : client.SavedIllustration(asset, project, root, quote),
             (asset, project, ct) => client.SoundAsync(asset, project, root, ct),
-            (asset, project, key, ct) => client.IllustrationAsync(asset, project, root, quote!, key, ct));
+            (asset, project, key, accepted, ct) => client.IllustrationAsync(asset, project, root, quote!, key, ct, () => OnUi(accepted)));
     }
 
     /// <summary>"✦ Claude does it all" (design §6.7): the remembered choice in Settings, Find Clips started by Claude when it needs
@@ -91,6 +91,7 @@ public sealed partial class EditorPage
             blocker =>
             {
                 if (blocker is ClaudeModeBlocker.SetUp or ClaudeModeBlocker.AiSettings) App.OpenSettings(SettingsSections.ProvidersAndKeys);
+                else if (blocker is ClaudeModeBlocker.ThinTranscript) _ = PromptTranscriptionAsync();
                 else _ = RunAsync(() => FindClips.ShowAsync(FindClipsCommand.IsInOverflow ? Commands : FindClipsCommand, claudeStory: true), "Find clips");
             })
         {

@@ -135,13 +135,13 @@ internal sealed partial class RewriteSession
     internal string ReviewFooter => HasPaidTakes ? "" : WordingFitCompleted && BlockedVoiceHunks.Count == 0 && PricedVoiceHunks.Count > 0 ? FitFittedFooter : FitFooter;
     /// <summary>Ask for longer: refit this phrase, with the same consent rules as a reply.</summary>
     internal Task AskForLongerAsync(int ordinal) => BeginAutomaticWordingFitAsync(ordinal);
-    internal bool HasPhrasesToPrice => PricedVoiceHunks.Count > 0 && IncludedWindows.Any() && !EveryPhraseSettled;
+    internal bool HasPhrasesToPrice => PricedVoiceHunks.Count > 0 && PricedWindows.Count > 0;
     internal string GetPriceTitle
     {
         get
         {
             var count = PricedVoiceHunks.Count;
-            if (generationWindows.Count == count) count = IncludedWindows.Count();
+            if (generationWindows.Count == count) count = PricedWindows.Count;
             return $"Get Price · {count} " + (count == 1 ? "phrase" : "phrases");
         }
     }
