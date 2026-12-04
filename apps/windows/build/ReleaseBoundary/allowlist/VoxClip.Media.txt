@@ -527,6 +527,7 @@ member VoxClip.Media.Audio.WaveWriter :: field private writer
 member VoxClip.Media.Audio.WaveWriter :: method internal .ctor(System.IO.FileStream,int,int,bool)
 member VoxClip.Media.Audio.WaveWriter :: method internal .ctor(string,int,int,bool)
 member VoxClip.Media.Audio.WaveWriter :: method internal Write(System.ReadOnlySpan`1<float>)
+member VoxClip.Media.Audio.WaveWriter :: method internal WritePcm16(System.ReadOnlySpan`1<byte>)
 member VoxClip.Media.Audio.WaveWriter :: method internal get_Samples()
 member VoxClip.Media.Audio.WaveWriter :: method private Header(uint)
 member VoxClip.Media.Audio.WaveWriter :: method private set_Samples(long)
@@ -1733,6 +1734,7 @@ member VoxClip.Media.Pipeline.Exporter :: method public ExportAsync(VoxClip.Core
 member VoxClip.Media.Pipeline.FfmpegAudioExtractor :: method private Extract(VoxClip.Core.Domain.Shared.AudioExtractionRequest,System.IProgress`1<VoxClip.Core.Domain.Shared.MediaProgress>,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.FfmpegAudioExtractor :: method public .ctor()
 member VoxClip.Media.Pipeline.FfmpegAudioExtractor :: method public ExtractAsync(VoxClip.Core.Domain.Shared.AudioExtractionRequest,System.IProgress`1<VoxClip.Core.Domain.Shared.MediaProgress>,System.Threading.CancellationToken)
+member VoxClip.Media.Pipeline.FfmpegAudioExtractor :: method public SliceAsync(VoxClip.Core.Domain.Transcript.ExtractedAudio,VoxClip.Core.Domain.Editing.TranscriptionSpot,string,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.FfmpegExportFile :: field private decoder
 member VoxClip.Media.Pipeline.FfmpegExportFile :: method internal Open(string,System.Threading.CancellationToken)
 member VoxClip.Media.Pipeline.FfmpegExportFile :: method private .ctor(string,VoxClip.Core.Domain.ExportChecks.ExportCheckTrack,VoxClip.Core.Domain.ExportChecks.ExportCheckTrack,System.Nullable`1<double>,System.Nullable`1<VoxClip.Core.Domain.Shared.PixelSize>,VoxClip.Media.Ffmpeg.AudioDecoder)

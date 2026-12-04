@@ -829,6 +829,7 @@ literal "-new"
 literal "-o"
 literal "-p"
 literal "-plan-fx-"
+literal "-spot-"
 literal "-story"
 literal "-zoom-"
 literal "/absolutePath"
@@ -7413,6 +7414,20 @@ member VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart :: method public
 member VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart :: method public op_Inequality(VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart,VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart)
 member VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart :: method public set_ClipId(string)
 member VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart :: method public set_PartId(string)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method private .ctor(VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method protected PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method protected get_EqualityContract()
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public .ctor(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>>)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public Deconstruct(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>>&)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public Equals(VoxClip.Core.Domain.Editing.EditOperation)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public Equals(VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public ToString()
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public get_Recovered()
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public op_Equality(VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots,VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public op_Inequality(VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots,VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots)
+member VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots :: method public set_Recovered(System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>>)
 member VoxClip.Core.Domain.Editing.EditOperation+RemoveClip :: method private .ctor(VoxClip.Core.Domain.Editing.EditOperation+RemoveClip)
 member VoxClip.Core.Domain.Editing.EditOperation+RemoveClip :: method protected PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.EditOperation+RemoveClip :: method protected get_EqualityContract()
@@ -9492,6 +9507,25 @@ member VoxClip.Core.Domain.Editing.TimelineTick :: method public op_Equality(Vox
 member VoxClip.Core.Domain.Editing.TimelineTick :: method public op_Inequality(VoxClip.Core.Domain.Editing.TimelineTick,VoxClip.Core.Domain.Editing.TimelineTick)
 member VoxClip.Core.Domain.Editing.TimelineTick :: method public set_Major(bool)
 member VoxClip.Core.Domain.Editing.TimelineTick :: method public set_Time(double)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method internal Merge(VoxClip.Core.Domain.Editing.EditState,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>>)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private .ctor(VoxClip.Core.Domain.Editing.TranscriptionSpot)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public .ctor(string,double,double)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Deconstruct(string&,double&,double&)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Equals(VoxClip.Core.Domain.Editing.TranscriptionSpot)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Equals(object)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Targets(VoxClip.Core.Domain.Transcript.Transcript,System.Collections.Generic.IReadOnlySet`1<string>)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public ToString()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public get_End()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public get_Id()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public get_Start()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public op_Equality(VoxClip.Core.Domain.Editing.TranscriptionSpot,VoxClip.Core.Domain.Editing.TranscriptionSpot)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public op_Inequality(VoxClip.Core.Domain.Editing.TranscriptionSpot,VoxClip.Core.Domain.Editing.TranscriptionSpot)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public set_End(double)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public set_Id(string)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public set_Start(double)
 member VoxClip.Core.Domain.Effects.ClipEffect :: field public BleepRampSeconds
 member VoxClip.Core.Domain.Effects.ClipEffect :: field public BleepToneAmplitude
 member VoxClip.Core.Domain.Effects.ClipEffect :: field public BleepToneHz
@@ -23962,6 +23996,7 @@ type VoxClip.Core.Domain.Editing.EditOperation+Correct
 type VoxClip.Core.Domain.Editing.EditOperation+CutFillers
 type VoxClip.Core.Domain.Editing.EditOperation+CutSelection
 type VoxClip.Core.Domain.Editing.EditOperation+MakeClipOfPart
+type VoxClip.Core.Domain.Editing.EditOperation+MergeTranscribedSpots
 type VoxClip.Core.Domain.Editing.EditOperation+RemoveClip
 type VoxClip.Core.Domain.Editing.EditOperation+RenameClip
 type VoxClip.Core.Domain.Editing.EditOperation+ReplaceTranscript
@@ -24100,6 +24135,7 @@ type VoxClip.Core.Domain.Editing.TimelineRuler
 type VoxClip.Core.Domain.Editing.TimelineSnapKind
 type VoxClip.Core.Domain.Editing.TimelineSnapTarget
 type VoxClip.Core.Domain.Editing.TimelineTick
+type VoxClip.Core.Domain.Editing.TranscriptionSpot
 type VoxClip.Core.Domain.Effects.ClipEffect
 type VoxClip.Core.Domain.Effects.ClipEffectRect
 type VoxClip.Core.Domain.Effects.ClipEffectSound
