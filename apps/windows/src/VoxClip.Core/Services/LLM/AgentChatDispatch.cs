@@ -182,6 +182,8 @@ public sealed partial class AgentChatSession
             edited = review.Project;
         }
         fields["clipIds"] = new JsonArray([.. targets.Select(target => JsonValue.Create(target))]);
+        var existingClips = basis.Edits.Clips.Select(clip => clip.Id).ToHashSet(StringComparer.Ordinal);
+        turn = AgentClipReference.WithClipReferences(turn, targets.Where(id => !existingClips.Contains(id)), edited);
         if (Mode == AgentMode.Claude) turn = turn with { WasKept = true };
         if (revision is null)
         {

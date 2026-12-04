@@ -1015,7 +1015,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     }
     private void EditorPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
-        if (args.PropertyName is nameof(EditorViewModel.Busy) or nameof(EditorViewModel.CanExport) or nameof(EditorViewModel.RecordingMediaRevision)) UpdateShell();
+        if (args.PropertyName is nameof(EditorViewModel.Busy) or nameof(EditorViewModel.CanExport) or
+            nameof(EditorViewModel.RecordingMediaRevision) or nameof(EditorViewModel.AgentChatRunning)) UpdateShell();
         else if (args.PropertyName is nameof(EditorViewModel.TimeLabel) or nameof(EditorViewModel.Notice)) RefreshShellStatus();
     }
     private void NavSelectionChanged(object sender, SelectionChangedEventArgs args)

@@ -4,6 +4,8 @@ import Observation
 import VoxClipCore
 
 @MainActor @Observable final class AgentChatViewModel {
+    static let runningEditReason = "Stop the running turn to change this proposal."
+
     enum Steps: String, CaseIterable {
         case show = "Show", hideSuccessful = "Hide successful", hide = "Hide"
     }
@@ -522,7 +524,7 @@ import VoxClipCore
     }
 
     func redoReason(_ id: String, change changeID: String) -> String? {
-        if isRunning { return "Stop the running turn to change this proposal." }
+        if isRunning { return Self.runningEditReason }
         guard editor.capabilities.edit else { return "This project can't be edited." }
         do { _ = try AgentTurns.redo(editor.project, turnId: id, changeId: changeID); return nil }
         catch AgentTurns.Refusal.conflict { return "You changed this since undoing it. Redo would replace your change." }

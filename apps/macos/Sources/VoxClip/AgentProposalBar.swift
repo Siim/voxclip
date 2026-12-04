@@ -34,7 +34,9 @@ struct ProposalBarState: Equatable {
 extension AgentChatViewModel {
     private var newestProposal: AgentTurn? { turns.last(where: \.isPending) }
     private var proposalChanges: [(turnID: String, change: AgentChange)] {
-        turns.filter(\.isPending).flatMap { turn in turn.changes.map { (turn.id, $0) } }
+        turns.filter(\.isPending).flatMap { turn in
+            turn.changes.filter { !turn.isIndividuallyKept($0) }.map { (turn.id, $0) }
+        }
     }
 
     private func proposalIndex(in changes: [(turnID: String, change: AgentChange)]) -> Int {

@@ -213,13 +213,18 @@ public enum AgentTurns {
         var thread = try thread(in: project)
         let start = try index(of: turnId, in: thread)
         let target = thread.turns[start]
+        let pendingOnly = changeId == nil && target.isPending
         let selected = target.changes.indices.filter { index in
             let change = target.changes[index]
             return change.state == .applied && (changeId == nil || change.id == changeId)
+                && (!pendingOnly || !target.isIndividuallyKept(change))
         }
         guard !selected.isEmpty else { throw Refusal.unknownChange }
         guard selected.allSatisfy({ !target.changes[$0].patch.isEmpty }) else { throw Refusal.unavailable(prunedReason) }
-        var paths = selected.flatMap { target.changes[$0].patch }
+        func targetPatch(_ change: AgentChange) -> [AgentPatch] {
+            pendingOnly ? change.patch.filter { !target.isIndividuallyKept($0) } : change.patch
+        }
+        var paths = selected.flatMap { targetPatch(target.changes[$0]) }
         var actions: [Action] = []
         for turnIndex in start..<thread.turns.count {
             let turn = thread.turns[turnIndex]
@@ -227,12 +232,13 @@ public enum AgentTurns {
             for (isChange, index) in editOrder(turn) {
                 if isChange {
                     let change = turn.changes[index]
+                    if pendingOnly && turnIndex == start && target.isIndividuallyKept(change) { continue }
                     let own = turnIndex == start && selected.contains(index)
                     started = started || own
                     guard started, change.state == .applied,
                           own || change.patch.contains(where: { item in paths.contains { AgentPatchPath.overlaps($0, item) } }) else { continue }
                     let dependency = own ? nil : Dependency(turnId: turn.id, changeId: change.id, undoName: change.undoName, target: nil)
-                    actions.append(Action(turn: turnIndex, index: index, change: true, patch: change.patch, dependency: dependency))
+                    actions.append(Action(turn: turnIndex, index: index, change: true, patch: own ? targetPatch(change) : change.patch, dependency: dependency))
                     if !own { paths.append(contentsOf: change.patch) }
                     continue
                 }
@@ -258,7 +264,9 @@ public enum AgentTurns {
             }
             if action.change {
                 if thread.turns[action.turn].state == .kept { thread.turns[action.turn].wasKept = true }
-                thread.turns[action.turn].changes[action.index].state = .undone
+                let remaining = thread.turns[action.turn].changes[action.index].patch.filter { !action.patch.contains($0) }
+                if remaining.isEmpty { thread.turns[action.turn].changes[action.index].state = .undone }
+                else { thread.turns[action.turn].changes[action.index].patch = remaining }
             } else {
                 let remaining = thread.turns[action.turn].events[action.index].patch?.filter { !action.patch.contains($0) } ?? []
                 if remaining.isEmpty { thread.turns[action.turn].events.remove(at: action.index) }
@@ -275,11 +283,18 @@ public enum AgentTurns {
         if turn.state != .partial { turn.state = .kept }
     }
 
+    static func resolveKeptClipChanges(_ turn: inout AgentTurn) {
+        guard turn.isPending, !turn.changes.isEmpty,
+              turn.changes.allSatisfy({ $0.state != .applied || turn.isIndividuallyKept($0) }) else { return }
+        markKept(&turn)
+    }
+
     private static func refreshState(_ turn: inout AgentTurn) {
         let applied = turn.changes.filter { $0.state == .applied }.count
         if applied == 0 { turn.state = .undone }
         else if applied != turn.changes.count { turn.state = .partial }
         else { turn.state = turn.wasKept == true ? .kept : .pending }
+        resolveKeptClipChanges(&turn)
     }
 
     private static func thread(in project: Project) throws -> AgentThread {

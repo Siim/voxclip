@@ -53,6 +53,9 @@ public sealed partial class EditorPage
         ChatHost.Content = chatView;
         chat.Changed += (_, _) => RefreshProposalBar();
         chat.ReviewRequested += (entry, play) => _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
+        chat.ClipPlayRequested += id => _ = RunAsync(() => PlayChatClipAsync(id), "Preview");
+        chat.ComposerFocusRequested += () => RevealChat();
+        ViewModel.ExportStatesChanged += ChatExportStatesChanged;
         RefreshProposalBar();
         _ = RefreshChatAgentsAsync();
     }
@@ -282,6 +285,8 @@ public sealed partial class EditorPage
         else if ((ViewModel.AskClaude.TimeRange is { } range ? new AskClaudeSelection(new AskClaudeSelection.Scope.Time(range.Start, range.End), clip) : ViewModel.AskClaudeWordSelection) is { } selection && chat.ContextFor(selection) is { } context)
             chat.AttachSelection([context], adding: true);
     }
+
+    private void ChatExportStatesChanged(object? sender, EventArgs args) => agentChat?.Refresh();
 
     private bool RevealChat(bool mode = false)
     {

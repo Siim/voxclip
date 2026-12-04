@@ -435,7 +435,7 @@ public sealed partial class EditorViewModel : ObservableObject
     /// <summary>Reduce the operations one after another from the current state as one undo step, then sync and refresh once.</summary>
     public bool ApplyBatch(IEnumerable<EditOperation> operations) => ApplyBatch(operations, null);
 
-    private bool ApplyBatch(IEnumerable<EditOperation> operations, string? actionName, string handEdit = "Edit transcript or clip")
+    private bool ApplyBatch(IEnumerable<EditOperation> operations, string? actionName, string handEdit = "Edit transcript or clip", string? clipProposal = null)
     {
         if (isLeaving || IsReadOnly || state is null) return false;
         try
@@ -450,6 +450,8 @@ public sealed partial class EditorViewModel : ObservableObject
             if (!ReferenceEquals(next.Transcript, state.Transcript)) synced = synced with { Transcript = next.Transcript };
             var seated = CommittingCutEdges(project, synced);
             var result = LogHandEdit(seated, actionName ?? handEdit, synced.ModifiedAt);
+            if (clipProposal is not null)
+                result = AgentClipReference.RecordProposal(result, project, clipProposal, ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose);
             CaptionDrag.Cancel();
             PushHistory(actionName, ReferenceEquals(result.AgentThread, project.AgentThread) ? null : result.AgentThread);
             state = ReferenceEquals(seated, synced) ? next : next with { CutEdges = seated.Edits.CutEdges ?? ReadOnlyDictionary<string, double>.Empty };
@@ -700,9 +702,20 @@ public sealed partial class EditorViewModel : ObservableObject
         return Announce(ApplyBatch([new EditOperation.AddClip(new(id, start, end, title, ClipOrigin.Manual, null, null, true)), new EditOperation.SetActiveClip(id)],
             range is null ? null : "Make clip"), () => $"Clip {Number(id)} made.") ? id : null;
     }
+    private bool agentChatRunning;
+    internal bool AgentChatRunning { get => agentChatRunning; set => SetProperty(ref agentChatRunning, value); }
+
+    // A running turn holds only its own proposals; other suggestions stay keepable (Rewrite and Export keep first).
+    internal string? WorkspaceClipKeepReason(ClipRange clip) => AgentChatRunning && AgentClipReference.IsPendingChatClip(project, clip.Id) ? AgentChatViewModel.RunningEditReason
+        : IsReadOnly ? "This project can't be edited."
+        : AgentClipReference.IsPending(project, clip) ? null : "This clip is already kept.";
+
     /// <summary>Keep a suggestion: it becomes the next numbered clip.</summary>
     public bool Keep(string id)
     {
+        if (project.Edits.Clips.FirstOrDefault(clip => clip.Id == id) is not { } target || WorkspaceClipKeepReason(target) is not null) return false;
+        if (AgentClipReference.KeepingPendingClip(project, id) is { } kept)
+            return Announce(ReplaceChatProject(kept, "Keep clip"), () => $"Clip {Number(id)} kept.");
         if (HasSeveralRecordings && state is { } current && current.Clips.Any(clip => clip.Id == id && !clip.Selected))
         {
             var next = reduce(current, new EditOperation.SetClipSelected(id, true));
@@ -1020,7 +1033,7 @@ public sealed partial class EditorViewModel : ObservableObject
 
     /// <summary>Cache the run, then add its clips as suggestions (not kept) in one undo step; delta §6.2.</summary>
     /// <summary>Add a Find clips result as suggestions in one undo step and return the new suggestions' ids.</summary>
-    public IReadOnlyList<string> AddAiResult(AiResult result, IReadOnlyList<StoryClipKind?>? kinds = null)
+    public IReadOnlyList<string> AddAiResult(AiResult result, IReadOnlyList<StoryClipKind?>? kinds = null, string proposal = "Find Clips")
     {
         if (isLeaving || state is null) return [];
         var previous = project.Ai;
@@ -1030,7 +1043,7 @@ public sealed partial class EditorViewModel : ObservableObject
         string[] added;
         try { added = reduce(state, add).Clips.Select(clip => clip.Id).Where(id => !before.Contains(id)).ToArray(); }
         catch (Exception exception) when (exception is not OutOfMemoryException) { added = []; }
-        if (ApplyBatch([add, .. added.Select(id => new EditOperation.SetClipSelected(id, false))])) return added;
+        if (ApplyBatch([add, .. added.Select(id => new EditOperation.SetClipSelected(id, false))], null, clipProposal: proposal)) return added;
         project = project with { Ai = previous };
         return [];
     }

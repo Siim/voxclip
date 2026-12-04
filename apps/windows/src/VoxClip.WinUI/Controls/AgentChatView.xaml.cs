@@ -23,6 +23,7 @@ public sealed partial class AgentChatView : UserControl
     private readonly Func<AgentChatApproval, bool, Task> respond;
     private readonly HashSet<string> expanded = [];
     private readonly HashSet<string> expandedSteps = [];
+    private readonly HashSet<string> expandedClipOutlines = [];
     internal ObservableCollection<object> ThreadItems { get; } = [];
 
     internal AgentChatView(AgentChatViewModel model, CancellationToken lifetime, Action<AgentLink> follow,
@@ -203,7 +204,8 @@ public sealed partial class AgentChatView : UserControl
     {
         var turn = row.Turn;
         var body = Ui.Stack(6);
-        if (turn.Request.Text.Length > 0)
+        if (turn.Kind == AgentTurnKind.Run) body.Children.Add(Line(turn.Request.Text, strong: true));
+        else if (turn.Request.Text.Length > 0)
         {
             var user = Ui.Stack(3);
             user.Children.Add(Line(turn.Request.Text));
@@ -224,6 +226,7 @@ public sealed partial class AgentChatView : UserControl
         }
         if (row.FoldedStepsLabel is { } stepsLabel) body.Children.Add(Fold(stepsLabel, turn.Id, expandedSteps, () => StepLines(row.FoldedSteps)));
         if (row.VisibleSteps.Count > 0) body.Children.Add(StepLines(row.VisibleSteps));
+        foreach (var clip in row.ClipCards) body.Children.Add(ClipCard(clip, turn.Id));
         if (turn.Changes.Count > 0 || turn.IsPending || turn.Check is not null || row.Offers.Count > 0) body.Children.Add(TurnCard(row));
         foreach (var (index, item) in turn.Events.Index())
         {
@@ -342,6 +345,35 @@ public sealed partial class AgentChatView : UserControl
         if (actionId is not null) AutomationProperties.SetAutomationId(button, actionId);
         if (reason is not null) AutomationProperties.SetHelpText(button, reason);
         return button;
+    }
+
+    private Border ClipCard(AgentChatClipCard clip, string turnId)
+    {
+        var card = Ui.Stack(6);
+        var title = Line(clip.Title, strong: true);
+        AutomationProperties.SetName(title, clip.SpokenLabel);
+        card.Children.Add(title);
+        card.Children.Add(Line(clip.Meta, small: true));
+        if (clip.Verdict is { } verdict) card.Children.Add(Line(verdict, small: true));
+        string IdFor(string action) => $"{turnId}-clip-{clip.Id}-{action}";
+        if (clip.Outline.Count > 0)
+        {
+            card.Children.Add(Fold("Story outline", IdFor("outline"), expandedClipOutlines, () =>
+            {
+                var outline = Ui.Stack(3);
+                foreach (var line in clip.Outline) outline.Children.Add(Line(line, small: true));
+                return outline;
+            }));
+        }
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        actions.Children.Add(ActionButton("Keep", clip.KeepReason, () => model.KeepClip(clip.Id), actionId: IdFor("keep")));
+        actions.Children.Add(ActionButton("Undo", clip.UndoReason, () => model.UndoClip(clip.Id), actionId: IdFor("undo")));
+        actions.Children.Add(ActionButton("▶ Play", clip.PlayReason, () => model.PlayClip(clip.Id), actionId: IdFor("play")));
+        card.Children.Add(actions);
+        card.Children.Add(ActionButton("✦ Ask about this clip", clip.ActionReason, () => model.AskAboutClip(clip.Id), actionId: IdFor("ask")));
+        foreach (var reason in new[] { clip.KeepReason, clip.UndoReason, clip.PlayReason, clip.ActionReason }.OfType<string>().Distinct())
+            card.Children.Add(Line(reason, small: true));
+        return new Border { Child = card, Padding = new(10), CornerRadius = new(8), Background = Ui.ThemeBrush(this, "VcBgSurfaceBrush") };
     }
 
     private static StackPanel ActionRow(string label, string? reason, Action action, string? explanation = null, string? actionId = null)

@@ -1,0 +1,70 @@
+import Foundation
+
+public struct AgentClipReference: Codable, Sendable, Equatable {
+    public let id: String
+    public let number: Int
+    public let title: String
+    public var wasKept: Bool?
+}
+
+extension AgentTurn {
+    fileprivate func proposesPendingClip(_ id: String) -> Bool {
+        isPending && proposedClips?.contains(where: { $0.id == id && $0.wasKept != true }) == true
+    }
+
+    public func isIndividuallyKept(_ change: AgentChange) -> Bool {
+        !change.patch.isEmpty && change.patch.allSatisfy { isIndividuallyKept($0) }
+    }
+
+    func isIndividuallyKept(_ patch: AgentPatch) -> Bool {
+        guard patch.beforeMissing == true else { return false }
+        return proposedClips?.contains { clip in
+            guard clip.wasKept == true else { return false }
+            let path = "/edits/clips[id=\(AgentPatchPath.escape(clip.id))]"
+            return patch.path == path
+        } == true
+    }
+
+    public mutating func addClipReferences(_ ids: [String], in project: Project) {
+        var references = proposedClips ?? []
+        var known = Set(references.map(\.id))
+        for id in ids where known.insert(id).inserted {
+            guard let index = project.edits.clips.firstIndex(where: { $0.id == id }) else { continue }
+            references.append(.init(id: id, number: index + 1, title: project.edits.clips[index].title ?? "Untitled clip"))
+        }
+        proposedClips = references.isEmpty ? nil : references
+    }
+}
+
+extension Project {
+    public func isPendingAgentClip(_ id: String) -> Bool {
+        agentThread?.turns.contains { $0.proposesPendingClip(id) } == true
+    }
+
+    public func keepingPendingAgentClip(_ id: String) -> Project? {
+        guard var thread = agentThread, let clip = edits.clips.firstIndex(where: { $0.id == id }),
+              let turn = thread.turns.firstIndex(where: { $0.proposesPendingClip(id) }),
+              var references = thread.turns[turn].proposedClips,
+              let reference = references.firstIndex(where: { $0.id == id }) else { return nil }
+        references[reference].wasKept = true
+        thread.turns[turn].proposedClips = references
+        AgentTurns.resolveKeptClipChanges(&thread.turns[turn])
+        var next = self
+        next.agentThread = thread
+        next.edits.clips[clip].selected = true
+        return next
+    }
+
+    public mutating func recordClipProposal(addedSince before: Project, title: String, mode: AgentThread.Mode) {
+        let previous = Set(before.edits.clips.map(\.id))
+        let added = edits.clips.map(\.id).filter { !previous.contains($0) }
+        guard !added.isEmpty else { return }
+        var thread = agentThread ?? AgentThread(id: "agent-\(id)", mode: mode)
+        guard thread.turns.count < AgentThreadWire.maxTurns else { return }
+        var turn = AgentTurn(id: "run-\(UUID().uuidString)", kind: .run, createdAt: Date(), request: .init(text: title),
+                             connector: "", model: "", state: .kept)
+        turn.addClipReferences(added, in: self)
+        thread.turns.append(turn)
+        agentThread = thread
+    }
+}

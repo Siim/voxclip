@@ -31,10 +31,17 @@ public sealed record AgentTurn(string Id, AgentTurnKind Kind, DateTimeOffset Cre
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<AgentLink>? Links { get; init => field = value is { Count: > 0 } ? value : null; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<AgentClipReference>? ProposedClips { get; init; }
 
     [JsonIgnore]
     public bool IsPending => State == AgentTurnState.Pending ||
         ((State is AgentTurnState.Partial or AgentTurnState.Stopped) && WasKept != true && Changes.Any(change => change.State == AgentChangeState.Applied));
+
+    public bool IsIndividuallyKept(AgentChange change) => change.Patch.Count != 0 && change.Patch.All(IsIndividuallyKept);
+
+    internal bool IsIndividuallyKept(AgentPatch patch) => patch.BeforeMissing == true && ProposedClips?.Any(clip =>
+        clip.WasKept && patch.Path == $"/edits/clips[id={AgentPatchPath.Escape(clip.Id)}]") == true;
 }
 
 public sealed record AgentRequest(string Text, IReadOnlyList<AgentContext> Context);
