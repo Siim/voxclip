@@ -69,11 +69,13 @@ public sealed class ShellViewModelTests
         Assert.Equal(("2", "Miks sõnade kaupa on kiirem"), (suggestion.Number, suggestion.Title));
         Assert.StartsWith("Clip 1, Iga sõna asukoht, ", kept.AccessibleName);
         Assert.StartsWith("Suggested clip 2, Miks sõnade kaupa on kiirem, ", suggestion.AccessibleName);
-        Assert.EndsWith(" · Suggested", suggestion.Meta);
-        // Design §3.4: the duration alone is set in Cascadia Mono; " · Suggested" is UI text.
-        Assert.Equal((suggestion.MetaTime, " · Suggested"), (suggestion.Meta[..^" · Suggested".Length], suggestion.MetaStatus));
+        Assert.EndsWith(", Not checked", suggestion.AccessibleName);
+        Assert.EndsWith(", Not checked", kept.AccessibleName);
+        Assert.Equal(" · Suggested · Not checked", suggestion.MetaStatus);
+        Assert.Equal(suggestion.MetaTime + suggestion.MetaStatus, suggestion.Meta);
         Assert.Matches(@"^\d+:\d{2}$", kept.MetaTime);
-        Assert.Equal(("", kept.MetaTime), (kept.MetaStatus, kept.Meta));
+        Assert.Equal(" · Not checked", kept.MetaStatus);
+        Assert.Equal(kept.MetaTime + kept.MetaStatus, kept.Meta);
         Assert.Equal("Suggested", shell.Rows.Single(row => row.Kind == SidebarKind.SuggestedHeader).Title);
         Assert.Equal("Sõnade kaupa lõikamine", shell.Rows.Single(row => row.Kind == SidebarKind.Project).Title);
         Assert.Equal("voxclip-demo.mp4", shell.Rows.Single(row => row.Kind == SidebarKind.Project).Detail);
