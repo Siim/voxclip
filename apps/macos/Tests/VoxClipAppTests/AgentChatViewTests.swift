@@ -212,6 +212,7 @@ private struct ChatTestKeys: ProviderKeyStore {
     @Test func retriesARefusedProposalAfterTheEditorRefreshes() async throws {
         let (entered, start) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()
+        defer { release.finish() }
         let rejected = reply([proposal("Rejected cut", word: 14, font: "Unbundled Test Font")], done: false)
         let retried = reply([proposal("Retried cut", word: 14)])
         let editor = try open(ScriptedConnector(script: [
@@ -226,6 +227,10 @@ private struct ChatTestKeys: ProviderKeyStore {
 
         let sending = Task { await editor.agentChat.send("Make a cut with captions") }
         for await _ in entered { break }
+        #expect(editor.agentChat.stopAvailable)
+        let startedAt = try #require(editor.agentChat.activity.startedAt)
+        #expect(editor.agentChat.elapsedTime(at: startedAt.addingTimeInterval(7)) == 7)
+        #expect(editor.agentChat.activity.finishedSteps.map(\.step.labelKey) == ["propose_timeline"])
         var saved = editor.project
         saved.modifiedAt = saved.modifiedAt.addingTimeInterval(60)
         editor.replace(saved, name: "Chat proposal", fromAgentChat: true)
@@ -234,6 +239,15 @@ private struct ChatTestKeys: ProviderKeyStore {
 
         let turn = try #require(editor.agentChat.turns.last)
         #expect(turn.steps.map(\.ok) == [false, true])
+        #expect(!editor.agentChat.stopAvailable)
+        #expect(editor.agentChat.activity.state == .finished)
+        #expect(editor.agentChat.activity.finishedSteps.map(\.step.labelKey) == ["propose_timeline", "propose_timeline"])
+        #expect(editor.agentChat.foldedActivitySummary?.range(of: #"^2 steps · [0-9]+:[0-5][0-9]$"#, options: .regularExpression) != nil)
+        #expect(editor.agentChat.stepAnnouncement?.text == "Proposing the edit")
+        #expect(editor.agentChat.stepAnnouncement?.priority == .low)
+        #if DEBUG
+        #expect(editor.announcements.filter { $0 == "Proposing the edit" }.count == 2)
+        #endif
         #expect(turn.steps.first?.digest.contains("Choose a bundled caption font.") == true)
         #expect(turn.state == .pending)
         #expect(editor.project.edits.clips.contains { $0.title == "Retried cut" })

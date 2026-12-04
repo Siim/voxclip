@@ -27,6 +27,7 @@ public enum ClipAutopilotProgress: Sendable, Equatable {
     case picked([ClipAutopilotMoment])
     case planning(clip: Int, of: Int)
     case waitingForRateLimit(clip: Int, retryInSeconds: Int)
+    case checking(clip: Int)
     case planned(clip: Int, of: Int)
     /// That clip's checked plan, sent the moment it is ready and before `planned`, while the other clips are still
     /// planned: Claude mode applies and shows each clip as it comes (ai.md §16.12).
@@ -249,6 +250,7 @@ public actor ClipAutopilotService {
                         let shown = try await prepared.showing(frames, clip: item, resources: resources)
                         let reply = try await sendSeriesPlan(shown, lane: chosen, model: model, catalog: resources.catalog,
                                                              clip: item, total: items.count, progress: progress)
+                        progress?(.checking(clip: item))
                         let checked = ClipAutopilotValidator.checkedPlan(reply.object, context: shown.context)
                         return (lane, item, .success((reply, checked.plan, checked.failure,
                                                       ClipAutopilotValidator.dimFace(shown.context))))

@@ -28,6 +28,8 @@ public abstract record ClipAutopilotProgress
     public sealed record Planning(int Clip, int Of) : ClipAutopilotProgress;
     /// <summary>A signed-in CLI plan is waiting before another attempt.</summary>
     public sealed record WaitingForRateLimit(int Clip, int RetryInSeconds) : ClipAutopilotProgress;
+    /// <summary>A clip's returned plan is being checked.</summary>
+    public sealed record Checking(int Clip) : ClipAutopilotProgress;
     /// <summary>A clip's plan came back checked.</summary>
     public sealed record Planned(int Clip, int Of) : ClipAutopilotProgress;
     /// <summary>That clip's checked plan, sent the moment it is ready and before <see cref="Planned"/>, while the other clips are still
@@ -229,6 +231,7 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
                 {
                     var shown = await ShowingAsync(items[item], frames, item, resources, linked.Token).ConfigureAwait(false);
                     var reply = await SendSeriesPlanAsync(shown, connector, model, item, items.Count, Report, linked.Token).ConfigureAwait(false);
+                    Report(new ClipAutopilotProgress.Checking(item));
                     var plan = ClipAutopilotValidator.Plan(reply.Object, shown.Context, out var failure);
                     var dimFace = ClipAutopilotValidator.DimFace(shown.Context);
                     if (plan is not null && dimFace) plan = plan with { HasDimFace = true };
