@@ -1190,7 +1190,7 @@ The sidebar list is the clip range layer (editing §2.5 and §10.6), presented a
 
 **Find Clips.**
 
-- The **Find Clips** Chat chip runs **Best moments** directly, with the same connector, consent, and charges as Find Clips…. The sidebar action, ⇧⌘K or Ctrl+Shift+K, and Clip > Find Clips… still reach the existing preset picker. It holds:
+- The **Find Clips** Chat chip opens the same preset picker as the sidebar action, ⇧⌘K or Ctrl+Shift+K, and Clip > Find Clips…. A thin transcript shows a note and offers **Continue anyway** before sending. The picker holds:
   - the title "Find clips in this take";
   - **Connector**: a read-only line, for example "Claude Code · Ready", from the selected `llm.connector` and its status ("● Ready", "● Key missing", "● Not running", "● Not found", "● Not signed in", "● Too old"), with **Change…**, which opens Settings → AI. The status refreshes after a key or server setting changes. It is advisory: Find Clips runs the connector's preflight when pressed;
   - **Preset**: a single choice of Best moments · Hooks · One per topic · Quotes · Custom;
@@ -2435,7 +2435,7 @@ The macOS DEBUG scene audit captures `chat-frame-1` through `chat-frame-6`; the 
 
 **Open Chat.** ✦ Ask Claude in the selection bar, timeline range or clip row opens Chat and focuses the composer with the selection attached. Opening or focusing an empty Chat doesn't create a thread or change the project.
 
-**Suggestions by the composer.** **Cut Fillers**, **Tighten Pauses**, and **Restore Cuts** act on the open scope as local, undoable edits without sending a message. **Find Clips** uses the existing Best moments flow, and **Make it postable** uses the open clip's existing planning and spend cap. Unavailable suggestions remain visible with a reason. The edit and clip menu commands and their existing shortcuts remain. The toolbar still offers **Keep All and Export** while turns are pending.
+**Suggestions by the composer.** **Cut Fillers**, **Tighten Pauses**, and **Restore Cuts** act on the open scope as local, undoable edits without sending a message. **Find Clips** opens its usual preset picker, and **Make it postable** uses the open clip's existing planning and spend cap. Unavailable suggestions remain visible with a reason. The edit and clip menu commands and their existing shortcuts remain. The toolbar still offers **Keep All and Export** while turns are pending.
 
 **Composer.** “Tell VoxClip what to make…” The row shows **Propose**, “Claude Code · on your plan” and “$2.00 left” when applicable. Return sends; while a turn is running, the field reads “Queue a follow-up…”, Return queues, and ⌘Return steers. **Stop** ends the turn at the next safe point without discarding changes already proposed.
 

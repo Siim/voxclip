@@ -15,6 +15,18 @@ namespace VoxClip.Core.Tests;
 public sealed class AgentChatTests
 {
     [Fact]
+    public void FindClipsChipOpensTheMenuFlowWithoutBlockingThinTranscripts()
+    {
+        var pages = Path.GetFullPath(Path.Combine(FixtureLoader.SharedRoot, "../apps/windows/src/VoxClip.WinUI/Pages"));
+        var chat = File.ReadAllText(Path.Combine(pages, "EditorPage.AgentChat.cs"));
+        var shell = File.ReadAllText(Path.Combine(pages, "EditorPage.Shell.cs"));
+
+        Assert.DoesNotContain("HasThinTranscript", chat);
+        Assert.Contains("OpenShellJobAsync(ShellJob.FindClips)", chat);
+        Assert.Contains("OpenShellJobAsync(ShellJob.FindClips)", shell);
+    }
+
+    [Fact]
     public void WorkspaceActionsStayFindableWithoutAnAgent()
     {
         var (editor, _) = AskClaudeAppTests.Open();

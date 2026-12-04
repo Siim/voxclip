@@ -78,21 +78,14 @@ public sealed partial class EditorPage
         if (!ViewModel.HasTranscript) return ShellViewModel.TranscribeFirst;
         if (!ShellReady || ViewModel.Busy) return "Wait for the current work to finish.";
         if (action == AgentSuggestions.FindClips)
-        {
-            if (ViewModel.HasThinTranscript) return new ClaudeModeBlocker.ThinTranscript().Reason;
-            var connector = App.Services.Get("llm.connector", "");
-            if (connector.Length == 0) return $"Choose an AI connector in Settings › {SettingsSections.ProvidersAndKeys}.";
-            if (connector == ChatSelection && chatAvailability is { } availability)
-                return AgentChatViewModel.ConnectorReason(availability, agentChat?.Provider);
-            return null;
-        }
+            return ShellJobAvailable(ShellJob.FindClips) ? null : "Find Clips isn't ready yet.";
         if (ViewModel.State?.ActiveClipId is not { } clip) return "Open a clip to make it postable.";
         return ViewModel.CanMakeItPostable(clip) ? null : ViewModel.MakeItRecordingReason(clip) ?? "Open a clip with words to keep, and finish the current task first.";
     }
 
     private Task RunChatWorkspaceJobAsync(AgentSuggestions.WorkspaceAction action) => RunAsync(async () =>
     {
-        if (action == AgentSuggestions.FindClips) await FindClips.StartFromChatAsync(ChatHost);
+        if (action == AgentSuggestions.FindClips) await OpenShellJobAsync(ShellJob.FindClips);
         else if (ViewModel.State?.ActiveClipId is { } clip) MakeItPostable(clip);
     }, action.Label);
 

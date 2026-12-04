@@ -20,17 +20,24 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
     private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     deinit { try? FileManager.default.removeItem(at: dataRoot) }
 
-    private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false) throws -> EditorModel {
+    private func open(_ connector: ScriptedConnector? = nil, withThreeTakes: Bool = false, thin: Bool = false) throws -> EditorModel {
         let app = AppModel(settingsStore: InMemoryTestSettings(), locations: DataLocations(environment: ["VOXCLIP_DATA_DIR": dataRoot.path]))
         app.providerKeyStoreOverride = ChatTestKeys()
         app.connectorOverride = { _ in connector ?? ScriptedConnector(replies: []) }
         let fixtures = try SharedResources.locate().root.appendingPathComponent("fixtures")
-        let project: Project
+        var project: Project
         if withThreeTakes {
             let vectors = try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: fixtures.appendingPathComponent("agent-chat/suggestion-cases.json")))
             project = try ProjectJSON.decode(JSONEncoder().encode(vectors[ai: "projects"][ai: "three"]))
         } else {
             project = try ProjectJSON.decode(Data(contentsOf: fixtures.appendingPathComponent("projects/clip-from-long-take.voxclip")))
+        }
+        if thin {
+            project.transcript?.words = [
+                TimedWord(id: "first", text: "Copper", start: 0, end: 0.3),
+                TimedWord(id: "gap", text: "[unlabeled speech]", kind: .unlabeledSpeech, start: 0.3, end: 12),
+                TimedWord(id: "last", text: "lanterns", start: 12, end: 12.4)
+            ]
         }
         let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
         editor.mediaResolved = true
@@ -347,6 +354,25 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
             #expect(.string(chip.label) == action["label"])
             if !chip.enabled { #expect(chip.reason?.isEmpty == false) }
         }
+    }
+
+    @Test(arguments: [false, true]) func findClipsChipOpensTheMenuFlow(thin: Bool) async throws {
+        let editor = try open(ScriptedConnector(replies: []), thin: thin)
+        defer { editor.close() }
+        #expect(editor.hasThinTranscript == thin)
+        editor.preset = .custom
+        editor.instruction = "Show the lanterns."
+
+        let chat = editor.agentChat
+        let chip = try #require(chat.chips.first { $0.id == "find-clips" })
+        #expect(chat.chipReason(chip) == nil)
+        await chat.useChip(chip)
+
+        #expect(editor.showFindClips)
+        #expect(editor.findClipsAnchor == .clipBar)
+        #expect(!editor.finding)
+        #expect(editor.preset == .custom)
+        #expect(editor.instruction == "Show the lanterns.")
     }
 
     @Test func aLocalChipAndSelectionEditsKeepOrdinaryUndoWithoutSending() async throws {

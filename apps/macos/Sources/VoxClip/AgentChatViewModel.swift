@@ -222,7 +222,7 @@ import VoxClipCore
         }
         switch action {
         case .cutFillers, .tightenPauses, .restoreCuts: editor.runWorkspaceEdit(action)
-        case .findClips: editor.findClips(preset: .best, instruction: "")
+        case .findClips: editor.requestFindClips(from: .clipBar)
         case .makeItPostable:
             if let clip = editor.renderedActiveClipID { editor.makeItPostable(clip) }
         }
@@ -233,11 +233,7 @@ import VoxClipCore
         if let reason = editor.workspaceEditBlock { return reason }
         if editor.capabilities.aiBusy || editor.finding { return "Wait for the current work to finish." }
         switch action {
-        case .findClips:
-            if editor.hasThinTranscript { return ClaudeModeBlocker.thinTranscript.reason }
-            guard let provider = editor.findConnector else { return "Choose an AI connector in Settings › AI." }
-            if let status = editor.app.detectedConnectorStatus[provider.id] { return connectorReason(status, provider: provider) }
-            return nil
+        case .findClips: return nil
         case .makeItPostable:
             guard let clip = editor.renderedActiveClipID else { return "Open a clip to make it postable." }
             return editor.canMakeItPostable(clip) ? nil : editor.makeItRecordingReason(clip) ?? "Open a clip with words to keep, and finish the current task first."
