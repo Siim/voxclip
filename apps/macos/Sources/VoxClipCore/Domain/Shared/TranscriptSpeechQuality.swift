@@ -6,11 +6,13 @@ public enum TranscriptSpeechQuality {
     public static func isThin(_ words: [TimedWord]) -> Bool {
         let speech = words.filter { $0.kind != .event && $0.start.isFinite && $0.end.isFinite && $0.end > $0.start }
             .sorted { $0.start < $1.start }
-        let speechSeconds = coveredSeconds(speech)
-        guard speechSeconds > 0 else { return false }
-        let spokenWords = speech.count { $0.kind == .word }
-        return Double(spokenWords) * 60 < minimumWordsPerSpeechMinute * speechSeconds
-            || coveredSeconds(speech.filter(\.isUnclearSpeech)) > maximumUnclearShare * speechSeconds
+        let spokenWords = speech.filter { $0.kind == .word }
+        guard let earliestWordEnd = spokenWords.min(by: { $0.end < $1.end })?.end,
+              let latestWordStart = spokenWords.last?.start else { return !speech.isEmpty }
+        let countedSpeech = speech.filter { !$0.isUnclearSpeech || ($0.start >= earliestWordEnd && $0.end <= latestWordStart) }
+        let speechSeconds = coveredSeconds(countedSpeech)
+        return Double(spokenWords.count) * 60 < minimumWordsPerSpeechMinute * speechSeconds
+            || coveredSeconds(countedSpeech.filter(\.isUnclearSpeech)) > maximumUnclearShare * speechSeconds
     }
 
     private static func coveredSeconds(_ words: [TimedWord]) -> Double {

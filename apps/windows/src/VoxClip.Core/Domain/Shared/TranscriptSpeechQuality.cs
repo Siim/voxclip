@@ -12,11 +12,14 @@ public static class TranscriptSpeechQuality
     {
         var speech = words.Where(word => word.Kind != WordKind.Event && double.IsFinite(word.Start) && double.IsFinite(word.End) && word.End > word.Start)
             .OrderBy(word => word.Start).ToArray();
-        var speechSeconds = CoveredSeconds(speech);
-        if (speechSeconds == 0) return false;
-        var spokenWords = speech.Count(word => word.Kind == WordKind.Word);
-        return spokenWords * 60 < MinimumWordsPerSpeechMinute * speechSeconds ||
-               CoveredSeconds(speech.Where(word => word.IsUnclearSpeech)) > MaximumUnclearShare * speechSeconds;
+        var spokenWords = speech.Where(word => word.Kind == WordKind.Word).ToArray();
+        if (spokenWords.Length == 0) return speech.Length > 0;
+        var earliestWordEnd = spokenWords.Min(word => word.End);
+        var latestWordStart = spokenWords[^1].Start;
+        var countedSpeech = speech.Where(word => !word.IsUnclearSpeech || (word.Start >= earliestWordEnd && word.End <= latestWordStart)).ToArray();
+        var speechSeconds = CoveredSeconds(countedSpeech);
+        return spokenWords.Length * 60 < MinimumWordsPerSpeechMinute * speechSeconds ||
+               CoveredSeconds(countedSpeech.Where(word => word.IsUnclearSpeech)) > MaximumUnclearShare * speechSeconds;
     }
 
     private static double CoveredSeconds(IEnumerable<TimedWord> words)

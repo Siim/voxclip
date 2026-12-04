@@ -766,12 +766,16 @@ add({ id: 'speech-quality/untranscribed', kind: 'untranscribed-speech', origin: 
   ] }, expected: { cut: [true, true, false, false], clipText: ['…', '…', '[unclear]', 'Orchards bloom.'] } })
 
 const qualityWords = (ranges) => ranges.map(([start, end], index) => ({ text: ['Clouds', 'bring', 'rain.'][index], start, end }))
-const unclearOpening = (end) => [{ text: '…', kind: 'unlabeledSpeech', start: 0, end }, ...qualityWords([[end, 2], [2, 3], [3, 4]])]
+const unclearRange = (start, end) => ({ text: '…', kind: 'unlabeledSpeech', start, end })
+const unclearMiddle = (end) => [...qualityWords([[0, 1], [end, 3], [3, 4]]), unclearRange(1, end)].sort((left, right) => left.start - right.start)
+const speechAfterIntro = qualityWords([[12, 13], [13, 14], [14, 15]])
 for (const [name, words, thin] of [
   ['thin-word-rate', qualityWords([[0, 1], [1, 2], [2, 4.01]]), true],
-  ['thin-unclear-share', unclearOpening(1.41), true],
-  ['healthy-at-boundaries', unclearOpening(1.4), false],
+  ['thin-unclear-share', unclearMiddle(2.41), true],
+  ['healthy-at-boundaries', unclearMiddle(2.4), false],
   ['healthy-with-pauses', qualityWords([[0, 1], [30, 31], [60, 61]]), false],
+  ['healthy-with-music-intro', [unclearRange(0, 12), ...speechAfterIntro], false],
+  ['healthy-with-music-outro', [...speechAfterIntro, unclearRange(15, 27)], false],
 ]) {
   add({ id: `speech-quality/${name}`, kind: 'thin-transcript', origin: 'voxclip', source: 'doc/spec/editing.md',
     description: 'Gate on fewer than 45 words per speech minute or more than 35% unclear speech.', input: { words }, expected: { thin } })
