@@ -19,6 +19,8 @@ public abstract record ClaudeModeBlocker(string Reason)
     public sealed record ApproveSend(string Text) : ClaudeModeBlocker(Text);
     /// <summary>Find Clips failed or found nothing: Find Clips again.</summary>
     public sealed record FindAgain(string Text) : ClaudeModeBlocker(Text);
+    /// <summary>The transcript needs another pass before Claude can find or plan clips.</summary>
+    public sealed record ThinTranscript() : ClaudeModeBlocker(ClipCallouts.ThinTranscriptMessage);
 
     /// <summary>The card's one action.</summary>
     public string Action => this switch
@@ -26,6 +28,7 @@ public abstract record ClaudeModeBlocker(string Reason)
         SetUp => "Set Up Claude…",
         AiSettings => "AI Settings…",
         ApproveSend => "Find Clips",
+        ThinTranscript => ClipCallouts.TranscribeAgain,
         _ => "Find Clips Again"
     };
 }

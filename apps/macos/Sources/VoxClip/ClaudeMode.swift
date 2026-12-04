@@ -17,9 +17,13 @@ enum ClaudeModeBlocker: Equatable {
     case approveSend(String)
     /// Find Clips failed or found nothing: Find Clips again.
     case findAgain(String)
+    case thinTranscript
 
     var reason: String {
-        switch self { case .setUp(let text), .aiSettings(let text), .approveSend(let text), .findAgain(let text): text }
+        switch self {
+        case .setUp(let text), .aiSettings(let text), .approveSend(let text), .findAgain(let text): text
+        case .thinTranscript: "This transcript is missing too much speech. Transcribe it again before finding clips."
+        }
     }
     var action: String {
         switch self {
@@ -27,6 +31,7 @@ enum ClaudeModeBlocker: Equatable {
         case .aiSettings: "AI Settings…"
         case .approveSend: "Find Clips"
         case .findAgain: "Find Clips Again"
+        case .thinTranscript: "Transcribe again…"
         }
     }
 }
@@ -237,11 +242,19 @@ extension EditorModel {
         claudeMode.phase = .blocked(blocker)
     }
 
+    private func blockClaudeModeForThinTranscript() -> Bool {
+        guard hasThinTranscript else { return false }
+        claudeMode.findNeedsAction = false
+        claudeMode.phase = .blocked(.thinTranscript)
+        return true
+    }
+
     /// Goes as far as it can: starts the run when there are suggestions, starts Find Clips when it is free, else says
     /// what blocks it.
     func claudeModeContinue() {
         guard claudeMode.armed, claudeModeOn, capabilities.edit, transcribed || project.transcript != nil else { return }
         if finding || claudeMode.afterFind != nil { claudeMode.phase = .waiting; return }
+        if blockClaudeModeForThinTranscript() { return }
         if !suggestedClips.isEmpty { startClaudeMode(); return }
         guard !claudeMode.findNeedsAction else { return }
         if claudeModeChecksConnector() { claudeMode.phase = .waiting; return }
@@ -344,6 +357,7 @@ extension EditorModel {
     func fixClaudeModeBlocker() {
         guard case .blocked(let blocker) = claudeMode.phase else { return }
         switch blocker {
+        case .thinTranscript: openRetranscription()
         case .setUp: openVoxClipSettings(pane: "ai")
         case .aiSettings:
             app.settingsPane = "ai"
@@ -358,7 +372,7 @@ extension EditorModel {
 
     /// Make top N postable with the per-video cap as its budget: the cap is the approval for paid voice and music.
     private func startClaudeMode(story: [MakeItSeriesMoment]? = nil, only clipIDs: Set<String>? = nil) {
-        guard claudeMode.armed, makeIt.active == nil, capabilities.ai, capabilities.edit else { return }
+        guard claudeMode.armed, makeIt.active == nil, capabilities.ai, capabilities.edit, !blockClaudeModeForThinTranscript() else { return }
         let settings = clipsAutopilot
         let budget = MakeItBudget(cap: Decimal(settings.capUSD))
         claudeMode.armed = false

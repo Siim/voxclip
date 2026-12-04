@@ -2248,6 +2248,7 @@ extension EditorModel {
     /// Where the Find Clips popover opens: the clip bar, at Hook (the menus, ⇧⌘K, ⋯ and Hook
     /// with no AI chosen; impl-plan item 17), or the sidebar's action.
     enum FindClipsAnchor { case clipBar, sidebar }
+    var hasThinTranscript: Bool { TranscriptSpeechQuality.isThin(words) }
     static let noClipsMatched = "No clips matched. Try another style or describe what you want."
     /// The chosen clip-finding connector, nil when none is set up.
     var findConnector: ProviderChoice? { app.providers.first { $0.id == app.string("llm.connector") } }
@@ -2309,7 +2310,12 @@ extension EditorModel {
             return
         }
         let canStart = draft == nil ? capabilities.ai : capabilities.writable && capabilities.media && !llmRuns.isBusy
-        guard canStart, let shared = app.shared, let transcript = draft?.transcript ?? project.transcript, let provider = findConnector else { return }
+        guard canStart, let transcript = draft?.transcript ?? project.transcript else { return }
+        if TranscriptSpeechQuality.isThin(transcript.words) {
+            if draft == nil && !claudeModeWaitsForTranscript { requestFindClips(from: findClipsAnchor) }
+            return
+        }
+        guard let shared = app.shared, let provider = findConnector else { return }
         let edits = project.edits
         let corrections = edits.corrections
         let cuts = Set(edits.cutWordIds)

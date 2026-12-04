@@ -10,6 +10,9 @@ public static class ClipCallouts
     public const string SetUp = "Set up AI…";
     public const string SignInHelp = "Sign-in help";
     public const string Retry = "Retry";
+    internal const string ThinTranscriptMessage = "This transcript is missing too much speech. Transcribe it again before finding clips.";
+    internal const string TranscribeAgain = "Transcribe again…";
+    internal static SidebarCallout ThinTranscript => new("Transcript looks thin", ThinTranscriptMessage, TranscribeAgain);
     private const string Saved = "Your edits are saved.";
 
     /// <summary>§13 "Clips: no connector".</summary>

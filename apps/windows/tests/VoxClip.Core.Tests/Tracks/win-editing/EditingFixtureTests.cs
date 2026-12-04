@@ -173,6 +173,7 @@ public sealed class EditingFixtureTests
             "cut-edge-session" => CutEdgeSession(input, expected),
             "cut-edge-project" => CutEdgeProject(input, expected),
             "untranscribed-speech" => UntranscribedSpeech(input),
+            "thin-transcript" => new { thin = TranscriptSpeechQuality.IsThin(Words(input)) },
             _ => throw new InvalidOperationException("Unknown editing fixture kind: " + fixture.GetProperty("kind").GetString())
         };
         Compare(expected, JsonSerializer.SerializeToElement(actual, JsonOptions), tolerance);

@@ -95,6 +95,7 @@ internal sealed class FindClipsJob
     {
         if (Running is not null || model.Busy || model.IsLeaving || !model.HasTranscript) return;
         anchor = target;
+        if (ShowThinTranscript()) return;
         if (claudeStory)
         {
             await StartStory(model.ClipsAutopilot.Count);
@@ -210,6 +211,7 @@ internal sealed class FindClipsJob
     internal async Task<VoxClip.App.ViewModels.ClaudeModeBlocker?> FindIfFreeAsync()
     {
         if (Running is not null || starting) return null;
+        if (model.HasThinTranscript) return new ClaudeModeBlocker.ThinTranscript();
         ProviderEntry? chosen;
         try { chosen = await ChosenAsync(); }
         catch (Exception exception) when (exception is not OutOfMemoryException) { return new VoxClip.App.ViewModels.ClaudeModeBlocker.SetUp(UiError.Message(exception, "Find clips")); }
@@ -259,6 +261,7 @@ internal sealed class FindClipsJob
     private async Task FindAsync(int? storyCount = null,
         Action<IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>?, IReadOnlyList<string>?>? story = null, bool postable = false)
     {
+        if (ShowThinTranscript()) return;
         if (storyCount is null)
         {
             retryStoryPostable = null;
@@ -481,6 +484,14 @@ internal sealed class FindClipsJob
     }
 
     /// <summary>Show a callout and say it: the window brings it into view and points at it from the control that asked.</summary>
+    private bool ShowThinTranscript()
+    {
+        if (!model.HasThinTranscript) return false;
+        host?.RequestClose();
+        Show(ClipCallouts.ThinTranscript);
+        return true;
+    }
+
     private void Show(SidebarCallout callout)
     {
         Set(callout);

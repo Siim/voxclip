@@ -9,7 +9,7 @@ import VoxClipCore
     @State private var status: ConnectorStatus?
 
     private var canRun: Bool {
-        !model.words.isEmpty && model.findConnector != nil && !model.finding
+        !model.words.isEmpty && model.findConnector != nil && !model.finding && !model.hasThinTranscript
             && !(model.preset == .custom && model.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
@@ -51,6 +51,15 @@ import VoxClipCore
                 .onChange(of: model.instruction) { _, value in if value.count > 500 { model.instruction = String(value.prefix(500)) } }
             Text(Self.footnote(connector, serverHost: connector.flatMap { model.app.localServerHost($0) }))
                 .font(.caption).foregroundStyle(DesignValues.color("text.secondary"))
+            if model.hasThinTranscript {
+                Text(ClaudeModeBlocker.thinTranscript.reason)
+                    .font(.caption).foregroundStyle(DesignValues.color("text.secondary"))
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(ClaudeModeBlocker.thinTranscript.action) {
+                    model.showFindClips = false
+                    model.openRetranscription()
+                }
+            }
             HStack {
                 Spacer()
                 Button("Find Clips", action: run).keyboardShortcut(.defaultAction).disabled(!canRun).accessibilityIdentifier("findClipsAction")
@@ -61,7 +70,7 @@ import VoxClipCore
         .task(id: "\(model.app.string("llm.connector")):\(model.app.connectorReadinessRevision)") {
             status = nil
             let id = model.app.string("llm.connector"), revision = model.app.connectorReadinessRevision
-            guard let provider = model.findConnector else { return }
+            guard !model.hasThinTranscript, let provider = model.findConnector else { return }
             let found = await model.app.connectorStatus(provider)
             guard !Task.isCancelled, revision == model.app.connectorReadinessRevision, id == model.app.string("llm.connector") else { return }
             status = found

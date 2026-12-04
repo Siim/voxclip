@@ -765,6 +765,18 @@ add({ id: 'speech-quality/untranscribed', kind: 'untranscribed-speech', origin: 
     { id: 'spoken', text: 'Orchards bloom.', start: 4, end: 5 },
   ] }, expected: { cut: [true, true, false, false], clipText: ['…', '…', '[unclear]', 'Orchards bloom.'] } })
 
+const qualityWords = (ranges) => ranges.map(([start, end], index) => ({ text: ['Clouds', 'bring', 'rain.'][index], start, end }))
+const unclearOpening = (end) => [{ text: '…', kind: 'unlabeledSpeech', start: 0, end }, ...qualityWords([[end, 2], [2, 3], [3, 4]])]
+for (const [name, words, thin] of [
+  ['thin-word-rate', qualityWords([[0, 1], [1, 2], [2, 4.01]]), true],
+  ['thin-unclear-share', unclearOpening(1.41), true],
+  ['healthy-at-boundaries', unclearOpening(1.4), false],
+  ['healthy-with-pauses', qualityWords([[0, 1], [30, 31], [60, 61]]), false],
+]) {
+  add({ id: `speech-quality/${name}`, kind: 'thin-transcript', origin: 'voxclip', source: 'doc/spec/editing.md',
+    description: 'Gate on fewer than 45 words per speech minute or more than 35% unclear speech.', input: { words }, expected: { thin } })
+}
+
 // ---------- write or check ----------
 const voiceInputs = JSON.parse(readFileSync(new URL('./voice-take-identity-inputs.json', import.meta.url), 'utf8'))
 const voiceProject = JSON.parse(readFileSync(new URL(`shared/${voiceInputs.project}`, ROOT), 'utf8'))

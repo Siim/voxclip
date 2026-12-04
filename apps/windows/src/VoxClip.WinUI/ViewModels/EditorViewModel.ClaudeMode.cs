@@ -127,6 +127,7 @@ public sealed partial class EditorViewModel
         if (ClaudeMode.Services is not { } services || !ClaudeMode.Armed || !ClaudeModeOn || IsReadOnly || isLeaving || !HasTranscript) return;
         ClaudeMode.Clock?.End(ClaudeModeStage.Transcribe);
         if (ClaudeMode.FindPending || services.Finding()) { ClaudeMode.Phase = ClaudeModePhase.Waiting; MakeItNotify(); return; }
+        if (HasThinTranscript) { Block(new ClaudeModeBlocker.ThinTranscript()); return; }
         if (!retry && (fallbackClipIds?.Count ?? story?.Count ?? SuggestedClips.Count) > 0) { StartClaudeMode(story, fallbackClipIds); return; }
         if (!retry && (project.Ai.Results.Count > 0 || services.FindProblem() is not null || ClaudeMode.Searched))
         {
@@ -155,7 +156,7 @@ public sealed partial class EditorViewModel
     public void FixClaudeModeBlocker()
     {
         if (ClaudeMode.Phase != ClaudeModePhase.Blocked || ClaudeMode.Blocker is not { } blocker || ClaudeMode.Services is not { } services) return;
-        if (blocker is not (ClaudeModeBlocker.SetUp or ClaudeModeBlocker.AiSettings))
+        if (blocker is not (ClaudeModeBlocker.SetUp or ClaudeModeBlocker.AiSettings or ClaudeModeBlocker.ThinTranscript))
         {
             ClaudeMode.FindRetries = 0;
             ClaudeMode.Phase = ClaudeModePhase.Waiting;

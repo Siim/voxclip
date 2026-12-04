@@ -1,0 +1,17 @@
+{
+  "schema": "voxclip-editing-fixture/1",
+  "id": "speech-quality/healthy-at-boundaries",
+  "kind": "thin-transcript",
+  "origin": "voxclip",
+  "source": "doc/spec/editing.md",
+  "description": "Gate on fewer than 45 words per speech minute or more than 35% unclear speech.",
+  "input": {
+    "words": [
+      {"text": "…", "kind": "unlabeledSpeech", "start": 0, "end": 1.4},
+      {"text": "Clouds", "start": 1.4, "end": 2},
+      {"text": "bring", "start": 2, "end": 3},
+      {"text": "rain.", "start": 3, "end": 4}
+    ]
+  },
+  "expected": {"thin": false}
+}

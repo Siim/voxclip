@@ -1,0 +1,12 @@
+{
+  "schema": "voxclip-editing-fixture/1",
+  "id": "speech-quality/healthy-with-pauses",
+  "kind": "thin-transcript",
+  "origin": "voxclip",
+  "source": "doc/spec/editing.md",
+  "description": "Gate on fewer than 45 words per speech minute or more than 35% unclear speech.",
+  "input": {
+    "words": [{"text": "Clouds", "start": 0, "end": 1}, {"text": "bring", "start": 30, "end": 31}, {"text": "rain.", "start": 60, "end": 61}]
+  },
+  "expected": {"thin": false}
+}

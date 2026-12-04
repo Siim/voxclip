@@ -672,6 +672,8 @@ fillers        = items i where inScope(i) and item not cut and isFiller(item)
 
 Longer unlabeled speech is kept by automatic filler cuts, displayed as `[unclear n.n s]`, and sent to the clip finder and planner as `[unclear]`.
 
+Before a clip-finding or Claude mode run, flag a transcript with fewer than 45 timed words per speech minute or more than 35% unclear speech. The denominator is the union of timed speech spans, not the take length; pauses and non-speech events do not count. A flagged take offers **Transcribe again…** inline instead of sending a request.
+
 The default rule is the reference rule (4.11), which tests the **current** (corrected) text. Matches: `um`, `umm…`, `uh`, `erm`, `hmm`, `hmmm…` with one optional trailing `, . ! ?`. Non-matches: `hm`, `uhm`, `er`, `ah`, `mm`, `eh`, `um...`, `um;`, `"um"`, `Ümm`.
 
 ### 6.3 Operations

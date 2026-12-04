@@ -120,6 +120,8 @@ struct FixtureValue {
                 #expect(state.cutWordIds.contains(word.id) == expected["cut"].array[index].bool)
                 #expect(clipText[index] == expected["clipText"].array[index].string)
             }
+        case "thin-transcript":
+            #expect(TranscriptSpeechQuality.isThin(words(input["words"])) == expected["thin"].bool)
         default: Issue.record("Unknown editing fixture kind: \(fixture["kind"].string)")
         }
     }
