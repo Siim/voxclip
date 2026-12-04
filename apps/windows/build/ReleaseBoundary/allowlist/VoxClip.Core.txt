@@ -6637,6 +6637,7 @@ member VoxClip.Core.Domain.Editing.AgentClipReference :: method public Equals(Vo
 member VoxClip.Core.Domain.Editing.AgentClipReference :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.AgentClipReference :: method public GetHashCode()
 member VoxClip.Core.Domain.Editing.AgentClipReference :: method public IsPending(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.ClipRange)
+member VoxClip.Core.Domain.Editing.AgentClipReference :: method public IsPendingChatClip(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Core.Domain.Editing.AgentClipReference :: method public KeepingPendingClip(VoxClip.Core.Domain.Shared.Project,string)
 member VoxClip.Core.Domain.Editing.AgentClipReference :: method public RecordProposal(VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Shared.Project,string,VoxClip.Core.Domain.Editing.AgentMode)
 member VoxClip.Core.Domain.Editing.AgentClipReference :: method public ToString()
