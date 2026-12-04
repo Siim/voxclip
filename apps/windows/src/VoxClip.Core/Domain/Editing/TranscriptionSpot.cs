@@ -11,6 +11,10 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
 {
     /// <summary>The recording containing the source-time range, when targeting a project.</summary>
     public string? SourceKey { get; init; }
+    private (double Start, double End, string? Previous, string? Next) Marker { get; init; }
+
+    /// <summary>Determine whether a result still belongs to the same unclear stretch and surrounding words.</summary>
+    public bool MatchesMarker(TranscriptionSpot other) => Id == other.Id && SourceKey == other.SourceKey && Marker == other.Marker;
 
     /// <summary>Find the unclear markers eligible for a targeted transcription request.</summary>
     public static IReadOnlyList<TranscriptionSpot> Targets(TranscriptModel transcript, IReadOnlySet<string>? ids = null) =>
@@ -23,9 +27,14 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
             .Where(spot => !project.Edits.Corrections.ContainsKey(spot.Id)).ToArray();
 
     private static IEnumerable<TranscriptionSpot> Targets(TranscriptModel transcript, IReadOnlySet<string>? ids, string? sourceKey, string prefix) =>
-        transcript.Words.Where(word => word.IsUnclearSpeech && (ids?.Contains(prefix + word.Id) ?? true))
-            .Select(word => new TranscriptionSpot(prefix + word.Id, Math.Max(0, word.Start - 0.15), Math.Min(transcript.DurationSeconds, word.End + 0.15)) { SourceKey = sourceKey })
-            .Where(spot => spot.End > spot.Start);
+        transcript.Words.Select((word, index) => (word, index))
+            .Where(entry => entry.word.IsUnclearSpeech && (ids?.Contains(prefix + entry.word.Id) ?? true))
+            .Select(entry => new TranscriptionSpot(prefix + entry.word.Id, Math.Max(0, entry.word.Start - 0.15), Math.Min(transcript.DurationSeconds, entry.word.End + 0.15))
+            {
+                SourceKey = sourceKey,
+                Marker = (entry.word.Start, entry.word.End, entry.index > 0 ? transcript.Words[entry.index - 1].Id : null,
+                    entry.index + 1 < transcript.Words.Count ? transcript.Words[entry.index + 1].Id : null),
+            }).Where(spot => spot.End > spot.Start);
 
     internal static EditState Merge(EditState state, IReadOnlyDictionary<string, IReadOnlyList<TimedWord>> recovered)
     {
@@ -43,7 +52,7 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
     /// <summary>Merge source-local words and update the project-wide edit anchors in one snapshot.</summary>
     public static Project Merge(Project project, IReadOnlyDictionary<string, IReadOnlyList<TimedWord>> recovered)
     {
-        if (project.Transcript is not { } primary || EditingEngine.FromProject(project) is not { } state) return project;
+        if (recovered.Count == 0 || project.Transcript is not { } primary || EditingEngine.FromProject(project) is not { } state) return project;
         var merge = new WordMerge(state, recovered);
         var next = project with
         {

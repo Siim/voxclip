@@ -5,6 +5,8 @@ import VoxClipCore
 import VoxClipMedia
 
 extension InlineTranscription {
+    private struct SpotChanged: Error {}
+
     var paidSpots: Bool { model.project.transcript?.engine.id == .elevenlabs }
     var canTranscribeSpots: Bool { mediaReady && model.capabilities.ai && !model.capabilities.exporting && !isRunning }
 
@@ -65,14 +67,14 @@ extension InlineTranscription {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
                 defer { try? FileManager.default.removeItem(at: folder) }
                 let day = Date()
-                let recovered = try await transcribeSpots(ids: Set(spots.map(\.id)), paidApproved: paid) { spot in
+                try await transcribeSpots(ids: Set(spots.map(\.id)), paidApproved: paid) { spot in
                     guard let key = spot.sourceKey, let source = sources.first(where: { $0.contentKey == key }),
                           let url = paths[key] else { throw CancellationError() }
                     let lease = await model.app.cacheKeys.lease(source.contentKey)
                     defer { lease.release() }
                     let audio = try await CacheStore(locations: model.app.locations).extractAudio(
                         sourceURL: url, contentKey: source.contentKey, durationSeconds: source.durationSeconds, using: AVAudioExtractor()) { _ in }
-                    try validateSpotProject(baseline)
+                    guard mediaReady, isCurrentSpot(spot) else { return [] }
                     let path = folder.appendingPathComponent("spot.wav")
                     defer { try? FileManager.default.removeItem(at: path) }
                     let (slice, offset) = try await Self.sliceAudio(audio.audio, spot: spot, output: path)
@@ -83,7 +85,7 @@ extension InlineTranscription {
                     let cost = quote.map { $0 * (spot.end - spot.start) / spots.reduce(0) { $0 + $1.end - $1.start } }
                     do {
                         let result = try await service.transcribeResult(request, using: engine, envelope: nil, evidence: evidence,
-                            validate: { try await self.validateSpotProject(baseline) })
+                            validate: { try await self.validateSpot(spot) })
                         if let cost, evidence.snapshot.uploadStarted, !evidence.snapshot.fromCache {
                             _ = await model.app.transcriptionSpend.record(cost, uncertain: false, at: day)
                         }
@@ -97,10 +99,10 @@ extension InlineTranscription {
                         if let cost, evidence.snapshot.uploadStarted, !evidence.snapshot.fromCache {
                             _ = await model.app.transcriptionSpend.record(cost, uncertain: true, at: day)
                         }
+                        if error is SpotChanged { return [] }
                         throw error
                     }
                 }
-                spotNotice = recovered == 0 ? "No more words found." : "Recovered words in \(recovered) unclear spots."
                 model.announce(spotNotice ?? "")
             } catch is CancellationError {
             } catch {
@@ -111,9 +113,9 @@ extension InlineTranscription {
         }
     }
 
-    private func validateSpotProject(_ baseline: Project) throws {
+    private func validateSpot(_ spot: TranscriptionSpot) throws {
         try Task.checkCancellation()
-        guard baseline == model.project, mediaReady else { throw CancellationError() }
+        guard mediaReady, isCurrentSpot(spot) else { throw SpotChanged() }
     }
 
     private nonisolated static func sliceAudio(_ audio: ExtractedAudio, spot: TranscriptionSpot, output: URL) async throws -> (ExtractedAudio, Double) {
@@ -147,22 +149,39 @@ extension InlineTranscription {
         TranscriptionSpot.targets(in: model.project, ids: ids)
     }
 
+    private func isCurrentSpot(_ spot: TranscriptionSpot) -> Bool {
+        spotTargets(ids: [spot.id]).contains(where: spot.matchesMarker)
+    }
+
     @discardableResult
     func transcribeSpots(ids: Set<String>?, paidApproved: Bool,
                          recognize: (TranscriptionSpot) async throws -> [TimedWord]) async throws -> Int {
         guard model.capabilities.edit, !paidSpots || paidApproved else { return 0 }
-        let project = model.project
+        let spots = spotTargets(ids: ids)
+        guard !spots.isEmpty else { return 0 }
         var recovered: [String: [TimedWord]] = [:]
-        for spot in spotTargets(ids: ids) {
+        for spot in spots {
             try Task.checkCancellation()
-            guard model.project == project else { return 0 }
+            guard model.capabilities.edit else { return 0 }
+            guard isCurrentSpot(spot) else { continue }
             recovered[spot.id] = try await recognize(spot)
         }
         try Task.checkCancellation()
-        guard model.project == project, !recovered.isEmpty else { return 0 }
-        let merged = try TranscriptionSpot.merge(recovered, into: model.project)
-        guard merged != model.project, model.replace(merged, name: "Transcribe these spots again") != nil else { return 0 }
-        let remaining = Set(spotTargets(ids: ids).map(\.id))
-        return recovered.keys.filter { !remaining.contains($0) }.count
+        guard model.capabilities.edit else { return 0 }
+        let current = Dictionary(uniqueKeysWithValues: spotTargets(ids: ids).map { ($0.id, $0) })
+        let unchanged = Set(spots.filter { spot in current[spot.id].map(spot.matchesMarker) == true }.map(\.id))
+        let applicable = recovered.filter { unchanged.contains($0.key) }
+        let merged = try TranscriptionSpot.merge(applicable, into: model.project)
+        var count = 0
+        if merged != model.project, model.replace(merged, name: "Transcribe these spots again") != nil {
+            let remaining = Set(spotTargets(ids: ids).map(\.id))
+            count = applicable.keys.filter { !remaining.contains($0) }.count
+        }
+        let applied = count > 0 ? "Recovered words in \(count) unclear \(count == 1 ? "spot" : "spots")." : nil
+        let changed = unchanged.count < spots.count ? "Some results weren’t applied because the transcript changed." : nil
+        let notices = [applied, changed].compactMap { $0 }
+        spotNotice = !notices.isEmpty ? notices.joined(separator: " ") : recovered.values.contains { !$0.isEmpty }
+            ? "Recovered words couldn’t be applied to the unclear spots." : "No more words found."
+        return count
     }
 }

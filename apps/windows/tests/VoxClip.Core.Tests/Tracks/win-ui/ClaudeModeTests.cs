@@ -81,6 +81,36 @@ public sealed class ClaudeModeTests
         Assert.False(editor.CanUndo);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PaidRetryAppliesOnlyMarkersStillInTheSameContext(bool onlyChangedSpot)
+    {
+        var project = RewriteAutoFixTests.Editor().Project;
+        var marker = new TimedWord("first", "…", WordKind.UnlabeledSpeech, 1, 2, null, null, null, null, TimingSource.Native);
+        var middle = marker with { Id = "middle", Text = "orchards", Kind = WordKind.Word, Start = 2.2, End = 2.5 };
+        var second = marker with { Id = "second", Start = 3, End = 4 };
+        var last = middle with { Id = "last", Text = "spring", Start = 4.2, End = 4.5 };
+        var transcript = project.Transcript! with { Words = [marker, middle, second, last], Engine = project.Transcript.Engine with { Id = TranscriptEngine.Elevenlabs } };
+        var editor = new EditorViewModel(project with { Transcript = transcript });
+        var count = await editor.TranscribeSpotsAsync(onlyChangedSpot ? new HashSet<string> { "second" } : null, true, (spot, _) =>
+        {
+            if (spot.Id == "second")
+                Assert.True(editor.ReplaceProject(editor.Project with
+                {
+                    Transcript = transcript with { Words = [marker, middle, second, last with { Id = "replacement" }] },
+                    Edits = editor.Project.Edits with { CutWordIds = ["middle"] },
+                }, "Edit during retry"));
+            return Task.FromResult<IReadOnlyList<TimedWord>>([middle with { Text = "bloom", Start = spot.Start + 0.3, End = spot.End - 0.3 }]);
+        }, TestContext.Current.CancellationToken);
+        Assert.Equal(onlyChangedSpot ? 0 : 1, count);
+        Assert.Equal((onlyChangedSpot ? "" : "Recovered words in 1 unclear spot. ") + "Some results weren’t applied because the transcript changed.", editor.Notice);
+        Assert.Equal(onlyChangedSpot ? "…" : "bloom", editor.Project.Transcript!.Words[0].Text);
+        Assert.True(editor.Project.Transcript!.Words[2].IsUnclearSpeech);
+        Assert.Equal("replacement", editor.Project.Transcript!.Words[^1].Id);
+        Assert.Equal(["middle"], editor.Project.Edits.CutWordIds);
+    }
+
     /// <summary>In-memory settings and a stub Find Clips that adds four suggestions once its gate opens.</summary>
     internal sealed class Claude
     {

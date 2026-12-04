@@ -113,6 +113,35 @@ private actor InlineTranscriptionKeys: ProviderKeyStore {
         #expect(!undo.canUndo)
     }
 
+    @Test(arguments: [false, true]) func paidRetryAppliesOnlyMarkersStillInTheSameContext(onlyChangedSpot: Bool) async throws {
+        let model = try editor(transcribed: true); defer { model.close() }
+        var project = model.project
+        var transcript = try #require(project.transcript)
+        transcript.engine.id = .elevenlabs
+        transcript.words = [TimedWord(id: "first", text: "…", kind: .unlabeledSpeech, start: 1, end: 2),
+                            TimedWord(id: "middle", text: "orchards", start: 2.2, end: 2.5),
+                            TimedWord(id: "second", text: "…", kind: .unlabeledSpeech, start: 3, end: 4),
+                            TimedWord(id: "last", text: "spring", start: 4.2, end: 4.5)]
+        project.transcript = transcript; project.edits = ProjectEdits()
+        model.replace(project, name: "Fixture")
+        let count = try await model.transcription.transcribeSpots(ids: onlyChangedSpot ? ["second"] : nil, paidApproved: true) { spot in
+            if spot.id == "second" {
+                var edited = model.project
+                edited.transcript?.words[3].id = "replacement"
+                edited.edits.cutWordIds = ["middle"]
+                model.replace(edited, name: "Edit during retry")
+            }
+            return [TimedWord(id: "new", text: "bloom", start: spot.start + 0.3, end: spot.end - 0.3)]
+        }
+        #expect(count == (onlyChangedSpot ? 0 : 1))
+        let notice = (onlyChangedSpot ? "" : "Recovered words in 1 unclear spot. ") + "Some results weren’t applied because the transcript changed."
+        #expect(model.transcription.spotNotice == notice)
+        #expect(model.project.transcript?.words.first?.text == (onlyChangedSpot ? "…" : "bloom"))
+        #expect(model.project.transcript?.words[2].isUnclearSpeech == true)
+        #expect(model.project.transcript?.words.last?.id == "replacement")
+        #expect(model.project.edits.cutWordIds == ["middle"])
+    }
+
     @Test(arguments: ["missing", "unreadable", "relink", "version", "duration"])
     func integratedMediaGuardsRefuseTranscriptionAndKeepCurrentProject(reason: String) async throws {
         let model = try editor(); defer { model.close() }

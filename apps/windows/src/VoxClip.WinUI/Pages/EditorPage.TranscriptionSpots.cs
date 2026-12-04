@@ -56,7 +56,7 @@ public sealed partial class EditorPage
             var plan = new TranscriptionPlan(transcript.Engine.Id, transcript.Engine.ModelId, language, new());
             var day = DateOnly.FromDateTime(DateTime.Now);
             var duration = spots.Sum(spot => spot.End - spot.Start);
-            var count = await ViewModel.TranscribeSpotsAsync(spots.Select(spot => spot.Id).ToHashSet(StringComparer.Ordinal), paid, async (spot, token) =>
+            await ViewModel.TranscribeSpotsAsync(spots.Select(spot => spot.Id).ToHashSet(StringComparer.Ordinal), paid, async (spot, token) =>
             {
                 var source = sources[spot.SourceKey!];
                 var recordingPath = paths[source.ContentKey];
@@ -71,7 +71,8 @@ public sealed partial class EditorPage
                 try
                 {
                     var (slice, offset) = await FfmpegAudioExtractor.SliceAsync(audio.Audio, spot, Path.Combine(folder.FullName, "spot.wav"), token);
-                    RequireCurrent();
+                    token.ThrowIfCancellationRequested();
+                    if (ViewModel.IsReadOnly || !ViewModel.IsCurrentSpot(spot)) return [];
                     var identity = FormattableString.Invariant($"{source.ContentKey}-spot-{offset:R}-{slice.SampleCount}");
                     var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(identity))).ToLowerInvariant();
                     var cost = quote * (decimal)((spot.End - spot.Start) / duration);
@@ -97,7 +98,6 @@ public sealed partial class EditorPage
                 }
                 finally { folder.Delete(true); }
             }, ct);
-            ViewModel.Notice = count == 0 ? "No more words found." : $"Recovered words in {count} unclear spots.";
         }
         finally
         {

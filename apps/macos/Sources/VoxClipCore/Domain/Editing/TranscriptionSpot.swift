@@ -5,6 +5,15 @@ public struct TranscriptionSpot: Equatable, Sendable {
     public let start: Double
     public let end: Double
     public let sourceKey: String?
+    private let markerStart: Double
+    private let markerEnd: Double
+    private let previousId: String?
+    private let nextId: String?
+
+    public func matchesMarker(_ other: Self) -> Bool {
+        id == other.id && sourceKey == other.sourceKey && markerStart == other.markerStart && markerEnd == other.markerEnd
+            && previousId == other.previousId && nextId == other.nextId
+    }
 
     public static func targets(in transcript: Transcript, ids: Set<String>? = nil) -> [Self] {
         targets(in: transcript, ids: ids, sourceKey: nil, prefix: "")
@@ -20,13 +29,15 @@ public struct TranscriptionSpot: Equatable, Sendable {
     }
 
     private static func targets(in transcript: Transcript, ids: Set<String>?, sourceKey: String?, prefix: String) -> [Self] {
-        transcript.words.compactMap { word in
+        transcript.words.enumerated().compactMap { index, word in
             let id = prefix + word.id
             guard word.isUnclearSpeech, ids?.contains(id) != false else { return nil }
             let start = max(0, word.start - 0.15)
             let end = min(transcript.durationSeconds, word.end + 0.15)
             guard end > start else { return nil }
-            return Self(id: id, start: start, end: end, sourceKey: sourceKey)
+            return Self(id: id, start: start, end: end, sourceKey: sourceKey, markerStart: word.start, markerEnd: word.end,
+                        previousId: index > 0 ? transcript.words[index - 1].id : nil,
+                        nextId: index + 1 < transcript.words.count ? transcript.words[index + 1].id : nil)
         }
     }
 
@@ -45,7 +56,7 @@ public struct TranscriptionSpot: Equatable, Sendable {
     }
 
     public static func merge(_ recovered: [String: [TimedWord]], into project: Project) throws -> Project {
-        guard let state = try EditState(project: project) else { return project }
+        guard !recovered.isEmpty, let state = try EditState(project: project) else { return project }
         var merge = Merge(recovered: recovered, corrections: state.corrections, usedIds: Set(state.transcript.words.map(\.id)))
         var result = project
         if var primary = project.transcript {

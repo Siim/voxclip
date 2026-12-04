@@ -31,22 +31,39 @@ public sealed partial class EditorViewModel
     internal IReadOnlyList<TranscriptionSpot> TranscriptionSpots(IReadOnlySet<string>? ids = null) =>
         TranscriptionSpot.Targets(Project, ids);
 
+    internal bool IsCurrentSpot(TranscriptionSpot spot) => TranscriptionSpots(new HashSet<string> { spot.Id }).Any(spot.MatchesMarker);
+
     internal async Task<int> TranscribeSpotsAsync(IReadOnlySet<string>? ids, bool paidApproved,
         Func<TranscriptionSpot, CancellationToken, Task<IReadOnlyList<TimedWord>>> recognize, CancellationToken ct)
     {
         if (isLeaving || IsReadOnly || PaidTranscriptionSpots && !paidApproved) return 0;
-        var baseline = Project;
+        var spots = TranscriptionSpots(ids);
+        if (spots.Count == 0) return 0;
         var recovered = new Dictionary<string, IReadOnlyList<TimedWord>>(StringComparer.Ordinal);
-        foreach (var spot in TranscriptionSpots(ids))
+        foreach (var spot in spots)
         {
             ct.ThrowIfCancellationRequested();
-            if (isLeaving || !ReferenceEquals(Project, baseline)) return 0;
+            if (isLeaving || IsReadOnly) return 0;
+            if (!IsCurrentSpot(spot)) continue;
             recovered[spot.Id] = await recognize(spot, ct);
         }
         ct.ThrowIfCancellationRequested();
-        if (isLeaving || !ReferenceEquals(Project, baseline) || recovered.Count == 0) return 0;
-        if (!ReplaceProject(TranscriptionSpot.Merge(Project, recovered), "Transcribe these spots again")) return 0;
-        var remaining = TranscriptionSpots(ids).Select(spot => spot.Id).ToHashSet(StringComparer.Ordinal);
-        return recovered.Keys.Count(id => !remaining.Contains(id));
+        if (isLeaving || IsReadOnly) return 0;
+        var current = TranscriptionSpots(ids).ToDictionary(spot => spot.Id, StringComparer.Ordinal);
+        var unchanged = spots.Where(spot => current.TryGetValue(spot.Id, out var latest) && spot.MatchesMarker(latest))
+            .Select(spot => spot.Id).ToHashSet(StringComparer.Ordinal);
+        var applicable = recovered.Where(pair => unchanged.Contains(pair.Key)).ToDictionary(StringComparer.Ordinal);
+        var count = 0;
+        if (ReplaceProject(TranscriptionSpot.Merge(Project, applicable), "Transcribe these spots again"))
+        {
+            var remaining = TranscriptionSpots(ids).Select(spot => spot.Id).ToHashSet(StringComparer.Ordinal);
+            count = applicable.Keys.Count(id => !remaining.Contains(id));
+        }
+        var notices = new List<string>();
+        if (count > 0) notices.Add($"Recovered words in {count} unclear {(count == 1 ? "spot" : "spots")}.");
+        if (unchanged.Count < spots.Count) notices.Add("Some results weren’t applied because the transcript changed.");
+        Notice = notices.Count > 0 ? string.Join(" ", notices) : recovered.Values.Any(words => words.Count > 0)
+            ? "Recovered words couldn’t be applied to the unclear spots." : "No more words found.";
+        return count;
     }
 }
