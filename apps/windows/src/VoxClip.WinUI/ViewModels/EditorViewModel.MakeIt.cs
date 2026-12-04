@@ -1090,7 +1090,7 @@ public sealed partial class EditorViewModel
                     panel.Notes.Count > 0 ? panel.Notes[0] + " Change to pick one." : "A generated track would pass this clip's cap. Change to pick one." };
         if (candidate.NeedsGeneration && mood is not null) series?.Attempted.Add(mood);
         await panel.UseAsync(candidate, gain, run.ClipId, shape,
-            receipt => spend?.Settle(receipt.ChargeUSD, receipt.AssetId), pick?.Mood, length);
+            amount => spend?.Settle(amount), pick?.Mood, length, asset => spend?.AttachAsset(asset));
         if (Core.Domain.Music.MusicProject.Entry(run.ClipId, project) is not { } entry || entry == previous)
         {
             var reason = panel.Failure ?? "";
@@ -1182,16 +1182,16 @@ public sealed partial class EditorViewModel
             {
                 observed += amount;
                 if (spend is null) run.Charge(amount, assetId);
-                else spend.Settle(amount, assetId);
+                else spend.Capture(amount, assetId);
                 run.VoiceSpent += amount;
             }
             var request = new MakeItRewriteRequest(rewrite.Words.Start, rewrite.Words.End, text, run.ClipId, allowance)
-                { PurchaseSaved = run.ChatApproved ? Save : null };
+                { PurchaseSaved = Save };
             try { result = await services.Voice(request, run.Cancellation.Token); }
             catch (Exception exception) when (Cancelled(exception)) { result = new(new MakeItRewriteResult.NeedsYou("Stopped before this fix was voiced.")); }
             // With live charges every accepted request reports itself, so none means nothing was charged; the
             // driver's estimate is only a fallback when charges aren't reported.
-            if (observed == 0 && request.PurchaseSaved is null)
+            if (observed == 0 && !run.ChatApproved)
                 Save((result.Result as MakeItRewriteResult.Voiced)?.Segments.FirstOrDefault(), result.Spent);
             return result;
         }

@@ -97,6 +97,7 @@ struct MakeItRewriteRequest {
     let clipID: String
     /// What this rewrite may still spend, USD; nil means no paid step may run.
     let budget: Decimal?
+    var purchaseSaved: (@MainActor (Decimal) -> Void)?
 }
 
 /// What voicing one rewrite came to.
@@ -378,18 +379,25 @@ struct MakeItRow: Identifiable, Equatable {
 
     @MainActor final class Spend {
         private let run: MakeItRun
-        private let usd: Decimal
+        private var held: Decimal
         private let purchase: MakeItBudget.Purchase?
         private var finished = false
 
         init(run: MakeItRun, usd: Decimal, purchase: MakeItBudget.Purchase?) {
-            self.run = run; self.usd = usd; self.purchase = purchase
+            self.run = run; self.held = usd; self.purchase = purchase
+        }
+
+        func capture(_ actual: Decimal) {
+            guard !finished, actual > 0 else { return }
+            let captured = min(held, actual)
+            held -= captured
+            run.reserved -= captured
+            if let purchase { _ = purchase.capture(actual) }
+            run.spent += actual
         }
 
         func settle(_ actual: Decimal) {
-            guard !finished else { return }
-            if let purchase { _ = purchase.capture(actual) }
-            run.spent += actual
+            capture(actual)
             release()
         }
 
@@ -397,7 +405,7 @@ struct MakeItRow: Identifiable, Equatable {
             guard !finished else { return }
             finished = true
             purchase?.release()
-            run.reserved -= usd
+            run.reserved -= held
         }
     }
     func line(_ text: String) { if lines.last != text { lines.append(text) } }
@@ -1344,9 +1352,16 @@ extension EditorModel {
             let allowance = run.remaining
             guard let spend = run.reserveSpend(allowance ?? 0) else { return .init(result: .overCap(nextUSD: allowance)) }
             defer { spend.release() }
-            let outcome = await services.voice(MakeItRewriteRequest(range: range, text: text, clipID: run.clipID, budget: allowance), self)
-            spend.settle(outcome.spent)
-            run.voiceSpent += outcome.spent
+            var observed: Decimal = 0
+            let outcome = await services.voice(MakeItRewriteRequest(range: range, text: text, clipID: run.clipID, budget: allowance,
+                purchaseSaved: { amount in
+                    observed += amount
+                    spend.capture(amount)
+                    run.voiceSpent += amount
+                }), self)
+            let unreported = max(0, outcome.spent - observed)
+            spend.settle(unreported)
+            run.voiceSpent += unreported
             return outcome
         }
         var outcome = await voice()

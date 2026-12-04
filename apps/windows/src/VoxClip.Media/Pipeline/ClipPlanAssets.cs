@@ -61,7 +61,10 @@ public sealed class ClipPlanAssets(IMusicHttp http)
         call.Content = JsonContent.Create(new { prompt = request.Text, image_size = new { width = quote.Size, height = quote.Size },
             num_images = 1, enable_safety_checker = true, output_format = "png", sync_mode = true });
         var reply = await http.SendAsync(call, ct).ConfigureAwait(false);
-        if (reply.Status is < 200 or >= 300 || reply.Body.Length > 16 * 1024 * 1024)
+        if (reply.Status is < 200 or >= 300)
+            throw new VoxClipException(VoxClipErrorCode.ProviderError, "Illustration generation did not finish.");
+        if (accepted is not null) await accepted().ConfigureAwait(false);
+        if (reply.Body.Length > 16 * 1024 * 1024)
             throw new VoxClipException(VoxClipErrorCode.ProviderError, "Illustration generation did not finish.");
         using var json = JsonDocument.Parse(reply.Body);
         var images = json.RootElement.GetProperty("images");
@@ -71,7 +74,6 @@ public sealed class ClipPlanAssets(IMusicHttp http)
         var bytes = Convert.FromBase64String(url[prefix.Length..]);
         if (!bytes.AsSpan().StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 }))
             throw new InvalidDataException("Illustration generation did not return a PNG.");
-        if (accepted is not null) await accepted().ConfigureAwait(false);
         var relative = IllustrationPath(request, projectId, quote);
         Save(bytes, relative, projectId, ClipEffectsRenderInput.ImageRoot(root));
         return Picture(request, relative);

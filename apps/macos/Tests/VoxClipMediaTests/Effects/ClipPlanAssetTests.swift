@@ -6,6 +6,9 @@ import VoxClipMedia
 
 private actor EffectFixtureHTTP: MusicHTTP {
     var requests: [URLRequest] = []
+    let illustrationBody: Data?
+
+    init(illustrationBody: Data? = nil) { self.illustrationBody = illustrationBody }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         requests.append(request)
@@ -16,7 +19,8 @@ private actor EffectFixtureHTTP: MusicHTTP {
         case ("fal.run", "/fal-ai/flux/schnell"): ("fixtures/clip-effects/fal-illustration.json", "application/json")
         default: throw URLError(.unsupportedURL)
         }
-        return (try FixtureLoader.data(file), try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": type])))
+        let body = try (url.host == "fal.run" ? illustrationBody : nil) ?? FixtureLoader.data(file)
+        return (body, try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": type])))
     }
 }
 
@@ -69,6 +73,22 @@ private actor EffectFixtureHTTP: MusicHTTP {
             try await client.illustration(asset, projectID: project, root: root, quote: quote, key: "offline-fixture", accepted: { await accepted() })
         }
         #expect(charges == 1)
+    }
+
+    @Test(arguments: [false, true]) @MainActor func paidIllustrationReportsItsChargeWhenThePayloadIsRejected(oversized: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let body = oversized ? Data(count: 16 * 1024 * 1024 + 1) : Data(#"{"images":[{"url":"data:image/png;base64,AAAA"}]}"#.utf8)
+        let client = ClipPlanAssets(http: EffectFixtureHTTP(illustrationBody: body))
+        let quote = try ClipIllustrationQuote.load(shared: SharedResources.locate())
+        let asset = ClipPlanAsset(id: "image", kind: .illustration, clipID: "clip", start: 1, end: 2, text: "a paper boat")
+        var charges = 0
+        let accepted: @MainActor @Sendable () -> Void = { charges += 1 }
+        await #expect(throws: (any Error).self) {
+            try await client.illustration(asset, projectID: project, root: root, quote: quote, key: "offline-fixture", accepted: { await accepted() })
+        }
+        #expect(charges == 1)
+        #expect(client.savedIllustration(asset, projectID: project, root: root, quote: quote) == nil)
     }
 
     @Test(.timeLimit(.minutes(2))) func realExportCarriesTheSoundCreditAndTheTimedCutaway() async throws {

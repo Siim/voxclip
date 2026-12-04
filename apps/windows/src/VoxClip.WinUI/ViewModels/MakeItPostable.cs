@@ -408,18 +408,29 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
     internal sealed class Spend(MakeItRun run, decimal usd, MakeItBudget.Purchase? purchase) : IDisposable
     {
         private bool finished;
+        private decimal held = usd;
+        private bool charged;
+
+        internal void Capture(decimal actual, string? assetId = null)
+        {
+            if (finished || actual <= 0) return;
+            var captured = Math.Min(held, actual);
+            held -= captured;
+            run.reserved -= captured;
+            purchase?.Capture(actual);
+            run.RecordCharge(actual, assetId);
+            charged = true;
+        }
 
         internal void Settle(decimal actual, string? assetId = null)
         {
-            if (finished) return;
-            purchase?.Settle(actual);
-            run.RecordCharge(actual, assetId);
+            Capture(actual, assetId);
             Dispose();
         }
 
         internal void AttachAsset(string assetId)
         {
-            if (finished && usd > 0) run.PurchasedAssetId = assetId;
+            if (charged) run.PurchasedAssetId = assetId;
         }
 
         public void Dispose()
@@ -427,7 +438,7 @@ public sealed class MakeItRun(string clipId, decimal? cap, MakeItBudget? budget 
             if (finished) return;
             finished = true;
             purchase?.Dispose();
-            run.reserved -= usd;
+            run.reserved -= held;
         }
     }
     public void Line(string text) { if (Lines.Count == 0 || Lines[^1] != text) Lines.Add(text); }

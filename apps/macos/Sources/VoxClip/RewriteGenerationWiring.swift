@@ -3,6 +3,8 @@ import VoxClipCore
 import VoxClipMedia
 
 extension RewriteSession {
+    func reportAutomaticTakeCharge(_ amount: Decimal) { onAutomaticTakeCharge?(amount) }
+
     func refreshCreatedVoice(_ record: VoiceConsentRecord) {
         let app = editor.app
         guard current else { return }

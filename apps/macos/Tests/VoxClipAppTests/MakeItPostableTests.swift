@@ -172,6 +172,27 @@ private struct RefusingAssetHTTP: MusicHTTP {
 
     enum AutomaticMusicOutcome: CaseIterable { case success, failure, cancel }
 
+    @Test func automaticRewriteCountsEachAcceptedRequestEvenWhenCancelled() async throws {
+        let fixture = try fixture(plan: Self.plan(music: false), suggestion: true)
+        let editor = fixture.editor
+        defer { editor.close(); try? FileManager.default.removeItem(at: fixture.root) }
+        let budget = MakeItBudget(cap: 1)
+        var remainingWhileRunning: Decimal?
+        var services = try #require(editor.makeIt.services)
+        services.voice = { request, _ in
+            request.purchaseSaved?(0.02)
+            request.purchaseSaved?(0.03)
+            remainingWhileRunning = budget.remaining
+            return .init(result: .needsYou("Cancelled"))
+        }
+        editor.makeIt.services = services
+        await editor.makeIt.refreshVoiceReady(editor)
+        editor.makeTopPostable(1, budget: budget)
+        await editor.makeIt.waitForQueue()
+        #expect(remainingWhileRunning == 0)
+        #expect(budget.remaining == 0.95)
+    }
+
     @Test(arguments: AutomaticMusicOutcome.allCases)
     func automaticMusicHoldsTheVideoCap(_ outcome: AutomaticMusicOutcome) async throws {
         let fixture = try fixture(plan: Self.plan(rewrite: false), candidates: [Self.generated("0.60")], suggestion: true)

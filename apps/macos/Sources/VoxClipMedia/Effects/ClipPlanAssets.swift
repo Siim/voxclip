@@ -61,7 +61,11 @@ public struct ClipPlanAssets: Sendable {
             let images: [Image]
         }
         let (data, response) = try await http.send(call)
-        guard (200..<300).contains(response.statusCode), data.count <= 16 * 1024 * 1024 else {
+        guard (200..<300).contains(response.statusCode) else {
+            throw VoxClipError.providerError("Illustration generation did not finish", provider: "fal", status: response.statusCode)
+        }
+        await accepted()
+        guard data.count <= 16 * 1024 * 1024 else {
             throw VoxClipError.providerError("Illustration generation did not finish", provider: "fal", status: response.statusCode)
         }
         let reply = try JSONDecoder().decode(Reply.self, from: data)
@@ -71,7 +75,6 @@ public struct ClipPlanAssets: Sendable {
               bytes.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]) else {
             throw VoxClipError.providerError("Illustration generation did not return a PNG", provider: "fal")
         }
-        await accepted()
         _ = try Self.save(bytes, relative: path, projectID: projectID, root: ClipEffectsRenderInput.imageRoot(dataRoot: root))
         return Self.picture(request, path: path)
     }

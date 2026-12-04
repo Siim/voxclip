@@ -20,7 +20,7 @@ public interface IMusicAudition
 
 /// <summary>What the Music section asks of the outside world; tests pass stubs, the page builds them from its own services.</summary>
 /// <param name="Suggest">Claude's best three for a brief under a clip of the given rendered length.</param>
-/// <param name="Fetch">The bytes behind a library candidate (downloaded) or a generated one (composed, paid; its button is the approval).</param>
+/// <param name="Fetch">The bytes downloaded for a library candidate.</param>
 /// <param name="Folder">The user's Music folder, or null.</param>
 /// <param name="Duration">A stored file's length in seconds.</param>
 /// <param name="DataRoot">The data folder whose Music folder holds used tracks.</param>
@@ -156,7 +156,7 @@ public sealed class MusicPanelModel(EditorViewModel editor)
     /// <summary>Use: stores the track in the project's music folder and sets it under the open clip (or the full video) as one undo
     /// step. A generated candidate is made first; its priced button is the approval and a failure is never retried.</summary>
     public Task UseAsync(MusicCandidate candidate, double? gainDb = null, string? forClipId = null, ClipPlanMusicShape? timelineShape = null,
-        Action<AgentOffers.Receipt>? purchaseSaved = null, string? mood = null, double? seriesLength = null)
+        Action<decimal>? purchaseAccepted = null, string? mood = null, double? seriesLength = null, Action<string>? purchaseAsset = null)
     {
         if (editor.IsReadOnly || Services is not { } services || (Phase == MusicPanelPhase.Using && UsingId == candidate.Id)) return Task.CompletedTask;
         StopAudition();
@@ -169,12 +169,12 @@ public sealed class MusicPanelModel(EditorViewModel editor)
         return current = Run(async () =>
         {
             (string File, string Sha256, string Path)? stored = null;
-            if (review is not null && candidate.NeedsGeneration)
+            if (candidate.NeedsGeneration)
             {
                 if (services.Quote?.Invoke(candidate) is not { Estimate.Usd: { } amount } quote ||
                     candidate.Estimate?.Usd != amount || services.Compose is not { } compose)
                     throw new VoxClipException(VoxClipErrorCode.ProviderError, "This price is out of date. Review the offer again.");
-                if (!await review.Chat.PurchaseOfferAsync(review.Offer, amount, async (approved, bill) =>
+                async Task<AgentOffers.Receipt> Generate(CancellationToken approved, Action<decimal> bill)
                 {
                     var accepted = false;
                     var audio = await compose(quote, () =>
@@ -186,7 +186,13 @@ public sealed class MusicPanelModel(EditorViewModel editor)
                     var asset = MusicAssetStore.Store(audio, candidate.Title, candidate.FileExtension, projectId, services.DataRoot);
                     stored = asset;
                     return new(MusicAssetStore.Id(asset.Sha256), amount);
-                }, token))
+                }
+                if (review is null)
+                {
+                    var receipt = await Generate(token, paid => purchaseAccepted?.Invoke(paid));
+                    if (receipt.AssetId is { } asset) purchaseAsset?.Invoke(asset);
+                }
+                else if (!await review.Chat.PurchaseOfferAsync(review.Offer, amount, async (approved, bill) => await Generate(approved, bill), token))
                 {
                     Phase = MusicPanelPhase.Idle; UsingId = null;
                     return;
@@ -197,8 +203,6 @@ public sealed class MusicPanelModel(EditorViewModel editor)
                 var data = candidate.Source == MusicSource.File && candidate.Audio is { } path
                     ? await File.ReadAllBytesAsync(path, token) : await services.Fetch(candidate, token);
                 stored = MusicAssetStore.Store(data, candidate.Title, candidate.FileExtension, projectId, services.DataRoot);
-                if (candidate.NeedsGeneration && candidate.Estimate?.Usd is { } amount && purchaseSaved is not null)
-                    purchaseSaved(new(MusicAssetStore.Id(stored.Value.Sha256), amount));
             }
             if (stored is not { } saved) return;
             var seconds = await services.Duration(saved.Path, token);

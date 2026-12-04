@@ -124,6 +124,7 @@ struct RewriteChange: Equatable, Sendable {
     @ObservationIgnored var reserveChatPurchase: (@MainActor (Decimal) throws -> MakeItBudget.Purchase)?
     @ObservationIgnored var onChatPurchase: (@MainActor (String?, Decimal, Decimal) -> Void)?
     @ObservationIgnored var onChatPurchaseAsset: (@MainActor (String) -> Void)?
+    @ObservationIgnored var onAutomaticTakeCharge: (@MainActor (Decimal) -> Void)?
     var takePlan: ClipTakePlan? {
         didSet {
             guard takePlan !== oldValue else { return }
@@ -244,7 +245,9 @@ struct RewriteChange: Equatable, Sendable {
         takeBackend = { [weak self] count, dispatch in
             let runs = (0..<count).map { _ in
                 VoiceLabTakeRun(client: client, store: store, speaker: speaker, storage: storage, dispatchIfCurrent: dispatch,
-                                localTiming: localTiming) { [weak self] in
+                                 localTiming: localTiming, acceptedCharge: { [weak self] amount in
+                                     await self?.reportAutomaticTakeCharge(amount)
+                                 }) { [weak self] in
                     await self?.generationIsCurrent(region: region) ?? false
                 }
             }

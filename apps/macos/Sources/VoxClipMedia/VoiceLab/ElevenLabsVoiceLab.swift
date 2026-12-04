@@ -13,8 +13,19 @@ private final class VoiceLabTransportStart: Sendable {
 final class VoiceLabRequestAcceptance: Sendable {
     private let value = Mutex(false)
     private let decoded = Mutex<VoiceLabAudioResult?>(nil)
+    private let onAccepted: @Sendable () async -> Void
+
+    init(onAccepted: @escaping @Sendable () async -> Void = {}) { self.onAccepted = onAccepted }
+
     var accepted: Bool { value.withLock { $0 } }
-    func mark() { value.withLock { $0 = true } }
+    func mark() async {
+        let first = value.withLock { accepted in
+            guard !accepted else { return false }
+            accepted = true
+            return true
+        }
+        if first { await onAccepted() }
+    }
     /// Valid PCM remains playable when original-text alignment or segment validation fails. It has no timestamps.
     var unalignedAudio: VoiceLabAudioResult? { decoded.withLock { $0 } }
     func preserve(_ audio: VoiceLabAudioResult) { decoded.withLock { $0 = audio } }
@@ -885,7 +896,7 @@ public actor ElevenLabsVoiceLab {
                     switch event {
                     case .response(let http):
                         response = http
-                        if let billing, (200..<300).contains(http.statusCode) { recording = record(billing, at: start); acceptance?.mark() }
+                        if let billing, (200..<300).contains(http.statusCode) { recording = record(billing, at: start); await acceptance?.mark() }
                         if let billing, (200..<300).contains(http.statusCode), let accepted, !notified {
                             notified = true
                             await accepted(billing.requestID)
@@ -916,7 +927,7 @@ public actor ElevenLabsVoiceLab {
         } catch {
             if let billing, let response = relay.receivedResponse, (200..<300).contains(response.statusCode) {
                 if recording == nil { recording = record(billing, at: start) }
-                acceptance?.mark()
+                await acceptance?.mark()
                 if let accepted, !notified { notified = true; await accepted(billing.requestID) }
             }
             // An accepted action is counted before its error reaches the caller.

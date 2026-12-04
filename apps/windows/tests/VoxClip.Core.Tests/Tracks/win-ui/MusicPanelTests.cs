@@ -54,12 +54,26 @@ public sealed class MusicPanelTests : IDisposable
         var editor = MakeItPostableTests.Editor(suggested, score: suggested ? 9 : null);
         var sources = new Sources();
         var audition = new Audition();
+        MusicCandidate? quoted = null;
+        Task<byte[]> Fetch(MusicCandidate candidate)
+        {
+            sources.Fetched.Add(candidate);
+            return Task.FromResult(sources.Bytes(candidate));
+        }
         editor.Music.Services = new MusicPanelServices(
             (brief, _, _) => { sources.Briefs.Add(brief); return Task.FromResult(sources.Result(brief)); },
-            (candidate, _) => { sources.Fetched.Add(candidate); return Task.FromResult(sources.Bytes(candidate)); },
+            (candidate, _) => Fetch(candidate),
             () => withFolder == "" ? folder : withFolder,
             (_, _) => Task.FromResult(95.0),
-            data);
+            data)
+        {
+            Quote = candidate =>
+            {
+                quoted = candidate;
+                return new(Guid.NewGuid(), candidate.Prompt!, 42, candidate.Estimate!, DateTimeOffset.UnixEpoch);
+            },
+            Compose = (_, accepted, _) => { accepted(); return Fetch(quoted!); }
+        };
         editor.Music.Audition = audition;
         Assert.True(editor.SetScope("c1"));
         return (editor, sources, audition);
