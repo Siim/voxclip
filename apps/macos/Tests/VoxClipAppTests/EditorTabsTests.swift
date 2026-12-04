@@ -392,9 +392,8 @@ import Testing
         #expect(!document.isDocumentEdited && !document.hasUnautosavedChanges)
     }
 
-    /// The editor's own tab row at 1280 (notes.md §1: 652 wide) ends with Show cuts and ⋯,
-    /// which leave the tabs 460 pt after their 32 pt drag gap: room for four at 96. Four
-    /// shrink to fit with no chevron and a fifth scrolls behind it (impl-plan §3.5). The
+    /// The L1 Chat tab row at 1280 is 676 pt wide. Show cuts, ⋯ and the drag gap leave
+    /// room for five tabs at 96 pt; a sixth scrolls behind the chevron. The
     /// row's last 32 pt stay the title row's, so it moves the window there: with the tabs
     /// shrunk, with them overflowing, and at 400, where Show cuts is its eye alone.
     @Test func theTabRowKeepsADragGapAfterItsTabs() async throws {
@@ -405,7 +404,7 @@ import Testing
         let row = work.tabRow, bar = work.tabBar, showCuts = work.showCuts
         #expect(row.trailing.elementsEqual([showCuts, work.overflow], by: ===) && row.fillsLeading === bar)
         let reference = ShellRegion.tabBar.reference.width
-        #expect(reference == 652)
+        #expect(reference == 676)
         let host = NSView(frame: NSRect(x: 0, y: 0, width: reference, height: ShellMetrics.titleRow))
         host.addSubview(row)
         func lay(_ width: CGFloat) {
@@ -419,7 +418,7 @@ import Testing
         }
         // Clip 1, Clip 2, Full Take and the suggestion's preview tab.
         for id in ["five-1", "five-2", "five-5"] { shell.selection = .clip(id) }
-        for (width, count, overflows) in [(reference, 4, false), (reference, 5, true), (400, 6, true)] {
+        for (width, count, overflows) in [(reference, 4, false), (reference, 5, false), (reference, 6, true), (400, 6, true)] {
             if bar.order.count < count {
                 for id in ["five-3", "five-4"].prefix(count - 4) { shell.selection = .clip(id) }
             }
@@ -430,7 +429,7 @@ import Testing
             #expect(showCuts.compact == (width < ShowCutsToggle.compactWidth) && bar.frame.maxX + row.spacing == showCuts.frame.minX, "\(label)")
             #expect(showCuts.frame.maxX + row.spacing == work.overflow.frame.minX && work.overflow.frame.maxX + row.trailingInset == width, "\(label)")
             if width == reference {
-                #expect(Int(bar.tabRoom / EditorTabMetrics.minimumWidth) == 4, "room for four tabs at 96: \(label)")
+                #expect(Int(bar.tabRoom / EditorTabMetrics.minimumWidth) == 5, "room for five tabs at 96: \(label)")
             }
             if !overflows {
                 let naturals = bar.order.compactMap { bar.items[$0]?.naturalWidth }

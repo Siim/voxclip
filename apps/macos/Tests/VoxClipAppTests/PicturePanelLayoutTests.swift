@@ -109,7 +109,7 @@ import Testing
             #expect((found.markers["picture.header"] != nil) == pinned, Comment(rawValue: name))
             #expect((found.markers["panel.compare"] != nil) == !pinned, Comment(rawValue: "the title row's Compare at \(name)"))
             if !pinned {
-                #expect(found.texts["panel.context"] == "Warm Print, edited \u{00B7} 70%" && found.texts["panel.title"] == "Picture")
+                #expect(found.texts["panel.context"] == "Warm Print, edited \u{00B7} 70%" && found.texts["panel.title"] == "Look")
                 // The look's whole name fits beside the folded switcher.
                 let context = try #require(found.markers["panel.context"]), compare = try #require(found.markers["panel.compare"])
                 #expect(context.maxX <= compare.minX && context.width >= 140, Comment(rawValue: "\(context)"))

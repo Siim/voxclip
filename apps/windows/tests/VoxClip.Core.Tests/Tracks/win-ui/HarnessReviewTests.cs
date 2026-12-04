@@ -74,7 +74,8 @@ public sealed class HarnessReviewTests
     [InlineData(false, null)]
     [InlineData(false, "write")]
     [InlineData(false, "cancel")]
-    public async Task ChatIllustrationRecordsTheChargeEvenWhenTheAssetCannotBePlaced(bool handEdit, string? failure)
+    [InlineData(false, "write", true)]
+    public async Task ChatIllustrationRecordsTheChargeEvenWhenTheAssetCannotBePlaced(bool handEdit, string? failure, bool saveFails = false)
     {
         using var review = new ReviewProject();
         var editor = review.Editor;
@@ -85,25 +86,42 @@ public sealed class HarnessReviewTests
         Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
         var imageFile = $"{editor.Project.Id}/illustration-{new string('f', 64)}.png";
         var sent = 0;
+        var saves = 0;
+        Exception? purchaseError = failure switch
+        {
+            "write" => new IOException("Fixture could not save the PNG."),
+            "cancel" => new OperationCanceledException(),
+            _ => null
+        };
+        editor.SaveProjectWork = () =>
+        {
+            Assert.True(editor.HasProjectWorkInFlight);
+            Assert.Equal(0.03m, AgentOffers.Spent(editor.Project));
+            saves++;
+            return saveFails ? Task.FromException(new IOException("Fixture could not save the project.")) : Task.CompletedTask;
+        };
+        var leave = new ProjectLeaveBoundary(editor);
+        Exception? refused = null;
         editor.AskClaudeServices = new()
         {
             Ask = (_, _) => throw new InvalidOperationException("No connector request expected."),
             Available = () => true,
             CostLine = () => "Fixture only",
             Assets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
-                (_, _, _) => throw new InvalidOperationException("No sound was requested."), (_, _, _, accepted, _) =>
+                (_, _, _) => throw new InvalidOperationException("No sound was requested."), async (_, _, _, accepted, _) =>
                 {
                     sent++;
+                    refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+                    leave.Resume();
                     accepted();
                     accepted();
-                    if (failure == "write") throw new IOException("Fixture could not save the PNG.");
-                    if (failure == "cancel") throw new OperationCanceledException();
+                     if (purchaseError is not null) throw purchaseError;
                     if (handEdit)
                     {
                         var edited = editor.Project.Edits.Clips.Select(item => item.Id == clip ? item with { Title = "Hand edit" } : item).ToArray();
                         Assert.True(editor.ReplaceChatProject(editor.Project with { Edits = editor.Project.Edits with { Clips = edited } }, "Chat update"));
                     }
-                    return Task.FromResult(JsonSerializer.SerializeToElement(new { id = offer.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile }));
+                    return JsonSerializer.SerializeToElement(new { id = offer.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile });
                 })
         };
         var budget = new MakeItBudget(0.05m);
@@ -113,7 +131,8 @@ public sealed class HarnessReviewTests
         if (failure is null)
             Assert.Equal(!handEdit, await editor.BuyChatIllustrationAsync(offer, request, chat, TestContext.Current.CancellationToken));
         else
-            Assert.NotNull(await Record.ExceptionAsync(() => editor.BuyChatIllustrationAsync(offer, request, chat, TestContext.Current.CancellationToken)));
+            Assert.Same(purchaseError, await Record.ExceptionAsync(() => editor.BuyChatIllustrationAsync(offer, request, chat, TestContext.Current.CancellationToken)));
+        if (saveFails) Assert.StartsWith("Couldn't save this project.", editor.Notice);
 
         Assert.Equal(1, sent);
         Assert.Equal(!handEdit && failure is null, editor.Project.ClipEffects.Any(effect => effect.GetProperty("id").GetString() == offer.Id));
@@ -121,6 +140,48 @@ public sealed class HarnessReviewTests
         var bought = Assert.Single(Assert.Single(editor.Project.AgentThread!.Turns).Offers);
         Assert.Equal((AgentOfferState.Bought, failure is null ? imageFile : null), (bought.State, bought.AssetId));
         Assert.Equal(0.03m, AgentOffers.Spent(editor.Project));
+        Assert.IsType<ProjectLeaveHeldException>(refused);
+        Assert.Equal(1, saves);
+        Assert.False(editor.HasProjectWorkInFlight);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TimelineIllustrationHoldsTheProjectOpenDuringGeneration(bool askClaude)
+    {
+        using var review = new ReviewProject();
+        var editor = review.Editor;
+        var leave = new ProjectLeaveBoundary(editor);
+        var clip = editor.Project.Edits.Clips[0].Id;
+        var request = new ClipAutopilotAction.Asset("art", "illustration", clip, 1, 1.2, "A lighthouse");
+        var imageFile = $"{editor.Project.Id}/illustration-{new string('f', 64)}.png";
+        Exception? refused = null;
+        editor.AskClaudeServices = new()
+        {
+            Ask = (_, _) => throw new InvalidOperationException("No connector request expected."),
+            Available = () => true,
+            CostLine = () => "Fixture only",
+            Assets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
+                (_, _, _) => throw new InvalidOperationException("No sound was requested."), async (_, _, _, accepted, _) =>
+                {
+                    refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+                    leave.Resume();
+                    accepted();
+                    return JsonSerializer.SerializeToElement(new { id = request.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile });
+                })
+        };
+        if (askClaude)
+        {
+            editor.AskClaude.IllustrationReady = true;
+            editor.AskClaude.Run = new("Illustrate", new(new AskClaudeSelection.Scope.Clip(clip), clip), "Clip");
+            editor.AskClaude.Run.Rows.Add(new(new(request.Id, ClipAutopilotDecision.Overlay, request, ""), AskClaudeRowStatus.Asset, "Illustrate", "", null));
+            await editor.ApplyAskAssetAsync(request.Id);
+        }
+        else Assert.True(await editor.ApplyHarnessAssetAsync(request, editor.Project, 0.03m, TestContext.Current.CancellationToken));
+
+        Assert.IsType<ProjectLeaveHeldException>(refused);
+        Assert.Single(editor.Project.ClipEffects);
     }
 
     [Fact]

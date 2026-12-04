@@ -57,7 +57,7 @@ import VoxClipCore
                                          preview: DemoPreviewEngine())
             guard let editor = shell.editor else { throw CocoaError(.coderInvalidValue) }
             defer { editor.close() }
-            shell.choosePanelJob(.chat, for: editor)
+            shell.focusChat(for: editor, includeSelection: false)
             editor.smokeExportsDemo = project.agentThread?.turns.last?.check?.ok == true
             shell.windowWidth = scene.width
             try await DebugUISuite.snapshot(WorkspaceView(shell: shell).environment(app), name: scene.name,

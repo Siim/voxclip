@@ -12,6 +12,10 @@ private struct ChatTestKeys: ProviderKeyStore {
     func save(_ value: String, for provider: String) async throws { throw SecretError.disabled }
 }
 
+private struct OfflineIllustrationHTTP: MusicHTTP {
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) { throw URLError(.notConnectedToInternet) }
+}
+
 @MainActor final class AgentChatViewTests {
     private let dataRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
     deinit { try? FileManager.default.removeItem(at: dataRoot) }
@@ -95,7 +99,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         defer { editor.close() }
         let clip = try #require(editor.project.edits.clips.first)
         editor.openAskClaude(clip: clip.id)
-        #expect(editor.app.shell.panelJob(for: editor) == .chat && !editor.askClaude.inView)
+        #expect(editor.app.shell.panelJob(for: editor) == .transcript && !editor.askClaude.inView)
         #expect(editor.agentChat.attachments == [.init(kind: .clip, clipId: clip.id)])
         #expect(editor.agentChat.focusRevision == 1)
         let first = try #require(editor.project.transcript?.words.first)
@@ -208,6 +212,64 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(renderer.attributes[word.id]?[.backgroundColor] as? NSColor == DesignValues.nsColor("pause.background"))
         #expect(renderer.attributes[word.id]?[.vcUnderlineColor] as? NSColor == pendingTint)
     }
+
+    #if DEBUG
+    @Test(.timeLimit(.minutes(1))) func aProjectSwitchDoesNotStopChat() async throws {
+        let (entered, start) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let done = reply([])
+        let seed = try open(ScriptedConnector(script: [{ _, model in
+            start.yield(())
+            for await _ in released { break }
+            return .init(object: done, model: model, stop: .complete)
+        }]))
+        let shell = WorkspaceShell(app: seed.app)
+        await shell.attachForTesting(seed.document, selection: .fullTake, preview: DemoPreviewEngine())
+        let editor = try #require(shell.editor)
+        defer { editor.close(); shell.editor?.close(); seed.close() }
+        editor.mediaResolved = true; editor.refresh()
+        let sending = Task {
+            defer { start.finish() }
+            await editor.agentChat.send("Check these cuts")
+        }
+        for await _ in entered { break }
+        defer { release.finish() }
+        try #require(editor.agentChat.isRunning)
+        #expect(await shell.openProject(at: dataRoot.appendingPathComponent("Other.voxclip")) == false)
+        #expect(shell.editor === editor)
+        #expect(shell.leaveNoticeAction == "Stop Chat")
+        #expect(editor.agentChat.isRunning)
+        release.yield(())
+        await sending.value
+    }
+
+    @Test func standaloneIllustrationAndProjectSwitchCannotOverlap() async throws {
+        let seed = try open()
+        let shell = WorkspaceShell(app: seed.app)
+        await shell.attachForTesting(seed.document, selection: .fullTake, preview: DemoPreviewEngine())
+        let editor = try #require(shell.editor)
+        defer { editor.close(); seed.close() }
+        let clip = try #require(editor.project.edits.clips.first)
+        let asset = ClipPlanAsset(id: "switch-illustration", kind: .illustration, clipID: clip.id, start: 1, end: 2, text: "a paper boat")
+        let run = AskClaudeRun(instruction: "Draw a paper boat", selection: .init(scope: .clip(clip.id), clipID: clip.id), label: "Fixture clip")
+        run.rows = [.init(operation: .init(id: asset.id, decision: .overlay, action: .asset(asset), reason: "Illustrate the clip"),
+                          status: .asset(title: "Generate illustration", disabled: nil), title: "Paper boat", detail: "", choice: nil)]
+        editor.askClaude.run = run
+        editor.askClaude.illustrationKeyAvailable = true
+        let client = ClipPlanAssets(http: OfflineIllustrationHTTP())
+
+        editor.projectSwitchLocked = true
+        editor.runAskAsset(asset.id, client: client)
+        #expect(editor.askClaude.assetWorking == nil)
+        editor.projectSwitchLocked = false
+
+        editor.runAskAsset(asset.id, client: client)
+        try #require(editor.askClaude.assetWorking == asset.id)
+        #expect(await shell.openProject(at: dataRoot.appendingPathComponent("Other.voxclip")) == false)
+        #expect(shell.notice == "Wait for the illustration to finish saving its result.")
+        #expect(shell.editor === editor)
+    }
+    #endif
 
     @Test func retriesARefusedProposalAfterTheEditorRefreshes() async throws {
         let (entered, start) = AsyncStream<Void>.makeStream()
@@ -798,7 +860,7 @@ private struct ChatTestKeys: ProviderKeyStore {
         session.showProposal()
         let proposal = try #require(editor.proposal?.id)
         let shell = editor.app.shell
-        shell.choosePanelJob(.chat, for: editor)
+        shell.choosePanelJob(.transcript, for: editor)
         editor.agentChat.follow(.init(panel: "rewrite", label: "Open Rewrite", target: "clip-2f1c"), in: shell)
         #expect(editor.rewriteOpenTask == nil)
         #expect(editor.openRewrite === session)

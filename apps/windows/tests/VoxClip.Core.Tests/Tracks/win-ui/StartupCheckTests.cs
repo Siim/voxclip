@@ -289,14 +289,15 @@ public sealed class StartupCheckTests
     }
 
     [Fact]
-    public void CalloutTipMeasuresTheNewSidebarRowBeforeResolvingItsContainer()
+    public void CalloutTipAnchorsToTheLoadedClipToolsButton()
     {
         var root = new DirectoryInfo(AppContext.BaseDirectory);
         while (root is not null && !Directory.Exists(Path.Combine(root.FullName, ".github"))) root = root.Parent;
         Assert.NotNull(root);
         var window = File.ReadAllText(Path.Combine(root.FullName, "apps/windows/src/VoxClip.WinUI/MainWindow.xaml.cs"));
         var callout = window[window.IndexOf("private void CalloutShown", StringComparison.Ordinal)..];
-        Assert.True(callout.IndexOf("Nav.UpdateLayout();", StringComparison.Ordinal) < callout.IndexOf("Nav.ContainerFromMenuItem(row)", StringComparison.Ordinal));
+        Assert.Contains("clipToolsButton is not { IsLoaded: true } button", callout);
+        Assert.Contains("CalloutTip.Target = button;", callout);
         Assert.Contains("CalloutTip.IsOpen = true;", callout);
     }
 

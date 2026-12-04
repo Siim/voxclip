@@ -370,7 +370,14 @@ public sealed class VideoVoiceFlowTests
         Assert.False(card.Asks);
         Assert.All(card.Chips, chip => Assert.NotNull(chip.Invoke));
         Assert.Empty(h.Backend.Calls);
-        await card.Chips[0].Invoke!();
+        var leave = new ProjectLeaveBoundary(session.Editor);
+        h.Backend.FindGate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var matching = card.Chips[0].Invoke!();
+        var refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+        leave.Resume();
+        h.Backend.FindGate.SetResult();
+        await matching;
+        Assert.IsType<ProjectLeaveHeldException>(refused);
         Assert.True(h.Backend.Match);
         Assert.Equal("Matching voice on. Making a voice from this video.", session.AutoFix.Announcement);
         var voice = Assert.Single(h.Session.PerVideoBook.Videos).RecordId;

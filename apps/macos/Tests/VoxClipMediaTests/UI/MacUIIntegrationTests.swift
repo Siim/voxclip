@@ -107,12 +107,12 @@ extension HeavyMediaTests {
     /// The audit's 240 column measurements took 87–101 s on hosted runners (CI 2026-11-11 to 2026-11-21) and ran past the
     /// default 120 s once (CI 44453999010), so it gets 240 s; about 57 s locally.
     @Test("Right-column content fits without opening a window") func rightColumnLayout() throws {
-        let directory = try UIProcessHarness.run(mode: "-layoutAudit", name: "layout", deadline: 240)
+        let directory = try UIProcessHarness.run(mode: "-layoutAudit", name: "layout", acceptNonzeroWithReport: "results.json", deadline: 240)
         defer { UIProcessHarness.cleanTemporary(directory) }
         let report = try JSONDecoder().decode([UIProcessHarness.Result].self, from: Data(contentsOf: directory.appendingPathComponent("results.json")))
         #expect(report.count >= 315)
         for result in report { #expect(result.passed && result.skipped == nil, Comment(rawValue: result.name)) }
-        struct Measurement: Decodable { let width: Double; let minimumWidth: Double; let proposedWidth: Double; let box: CGRect; let header: CGRect; let markers: [String: CGRect]; let variant: String; let jobs: [String]; let lipsyncButtons: [String]; let viewOverflow: [String]; let accessibilityOverflow: [String] }
+        struct Measurement: Decodable { let width: Double; let minimumWidth: Double; let proposedWidth: Double; let box: CGRect; let header: CGRect; let markers: [String: CGRect]; let variant: String; let jobs: [String]; let menuJobs: [String]?; let lipsyncButtons: [String]; let viewOverflow: [String]; let accessibilityOverflow: [String] }
         let measurements = try JSONDecoder().decode([Measurement].self, from: Data(contentsOf: directory.appendingPathComponent("right-column-layout.json")))
         #expect(measurements.count == 240)
         let captures = try JSONDecoder().decode([String].self, from: Data(contentsOf: directory.appendingPathComponent("rewrite-captures.json")))
@@ -125,19 +125,19 @@ extension HeavyMediaTests {
             #expect(abs(measurement.box.width - measurement.width) <= 0.5 && abs(measurement.box.height - (measurement.width * 9 / 16).rounded()) <= 0.5)
             #expect(abs(measurement.header.minY - measurement.box.maxY) <= 0.5 && abs(measurement.header.height - 30) <= 0.5)
             #expect(measurement.viewOverflow.isEmpty && measurement.accessibilityOverflow.isEmpty)
-            // Music and Picture (the fixture has video) are labelled jobs in every state (design.md §6.9). Past four jobs, a
-            // switcher too wide for the header keeps Music, Picture and the open job, and moves the rest into More panels.
             let task: String? = measurement.variant.hasPrefix("rewrite-takes-") ? "voice" : measurement.variant.hasPrefix("rewrite") ? "rewrite" : nil
-            var fullJobs: [String] = ["chat", "captions", "music", "picture"]
+            var fullJobs: [String] = ["transcript", "captions", "music", "picture"]
             if let task { fullJobs.append(task) }
             fullJobs.append("demo")
-            let pinned: Set<String> = ["chat", "captions", "music", "picture", task ?? "captions"]
+            let pinned: Set<String> = ["transcript", "captions", "music", "picture", task ?? "captions"]
+            let menu = measurement.markers["panel.menu"]
             let more = measurement.markers["panel.more"]
-            let expectedJobs: [String] = more == nil ? fullJobs : fullJobs.filter { pinned.contains($0) }
-            #expect(measurement.jobs == expectedJobs, Comment(rawValue: "\(measurement.variant) at \(measurement.width)"))
-            if let more {
-                #expect(fullJobs.count > 4 && measurement.header.insetBy(dx: -0.5, dy: -0.5).contains(more),
-                    Comment(rawValue: "More panels \(more) in the header \(measurement.header): \(measurement.variant) at \(measurement.width)"))
+            let context = Comment(rawValue: "\(measurement.variant) at \(measurement.width)")
+            let expectedJobs = menu != nil ? [] : more == nil ? fullJobs : fullJobs.filter { pinned.contains($0) }
+            #expect(measurement.jobs == expectedJobs, context)
+            #expect(measurement.menuJobs == fullJobs.filter { !expectedJobs.contains($0) } && (menu == nil || more == nil), context)
+            if let switcherMenu = menu ?? more {
+                #expect((more == nil || fullJobs.count > 4) && measurement.header.insetBy(dx: -0.5, dy: -0.5).contains(switcherMenu), context)
             }
             if measurement.variant.contains("lipsync-") {
                 let expected: String

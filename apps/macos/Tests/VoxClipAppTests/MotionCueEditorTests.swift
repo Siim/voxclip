@@ -597,7 +597,7 @@ private actor MotionCueTestSettings: SettingsStore {
         #expect(model.project == before && model.undoSteps == steps)
         #expect(model.openMotionCueJob(in: shell))
         #expect(model.setScope("other-clip"))
-        #expect(model.motionCueEditing == nil && shell.panelJob(for: model) == .chat)
+        #expect(model.motionCueEditing == nil && shell.panelJob(for: model) == .transcript)
         #expect(model.openMotionCueJob(in: shell))
         #expect(model.motionCueEditing?.draft.clipID == "other-clip")
         #expect(model.setScope(nil))

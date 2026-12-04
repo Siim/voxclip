@@ -834,6 +834,8 @@ struct EditorRenderSnapshot {
     /// Set by the shell's leave boundary: edits freeze, and late results cannot
     /// change a project that is leaving. Its Rewrite is discarded without asking: the boundary asked about its paid work
     /// before setting this (`WorkspaceShell.leave`).
+    var projectSwitchLocked = false
+    var pendingVideoVoiceMatches = 0
     var isLeaving = false { didSet { if isLeaving { seekIntent &+= 1; app.voiceLabSession.leaveVoiceControls(owner: self); contextDemoSession?.close(); contextDemoSession = nil; motionCueEditing = nil; voiceChange?.cancel(); if voiceChange?.close() == true { voiceChange = nil }; transcription.close(); sendConfirmation.cancel(); discardRewrite(returnFocus: false) } } }
     /// Called when a refresh finds a different active clip, for example after Undo.
     @ObservationIgnored var onActiveClipChange: ((String?) -> Void)?
@@ -841,8 +843,8 @@ struct EditorRenderSnapshot {
     @ObservationIgnored var onClipsChange: (() -> Void)?
     /// Work on a preview belongs to a pinned tab, regardless of the Rewrite entry point.
     @ObservationIgnored var onRewriteSessionOpen: ((String?) -> Void)?
-    /// A new editor puts keyboard focus in its transcript once it shows.
-    @ObservationIgnored var wantsTranscriptFocus = true
+    /// The workspace has asked for keyboard focus once the transcript shows.
+    @ObservationIgnored var wantsTranscriptFocus = false
     /// Shows the sidebar for the Find Clips setup callout and a run's progress (design §6.2).
     @ObservationIgnored var onNeedsSidebar: (() -> Void)?
     /// Progress and keyboard focus must have visible rows even after a disclosure collapsed.

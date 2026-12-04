@@ -85,30 +85,55 @@ public sealed partial class EditorViewModel
         bool Current() => !ct.IsCancellationRequested && ReferenceEquals(snapshot, project) && HarnessKeepBlocked is null;
         if (!Current() || offer.Kind != AgentOfferKind.Illustration || request.Kind != "illustration" ||
             request.Id != offer.Id || request.ClipId != offer.Target || AskClaudeServices?.Assets is not { Price: { } amount } assets) return false;
+        using var hold = TryHoldProjectWork();
+        if (hold is null) return false;
 
         JsonElement? effect = null;
         var canPlace = false;
-        var settled = await chat.PurchaseOfferAsync(offer, amount, async (token, bill) =>
+        var recorded = false;
+        var operationFailed = false;
+        bool placed;
+        try
         {
-            decimal charged = 0;
-            effect = await assets.CollectAsync(request, snapshot.Id, quote =>
+            var settled = await chat.PurchaseOfferAsync(offer, amount, async (token, bill) =>
             {
-                if (quote != amount || !Current()) return false;
-                charged = quote;
-                return true;
-            }, token, bill);
-            canPlace = Current();
-            if (effect is not { } saved)
-            {
-                if (canPlace) chat.SetNotice("No illustration was generated. Check your fal.ai key in Settings.");
-                return null;
-            }
-            return new(IllustrationAssetId(saved, request.Id), charged);
-        }, ct);
+                decimal charged = 0;
+                effect = await assets.CollectAsync(request, snapshot.Id, quote =>
+                {
+                    if (quote != amount || !Current()) return false;
+                    charged = quote;
+                    return true;
+                }, token, bill);
+                canPlace = Current();
+                if (effect is not { } saved)
+                {
+                    if (canPlace) chat.SetNotice("No illustration was generated. Check your fal.ai key in Settings.");
+                    return null;
+                }
+                return new(IllustrationAssetId(saved, request.Id), charged);
+            }, ct, onRecorded: () => recorded = true);
 
-        if (!settled) return false;
-        if (canPlace && !ct.IsCancellationRequested && HarnessKeepBlocked is null && ReferenceEquals(snapshot.Edits, project.Edits) &&
-            effect is { } value && ReplaceProject(ClipEffects.Adding([value], project), "Place timeline asset")) return true;
+            if (!settled) return false;
+            placed = canPlace && !ct.IsCancellationRequested && HarnessKeepBlocked is null && ReferenceEquals(snapshot.Edits, project.Edits) &&
+                effect is { } value && ReplaceProject(ClipEffects.Adding([value], project), "Place timeline asset");
+        }
+        catch
+        {
+            operationFailed = true;
+            throw;
+        }
+        finally
+        {
+            if (recorded)
+            {
+                try { await SaveProjectWorkAsync(); }
+                catch (Exception) when (operationFailed)
+                {
+                    Notice = "Couldn't save this project. Your edits are still open. Check the folder or use Save project as…, then try again.";
+                }
+            }
+        }
+        if (placed) return true;
         chat.SetNotice("No illustration was placed. Your project and paid output are intact.");
         return false;
     }
@@ -146,6 +171,8 @@ public sealed partial class EditorViewModel
         if (AskClaude.Run is not { } run || AskClaudeServices?.Assets is not { } assets ||
             run.Rows.FirstOrDefault(row => row.Id == id) is not { Status: AskClaudeRowStatus.Asset, Operation.Action: ClipAutopilotAction.Asset asset } row ||
             AskAssetAction(asset).Blocked is not null || isLeaving || IsReadOnly) return;
+        using var hold = TryHoldProjectWork();
+        if (hold is null) return;
         var snapshot = project;
         AskClaude.AssetWorking = id;
         using var cancellation = new CancellationTokenSource();
@@ -158,6 +185,7 @@ public sealed partial class EditorViewModel
             if (effect is { } value && Current() && ReplaceProject(ClipEffects.Adding([value], project), "Ask Claude"))
             {
                 row.Status = AskClaudeRowStatus.Applied;
+                await SaveProjectWorkAsync();
                 Announcement?.Invoke(this, "Placed the " + row.Title.ToLowerInvariant());
             }
             else row.Detail = effect is not null ? "Saved, but the clip changed. Ask again to place it." :

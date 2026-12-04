@@ -17,7 +17,10 @@ extension RewriteSession {
     /// (`holdsPaidVoice`): its paid takes, or a whole clip's paid voice or lip sync, which another voice would make stale.
     func ensureVideoVoice() async {
         let voiceLab = editor.app.voiceLabSession
-        guard voiceLab.videoVoiceMode == .match, voiceLab.offersVideoVoice(project), generation != nil, !holdsPaidVoice else { return }
+        guard current, !Task.isCancelled, voiceLab.videoVoiceMode == .match,
+              voiceLab.offersVideoVoice(project), generation != nil, !holdsPaidVoice else { return }
+        editor.pendingVideoVoiceMatches += 1
+        defer { editor.pendingVideoVoiceMatches -= 1 }
         let state = voiceLab.makeVideoVoice(project: project, media: editor.sourceURL)
         if let making = state.task {
             if isOpen, case .proposal = task.state { showProposal() }
@@ -25,6 +28,7 @@ extension RewriteSession {
         }
         guard current, !holdsPaidVoice, let generation, case .ready(let id) = state.phase, generation.selectedVoiceID != id else { return }
         if !generation.voices.contains(where: { $0.id == id }) { await generation.discover(language: project.transcript?.language ?? "en") }
+        guard current, !Task.isCancelled, !holdsPaidVoice, self.generation === generation else { return }
         generation.chooseVoice(id)
     }
 
@@ -71,6 +75,7 @@ extension RewriteSession {
 
     /// "Match this video · price": the one-time opt-in, remembered; the video's voice is made now.
     func matchThisVideo() {
+        guard current else { return }
         editor.app.voiceLabSession.setVideoVoiceMode(.match)
         editor.announce("Matching voice on. Making a voice from this video.")
         startVideoVoice()
@@ -84,9 +89,12 @@ extension RewriteSession {
 
     private func startVideoVoice() {
         let previous = takesTask
+        let editor = editor
+        editor.pendingVideoVoiceMatches += 1
         takesTask = Task { [weak self] in
+            defer { editor.pendingVideoVoiceMatches -= 1 }
             await previous?.value
-            guard let self, current else { return }
+            guard let self, current, !Task.isCancelled else { return }
             await ensureVideoVoice()
             if isOpen, case .proposal = task.state { showProposal() }
         }

@@ -4,6 +4,13 @@ import VoxClipCore
 /// The v2 Explorer: a native plain List on the shell's flat chrome (impl-plan V2).
 @MainActor struct ExplorerView: View {
     @Bindable var shell: WorkspaceShell
+
+    static func acceptProjectVideoDrop(_ urls: [URL], open: (URL) -> Void) -> Bool {
+        guard let video = urls.first(where: { $0.isFileURL && !$0.hasDirectoryPath && FileOpenRouter.supportsVideo($0) }) else { return false }
+        open(video)
+        return true
+    }
+
     var body: some View {
         ExplorerList(shell: shell)
             .modifier(EditorPaneFocus(model: shell.editor, pane: .sidebar))
@@ -39,6 +46,8 @@ import VoxClipCore
     @Bindable var shell: WorkspaceShell
     var overlay = false
     @FocusState private var listFocused: Bool
+    @State private var projectDropTargeted = false
+    @State private var highlightedRecent: URL?
 
     var body: some View {
         ScrollViewReader { rows in
@@ -46,12 +55,8 @@ import VoxClipCore
                 // A rename ends, and keeps its text, when the selection changes.
                 .onChange(of: shell.selection) { _, row in
                     shell.endRename()
+                    highlightedRecent = nil
                     rows.scrollTo(row)
-                }
-                .onChange(of: shell.editor?.focusedSuggestion) { _, id in
-                    guard let id, overlay || shell.layout.explorerVisible else { return }
-                    rows.scrollTo(SidebarItem.clip(id))
-                    listFocused = true
                 }
                 .accessibilityLabel("Explorer")
         }
@@ -65,7 +70,13 @@ import VoxClipCore
         }
     }
     private var list: some View {
-        List(selection: Binding(get: { shell.selection }, set: { if let row = $0 { shell.choose(row) } })) {
+        List(selection: Binding(get: { highlightedRecent.map(SidebarItem.recent) ?? shell.selection }, set: { row in
+            if case .recent(let url) = row { highlightedRecent = url }
+            else {
+                highlightedRecent = nil
+                if let row { shell.choose(row) }
+            }
+        })) {
             if shell.showsHome {
                 Label("Home", systemImage: "house").frame(height: ExplorerMetrics.rowHeight)
                     .modifier(ExplorerRowForeground(emphasized: shell.selection == .home && listFocused)).tag(SidebarItem.home)
@@ -74,9 +85,11 @@ import VoxClipCore
             if !shell.showsHome, let document = shell.document, let editor = shell.editor {
                 ProjectSection(shell: shell, document: document, editor: editor, listFocused: listFocused)
             }
-            if shell.showsHome { RecentSection(shell: shell, listFocused: listFocused) }
+            RecentSection(shell: shell, highlightedRecent: listFocused ? highlightedRecent : nil)
+            projectDropTarget
         }
         .listStyle(.plain)
+        .task(id: shell.app.recent) { shell.app.recentProjects.refresh(shell.app.recent) }
         .scrollContentBackground(.hidden)
         .background(DesignValues.color("bg.window"))
         .environment(\.defaultMinListRowHeight, ExplorerMetrics.outlineHeight)
@@ -95,15 +108,33 @@ import VoxClipCore
         .focused($listFocused)
         .onChange(of: listFocused) { _, focused in if focused { shell.editor?.focusedPane = .sidebar } }
     }
+
+    private var projectDropTarget: some View {
+        Button {
+            chooseFile(app: shell.app, moviesOnly: true)
+        } label: {
+            Label("Drop a video to start a project", systemImage: "plus")
+                .font(.system(size: 11))
+                .padding(8)
+                .frame(maxWidth: .infinity)
+                .contentShape(Rectangle())
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(
+                    projectDropTargeted ? DesignValues.accentText : DesignValues.color("line.strong"),
+                    style: StrokeStyle(lineWidth: projectDropTargeted ? 2 : 1, dash: [4, 3])))
+        }
+        .buttonStyle(.plain)
+        .dropDestination(for: URL.self) { urls, _ in
+            ExplorerView.acceptProjectVideoDrop(urls) { url in Task { await shell.importVideo(url) } }
+        } isTargeted: { projectDropTargeted = $0 }
+        .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+        .listRowSeparator(.hidden)
+    }
     /// Return, Escape, the arrow keys and Delete (design §6.2 and §3.7).
     private func keys(_ list: some View) -> some View {
         list
             .onKeyPress(.return) {
-                guard shell.renaming == nil else { return .ignored }
-                if shell.editor?.actOnFocusedSuggestion(keep: true) == true { return .handled }
-                if case .recent(let url) = shell.selection { Task { await shell.openRecent(url) }; return .handled }
-                guard case .clip(let id) = shell.selection, let editor = shell.editor else { return .ignored }
-                if editor.isSuggestion(id) { editor.keep(id) } else { shell.beginRename(id) }
+                guard shell.renaming == nil, let url = highlightedRecent else { return .ignored }
+                Task { await shell.openRecent(url) }
                 return .handled
             }
             .onKeyPress(.escape) {
@@ -112,30 +143,6 @@ import VoxClipCore
                 guard overlay else { return .ignored }
                 shell.sidebarOverlay = false
                 return .handled
-            }
-            .onKeyPress(keys: [.upArrow, .downArrow]) { key in
-                if key.modifiers == [.option, .command], let editor = shell.editor,
-                   case .outline = shell.selection, let parts = editor.activeClip?.parts {
-                    let position = editor.selectedStoryPartIndex
-                    let destination = position + (key.key == .upArrow ? -1 : 1)
-                    if parts.indices.contains(destination) {
-                        editor.moveStoryPart(parts[position].id, to: destination)
-                        if editor.selectedStoryPartIndex == destination { shell.choose(.outline(destination), byClick: false) }
-                    }
-                    return .handled
-                }
-                guard shell.renaming == nil, let id = shell.editor?.focusedSuggestion, shell.editor?.isSuggestion(id) == true else { return .ignored }
-                shell.selection = .clip(id)
-                return .handled
-            }
-            .onDeleteCommand {
-                guard shell.renaming == nil, let editor = shell.editor else { return }
-                if case .outline = shell.selection, let parts = editor.activeClip?.parts {
-                    editor.removeStoryPart(parts[editor.selectedStoryPartIndex].id)
-                    return
-                }
-                guard !editor.actOnFocusedSuggestion(keep: false), case .clip(let id) = shell.selection else { return }
-                if editor.isSuggestion(id) { editor.dismiss(id) } else { editor.removeClip(id) }
             }
     }
 }
@@ -155,68 +162,6 @@ import VoxClipCore
                 }
             } header: { ExplorerHeader(shell: shell, section: .take, count: 1) }
             .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.take.accessibilityLabel(count: 1, title: shell.projectTitle))
-            Section {
-                if shell.explorerExpanded(.clips) {
-                    if editor.showsClipsModeCard { ClipsModeCard(editor: editor).selectionDisabled() }
-                    if editor.claudeModeOn, editor.claudeMode.phase != .idle { ClaudeModeCard(editor: editor).selectionDisabled() }
-                    if editor.showsClipStyleCard { ClipStyleCard(editor: editor).selectionDisabled() }
-                    if editor.keptClips.isEmpty && !editor.words.isEmpty {
-                        Text("No clips yet. Select words and press ⌥⌘K.")
-                            .font(.system(size: 11)).foregroundStyle(DesignValues.color("text.tertiary")).selectionDisabled()
-                    }
-                    ForEach(editor.keptClips, id: \.id) { clip in
-                        ClipRow(shell: shell, editor: editor, clip: clip, suggested: false, selectedFocused: shell.selection == .clip(clip.id) && listFocused)
-                            .tag(SidebarItem.clip(clip.id)).id(SidebarItem.clip(clip.id))
-                    }
-                }
-            } header: { ExplorerHeader(shell: shell, section: .clips, count: editor.keptClips.count) }
-            .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.clips.accessibilityLabel(count: editor.keptClips.count))
-            let outline = shell.outlineEntries
-            Section {
-                if shell.explorerExpanded(.outline) {
-                    if let heading = editor.storyRecordingHeading {
-                        Text(heading).font(.system(size: 11, weight: .semibold))
-                            .fixedSize(horizontal: false, vertical: true).selectionDisabled()
-                    }
-                    ForEach(editor.activeClip == nil && editor.hasSeveralRecordings ? [] : outline) { entry in
-                        Group {
-                            if entry.partID != nil {
-                                StoryOutlineRow(shell: shell, editor: editor, entry: entry)
-                            } else {
-                                ExplorerOutlineRow(entry: entry, selectedFocused: shell.selection == .outline(entry.id) && listFocused)
-                            }
-                        }.tag(SidebarItem.outline(entry.id)).id(SidebarItem.outline(entry.id))
-                        if editor.hasSeveralRecordings, let part = editor.activeClip?.parts?.first(where: { $0.id == entry.partID }) {
-                            RecordingPartVersions(editor: editor, part: part).selectionDisabled()
-                        }
-                    }
-                    if editor.activeClip != nil {
-                        if editor.hasSeveralRecordings { OtherRecordingLines(editor: editor).selectionDisabled() }
-                        StoryOutlineAdd(editor: editor).selectionDisabled()
-                    }
-                    else {
-                        if editor.hasSeveralRecordings { RecordingStartOutline(editor: editor).selectionDisabled() }
-                        AddRecordingMenu(editor: editor).selectionDisabled()
-                    }
-                }
-            } header: { ExplorerHeader(shell: shell, section: .outline, count: outline.count) }
-            .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.outline.accessibilityLabel(count: outline.count))
-            let suggestions = editor.suggestedClips
-            Section {
-                if shell.explorerExpanded(.suggested) {
-                    if let note = editor.fallbackNote, !suggestions.isEmpty { FallbackNote(note: note).selectionDisabled() }
-                    if editor.finding { FindingRow(editor: editor).selectionDisabled() }
-                    if editor.clipError == EditorModel.noClipsMatched { NoMatchRow(editor: editor).selectionDisabled() }
-                    if suggestions.count > 1, editor.capabilities.ai { MakeTopRow(editor: editor, count: min(3, suggestions.count)).selectionDisabled() }
-                    ForEach(suggestions, id: \.id) { clip in
-                        SuggestedClipCard(shell: shell, editor: editor, clip: clip, focused: listFocused && editor.focusedSuggestion == clip.id,
-                                          selectedFocused: shell.selection == .clip(clip.id) && listFocused)
-                            .tag(SidebarItem.clip(clip.id)).id(SidebarItem.clip(clip.id))
-                    }
-                }
-            } header: { SuggestedHeader(shell: shell, editor: editor, keepAll: !suggestions.isEmpty) }
-            .accessibilityElement(children: .contain).accessibilityLabel(ExplorerSection.suggested.accessibilityLabel(count: suggestions.count))
-            if !shell.showsHome { SidebarActions(editor: editor).selectionDisabled() }
         }
         .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
         .listRowSeparator(.hidden)
@@ -325,6 +270,164 @@ import VoxClipCore
 /// place, and hover or keyboard focus shows them on any row; the title truncates first. A
 /// suggestion's Rewrite and Export keep it first (one undo step). Keep/Dismiss also live in
 /// the clip bar. A focused suggestion draws the keyboard focus ring without becoming selected.
+enum WorkspaceClipState: String {
+    case pending = "Pending"
+    case kept = "Kept"
+    case exported = "Exported"
+    case notHoldingTogether = "Not holding together"
+}
+
+extension EditorModel {
+    func workspaceClipState(_ id: String) -> WorkspaceClipState {
+        if isSuggestion(id) { return .pending }
+        return exportRowStatus(id) == .exported ? .exported : .kept
+    }
+
+    func actOnWorkspaceClip(_ id: String, keep: Bool) -> Bool {
+        guard capabilities.edit, project.edits.clips.contains(where: { $0.id == id }) else { return false }
+        if !isSuggestion(id) {
+            guard !keep else { return false }
+            removeClip(id)
+            return true
+        }
+        focusedSuggestion = id
+        return actOnFocusedSuggestion(keep: keep)
+    }
+}
+
+@MainActor struct WorkspaceClipStrip: View {
+    @Bindable var shell: WorkspaceShell
+    let editor: EditorModel
+    @State private var showsOutline = false
+    @State private var showsActions = false
+    @FocusState private var focusedClip: String?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button("Full Take") { shell.choose(.fullTake) }
+                .disabled(shell.selection == .fullTake)
+            Button("Outline", systemImage: "list.bullet.indent") { showsOutline.toggle() }
+                .labelStyle(.iconOnly)
+                .popover(isPresented: $showsOutline) { outline }
+            Button("Clip actions", systemImage: "ellipsis.circle") { showsActions.toggle() }
+                .labelStyle(.iconOnly)
+                .popover(isPresented: $showsActions) { actions }
+            ScrollViewReader { scroll in
+                ScrollView(.horizontal) {
+                    HStack(spacing: 6) {
+                        ForEach(editor.keptClips + editor.suggestedClips, id: \.id) { clip in
+                            card(clip).id(clip.id)
+                        }
+                    }.padding(.vertical, 4)
+                }
+                .scrollIndicators(.hidden)
+                .onChange(of: shell.selection, initial: true) { _, selection in
+                    if case .clip(let id) = selection { scroll.scrollTo(id) }
+                }
+                .onChange(of: editor.focusedSuggestion, initial: true) { _, id in
+                    if let id { scroll.scrollTo(id); focusedClip = id }
+                }
+            }
+        }
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(DesignValues.color("bg.window"))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Clips")
+        .modifier(EditorPaneFocus(model: editor, pane: .clipStrip))
+        .onChange(of: focusedClip) { _, id in if id != nil { editor.focusedPane = .clipStrip } }
+        .onChange(of: editor.showFindClips) { _, shows in
+            if shows, editor.findClipsAnchor == .sidebar { showsActions = true }
+        }
+    }
+
+    private func card(_ clip: ClipRange) -> some View {
+        let selected = editor.activeClip?.id == clip.id
+        let row = ClipRow(shell: shell, editor: editor, clip: clip, suggested: editor.isSuggestion(clip.id), strip: true)
+        return Group {
+            if shell.renaming == clip.id { row }
+            else {
+                Button {
+                    shell.choose(.clip(clip.id))
+                } label: { row }
+                .buttonStyle(.plain)
+                .focused($focusedClip, equals: clip.id)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .onKeyPress(.return) { editor.actOnWorkspaceClip(clip.id, keep: true) ? .handled : .ignored }
+                .onKeyPress(.delete) { editor.actOnWorkspaceClip(clip.id, keep: false) ? .handled : .ignored }
+            }
+        }
+        .frame(width: 212)
+        .padding(.horizontal, 8)
+        .background(selected ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.08), in: .rect(cornerRadius: 6))
+    }
+
+    private var outline: some View {
+        List(selection: Binding(get: { shell.selection }, set: { choice in
+            if let choice { shell.choose(choice, byClick: false) }
+        })) {
+            if let heading = editor.storyRecordingHeading { Text(heading).fontWeight(.semibold) }
+            ForEach(editor.activeClip == nil && editor.hasSeveralRecordings ? [] : shell.outlineEntries) { entry in
+                Group {
+                    if entry.partID != nil {
+                        StoryOutlineRow(shell: shell, editor: editor, entry: entry)
+                            .contextMenu { StoryOutlineMenu(shell: shell, editor: editor, entry: entry) }
+                    } else {
+                        ExplorerOutlineRow(entry: entry, selectedFocused: false)
+                    }
+                }.tag(SidebarItem.outline(entry.id))
+                if editor.hasSeveralRecordings, let part = editor.activeClip?.parts?.first(where: { $0.id == entry.partID }) {
+                    RecordingPartVersions(editor: editor, part: part).selectionDisabled()
+                }
+            }
+            if editor.activeClip != nil {
+                if editor.hasSeveralRecordings { OtherRecordingLines(editor: editor).selectionDisabled() }
+                StoryOutlineAdd(editor: editor).selectionDisabled()
+            } else {
+                if editor.hasSeveralRecordings { RecordingStartOutline(editor: editor).selectionDisabled() }
+                AddRecordingMenu(editor: editor).selectionDisabled()
+            }
+        }
+        .frame(width: 330, height: 300)
+        .accessibilityLabel("Outline")
+        .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+            guard key.modifiers == [.option, .command], let id = focusedOutlinePart,
+                  let parts = editor.activeClip?.parts, let position = parts.firstIndex(where: { $0.id == id }) else { return .ignored }
+            let destination = position + (key.key == .upArrow ? -1 : 1)
+            if parts.indices.contains(destination) {
+                editor.moveStoryPart(id, to: destination)
+                if let entry = shell.outlineEntries.first(where: { $0.partID == id }) { shell.choose(.outline(entry.id), byClick: false) }
+            }
+            return .handled
+        }
+        .onDeleteCommand { if let id = focusedOutlinePart { editor.removeStoryPart(id) } }
+    }
+
+    private var focusedOutlinePart: String? {
+        guard case .outline(let index) = shell.selection else { return nil }
+        return shell.outlineEntries.first(where: { $0.id == index })?.partID
+    }
+
+    private var actions: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SidebarActions(editor: editor)
+            if editor.showsClipsModeCard { ClipsModeCard(editor: editor) }
+            if editor.claudeModeOn, editor.claudeMode.phase != .idle { ClaudeModeCard(editor: editor) }
+            if editor.showsClipStyleCard { ClipStyleCard(editor: editor) }
+            if let note = editor.fallbackNote, !editor.suggestedClips.isEmpty { FallbackNote(note: note) }
+            if editor.finding { FindingRow(editor: editor) }
+            if editor.clipError == EditorModel.noClipsMatched { NoMatchRow(editor: editor) }
+            if editor.suggestedClips.count > 1, editor.capabilities.ai {
+                MakeTopRow(editor: editor, count: min(3, editor.suggestedClips.count))
+            }
+            if !editor.suggestedClips.isEmpty {
+                Button("Keep All") { editor.keepAll() }.disabled(!editor.capabilities.edit)
+            }
+        }.padding(12).frame(width: 300)
+    }
+}
+
 @MainActor struct ClipRow: View {
     @Bindable var shell: WorkspaceShell
     let editor: EditorModel
@@ -332,11 +435,20 @@ import VoxClipCore
     let suggested: Bool
     var focused = false
     var selectedFocused = false
+    var strip = false
     @State var hovering = false
     @FocusState private var editing: Bool
     @Environment(\.controlActiveState) private var activeState
 
     private var title: String { clip.title ?? "Untitled clip" }
+
+    /// VoiceOver's label for the row, built in steps so the hosted Xcode 26 type-checks it in time.
+    private func spokenLabel(number: Int, duration: Double) -> String {
+        var label = "\(suggested ? "Suggested clip" : "Clip") \(number), \(title), \(SidebarStyle.spokenDuration(duration))"
+        if strip { label += ", \(editor.workspaceClipState(clip.id).rawValue)" }
+        if editor.containsAISpeech(clipID: clip.id) { label += ", AI modified" }
+        return label
+    }
 
     var body: some View {
         let number = editor.clipNumber(clip.id) ?? 0
@@ -365,7 +477,12 @@ import VoxClipCore
                     .columnLayoutEvidence("explorer.clipParts", text: badge)
             }
             if editor.containsAISpeech(clipID: clip.id) { ExplorerVoiceGlyph() }
-            if showsActions, metadata.badge == nil {
+            if strip {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(metadata.length).font(DesignValues.mono(10))
+                    Text(editor.workspaceClipState(clip.id).rawValue).font(.system(size: 10))
+                }.foregroundStyle(.secondary).fixedSize()
+            } else if showsActions, metadata.badge == nil {
                 HStack(spacing: 2) {
                     if editor.showsMakeItPostable(clip.id) {
                         MakeItRowButton(model: editor, clipID: clip.id) { editor.makeItPostable(clip.id) }
@@ -414,9 +531,15 @@ import VoxClipCore
         .onChange(of: editing) { _, editing in if !editing, shell.renaming == clip.id { shell.endRename() } }
         .onHover { hovering = $0 }
         .help(suggested ? reason : exportStatus.label)
-        .contextMenu { ExplorerClipMenu(shell: shell, editor: editor, clip: clip, suggested: suggested) }
+        .contextMenu {
+            ExplorerClipMenu(shell: shell, editor: editor, clip: clip, suggested: suggested)
+            if strip {
+                Divider()
+                Button("Keep Tab Open") { shell.pinExplorerRows([.clip(clip.id)]) }
+            }
+        }
         .accessibilityElement(children: shell.renaming == clip.id ? .contain : .combine)
-        .accessibilityLabel((suggested ? "Suggested clip \(number), \(title), \(SidebarStyle.spokenDuration(duration))" : "Clip \(number), \(title), \(SidebarStyle.spokenDuration(duration))") + (editor.containsAISpeech(clipID: clip.id) ? ", AI modified" : ""))
+        .accessibilityLabel(spokenLabel(number: number, duration: duration))
         .accessibilityHint((suggested ? reason : exportStatus.label) + (editor.containsAISpeech(clipID: clip.id) ? ", AI modified" : ""))
         .accessibilityActions {
             if editor.showsMakeItPostable(clip.id) {
@@ -757,9 +880,37 @@ private struct ExplorerVoiceGlyph: View {
 /// On Home: up to 12 recent projects other than the open one. A click, or Return on the
 /// selected row, opens the project in place; a missing video reads "Not found" and opens
 /// Locate….
+@MainActor struct ProjectsRail: View {
+    let shell: WorkspaceShell
+
+    var body: some View {
+        let recents = shell.app.recentProjects
+        VStack(spacing: 10) {
+            Button { shell.toggleSidebar() } label: { Label("Projects", systemImage: "sidebar.left").labelStyle(.iconOnly) }
+                .accessibilityValue(shell.sidebarOverlay ? "Expanded" : "Collapsed")
+                .help("Projects")
+            ForEach(shell.app.recent.prefix(3), id: \.self) { url in
+                let title = recents.items[url]?.title ?? url.deletingPathExtension().lastPathComponent
+                Button { Task { await shell.openRecent(url) } } label: {
+                    MediaThumbnail(status: recents.status(url), sources: recents.sources(url, row: true), surface: .row,
+                                   unread: recents.items[url] == nil, cornerRadius: 3).frame(width: 26, height: 18)
+                }
+                .accessibilityLabel(title).help(title)
+            }
+            Spacer(minLength: 0)
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DesignValues.color("bg.window"))
+        .task(id: shell.app.recent) { recents.refresh(shell.app.recent) }
+        .modifier(EditorPaneFocus(model: shell.editor, pane: .sidebar))
+    }
+}
+
 @MainActor private struct RecentSection: View {
     let shell: WorkspaceShell
-    let listFocused: Bool
+    let highlightedRecent: URL?
     var body: some View {
         let app = shell.app, recents = app.recentProjects
         let open = shell.document?.fileURL?.standardizedFileURL
@@ -768,7 +919,7 @@ private struct ExplorerVoiceGlyph: View {
             Section {
                 if shell.explorerExpanded(.recent) {
                     ForEach(urls, id: \.self) { url in
-                        RecentRow(url: url, item: recents.items[url], sources: recents.sources(url, row: true), status: recents.status(url), shell: shell, emphasized: shell.selection == .recent(url) && listFocused)
+                        RecentRow(url: url, item: recents.items[url], sources: recents.sources(url, row: true), status: recents.status(url), shell: shell, emphasized: highlightedRecent == url)
                             .tag(SidebarItem.recent(url))
                             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)).listRowSeparator(.hidden)
                     }
@@ -795,19 +946,26 @@ private struct ExplorerVoiceGlyph: View {
         } label: {
             HStack(spacing: 8) {
                 MediaThumbnail(status: status, sources: sources, surface: .row, unread: item == nil, cornerRadius: 3).frame(width: 36, height: 20)
-                Text(title).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13)).lineLimit(1).truncationMode(.tail)
+                    if let item {
+                        Text("\(durationLabel(item.duration)) · \(RecentProjects.relativeDay(item.modified))")
+                            .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
                 Spacer(minLength: 4)
                 if status == .missing || status == .unreadable {
                     Label(status == .missing ? "Not found" : "Can't read video", systemImage: "exclamationmark.triangle")
                         .font(.system(size: 11)).foregroundStyle(DesignValues.color("status.warning")).lineLimit(1)
                 }
             }
-            .frame(height: ExplorerMetrics.rowHeight)
+            .frame(minHeight: 34)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .modifier(ExplorerRowForeground(emphasized: emphasized))
         .accessibilityLabel(status.spokenState.map { "\(title), \($0)" } ?? title)
+        .accessibilityValue(item.map { "\(durationLabel($0.duration)), opened \(RecentProjects.relativeDay($0.modified))" } ?? "")
     }
 }
 

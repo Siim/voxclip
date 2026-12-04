@@ -17,8 +17,8 @@ import VoxClipMedia
         let stage: CGRect
         let header: CGRect
         let markers: [String: CGRect]
-        /// The switcher's jobs, in order.
         let jobs: [String]
+        let menuJobs: [String]
         let accessibilityElements: Int
         /// The VoiceOver names of each lip-sync section's buttons, from its layout evidence (SwiftUI's
         /// accessibility tree cannot be read offscreen).
@@ -303,10 +303,12 @@ import VoxClipMedia
             let proposed = controller.sizeThatFits(in: CGSize(width: width, height: height))
             let markers = markers(in: host)
             let jobs = markers.filter { $0.key.hasPrefix("panel.job.") }.sorted { $0.value.minX < $1.value.minX }.map { String($0.key.dropFirst(10)) }
+            let markerTexts = texts(in: host)
+            let menuJobs = ["panel.menu", "panel.more"].flatMap { markerTexts[$0, default: ""].split(separator: ",").map(String.init) }
             measurements.append(Measurement(variant: variant, width: width, minimumWidth: minimum.width, proposedWidth: proposed.width,
                 box: markers["viewer.box"] ?? .zero, stage: markers["viewer.stage"] ?? .zero, header: markers["panel.header"] ?? .zero, markers: markers,
-                jobs: jobs, accessibilityElements: accessibilityElements(host).filter { $0.isAccessibilityElement() }.count,
-                lipsyncButtons: texts(in: host).filter { $0.key.hasPrefix("voice.lipsync.") }.sorted { $0.key < $1.key }
+                jobs: jobs, menuJobs: menuJobs, accessibilityElements: accessibilityElements(host).filter { $0.isAccessibilityElement() }.count,
+                lipsyncButtons: markerTexts.filter { $0.key.hasPrefix("voice.lipsync.") }.sorted { $0.key < $1.key }
                     .flatMap { $0.value.split(separator: "\n").map(String.init) },
                 viewOverflow: viewOverflow(host), accessibilityOverflow: accessibilityOverflow(host)))
           }
@@ -318,11 +320,14 @@ import VoxClipMedia
         var results: [DebugUISuite.Result] = measurements.flatMap { measurement -> [DebugUISuite.Result] in
             let name = "right column \(measurement.variant) at \(measurement.width)"
             let rewriting = measurement.variant.hasPrefix("rewrite")
-            var fullJobs = ["chat", "captions", "music", "picture"]
+            var fullJobs = ["transcript", "captions", "music", "picture"]
             if rewriting { fullJobs.append(measurement.variant.hasPrefix("rewrite-takes-") ? "voice" : "rewrite") }
             fullJobs.append("demo")
+            let hasMenu = measurement.markers["panel.menu"] != nil
             let hasOverflow = measurement.markers["panel.more"] != nil
-            let expectedJobs = hasOverflow ? Array(fullJobs.dropLast()) : fullJobs
+            let expectedJobs = hasMenu ? [] : hasOverflow ? Array(fullJobs.dropLast()) : fullJobs
+            let expectedMenuJobs = fullJobs.filter { !expectedJobs.contains($0) }
+            let switcherIsComplete = measurement.jobs == expectedJobs && measurement.menuJobs == expectedMenuJobs && !(hasMenu && hasOverflow)
             let expected = ViewerSection.stageSize(ratio: ratio(measurement.variant, fixture: fixture), in: CGSize(width: measurement.width, height: ViewerSection.boxHeight(forWidth: measurement.width)))
             return [
                 .init(name: "\(name): minimum \(measurement.minimumWidth), proposed \(measurement.proposedWidth)", passed: measurement.minimumWidth <= measurement.width + 0.5 && measurement.proposedWidth <= measurement.width + 0.5),
@@ -334,7 +339,8 @@ import VoxClipMedia
                 .init(name: "\(name): the 30 pt panel header sits under the viewer", passed: abs(measurement.header.minY - measurement.box.maxY) <= 0.5 && abs(measurement.header.height - PanelHost.headerHeight) <= 0.5 && abs(measurement.header.width - measurement.width) <= 0.5),
                 // Offscreen hosts don't vend SwiftUI's virtual accessibility elements, so the descendant check
                 // must be shown to have measured the real rows: the switcher's jobs and Captions' STYLE row.
-                .init(name: "\(name): the switcher shows \(measurement.jobs) and the Captions STYLE row only on Captions", passed: measurement.jobs == expectedJobs && candidates("captions.style", measurement) == (rewriting ? 0 : 1))
+                .init(name: "\(name): the switcher shows tabs \(measurement.jobs) and menu items \(measurement.menuJobs); the Captions STYLE row appears only on Captions",
+                      passed: switcherIsComplete && candidates("captions.style", measurement) == (rewriting ? 0 : 1))
             ]
         }
         let hours = measurements.filter { $0.variant == "ai-rate-hours" }

@@ -394,15 +394,15 @@ public sealed partial class EditorViewModel
     /// <c>&lt;name&gt;.txt</c>, and the first one is copied. A clip that fails is named; the rest still render.</summary>
     public async Task<bool> ClaudeExportAllAsync()
     {
-        if (!CanClaudeExportAll || MakeIt.Services?.Export is not { } export) return false;
+        if (IsLeaving || !CanClaudeExportAll || MakeIt.Services?.Export is not { } export) return false;
         var runs = ClaudeModeReady;
-        CopyMakeItPostText(runs[0]);
         ClaudeExporting = true;
-        ClaudeExported.Clear();
-        ClaudeExportProblems.Clear();
-        MakeItNotify();
         try
         {
+            CopyMakeItPostText(runs[0]);
+            ClaudeExported.Clear();
+            ClaudeExportProblems.Clear();
+            MakeItNotify();
             foreach (var run in runs)
             {
                 try

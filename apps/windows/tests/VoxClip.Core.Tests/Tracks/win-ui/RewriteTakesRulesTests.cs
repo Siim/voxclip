@@ -41,6 +41,28 @@ public sealed class RewriteTakesRulesTests
     }
 
     [Fact]
+    public async Task SwitchingProjectsRefusesToLeaveAnInFlightRewrite()
+    {
+        const string Long = "a much much longer phrasing than this slot could hold";
+        var connector = new Connector(Long + " word11 word12", (_, ordinals) => Rows(ordinals, Long)) { HoldFits = true };
+        using var session = Session(connector);
+        var proposing = ProposeAsync(session);
+        try
+        {
+            await connector.FitSent.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+            var boundary = new ProjectLeaveBoundary(session.Editor);
+            await Assert.ThrowsAsync<ProjectLeaveHeldException>(() => boundary.BeginAsync(() => Task.CompletedTask));
+            Assert.False(session.Editor.IsLeaving);
+            Assert.True(session.IsOpen);
+        }
+        finally
+        {
+            connector.Release.TrySetResult();
+            await proposing;
+        }
+    }
+
+    [Fact]
     public async Task AVoicedPhraseIsNeverHeldBackAndItsRowShowsNoEstimateOrRecovery()
     {
         const string Long = "a much much longer phrasing than this slot could hold";

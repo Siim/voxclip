@@ -54,6 +54,18 @@ import Testing
         #expect(model.project.edits == original.edits && !undo.canUndo)
     }
 
+    @Test func tabShowsTheRangeSelectionBarAtTheStageWidth() throws {
+        _ = NSApplication.shared
+        let model = try editor(); defer { model.close() }
+        model.select("w3")
+        model.select("w4", extend: true)
+        try #require(model.selectedIDs.count == 2)
+        let pane = try TranscriptPane(model: model, size: NSSize(width: 360, height: 360)); defer { pane.close() }
+        _ = pane.window.makeFirstResponder(pane.text)
+        pane.text.showSelectionBar(focus: true)
+        #expect(pane.text.selectionBarVisible)
+    }
+
     @Test func compactToolbarEditsInPlaceAndRangeOrUnfocusedKeysKeepTheirMeaning() throws {
         _ = NSApplication.shared
         let model = try editor(); defer { model.close() }
