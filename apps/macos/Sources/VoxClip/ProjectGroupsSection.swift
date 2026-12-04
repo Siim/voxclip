@@ -140,13 +140,26 @@ struct ProjectGroupDrag: Codable, Transferable {
                     if let current = shell.currentGroupedProject, ProjectGroups.matches(current.reference, project) {
                         Button(shell.projectTitle) { shell.choose(.fullTake) }
                             .buttonStyle(.plain).draggable(drag)
-                    } else if let path = resolved.path {
-                        let url = URL(fileURLWithPath: path)
-                        let recents = shell.app.recentProjects
-                        RecentRow(url: url, item: recents.items[url], sources: recents.sources(url, row: true), status: recents.status(url),
-                                  shell: shell, emphasized: false, groupDrag: drag)
                     } else {
-                        Text("Unsaved project · unavailable").foregroundStyle(.secondary).draggable(drag)
+                        switch ProjectGroups.memberFile(project, resolvedPath: path) {
+                        case .available(let path):
+                            let url = URL(fileURLWithPath: path)
+                            let recents = shell.app.recentProjects
+                            RecentRow(url: url, item: recents.items[url], sources: recents.sources(url, row: true), status: recents.status(url),
+                                      shell: shell, emphasized: false, groupDrag: drag)
+                        case .missing:
+                            HStack {
+                                let title = project.path.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent } ?? "Project"
+                                Text("\(title) · Missing project").foregroundStyle(.secondary).draggable(drag)
+                                if manual {
+                                    Button("Remove") { shell.editGroups { $0.remove(project.id, from: group.id) } }
+                                        .buttonStyle(.borderless)
+                                        .accessibilityLabel("Remove \(title) from \(group.name)")
+                                }
+                            }
+                        case .unsaved:
+                            Text("Unsaved project · unavailable").foregroundStyle(.secondary).draggable(drag)
+                        }
                     }
                 }
                 .contextMenu { ProjectGroupMembershipMenu(shell: shell, project: project) }

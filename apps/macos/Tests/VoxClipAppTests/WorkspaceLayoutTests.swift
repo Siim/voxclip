@@ -8,6 +8,13 @@ import Testing
 /// that keeps its saves in memory.
 @Suite("v2 shell layout", .offlineFixtures)
 @MainActor struct WorkspaceLayoutTests {
+    @Test func groupedMissingFileDoesNotUseStaleProjectPath() {
+        let project = ProjectGroupReference(id: "first", path: "/old/first.voxclip")
+        #expect(ProjectGroups.memberFile(project, resolvedPath: nil) == .missing)
+        #expect(ProjectGroups.memberFile(project, resolvedPath: "/new/first.voxclip") == .available("/new/first.voxclip"))
+        #expect(ProjectGroups.memberFile(.init(id: "unsaved", path: nil), resolvedPath: nil) == .unsaved)
+    }
+
     @Test func groupedProjectResolvesMovedPathByIDAndRepairsMembership() throws {
         var groups = ProjectGroups(nil)
         let created = groups.create("Interviews")

@@ -6,6 +6,12 @@ struct ProjectGroupReference: Codable, Equatable, Sendable {
     var path: String?
 }
 
+enum GroupProjectFile: Equatable {
+    case available(String)
+    case unsaved
+    case missing
+}
+
 struct ProjectGroupOffer: Equatable {
     let projectID: String
     let connectorID: String
@@ -110,6 +116,10 @@ struct ProjectGroups: Equatable {
     static func resolvePath(_ project: ProjectGroupReference, known: [ProjectGroupReference], exists: (String) -> Bool) -> String? {
         known.lazy.filter { $0.id == project.id }.compactMap(\.path).first(where: exists)
             ?? project.path.flatMap { exists($0) ? $0 : nil }
+    }
+
+    static func memberFile(_ project: ProjectGroupReference, resolvedPath: String?) -> GroupProjectFile {
+        resolvedPath.map(GroupProjectFile.available) ?? (project.path == nil ? .unsaved : .missing)
     }
 
     mutating func repairPaths(from known: [ProjectGroupReference], exists: (String) -> Bool) -> Bool {
