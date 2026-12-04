@@ -1478,14 +1478,28 @@
       "required": [
         "holdsTogether"
       ],
-      "if": { "required": ["notChecked"] },
-      "then": { "properties": { "holdsTogether": { "const": false }, "reason": false } },
+      "if": {
+        "required": [
+          "notChecked"
+        ]
+      },
+      "then": {
+        "properties": {
+          "holdsTogether": {
+            "const": false
+          },
+          "reason": false
+        }
+      },
       "properties": {
         "holdsTogether": {
           "type": "boolean"
         },
         "notChecked": {
-          "enum": ["unavailable", "metered"]
+          "enum": [
+            "unavailable",
+            "metered"
+          ]
         },
         "reason": {
           "type": "string",
