@@ -60,6 +60,7 @@ public sealed partial class EditorPage
     internal void RevealOutline(int wordIndex)
     {
         if (!ShellReady || wordIndex < 0 || wordIndex >= ViewModel.Words.Count) return;
+        RevealTranscript();
         ViewModel.Select(wordIndex);
         Transcript.RevealWord(wordIndex);
         _ = RunAsync(() => SeekSourceAsync(ViewModel.SourceTime), "Preview");
@@ -264,7 +265,7 @@ public sealed partial class EditorPage
         var inside = InputState.DescendsFrom(FocusManager.GetFocusedElement(XamlRoot) as DependencyObject, TimelineHost);
         timelineVisible = !timelineVisible;
         TimelineHost.Visibility = timelineVisible ? Visibility.Visible : Visibility.Collapsed;
-        UpdateTimelineHeight();
+        SizeStageLayout();
         viewerHost?.SetPlayback(ViewModel.SourceTime, preview?.Position.IsPlaying == true, timelineVisible);
         if (!timelineVisible && inside) FocusTranscript();
         owner.RefreshShellChrome();

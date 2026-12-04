@@ -282,6 +282,21 @@ public sealed partial class EditorViewModel
     /// which took the clip's decisions back first), so the whole change is one step.</summary>
     internal bool MakeItPostable(string clipId, bool beginsGroup) => StartMakeIt(clipId, beginsGroup) is not null;
 
+    internal async Task<bool> PurchaseMakeItPostableAsync(AgentOffer offer, decimal approved, AgentChatViewModel chat,
+        CancellationToken ct, Action? starting = null)
+    {
+        if (offer.Target is not { } clipId) return false;
+        using var hold = TryHoldProjectWork();
+        if (hold is null) return false;
+        var settled = await chat.PurchaseOfferAsync(offer, approved, token =>
+        {
+            starting?.Invoke();
+            return BuyMakeItPostableAsync(clipId, approved, token);
+        }, ct);
+        if (settled) await SaveProjectWorkAsync();
+        return settled;
+    }
+
     internal async Task<AgentOffers.Receipt?> BuyMakeItPostableAsync(string clipId, decimal approved, CancellationToken ct)
     {
         if (ct.IsCancellationRequested || StartMakeIt(clipId, true, new(approved, allowsTopUp: false)) is not { } run) return null;
@@ -294,17 +309,33 @@ public sealed partial class EditorViewModel
     private MakeItRun? StartMakeIt(string clipId, bool beginsGroup, MakeItBudget? approved = null)
     {
         if (!CanMakeItPostable(clipId) || MakeIt.Services is not { } services) return null;
+        // Build the run before holding the project, so a setup failure can never leave the leave guard held.
         var run = new MakeItRun(clipId, approved?.Cap ?? MakeItCap(clipId), approved,
             videoBudget: approved is null ? VideoSpendBudget : null) { ChatApproved = approved is not null };
-        MakeIt.Insert(run);
-        if (beginsGroup || undoGroup is null) BeginUndoGroup("Make it postable");
-        if (Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested == true) KeepForRowAction(clipId);
-        undoGroup!.OwnsEdits = false;
-        SetScope(clipId);
-        MakeItShown?.Invoke(this, EventArgs.Empty);
-        MakeItNotify();
-        run.Task = PerformAsync(run, services);
+        var hold = TryHoldProjectWork();
+        if (hold is null) return null;
+        run.Task = PerformAndSaveMakeItAsync(hold, () =>
+        {
+            MakeIt.Insert(run);
+            if (beginsGroup || undoGroup is null) BeginUndoGroup("Make it postable");
+            if (Clips.FirstOrDefault(clip => clip.Id == clipId)?.IsSuggested == true) KeepForRowAction(clipId);
+            undoGroup!.OwnsEdits = false;
+            SetScope(clipId);
+            MakeItShown?.Invoke(this, EventArgs.Empty);
+            MakeItNotify();
+            return PerformAsync(run, services);
+        });
         return run;
+    }
+
+    private async Task PerformAndSaveMakeItAsync(IDisposable hold, Func<Task> work)
+    {
+        using (hold)
+        {
+            var before = project;
+            try { await work(); }
+            finally { if (!ReferenceEquals(project, before)) await SaveProjectWorkAsync(); }
+        }
     }
 
     /// <summary>The suggestions "✦ Make top 3" takes, best first: the planner's score, else Find Clips' score, then their order.</summary>
@@ -374,19 +405,24 @@ public sealed partial class EditorViewModel
     {
         if (ranked.Count == 0 || MakeIt.Services is not { } services || project.Transcript is not { } transcript) return false;
         var spans = ranked.Select(item => new WordSpan(item.Moment.StartWord, item.Moment.EndWord)).ToArray();
-        MakeIt.SetSeries(ranked.Select(item => item.Id).ToArray(), budget);
         var runs = ranked.Select(item => new MakeItRun(item.Id, budget?.Cap ?? MakeItCap(item.Id), budget,
             videoBudget: budget is null ? VideoSpendBudget : null)).ToArray();
-        foreach (var run in runs.Reverse()) { MakeIt.Insert(run); run.Line("Waiting for Claude…"); }
-        MakeItShown?.Invoke(this, EventArgs.Empty);
-        MakeItNotify();
-        var offerTracks = MakeItStyle.Music || ranked.Any(item => item.Moment.Kind == "showreel");
-        var request = MakeStoryRequest(transcript) with
+        var hold = TryHoldProjectWork();
+        if (hold is null) return false;
+        var task = PerformAndSaveMakeItAsync(hold, () =>
         {
-            Mode = storyFirst ? new ClipAutopilotMode.Series(null) : new ClipAutopilotMode.Clips(spans),
-            Moments = ranked.Select(item => item.Moment).ToArray()
-        };
-        var task = PerformSeriesAsync(runs, spans, request, services, clock, project, offerTracks);
+            MakeIt.SetSeries(ranked.Select(item => item.Id).ToArray(), budget);
+            foreach (var run in runs.Reverse()) { MakeIt.Insert(run); run.Line("Waiting for Claude…"); }
+            MakeItShown?.Invoke(this, EventArgs.Empty);
+            MakeItNotify();
+            var offerTracks = MakeItStyle.Music || ranked.Any(item => item.Moment.Kind == "showreel");
+            var request = MakeStoryRequest(transcript) with
+            {
+                Mode = storyFirst ? new ClipAutopilotMode.Series(null) : new ClipAutopilotMode.Clips(spans),
+                Moments = ranked.Select(item => item.Moment).ToArray()
+            };
+            return PerformSeriesAsync(runs, spans, request, services, clock, project, offerTracks);
+        });
         foreach (var run in runs) run.Task = task;
         MakeIt.SeriesTask = task;
         return true;
@@ -1473,12 +1509,14 @@ public sealed partial class EditorViewModel
     public async Task<bool> MakeItExportAsync(MakeItRun run)
     {
         if (run.Running || run.Exporting || MakeIt.Services?.Export is not { } export || MakeItExportBlocked(run) is not null) return false;
-        CopyMakeItPostText(run);
+        using var hold = TryHoldProjectWork();
+        if (hold is null) return false;
         run.Exporting = true;
-        run.Line("Exporting " + string.Join(" and ", MakeItStyle.Shapes.Select(ShapeName)) + "…");
-        MakeItNotify();
         try
         {
+            CopyMakeItPostText(run);
+            run.Line("Exporting " + string.Join(" and ", MakeItStyle.Shapes.Select(ShapeName)) + "…");
+            MakeItNotify();
             var files = await export(run.ClipId, MakeItStyle.Shapes, CancellationToken.None);
             var post = MakeItPost(run);
             foreach (var file in files)

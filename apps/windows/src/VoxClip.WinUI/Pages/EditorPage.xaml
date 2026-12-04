@@ -96,96 +96,16 @@
                 <Button x:Name="ExportButton" Content="Export video…" Style="{StaticResource AccentButtonStyle}" MinHeight="32" Padding="8,0" CornerRadius="{StaticResource VcRadiusControlCornerRadius}" Click="ExportClicked"/>
             </Border>
         </Grid>
-        <!-- Work area (delta §3.3): the transcript, the viewer splitter, then the right column (300-560). -->
         <Grid x:Name="WorkArea" Grid.Row="1">
-            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition x:Name="TimelineRow" Height="Auto" MinHeight="0"/></Grid.RowDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition x:Name="TimelineRow" Height="0"/></Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition x:Name="TranscriptColumn" Width="*" MinWidth="{StaticResource VcLayoutTranscriptMinWidth}"/>
+                <ColumnDefinition x:Name="ChatColumn" Width="*" MinWidth="420"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition x:Name="RightColumn" Width="404" MinWidth="{StaticResource VcSizeRightColumnMin}" MaxWidth="{StaticResource VcSizeRightColumnMax}"/>
             </Grid.ColumnDefinitions>
-            <Grid x:Name="TranscriptPane" RowSpacing="{StaticResource VcSpacingRowGap}">
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                <InfoBar x:Name="EditorNotice" IsOpen="{x:Bind local:EditorPage.HasText(ViewModel.Notice), Mode=OneWay}" Message="{x:Bind ViewModel.Notice, Mode=OneWay}" Severity="Warning">
-                    <InfoBar.ActionButton><HyperlinkButton x:Name="LocateMedia" Content="Locate…" Click="LocateClicked" Visibility="Collapsed"/></InfoBar.ActionButton>
-                </InfoBar>
-                <StackPanel Grid.Row="1">
-                    <StackPanel x:Name="UnappliedRewrites" Spacing="4" Margin="12,4" Visibility="Collapsed"/>
-                    <Button x:Name="TranscriptReloadPreview" Content="Reload Preview" Click="ReloadPreviewClicked" Visibility="Collapsed"
-                        Margin="12,4" AutomationProperties.AutomationId="Transcript.ReloadPreview"/>
-                    <StackPanel x:Name="SelectorBar" Spacing="4" Margin="12,4" AllowDrop="True"
-                        DragOver="RecordingDragOver" Drop="RecordingDrop" AutomationProperties.Name="Transcript recordings"/>
-                    <StackPanel x:Name="FindBar" Orientation="Horizontal" Spacing="{StaticResource VcSpacingRowGap}" Margin="24,8,24,0" Visibility="Collapsed">
-                        <TextBox x:Name="SearchText" Header="Find words" Width="160" TextChanged="SearchChanged"/>
-                        <Button x:Name="CutMatches" Content="Cut all matches" VerticalAlignment="Bottom" Click="CutMatchesClicked"/>
-                        <Button Content="Close" VerticalAlignment="Bottom" Click="CloseFindClicked"/>
-                    </StackPanel>
-                    <StackPanel Margin="12,4" Spacing="{StaticResource VcSpacing2}" AutomationProperties.AutomationId="Transcript.SpokenRetakes"
-                                Visibility="{x:Bind ViewModel.ShowsSpokenRetakeReview, Mode=OneWay}">
-                        <Grid ColumnSpacing="{StaticResource VcSpacing3}">
-                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                            <TextBlock Text="{x:Bind ViewModel.SpokenRetakeReviewTitle, Mode=OneWay}" VerticalAlignment="Center" TextWrapping="Wrap"/>
-                            <Button Grid.Column="1" Content="Keep" Style="{StaticResource AccentButtonStyle}" Click="KeepSpokenRetakesClicked"
-                                    AutomationProperties.AutomationId="Transcript.SpokenRetakes.Keep"/>
-                            <Button Grid.Column="2" Content="Undo" Click="UndoSpokenRetakesClicked" IsEnabled="{x:Bind ViewModel.CanUndoSpokenRetakes, Mode=OneWay}"
-                                    AutomationProperties.AutomationId="Transcript.SpokenRetakes.Undo" AutomationProperties.HelpText="{x:Bind ViewModel.SpokenRetakeUndoReason, Mode=OneWay}"/>
-                        </Grid>
-                        <TextBlock Text="{x:Bind ViewModel.SpokenRetakeUndoReason, Mode=OneWay}" TextWrapping="Wrap" Foreground="{ThemeResource VcTextSecondaryBrush}"
-                                   Visibility="{x:Bind ViewModel.ShowsSpokenRetakeUndoReason, Mode=OneWay}"/>
-                    </StackPanel>
-                    <Border x:Name="HarnessReviewCard" Visibility="Collapsed" Padding="12" Background="{ThemeResource VcBgMutedBrush}"
-                            AutomationProperties.AutomationId="voxclip.harness.review">
-                        <StackPanel Spacing="6">
-                            <ComboBox x:Name="HarnessTimelinePicker" Visibility="Collapsed" Header="Timeline" SelectionChanged="HarnessTimelineSelected"/>
-                            <TextBlock x:Name="HarnessReviewTitle" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"/>
-                            <TextBlock x:Name="HarnessReviewReason" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"/>
-                            <Expander x:Name="HarnessChanges" Header="Proposed changes" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                                <ScrollViewer MaxHeight="120"><StackPanel x:Name="HarnessChangeRows" Spacing="4"/></ScrollViewer>
-                            </Expander>
-                            <TextBlock x:Name="HarnessMusicBrief" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock x:Name="HarnessReviewEstimate" TextWrapping="Wrap" Foreground="{ThemeResource VcTextSecondaryBrush}"/>
-                            <TextBlock x:Name="HarnessKeepReason" TextWrapping="Wrap" Foreground="{ThemeResource VcTextSecondaryBrush}"/>
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button x:Name="HarnessKeep" Content="Keep" Click="HarnessKeepClicked" AutomationProperties.AutomationId="voxclip.harness.keep"/>
-                                <Button x:Name="HarnessUndo" Content="Undo" Click="HarnessUndoClicked" AutomationProperties.AutomationId="voxclip.harness.undo"/>
-                            </StackPanel>
-                        </StackPanel>
-                    </Border>
-                    <Border x:Name="HarnessMusicCard" Visibility="Collapsed" Padding="12" Background="{ThemeResource VcBgMutedBrush}">
-                        <StackPanel Spacing="6">
-                            <TextBlock Text="Proposed music" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
-                            <TextBlock x:Name="HarnessMusicPrompt" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock x:Name="HarnessMusicNote" TextWrapping="Wrap" Foreground="{ThemeResource VcTextSecondaryBrush}"/>
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button x:Name="HarnessGenerateMusic" Content="Generate music" Click="HarnessGenerateMusicClicked" AutomationProperties.AutomationId="voxclip.harness.generateMusic"/>
-                                <Button x:Name="HarnessMusicNext" Content="Get price" Click="HarnessMusicNextClicked"/>
-                                <Button x:Name="HarnessMusicDismiss" Content="Dismiss" Click="HarnessMusicDismissClicked"/>
-                            </StackPanel>
-                        </StackPanel>
-                    </Border>
-                    <StackPanel x:Name="HarnessAssetRows" Spacing="6"/>
-                    <StackPanel x:Name="HarnessRewriteRows" Spacing="6"/>
-                    <InfoBar x:Name="HarnessNotice" Severity="Warning" IsOpen="False"/>
-                </StackPanel>
-                <controls:TranscriptView x:Name="Transcript" Grid.Row="2"/>
-                <Grid x:Name="ProposalBar" Grid.Row="3" Visibility="Collapsed" Padding="8,0" ColumnSpacing="6" Background="{ThemeResource VcBgSurfaceBrush}" AutomationProperties.AutomationId="Chat.ProposalBar">
-                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                    <TextBlock x:Name="ProposalTitle" VerticalAlignment="Center" FontSize="12" TextTrimming="CharacterEllipsis"/>
-                    <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
-                        <Button x:Name="PreviousChange" Content="◀" MinWidth="26" Padding="4,1" Click="PreviousChangeClicked" AutomationProperties.Name="Previous change" AutomationProperties.AcceleratorKey="Alt+J"/>
-                        <TextBlock x:Name="ProposalPosition" VerticalAlignment="Center" FontSize="12"/>
-                        <Button x:Name="NextChange" Content="▶" MinWidth="26" Padding="4,1" Click="NextChangeClicked" AutomationProperties.Name="Next change" AutomationProperties.AcceleratorKey="Alt+K"/>
-                        <Button x:Name="ProposalKeep" Content="Keep All" Padding="8,1" Click="ProposalKeepClicked" AutomationProperties.AutomationId="Chat.ProposalKeep"/>
-                        <Button x:Name="ProposalUndo" Content="Undo" Padding="8,1" Click="ProposalUndoClicked" AutomationProperties.AutomationId="Chat.ProposalUndo"/>
-                    </StackPanel>
-                </Grid>
-                <StackPanel x:Name="Untranscribed" Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="380" Spacing="{StaticResource VcSpacingGroupGap}" Padding="{StaticResource VcSpacing7Thickness}">
-                    <TextBlock Text="This video isn't transcribed yet." TextWrapping="Wrap" Style="{ThemeResource SubtitleTextBlockStyle}"/>
-                    <TextBlock Text="Choose on this PC or ElevenLabs to turn the video into words. Then select words to make a clip, or use Find clips." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                    <Button Content="Choose Transcription…" Click="TranscribeClicked" AutomationProperties.Name="Choose local or cloud transcription" HorizontalAlignment="Left"/>
-                </StackPanel>
+            <Grid>
+                <ContentControl x:Name="ChatHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
             </Grid>
-            <!-- 12 wide with a 4x28 grip; arrow keys step 16 and Enter collapses the viewer. -->
             <toolkit:GridSplitter x:Name="ViewerSplitter" Grid.Column="1" Width="12" ResizeBehavior="PreviousAndNext" ResizeDirection="Columns" KeyboardIncrement="16"
                 AutomationProperties.Name="Resize viewer" KeyDown="SplitterKeyDown" KeyUp="SplitterKeyUp" ManipulationCompleted="SplitterDragged">
                 <toolkit:GridSplitter.Resources>
@@ -296,9 +216,94 @@
                         <toolkit:SegmentedItem Content="Original" AutomationProperties.AutomationId="Frame.Original" MinWidth="0" Padding="8,4"/>
                     </toolkit:Segmented>
                 </controls:MeasuredRow>
-                <Grid x:Name="CaptionsHost" Grid.Row="2" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0"/>
+                <Grid x:Name="CaptionsHost" Grid.Row="2" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <InfoBar x:Name="EditorNotice" IsOpen="{x:Bind local:EditorPage.HasText(ViewModel.Notice), Mode=OneWay}" Message="{x:Bind ViewModel.Notice, Mode=OneWay}" Severity="Warning">
+                        <InfoBar.ActionButton><HyperlinkButton x:Name="LocateMedia" Content="Locate…" Click="LocateClicked" Visibility="Collapsed"/></InfoBar.ActionButton>
+                    </InfoBar>
+                    <Grid x:Name="TranscriptPane" Grid.Row="1" RowSpacing="{StaticResource VcSpacingRowGap}">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <StackPanel>
+                            <StackPanel x:Name="UnappliedRewrites" Spacing="4" Margin="12,4" Visibility="Collapsed"/>
+                            <Button x:Name="TranscriptReloadPreview" Content="Reload Preview" Click="ReloadPreviewClicked" Visibility="Collapsed"
+                                Margin="12,4" AutomationProperties.AutomationId="Transcript.ReloadPreview"/>
+                            <StackPanel x:Name="SelectorBar" Spacing="4" Margin="12,4" AllowDrop="True"
+                                DragOver="RecordingDragOver" Drop="RecordingDrop" AutomationProperties.Name="Transcript recordings"/>
+                            <StackPanel x:Name="FindBar" Orientation="Horizontal" Spacing="{StaticResource VcSpacingRowGap}" Margin="24,8,24,0" Visibility="Collapsed">
+                                <TextBox x:Name="SearchText" Header="Find words" Width="160" TextChanged="SearchChanged"/>
+                                <Button x:Name="CutMatches" Content="Cut all matches" VerticalAlignment="Bottom" Click="CutMatchesClicked"/>
+                                <Button Content="Close" VerticalAlignment="Bottom" Click="CloseFindClicked"/>
+                            </StackPanel>
+                            <StackPanel Margin="12,4" Spacing="{StaticResource VcSpacing2}" AutomationProperties.AutomationId="Transcript.SpokenRetakes"
+                                        Visibility="{x:Bind ViewModel.ShowsSpokenRetakeReview, Mode=OneWay}">
+                                <Grid ColumnSpacing="{StaticResource VcSpacing3}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="{x:Bind ViewModel.SpokenRetakeReviewTitle, Mode=OneWay}" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                    <Button Grid.Column="1" Content="Keep" Style="{StaticResource AccentButtonStyle}" Click="KeepSpokenRetakesClicked"
+                                            AutomationProperties.AutomationId="Transcript.SpokenRetakes.Keep"/>
+                                    <Button Grid.Column="2" Content="Undo" Click="UndoSpokenRetakesClicked" IsEnabled="{x:Bind ViewModel.CanUndoSpokenRetakes, Mode=OneWay}"
+                                            AutomationProperties.AutomationId="Transcript.SpokenRetakes.Undo" AutomationProperties.HelpText="{x:Bind ViewModel.SpokenRetakeUndoReason, Mode=OneWay}"/>
+                                </Grid>
+                                <TextBlock Text="{x:Bind ViewModel.SpokenRetakeUndoReason, Mode=OneWay}" TextWrapping="Wrap" Foreground="{ThemeResource VcTextSecondaryBrush}"
+                                           Visibility="{x:Bind ViewModel.ShowsSpokenRetakeUndoReason, Mode=OneWay}"/>
+                            </StackPanel>
+                            <Border x:Name="HarnessReviewCard" Visibility="Collapsed" Padding="12" Background="{ThemeResource VcBgMutedBrush}"
+                                    AutomationProperties.AutomationId="voxclip.harness.review">
+                                <StackPanel Spacing="6">
+                                    <ComboBox x:Name="HarnessTimelinePicker" Visibility="Collapsed" Header="Timeline" SelectionChanged="HarnessTimelineSelected"/>
+                                    <TextBlock x:Name="HarnessReviewTitle" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="HarnessReviewReason" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"/>
+                                    <Expander x:Name="HarnessChanges" Header="Proposed changes" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                        <ScrollViewer MaxHeight="120"><StackPanel x:Name="HarnessChangeRows" Spacing="4"/></ScrollViewer>
+                                    </Expander>
+                                    <TextBlock x:Name="HarnessMusicBrief" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="HarnessReviewEstimate" TextWrapping="Wrap" Foreground="{ThemeResource VcTextSecondaryBrush}"/>
+                                    <TextBlock x:Name="HarnessKeepReason" TextWrapping="Wrap" Foreground="{ThemeResource VcTextSecondaryBrush}"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button x:Name="HarnessKeep" Content="Keep" Click="HarnessKeepClicked" AutomationProperties.AutomationId="voxclip.harness.keep"/>
+                                        <Button x:Name="HarnessUndo" Content="Undo" Click="HarnessUndoClicked" AutomationProperties.AutomationId="voxclip.harness.undo"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border x:Name="HarnessMusicCard" Visibility="Collapsed" Padding="12" Background="{ThemeResource VcBgMutedBrush}">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="Proposed music" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+                                    <TextBlock x:Name="HarnessMusicPrompt" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="HarnessMusicNote" TextWrapping="Wrap" Foreground="{ThemeResource VcTextSecondaryBrush}"/>
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Button x:Name="HarnessGenerateMusic" Content="Generate music" Click="HarnessGenerateMusicClicked" AutomationProperties.AutomationId="voxclip.harness.generateMusic"/>
+                                        <Button x:Name="HarnessMusicNext" Content="Get price" Click="HarnessMusicNextClicked"/>
+                                        <Button x:Name="HarnessMusicDismiss" Content="Dismiss" Click="HarnessMusicDismissClicked"/>
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                            <StackPanel x:Name="HarnessAssetRows" Spacing="6"/>
+                            <StackPanel x:Name="HarnessRewriteRows" Spacing="6"/>
+                            <InfoBar x:Name="HarnessNotice" Severity="Warning" IsOpen="False"/>
+                        </StackPanel>
+                        <controls:TranscriptView x:Name="Transcript" Grid.Row="1"/>
+                        <Grid x:Name="ProposalBar" Grid.Row="2" Visibility="Collapsed" Padding="8,0" ColumnSpacing="6" Background="{ThemeResource VcBgSurfaceBrush}" AutomationProperties.AutomationId="Chat.ProposalBar">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ProposalTitle" VerticalAlignment="Center" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="4">
+                                <Button x:Name="PreviousChange" Content="◀" MinWidth="26" Padding="4,1" Click="PreviousChangeClicked" AutomationProperties.Name="Previous change" AutomationProperties.AcceleratorKey="Alt+J"/>
+                                <TextBlock x:Name="ProposalPosition" VerticalAlignment="Center" FontSize="12"/>
+                                <Button x:Name="NextChange" Content="▶" MinWidth="26" Padding="4,1" Click="NextChangeClicked" AutomationProperties.Name="Next change" AutomationProperties.AcceleratorKey="Alt+K"/>
+                                <Button x:Name="ProposalKeep" Content="Keep All" Padding="8,1" Click="ProposalKeepClicked" AutomationProperties.AutomationId="Chat.ProposalKeep"/>
+                                <Button x:Name="ProposalUndo" Content="Undo" Padding="8,1" Click="ProposalUndoClicked" AutomationProperties.AutomationId="Chat.ProposalUndo"/>
+                            </StackPanel>
+                        </Grid>
+                        <StackPanel x:Name="Untranscribed" Grid.Row="2" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="380" Spacing="{StaticResource VcSpacingGroupGap}" Padding="{StaticResource VcSpacing7Thickness}">
+                            <TextBlock Text="This video isn't transcribed yet." TextWrapping="Wrap" Style="{ThemeResource SubtitleTextBlockStyle}"/>
+                            <TextBlock Text="Choose on this PC or ElevenLabs to turn the video into words. Then select words to make a clip, or use Find clips." TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <Button Content="Choose Transcription…" Click="TranscribeClicked" AutomationProperties.Name="Choose local or cloud transcription" HorizontalAlignment="Left"/>
+                        </StackPanel>
+                    </Grid>
+                </Grid>
             </Grid>
-            <Border x:Name="TimelineHost" Grid.Row="1" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0">
+            <ContentControl x:Name="ClipStripHost" Grid.Row="1" Grid.ColumnSpan="3" IsTabStop="False" HorizontalContentAlignment="Stretch"
+                BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0"/>
+            <Border x:Name="TimelineHost" Grid.Row="2" Grid.ColumnSpan="3" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0">
                 <controls:TimelineView x:Name="Timeline"/>
             </Border>
         </Grid>

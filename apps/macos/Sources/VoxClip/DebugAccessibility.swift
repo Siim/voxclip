@@ -18,12 +18,12 @@ import VoxClipMedia
         check("F6 and Control-F6 use the same pane route", EditorPane.isCycleKey(code: 97, modifiers: []) && EditorPane.isCycleKey(code: 97, modifiers: .control) && EditorPane.isCycleKey(code: 97, modifiers: [.control, .shift]))
         check("pane route does not steal unrelated shortcuts", !EditorPane.isCycleKey(code: 48, modifiers: []) && !EditorPane.isCycleKey(code: 97, modifiers: .command) && !EditorPane.isCycleKey(code: 97, modifiers: .option))
         check("only forward Tab enters selection bar without trapping Shift-Tab", EditorPane.entersSelectionBar(code: 48, modifiers: []) && !EditorPane.entersSelectionBar(code: 48, modifiers: .shift) && !EditorPane.entersSelectionBar(code: 48, modifiers: .control) && !EditorPane.entersSelectionBar(code: 97, modifiers: .control))
-        let visible: [EditorPane] = [.sidebar, .tabs, .transcript, .viewer, .panel, .timeline, .status]
-        let hidden: [EditorPane] = [.sidebar, .tabs, .transcript, .timeline, .status]
-        check("visible pane order matches impl-plan §3.2: Explorer, tab and clip-bar rows, transcript, viewer, panel, timeline, status bar", EditorPane.order(explorerVisible: true, viewerVisible: true, timelineVisible: true) == visible)
+        let visible: [EditorPane] = [.sidebar, .tabs, .chat, .viewer, .panel, .transcript, .clipStrip, .timeline, .status]
+        let hidden: [EditorPane] = [.sidebar, .tabs, .chat, .transcript, .clipStrip, .timeline, .status]
+        check("visible pane order: Projects, tabs, Chat, viewer, panel, Transcript, clip strip, timeline, status bar", EditorPane.order(explorerVisible: true, viewerVisible: true, timelineVisible: true) == visible)
         check("collapsed viewer removes both right-column panes", EditorPane.order(explorerVisible: true, viewerVisible: false, timelineVisible: true) == hidden)
-        check("a hidden timeline panel is no F6 stop", EditorPane.order(explorerVisible: true, viewerVisible: true, timelineVisible: false) == [.sidebar, .tabs, .transcript, .viewer, .panel, .status])
-        check("a hidden Explorer is no F6 stop", EditorPane.order(explorerVisible: false, viewerVisible: true, timelineVisible: true) == [.tabs, .transcript, .viewer, .panel, .timeline, .status])
+        check("a hidden timeline panel is no F6 stop", EditorPane.order(explorerVisible: true, viewerVisible: true, timelineVisible: false) == [.sidebar, .tabs, .chat, .viewer, .panel, .transcript, .clipStrip, .status])
+        check("hidden Projects is no F6 stop", EditorPane.order(explorerVisible: false, viewerVisible: true, timelineVisible: true) == [.tabs, .chat, .viewer, .panel, .transcript, .clipStrip, .timeline, .status])
         for motion in [false, true] {
             for transparency in [false, true] {
                 for contrast in [false, true] {

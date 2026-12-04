@@ -42,6 +42,22 @@
                     </Grid>
                 </ContentControl>
             </DataTemplate>
+            <DataTemplate x:Key="ClipStripTile" x:DataType="vm:SidebarRow">
+                <Grid Width="156" MinHeight="52" Padding="4" ColumnSpacing="6" ToolTipService.ToolTip="{x:Bind StripDescription, Mode=OneWay}">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <controls:MediaThumbnail Width="30" Height="42" CornerRadius="4" Surface="ClipRow" Media="{x:Bind Media, Mode=OneWay}"/>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <TextBlock Text="{x:Bind Number, Mode=OneWay}" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+                            <TextBlock Text="·"/>
+                            <TextBlock Text="{x:Bind MetaTime, Mode=OneWay}" FontFamily="{StaticResource VcMonoFontFamily}"/>
+                        </StackPanel>
+                        <TextBlock Text="{x:Bind StripStatus, Mode=OneWay}" FontSize="11" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource VcTextSecondaryBrush}"/>
+                    </StackPanel>
+                    <Button Grid.Column="2" Content="⋯" Width="28" MinWidth="0" Padding="0" IsTabStop="False" Style="{ThemeResource SubtleButtonStyle}"
+                        Click="MoreClipClicked" Tapped="RowButtonTapped" AutomationProperties.Name="Clip actions" ToolTipService.ToolTip="Clip actions"/>
+                </Grid>
+            </DataTemplate>
             <DataTemplate x:Key="ClipRow" x:DataType="vm:SidebarRow">
                 <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" MinHeight="{x:Bind RowHeight, Mode=OneWay}" Tag="{x:Bind ClipId}" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind ToolTip, Mode=OneWay}"
                     KeyboardAcceleratorPlacementMode="Hidden" Loaded="ScopeRowKeys" PointerEntered="ClipRowPointerEntered" PointerExited="ClipRowPointerExited">
@@ -61,39 +77,12 @@
                             <MenuFlyoutItem Text="Export clip…" Tag="{x:Bind ClipId}" Click="ExportClipClicked" IsEnabled="{x:Bind CanExportClip, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind RecordingActionReason, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingActionReason, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Rename…" KeyboardAcceleratorTextOverride="F2" Tag="{x:Bind ClipId}" Click="RenameClipClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
                             <MenuFlyoutItem Text="Copy text" Tag="{x:Bind ClipId}" Click="CopyClipTextClicked"/>
+                            <MenuFlyoutItem Text="Retry export" Tag="{x:Bind ClipId}" Click="RetryExportClicked" Visibility="{x:Bind ShowsRetry, Mode=OneWay}"/>
                             <MenuFlyoutSeparator/>
                             <MenuFlyoutItem Text="Remove clip" KeyboardAcceleratorTextOverride="Delete" Tag="{x:Bind ClipId}" Click="RemoveClipClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
                         </MenuFlyout>
                     </ContentControl.ContextFlyout>
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                        <!-- A 27x48 media tile in a 32 column; the 16 badge sits over its top-left corner at -4 with a 1 px page ring. -->
-                        <Grid Width="24" Height="24">
-                            <controls:MediaThumbnail Width="24" Height="24" HorizontalAlignment="Right" CornerRadius="4" Surface="ClipRow" Media="{x:Bind Media, Mode=OneWay}"/>
-                            <Border Width="16" Height="16" Margin="1,-4,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" CornerRadius="4" BorderThickness="1" BorderBrush="{ThemeResource VcBgSurfaceBrush}" Background="{ThemeResource VcClipBadgeBackgroundBrush}" Visibility="{x:Bind IsNeutral, Mode=OneWay}">
-                                <TextBlock Text="{x:Bind Number, Mode=OneWay}" FontFamily="{StaticResource VcMonoFontFamily}" FontSize="{StaticResource VcLayoutBadgeFontSize}" FontWeight="SemiBold" Foreground="{ThemeResource VcTextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
-                            <Border Width="16" Height="16" Margin="1,-4,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" CornerRadius="4" BorderThickness="1" BorderBrush="{ThemeResource VcBgSurfaceBrush}" Background="{ThemeResource AccentFillColorDefaultBrush}" Visibility="{x:Bind IsActive, Mode=OneWay}">
-                                <TextBlock Text="{x:Bind Number, Mode=OneWay}" FontFamily="{StaticResource VcMonoFontFamily}" FontSize="{StaticResource VcLayoutBadgeFontSize}" FontWeight="SemiBold" Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                            </Border>
-                        </Grid>
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                            <Grid ColumnSpacing="5" MinHeight="32">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <TextBlock Text="{x:Bind Title, Mode=OneWay}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" FontSize="14"/>
-                                <Border Grid.Column="1" BorderThickness="1" BorderBrush="{ThemeResource VcLineStrongBrush}" CornerRadius="4" Padding="4,0" VerticalAlignment="Center" Visibility="{x:Bind HasBadge, Mode=OneWay}"><TextBlock Text="{x:Bind Badge, Mode=OneWay}" FontSize="10"/></Border>
-                                <TextBlock Grid.Column="2" Text="{x:Bind MetaTime, Mode=OneWay}" FontFamily="{StaticResource VcMonoFontFamily}" FontSize="12" Foreground="{ThemeResource VcTextSecondaryBrush}" VerticalAlignment="Center" Visibility="{x:Bind ShowsDuration, Mode=OneWay}"/>
-                                <StackPanel Grid.Column="{x:Bind ActionsColumn, Mode=OneWay}" Orientation="Horizontal" Spacing="2" Visibility="{x:Bind ShowsActions, Mode=OneWay}">
-                                    <Button Width="32" Height="32" Padding="0" Style="{ThemeResource SubtleButtonStyle}" IsTabStop="False" Tag="{x:Bind ClipId}" Click="MakeItClipClicked" Tapped="RowButtonTapped"
-                                        Visibility="{x:Bind ShowsMakeIt, Mode=OneWay}" IsEnabled="{x:Bind CanMakeIt, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind MakeItHint, Mode=OneWay}" AutomationProperties.Name="{x:Bind MakeItName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingActionReason, Mode=OneWay}"><TextBlock Text="✦" FontSize="14"/></Button>
-                                    <Button Width="32" Height="32" Padding="0" Style="{ThemeResource SubtleButtonStyle}" IsTabStop="False" Click="MoreClipClicked" Tapped="RowButtonTapped"
-                                        ToolTipService.ToolTip="More" AutomationProperties.Name="More"><FontIcon Glyph="&#xE712;" FontSize="14"/></Button>
-                                </StackPanel>
-                            </Grid>
-                            <StackPanel Orientation="Horizontal" Spacing="4" Visibility="{x:Bind HasMetaStatus, Mode=OneWay}"><ProgressRing Width="12" Height="12" Foreground="{ThemeResource VcAccentTextBrush}" IsActive="{x:Bind IsExporting, Mode=OneWay}" Visibility="{x:Bind IsExporting, Mode=OneWay}" AutomationProperties.Name="Exporting"/><TextBlock Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource VcTextSecondaryBrush}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"><Run Text="{x:Bind MetaLine, Mode=OneWay}"/></TextBlock></StackPanel>
-                            <StackPanel Orientation="Horizontal" Spacing="4" Visibility="{x:Bind HasExportDetail, Mode=OneWay}"><TextBlock Text="{x:Bind ExportDetail, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource VcStatusWarningBrush}"/><HyperlinkButton Content="Retry" Tag="{x:Bind ClipId}" FontSize="11" Padding="0" Click="RetryExportClicked" Tapped="RowButtonTapped" Visibility="{x:Bind ShowsRetry, Mode=OneWay}"/></StackPanel>
-                        </StackPanel>
-                    </Grid>
+                    <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ClipStripTile}"/>
                 </ContentControl>
             </DataTemplate>
             <DataTemplate x:Key="SuggestedHeaderRow" x:DataType="vm:SidebarRow">
@@ -105,10 +94,6 @@
                         <HyperlinkButton Grid.Column="2" Content="Keep all" Height="32" Padding="6,0" Click="KeepAllClicked" Visibility="{x:Bind ShowsKeepAll, Mode=OneWay}" IsEnabled="{x:Bind Edits, Mode=OneWay}" AutomationProperties.Name="Keep all suggested clips"/>
                     </Grid>
                 </ContentControl>
-            </DataTemplate>
-            <DataTemplate x:Key="PartReasonLine">
-                <TextBlock Text="{Binding}" ToolTipService.ToolTip="{Binding}" AutomationProperties.Name="{Binding}"
-                    Foreground="{ThemeResource VcTextSecondaryBrush}" FontSize="11" TextTrimming="CharacterEllipsis"/>
             </DataTemplate>
             <DataTemplate x:Key="SuggestionRow" x:DataType="vm:SidebarRow">
                 <ContentControl IsTabStop="False" HorizontalContentAlignment="Stretch" MinHeight="28" Tag="{x:Bind ClipId}" AutomationProperties.Name="{x:Bind AccessibleName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind ToolTip, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind ToolTip, Mode=OneWay}"
@@ -131,41 +116,7 @@
                             <MenuFlyoutItem Text="Dismiss" KeyboardAcceleratorTextOverride="Delete" Tag="{x:Bind ClipId}" Click="DismissClicked" IsEnabled="{x:Bind Edits, Mode=OneWay}"/>
                         </MenuFlyout>
                     </ContentControl.ContextFlyout>
-                    <Grid ColumnSpacing="12">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <Grid Width="24" Height="24">
-                            <controls:MediaThumbnail Width="24" Height="24" HorizontalAlignment="Right" CornerRadius="4" Surface="ClipRow" Media="{x:Bind Media, Mode=OneWay}"/>
-                            <Border Width="16" Height="16" Margin="1,-4,0,0" HorizontalAlignment="Left" VerticalAlignment="Top" CornerRadius="4" BorderThickness="1" BorderBrush="{ThemeResource VcBgSurfaceBrush}">
-                                <Grid>
-                                    <Rectangle Fill="{ThemeResource VcBgSurfaceBrush}" Stroke="{ThemeResource VcLineStrongBrush}" StrokeThickness="1" StrokeDashArray="2,2" RadiusX="4" RadiusY="4"/>
-                                    <TextBlock Text="{x:Bind Number, Mode=OneWay}" FontFamily="{StaticResource VcMonoFontFamily}" FontSize="{StaticResource VcLayoutBadgeFontSize}" FontWeight="SemiBold" Foreground="{ThemeResource VcTextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                </Grid>
-                            </Border>
-                        </Grid>
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                            <Grid ColumnSpacing="5">
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                <TextBlock Text="{x:Bind Title, Mode=OneWay}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" FontSize="14"/>
-                                <Border Grid.Column="1" BorderThickness="1" BorderBrush="{ThemeResource VcLineStrongBrush}" CornerRadius="4" Padding="4,0" VerticalAlignment="Center" Visibility="{x:Bind HasBadge, Mode=OneWay}"><TextBlock Text="{x:Bind Badge, Mode=OneWay}" FontSize="10"/></Border>
-                                <TextBlock Grid.Column="2" Text="{x:Bind MetaTime, Mode=OneWay}" FontFamily="{StaticResource VcMonoFontFamily}" FontSize="12" Foreground="{ThemeResource VcTextSecondaryBrush}" VerticalAlignment="Center" Visibility="{x:Bind ShowsDuration, Mode=OneWay}"/>
-                                <StackPanel Grid.Column="{x:Bind ActionsColumn, Mode=OneWay}" Orientation="Horizontal" Spacing="2" Visibility="{x:Bind ShowsActions, Mode=OneWay}">
-                                    <Button Width="32" Height="32" Padding="0" Style="{ThemeResource SubtleButtonStyle}" IsTabStop="False" Tag="{x:Bind ClipId}" Click="MakeItClipClicked" Tapped="RowButtonTapped"
-                                        Visibility="{x:Bind ShowsMakeIt, Mode=OneWay}" IsEnabled="{x:Bind CanMakeIt, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind MakeItHint, Mode=OneWay}" AutomationProperties.Name="{x:Bind MakeItName, Mode=OneWay}" AutomationProperties.HelpText="{x:Bind RecordingActionReason, Mode=OneWay}"><TextBlock Text="✦" FontSize="14"/></Button>
-                                    <Button Width="32" Height="32" Padding="0" Style="{ThemeResource SubtleButtonStyle}" IsTabStop="False" Click="MoreClipClicked" Tapped="RowButtonTapped"
-                                        ToolTipService.ToolTip="More" AutomationProperties.Name="More"><FontIcon Glyph="&#xE712;" FontSize="14"/></Button>
-                                </StackPanel>
-                            </Grid>
-                            <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap" Visibility="{x:Bind HasMetaStatus, Mode=OneWay}"><Run Text="{x:Bind MetaLine, Mode=OneWay}"/></TextBlock>
-                            <ItemsControl ItemsSource="{x:Bind RecordingReasons, Mode=OneWay}" ItemTemplate="{StaticResource PartReasonLine}"/>
-                        </StackPanel>
-                        <!-- Keep and Dismiss: 32x32 subtle icon buttons that never select the row. -->
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
-                            <Button Width="32" Height="32" Padding="0" Style="{ThemeResource SubtleButtonStyle}" Tag="{x:Bind ClipId}" Click="KeepClicked" Tapped="RowButtonTapped" IsEnabled="{x:Bind Edits, Mode=OneWay}"
-                                ToolTipService.ToolTip="Keep (Ctrl+Enter)" AutomationProperties.Name="{x:Bind KeepName, Mode=OneWay}"><FontIcon Glyph="&#xE73E;" FontSize="14"/></Button>
-                            <Button Width="32" Height="32" Padding="0" Style="{ThemeResource SubtleButtonStyle}" Tag="{x:Bind ClipId}" Click="DismissClicked" Tapped="RowButtonTapped" IsEnabled="{x:Bind Edits, Mode=OneWay}"
-                                ToolTipService.ToolTip="Dismiss (Delete)" AutomationProperties.Name="{x:Bind DismissName, Mode=OneWay}"><FontIcon Glyph="&#xE711;" FontSize="14"/></Button>
-                        </StackPanel>
-                    </Grid>
+                    <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource ClipStripTile}"/>
                 </ContentControl>
             </DataTemplate>
             <DataTemplate x:Key="EmptyRow" x:DataType="vm:SidebarRow">
@@ -302,6 +253,24 @@
                 FullTake="{StaticResource FullTakeRow}" Clip="{StaticResource ClipRow}" SuggestedHeader="{StaticResource SuggestedHeaderRow}" Suggestion="{StaticResource SuggestionRow}"
                 Action="{StaticResource ActionRow}" RecentHeader="{StaticResource RecentHeaderRow}" Recent="{StaticResource RecentRow}"
                 Empty="{StaticResource EmptyRow}" Finding="{StaticResource FindingRow}" Callout="{StaticResource CalloutRow}" NoneFound="{StaticResource NoneFoundRow}"/>
+            <DataTemplate x:Key="ClipStripTemplate" x:DataType="vm:ShellViewModel">
+                <Grid ColumnSpacing="8" Padding="8,4">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <Button Content="Clips ▾" Loaded="ClipToolsLoaded" Style="{ThemeResource SubtleButtonStyle}" AutomationProperties.Name="Clip actions and outline">
+                        <Button.Flyout>
+                            <Flyout Placement="Top">
+                                <ListView Width="320" MaxHeight="360" ItemsSource="{x:Bind ClipToolRows}" ItemTemplateSelector="{StaticResource SidebarTemplates}"
+                                    SelectionMode="None" IsItemClickEnabled="True" ItemClick="ClipToolInvoked" PreviewKeyDown="ClipListKeyDown" AutomationProperties.Name="Clip actions and outline"/>
+                            </Flyout>
+                        </Button.Flyout>
+                    </Button>
+                    <ListView Grid.Column="1" ItemsSource="{x:Bind ClipStripRows}" ItemTemplateSelector="{StaticResource SidebarTemplates}" SelectionMode="Single"
+                        Loaded="ClipStripLoaded" Unloaded="ClipStripUnloaded" SelectionChanged="ClipStripSelectionChanged" PreviewKeyDown="ClipListKeyDown" AutomationProperties.Name="Clips in this project"
+                        ScrollViewer.HorizontalScrollMode="Enabled" ScrollViewer.HorizontalScrollBarVisibility="Auto" ScrollViewer.VerticalScrollMode="Disabled" ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                        <ListView.ItemsPanel><ItemsPanelTemplate><ItemsStackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListView.ItemsPanel>
+                    </ListView>
+                </Grid>
+            </DataTemplate>
         </Grid.Resources>
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <TitleBar x:Name="AppTitleBar" Title="VoxClip" IsBackButtonVisible="False" IsPaneToggleButtonVisible="True" PaneToggleRequested="PaneToggleRequested" Background="{ThemeResource VcBgWindowBrush}">
@@ -315,17 +284,37 @@
         </TitleBar>
         <ContentControl x:Name="WorkspaceGate" Grid.Row="1" IsTabStop="False" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch">
         <Grid x:Name="Workspace" Background="{ThemeResource VcBgWindowBrush}">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Grid.ColumnDefinitions><ColumnDefinition x:Name="ProjectsColumn" Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
             <!-- The clip style card sits above the clip list (design §6.6; MainWindow.ClipStyle.cs). -->
-            <Grid x:Name="ExplorerColumn">
-                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <Grid x:Name="ExplorerColumn" HorizontalAlignment="Left" Background="{ThemeResource VcBgWindowBrush}">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Button x:Name="ProjectsRailToggle" Content="◧" Width="40" Margin="4,4,0,4" Style="{ThemeResource SubtleButtonStyle}"
+                    Visibility="Collapsed" Click="ExplorerClicked" AutomationProperties.Name="Toggle projects sidebar" ToolTipService.ToolTip="Projects"/>
                 <!-- Claude mode's cards (design §6.7; MainWindow.ClipStyle.cs): who makes the clips, the run, and Export all. -->
-                <ContentControl x:Name="ClaudeModeHost" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
+                <ContentControl x:Name="ClaudeModeHost" Grid.Row="1" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
                     BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
-                <ContentControl x:Name="ClipStyleHost" Grid.Row="1" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
+                <ContentControl x:Name="ClipStyleHost" Grid.Row="2" Width="224" IsTabStop="False" HorizontalContentAlignment="Stretch" Visibility="Collapsed"
                     BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
-                <controls:ExplorerPane x:Name="Nav" Grid.Row="2" Width="224" ItemsSource="{x:Bind Shell.Rows}" ItemTemplateSelector="{StaticResource SidebarTemplates}"
-                    SelectionChanged="NavSelectionChanged" ItemClick="NavItemInvoked" AutomationProperties.Name="Explorer" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
+                <controls:ExplorerPane x:Name="Nav" Grid.Row="3" Width="224" ItemsSource="{x:Bind Shell.ProjectRows}" ItemTemplateSelector="{StaticResource SidebarTemplates}"
+                    SelectionChanged="NavSelectionChanged" ItemClick="NavItemInvoked" AutomationProperties.Name="Projects" BorderThickness="0,0,1,0" BorderBrush="{ThemeResource VcLineDefaultBrush}"/>
+                <StackPanel x:Name="ProjectsRailShortcuts" Grid.Row="3" Margin="4,0,4,0" Spacing="4" Visibility="Collapsed">
+                    <Button Width="40" Style="{ThemeResource SubtleButtonStyle}" Click="ProjectsHomeClicked" AutomationProperties.Name="Home" ToolTipService.ToolTip="Home">
+                        <SymbolIcon Symbol="Home"/>
+                    </Button>
+                    <controls:MediaThumbnail x:Name="ProjectsRailCurrent" Width="24" Height="18" HorizontalAlignment="Center" CornerRadius="3" Surface="Sidebar"
+                        Media="{Binding Media}" AutomationProperties.Name="{Binding Title}" ToolTipService.ToolTip="{Binding Title}"/>
+                    <Button Width="40" Style="{ThemeResource SubtleButtonStyle}" Click="ProjectsDropTargetClicked" AutomationProperties.Name="Import a video" ToolTipService.ToolTip="Drop or import a video"
+                        AllowDrop="True" DragEnter="ProjectsVideoDragOver" DragOver="ProjectsVideoDragOver" Drop="ProjectsVideoDropped">
+                        <SymbolIcon Symbol="Add"/>
+                    </Button>
+                </StackPanel>
+                <Grid x:Name="ProjectsFooter" Grid.Row="4" Visibility="Collapsed">
+                    <Button x:Name="ProjectsDropTarget" AutomationProperties.Name="Drop a video to start a project" Click="ProjectsDropTargetClicked"
+                        AllowDrop="True" DragEnter="ProjectsVideoDragOver" DragOver="ProjectsVideoDragOver" Drop="ProjectsVideoDropped"
+                        Margin="8" Padding="8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
+                        <TextBlock Text="Drop a video to start a project" TextWrapping="Wrap" TextAlignment="Center"/>
+                    </Button>
+                </Grid>
             </Grid>
             <Grid x:Name="ContentLayer" Grid.Column="1" Background="{ThemeResource VcBgSurfaceBrush}">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>

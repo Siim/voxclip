@@ -71,8 +71,10 @@ import VoxClipMedia
         try await scene("live-editor-clip", appearance: .aqua)
         shell.selection = .fullTake; editor.setAspect(.landscape)
         try await scene("live-editor-1280", size: NSSize(width: 1280, height: 800)) { window in
-            guard let right = DebugColumnBounds.split(in: window.contentView)?.arrangedSubviews.last, abs(right.frame.width - 404) <= 1 else {
-                throw VoxClipError.exportFailed("The 1280 scene must have a 404-point right column.")
+            guard let right = DebugColumnBounds.split(in: window.contentView)?.arrangedSubviews.last,
+                  abs(right.frame.width - shell.layout.rightWidth) <= 1,
+                  shell.layout.explorerVisible, !shell.layout.usesCompactPanelMenu else {
+                throw VoxClipError.exportFailed("At 1280, Projects and the Stage tabs stay expanded.")
             }
             try await assertSelectedGallery(in: window, styleID: editor.project.captions.styleId, app: app, name: "live-editor-1280-initial", directory: directory)
             try await auditGalleryScroll(in: right, window: window, app: app, directory: directory)
@@ -95,7 +97,10 @@ import VoxClipMedia
                 guard let split = DebugColumnBounds.split(in: window.contentView), let right = split.arrangedSubviews.last else { return false }
                 return !split.isSubviewCollapsed(right)
             }
-            guard shell.layout.rightVisible, !shell.layout.explorerVisible else { throw VoxClipError.exportFailed("At 960 the Explorer collapses and the viewer shows (impl-plan §3.5).") }
+            guard shell.layout.rightVisible, !shell.layout.explorerVisible, shell.layout.usesCompactPanelMenu,
+                  shell.layout.projectsNavigationWidth == WorkspaceLayout.projectsRailWidth else {
+                throw VoxClipError.exportFailed("At 960, Projects and panel tabs compact before the viewer.")
+            }
             return nil
         }
         shell.windowWidth = 1440

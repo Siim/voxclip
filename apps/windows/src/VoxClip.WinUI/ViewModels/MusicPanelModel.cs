@@ -159,6 +159,24 @@ public sealed class MusicPanelModel(EditorViewModel editor)
         Action<decimal>? purchaseAccepted = null, string? mood = null, double? seriesLength = null, Action<string>? purchaseAsset = null)
     {
         if (editor.IsReadOnly || Services is not { } services || (Phase == MusicPanelPhase.Using && UsingId == candidate.Id)) return Task.CompletedTask;
+        var hold = editor.TryHoldProjectWork();
+        if (hold is null) return Task.CompletedTask;
+        return current = UseAndSaveAsync(hold);
+
+        async Task UseAndSaveAsync(IDisposable projectWork)
+        {
+            using (projectWork)
+            {
+                var previous = editor.Project;
+                await UseTrackAsync(candidate, services, gainDb, forClipId, timelineShape, purchaseAccepted, mood, seriesLength, purchaseAsset);
+                if (!ReferenceEquals(previous, editor.Project)) await editor.SaveProjectWorkAsync();
+            }
+        }
+    }
+
+    private Task UseTrackAsync(MusicCandidate candidate, MusicPanelServices services, double? gainDb, string? forClipId,
+        ClipPlanMusicShape? timelineShape, Action<decimal>? purchaseAccepted, string? mood, double? seriesLength, Action<string>? purchaseAsset)
+    {
         StopAudition();
         Phase = MusicPanelPhase.Using; UsingId = candidate.Id; Failure = null;
         Notify();
@@ -166,7 +184,7 @@ public sealed class MusicPanelModel(EditorViewModel editor)
         var projectId = editor.Project.Id;
         chatReviews.TryGetValue(candidate, out var review);
         var clipId = review?.Offer.Target ?? forClipId ?? editor.Project.Edits.ActiveClipId;
-        return current = Run(async () =>
+        return Run(async () =>
         {
             (string File, string Sha256, string Path)? stored = null;
             if (candidate.NeedsGeneration)
@@ -205,7 +223,8 @@ public sealed class MusicPanelModel(EditorViewModel editor)
                 stored = MusicAssetStore.Store(data, candidate.Title, candidate.FileExtension, projectId, services.DataRoot);
             }
             if (stored is not { } saved) return;
-            var seconds = await services.Duration(saved.Path, token);
+            var placementToken = candidate.NeedsGeneration ? CancellationToken.None : token;
+            var seconds = await services.Duration(saved.Path, placementToken);
             var entry = MusicAssetStore.Entry(candidate, saved, seconds, clipId);
             MusicAssetStore.RememberGenerated(entry, saved.Path, mood);
             if (seriesLength > seconds) timelineShape = timelineShape?.WholeBed;
@@ -215,7 +234,7 @@ public sealed class MusicPanelModel(EditorViewModel editor)
                 try { entry = timelineShape.Place(entry, editor.Project, clipId); }
                 catch (Exception exception) when (exception is HarnessException or VoxClipException) { }
             }
-            token.ThrowIfCancellationRequested();
+            placementToken.ThrowIfCancellationRequested();
             editor.SetMusic(entry, clipId, "Add music");
             Phase = MusicPanelPhase.Idle; UsingId = null;
         });

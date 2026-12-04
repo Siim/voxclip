@@ -9,6 +9,76 @@ namespace VoxClip.App;
 
 public sealed partial class MainWindow
 {
+    private ListView? clipStrip;
+    private Button? clipToolsButton;
+    internal Control? ClipStripFocusTarget => clipToolsButton;
+
+    private Control? ProjectsFocusTarget()
+    {
+        if (Nav.IsPaneOpen) return Nav.ContainerFromMenuItem(Shell.Home) as Control ?? FocusManager.FindFirstFocusableElement(Nav) as Control ?? Nav;
+        if (projectsRail) return ProjectsRailToggle;
+        return FocusManager.FindFirstFocusableElement(AppTitleBar) as Control;
+    }
+
+    private void FocusClipTileOrTools(SidebarRow? row) => DispatcherQueue.TryEnqueue(() =>
+    {
+        if (row is not null && clipStrip is { } strip && Shell.ClipStripRows.Contains(row))
+        {
+            strip.ScrollIntoView(row);
+            strip.UpdateLayout();
+            if (strip.ContainerFromItem(row) is Control tile && tile.Focus(FocusState.Keyboard)) return;
+        }
+        clipToolsButton?.Focus(FocusState.Keyboard);
+    });
+
+    internal void BindClipStrip(ContentControl host)
+    {
+        host.ContentTemplate = (DataTemplate)Root.Resources["ClipStripTemplate"];
+        host.Content = Shell;
+    }
+
+    private void ClipToolsLoaded(object sender, RoutedEventArgs args) => clipToolsButton = (Button)sender;
+    private void ClipStripLoaded(object sender, RoutedEventArgs args) { clipStrip = (ListView)sender; SyncSelection(); }
+    private void ClipStripUnloaded(object sender, RoutedEventArgs args) { if (ReferenceEquals(sender, clipStrip)) clipStrip = null; }
+    private FrameworkElement? WorkspaceRowContainer(SidebarRow row) =>
+        (Shell.ClipStripRows.Contains(row) ? clipStrip?.ContainerFromItem(row) : Nav.ContainerFromMenuItem(row)) as FrameworkElement;
+
+    private void ClipStripSelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (!syncingSelection && !ShowingHome && ReferenceEquals(sender, clipStrip) && clipStrip?.SelectedItem is SidebarRow { ClipId: { } id }
+            && editor?.ViewModel.State?.ActiveClipId != id) ShowScope(id);
+    }
+
+    private async void ClipToolInvoked(object sender, ItemClickEventArgs args)
+    {
+        if (args.ClickedItem is not SidebarRow row || !row.IsEnabled) return;
+        if (row.Kind == SidebarKind.FullTake)
+        {
+            clipToolsButton?.Flyout?.Hide();
+            ShowScope(null);
+        }
+        else if (row.Kind == SidebarKind.Outline)
+        {
+            clipToolsButton?.Flyout?.Hide();
+            SelectOutlineRow(row);
+            editor?.FocusTranscript();
+        }
+        else if (row.Kind == SidebarKind.Action)
+        {
+            clipToolsButton?.Flyout?.Hide();
+            await InvokeRowAsync(row);
+        }
+    }
+
+    private void SelectOutlineRow(SidebarRow row)
+    {
+        if (editor is not { IsEnabled: true } page) return;
+        ShowScope(page.ViewModel.State?.ActiveClipId, keepSelection: true);
+        if (row.PartId is { } partId) page.ViewModel.SelectPart(partId);
+        page.RevealOutline(row.WordIndex);
+        SyncSelection();
+    }
+
     private WeakReference<Control>? paletteReturnFocus;
     private (EditorViewModel Model, string Id, string Title)? renaming;
     private readonly ShellInputSession renameInput = new();
@@ -36,27 +106,47 @@ public sealed partial class MainWindow
         }
     }
 
+    private bool projectsRail;
+    private bool restoreProjectsPane;
+
+    private void FitProjects(double windowWidth)
+    {
+        var layout = EditorLayout.WorkspaceLayout(windowWidth);
+        var useRail = !ShowingHome && windowWidth > 0 && layout.ProjectsRail;
+        if (projectsRail != useRail)
+        {
+            projectsRail = useRail;
+            if (useRail)
+            {
+                restoreProjectsPane = Nav.IsPaneOpen;
+                Nav.IsPaneOpen = false;
+            }
+            else Nav.IsPaneOpen = restoreProjectsPane && (!ShowingHome || windowWidth >= 1000);
+            ProjectsColumn.Width = useRail ? new(layout.ProjectsWidth) : GridLength.Auto;
+            Grid.SetColumnSpan(ExplorerColumn, useRail ? 2 : 1);
+            Canvas.SetZIndex(ExplorerColumn, useRail ? 1 : 0);
+        }
+        RefreshProjectsChrome();
+    }
+
+    private void RefreshProjectsChrome()
+    {
+        ProjectsRailToggle.Visibility = projectsRail ? Visibility.Visible : Visibility.Collapsed;
+        ProjectsRailShortcuts.Visibility = projectsRail && !Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        ProjectsFooter.Visibility = !ShowingHome && Nav.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        if (!Nav.IsPaneOpen)
+        {
+            ClipStyleHost.Visibility = Visibility.Collapsed;
+            ClaudeModeHost.Visibility = Visibility.Collapsed;
+        }
+    }
+
     private void ToggleExplorer()
     {
         var restore = FocusInPane();
         Nav.IsPaneOpen = !Nav.IsPaneOpen;
         if (!Nav.IsPaneOpen && restore) editor?.FocusTranscript();
-        if (Nav.IsPaneOpen) FocusRow(ShowingHome ? Shell.Home : Shell.ScopeRow(editor?.ViewModel.State?.ActiveClipId));
-    }
-
-    private bool chatOverlay;
-    private bool restoreExplorer;
-    internal void SetChatOverlay(bool overlay)
-    {
-        if (chatOverlay == overlay) return;
-        chatOverlay = overlay;
-        if (overlay) { restoreExplorer = Nav.IsPaneOpen; CloseNavigationPane(); }
-        else if (restoreExplorer) Nav.IsPaneOpen = true;
-        Grid.SetColumn(ContentLayer, overlay ? 0 : 1);
-        Grid.SetColumnSpan(ContentLayer, overlay ? 2 : 1);
-        Canvas.SetZIndex(ExplorerColumn, overlay ? 1 : 0);
-        ExplorerColumn.Background = overlay ? Ui.ThemeBrush(ExplorerColumn, "VcBgSurfaceBrush") : null;
-        RefreshClipStyle();
+        if (Nav.IsPaneOpen) FocusRow(Shell.Home);
     }
 
     private void CloseShellTab()
@@ -122,7 +212,6 @@ public sealed partial class MainWindow
     private void UpdateShellChrome()
     {
         var page = ShowingHome ? null : editor;
-        SetChatOverlay(page?.UsesChatOverlay(Root.ActualWidth) == true);
         Title = page is null ? "VoxClip" : $"{page.ViewModel.Title} — VoxClip";
         if (!ReferenceEquals(AppTitleBar.Content, page?.Tabs)) AppTitleBar.Content = page?.Tabs;
         page?.UpdateShellChrome();

@@ -157,7 +157,7 @@ extension EditorModel {
 
     /// A newly opened video (the transcription starts on its own): Claude mode may run on it.
     func armClaudeMode() {
-        guard claudeMode.phase == .idle, !document.isVersion else { return }
+        guard claudeMode.phase == .idle, capabilities.writable else { return }
         claudeMode.armed = true
         claudeMode.approvedThinTranscript = nil
         claudeMode.clock = document.importClock ?? ClaudeModeClock()

@@ -1671,7 +1671,8 @@ public sealed class RewritePanelTests
         Assert.Contains("ReturnFocusOnClose = session.ApplyLocalChanges()", footer);
         Assert.Contains("\"Rewrite\" => director.FocusTarget ?? selector", column);
         Assert.Contains("FocusManager.FindFirstFocusableElement(this)", AppSource("Controls", "DirectorPanel.cs"));
-        Assert.Contains("EditorFocusRegion.Captions: if (rightContent", page);
+        Assert.Contains("case EditorFocusRegion.Stage:", page);
+        Assert.Contains("rightContent?.FocusTarget", page);
         Assert.Contains("panel.ReturnFocusOnClose", page);
         Assert.Contains("FocusTranscript()", page);
 #if DEBUG

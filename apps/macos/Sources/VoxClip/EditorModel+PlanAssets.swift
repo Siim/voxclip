@@ -77,8 +77,8 @@ extension EditorModel {
                          ? "Checking for a fal.ai key…" : "Add a fal.ai key in Settings to generate an illustration.")
     }
 
-    func runAskAsset(_ rowID: String) {
-        guard !isLeaving, let run = askClaude.run, askClaude.assetWorking == nil,
+    func runAskAsset(_ rowID: String, client: ClipPlanAssets = EditorModel.clipPlanAssets) {
+        guard !isLeaving, !projectSwitchLocked, let run = askClaude.run, askClaude.assetWorking == nil,
               let row = run.rows.first(where: { $0.id == rowID }), case .asset = row.status, case .asset(let asset) = row.operation.action,
               case .asset(_, nil) = askAssetStatus(asset) else { return }
         let snapshot = project
@@ -86,7 +86,7 @@ extension EditorModel {
         Task { [weak self] in
             guard let self else { return }
             defer { askClaude.assetWorking = nil }
-            let result = try? await collectPlanAsset(asset, client: Self.clipPlanAssets) { _ in !isLeaving && project == snapshot && askClaude.run === run }
+            let result = try? await collectPlanAsset(asset, client: client) { _ in !isLeaving && project == snapshot && askClaude.run === run }
             guard askClaude.run === run, let index = run.rows.firstIndex(where: { $0.id == rowID }) else { return }
             guard let effect = result else {
                 run.rows[index].detail = asset.kind == .sound ? "No licensed sound fit this beat." : "No illustration was returned."

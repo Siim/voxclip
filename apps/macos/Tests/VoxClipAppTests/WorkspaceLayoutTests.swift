@@ -8,6 +8,19 @@ import Testing
 /// that keeps its saves in memory.
 @Suite("v2 shell layout", .offlineFixtures)
 @MainActor struct WorkspaceLayoutTests {
+    @Test func projectsKeepsNavigationAt960AndDocksAt1280And1440() {
+        let shell = WorkspaceShell(app: AppModel(settingsStore: InMemoryTestSettings()))
+        shell.layout.prefersChatWidth = { true }
+        for width in [960.0, 1280, 1440] {
+            shell.windowWidth = width
+            let projectsWidth = shell.layout.projectsNavigationWidth
+            #expect(projectsWidth == (width == 960 ? 56 : shell.layout.explorerWidth))
+            #expect(shell.layout.usesCompactPanelMenu == (width == 960))
+            #expect(shell.layout.rightVisible)
+            #expect(width - projectsWidth - shell.layout.rightWidth >= WorkspaceLayout.chatMinimum)
+        }
+    }
+
     @Test func chatKeepsTheRightColumnAtNarrowWidths() {
         let shell = WorkspaceShell(app: AppModel(settingsStore: InMemoryTestSettings()))
         shell.layout.prefersChatWidth = { true }
@@ -142,18 +155,27 @@ import Testing
         #expect(!shell.layout.rightVisible && shell.layout.timelineVisible)
     }
 
-    /// impl-plan §3.2: Explorer, tab and clip-bar rows, transcript, viewer, panel, timeline,
-    /// status bar; a hidden pane is no stop, an overlay is one.
+    #if DEBUG
+    @Test func compactProjectsRailRemainsAnF6Stop() {
+        let shell = WorkspaceShell(app: AppModel(settingsStore: RegressionSettingsStore()))
+        shell.layout.prefersChatWidth = { true }
+        shell.windowWidth = 960
+        #expect(shell.layout.projectsRailThickness > 0)
+        #expect(shell.paneOrder.contains(.sidebar))
+        #expect(shell.paneOrder.contains(.clipStrip))
+    }
+    #endif
+
     @Test func aHiddenPaneIsNoF6Stop() {
-        #expect(EditorPane.order(explorerVisible: true, viewerVisible: true, timelineVisible: true) == [.sidebar, .tabs, .transcript, .viewer, .panel, .timeline, .status])
-        #expect(EditorPane.order(explorerVisible: true, viewerVisible: false, timelineVisible: true) == [.sidebar, .tabs, .transcript, .timeline, .status])
-        #expect(EditorPane.order(explorerVisible: true, viewerVisible: true, timelineVisible: false) == [.sidebar, .tabs, .transcript, .viewer, .panel, .status])
-        #expect(EditorPane.order(explorerVisible: false, viewerVisible: true, timelineVisible: true) == [.tabs, .transcript, .viewer, .panel, .timeline, .status])
+        #expect(EditorPane.order(explorerVisible: true, viewerVisible: true, timelineVisible: true) == [.sidebar, .tabs, .chat, .viewer, .panel, .transcript, .clipStrip, .timeline, .status])
+        #expect(EditorPane.order(explorerVisible: true, viewerVisible: false, timelineVisible: true) == [.sidebar, .tabs, .chat, .transcript, .clipStrip, .timeline, .status])
+        #expect(EditorPane.order(explorerVisible: true, viewerVisible: true, timelineVisible: false) == [.sidebar, .tabs, .chat, .viewer, .panel, .transcript, .clipStrip, .status])
+        #expect(EditorPane.order(explorerVisible: false, viewerVisible: true, timelineVisible: true) == [.tabs, .chat, .viewer, .panel, .transcript, .clipStrip, .timeline, .status])
         let shell = WorkspaceShell(app: AppModel())
         shell.windowWidth = 900
-        #expect(shell.paneOrder == [.tabs, .transcript, .timeline, .status])
+        #expect(shell.paneOrder == [.tabs, .chat, .clipStrip, .timeline, .status])
         shell.toggleSidebar(); shell.toggleViewer()
-        #expect(shell.paneOrder == [.sidebar, .tabs, .transcript, .viewer, .panel, .timeline, .status])
+        #expect(shell.paneOrder == [.sidebar, .tabs, .chat, .viewer, .panel, .clipStrip, .timeline, .status])
     }
 
     /// impl-plan §3.5: below 1,128 the Explorer collapses first, below 904 the right column;
@@ -243,30 +265,45 @@ import Testing
         #expect(layout.timelineHeight == 260)
     }
 
-    /// notes.md §1 at 1280 × 800, and the same rules at the other sizes of impl-plan §3.5.
-    @Test func theRegionRulesMatchTheNotesAt1280AndFollowTheNarrowRule() {
+    @Test func nativeAuditReferencesMatchChatCentreAndItsCollapseOrder() {
         let at1280 = Dictionary(uniqueKeysWithValues: ShellRegion.allCases.map { ($0, $0.reference) })
         #expect(at1280[.explorer] == CGRect(x: 0, y: 0, width: 224, height: 776))
-        #expect(at1280[.tabBar] == CGRect(x: 224, y: 0, width: 652, height: 38))
-        #expect(at1280[.transcript] == CGRect(x: 224, y: 72, width: 652, height: 394))
-        #expect(at1280[.rightTitle] == CGRect(x: 876, y: 0, width: 404, height: 38))
-        #expect(at1280[.viewer] == CGRect(x: 876, y: 38, width: 404, height: 227))
-        #expect(at1280[.panelHeader] == CGRect(x: 876, y: 265, width: 404, height: 30))
-        #expect(at1280[.panelBody] == CGRect(x: 876, y: 295, width: 404, height: 171))
+        #expect(at1280[.tabBar] == CGRect(x: 224, y: 0, width: 676, height: 38))
+        #expect(at1280[.rightTitle] == CGRect(x: 900, y: 0, width: 380, height: 38))
+        #expect(at1280[.viewer] == CGRect(x: 900, y: 38, width: 380, height: 198))
+        #expect(at1280[.panelHeader] == CGRect(x: 900, y: 236, width: 380, height: 30))
+        #expect(at1280[.panelBody] == CGRect(x: 900, y: 266, width: 380, height: 160))
+        #expect(at1280[.transcript] == at1280[.panelBody])
+        #expect(at1280[.chat] == CGRect(x: 224, y: 72, width: 676, height: 354))
+        #expect(at1280[.clipStrip] == CGRect(x: 224, y: 426, width: 1056, height: 40))
+        #expect(ShellRegion.projectsRail.reference(in: CGSize(width: 1280, height: 800)) == nil)
         #expect(at1280[.timeline] == CGRect(x: 224, y: 466, width: 1056, height: 310))
         #expect(at1280[.statusBar] == CGRect(x: 0, y: 776, width: 1280, height: 24))
-        #expect(ShellRegion.rightTitle.reference(in: CGSize(width: 1440, height: 900)) == CGRect(x: 996, y: 0, width: 444, height: 38))
-        #expect(ShellRegion.tabBar.reference(in: CGSize(width: 1128, height: 800)) == CGRect(x: 224, y: 0, width: 604, height: 38))
-        #expect(ShellRegion.explorer.reference(in: CGSize(width: 960, height: 600)) == nil)
-        // At the window minimum the box gives way so the panel body keeps 160 (PanelHost.bodyMinimum).
-        #expect(ShellRegion.viewer.reference(in: CGSize(width: 960, height: 600)) == CGRect(x: 636, y: 38, width: 324, height: 118))
-        #expect(ShellRegion.panelHeader.reference(in: CGSize(width: 960, height: 600)) == CGRect(x: 636, y: 156, width: 324, height: 30))
-        #expect(ShellRegion.panelBody.reference(in: CGSize(width: 960, height: 600)) == CGRect(x: 636, y: 186, width: 324, height: 160))
-        #expect(ShellRegion.viewer.reference(in: CGSize(width: 1280, height: 700)) == CGRect(x: 876, y: 38, width: 404, height: 178))
-        #expect(ShellRegion.viewer.reference(in: CGSize(width: 1440, height: 900)) == CGRect(x: 996, y: 38, width: 444, height: 250))
-        #expect(ShellRegion.viewer.reference(in: CGSize(width: 800, height: 600)) == nil)
-        #expect(ShellRegion.rightTitle.reference(in: CGSize(width: 800, height: 600)) == nil)
-        #expect(ShellRegion.transcript.reference(in: CGSize(width: 800, height: 600)) == CGRect(x: 0, y: 72, width: 800, height: 274))
-        #expect(ShellRegion.timeline.reference(in: CGSize(width: 800, height: 600)) == CGRect(x: 0, y: 346, width: 800, height: 230))
+
+        let wide = CGSize(width: 1440, height: 900)
+        #expect(ShellRegion.rightTitle.reference(in: wide) == CGRect(x: 1060, y: 0, width: 380, height: 38))
+        #expect(ShellRegion.viewer.reference(in: wide) == CGRect(x: 1060, y: 38, width: 380, height: 214))
+        #expect(ShellRegion.chat.reference(in: wide) == CGRect(x: 224, y: 72, width: 836, height: 418))
+        #expect(ShellRegion.transcript.reference(in: wide) == CGRect(x: 1060, y: 282, width: 380, height: 208))
+        #expect(ShellRegion.clipStrip.reference(in: wide) == CGRect(x: 224, y: 490, width: 1216, height: 40))
+        #expect(ShellRegion.viewer.reference(in: CGSize(width: 1280, height: 700)) == CGRect(x: 900, y: 38, width: 380, height: 138))
+        #expect(ShellRegion.tabBar.reference(in: CGSize(width: 1128, height: 800)) == CGRect(x: 56, y: 0, width: 712, height: 38))
+
+        let narrow = CGSize(width: 960, height: 600)
+        #expect(ShellRegion.explorer.reference(in: narrow) == nil)
+        #expect(ShellRegion.projectsRail.reference(in: narrow) == CGRect(x: 0, y: 0, width: 56, height: 576))
+        #expect(ShellRegion.chat.reference(in: narrow) == CGRect(x: 56, y: 72, width: 544, height: 234))
+        #expect(ShellRegion.viewer.reference(in: narrow) == CGRect(x: 600, y: 38, width: 360, height: 78))
+        #expect(ShellRegion.panelHeader.reference(in: narrow) == CGRect(x: 600, y: 116, width: 360, height: 30))
+        #expect(ShellRegion.transcript.reference(in: narrow) == CGRect(x: 600, y: 146, width: 360, height: 160))
+        #expect(ShellRegion.panelBody.reference(in: narrow) == ShellRegion.transcript.reference(in: narrow))
+        #expect(ShellRegion.clipStrip.reference(in: narrow) == CGRect(x: 56, y: 306, width: 904, height: 40))
+
+        let splitView = CGSize(width: 800, height: 600)
+        #expect(ShellRegion.viewer.reference(in: splitView) == nil)
+        #expect(ShellRegion.rightTitle.reference(in: splitView) == nil)
+        #expect(ShellRegion.transcript.reference(in: splitView) == nil)
+        #expect(ShellRegion.chat.reference(in: splitView) == CGRect(x: 56, y: 72, width: 744, height: 234))
+        #expect(ShellRegion.timeline.reference(in: splitView) == CGRect(x: 56, y: 346, width: 744, height: 230))
     }
 }

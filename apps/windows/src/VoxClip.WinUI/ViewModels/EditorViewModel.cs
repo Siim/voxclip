@@ -190,6 +190,30 @@ public sealed partial class EditorViewModel : ObservableObject
             .Concat(otherDocuments ?? []).SelectMany(VoiceLabAssetRetention.References).ToHashSet(StringComparer.Ordinal);
     internal CaptionDragSession CaptionDrag { get; } = new();
     internal ProjectLlmRuns LlmRuns { get; } = new();
+    private int projectWorkHolds;
+    internal bool HasProjectWorkInFlight => projectWorkHolds > 0;
+    internal Func<Task>? SaveProjectWork { get; set; }
+    internal Task SaveProjectWorkAsync() => SaveProjectWork?.Invoke() ?? Task.CompletedTask;
+
+    internal IDisposable? TryHoldProjectWork()
+    {
+        if (IsLeaving || IsReadOnly) return null;
+        projectWorkHolds++;
+        return new ProjectWorkHold(this);
+    }
+
+    private sealed class ProjectWorkHold(EditorViewModel editor) : IDisposable
+    {
+        private EditorViewModel? owner = editor;
+
+        public void Dispose()
+        {
+            if (owner is not { } current) return;
+            owner = null;
+            current.projectWorkHolds--;
+        }
+    }
+
     public bool IsLeaving => isLeaving;
     internal void BeginLeaving()
     {

@@ -257,7 +257,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
 
     internal async Task<bool> PurchaseOfferAsync(AgentOffer offer, decimal approved,
         Func<CancellationToken, Action<decimal>, Task<AgentOffers.Receipt?>> purchase, CancellationToken ct,
-        bool useRewriteBatchPrice = false, Action<string>? reportCapRefusal = null)
+        bool useRewriteBatchPrice = false, Action<string>? reportCapRefusal = null, Action? onRecorded = null)
     {
         var snapshot = project();
         var continuingRewrite = useRewriteBatchPrice && offer.Kind is (AgentOfferKind.Revoice or AgentOfferKind.LipSync);
@@ -301,6 +301,7 @@ internal sealed partial class AgentChatViewModel : ObservableObject
                     {
                         var next = AgentOffers.RecordPurchase(live, current, receipt, DateTimeOffset.UtcNow, continuingRewrite);
                         recorded = !ReferenceEquals(live, next) && replaceProject(next, "Chat purchase");
+                        if (recorded) onRecorded?.Invoke();
                     }
                 }
             }

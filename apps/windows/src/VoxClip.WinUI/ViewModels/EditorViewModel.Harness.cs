@@ -117,8 +117,12 @@ public sealed partial class EditorViewModel
     {
         bool Current() => !ct.IsCancellationRequested && ReferenceEquals(snapshot, project) && HarnessKeepBlocked is null;
         if (!Current() || AskClaudeServices?.Assets is not { } service) return false;
+        using var hold = TryHoldProjectWork();
+        if (hold is null) return false;
         var effect = await service.CollectAsync(asset, snapshot.Id, quoted => quoted == price && Current(), ct);
-        return effect is { } value && Current() && ReplaceProject(ClipEffects.Adding([value], project), "Place timeline asset");
+        if (effect is not { } value || !Current() || !ReplaceProject(ClipEffects.Adding([value], project), "Place timeline asset")) return false;
+        await SaveProjectWorkAsync();
+        return true;
     }
 
     internal void DismissHarnessProposal(HarnessProposal proposal, string projectPath, int index = 0)

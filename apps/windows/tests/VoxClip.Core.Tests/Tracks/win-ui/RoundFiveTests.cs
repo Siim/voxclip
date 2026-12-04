@@ -10,26 +10,18 @@ namespace VoxClip.Ui.Tests;
 public sealed class RoundFiveTests(ITestOutputHelper output)
 {
     [Fact]
-    public void SidebarBadgesUseSixteenPixelGeometryAndKeepTheirPageRing()
+    public void ClipStripShowsClipMetadataAndKeepsTheTimelineRing()
     {
         var app = Path.Combine(Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!, "apps/windows/src/VoxClip.WinUI");
         System.Xml.Linq.XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var tokens = System.Xml.Linq.XDocument.Load(Path.Combine(app, "Themes/Workspace.xaml"));
-        double Token(string key) => double.Parse(tokens.Descendants().Single(element => (string?)element.Attribute(xaml + "Key") == key).Value, System.Globalization.CultureInfo.InvariantCulture);
-        var badges = System.Xml.Linq.XDocument.Load(Path.Combine(app, "MainWindow.xaml")).Descendants().Where(element => element.Name.LocalName == "Border" &&
-            element.Descendants().Any(child => ((string?)child.Attribute("Text"))?.StartsWith("{x:Bind Number,", StringComparison.Ordinal) == true) && element.Attribute("CornerRadius")?.Value == "4" && element.Attribute("Height")?.Value == "16").ToArray();
-        Assert.Equal(3, badges.Length);
-        foreach (var badge in badges)
-        {
-            Assert.Equal("16", (string?)badge.Attribute("Width"));
-            Assert.Equal("16", (string?)badge.Attribute("Height"));
-            Assert.Equal("4", (string?)badge.Attribute("CornerRadius"));
-            Assert.Equal("1,-4,0,0", (string?)badge.Attribute("Margin"));
-            var left = double.Parse(badge.Attribute("Margin")!.Value.Split(',')[0], System.Globalization.CultureInfo.InvariantCulture);
-            Assert.Equal(-4, left - (Token("VcLayoutRowThumbColumnWidth") - Token("VcLayoutClipThumbWidth")));
-            Assert.Equal("1", (string?)badge.Attribute("BorderThickness"));
-            Assert.Equal("{ThemeResource VcBgSurfaceBrush}", (string?)badge.Attribute("BorderBrush"));
-        }
+        var window = System.Xml.Linq.XDocument.Load(Path.Combine(app, "MainWindow.xaml"));
+        var tile = Assert.Single(window.Descendants(), element => (string?)element.Attribute(xaml + "Key") == "ClipStripTile");
+        var thumbnail = Assert.Single(tile.Descendants(), element => element.Name.LocalName == "MediaThumbnail");
+        Assert.Equal("{x:Bind Media, Mode=OneWay}", (string?)thumbnail.Attribute("Media"));
+        var labels = tile.Descendants().Select(element => (string?)element.Attribute("Text"));
+        Assert.Contains("{x:Bind Number, Mode=OneWay}", labels);
+        Assert.Contains("{x:Bind MetaTime, Mode=OneWay}", labels);
+        Assert.Contains("{x:Bind StripStatus, Mode=OneWay}", labels);
         Assert.Contains("new Grid { Width = 18, Height = 18, Visibility = Visibility.Collapsed }", File.ReadAllText(Path.Combine(app, "Controls/TimelineView.cs")));
     }
     [Theory]

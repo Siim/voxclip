@@ -12,6 +12,8 @@ public sealed partial class EditorViewModel
 
     internal event Action<RewriteSession>? RewriteRestoredByUndo;
     internal bool HasOpenRewrite => openRewrites.Any(session => session.IsOpen);
+    internal bool HasPaidRewriteTakes => openRewrites.Any(session => session.IsOpen && session.HoldsPaidWork);
+    internal bool HasRewriteWorkInFlight => openRewrites.Any(session => session.IsOpen && session.HasWorkInFlight);
     private readonly Dictionary<string, RewriteSession.Finish> deferredWholeClipFinishes = [];
 
     internal bool HasDifferentWholeClipFinish(string key, RewriteSession.Finish finish) =>

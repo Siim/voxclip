@@ -23,7 +23,7 @@ struct PopUpInventoryTests {
         "ContextDemoPanel.swift": (1, "Code-project folder selection uses the system folder picker; setup and editing stay inline"),
         "ContextDemoBrowserSession.swift": (1, "The explicitly approved webpage capture needs its own exact window/process target; review and editing stay in the Context demo job"),
         "EditorShell.swift": (1, "Pre-existing Find Clips chooser at the clip bar; impl-plan item 17, outside this motion-editor replacement"),
-        "ExplorerView.swift": (1, "Pre-existing Find Clips chooser at Suggested; same chooser as the clip-bar entry, impl-plan item 17"),
+        "ExplorerView.swift": (3, "Clip strip Outline and clip actions (ADR-R56); pre-existing Find Clips chooser at Suggested (impl-plan item 17)"),
         "ClipBar.swift": (1, "Pre-existing compact Ask field below 440 pt; impl-plan section 3.5, outside this motion-editor replacement"),
     ]
     static let patterns = [".sheet(", ".alert(", ".confirmationDialog(", "NSAlert(", "beginSheetModal", "runModal(",

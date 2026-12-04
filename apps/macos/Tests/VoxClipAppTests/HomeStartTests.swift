@@ -39,6 +39,15 @@ import Testing
         #expect(choices == [[false, true], [true, false]])
     }
 
+    @Test func projectsSidebarDropFindsTheFirstSupportedVideo() {
+        let project = URL(fileURLWithPath: "/synthetic.voxclip")
+        let video = URL(fileURLWithPath: "/synthetic.MOV")
+        var opened: [URL] = []
+        #expect(!ExplorerView.acceptProjectVideoDrop([project]) { opened.append($0) })
+        #expect(ExplorerView.acceptProjectVideoDrop([project, video]) { opened.append($0) })
+        #expect(opened == [video])
+    }
+
     @Test func dropForwardsTheFirstURLToTheExistingFileRouter() {
         let movie = URL(fileURLWithPath: "/take.mov")
         let folder = URL(fileURLWithPath: "/card", isDirectory: true)

@@ -149,6 +149,7 @@ import VoxClipCore
     }
 
     var disabledReason: String? {
+        if editor.projectSwitchLocked { return "Wait for the project switch to finish." }
         if status.isApprovalRequired { return "Approve this key for the thread to send." }
         guard editor.capabilities.writable else {
             return "This project opened read-only, so the chat can't change it. Save a copy to edit."

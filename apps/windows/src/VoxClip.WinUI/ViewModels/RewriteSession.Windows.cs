@@ -345,13 +345,15 @@ internal sealed partial class RewriteSession
         Func<CancellationToken, Task<VoiceLabMonthlyCap?>> readCap)
     {
         if (!CanGenerateAll || PreparedBatch is not { } run) return;
+        using var hold = Editor.TryHoldProjectWork();
+        if (hold is null) return;
         if (chatOffer is not { } review)
         {
             await GenerateApprovedWindowsAsync(run, confirm, readCap);
             return;
         }
         if (run.Estimate.Usd is not { } amount) return;
-        await review.Chat.PurchaseOfferAsync(review.Offer, amount, async (_, charge) =>
+        var settled = await review.Chat.PurchaseOfferAsync(review.Offer, amount, async (_, charge) =>
         {
             if (reviewProblem == AgentChatViewModel.PurchaseCapRefusalCopy) reviewProblem = "";
             chatVoiceAsset = null;
@@ -364,6 +366,7 @@ internal sealed partial class RewriteSession
             reviewProblem = message;
             Changed?.Invoke(this, EventArgs.Empty);
         });
+        if (settled) await Editor.SaveProjectWorkAsync();
     }
 
     private async Task GenerateApprovedWindowsAsync(VoiceLabTakeRunParts run, Func<object, string, Func<bool>, CancellationToken, Task<bool>> confirm,

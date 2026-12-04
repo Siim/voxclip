@@ -139,6 +139,7 @@ internal readonly record struct TimelineTrackGeometry
     internal double EffectsHeight => LaneHeight(TimelineLane.FX);
     internal double MusicHeight => LaneHeight(TimelineLane.M1);
     internal double Height { get; }
+    internal double MinimumViewportHeight { get; }
     internal TimelineTrackGeometry(int size, IReadOnlyDictionary<TimelineLane, int>? rows, IReadOnlySet<TimelineLane>? occupied = null)
     {
         size = Math.Clamp(size, 0, 2);
@@ -155,6 +156,7 @@ internal readonly record struct TimelineTrackGeometry
                 TimelineLane.S1 or TimelineLane.M1 => size switch { 0 => 22, 2 => 44, _ => 30 },
                 _ => size switch { 0 => 20, 2 => 28, _ => 24 }
             };
+            if (lane == TimelineLane.CC) MinimumViewportHeight = top + row;
             if (occupied is not null && !occupied.Contains(lane)) row = 10;
             var height = row * count;
             lanes[(int)lane] = (top, height, row);

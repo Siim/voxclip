@@ -61,6 +61,8 @@ public sealed partial class AgentChatView
         if (AgentsScroll.Visibility == Visibility.Visible) RenderAgentOptions();
     }
 
+    internal Control WorkspaceFocusTarget => Composer.IsEnabled ? Composer : KeyApproval.Visibility == Visibility.Visible ? DeclineKey : ChatSteps;
+
     internal void FocusComposer() => DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
     {
         if (!Composer.Focus(FocusState.Programmatic) &&

@@ -24,6 +24,7 @@ enum SidebarItem: Hashable {
     var explorerVisible = true
     var rightVisible = true
     var timelineVisible = true
+    var chatVisible = true
     /// The timeline panel's Maximize (impl-plan V9): it takes the work area down to the
     /// columns' minimum, until Maximize again or a drag of its edge. Per window, not kept.
     var timelineMaximized = false
@@ -47,6 +48,8 @@ enum SidebarItem: Hashable {
     static let explorerRange = Double(VCTokens.sizeSidebarMin)...Double(VCTokens.sizeSidebarMax)
     static let rightRange = Double(VCTokens.sizeRightColumnMin)...Double(VCTokens.sizeRightColumnMax)
     static let chatWideBreakpoint = 1200.0
+    static let chatMinimum = 420.0
+    static let projectsRailWidth = 56.0
     static let timelineDefault = 346.0
     static let timelineCompactDefault = 300.0
     static let timelineRange = Double(ShellMetrics.timelineMinimum)...640.0
@@ -74,7 +77,10 @@ enum SidebarItem: Hashable {
     }
     /// The Explorer pane's width: where the user last dragged its divider, else 224.
     var explorerWidth: Double { app.number(Self.explorerWidthKey, fallback: Double(VCTokens.sizeSidebarIdeal)).clamped(to: Self.explorerRange) }
-    private var narrowChatWidth: Double? { windowWidth < Self.chatWideBreakpoint && prefersChatWidth() ? 360 : nil }
+    var usesCompactPanelMenu: Bool { windowWidth < Self.chatWideBreakpoint && prefersChatWidth() }
+    var projectsRailThickness: Double { !explorerVisible && usesCompactPanelMenu ? Self.projectsRailWidth : 0 }
+    var projectsNavigationWidth: Double { explorerVisible ? explorerWidth : projectsRailThickness }
+    private var narrowChatWidth: Double? { usesCompactPanelMenu ? 360 : nil }
     var rightMinimumWidth: Double { narrowChatWidth ?? Self.rightRange.lowerBound }
 
     /// The right column's width: where the user last dragged its divider, else its starting
@@ -122,7 +128,12 @@ enum SidebarItem: Hashable {
     let cardImport: CardImport
     private(set) var document: VoxClipDocument?
     private(set) var editor: EditorModel?
-    var selection: SidebarItem = .home { didSet { if selection != oldValue { followSelection() } } }
+    var selection: SidebarItem = .home {
+        didSet {
+            if selection.showsHome != oldValue.showsHome { fitColumns() }
+            if selection != oldValue { followSelection() }
+        }
+    }
     /// The shell's regions and sizes (impl-plan V1a).
     let layout: WorkspaceLayout
     /// The editor's tabs in this window (impl-plan V3a), Full Take only until the open
@@ -133,7 +144,7 @@ enum SidebarItem: Hashable {
     var panelChoice: PanelJobChoice?
     /// The job the Export job was opened from, where its Done goes back to (VX); with
     /// `panelChoice`, the right panel's whole host state.
-    var exportReturnJob = PanelJob.chat
+    var exportReturnJob = PanelJob.transcript
     /// Below `explorerCollapseWidth` (1,128) the Explorer shows over the editor on request
     /// (impl-plan §3.5): the Explorer toggle, View > Show Sidebar and Find Clips. Escape or
     /// a click on a row hides it again.
@@ -181,7 +192,7 @@ enum SidebarItem: Hashable {
     /// Below this window width the Explorer collapses to its overlay: the Explorer's width
     /// beside both minimums, 1,128 with a 224 Explorer.
     var explorerCollapseWidth: Double { layout.prefersChatWidth() ? WorkspaceLayout.chatWideBreakpoint : layout.explorerWidth + Self.rightCollapseWidth }
-    var rightColumnCollapseWidth: Double { layout.prefersChatWidth() ? 0 : Self.rightCollapseWidth }
+    var rightColumnCollapseWidth: Double { Self.rightCollapseWidth }
     var compactChat: Bool { layout.rightVisible && layout.prefersChatWidth() && windowWidth < 1040 }
     /// The widest the Explorer's divider can be dragged in this window: the room left beside
     /// the editor's and the right column's minimums (296 at 1200), within 220–320. So a drag
@@ -197,6 +208,7 @@ enum SidebarItem: Hashable {
     @ObservationIgnored private(set) var started: Task<Void, Never>?
     @ObservationIgnored private var closeReply: CloseReply?
     @ObservationIgnored private var leaving = false
+    @ObservationIgnored private var openingProject = false
     private(set) var pendingRecovery: VoxClipDocument?
     @ObservationIgnored private var additionalRecoveries: [VoxClipDocument] = []
     @ObservationIgnored private var retryingRecovery = false
@@ -212,8 +224,7 @@ enum SidebarItem: Hashable {
         self.cardImport = cardImport
         layout = WorkspaceLayout(app: app)
         layout.prefersChatWidth = { [weak self] in
-            guard let self, let editor else { return false }
-            return panelJob(for: editor) == .chat
+            self?.editor != nil && self?.showsHome == false
         }
         tabs.hasWork = { [weak self] tab in
             guard let self else { return false }
@@ -385,8 +396,9 @@ enum SidebarItem: Hashable {
         }
         // The import replaces the open project when it finishes (checklist step 3.1).
         guard !isImporting else { notice = Self.busyCopy; return false }
+        guard canBeginProjectSwitch() else { return false }
         do {
-            let (opened, alreadyOpen) = try await NSDocumentController.shared.openDocument(withContentsOf: url, display: false)
+            let (opened, alreadyOpen) = try await openDocumentForSwitch(at: url)
             guard let next = opened as? VoxClipDocument else { return false }
             let refused: @MainActor () -> Void = { if !alreadyOpen { next.close() } }
             if await replaceProject(with: next, attached: { [weak self] in self?.app.noteRecent(url) }, refused: refused) {
@@ -398,6 +410,15 @@ enum SidebarItem: Hashable {
             notice = await app.safeError(error, context: .projectOpen)
             return false
         }
+    }
+
+    private func openDocumentForSwitch(at url: URL) async throws -> (NSDocument, Bool) {
+        let outgoing = editor
+        endRename()
+        openingProject = true
+        outgoing?.projectSwitchLocked = true
+        defer { outgoing?.projectSwitchLocked = false; openingProject = false }
+        return try await NSDocumentController.shared.openDocument(withContentsOf: url, display: false)
     }
 
     /// A Recent row (design §3.4 and §7): opens the project, or Locate… when its video is
@@ -429,6 +450,11 @@ enum SidebarItem: Hashable {
                                            refused: (@MainActor () -> Void)? = nil) async -> Bool {
         if next === document { selection = .fullTake; return true }
         guard !next.isVersion, canOpenCardProject(at: next.fileURL) else { return false }
+        guard canBeginProjectSwitch() else { return false }
+        let outgoing = editor
+        endRename()
+        outgoing?.projectSwitchLocked = true
+        defer { outgoing?.projectSwitchLocked = false }
         guard await cardImport.snapshotIsCurrent(next) else {
             notice = "The project changed before it opened. Open it again to load the saved version."
             return false
@@ -447,6 +473,7 @@ enum SidebarItem: Hashable {
     /// Close Project (⌘W): the same boundary, leaving the shell on Home.
     @discardableResult func closeProject() async -> Bool {
         guard document != nil else { return true }
+        guard editor?.projectSwitchLocked != true else { notice = Self.busyCopy; return false }
         guard await leave(waiting: PaidWorkWaiting(document: nil, refused: {}) { [weak self] in _ = await self?.closeProject() }) else { return false }
         selection = .home
         return true
@@ -479,6 +506,73 @@ enum SidebarItem: Hashable {
 
     static let busyCopy = "Finish the current task first."
 
+    private enum ProjectLeaveBlocker {
+        case chat, approval, makeIt, illustration, music, voice, voiceSave, matchingVoice, rewrite, export
+
+        var message: String {
+            switch self {
+            case .chat: "Wait for Chat to finish or stop it before leaving this project."
+            case .approval: "Answer or decline the key approval in Chat before leaving this project."
+            case .makeIt: "Wait for Make It to finish saving its results, or stop it after the current step."
+            case .illustration: "Wait for the illustration to finish saving its result."
+            case .matchingVoice: "Wait for the matching voice to finish saving before leaving this project."
+            case .rewrite: "Wait for Rewrite to finish saving its results, or stop it in Rewrite."
+            case .export: "Wait for the export to finish saving, or cancel it before leaving this project."
+            case .music: "Wait for the music to finish saving before leaving this project."
+            case .voice: "Wait for the voice request to finish saving, or stop it and let it settle."
+            case .voiceSave: "Save the paid audio in the Change Voice panel before leaving this project."
+            }
+        }
+    }
+
+    private var projectLeaveBlocker: ProjectLeaveBlocker? {
+        guard let editor else { return nil }
+        if editor.agentChat.isRunning { return .chat }
+        if case .approvalRequired = editor.agentChat.status { return .approval }
+        if editor.claudeMode.running || editor.makeIt.active != nil || !editor.makeIt.queue.isEmpty { return .makeIt }
+        if editor.askClaude.assetWorking != nil { return .illustration }
+        if editor.pendingVideoVoiceMatches > 0 { return .matchingVoice }
+        if editor.openRewrite?.workInProgress == true { return .rewrite }
+        if editor.exporting { return .export }
+        if editor.musicPanel.isUsing { return .music }
+        if let voice = editor.voiceChange {
+            if voice.busy { return .voice }
+            if !voice.canClose { return .voiceSave }
+        }
+        return nil
+    }
+
+    private func canBeginProjectSwitch() -> Bool {
+        if openingProject || leaving || editor?.projectSwitchLocked == true { notice = Self.busyCopy; return false }
+        if let blocker = projectLeaveBlocker { notice = blocker.message; return false }
+        return true
+    }
+
+    var leaveNoticeAction: String? {
+        guard let blocker = projectLeaveBlocker, notice == blocker.message else { return nil }
+        switch blocker {
+        case .chat: return "Stop Chat"
+        case .approval: return "Decline Approval"
+        case .makeIt: return "Stop Make It"
+        case .voice: return "Stop Voice Request"
+        case .illustration, .music, .voiceSave, .matchingVoice, .rewrite, .export: return nil
+        }
+    }
+
+    func stopWorkFromLeaveNotice() {
+        guard let editor, let blocker = projectLeaveBlocker, notice == blocker.message else { return }
+        switch blocker {
+        case .chat: editor.agentChat.stop()
+        case .approval:
+            if case .approvalRequired(let approval) = editor.agentChat.status {
+                Task { await editor.agentChat.respond(approval, allow: false) }
+            }
+        case .makeIt: editor.stopMakeIt()
+        case .voice: editor.voiceChange?.cancel()
+        case .illustration, .music, .voiceSave, .matchingVoice, .rewrite, .export: break
+        }
+    }
+
     /// The right column's width for this window: dragged, else its starting width.
     var rightWidth: Double { layout.rightWidth }
     /// Shows a hidden sidebar for its Find Clips callout and progress (design §6.2). Below
@@ -500,13 +594,15 @@ enum SidebarItem: Hashable {
     var sidebarShown: Bool { layout.explorerVisible || sidebarOverlay }
     /// The right column shows, in its column or over the editor.
     var viewerShown: Bool { layout.rightVisible || rightOverlay }
-    func showsViewerPane(for job: PanelJob) -> Bool { job != .chat || !chatViewerHidden }
+    func showsViewerPane(for job: PanelJob) -> Bool { job != .transcript || !chatViewerHidden }
     var viewerPaneShown: Bool { viewerShown && (editor.map { showsViewerPane(for: panelJob(for: $0)) } ?? true) }
     var canHideTimeline: Bool { layout.rightVisible && viewerPaneShown }
     /// This window's F6 stops (impl-plan §3.2): a hidden Explorer, right column or timeline is none.
     var paneOrder: [EditorPane] {
-        EditorPane.order(explorerVisible: sidebarShown, viewerVisible: viewerShown, timelineVisible: layout.timelineVisible)
+        EditorPane.order(explorerVisible: sidebarShown || layout.projectsRailThickness > 0, viewerVisible: viewerShown, timelineVisible: layout.timelineVisible)
             .filter { $0 != .viewer || viewerPaneShown }
+            .filter { $0 != .chat || layout.chatVisible }
+            .filter { $0 != .transcript || viewerShown && editor.map { panelJob(for: $0) == .transcript } == true }
     }
     /// A row the user chose in the sidebar list. A click on a row also hides the overlay
     /// sidebar (design §3.7); the arrow keys leave it open.
@@ -519,7 +615,7 @@ enum SidebarItem: Hashable {
         if byClick { sidebarOverlay = false }
     }
     func toggleViewerPane() {
-        if let editor, panelJob(for: editor) == .chat {
+        if let editor, panelJob(for: editor) == .transcript {
             if viewerShown {
                 chatViewerHidden.toggle()
                 if chatViewerHidden { layout.timelineVisible = true }
@@ -602,7 +698,8 @@ enum SidebarItem: Hashable {
         // would replace it when it finishes (checklist step 3.1).
         if isImporting, !fromImport { notice = Self.busyCopy; return false }
         guard let document, let editor else { return true }
-        if leaving || editor.exporting || editor.finding || editor.progress != nil { notice = Self.busyCopy; return false }
+        if openingProject || leaving || editor.finding || editor.progress != nil { notice = Self.busyCopy; return false }
+        if let blocker = projectLeaveBlocker { notice = blocker.message; return false }
         if let session = editor.openRewrite, session.asksBeforeClosing {
             // One leave waits on the question: an earlier one's project is refused, unless it is this same one again.
             if paidWorkWaiting?.document == nil || paidWorkWaiting?.document !== waiting.document { releasePaidWorkWaiting() }
@@ -711,6 +808,7 @@ enum SidebarItem: Hashable {
         exportReturnJob = .captions
         outlineHasPendingHunk = { [weak model] words in model?.hasUnreviewedChange(inWords: words) ?? false }
         document = next
+        model.wantsTranscriptFocus = true
         editor = model
         if model.claudeModeOn { model.keepSpokenRetakes() }
         selection = next.project.edits.activeClipId.map(SidebarItem.clip) ?? .fullTake

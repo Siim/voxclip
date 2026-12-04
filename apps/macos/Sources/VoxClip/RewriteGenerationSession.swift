@@ -305,6 +305,7 @@ import xlocale
     }
     var selected: VoiceLabTakeRow? { rows.first { $0.id == selectedID } }
     var canGenerate: Bool { !accepting && !preparingVideo && !preparingQuote && inputsAreCurrent() && selectedVoiceID != nil && selectedModelID != nil && phase != .generating }
+    var workInProgress: Bool { accepting || preparingVideo || preparingQuote || phase == .generating }
     var canExecute: Bool { canGenerate && quote != nil && cost != nil }
     var dispatchIsCurrent: Bool { executionRevision == nil || executionRevision == revision }
     var inputsMatchCurrentSelection: Bool { input?.recordID == selectedVoiceID && input?.modelID == selectedModelID }
