@@ -518,6 +518,7 @@ member VoxClip.App.Controls.FindClipsJob :: field private approval
 member VoxClip.App.Controls.FindClipsJob :: field private body
 member VoxClip.App.Controls.FindClipsJob :: field private busy
 member VoxClip.App.Controls.FindClipsJob :: field private change
+member VoxClip.App.Controls.FindClipsJob :: field private compareVersions
 member VoxClip.App.Controls.FindClipsJob :: field private confirmation
 member VoxClip.App.Controls.FindClipsJob :: field private connector
 member VoxClip.App.Controls.FindClipsJob :: field private ct
@@ -530,7 +531,6 @@ member VoxClip.App.Controls.FindClipsJob :: field private instructions
 member VoxClip.App.Controls.FindClipsJob :: field private model
 member VoxClip.App.Controls.FindClipsJob :: field private pendingThinFind
 member VoxClip.App.Controls.FindClipsJob :: field private presentationRevision
-member VoxClip.App.Controls.FindClipsJob :: field private preset
 member VoxClip.App.Controls.FindClipsJob :: field private problem
 member VoxClip.App.Controls.FindClipsJob :: field private retired
 member VoxClip.App.Controls.FindClipsJob :: field private retryClaudeStory
@@ -5226,7 +5226,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeItPostable(
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeItRecordingReason(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeItScreenRows(VoxClip.App.ViewModels.MakeItFrameRecord,VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan,VoxClip.App.ViewModels.MakeItRun,bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeStoryPostable(System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>>,VoxClip.App.ViewModels.MakeItBudget,VoxClip.Core.Domain.Autopilot.ClaudeModeClock)
-member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript)
+member VoxClip.App.ViewModels.EditorViewModel :: method internal MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript,string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MarkSaved(VoxClip.Core.Domain.Shared.Project)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MeasurePictureFixAsync(string,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal MoveCaptionAnchor(VoxClip.Core.Domain.Shared.CaptionPosition)

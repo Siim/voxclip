@@ -1,22 +1,23 @@
 import SwiftUI
 import VoxClipCore
 
-/// Find Clips (design §6.2): the connector and its readiness, a preset, optional
-/// instructions and the privacy footnote. Running it closes the popover; progress,
-/// results and failures show in the sidebar.
-@MainActor struct FindClipsPopover: View {
+@MainActor struct FindClipsForm: View {
     @Bindable var model: EditorModel
     @State private var status: ConnectorStatus?
+    @FocusState private var noteFocused: Bool
 
     private var canRun: Bool {
         !model.words.isEmpty && model.findConnector != nil && !model.finding
-            && (model.hasPendingThinFind || model.preset != .custom || !model.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     var body: some View {
         let connector = model.findConnector
         VStack(alignment: .leading, spacing: 12) {
-            Text("Find clips in this take").font(.headline)
+            HStack {
+                Text("Find clips in this take").font(.headline)
+                Spacer()
+                Button("Close") { model.showFindClips = false }
+            }
             if let connector {
                 HStack(spacing: 6) {
                     HStack(spacing: 6) {
@@ -41,12 +42,10 @@ import VoxClipCore
                     Button("Choose…") { model.showFindClips = false; openVoxClipSettings(pane: "ai") }
                 }.font(.callout)
             }
-            Picker("Preset", selection: $model.preset) {
-                Text("Best moments").tag(ClipPresetID.best); Text("Hooks").tag(ClipPresetID.hooks); Text("One per topic").tag(ClipPresetID.topics)
-                Text("Quotes").tag(ClipPresetID.quotes); Text("Custom").tag(ClipPresetID.custom)
-            }
-            TextField(model.preset == .custom ? "Describe the clips you want" : "Anything specific? (optional)", text: $model.instruction, axis: .vertical)
+            TextField("Anything specific? (optional)", text: $model.instruction, axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(2...4)
+                .focused($noteFocused)
+                .onAppear { noteFocused = true }
                 .onSubmit { run() }
                 .onChange(of: model.instruction) { _, value in if value.count > 500 { model.instruction = String(value.prefix(500)) } }
             Text(Self.footnote(connector, serverHost: connector.flatMap { model.app.localServerHost($0) }))
@@ -67,11 +66,10 @@ import VoxClipCore
             }
             HStack {
                 Spacer()
-                Button("Find Clips") { run() }.keyboardShortcut(.defaultAction).disabled(!canRun || model.hasThinTranscript).accessibilityIdentifier("findClipsAction")
+                Button("Find Clips") { run() }.disabled(!canRun || model.hasThinTranscript).accessibilityIdentifier("findClipsAction")
             }
         }
         .padding(16)
-        .frame(width: 340)
         .task(id: "\(model.app.string("llm.connector")):\(model.app.connectorReadinessRevision)") {
             status = nil
             let id = model.app.string("llm.connector"), revision = model.app.connectorReadinessRevision

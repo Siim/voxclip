@@ -140,7 +140,7 @@ extension RewriteSession {
                 return row(provider.id == "codex" ? "Not signed in. Run `codex login` in Terminal." : "Not signed in. Run `claude` in Terminal and sign in.", ready: false)
             case .cliTooOld: return row("Too old for VoxClip. Update it, then choose Check Again.", ready: false)
             case .cliMissing: return nil
-            default: return keeping ? row(FindClipsPopover.statusText(status), ready: false) : nil
+            default: return keeping ? row(FindClipsForm.statusText(status), ready: false) : nil
             }
         }
         if provider.id == "apple-foundation" { return status == .ready ? row("free · English") : nil }

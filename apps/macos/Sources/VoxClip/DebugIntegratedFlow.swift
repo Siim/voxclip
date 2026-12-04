@@ -6,14 +6,11 @@ import VoxClipMedia
 
 actor RegressionClipConnector: LLMConnector {
     nonisolated let id: ConnectorID = .ollama
-    /// Words 10–85 as the lines a reply names (prompt version 2).
-    let lines: ClosedRange<Int>
-    init(words: [TimedWord]) { lines = ClipRequestBuilder.lineRange(of: 10...85, words: words) }
     func status() -> ConnectorStatus { .ready }
     func models(refresh: Bool) -> [LLMModel] { [LLMModel(id: "fixture-local", name: "Fixture", contextTokens: 128000, source: .curated)] }
     func contextTokens(model: String) -> Int? { 128000 }
     func send(_ request: LLMRequest, model: String) -> RawCompletion {
-        RawCompletion(text: "{\"clips\":[{\"title\":\"A clear point\",\"reason\":\"Self-contained fixture section\",\"score\":8,\"parts\":[{\"start_line\":\(lines.lowerBound),\"end_line\":\(lines.upperBound)}],\"not_in_take\":\"\"}]}",
+        RawCompletion(text: "{\"clips\":[{\"kind\":\"stretch\",\"title\":\"A clear point\",\"idea\":\"Self-contained fixture section\",\"score\":8,\"verdict\":\"post\",\"not_in_take\":\"\",\"captionStyle\":\"karaoke\",\"captionReason\":\"\",\"scoreReason\":\"\",\"parts\":[{\"startWord\":10,\"endWord\":85}]}]}",
             model: model, stop: .complete)
     }
 }
@@ -81,10 +78,9 @@ actor RegressionClipConnector: LLMConnector {
             check("other clip words draw in a synthetic caption frame", frame.rgba.enumerated().contains { $0.offset % 4 == 3 && $0.element > 0 })
         } else { check("other clip words draw in a synthetic caption frame", false) }
         model.apply(.setActiveClip(clipId: nil), name: "Show full take")
-        app.connectorOverride = { [words = model.words] _ in RegressionClipConnector(words: words) }
+        app.connectorOverride = { _ in RegressionClipConnector() }
         app.set("llm.connector", .string("ollama"))
         app.set("llm.model.ollama", .string("fixture-local"))
-        model.preset = .quotes
         model.findClips()
         await model.findTask?.value
         check("fake local connector adds persistent AI clip", model.project.ai.results.count == 1 && model.project.edits.clips.contains { $0.origin == .ai } && model.clipError == nil)

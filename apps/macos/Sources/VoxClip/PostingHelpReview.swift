@@ -112,7 +112,7 @@ extension EditorModel {
         guard let provider = postingProvider else { return "Choose Claude or Anthropic in AI settings." }
         guard app.shared != nil else { return "Posting help is unavailable in this build." }
         guard let status = app.detectedConnectorStatus[provider.id] else { return "Checking Claude…" }
-        guard status == .ready, postingCost != nil else { return "Set up \(provider.label) in AI settings. \(FindClipsPopover.statusText(status))." }
+        guard status == .ready, postingCost != nil else { return "Set up \(provider.label) in AI settings. \(FindClipsForm.statusText(status))." }
         guard !llmRuns.isBusy, !state.working else { return "Wait for the current Claude request." }
         return nil
     }

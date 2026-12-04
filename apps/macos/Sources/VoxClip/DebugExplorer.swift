@@ -903,7 +903,7 @@ import VoxClipCore
         model.requestFindClips(from: .clipBar)
         check("with no connector, Find Clips immediately opens the popover and preserves the hidden sidebar", !model.showAISetup && model.showFindClips && model.findClipsAnchor == .clipBar && !shell.layout.explorerVisible)
         for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-            try await DebugUISuite.snapshot(FindClipsPopover(model: model).environment(app), name: "find-clips-no-connector-\(suffix)", size: NSSize(width: 380, height: 300), appearance: appearance, directory: directory, active: true)
+            try await DebugUISuite.snapshot(FindClipsForm(model: model).environment(app), name: "find-clips-no-connector-\(suffix)", size: NSSize(width: 380, height: 300), appearance: appearance, directory: directory, active: true)
         }
         model.showFindClips = false
 
@@ -913,7 +913,7 @@ import VoxClipCore
         check("with a connector, Find Clips opens the popover at the sidebar action", model.showFindClips && model.findClipsAnchor == .sidebar && !model.showAISetup)
         model.showFindClips = false
         for (suffix, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-            try await DebugUISuite.snapshot(FindClipsPopover(model: model).environment(app), name: "find-clips-popover-\(suffix)", size: NSSize(width: 340, height: 300), appearance: appearance, directory: directory, active: true)
+            try await DebugUISuite.snapshot(FindClipsForm(model: model).environment(app), name: "find-clips-popover-\(suffix)", size: NSSize(width: 340, height: 300), appearance: appearance, directory: directory, active: true)
         }
 
         app.connectorOverride = { [words = model.words] _ in FixtureClipConnector(spans: [(20, 70), (95, 145), (170, 220)], words: words) }

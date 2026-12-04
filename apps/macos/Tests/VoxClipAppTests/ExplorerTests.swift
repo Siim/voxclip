@@ -43,7 +43,7 @@ import Testing
         editor.app.connectorConsentOverride = { _, _, _ in false }
         editor.app.connectorOverride = { _ in ConsentFixtureConnector(id: .codex, readiness: .cliMissing) }
         editor.requestBestRecordingVersions()
-        #expect(editor.lastFindRequest?.preset == .bestTakes)
+        #expect(editor.lastFindRequest?.compareVersions == true)
         await editor.findTask?.value
     }
 
@@ -1739,7 +1739,8 @@ import Testing
         await editor.findTask?.value
         #expect(await fake.sends == 1)
         #expect(editor.focusedSuggestion == nil && shell.explorerExpanded(.suggested))
-        #expect(editor.lastFindRequest?.preset == (hook ? .hooks : editor.preset))
+        #expect(editor.lastFindRequest?.compareVersions == false)
+        if hook { #expect(editor.lastFindRequest?.instruction == "Hooks only") }
     }
 
     @Test func exportWarningsMoveFromClipsToTheExportsSection() async throws {

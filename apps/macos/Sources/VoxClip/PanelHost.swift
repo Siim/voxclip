@@ -176,6 +176,7 @@ extension WorkspaceShell {
     func choosePanelJob(_ job: PanelJob, for model: EditorModel) {
         guard PanelJob.available(in: model).contains(job) else { return }
         guard job != .timelineEdit else { return }
+        model.showFindClips = false
         model.wantsTranscriptFocus = job == .transcript && !model.findVisible
         if model.timelineEditor != nil { model.resetTimelineEditor() }
         let current = panelJob(for: model)
@@ -246,6 +247,10 @@ extension WorkspaceShell {
                 // rebuild the panel, or the keyboard can't go back to where it was (DirectorTaskTests).
                 if let task = model.panelTask, task.confirm != nil || (showsTask && storyVoice == nil) {
                     DirectorPanel(task: task, model: model)
+                }
+                else if model.showFindClips {
+                    ScrollView { FindClipsForm(model: model) }
+                        .modifier(EditorPaneFocus(model: model, pane: .panel))
                 }
                 else if let story = storyVoice {
                     ScrollView { StoryVoiceOptions(model: model, clip: story).padding(14) }

@@ -148,11 +148,8 @@ import VoxClipCore
                                                       windowNumber: window.windowNumber, context: nil, characters: "K", charactersIgnoringModifiers: "K", isARepeat: false, keyCode: 40) {
             transcript.keyDown(with: key)
         }
-        for _ in 0..<40 where !popoverShown() { try await Task.sleep(for: .milliseconds(25)) }
-        check("⇧⌘K in the transcript opens Find Clips in its popover at the clip bar", editor.showFindClips && editor.findClipsAnchor == .clipBar && work?.findClipsPopover?.isShown == true && popoverShown())
+        check("⇧⌘K in the transcript opens Find Clips inline", editor.showFindClips && shell.viewerShown && !popoverShown())
         editor.showFindClips = false
-        for _ in 0..<40 where work?.findClipsPopover?.isShown == true { try await Task.sleep(for: .milliseconds(25)) }
-        check("closing Find Clips closes the popover", work?.findClipsPopover?.isShown != true)
         if let menu = work?.overflowMenu(), let index = menu.items.firstIndex(where: { $0.title == "Find Clips…" }) {
             check("⋯ lists the toolbar's commands and Find Clips…", menu.items.map(\.title).filter { !$0.isEmpty }.map { $0.hasPrefix("Cut Fillers") ? "Cut Fillers" : $0 } == ["Cut Fillers", "Tighten Pauses", "Restore Cuts", "Find Clips…"])
             menu.performActionForItem(at: index)

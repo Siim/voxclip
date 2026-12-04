@@ -702,19 +702,10 @@ public sealed class ClaudeModeTests
         Assert.Contains("model.MakeFoundClipsPostable(count, fallbackClipIds)", find);
     }
 
-    [Fact]
-    public void LongTakesIgnoreCustomAndBestVersionsPresets()
-    {
-        var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");
-        var find = File.ReadAllText(Path.Combine(app, "Controls", "FindClipsJob.cs"));
-        Assert.Contains("var selectedPreset = storyCount is null ? (ClipPreset)Math.Max(0, preset.SelectedIndex) : ClipPreset.Best;", find);
-        Assert.Contains("var instruction = storyCount is null ? instructions.Text : \"\";", find);
-    }
-
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ClaudeFindActionWithEmptyCustomUsesTheLongTakeFallback(bool approval)
+    public async Task ClaudeFindActionUsesTheLongTakeFallback(bool approval)
     {
         var ct = TestContext.Current.CancellationToken;
         var app = Path.Combine(Path.GetDirectoryName(Root)!, "apps", "windows", "src", "VoxClip.WinUI");
@@ -740,17 +731,8 @@ public sealed class ClaudeModeTests
         var story = new ClipAutopilotService(runner, catalog, Root);
         var finder = new ClipFinder(runner, _ => connector, Root);
         const string model = "synthetic-4096";
-        var preset = ClipPreset.Custom;
-        var instructions = "";
-        string? problem = null;
-
-        async Task<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)> Find(bool useStory)
+        async Task<(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)>? Story, IReadOnlyList<string>? FallbackClipIds)> Find()
         {
-            if (!useStory && preset == ClipPreset.Custom && string.IsNullOrWhiteSpace(instructions))
-            {
-                problem = "Describe the clips you want.";
-                return (null, []);
-            }
             await Assert.ThrowsAsync<ClipAutopilotRequestBuilder.StorySelectionTooLongException>(() =>
                 story.PickMomentsAsync(editor.MakeStoryRequest(transcript), connector, model, ct));
             Assert.Empty(connector.Requests);
@@ -761,16 +743,9 @@ public sealed class ClaudeModeTests
             return (null, editor.AddAiResult(result));
         }
 
-        Assert.Contains("find.Click += (_, _) => _ = Start();", find);
-        Assert.Contains("if (preset.SelectedIndex == (int)ClipPreset.Custom && string.IsNullOrWhiteSpace(instructions.Text))", find);
-        Assert.Contains("Problem(\"Describe the clips you want.\");", find);
-        await Find(useStory: false);
-        Assert.Equal("Describe the clips you want.", problem);
-        Assert.Empty(connector.Requests);
-        problem = null;
-
+        Assert.True(storyFirst);
         Task? pending = null;
-        editor.ClaudeMode.Services = claude.Services(editor) with { Fix = _ => editor.ClaudeModeFindStarted(pending = Find(storyFirst)) };
+        editor.ClaudeMode.Services = claude.Services(editor) with { Fix = _ => editor.ClaudeModeFindStarted(pending = Find()) };
         editor.ArmClaudeMode();
         await editor.ClaudeModeContinueAsync();
         Assert.Equal(claude.Blocker, editor.ClaudeMode.Blocker);
@@ -780,7 +755,6 @@ public sealed class ClaudeModeTests
         await editor.ClaudeMode.WaitAsync();
         await editor.MakeIt.WaitForSeriesAsync();
 
-        Assert.Null(problem);
         var planned = Assert.Single(((ClipAutopilotMode.Clips)Assert.Single(stub.Requests).Mode).Spans);
         Assert.True(planned.Start > 9, "Only this run's new suggestion should be planned.");
     }
@@ -885,6 +859,19 @@ public sealed class ClaudeModeTests
         Assert.Equal(label, reopened.Edits.Clips.Single(clip => clip.Id == "listen-fixture").ListenThrough?.Label);
         var roundTrip = JsonNode.Parse(ProjectSerialization.Serialize(reopened));
         Assert.True(JsonNode.DeepEquals(verdict, roundTrip!["edits"]!["clips"]!.AsArray().Last()!["listenThrough"]));
+    }
+
+    [Fact]
+    public async Task ManualFindSendsTheNoteWithTheMomentRequest()
+    {
+        var (editor, _, _) = Video();
+        var transcript = editor.Project.Transcript;
+        Assert.NotNull(transcript);
+        var connector = new ScriptedConnector([JsonNode.Parse("{\"clips\":[]}")]);
+        var catalog = LlmCatalog.Load(Root);
+        var service = new ClipAutopilotService(new LlmRunner(new WindowedFindConnector(), catalog, new Redactor()), catalog, Root);
+        await service.PickMomentsAsync(editor.MakeStoryRequest(transcript, "hooks only"), connector, "synthetic", TestContext.Current.CancellationToken);
+        Assert.Contains("hooks only", Assert.Single(connector.Requests).Instruction, StringComparison.Ordinal);
     }
 
     private sealed class WindowedFindConnector : ILlmConnector, IKeyProvider

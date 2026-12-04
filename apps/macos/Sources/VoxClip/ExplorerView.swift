@@ -346,9 +346,6 @@ extension EditorModel {
         .accessibilityLabel("Clips")
         .modifier(EditorPaneFocus(model: editor, pane: .clipStrip))
         .onChange(of: focusedClip) { _, id in if id != nil { editor.focusedPane = .clipStrip } }
-        .onChange(of: editor.showFindClips) { _, shows in
-            if shows, editor.findClipsAnchor == .sidebar { showsActions = true }
-        }
     }
 
     private func card(_ clip: ClipRange) -> some View {
@@ -819,9 +816,6 @@ private struct ExplorerVoiceGlyph: View {
             let untranscribed = SidebarStyle.untranscribedReason(editor)
             SidebarAction(title: "New Clip from Selection", symbol: "plus", hint: "⌥⌘K", enabled: !editor.selectedIDs.isEmpty, reason: untranscribed) { editor.makeClip() }
             SidebarAction(title: "Find Clips with AI", symbol: "sparkles", hint: "⇧⌘K", enabled: !editor.words.isEmpty && !editor.finding, reason: untranscribed) { editor.requestFindClips(from: .sidebar) }
-                .popover(isPresented: Binding(get: { editor.showFindClips && editor.findClipsAnchor == .sidebar }, set: { if !$0 { editor.showFindClips = false } }), arrowEdge: .trailing) {
-                    FindClipsPopover(model: editor)
-                }
             if editor.showAISetup {
                 SidebarCallout {
                     Text("Choose how VoxClip finds clips: your API key, a model on this computer, or an installed CLI.")

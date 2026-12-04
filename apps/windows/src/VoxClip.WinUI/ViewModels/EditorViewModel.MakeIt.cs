@@ -368,10 +368,10 @@ public sealed partial class EditorViewModel
         return LaunchPostableSeries(moments, budget, clock, storyFirst: false);
     }
 
-    internal ClipAutopilotRequest MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript transcript) =>
+    internal ClipAutopilotRequest MakeStoryRequest(VoxClip.Core.Domain.Transcript.Transcript transcript, string? findNote = null) =>
         new(transcript, EditsForStoryTranscript(transcript), new ClipAutopilotMode.Series(null))
         {
-            CaptionPreference = MakeItStyle.CaptionPreference, Note = MakeItNoteText(), Tone = MakeItPlannerTone(),
+            CaptionPreference = MakeItStyle.CaptionPreference, Note = findNote ?? MakeItNoteText(), Tone = MakeItPlannerTone(),
             FootageSources = project.Media.AdditionalSources ?? [], MusicTracks = MakeItMusicTracks(), VoiceSegments = project.VoiceLab.Segments
         };
 

@@ -412,7 +412,7 @@ private final class ClaudeCalls: Sendable {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false])
     func longTakesIgnoreEmptyCustomPreset(_ automatic: Bool) async throws {
-        try await checkStoryFirst(automatic: automatic, rateLimited: false, longTake: true, findPreset: .custom)
+        try await checkStoryFirst(automatic: automatic, rateLimited: false, longTake: true)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil), arguments: [true, false])
@@ -430,9 +430,13 @@ private final class ClaudeCalls: Sendable {
         try await checkStoryFirst(automatic: true, rateLimited: false, longTake: true, draftChange: changesSpeech)
     }
 
+    @Test func manualFindTreatsNotesAsSteeringAndIgnoresTheOldPreset() async throws {
+        try await checkStoryFirst(automatic: false, rateLimited: false, manualNote: "hooks only")
+    }
+
     private func checkStoryFirst(automatic: Bool, rateLimited: Bool, retrySelection: Bool = false, longTake: Bool = false,
-                                 findPreset: ClipPresetID = .best, olderSuggestion: Bool = false, includeFragment: Bool = false,
-                                 draftChange: Bool? = nil) async throws {
+                                 olderSuggestion: Bool = false, includeFragment: Bool = false,
+                                 draftChange: Bool? = nil, manualNote: String? = nil) async throws {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())
         app.loadCatalogue()
@@ -455,6 +459,10 @@ private final class ClaudeCalls: Sendable {
         project.transcript = transcript
         project.edits = ProjectEdits()
         project.ai.results = []
+        if manualNote != nil {
+            project.ai.results = [.init(id: "old-hooks", createdAt: Date(timeIntervalSince1970: 0), provider: "claude-code",
+                                        model: "fixture", preset: .hooks, inputSha256: String(repeating: "0", count: 64), clips: [])]
+        }
         if olderSuggestion {
             let clip = ProjectAIClip(title: "Older", reason: "Synthetic", score: 10, startWordId: "w200", endWordId: "w279")
             project.ai.results = [ProjectAIResult(id: "old-result", createdAt: Date(timeIntervalSince1970: 0), provider: "claude-code",
@@ -482,7 +490,6 @@ private final class ClaudeCalls: Sendable {
         }
         let editor = EditorModel(document: document, app: app, preview: DemoPreviewEngine())
         defer { editor.close() }
-        editor.preset = findPreset
         editor.mediaResolved = true; editor.refresh()
         editor.musicPanel.services = MusicPanelServices(suggest: { _, _ in MusicSuggestionResult(candidates: []) }, fetch: { _ in Data() }, folder: { nil })
         var checked: ClipAutopilotSeries?
@@ -496,6 +503,16 @@ private final class ClaudeCalls: Sendable {
             checked = result
             return result
         }, voice: { _, _ in MakeItRewriteOutcome(result: .voiced(segments: []), spent: 0) }, voiceAvailable: { _ in false })
+        if let manualNote {
+            editor.findClips(instruction: manualNote)
+            await editor.findTask?.value
+            let request = try #require(await stub.requests.first)
+            #expect(request.feature == .clipAutopilot)
+            #expect(request.instruction.contains("The creator adds: \(manualNote)"))
+            #expect(editor.project.ai.results.first { $0.id == "old-hooks" }?.preset == .hooks)
+            #expect(editor.project.ai.results.last?.clips.first?.parts?.count == StoryDropConnector.story.count)
+            return
+        }
         if let changesSpeech = draftChange {
             var draft = transcript
             for index in draft.words.indices { draft.words[index].id = "draft-\(index)" }
@@ -750,7 +767,6 @@ private final class ClaudeCalls: Sendable {
         editor.mediaResolved = true; editor.refresh()
         // Find Clips registers its step from its task, as in the app; undo is covered by the tests above.
         editor.undoManager = nil
-        editor.preset = .quotes
         editor.musicPanel.services = MusicPanelServices(suggest: { _, _ in MusicSuggestionResult(candidates: []) }, fetch: { _ in Data() }, folder: { nil })
         var planned: [ClipAutopilotRequest.Mode] = []
         editor.makeIt.services = MakeItServices(
@@ -898,7 +914,6 @@ private final class ClaudeCalls: Sendable {
         let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
         editor.mediaResolved = true; editor.refresh()
         editor.undoManager = nil
-        editor.preset = .quotes
         editor.musicPanel.services = MusicPanelServices(suggest: { _, _ in MusicSuggestionResult(candidates: []) }, fetch: { _ in Data() }, folder: { nil })
         editor.makeIt.services = MakeItServices(
             plan: { request, _, _, _ in

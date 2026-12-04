@@ -199,7 +199,7 @@ Main window (macOS: exactly one. Windows: one per process window; Ctrl+N opens a
 │     ├─ Transcript page (centre) + selection bar: ✦ Rewrite as · ✦ Ask Claude · Make Clip · Cut · Restore
 │     ├─ Right column: Viewer over Captions, Rewrite (§6.3.4), or the Mac Export job (§8)
 │     └─ Timeline strip (bottom, under the centre and right columns)
-├─ Transient: Find Clips popover/flyout · Import sheet (§7.1) · Windows Export dialog (§8) ·
+├─ Transient: Import sheet (§7.1) · Windows Export dialog (§8) ·
 │     Voice Lab consent and cost confirmations · Keyboard shortcuts
 └─ Settings window (⌘, / Ctrl+,): General · Transcription · AI · Export · Accounts (M2) ·
       Voice Lab (M3 beta) · About
@@ -476,7 +476,7 @@ Export statuses come from an app-local export ledger (§6.2), not from the proje
 
    Each is disabled when its `EditSummary` flag is false for the scope.
 2. `ToolbarSpacer(.fixed)`.
-3. **Find Clips** (`sparkles`, ⇧⌘K). It opens the Find Clips popover (§6.2).
+3. **Find Clips** (`sparkles`, ⇧⌘K). It opens the inline Find Clips form (§6.2).
 4. **Export Video…** or **Export Clip…** (⌘E), with a painted capsule and `.visibilityPriority(.high)` on macOS 26.1 or later. Light uses `accent.default` with `accent.on`; dark uses `accent.text` with `word.playingForeground`, matching the Windows `AccentButtonStyle` pair. This is the only prominent control. Disabled with the tooltip "Keep at least one word before exporting." when `!canExport`. With a suggestion selected it is disabled with "Keep this clip to export it."
 5. **Hide Viewer / Show Viewer** (`sidebar.trailing`, ⌥⌘I).
 
@@ -1137,7 +1137,7 @@ On Mac, the same Outline flow applies if the first recording in a multi-recordin
 
 **Start from (Mac).** With several spoken recordings and no clip, the Outline reads “3 spoken recordings of the same idea” and “11 of 0007's 14 lines are also said in another recording.” List recordings in clock order: **Start from ● 0007 · 1:55 · 14 lines**, then “1 restart left out”. Start from uses the whole recording except restarts and false starts, splitting parts at the skipped lines. It is one “Start from recording” undo step. Toast “Clip 1 made from 0007 · 1 restart left out” with **Undo** and announce “Clip 1 made from 0007, 2 parts, 1 restart left out”. Once a clip exists, the recording row menu offers **Start a New Clip from 0007**. While waiting for a transcript, show “Start from 0006 needs its words. It's ready when transcribing finishes.” and **Cancel**; when not transcribed, show “0006 isn't transcribed yet.” and **Transcribe on this Mac**.
 
-Beside Start from, **✦ Make one clip from the best parts of these 3 recordings** opens Find Clips until the **Best versions** preset is available. Without a connector, leave it disabled with “Choose an AI connector in Settings › AI. Start from a recording works without one.” Below the choices, say “or select words in any recording and press **Make Clip** ⌥⌘K”.
+Beside Start from, **✦ Make one clip from the best parts of these 3 recordings** starts a dedicated comparison of the recordings. Without a connector, leave it disabled with “Choose an AI connector in Settings › AI. Start from a recording works without one.” Below the choices, say “or select words in any recording and press **Make Clip** ⌥⌘K”.
 
 **Only in other recordings (Mac).** Below the parts, show **Only in other recordings · 3**, closed by default and remembered per project. List unused unique sentences in clip order; omit restarts and false starts and group adjacent sentences from a recording (“2 sentences”). Each entry shows its recording chip, local time, words and placement: “only in 0010 · fits after “…my personal time tracker” in part 3”. Quote the clip's version of the preceding line. **▶ Play There** auditions with one second either side. **Insert There** splits the part and inserts the line in one “Add part” undo step. Toast and announce “Part 4 added from 0010, after “…my personal time tracker””. If the preceding line isn't in the clip, disable **Insert There** and say ““…my personal time tracker” isn't in Clip 1. Insert it at the end, then move it.” with **Insert at End**. After the first 20 entries, offer **Show all 34** with the actual count.
 
@@ -1199,17 +1199,17 @@ The sidebar list is the clip range layer (editing §2.5 and §10.6), presented a
 
 **Find Clips.**
 
-- **Ways in:** the toolbar button, the sidebar action, ⇧⌘K or Ctrl+Shift+K, and Clip > Find Clips…. They all open one popover on macOS (`.popover`, anchored to the toolbar button, or to the sidebar action when that was used) or a `Flyout` on Windows. It holds:
+- **Ways in:** the toolbar button, the sidebar action, ⇧⌘K or Ctrl+Shift+K, and Clip > Find Clips…. They open the same inline form in the Stage on macOS and the existing inline job on Windows. It holds:
   - the title "Find clips in this take";
   - **Connector**: a read-only line, for example "Claude Code · Ready", from the selected `llm.connector` and its status ("● Ready", "● Key missing", "● Not running", "● Not found", "● Not signed in", "● Too old"), with **Change…**, which opens Settings → AI. The status refreshes after a key or server setting changes. It is advisory: Find Clips runs the connector's preflight when pressed;
-  - **Preset**: a single choice of Best moments · Hooks · One per topic · Quotes · Custom;
-  - **Instructions**: a field reading "Anything specific? (optional)", or "Describe the clips you want" for Custom (at most 500 characters, Return runs it);
+  - **Instructions**: a field reading "Anything specific? (optional)" (at most 500 characters). A note steers the search without choosing a mode;
   - the footnote "Sends transcript text with word numbers. No audio or video." For loopback local connectors it reads "Runs on this {Mac/PC}. Nothing leaves it."; for a configured remote local-server connector it reads "Sends these {count} words to {host}.";
   - **[Find Clips]** as the default button.
-- **Consent.** The first cloud use runs the existing consent alert (ai.md §4.8). A send on an API key, or on a CLI signed in with one, then asks on every send; every other send starts at once (ai.md §4.8).
-- **While it runs:** the popover closes. The sidebar shows a "Finding clips…" row under the Suggested header, with a spinner (Windows: a fixed-width `ProgressRing`), **Cancel**, and the connector line "{connector} · reading {duration} of transcript" in 11 `text.secondary`. On macOS, Clip > Cancel Finding Clips (⌘.) and Esc in the sidebar also cancel; cancelling is silent.
+- **Consent.** The first cloud use runs the existing inline confirmation (ai.md §4.8). A send on an API key, or on a CLI signed in with one, then asks on every send; every other send starts at once (ai.md §4.8).
+- **Shape:** the agent chooses a story, showreel, or single stretch. Hook sends "Hooks only" as a note. Saved preset IDs remain readable and are not changed or used to select the search mode. The separate Best versions action still compares recordings.
+- **While it runs:** the inline form gives way to progress. The sidebar shows a "Finding clips…" row under the Suggested header, with a spinner (Windows: a fixed-width `ProgressRing`), **Cancel**, and the connector line "{connector} · reading {duration} of transcript" in 11 `text.secondary`. On macOS, Clip > Cancel Finding Clips (⌘.) and Esc in the sidebar also cancel; cancelling is silent.
 - **Results:** the new suggestions appear under Suggested and the first is focused (not selected). Announce "Found 3 clips".
-- **No connector:** the popover is replaced by an inline callout under the sidebar actions. Copy is in §13, with **Set Up AI…** and the line "You can also select words and press ⌥⌘K to make a clip yourself."
+- **No connector:** the inline form explains how to set up AI and notes that a clip can still be made from selected words.
 - **Failures** show in the same place with **Retry** (§13).
 
 **Export ledger** (app-local, not in the project).
@@ -2786,7 +2786,7 @@ On Mac, **⌥⌘0** chooses All Recordings in the transcript and **⌥⌘1–6**
 | Find / next / previous | ⌘F / ⌘G / ⇧⌘G | Ctrl+F / F3 / Shift+F3 | "Cut all N" in the find bar |
 | Search or run a command (Mac) | ⌘K | — | In-window field and menu results; Return runs, Esc closes |
 | Make clip from selection | ⌥⌘K | Ctrl+K | Also the selection bar's default |
-| Find clips | ⇧⌘K | Ctrl+Shift+K | Opens the Find Clips popover or flyout |
+| Find clips | ⇧⌘K | Ctrl+Shift+K | Opens Find Clips inline |
 | Rewrite the scope | ⇧⌘R | Ctrl+R | The selection, else the selected clip, else Full take (§6.3). Needs no Voice Lab |
 | Stop a running Rewrite | ⌘. or Esc | Esc | Also the panel's **Stop** |
 | Close the Rewrite panel | Esc, when nothing runs | Esc | Focus returns to the scope's first word |
@@ -2884,7 +2884,6 @@ Voice: short, factual, calm, always reassuring about the media. No exclamation m
 | Clips: CLI not signed in | callout under the sidebar actions | "{cli} isn't signed in. {signInHint}" [Sign-in help] |
 | Clips: Apple model locale | callout under the sidebar actions | "Apple's on-device model doesn't support {language}. Use an API key, a CLI or a local model for this project." |
 | Clips: local server down | callout under the sidebar actions | "Ollama isn't running at {url}. Start Ollama and try again." / "LM Studio's server isn't running at {url}. Start it from LM Studio's Developer tab." |
-| Clips: Custom with no text | Find Clips popover or flyout | the prompt file's `messages` text (VoxConvo: "Describe the clips you want.") |
 | Clips: finding | sidebar, under Suggested | "Finding clips…" [Cancel], with "{connector} · reading {m:ss} of transcript". Announce "Finding clips", then "Found 1 clip." or "Found {n} clips."; when none are found, announce the "Clips: none found" message |
 | Clips: none found | sidebar, under Suggested | the prompt file's `messages` text (VoxConvo: "No clips matched. Try another style or describe what you want.") [Find Clips…] |
 | Clips: any other AI failure | callout under the sidebar actions | the AI spec section 5 message for the error, followed by "Your edits are saved." [Retry] |
