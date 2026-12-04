@@ -416,13 +416,15 @@ import Testing
         #expect(events.first == .pickingMoments)
         if case .picked(let picked) = events.dropFirst().first { #expect(picked.count == 4) } else { Issue.record("no picked event") }
         let later = Array(events.dropFirst(2))
-        #expect(later.count == 12)
+        // Per clip: planning, checking (the agent activity worker state, #71), ready and planned.
+        #expect(later.count == 16)
         for clip in 0..<4 {
             let planning = try #require(later.firstIndex(of: .planning(clip: clip, of: 4)))
+            let checking = try #require(later.firstIndex(of: .checking(clip: clip)))
             let planned = try #require(later.firstIndex(of: .planned(clip: clip, of: 4)))
             // Each checked plan is sent the moment it is ready, before `planned` (ai.md §16.12).
             let ready = try #require(later.firstIndex { if case .ready(clip, 4, _) = $0 { true } else { false } })
-            #expect(planning < ready && ready < planned)
+            #expect(planning < checking && checking < ready && ready < planned)
         }
     }
 
