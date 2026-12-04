@@ -155,16 +155,25 @@ import Testing
         #expect(!shell.layout.rightVisible && shell.layout.timelineVisible)
     }
 
+    @Test func compactProjectsRailRemainsAnF6Stop() {
+        let shell = WorkspaceShell(app: AppModel(settingsStore: RegressionSettingsStore()))
+        shell.layout.prefersChatWidth = { true }
+        shell.windowWidth = 960
+        #expect(shell.layout.projectsRailThickness > 0)
+        #expect(shell.paneOrder.contains(.sidebar))
+        #expect(shell.paneOrder.contains(.clipStrip))
+    }
+
     @Test func aHiddenPaneIsNoF6Stop() {
-        #expect(EditorPane.order(explorerVisible: true, viewerVisible: true, timelineVisible: true) == [.sidebar, .tabs, .chat, .viewer, .panel, .transcript, .timeline, .status])
-        #expect(EditorPane.order(explorerVisible: true, viewerVisible: false, timelineVisible: true) == [.sidebar, .tabs, .chat, .transcript, .timeline, .status])
-        #expect(EditorPane.order(explorerVisible: true, viewerVisible: true, timelineVisible: false) == [.sidebar, .tabs, .chat, .viewer, .panel, .transcript, .status])
-        #expect(EditorPane.order(explorerVisible: false, viewerVisible: true, timelineVisible: true) == [.tabs, .chat, .viewer, .panel, .transcript, .timeline, .status])
+        #expect(EditorPane.order(explorerVisible: true, viewerVisible: true, timelineVisible: true) == [.sidebar, .tabs, .chat, .viewer, .panel, .transcript, .clipStrip, .timeline, .status])
+        #expect(EditorPane.order(explorerVisible: true, viewerVisible: false, timelineVisible: true) == [.sidebar, .tabs, .chat, .transcript, .clipStrip, .timeline, .status])
+        #expect(EditorPane.order(explorerVisible: true, viewerVisible: true, timelineVisible: false) == [.sidebar, .tabs, .chat, .viewer, .panel, .transcript, .clipStrip, .status])
+        #expect(EditorPane.order(explorerVisible: false, viewerVisible: true, timelineVisible: true) == [.tabs, .chat, .viewer, .panel, .transcript, .clipStrip, .timeline, .status])
         let shell = WorkspaceShell(app: AppModel())
         shell.windowWidth = 900
-        #expect(shell.paneOrder == [.tabs, .chat, .timeline, .status])
+        #expect(shell.paneOrder == [.tabs, .chat, .clipStrip, .timeline, .status])
         shell.toggleSidebar(); shell.toggleViewer()
-        #expect(shell.paneOrder == [.sidebar, .tabs, .chat, .viewer, .panel, .timeline, .status])
+        #expect(shell.paneOrder == [.sidebar, .tabs, .chat, .viewer, .panel, .clipStrip, .timeline, .status])
     }
 
     /// impl-plan §3.5: below 1,128 the Explorer collapses first, below 904 the right column;

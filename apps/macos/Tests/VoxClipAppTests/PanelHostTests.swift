@@ -84,6 +84,14 @@ import Testing
     /// box gives way so the panel keeps a usable body: Captions' gallery scrolls in more than
     /// two rows' height under its fixed header (it was 4 pt with the full box), and so does
     /// Rewrite's scroll above its footer.
+    @Test func deleteInTheStripRemovesTheFocusedKeptClip() async throws {
+        let (_, editor) = try await openShell()
+        defer { editor.close() }
+        try #require(editor.workspaceClipState("five-1") == .kept)
+        #expect(editor.actOnWorkspaceClip("five-1", keep: false))
+        #expect(!editor.project.edits.clips.contains { $0.id == "five-1" })
+    }
+
     @Test func outlineRevealsTranscriptFromAnotherStageTab() async throws {
         let (shell, editor) = try await openShell()
         defer { editor.close() }

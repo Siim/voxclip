@@ -591,7 +591,7 @@ enum SidebarItem: Hashable {
     var canHideTimeline: Bool { layout.rightVisible && viewerPaneShown }
     /// This window's F6 stops (impl-plan §3.2): a hidden Explorer, right column or timeline is none.
     var paneOrder: [EditorPane] {
-        EditorPane.order(explorerVisible: sidebarShown, viewerVisible: viewerShown, timelineVisible: layout.timelineVisible)
+        EditorPane.order(explorerVisible: sidebarShown || layout.projectsRailThickness > 0, viewerVisible: viewerShown, timelineVisible: layout.timelineVisible)
             .filter { $0 != .viewer || viewerPaneShown }
             .filter { $0 != .chat || layout.chatVisible }
             .filter { $0 != .transcript || viewerShown && editor.map { panelJob(for: $0) == .transcript } == true }

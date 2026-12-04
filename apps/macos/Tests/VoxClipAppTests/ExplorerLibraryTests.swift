@@ -224,7 +224,7 @@ import Testing
     /// MVP integration: the Outline's change dots (V14 through the shell's seam) and V2b's bottom-pinned VOICES and
     /// EXPORTS share the production Explorer. The library sits on the pane's bottom edge, bounded, under the List that
     /// holds the Outline, and the Outline keeps its dots while the library is open.
-    @Test func outlineDotsAndTheLibraryShareTheExplorer() async throws {
+    @Test func outlineKeepsPendingDotsAndTheLibraryStaysInProjects() async throws {
         let shell = try await shell(), editor = try #require(shell.editor)
         defer { editor.close() }
         try editor.app.exportLedger.record(record(editor.project))
@@ -250,13 +250,13 @@ import Testing
         window.isReleasedWhenClosed = false; window.contentView = host
         defer { window.contentView = nil; window.close() }
         host.frame = NSRect(origin: .zero, size: size)
-        for _ in 0..<50 { host.layoutSubtreeIfNeeded(); if DebugRightColumn.markers(in: host)["explorer.header.outline"] != nil { break }; await Task.yield() }
+        for _ in 0..<50 { host.layoutSubtreeIfNeeded(); if DebugRightColumn.markers(in: host)["explorer.library"] != nil { break }; await Task.yield() }
         let frames = DebugRightColumn.markers(in: host), texts = DebugRightColumn.texts(in: host)
-        let library = try #require(frames["explorer.library"]), outline = try #require(frames["explorer.header.outline"])
+        let library = try #require(frames["explorer.library"])
         try #require(host.isFlipped)
         #expect(abs(library.maxY - size.height) < 1, "the library sits on the pane's bottom edge: \(library)")
         #expect(library.height <= 260 && library.height >= 2 * ExplorerMetrics.rowHeight + 2 * ExplorerMetrics.libraryRowHeight)
-        #expect(outline.maxY <= library.minY, "the Outline sits above the library: \(outline), \(library)")
+        #expect(frames["explorer.header.outline"] == nil)
         #expect(texts["explorer.header.voices"] == "Voices, 1 item" && texts["explorer.header.exports"] == "Exports, 1 item")
         #expect(shell.outlineEntries.filter(\.pendingHunk).map(\.id) == [entries[1].id])
         editor.proposal = nil

@@ -264,6 +264,8 @@ On Mac, opening another project uses the same leave check as Close Project. A ru
 
 Project notices and media relinking stay visible when the Stage tab changes. Correct Spelling and Outline jumps reveal Transcript before editing or scrolling. When the full selection bar does not fit, Make Clip, Cut and Ask Claude stay visible for word ranges, and the remaining actions move into More selection actions.
 
+F6 includes the compact Projects rail and the clip strip. Arrow keys highlight Recent rows without leaving the editor; Return opens the highlighted project. The clip strip handles suggestion focus and clip Delete. In Outline, ⌥⌘↑/↓ moves the selected part and Delete removes it.
+
 | Region | Mac | Role |
 |---|---|---|
 | Window | Default 1280×800; minimum 960×600 | Restores its size and position independently of the project. |

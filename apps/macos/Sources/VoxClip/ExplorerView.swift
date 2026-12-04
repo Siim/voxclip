@@ -47,6 +47,7 @@ import VoxClipCore
     var overlay = false
     @FocusState private var listFocused: Bool
     @State private var projectDropTargeted = false
+    @State private var highlightedRecent: URL?
 
     var body: some View {
         ScrollViewReader { rows in
@@ -54,12 +55,8 @@ import VoxClipCore
                 // A rename ends, and keeps its text, when the selection changes.
                 .onChange(of: shell.selection) { _, row in
                     shell.endRename()
+                    highlightedRecent = nil
                     rows.scrollTo(row)
-                }
-                .onChange(of: shell.editor?.focusedSuggestion) { _, id in
-                    guard let id, overlay || shell.layout.explorerVisible else { return }
-                    rows.scrollTo(SidebarItem.clip(id))
-                    listFocused = true
                 }
                 .accessibilityLabel("Explorer")
         }
@@ -73,7 +70,13 @@ import VoxClipCore
         }
     }
     private var list: some View {
-        List(selection: Binding(get: { shell.selection }, set: { if let row = $0 { shell.choose(row) } })) {
+        List(selection: Binding(get: { highlightedRecent.map(SidebarItem.recent) ?? shell.selection }, set: { row in
+            if case .recent(let url) = row { highlightedRecent = url }
+            else {
+                highlightedRecent = nil
+                if let row { shell.choose(row) }
+            }
+        })) {
             if shell.showsHome {
                 Label("Home", systemImage: "house").frame(height: ExplorerMetrics.rowHeight)
                     .modifier(ExplorerRowForeground(emphasized: shell.selection == .home && listFocused)).tag(SidebarItem.home)
@@ -82,7 +85,7 @@ import VoxClipCore
             if !shell.showsHome, let document = shell.document, let editor = shell.editor {
                 ProjectSection(shell: shell, document: document, editor: editor, listFocused: listFocused)
             }
-            RecentSection(shell: shell, listFocused: listFocused)
+            RecentSection(shell: shell, highlightedRecent: listFocused ? highlightedRecent : nil)
             projectDropTarget
         }
         .listStyle(.plain)
@@ -130,11 +133,8 @@ import VoxClipCore
     private func keys(_ list: some View) -> some View {
         list
             .onKeyPress(.return) {
-                guard shell.renaming == nil else { return .ignored }
-                if shell.editor?.actOnFocusedSuggestion(keep: true) == true { return .handled }
-                if case .recent(let url) = shell.selection { Task { await shell.openRecent(url) }; return .handled }
-                guard case .clip(let id) = shell.selection, let editor = shell.editor else { return .ignored }
-                if editor.isSuggestion(id) { editor.keep(id) } else { shell.beginRename(id) }
+                guard shell.renaming == nil, let url = highlightedRecent else { return .ignored }
+                Task { await shell.openRecent(url) }
                 return .handled
             }
             .onKeyPress(.escape) {
@@ -143,30 +143,6 @@ import VoxClipCore
                 guard overlay else { return .ignored }
                 shell.sidebarOverlay = false
                 return .handled
-            }
-            .onKeyPress(keys: [.upArrow, .downArrow]) { key in
-                if key.modifiers == [.option, .command], let editor = shell.editor,
-                   case .outline = shell.selection, let parts = editor.activeClip?.parts {
-                    let position = editor.selectedStoryPartIndex
-                    let destination = position + (key.key == .upArrow ? -1 : 1)
-                    if parts.indices.contains(destination) {
-                        editor.moveStoryPart(parts[position].id, to: destination)
-                        if editor.selectedStoryPartIndex == destination { shell.choose(.outline(destination), byClick: false) }
-                    }
-                    return .handled
-                }
-                guard shell.renaming == nil, let id = shell.editor?.focusedSuggestion, shell.editor?.isSuggestion(id) == true else { return .ignored }
-                shell.selection = .clip(id)
-                return .handled
-            }
-            .onDeleteCommand {
-                guard shell.renaming == nil, let editor = shell.editor else { return }
-                if case .outline = shell.selection, let parts = editor.activeClip?.parts {
-                    editor.removeStoryPart(parts[editor.selectedStoryPartIndex].id)
-                    return
-                }
-                guard !editor.actOnFocusedSuggestion(keep: false), case .clip(let id) = shell.selection else { return }
-                if editor.isSuggestion(id) { editor.dismiss(id) } else { editor.removeClip(id) }
             }
     }
 }
@@ -308,7 +284,12 @@ extension EditorModel {
     }
 
     func actOnWorkspaceClip(_ id: String, keep: Bool) -> Bool {
-        guard isSuggestion(id) else { return false }
+        guard capabilities.edit, project.edits.clips.contains(where: { $0.id == id }) else { return false }
+        if !isSuggestion(id) {
+            guard !keep else { return false }
+            removeClip(id)
+            return true
+        }
         focusedSuggestion = id
         return actOnFocusedSuggestion(keep: keep)
     }
@@ -343,7 +324,7 @@ extension EditorModel {
                 .onChange(of: shell.selection, initial: true) { _, selection in
                     if case .clip(let id) = selection { scroll.scrollTo(id) }
                 }
-                .onChange(of: editor.focusedSuggestion) { _, id in
+                .onChange(of: editor.focusedSuggestion, initial: true) { _, id in
                     if let id { scroll.scrollTo(id); focusedClip = id }
                 }
             }
@@ -354,6 +335,8 @@ extension EditorModel {
         .background(DesignValues.color("bg.window"))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Clips")
+        .modifier(EditorPaneFocus(model: editor, pane: .clipStrip))
+        .onChange(of: focusedClip) { _, id in if id != nil { editor.focusedPane = .clipStrip } }
         .onChange(of: editor.showFindClips) { _, shows in
             if shows, editor.findClipsAnchor == .sidebar { showsActions = true }
         }
@@ -408,6 +391,22 @@ extension EditorModel {
         }
         .frame(width: 330, height: 300)
         .accessibilityLabel("Outline")
+        .onKeyPress(keys: [.upArrow, .downArrow]) { key in
+            guard key.modifiers == [.option, .command], let id = focusedOutlinePart,
+                  let parts = editor.activeClip?.parts, let position = parts.firstIndex(where: { $0.id == id }) else { return .ignored }
+            let destination = position + (key.key == .upArrow ? -1 : 1)
+            if parts.indices.contains(destination) {
+                editor.moveStoryPart(id, to: destination)
+                if let entry = shell.outlineEntries.first(where: { $0.partID == id }) { shell.choose(.outline(entry.id), byClick: false) }
+            }
+            return .handled
+        }
+        .onDeleteCommand { if let id = focusedOutlinePart { editor.removeStoryPart(id) } }
+    }
+
+    private var focusedOutlinePart: String? {
+        guard case .outline(let index) = shell.selection else { return nil }
+        return shell.outlineEntries.first(where: { $0.id == index })?.partID
     }
 
     private var actions: some View {
@@ -897,12 +896,13 @@ private struct ExplorerVoiceGlyph: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(DesignValues.color("bg.window"))
         .task(id: shell.app.recent) { recents.refresh(shell.app.recent) }
+        .modifier(EditorPaneFocus(model: shell.editor, pane: .sidebar))
     }
 }
 
 @MainActor private struct RecentSection: View {
     let shell: WorkspaceShell
-    let listFocused: Bool
+    let highlightedRecent: URL?
     var body: some View {
         let app = shell.app, recents = app.recentProjects
         let open = shell.document?.fileURL?.standardizedFileURL
@@ -911,7 +911,7 @@ private struct ExplorerVoiceGlyph: View {
             Section {
                 if shell.explorerExpanded(.recent) {
                     ForEach(urls, id: \.self) { url in
-                        RecentRow(url: url, item: recents.items[url], sources: recents.sources(url, row: true), status: recents.status(url), shell: shell, emphasized: shell.selection == .recent(url) && listFocused)
+                        RecentRow(url: url, item: recents.items[url], sources: recents.sources(url, row: true), status: recents.status(url), shell: shell, emphasized: highlightedRecent == url)
                             .tag(SidebarItem.recent(url))
                             .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)).listRowSeparator(.hidden)
                     }

@@ -805,6 +805,8 @@ struct EditorShellState: Equatable {
         guard let responder = view.window?.firstResponder as? NSView else { return nil }
         if responder is TranscriptNSTextView { return .transcript }
         if let statusBar, responder.isDescendant(of: statusBar) { return .status }
+        if let projectsRail, responder.isDescendant(of: projectsRail) { return .sidebar }
+        if let clipStrip = editorWork?.clipStrip, responder.isDescendant(of: clipStrip) { return .clipStrip }
         if let work = editorWork, responder.isDescendant(of: work.tabRow) || responder.isDescendant(of: work.clipBar) { return .tabs }
         return nil
     }
@@ -816,7 +818,7 @@ struct EditorShellState: Equatable {
         case .tabs: return editorWork?.tabBar.focusActiveTab() ?? false
         case .transcript: return focusTranscript(in: window)
         case .status: return statusBar?.takeFocus() ?? false
-        case .sidebar, .chat, .viewer, .panel, .timeline:
+        case .sidebar, .chat, .viewer, .panel, .clipStrip, .timeline:
             // EditorPaneFocus focuses these a moment later; the stop lets go now.
             if paneHoldingFocus() != nil { window.makeFirstResponder(nil) }
             return false
@@ -847,6 +849,7 @@ struct EditorShellState: Equatable {
     let tabRow = ShellBand(fill: "bg.window", bottomLine: true, movesWindow: true, region: "tabBar")
     /// The clip bar under the tab row (impl-plan V3b): the scope's verbs, the Ask field and the harness picker.
     let clipBar: ClipBarView
+    private(set) var clipStrip: NSView?
     private let rightTitle = ShellBand(fill: "bg.window", bottomLine: true, movesWindow: true, region: "rightTitle")
     /// The editor's tabs (impl-plan V3a), filling the tab row up to its trailing controls.
     let tabBar: EditorTabBarView
@@ -953,6 +956,7 @@ struct EditorShellState: Equatable {
         top.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.columns")
         let clips = ShellHost.controller(WorkspaceClipStrip(shell: shell, editor: model), app: app)
         clips.view.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.clipStrip")
+        clipStrip = clips.view
         let upperWorkspace = ShellStackView(fill: "bg.window")
         upperWorkspace.set(top: [], fill: top, bottom: [(clips.view, 40)])
         topController = ShellViewController(upperWorkspace, children: [columns, clips])
