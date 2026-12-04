@@ -100,6 +100,26 @@ import VoxClipCore
 /// … gets keyboard focus by default"): always when a project opens or imports, and when
 /// the selection leaves Home unless the user is moving through the sidebar's rows. Its
 /// view arrives in the window a pass or two after this one, or once transcription ends.
+@MainActor struct WorkspaceChatRegion: View {
+    let model: EditorModel
+    let shell: WorkspaceShell
+
+    var body: some View {
+        if shell.layout.chatVisible {
+            let chat = model.agentChat
+            AgentChatView(chat: chat, shell: shell)
+                .modifier(EditorPaneFocus(model: model, pane: .chat, focusNative: {
+                    guard chat.disabledReason == nil else { return false }
+                    chat.focusComposer(includeSelection: false)
+                    return true
+                }))
+        } else {
+            TranscriptColumn(model: model, shell: shell)
+                .background(TranscriptFocusOnShow(model: model))
+        }
+    }
+}
+
 @MainActor struct TranscriptFocusOnShow: NSViewRepresentable {
     let model: EditorModel
     func makeNSView(context: Context) -> FocusView { FocusView(model: model) }

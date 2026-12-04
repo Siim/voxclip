@@ -132,6 +132,14 @@ import Testing
 
     /// notes.md §1 at 1280 × 800 with fresh defaults: viewer 876,38 404 × 227; header 876,265
     /// 404 × 30; body 876,295 404 × 265. Measured in the shell's own tree.
+    @Test func workspaceChatHasA420PointMinimum() async throws {
+        let (shell, editor) = try await openShell()
+        defer { editor.close() }
+        let work = EditorWorkController(model: editor, shell: shell)
+        _ = work.view
+        #expect(work.columns.splitViewItems.first?.minimumThickness == 420)
+    }
+
     @Test func theViewerAndPanelRowsAreTheNotesRegionsAt1280() async throws {
         let (shell, editor) = try await openShell()
         defer { shell.editor?.close() }

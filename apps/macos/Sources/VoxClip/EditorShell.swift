@@ -788,7 +788,7 @@ struct EditorShellState: Equatable {
         case .tabs: return editorWork?.tabBar.focusActiveTab() ?? false
         case .transcript: return focusTranscript(in: window)
         case .status: return statusBar?.takeFocus() ?? false
-        case .sidebar, .viewer, .panel, .timeline:
+        case .sidebar, .chat, .viewer, .panel, .timeline:
             // EditorPaneFocus focuses these a moment later; the stop lets go now.
             if paneHoldingFocus() != nil { window.makeFirstResponder(nil) }
             return false
@@ -831,7 +831,6 @@ struct EditorShellState: Equatable {
     let export = ShellExportButton()
     let timelineToggle = ShellIconButton(symbol: "rectangle.bottomthird.inset.filled", identifier: "voxclip.shell.toggleTimeline")
     let rightToggle = ShellIconButton(symbol: "sidebar.right", identifier: "voxclip.shell.toggleRight")
-    private(set) var transcriptView: NSView?
     /// The right column's viewer and panel (`PanelHost`): in the column under its title
     /// row, or in the overlay over the editor while that shows.
     private(set) var rightColumnHost: NSViewController!
@@ -872,28 +871,27 @@ struct EditorShellState: Equatable {
 
     private func build() {
         let app = shell.app
-        let transcript = ShellHost.controller(TranscriptColumn(model: model, shell: shell).background(TranscriptFocusOnShow(model: model)), app: app)
+        let chat = ShellHost.controller(WorkspaceChatRegion(model: model, shell: shell), app: app)
         let rewriteNotice = ShellHost.controller(ClipUnappliedRewriteNotice(model: model), app: app)
-        transcriptView = transcript.view
-        transcript.view.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.transcript")
+        chat.view.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.chat")
         let editorStack = ShellStackView(fill: "bg.surface")
         editorStack.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.editor")
-        editorStack.shellGroup("Editor")
+        editorStack.shellGroup("Chat")
         let noticeView = rewriteNotice.view
         noticeView.isHidden = true
-        editorStack.set(top: [(tabRow, ShellMetrics.titleRow), (noticeView, 0), (clipBar, ShellMetrics.clipBar)], fill: transcript.view)
+        editorStack.set(top: [(tabRow, ShellMetrics.titleRow), (noticeView, 0), (clipBar, ShellMetrics.clipBar)], fill: chat.view)
         observations.append(ShellObservation { [weak model, weak editorStack, weak noticeView] in
             guard let model, let editorStack, let noticeView else { return }
             editorStack.setTopHeight(model.activeClipUnappliedRewrite == nil ? 0 : 44, for: noticeView)
         })
-        let editorColumn = ShellViewController(editorStack, children: [rewriteNotice, transcript])
+        let editorColumn = ShellViewController(editorStack, children: [rewriteNotice, chat])
 
         let right = ShellHost.controller(RightColumnHost(model: model, shell: shell), app: app)
         rightColumnHost = right
         let rightStack = ShellStackView(fill: "bg.window")
         self.rightStack = rightStack
         rightStack.identifier = NSUserInterfaceItemIdentifier("voxclip.shell.right")
-        rightStack.shellGroup("Viewer and panel")
+        rightStack.shellGroup("Stage")
         rightStack.set(top: [(rightTitle, ShellMetrics.titleRow)], fill: right.view)
         let rightColumn = ShellViewController(rightStack, children: [right])
 
@@ -909,8 +907,7 @@ struct EditorShellState: Equatable {
         editorStack.setFrameSize(NSSize(width: width - layout.rightWidth, height: 560))
         rightStack.setFrameSize(NSSize(width: layout.rightWidth, height: 560))
         editorItem = Self.item(editorColumn, holding: 250, collapses: false)
-        // The editor's minimum less the two dividers its rows include (ShellRegion).
-        editorItem.minimumThickness = CGFloat(WorkspaceShell.minimumTranscriptPane) - 2
+        editorItem.minimumThickness = WorkspaceLayout.chatMinimum
         rightItem = Self.item(rightColumn, thickness: CGFloat(WorkspaceLayout.rightRange.lowerBound)...CGFloat(WorkspaceLayout.rightRange.upperBound), holding: 251, collapses: true)
         columns.addSplitViewItem(editorItem)
         columns.addSplitViewItem(rightItem)
@@ -1043,10 +1040,9 @@ struct EditorShellState: Equatable {
     }
 
     private func renderChatToolbar() {
-        let columnShown = shell.viewerShown
-        let chatShown = columnShown && shell.panelJob(for: model) == .chat
+        let chatShown = shell.layout.chatVisible
         let pending = model.agentChat.pendingCount
-        let badge = !columnShown && pending > 0
+        let badge = !chatShown && pending > 0
         let title = NSMutableAttributedString(string: "Chat")
         if badge {
             title.append(NSAttributedString(string: "  "))
@@ -1177,10 +1173,6 @@ struct EditorShellState: Equatable {
     private func followSizes() {
         let layout = shell.layout
         _ = (layout.rightWidth, layout.timelineHeight)
-        let legacyMinimum = CGFloat(WorkspaceShell.minimumTranscriptPane) - 2
-        let dockedSidebar = layout.explorerVisible ? layout.explorerWidth : 0
-        let available = CGFloat(layout.windowWidth - dockedSidebar - layout.rightWidth) - columns.divider.dividerThickness
-        editorItem.minimumThickness = layout.prefersChatWidth() ? min(legacyMinimum, max(0, available)) : legacyMinimum
         rightItem.minimumThickness = CGFloat(layout.rightMinimumWidth)
         top?.overlayWidth = CGFloat(layout.rightWidth)
         schedulePlacement()

@@ -105,14 +105,12 @@ extension EditorModel {
 
 extension WorkspaceShell {
     func focusChat(for editor: EditorModel, includeSelection: Bool = true) {
-        choosePanelJob(.chat, for: editor)
-        fitColumns()
-        if !viewerShown { toggleViewer() }
+        layout.chatVisible = true
         editor.agentChat.focusComposer(includeSelection: includeSelection)
     }
 
     func toggleChat(for editor: EditorModel) {
-        if viewerShown, panelJob(for: editor) == .chat { toggleViewer() }
+        if layout.chatVisible { layout.chatVisible = false }
         else { focusChat(for: editor, includeSelection: false) }
     }
 
@@ -219,12 +217,13 @@ extension WorkspaceShell {
     }
 
     var body: some View {
-        let job = shell.panelJob(for: model)
+        let selected = shell.panelJob(for: model)
+        let job: PanelJob = selected == .chat ? .captions : selected
         let showsTask = (job == .rewrite || job == .voice) && !(job == .voice && (model.hasVoiceJob || model.currentVoiceFeedback != nil))
         // A story clip's Voice panel shows its disabled options instead of the task, unless a question is open.
         let storyVoice: ClipRange? = job == .voice && model.voiceChange == nil ? model.storyClip(for: nil) : nil
         VStack(spacing: 0) {
-            if shell.showsViewerPane(for: job) {
+            if shell.showsViewerPane(for: selected) {
                 viewer.modifier(EditorPaneFocus(model: model, pane: .viewer))
             }
             PanelHeader(model: model, shell: shell, job: job, lookInTitle: job == .picture && !pictureHeaderPinned)
@@ -240,15 +239,6 @@ extension WorkspaceShell {
                 }
                 else if job == .voice, model.hasVoiceJob { DirectorVoiceSteps(session: model.app.voiceLabSession, model: model) }
                 else if job == .voice, let feedback = model.currentVoiceFeedback { VoiceRewriteDone(model: model, feedback: feedback) }
-                else if job == .chat {
-                    let chat = model.agentChat
-                    AgentChatView(chat: chat, shell: shell)
-                        .modifier(EditorPaneFocus(model: model, pane: .panel, focusNative: {
-                            guard chat.disabledReason == nil else { return false }
-                            chat.focusComposer(includeSelection: false)
-                            return true
-                        }))
-                }
                 else if job == .picture { picture }
                 else if job == .music {
                     ScrollView { MusicSection(model: model).padding(.horizontal, 14).padding(.bottom, 12) }
@@ -365,7 +355,7 @@ extension WorkspaceShell {
     /// Picture in a short body (mockup frame 5): "Picture ▾ · Warm Print, edited · 70%" and Compare. The switcher folds into
     /// the job's menu so the look's name keeps its room.
     private func lookRow(_ look: ClipLookPanel, context: String) -> some View {
-        let jobs = PanelJob.available(in: model)
+        let jobs = PanelJob.available(in: model).filter { $0 != .chat }
         return HStack(spacing: 7) {
             Menu {
                 ForEach(jobs, id: \.self) { item in
@@ -394,7 +384,7 @@ extension WorkspaceShell {
     }
 
     private func row(_ context: String) -> some View {
-        let jobs = PanelJob.available(in: model)
+        let jobs = PanelJob.available(in: model).filter { $0 != .chat }
         return Group {
             if job != .export, model.clipSpeedBadge != nil {
                 ViewThatFits(in: .horizontal) {

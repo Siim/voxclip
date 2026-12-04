@@ -24,6 +24,7 @@ enum SidebarItem: Hashable {
     var explorerVisible = true
     var rightVisible = true
     var timelineVisible = true
+    var chatVisible = true
     /// The timeline panel's Maximize (impl-plan V9): it takes the work area down to the
     /// columns' minimum, until Maximize again or a drag of its edge. Per window, not kept.
     var timelineMaximized = false
@@ -47,6 +48,7 @@ enum SidebarItem: Hashable {
     static let explorerRange = Double(VCTokens.sizeSidebarMin)...Double(VCTokens.sizeSidebarMax)
     static let rightRange = Double(VCTokens.sizeRightColumnMin)...Double(VCTokens.sizeRightColumnMax)
     static let chatWideBreakpoint = 1200.0
+    static let chatMinimum = 420.0
     static let timelineDefault = 346.0
     static let timelineCompactDefault = 300.0
     static let timelineRange = Double(ShellMetrics.timelineMinimum)...640.0
@@ -507,6 +509,7 @@ enum SidebarItem: Hashable {
     var paneOrder: [EditorPane] {
         EditorPane.order(explorerVisible: sidebarShown, viewerVisible: viewerShown, timelineVisible: layout.timelineVisible)
             .filter { $0 != .viewer || viewerPaneShown }
+            .filter { $0 != (layout.chatVisible ? .transcript : .chat) }
     }
     /// A row the user chose in the sidebar list. A click on a row also hides the overlay
     /// sidebar (design §3.7); the arrow keys leave it open.
