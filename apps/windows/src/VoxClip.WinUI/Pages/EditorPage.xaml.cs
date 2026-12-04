@@ -198,7 +198,8 @@ public sealed partial class EditorPage : Page
             timelineMusicSection = new(ViewModel, () => WinRT.Interop.WindowNative.GetWindowHandle(owner));
         }
         captions.FitChanged += (_, _) => SizeStage();
-        rightContent = new(captions, timelineMusicSection);
+        CaptionsHost.Children.Remove(TranscriptPane);
+        rightContent = new(captions, timelineMusicSection, TranscriptPane, () => OpenRewriteAsync(insertion: false));
         InitializeAgentChat();
         CaptionsHost.Children.Add(rightContent);
         InitializeIntegratedEditor();
@@ -1064,14 +1065,15 @@ public sealed partial class EditorPage : Page
             {
                 case EditorFocusRegion.Tabs: yield return ([Tabs], () => Tabs.SelectedItem as Control); break;
                 case EditorFocusRegion.CommandBar: yield return ([ClipBarHost], () => FocusManager.FindFirstFocusableElement(Commands) as Control ?? ExportButton); break;
-                case EditorFocusRegion.Transcript: yield return ([TranscriptPane], () => Transcript); break;
+                case EditorFocusRegion.Transcript: yield return ([TranscriptPane], () => { RevealTranscript(); return Transcript; }); break;
                 case EditorFocusRegion.Viewer: yield return ([ViewerSplitter, PreviewPane, FrameRow], () => PreviewPlay); break;
                 case EditorFocusRegion.Captions: if (rightContent is { } column) yield return ([CaptionsHost], () => column.FocusTarget); break;
                 case EditorFocusRegion.Timeline: yield return ([Timeline], () => Timeline.FocusTarget); break;
             }
         }
     }
-    internal void FocusTranscript() => Transcript.Focus(FocusState.Programmatic);
+    private void RevealTranscript() => rightContent?.Select(RightColumnTabs.Transcript);
+    internal void FocusTranscript() { RevealTranscript(); Transcript.Focus(FocusState.Programmatic); }
     /// <summary>Say the editor's notice again, for a refused leave seen from Home.</summary>
     internal void AnnounceNotice() { if (ViewModel.Notice.Length > 0) Transcript.Announce(ViewModel.Notice); }
     /// <summary>Find clips needs a transcript; the pane actions carry the same reason (design §7.1).</summary>
@@ -1154,7 +1156,7 @@ public sealed partial class EditorPage : Page
         Transcript.SetDisplay(ShowCuts.IsChecked == true, ShowPauses.IsChecked == true);
         timelineShowCuts?.Invoke(ShowCuts.IsChecked == true);
     }
-    private void FindClicked(object sender, RoutedEventArgs args) { FindBar.Visibility = Visibility.Visible; SearchText.Focus(FocusState.Programmatic); }
+    private void FindClicked(object sender, RoutedEventArgs args) { RevealTranscript(); FindBar.Visibility = Visibility.Visible; SearchText.Focus(FocusState.Programmatic); }
     private void CloseFindClicked(object sender, RoutedEventArgs args) { FindBar.Visibility = Visibility.Collapsed; Transcript.Focus(FocusState.Programmatic); }
     private IReadOnlyList<string> Matches() => string.IsNullOrWhiteSpace(SearchText.Text) ? [] : ViewModel.Words.Where(word => ViewModel.DisplayText(word).Contains(SearchText.Text, StringComparison.OrdinalIgnoreCase)).Select(word => word.Id).ToArray();
     private void SearchChanged(object sender, TextChangedEventArgs args) { if (ready) CutMatches.Content = $"Cut all {Matches().Count}"; }

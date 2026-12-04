@@ -60,6 +60,7 @@ public sealed partial class EditorPage
     internal void RevealOutline(int wordIndex)
     {
         if (!ShellReady || wordIndex < 0 || wordIndex >= ViewModel.Words.Count) return;
+        RevealTranscript();
         ViewModel.Select(wordIndex);
         Transcript.RevealWord(wordIndex);
         _ = RunAsync(() => SeekSourceAsync(ViewModel.SourceTime), "Preview");

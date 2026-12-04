@@ -113,7 +113,6 @@ public sealed partial class EditorPage
     {
         ChatToggle.IsChecked = show;
         ChatHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        ChatRow.Height = show ? new(1, GridUnitType.Star) : new(0);
         FitViewer(ActualWidth);
         RefreshProposalBar();
     }

@@ -184,11 +184,11 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public void StageStartsOnCaptionsAndSelectingAnotherTabLeavesJobsOpen()
+    public void SelectingAnotherStageTabLeavesJobsOpen()
     {
         var tabs = new RightColumnTabs();
-        Assert.Equal(RightColumnTabs.Captions, tabs.Selected);
-        Assert.Equal(["Captions", "Music"], tabs.Available);
+        Assert.Equal(RightColumnTabs.Transcript, tabs.Selected);
+        Assert.Equal(["Transcript", "Captions", "Music", "Rewrite"], tabs.Available);
 
         tabs.Open("Rewrite");
         tabs.Open("Make it postable");
@@ -201,8 +201,9 @@ public sealed class AgentChatTests
         tabs.Close("Make it postable");
         Assert.Equal("Rewrite", tabs.Selected);
         tabs.Close("Rewrite");
-        Assert.Equal(RightColumnTabs.Captions, tabs.Selected);
-        Assert.False(tabs.Select("Rewrite"));
+        Assert.Equal(RightColumnTabs.Transcript, tabs.Selected);
+        Assert.Contains("Rewrite", tabs.Available);
+        Assert.False(tabs.Select("Make it postable"));
     }
 
     [Fact]
