@@ -303,6 +303,7 @@
                 </StackPanel>
                 <Grid x:Name="ProjectsFooter" Grid.Row="4" Visibility="Collapsed">
                     <Button x:Name="ProjectsDropTarget" AutomationProperties.Name="Drop a video to start a project" Click="ProjectsDropTargetClicked"
+                        AllowDrop="True" DragEnter="ProjectsVideoDragOver" DragOver="ProjectsVideoDragOver" Drop="ProjectsVideoDropped"
                         Margin="8" Padding="8" HorizontalAlignment="Stretch" HorizontalContentAlignment="Center">
                         <TextBlock Text="Drop a video to start a project" TextWrapping="Wrap" TextAlignment="Center"/>
                     </Button>

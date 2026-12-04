@@ -1013,6 +1013,27 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void ProjectsHomeClicked(object sender, RoutedEventArgs args) => ShowHome(ShellPath.SidebarHome);
 
     private async void ProjectsDropTargetClicked(object sender, RoutedEventArgs args) => await ChooseAsync(false);
+    private async void ProjectsVideoDragOver(object sender, DragEventArgs args) => await RouteProjectsVideoDropAsync(args, open: false);
+    private async void ProjectsVideoDropped(object sender, DragEventArgs args) => await RouteProjectsVideoDropAsync(args, open: true);
+    private async Task RouteProjectsVideoDropAsync(DragEventArgs args, bool open)
+    {
+        args.Handled = true;
+        args.AcceptedOperation = DataPackageOperation.None;
+        ClearFileDrag();
+        if (Palette.Visibility == Visibility.Visible || !args.DataView.Contains(StandardDataFormats.StorageItems) || RejectBusyFileDrop(args)) return;
+        var deferral = args.GetDeferral();
+        try
+        {
+            var items = await args.DataView.GetStorageItemsAsync();
+            if (items.Count != 1 || items[0] is not Windows.Storage.StorageFile video || RejectBusyFileDrop(args) ||
+                ShellNavigation.Route(ShellPath.ProjectsVideoDrop, false, editor is not null, video.Path) == ShellRoute.Unsupported) return;
+            args.AcceptedOperation = DataPackageOperation.Copy;
+            if (open) await OpenPathAsync(video.Path, ShellPath.ProjectsVideoDrop);
+            else args.DragUIOverride.Caption = "Import video in this window";
+        }
+        catch (Exception exception) { if (open) ShowError(exception, "Import video"); }
+        finally { deferral.Complete(); }
+    }
     internal void ShowError(Exception exception, string action)
     {
         var message = UiError.Message(exception, action);
