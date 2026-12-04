@@ -5832,6 +5832,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method public get_FixCutEdgesRe
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_FramePass()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_FullTakeDuration()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_HasEditorNotice()
+member VoxClip.App.ViewModels.EditorViewModel :: method public get_HasPaidSpotRetry()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_HasSelection()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_HasTranscript()
 member VoxClip.App.ViewModels.EditorViewModel :: method public get_IsDirty()
