@@ -53,7 +53,7 @@ internal sealed class SelectionFlyout
         addRecordingPart = Button("", Symbol.Add, () => AddRecordingPart?.Invoke());
         cut = Button("Cut", Symbol.Cut, cutWords);
         restore = Button(AgentSuggestions.RestoreCuts.Label, Symbol.Undo, () => edit(AgentSuggestions.RestoreCuts));
-        fillers = Button(AgentSuggestions.CutFillers.Label, Symbol.Cut, () => edit(AgentSuggestions.CutFillers));
+        fillers = Button(AgentSuggestions.CutFillers.Label, Symbol.Clear, () => edit(AgentSuggestions.CutFillers));
         pauses = Button(AgentSuggestions.TightenPauses.Label, Symbol.Trim, () => edit(AgentSuggestions.TightenPauses));
         rewrite = Button("Rewrite…", Symbol.Edit, rewriteWords, true);
         // "✦ Rewrite as ▾": the strip as a menu; "Rewrite…" stays for typing your own (design §6.3.1).

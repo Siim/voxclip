@@ -154,7 +154,7 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
                 dismiss()
             } label: {
                 if compact || editWord != nil {
-                    Image(systemName: action == .cutFillers ? "scissors" : action == .tightenPauses ? "waveform" : "arrow.uturn.backward")
+                    Image(systemName: action == .cutFillers ? "text.badge.minus" : action == .tightenPauses ? "waveform" : "arrow.uturn.backward")
                         .frame(minWidth: 26, minHeight: 26)
                 } else {
                     label(action.label, action == .restoreCuts ? "⇧⌫" : "")

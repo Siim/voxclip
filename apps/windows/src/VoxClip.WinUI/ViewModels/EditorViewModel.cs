@@ -589,15 +589,15 @@ public sealed partial class EditorViewModel : ObservableObject
     {
         if (!HasSelection || state is not { } current) return null;
         var words = Words.Skip(SelectionStart).Take(SelectionEnd - SelectionStart + 1);
-        var pauses = TranscriptPauseMarkers.Pauses.Where(pause => pause.AfterIndex >= SelectionStart && pause.AfterIndex < SelectionEnd);
+        bool InSelection(Pause pause) => pause.AfterIndex >= SelectionStart && pause.AfterIndex < SelectionEnd;
+        var markers = TranscriptPauseMarkers;
         var ids = action.Edit switch
         {
             EditOperation.CutFillers => words.Where(word => !current.CutWordIds.Contains(word.Id) &&
                 EditingAlgorithms.IsFiller(word, current.Corrections.GetValueOrDefault(word.Id))).Select(word => word.Id),
-            EditOperation.TightenPauses => pauses.Where(pause => current.Pauses.Any(candidate => candidate.Id == pause.Id) &&
-                !TranscriptPauseMarkers.CutIds.Contains(pause.Id)).Select(pause => pause.Id),
+            EditOperation.TightenPauses => current.Pauses.Where(pause => InSelection(pause) && !markers.CutIds.Contains(pause.Id)).Select(pause => pause.Id),
             EditOperation.RestoreCuts => words.Where(word => current.CutWordIds.Contains(word.Id)).Select(word => word.Id)
-                .Concat(pauses.Where(pause => TranscriptPauseMarkers.CutIds.Contains(pause.Id)).Select(pause => pause.Id)),
+                .Concat(markers.Pauses.Where(pause => InSelection(pause) && markers.CutIds.Contains(pause.Id)).Select(pause => pause.Id)),
             _ => []
         };
         var targets = ids.ToArray();

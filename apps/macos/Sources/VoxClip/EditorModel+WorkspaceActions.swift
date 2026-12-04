@@ -28,7 +28,6 @@ extension EditorModel {
     }
 
     private func workspaceSelectionEdit(_ action: AgentSuggestions.WorkspaceAction) -> EditCommand? {
-        guard let state = editState() else { return nil }
         func selects(_ pause: Pause) -> Bool {
             if selectedPauseIDs.contains(pause.id) { return true }
             return words.indices.contains(pause.afterIndex) && words.indices.contains(pause.afterIndex + 1)
@@ -37,11 +36,12 @@ extension EditorModel {
         let targets: [String]
         switch action {
         case .cutFillers:
+            let corrections = project.edits.corrections
             targets = words.filter {
-                selectedWordIDs.contains($0.id) && !cutWordIDs.contains($0.id) && isFiller($0, correctedText: state.corrections[$0.id])
+                selectedWordIDs.contains($0.id) && !cutWordIDs.contains($0.id) && isFiller($0, correctedText: corrections[$0.id])
             }.map(\.id)
         case .tightenPauses:
-            targets = state.pauses.filter { selects($0) && !transcriptCutPauseIDs.contains($0.id) }.map(\.id)
+            targets = pauses.filter { selects($0) && !transcriptCutPauseIDs.contains($0.id) }.map(\.id)
         case .restoreCuts:
             let pauses = transcriptPauseIndex.values.filter { selects($0) && transcriptCutPauseIDs.contains($0.id) }
             targets = selectedIDs.filter { cutWordIDs.contains($0) } + pauses.map(\.id).sorted()
