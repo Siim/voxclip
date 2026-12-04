@@ -45,7 +45,9 @@ public enum LlmFeature
     /// <summary>Ask Claude on a selection, clip or time range: toolbox operations at extra high effort; AI §18.</summary>
     AskClaude,
     /// <summary>One structured step in the live agent chat, AI §20.</summary>
-    AgentChat
+    AgentChat,
+    /// <summary>Suggest a project group from the title and opening words.</summary>
+    ProjectGroupSuggestion
 }
 /// <summary>Portable effort selection, lowest first; AI §3.2.</summary>
 public enum Effort

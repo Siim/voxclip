@@ -1,5 +1,6 @@
 #if WIN_UI_TESTS
 using System.Collections.Specialized;
+using System.Text.Json;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Captions;
 using VoxClip.Core.Domain.Clips;
@@ -7,6 +8,8 @@ using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Settings;
+using VoxClip.Tests.Support;
 using Xunit;
 
 namespace VoxClip.Ui.Tests;
@@ -14,6 +17,157 @@ namespace VoxClip.Ui.Tests;
 /// <summary>The ADR-R29 sidebar: design §2 and §3.4.</summary>
 public sealed class ShellViewModelTests
 {
+    [Fact]
+    public void ImportSectionsSurviveRecentEvictionAndSettingsRoundTrip()
+    {
+        var day = DateTimeOffset.FromUnixTimeSeconds(1780000000);
+        var imports = Enumerable.Range(1, 25).Select(number => new ImportedProject(
+            new($"card-{number}", $"/saved/{number}.voxclip"), day, "/card/Product tips")).ToArray();
+        var unrelated = new ImportedProject(new("unrelated", "/other/new.voxclip"), day, null);
+        var legacy = new AppSettings("voxclip-settings/1");
+        Assert.Empty(ProjectGroups.ReadImports(legacy));
+        var restored = ProjectGroups.ReadImports(legacy.With(ProjectGroups.ImportsKey, ProjectGroups.EncodeImports(imports)));
+        Assert.Equal(imports, restored);
+        var sections = ProjectGroups.Automatic(ProjectGroups.AutomaticProjects(restored, [unrelated]), day, TimeZoneInfo.Utc);
+        Assert.Equal(25, Assert.Single(sections.Skip(1)).Projects.Count);
+        Assert.Equal(26, sections[0].Projects.Count);
+    }
+
+    [Fact]
+    public void ImportSectionsKeepLegacyRecentFoldersAndPreferRecordedFolders()
+    {
+        var day = DateTimeOffset.FromUnixTimeSeconds(1_780_000_000);
+        var indexed = new ProjectGroupReference("indexed", "/saved/new.voxclip");
+        var legacy = new ProjectGroupReference("legacy", "/saved/old.voxclip");
+        var candidates = ProjectGroups.AutomaticProjects([new(indexed, day, "/card/Recorded")],
+            [new(indexed, day, "/copied/Staging"), new(legacy, day, "/card/Legacy")]);
+        var sections = ProjectGroups.Automatic(candidates, day, TimeZoneInfo.Utc).Skip(1).ToArray();
+
+        Assert.Equal(legacy, Assert.Single(Assert.Single(sections, section => section.Name.StartsWith("Legacy · ")).Projects));
+        Assert.Equal(indexed, Assert.Single(Assert.Single(sections, section => section.Name.StartsWith("Recorded · ")).Projects));
+        Assert.Equal(2, sections.Length);
+    }
+
+    [Fact]
+    public void ProjectGroupsAdvanceAtLocalMondayMidnightAndRezone()
+    {
+        var sunday = new DateTimeOffset(2026, 3, 8, 23, 59, 55, TimeSpan.Zero);
+        var project = new ImportedProject(new("sunday", null), sunday, null);
+        var east = TimeZoneInfo.CreateCustomTimeZone("East", TimeSpan.FromHours(2), "East", "East");
+        var midnight = ProjectGroups.NextLocalMidnight(sunday, TimeZoneInfo.Utc);
+        Assert.Equal(TimeSpan.FromSeconds(5), midnight - sunday);
+        Assert.Single(ProjectGroups.Automatic([project], sunday, TimeZoneInfo.Utc)[0].Projects);
+        Assert.Empty(ProjectGroups.Automatic([project], midnight, TimeZoneInfo.Utc)[0].Projects);
+        Assert.Equal(TimeSpan.FromSeconds(79205), ProjectGroups.NextLocalMidnight(sunday, east) - sunday);
+    }
+
+    [Fact]
+    public void KeyboardMembershipRequestTargetsTheFocusedRecentProject()
+    {
+        var editor = WithSuggestion();
+        var shell = new ShellViewModel();
+        var open = new RecentProject(@"C:\Takes\open.voxclip", "Open");
+        var focused = new RecentProject(@"C:\Takes\focused.voxclip", "Focused");
+        shell.Update(editor, false, [open, focused], open.Path);
+        var row = Assert.Single(shell.ProjectRows, item => item.Recent == focused);
+        var otherRow = Assert.Single(shell.ProjectRows, item => item.Kind == SidebarKind.RecentHeader);
+        Assert.Equal(focused.GroupReference, ProjectGroups.MembershipTarget(row));
+        Assert.Null(ProjectGroups.MembershipTarget(otherRow));
+    }
+
+    [Fact]
+    public void ArrivingSuggestionPreservesTheGroupRenameDraftAndSelection()
+    {
+        var sidebar = new ProjectGroupSidebarState();
+        var group = new ProjectGroup("tips", "Tips", []);
+        var offer = new ProjectGroupOffer("new-project", "scripted", "Interviews");
+        var selection = new ProjectGroupRenameFocus(group.Id, 3, 4);
+        sidebar.EditRename(group, "New tips");
+        sidebar.RenameFocus = selection;
+        var offerUpdates = new List<ProjectGroupOffer?>();
+        sidebar.OfferChanged += () => offerUpdates.Add(sidebar.Offer);
+        sidebar.SetOffer(offer);
+        sidebar.SetOffer(offer);
+        Assert.Equal(offer, Assert.Single(offerUpdates));
+        Assert.Equal("New tips", sidebar.RenameText(group));
+        Assert.Equal(selection, sidebar.RenameFocus);
+        Assert.Equal("Other", sidebar.RenameText(new("other", "Other", [])));
+        Assert.Equal("New tips", sidebar.RenameText(group with { Name = "New tips" }));
+        Assert.Equal("Saved elsewhere", sidebar.RenameText(group with { Name = "Saved elsewhere" }));
+    }
+
+    [Fact]
+    public void GroupedProjectResolvesMovedPathByIdAndRepairsMembership()
+    {
+        var groups = ProjectGroups.Read(new AppSettings("voxclip-settings/1"));
+        var group = Assert.IsType<string>(groups.Create("Interviews"));
+        var original = new ProjectGroupReference("first", "/old/first.voxclip");
+        var moved = new ProjectGroupReference("first", "/new/first.voxclip");
+        var unrelated = new ProjectGroupReference("other", "/new/other.voxclip");
+        Assert.True(groups.Add(group, original));
+        string? ProjectId(string path) => path == moved.Path ? moved.Id : null;
+        Assert.Equal(moved.Path, ProjectGroups.ResolvePath(original, [unrelated, moved], ProjectId));
+        Assert.True(groups.RepairPaths([unrelated, moved], ProjectId));
+        Assert.Equal(moved, Assert.Single(Assert.Single(groups.Entries).Projects));
+        Assert.Null(ProjectGroups.ResolvePath(original, [unrelated], ProjectId));
+    }
+
+    [Fact]
+    public void GroupedProjectRejectsReusedPathAndFindsVerifiedMove()
+    {
+        var folder = Directory.CreateTempSubdirectory("voxclip-groups-");
+        try
+        {
+            var oldPath = Path.Combine(folder.FullName, "old.voxclip");
+            var movedPath = Path.Combine(folder.FullName, "moved.voxclip");
+            File.WriteAllText(oldPath, """{"id":"replacement"}""");
+            File.WriteAllText(movedPath, """{"id":"original"}""");
+            var original = new ProjectGroupReference("original", oldPath);
+            var relocated = new ProjectGroupReference(original.Id, movedPath);
+
+            Assert.Null(ProjectGroups.ResolvePath(original, []));
+            Assert.Equal(movedPath, ProjectGroups.ResolvePath(original, [original, relocated]));
+        }
+        finally { folder.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void ProjectGroupsRoundTripWithoutChangingOtherSettings()
+    {
+        var legacy = new AppSettings("voxclip-settings/1");
+        legacy.Set("general.recentProjects", System.Text.Json.JsonSerializer.SerializeToElement(new[] { "/takes/first.voxclip" }));
+        var groups = ProjectGroups.Read(legacy);
+        Assert.Empty(groups.Entries);
+        var first = Assert.IsType<string>(groups.Create(" Product tips "));
+        var second = Assert.IsType<string>(groups.Create("Interviews"));
+        Assert.Null(groups.Create("product TIPS"));
+        Assert.True(groups.Move(second, -1));
+        Assert.True(groups.Rename(second, "Weekly Q&A"));
+        var take = new ProjectGroupReference("first", "/takes/first.voxclip");
+        Assert.True(groups.Add(first, take));
+        Assert.False(groups.Add(first, take));
+        Assert.True(groups.Add(first, new("second", null)));
+        Assert.True(groups.UpdatePath("second", "/takes/second.voxclip"));
+        Assert.True(groups.Add(second, take));
+        var restored = ProjectGroups.Read(legacy.With(ProjectGroups.Key, groups.Encode()));
+        Assert.Equal(new[] { "Weekly Q&A", "Product tips" }, restored.Entries.Select(group => group.Name));
+        Assert.Equal(new[] { "/takes/first.voxclip", "/takes/second.voxclip" }, restored.Entries.Last().Projects.Select(project => project.Path));
+        Assert.True(groups.Remove(first, "second"));
+        Assert.True(groups.Delete(first));
+        Assert.Equal(take, Assert.Single(Assert.Single(groups.Entries).Projects));
+    }
+
+    [Fact]
+    public void AutomaticProjectSectionsUseCreationWeekAndImportFolderDay()
+    {
+        using var fixture = FixtureLoader.ReadJson("fixtures/project-groups/automatic-sections.json");
+        var vector = fixture.RootElement;
+        var projects = vector.GetProperty("projects").Deserialize<ImportedProject[]>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var sections = ProjectGroups.Automatic(projects, vector.GetProperty("now").GetDateTimeOffset(), TimeZoneInfo.Utc);
+        Assert.Equal(vector.GetProperty("names").Deserialize<string[]>(), sections.Select(group => group.Name));
+        Assert.Equal(vector.GetProperty("members").Deserialize<string[][]>(), sections.Select(group => group.Projects.Select(project => project.Id).ToArray()).ToArray());
+    }
+
     [Theory]
     [InlineData(null, "Doesn’t hold together: Introduce the brass compass.", "Not holding together", "Not holding together")]
     [InlineData(ClipListenThroughVerdict.SkipReason.Unavailable, "Check unavailable", "Kept", "Pending")]

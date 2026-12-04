@@ -68,6 +68,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Activated += (_, args) =>
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated) return;
+            RefreshProjectGroupCalendar();
             editor?.RefreshRecordingMedia();
             editor?.RefreshChatAvailability();
             if (ContentFrame.Content is HomePage) home.RefreshCachedConnector(activated: true);
@@ -140,12 +141,14 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         home.Attach(this);
         home.ViewModel.RecentProjects.CollectionChanged += (_, _) => UpdateShell();
         ShowContent(home);
+        StartProjectGroupCalendar();
         _ = CheckUpdatesAsync();
     }
 
     private void SettingsChanged(object? sender, EventArgs args)
     {
         App.Services.ApplyTheme(Root);
+        SyncProjectGroups();
         if (editor is not null) takeRefresh.Start();
     }
     private void TranscriptionChanged(object? sender, EventArgs args) => ApplyTake();
@@ -410,6 +413,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 #endif
             Watch(previous, incoming);
             editor = incoming;
+            ResetProjectGroupSuggestion(newVideoImport ? project.Id : null);
             installed = true;
             if (folderImport is not null)
             {
@@ -427,6 +431,9 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
             {
                 try
                 {
+                    if (newImport && Path.GetDirectoryName(project.Media.Source.AbsolutePath) is { } sourceFolder)
+                        await RecordProjectImportAsync(project, fullPath, sourceFolder, lifetime.Token);
+                    else await UpdateProjectImportPathAsync(project.Id, fullPath, lifetime.Token);
                     await App.Services.RememberAsync(fullPath, lifetime.Token);
                     home.RefreshRecents();
                 }
@@ -463,7 +470,15 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         finally { navigation.Release(); }
     }
 
-    internal void SetProjectPath(string path) => ProjectPath = path;
+    internal void SetProjectPath(string path)
+    {
+        ProjectPath = path;
+        if (editor is { IsDemo: false } current)
+        {
+            ChangeProjectGroups(groups => groups.UpdatePath(current.ViewModel.Project.Id, path));
+            MoveProjectImport(current.ViewModel.Project.Id, path);
+        }
+    }
     internal async Task LocateProjectAsync(string path)
     {
         await OpenPathAsync(path, ShellPath.HomeTileOpen);
@@ -564,6 +579,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Shell.NoneFound = editor?.FindClips.NoneFound;
         home.ViewModel.HasOpenProject = editor is not null;
         Shell.Update(editor?.ViewModel, ShowingHome, home.ViewModel.RecentProjects, ProjectPath);
+        TryProjectGroupSuggestion();
+        SyncProjectGroups();
         ProjectsRailCurrent.DataContext = home.ViewModel.RecentProjects.FirstOrDefault(recent => recent.Path.Equals(ProjectPath, StringComparison.OrdinalIgnoreCase));
         FitProjects(Root.ActualWidth);
         if (Shell.Callout is null || ShowingHome) CalloutTip.IsOpen = false;
@@ -1229,6 +1246,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     }
     private async void WindowClosed(object sender, WindowEventArgs args)
     {
+        App.Services.SettingsChanged -= SettingsChanged;
+        StopWatchingProjectGroups();
         effects.Dispose();
         await lifetime.CancelAsync();
         takeRefresh.Stop();
@@ -1236,7 +1255,6 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         TranscriptionActivity.Changed -= TranscriptionChanged;
         home.Detach();
         if (editor is not null) await editor.CloseAsync();
-        App.Services.SettingsChanged -= SettingsChanged;
         App.Services.BusyChanged -= BusyChanged;
         App.Windows.Remove(this);
         if (App.Windows.Count == 0) { App.Settings?.Close(); await App.Services.DisposeAsync(); }

@@ -165,6 +165,20 @@ public sealed class WindowsShellV2Tests
     }
 
     [Fact]
+    public void ProjectGroupCalendarStartsOnceWithTheWindowAndStopsOnClose()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var window = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/MainWindow.xaml.cs"));
+        const string start = "StartProjectGroupCalendar();";
+        var constructor = window.Split("public MainWindow()")[1].Split("private void SettingsChanged")[0];
+        var close = window.Split("private async void WindowClosed")[1];
+
+        Assert.Contains(start, constructor);
+        Assert.Equal(1, window.Split(start).Length - 1);
+        Assert.Contains("StopWatchingProjectGroups();", close);
+    }
+
+    [Fact]
     public void ClipRowActionsReuseTheContextMenuAndDoNotSelectOrAddKeyboardStops()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;

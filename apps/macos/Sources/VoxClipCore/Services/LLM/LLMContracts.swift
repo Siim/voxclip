@@ -35,6 +35,7 @@ public enum LLMFeature: String, Codable, Sendable, Hashable, CaseIterable {
     /// Ask Claude on a selection, clip or time range (AI §18, design.md §6.8): toolbox operations for one instruction.
     case askClaude
     case agentChat
+    case projectGroupSuggestion
     case postingHelp
     case test
 }

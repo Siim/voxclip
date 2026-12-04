@@ -8,6 +8,140 @@ import Testing
 /// that keeps its saves in memory.
 @Suite("v2 shell layout", .offlineFixtures)
 @MainActor struct WorkspaceLayoutTests {
+    @Test func importSectionsSurviveRecentEvictionAndSettingsRoundTrip() {
+        let day = Date(timeIntervalSince1970: 1_780_000_000)
+        let imports = (1...25).map { number in
+            ProjectGroups.Imported(reference: .init(id: "card-\(number)", path: "/saved/\(number).voxclip"),
+                                   created: day, folder: "/card/Product tips")
+        }
+        let other = ProjectGroups.Imported(reference: .init(id: "unrelated", path: "/other/new.voxclip"), created: day, folder: nil)
+        let restored = ProjectGroups.readImports(ProjectGroups.encodeImports(imports))
+        #expect(ProjectGroups.readImports(nil).isEmpty)
+        #expect(restored == imports)
+        let candidates = ProjectGroups.automaticProjects(imports: restored, recent: [other])
+        let sections = ProjectGroups.automatic(candidates, now: day)
+        #expect(sections.dropFirst().count == 1)
+        #expect(sections.dropFirst().first?.projects.count == 25)
+        #expect(sections.first?.projects.count == 26)
+    }
+
+    @Test func importSectionsKeepLegacyRecentFoldersAndPreferRecordedFolders() {
+        let day = Date(timeIntervalSince1970: 1_780_000_000)
+        let indexed = ProjectGroupReference(id: "indexed", path: "/saved/new.voxclip")
+        let legacy = ProjectGroupReference(id: "legacy", path: "/saved/old.voxclip")
+        let candidates = ProjectGroups.automaticProjects(
+            imports: [.init(reference: indexed, created: day, folder: "/card/Recorded")],
+            recent: [.init(reference: indexed, created: day, folder: "/copied/Staging"),
+                     .init(reference: legacy, created: day, folder: "/card/Legacy")])
+        let sections = ProjectGroups.automatic(candidates, now: day).dropFirst()
+
+        #expect(sections.first { $0.name.hasPrefix("Legacy · ") }?.projects == [legacy])
+        #expect(sections.first { $0.name.hasPrefix("Recorded · ") }?.projects == [indexed])
+        #expect(sections.count == 2)
+    }
+
+    @Test func projectGroupsAdvanceAtLocalMondayMidnightAndRezone() throws {
+        let formatter = ISO8601DateFormatter()
+        let sunday = try #require(formatter.date(from: "2026-03-08T23:59:55Z"))
+        let sundayProject = ProjectGroups.Imported(reference: .init(id: "sunday", path: nil), created: sunday, folder: nil)
+        let utc = try #require(TimeZone(secondsFromGMT: 0))
+        let east = try #require(TimeZone(secondsFromGMT: 7200))
+        let midnight = ProjectGroups.nextLocalMidnight(after: sunday, timeZone: utc)
+        #expect(midnight.timeIntervalSince(sunday) == 5)
+        #expect(ProjectGroups.automatic([sundayProject], now: sunday, timeZone: utc)[0].projects.count == 1)
+        #expect(ProjectGroups.automatic([sundayProject], now: midnight, timeZone: utc)[0].projects.isEmpty)
+        #expect(ProjectGroups.nextLocalMidnight(after: sunday, timeZone: east).timeIntervalSince(sunday) == 79_205)
+    }
+
+    @Test func groupedMissingFileDoesNotUseStaleProjectPath() {
+        let project = ProjectGroupReference(id: "first", path: "/old/first.voxclip")
+        #expect(ProjectGroups.memberFile(project, resolvedPath: nil) == .missing)
+        #expect(ProjectGroups.memberFile(project, resolvedPath: "/new/first.voxclip") == .available("/new/first.voxclip"))
+        #expect(ProjectGroups.memberFile(.init(id: "unsaved", path: nil), resolvedPath: nil) == .unsaved)
+    }
+
+    @Test func groupedProjectResolvesMovedPathByIDAndRepairsMembership() throws {
+        var groups = ProjectGroups(nil)
+        let created = groups.create("Interviews")
+        let group = try #require(created)
+        let original = ProjectGroupReference(id: "first", path: "/old/first.voxclip")
+        let moved = ProjectGroupReference(id: "first", path: "/new/first.voxclip")
+        let unrelated = ProjectGroupReference(id: "other", path: "/new/other.voxclip")
+        let added = groups.add(original, to: group)
+        #expect(added)
+        func projectID(_ path: String) -> String? { path == moved.path ? moved.id : nil }
+        #expect(ProjectGroups.resolvePath(original, known: [unrelated, moved], projectIDAtPath: projectID) == moved.path)
+        let repaired = groups.repairPaths(from: [unrelated, moved], projectIDAtPath: projectID)
+        #expect(repaired)
+        #expect(groups.entries[0].projects == [moved])
+        #expect(ProjectGroups.resolvePath(original, known: [unrelated], projectIDAtPath: projectID) == nil)
+    }
+
+    @Test func groupedProjectRejectsReusedPathAndFindsVerifiedMove() throws {
+        let files = FileManager.default
+        let folder = files.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: folder) }
+        let old = folder.appendingPathComponent("old.voxclip")
+        let moved = folder.appendingPathComponent("moved.voxclip")
+        try Data(#"{"id":"replacement"}"#.utf8).write(to: old)
+        try Data(#"{"id":"original"}"#.utf8).write(to: moved)
+        let original = ProjectGroupReference(id: "original", path: old.path)
+        let relocated = ProjectGroupReference(id: original.id, path: moved.path)
+
+        #expect(ProjectGroups.resolvePath(original, known: []) == nil)
+        #expect(ProjectGroups.resolvePath(original, known: [original, relocated]) == moved.path)
+    }
+
+    @Test func projectGroupsRoundTripWithoutChangingOtherSettings() throws {
+        let legacy = SettingsDocument(values: ["general.recentProjects": .array([.string("/takes/first.voxclip")])])
+        var groups = ProjectGroups(legacy.values[ProjectGroups.key])
+        #expect(groups.entries.isEmpty)
+        let createdFirst = groups.create(" Product tips ")
+        let createdSecond = groups.create("Interviews")
+        let first = try #require(createdFirst)
+        let second = try #require(createdSecond)
+        let duplicate = groups.create("product TIPS")
+        #expect(duplicate == nil)
+        let moved = groups.move(second, by: -1)
+        let renamed = groups.rename(second, to: "Weekly Q&A")
+        #expect(moved && renamed)
+        let take = ProjectGroupReference(id: "first", path: "/takes/first.voxclip")
+        let draft = ProjectGroupReference(id: "second", path: nil)
+        let added = groups.add(take, to: first)
+        let repeatAdd = groups.add(take, to: first)
+        let addedDraft = groups.add(draft, to: first)
+        let resolvedDraft = groups.updatePath(for: "second", to: "/takes/second.voxclip")
+        let addedToOther = groups.add(take, to: second)
+        #expect(added && !repeatAdd && addedDraft && resolvedDraft && addedToOther)
+        let app = AppModel(settingsStore: InMemoryTestSettings())
+        app.settings = legacy
+        app.projectGroups = groups
+        #expect(app.settings.values["general.recentProjects"] == legacy.values["general.recentProjects"])
+        #expect(app.projectGroups.entries.map(\.name) == ["Weekly Q&A", "Product tips"])
+        #expect(app.projectGroups.entries.last?.projects.map(\.path) == ["/takes/first.voxclip", "/takes/second.voxclip"])
+        let removed = groups.remove("second", from: first)
+        let deleted = groups.delete(first)
+        #expect(removed && deleted)
+        #expect(groups.entries.first?.projects == [take])
+    }
+
+    @Test func automaticProjectSectionsUseCreationWeekAndImportFolderDay() throws {
+        struct Vector: Decodable {
+            let now: Date
+            let projects: [ProjectGroups.Imported]
+            let names: [String]
+            let members: [[String]]
+        }
+        let url = try SharedResources.locate().root.appendingPathComponent("fixtures/project-groups/automatic-sections.json")
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let vector = try decoder.decode(Vector.self, from: Data(contentsOf: url))
+        let sections = ProjectGroups.automatic(vector.projects, now: vector.now, timeZone: TimeZone(secondsFromGMT: 0)!)
+        #expect(sections.map { $0.projects.map(\.id) } == vector.members)
+        #expect(sections.map(\.name) == vector.names)
+    }
+
     @Test func projectsKeepsNavigationAt960AndDocksAt1280And1440() {
         let shell = WorkspaceShell(app: AppModel(settingsStore: InMemoryTestSettings()))
         shell.layout.prefersChatWidth = { true }
