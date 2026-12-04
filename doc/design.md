@@ -258,68 +258,37 @@ Main window (macOS: exactly one. Windows: one per process window; Ctrl+N opens a
 
 ### 3.1 Regions and sizes
 
-| Region | macOS (pt) | Windows (epx) | Notes |
-|---|---|---|---|
-| Window | default 1280×800, min 960×600 | default 1280×800, min 960×600 | Size and position restored per window, not per project |
-| Sidebar | floating glass, inset 8, 252 wide (220–320), radius 16 | `NavigationView` pane, `OpenPaneLength` 264 | Holds Home, the project's clips and Recent |
-| Toolbar / command row | unified toolbar, 52 high, trailing cluster 36 high | 56 high, padding 16 | §3.5 |
-| Transcript page | flex | flex | Measure in §4.1. Gutter 84 (macOS), 76 plus 16 padding (Windows) |
-| Right column | default 360 at 1440 and 320 at 1280 (`360 − (1440 − W) × 0.25`), range 300–560, collapsible | default 388 at 1440 and 348 at 1280 (`388 − (1440 − W) × 0.25`), range 300–560, collapsible | W = window width. A dragged width is remembered and wins over the default |
-| Timeline strip | 72 high, track 30 | 72 high, track 30 | Spans the centre and right columns, not the sidebar |
-| Pane padding | 16 | 16 | Right column, Home, Rewrite panel |
-| Radii | controls 6, panes, stage and tiles 10, sheets and the drop overlay 14, sidebar 16 (system) | controls 6, panes, stage, tiles, flyouts and the drop bar 10, the drag overlay 14 | The window corner is the system's (22 on macOS 26) |
+L1 **Chat centre** is the default project workspace on Mac and the Windows layout target (ADR-R56). Projects, Chat and Stage are independent regions. The clip strip and timeline always span Chat and Stage, not Projects. L2 **Stage centre** and L4 **Two-pane focus** are reserved for a later View ▸ Layout menu.
 
-There is no Windows footer status row. The edit summary lives under the title.
+| Region | Mac | Role |
+|---|---|---|
+| Window | Default 1280×800; minimum 960×600 | Restores its size and position independently of the project. |
+| Projects | 224 pt by default, resizable and collapsible | Recent projects, Home, the active take and **Drop a video to start a project**. Recent rows reuse Home's thumbnail, title, source duration and date. Opening a project replaces the current one in place. Groups are deferred. |
+| Chat | Flexible, minimum 420 pt | The existing project agent thread and composer. |
+| Stage | Viewer above the panel, 300–560 pt resizable | Transcript is the default Stage tab; Captions, Look, Music, Rewrite and other available jobs share its panel host. |
+| Clip strip | One 40 pt row above the timeline | Thumbnail, number, edited duration and Pending, Kept or Exported state. Not holding together is reserved for the listen-through check. The strip and its menus retain the outline, clip actions and suggestion actions. |
+| Timeline | Resizable and collapsible | Scrubbing, playback and edits stay scoped to the same selection as the Stage and clip strip. |
 
 ### 3.2 macOS 26 main window
 
 ```text
-╭─────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
-│╭──────────────────────╮  Five questions               (✂ Cut Fillers 4 │ ⇥ Tighten Pauses │ ↺ Restore Cuts) (✦ Find Clips) (Export Video…) (◨)│
-││● ● ●              ◧  │  2:10 after cuts · 8 cuts                                                                 │
-││ ⌂ Home               │ ─────────────────────────────────────────────────────────────┬──────────────────────────────│
-││ Five questions       │   0:00.4   So, u̶m̶,̶ here's the thing nobody tells you…  ‖̶ 1̶.̶6̶s̶ │ ┌──────────────────────────┐│
-││ ▭ Full Take    2:10  │                                                             │ │      stage 16:9 328×184  ││
-││ 1 ▯ Think in sente…  │   0:16.6 │ [1] The trick is to stop thinking in videos…     │ └──────────────────────────┘│
-││     0:17 · ✓ Exported│          │ said [cleanly,] with a clear start…  ‖ 0.9s      │ 0:22.3 / 2:10.1    ↺3  ▶  ↻3│
-││ 2 ▯ It has to work…  │          │ …it isn't a clip yet. ]  ‖ 1.6s                  │ Frame      [9:16|1:1|16:9|Original]│
-││ 3 ▯ And yeah, I mess…│   0:34.9   ┌[⌗ Make Clip ⌥⌘K][✂ Cut ⌫][↺ Restore ⇧⌫]│[≋ Rewrite… ⇧⌘R]┐ │ ─────────────────────────── │
-││ 4 ▯ The best thirty… │   0:39.5   ▓I write five questions on a card, the kind▓…   │ Captions [chip] Box highlight Edited (●)│
-││ ✦ Suggested Keep All │                                                             │          › Paper · As said · 3 words│
-││ 5 ▯ One habit for…   │                                                             │ Word by word                 │
-││     0:16      [✓] ✕  │                                                             │ [ tile ][ tile ]  (2 columns)│
-││ + New Clip from Selection ⌥⌘K                                                       │ Phrase …                     │
-││ ✦ Find Clips with AI ⇧⌘K                                                           │                              │
-│╰──────────────────────╯ ├──────────────────────────────────────────────────────────┴──────────────────────────────│
-│                         │ [Edited|Source]  ▕╱╱▏waveform ▕╱╱╱▏ waveform … brackets 1 2 3 4 ┄5┄, playhead ▼         │
-╰─────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+┌───────────────────────────────────────────────────────────────┐
+│ Project title                      View controls · Export   │
+├──────────────┬──────────────────────────┬─────────────────────┤
+│ Projects     │ Chat                     │ Viewer              │
+│ Recent       │ Agent thread             ├─────────────────────┤
+│              │ and composer             │ Stage tabs and body │
+│ Drop a video ├──────────────────────────┴─────────────────────┤
+│              │ Clip strip                                    │
+│              │ Timeline                                      │
+└──────────────┴────────────────────────────────────────────────┘
 ```
 
-Positions at 1440×900 (from `mac/editor-dark.png`):
-
-- **Sidebar:** x 8–260. The traffic lights and the sidebar toggle sit in its top 50.
-- **Toolbar title:** x 286.
-- **Gutter:** timecodes right-aligned to x 322, clip rule at x 338.
-- **Transcript text:** starts at x 352.
-- **Right column:** x 1080–1440. The stage starts at y 62.
-- **Timeline strip:** y 828–900.
-
-How it is built:
-
-- **Window.**
-  - One `NSWindow` owned by an app-level main window controller: `.fullSizeContentView`, `toolbarStyle = .unified`, frame autosave name `VoxClip.main`, `tabbingMode = .disallowed`.
-  - Its content is an `NSHostingController` with `WorkspaceView`: a `NavigationSplitView(columnVisibility:)` whose sidebar is a `List(selection:)` over `SidebarItem` with `.listStyle(.sidebar)`.
-  - The window is not created per document. `VoxClipDocument.makeWindowControllers()` attaches the main window controller. Closing a project detaches it before `close()`, so the window stays open.
-- **Title.** `.navigationTitle` is the project title, or "VoxClip" on Home. `.navigationSubtitle` is the edit summary (§3.5). Both are drawn by the system: 15/600 title, 11 subtitle in `text.secondary`.
-- **Detail.** `VStack(spacing: 0) { EditorSplit(transcript | rightColumn); TimelineStrip().frame(height: 72) }`.
-  - `EditorSplit` is an `NSSplitViewController` behind `NSViewControllerRepresentable`. It is not an `.inspector`.
-  - The transcript item has `holdingPriority = .defaultLow`.
-  - The right item has `minimumThickness = 300`, `maximumThickness = 560`, `canCollapse = true` and `holdingPriority = .defaultLow + 1` (251). One above the transcript is enough for the transcript to give way first when the window resizes, while `.defaultHigh` would stop the divider from being dragged.
-  - The divider is `.thin`. Autosave name `VoxClip.editor` (one per window, not per project).
-- **Glass.** Glass is used only by the system on the sidebar and the toolbar, plus the selection bar (§4.3). It is never used on the transcript, the stage, the gallery, the timeline or sidebar rows. The transcript scroll view keeps `.scrollEdgeEffectStyle(.automatic)`.
-- **Menus.** The menu bar mirrors every action (§11.3).
+One app-owned window hosts the Projects split and editor. Each project remains an `NSDocument` attached to that window. The workspace hosts independent Chat and Stage columns above the timeline. Selecting a clip updates the existing scope for the transcript, viewer, timeline and export. The Transcript tab retains the selection bar, cuts, corrections, Find, ⌘K and keyboard focus.
 
 ### 3.3 Windows 11 main window
+
+The diagram below records the previous Windows layout. The Windows L1 implementation follows the three regions in §3.1.
 
 ```text
 ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
@@ -362,6 +331,8 @@ How it is built:
 - **Shortcuts.** A `KeyboardAccelerator` on every command. Tooltips show the shortcut.
 
 ### 3.4 Sidebar rows
+
+On Mac, the Clips, Outline and Suggested navigation described here is available from the clip strip, its Outline and Clip actions buttons, and clip context menus. The Projects sidebar is for project navigation and import.
 
 For a Mac story clip with parts from several recordings, the Outline reads **Clip 1 · 5 parts · from 0007 and 0010**. A part carries a numbered band, a recording dot and label, its first words, and the time inside its recording. Neighbours from the same recording alternate shades. A story from one recording keeps its existing part colours. Part edits use **Add part**, **Move part**, **Remove part**, and **Trim part** as the undo names.
 
@@ -512,7 +483,7 @@ From the top:
 
 1. **The viewer** (§5.1): the stage, the viewer bar and the Frame row.
 2. **A hairline.**
-3. **Panel tabs.** **Chat · Captions · Music**. Chat (§6.11) is the default on Mac and starts at 380 pt unless the user dragged the column divider. Rewrite and Make it postable open in their own tabs and close with **Done**. A running export stays open when another panel is selected.
+3. **Panel tabs.** On Mac, Transcript opens by default. Captions, Look, Music, Rewrite and other available jobs share the Stage panel, not the Chat region. Switching tabs leaves running work in place.
 
 Chat shows the project's messages, replies and changes in order. New changes are applied as pending proposals; Keep accepts them and Undo takes them back. Individual changes can be undone and redone on the card. Suggested prompts send like typed messages. A priced offer opens the relevant approval flow only when clicked.
 
@@ -528,22 +499,11 @@ The column background is the page (`bg.surface` on Windows). On macOS it is the 
 
 ### 3.7 Narrow widths
 
-With Chat selected on Mac, the sidebar hides first. The viewer, all eight lanes, composer, pending Keep/Undo and priced buttons stay available. Other tabs keep their existing layout.
-
-| Window width | Mac with Chat selected |
+| Window width | Mac L1 |
 |---|---|
-| ≥ 1200 pt | Sidebar, transcript and the 380 pt right column. |
-| 1040–1199 pt | Sidebar hides. Its ◧ button opens it as an overlay. The right column is 360 pt. |
-| 960–1039 pt | Transcript about 600 pt, right column 360 pt. Empty lanes become 10 pt slivers with their label on hover. Chips scroll in one row. Successful steps fold. The proposal bar shortens to “2 turns · 1:47” with **Keep All** and **Undo**. |
-
-| Width | macOS | Windows |
-|---|---|---|
-| ≥ 1440 | Sidebar, transcript measure 680, right column 360 | Pane, measure 680, right column 388 |
-| 1280 (default) | measure about 580, right column 320. The Captions header wraps to two rows when one row doesn't fit (§6.1), and the Frame row stacks (§5.1) | measure 560, right column 348 |
-| Transcript pane would drop below 596 (macOS) or 588 (Windows), about 1150 window width | The right column collapses first. "Show Viewer" (⌥⌘I) and View > Show Viewer bring it back; showing it at this width hides the sidebar to make room. The timeline gains the compact transport (§5.3). Below a window width of 1100 the toolbar capsule is icon-only (§3.5) | The right column collapses first. The Viewer toggle brings it back, and showing it hides the pane (`IsPaneOpen = false`). The timeline gains the compact transport. `CommandBar` overflow takes Tighten pauses and Restore cuts |
-| < 960 | Only reachable in full screen or Split View. The sidebar collapses (`columnVisibility = .detailOnly`); the toolbar sidebar button brings it back as an overlay | `NavigationView` goes `LeftMinimal`; the `TitleBar` pane toggle opens it as an overlay |
-
-The sidebar collapses last, because it holds the clips. While the viewer is collapsed, caption styling is unavailable until Show Viewer. Opening the Mac Export job reveals the right panel and its caption style picker. The Windows Export dialog also offers caption style.
+| 1440 and 1280 pt | Projects is docked and Stage tabs are available in the Stage header. Chat and the viewer stay visible. |
+| Below 1200 pt, including 960 pt | Projects becomes a 56 pt rail with recent shortcuts and a button to open the full sidebar. Stage tabs fold under Panels. The viewer stays visible at 960 pt and Chat still has at least 420 pt. |
+| Below 904 pt in Split View | The viewer can collapse; Show Viewer opens it as an overlay. |
 
 ---
 
