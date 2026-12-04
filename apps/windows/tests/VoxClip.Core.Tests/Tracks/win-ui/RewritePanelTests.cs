@@ -232,6 +232,31 @@ public sealed class RewritePanelTests
         Assert.Equal((!editWithinScope, editWithinScope, true), (proposed, setAside, reopened.NewWords.Contains("newer draft", StringComparison.Ordinal)));
     }
 
+    [Fact]
+    public async Task FailedRewriteAgainAfterUndoImmediatelyRestoresTheDraft()
+    {
+        using var draft = new DraftFixture();
+        string original;
+        using (var first = draft.Open())
+        {
+            Assert.True(await RewriteAutoFixTests.ProposeAsync(first), first.Problem);
+            original = first.NewWords;
+        }
+        Assert.True(draft.Editor.Apply(new EditOperation.Correct("w10", "changed")));
+        using var session = draft.Open();
+        Assert.True(await session.PrepareRewriteAgainAsync());
+        var action = Assert.IsType<VoiceLabPreparedAction>(session.Prepared);
+        session.MarkEstimateShown(action);
+        Assert.True(await session.ConfirmCostAsync(action, _ => Task.FromResult(true)));
+        var pending = draft.Connector.Pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var send = session.ProposeAsync(action, true);
+        Assert.Equal(2, draft.Connector.Requests.Count);
+        draft.Editor.Undo();
+        pending.SetException(new InvalidOperationException("Synthetic send failure"));
+        Assert.False(await send);
+        Assert.Equal((null, original), (session.ScopeChangedHeadline, session.NewWords));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

@@ -562,6 +562,12 @@ struct RewriteChange: Equatable, Sendable {
             isProposing = false
             // Declining consent restores the previous view; stale successful replies show R3 instead.
             if isOpen, task.state == .running { restoreReplaced() }
+            if !proposed, isOpen, task.state == .changed, case .changed? = replaced?.shown.state,
+               let draft = setAsideDraft ?? RewriteSavedProposalStore.load(draftProposalURL),
+               draft.projectId == project.id, draft.scope == savedProposalScope,
+               restoreMatchingSetAsideDraft(draft, in: editor.project.scoped(to: project.edits.activeClipId)) {
+                replaced = nil
+            }
             if proposed { await beginAutomaticWordingFit() }
             return proposed
         }
@@ -1582,11 +1588,7 @@ struct RewriteChange: Equatable, Sendable {
         }
         if followOwnCommit(next) { return }
         if task.state == .changed, let draft = setAsideDraft {
-            if Self.inputsDigest(inside(Self.asReopened(next))) == draft.inputs {
-                self.setAsideDraft = nil
-                project = next; derive()
-                _ = restore(draft, paid: false)
-            }
+            _ = restoreMatchingSetAsideDraft(draft, in: next)
             return
         }
         let wordingMatches = after == before
@@ -1627,6 +1629,13 @@ struct RewriteChange: Equatable, Sendable {
             move(to: next)
         }
     }
+    private func restoreMatchingSetAsideDraft(_ draft: RewriteSavedProposal, in next: Project) -> Bool {
+        guard Self.inputsDigest(inside(Self.asReopened(next))) == draft.inputs else { return false }
+        setAsideDraft = nil
+        project = next; derive()
+        return restore(draft, paid: false)
+    }
+
     private func recheckSetAsidePlan(in next: Project, voiceMatches: Bool) {
         guard setAside?.takePlanInputs != nil, hasPaidPatchWork, let plan = takePlan, let baseline = takePlanReview else { return }
         guard voiceMatches else {

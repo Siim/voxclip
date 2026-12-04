@@ -1392,6 +1392,30 @@ private final class WorkThreads: Sendable {
         #expect(proposal(session)?.items.map(\.sourceWordIDs) == [["w10"]])
     }
 
+    @Test func failedRewriteAgainAfterUndoImmediatelyRestoresTheDraft() async throws {
+        let stub = ScopeStub()
+        let (app, _) = app("ollama", stub: stub)
+        let (editor, undo) = try editor(app, tab: nil)
+        defer { editor.close() }
+        editor.selectedWordIDs = Set((20...31).map { "w\($0)" })
+        await stub.configureRewrites([try reply(Self.twoPhrases)])
+        editor.runRewrite()
+        await editor.rewriteOpenTask?.value
+        let session = try #require(editor.openRewrite)
+        _ = await session.actionTask?.value
+        let original = try #require(proposal(session)).items.map(\.sourceWordIDs)
+        step(undo) { editor.apply(.cutSelection(ids: ["w30"]), name: "Cut selection") }
+        try #require(session.task.state == .changed)
+        await stub.configureRewrites(["invalid reply"], hold: true)
+        editor.sendRewriteAgain(session)
+        await stub.untilWaiting()
+        let sending = try #require(session.sending)
+        undo.undo()
+        await stub.release()
+        #expect(await sending.value == false)
+        #expect(proposal(session)?.items.map(\.sourceWordIDs) == original)
+    }
+
     // MARK: The send's confirmation
 
     struct Route: Sendable, CustomTestStringConvertible {

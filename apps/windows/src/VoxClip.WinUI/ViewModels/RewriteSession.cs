@@ -459,7 +459,7 @@ internal sealed partial class RewriteSession : IDisposable
             cancellation.Dispose();
             IsProposing = false;
             if (IsOpen) InvalidateGenerationInputs();
-            if (IsOpen)
+            if (IsOpen && !RestoreMatchingSetAsideDraft(Editor.Project))
             {
                 Prepared = null;
                 Changed?.Invoke(this, EventArgs.Empty);
@@ -560,14 +560,9 @@ internal sealed partial class RewriteSession : IDisposable
         var wordingMatches = ProjectVoiceTakeIdentity.RewriteInputsKey(next, identityScope, identityClipId) == wordingInputs;
         if (preparingRewriteAgain && !wordingMatches && (!IsProposing || !dispatched))
             CancelRewriteAgainPreparation();
-        if (!preparingRewriteAgain && setAsideDraft is { } draft)
+        if (!preparingRewriteAgain && setAsideDraft is not null)
         {
-            if (draft.Inputs != DraftInputs(next)) return;
-            setAsideDraft = null;
-            ResetScopeInputs(next);
-            wordingInputsCurrent = true;
-            RestoreProposal(draft);
-            Changed?.Invoke(this, EventArgs.Empty);
+            RestoreMatchingSetAsideDraft(next);
             return;
         }
         if (wordingInputsCurrent && !wordingMatches) proposalInputs ??= proposalStore?.Inputs(Project);
@@ -595,6 +590,20 @@ internal sealed partial class RewriteSession : IDisposable
         }
         CheckWholeClipCurrent();
         Changed?.Invoke(this, EventArgs.Empty);
+    }
+
+    private bool RestoreMatchingSetAsideDraft(Project next)
+    {
+        if (setAsideDraft is not { } draft || draft.Inputs != DraftInputs(next)) return false;
+        preparingRewriteAgain = false;
+        setAsideDraft = null;
+        ResetScopeInputs(next);
+        wordingInputsCurrent = true;
+        Prepared = null;
+        Estimate = null;
+        RestoreProposal(draft);
+        Changed?.Invoke(this, EventArgs.Empty);
+        return true;
     }
 
     private void ResetScopeInputs(Project next)
