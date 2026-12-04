@@ -10,6 +10,50 @@ namespace VoxClip.Ui.Tests;
 public sealed class EditorLayoutTests
 {
     [Theory]
+    [InlineData(960, 48, true)]
+    [InlineData(1100, 48, false)]
+    [InlineData(1280, 224, false)]
+    [InlineData(1440, 224, false)]
+    public void ProjectsCollapseBeforePanelTabs(double windowWidth, double projectsWidth, bool panelMenu)
+    {
+        var layout = EditorLayout.WorkspaceLayout(windowWidth);
+        Assert.Equal(panelMenu, layout.PanelMenu);
+        Assert.Equal(projectsWidth, layout.ProjectsWidth);
+        Assert.Equal(projectsWidth == 48, layout.ProjectsRail);
+    }
+
+    [Theory]
+    [InlineData(960, 324)]
+    [InlineData(1280, 404)]
+    [InlineData(1440, 444)]
+    public void ChatAndViewerKeepTheirSpace(double windowWidth, double expectedStageWidth)
+    {
+        var layout = EditorLayout.WorkspaceLayout(windowWidth);
+        var editorWidth = windowWidth - layout.ProjectsWidth;
+        var preferredStageWidth = EditorLayout.RightColumnWidth(windowWidth, 300, 560);
+        var stage = EditorLayout.WorkspaceStageWidth(editorWidth, 420, 12, 300, preferredStageWidth);
+        Assert.Equal(expectedStageWidth, stage);
+        Assert.True(editorWidth - stage - 12 >= 420);
+    }
+
+    [Fact]
+    public void ChatAndStageShareTheTimeline()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var page = System.Xml.Linq.XDocument.Load(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.xaml"));
+        var names = System.Xml.Linq.XNamespace.Get("http://schemas.microsoft.com/winfx/2006/xaml");
+        System.Xml.Linq.XElement Find(string name) => Assert.Single(page.Descendants(), element => (string?)element.Attribute(names + "Name") == name);
+        var chat = Find("ChatHost");
+        var stage = Find("RightPane");
+        var timeline = Find("TimelineHost");
+        Assert.Equal(Find("WorkArea"), chat.Parent!.Parent);
+        Assert.Equal(chat.Parent.Parent, stage.Parent);
+        Assert.Equal(stage.Parent, timeline.Parent);
+        Assert.Equal("3", (string?)timeline.Attribute("Grid.ColumnSpan"));
+        Assert.Equal("420", (string?)Find("ChatColumn").Attribute("MinWidth"));
+    }
+
+    [Theory]
     [InlineData(1200, false, false, 380)]
     [InlineData(1199, true, false, 360)]
     [InlineData(1040, true, false, 360)]
@@ -113,7 +157,7 @@ public sealed class EditorLayoutTests
     }
 
     [Fact]
-    public void RewriteAndViewerToggleShareTheForcedShowRoute()
+    public void RewriteAndViewerToggleShareTheViewerRoute()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
         var source = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.xaml.cs"));
@@ -122,9 +166,8 @@ public sealed class EditorLayoutTests
         Assert.DoesNotContain("ShowViewer(true)", opening);
         var toggle = source[source.IndexOf("private void ViewerClicked", StringComparison.Ordinal)..source.IndexOf("private static double Token", StringComparison.Ordinal)];
         Assert.Contains("SetViewerVisible(Viewer.IsChecked == true)", toggle);
-        Assert.Contains("viewerSqueezed = false", toggle);
-        Assert.Contains("viewerForced = visible && !TranscriptFits(ActualWidth)", toggle);
-        Assert.Contains("if (viewerForced) owner.CloseNavigationPane()", toggle);
+        Assert.Contains("PreviewPane.Visibility = FrameRow.Visibility = visible", toggle);
+        Assert.DoesNotContain("RightPane.Visibility =", toggle);
     }
 
     // Tokens.xaml: VcSizeRightColumnMin, VcSizeRightColumnMax; Workspace.xaml: VcLayoutTranscriptMinWidth; the splitter is 12.

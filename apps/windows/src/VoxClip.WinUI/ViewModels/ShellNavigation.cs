@@ -26,6 +26,7 @@ public enum ShellPath
     OpenProject,
     /// <summary>A file dropped on the window.</summary>
     Drop,
+    ProjectsVideoDrop,
     /// <summary>File activation, or a second launch handing over a path.</summary>
     FileActivation,
     /// <summary>The path on the command line, or general.openLastProject at launch.</summary>
@@ -78,7 +79,8 @@ public enum LeaveResult
 public static class ShellNavigation
 {
     /// <summary>The file types a window opens: the import types and projects (design §7).</summary>
-    public static IReadOnlyList<string> Openable { get; } = [".mp4", ".mov", ".m4v", ".mkv", ".webm", ".voxclip"];
+    private static IReadOnlyList<string> VideoExtensions { get; } = [".mp4", ".mov", ".m4v", ".mkv", ".webm"];
+    public static IReadOnlyList<string> Openable { get; } = [.. VideoExtensions, ".voxclip"];
 
     /// <summary>The route for <paramref name="via"/>. <paramref name="heldByAWindow"/> says another window already holds the
     /// file being opened; <paramref name="file"/> is the dropped file for <see cref="ShellPath.Drop"/>.</summary>
@@ -87,8 +89,9 @@ public static class ShellNavigation
         ShellPath.SidebarHome or ShellPath.HomeShortcut or ShellPath.Back => ShellRoute.ShowHome,
         ShellPath.ScopeRow or ShellPath.EditorShortcut => projectOpen ? ShellRoute.ShowEditor : ShellRoute.Stay,
         ShellPath.Drop when file is not null && UnsupportedDrop(file) is not null => ShellRoute.Unsupported,
+        ShellPath.ProjectsVideoDrop when file is not null && !VideoExtensions.Contains(Path.GetExtension(file), StringComparer.OrdinalIgnoreCase) => ShellRoute.Unsupported,
         ShellPath.RecentRow or ShellPath.HomeTile or ShellPath.HomeTileOpen or ShellPath.ImportVideo or ShellPath.OpenProject
-            or ShellPath.Drop or ShellPath.FileActivation or ShellPath.Launch => Open(heldByAWindow, projectOpen),
+            or ShellPath.Drop or ShellPath.ProjectsVideoDrop or ShellPath.FileActivation or ShellPath.Launch => Open(heldByAWindow, projectOpen),
         ShellPath.CloseWindow or ShellPath.CloseShortcut => projectOpen ? ShellRoute.LeaveThenClose : ShellRoute.Close,
         _ => throw new ArgumentOutOfRangeException(nameof(via), via, "Every navigation path needs a route.")
     };

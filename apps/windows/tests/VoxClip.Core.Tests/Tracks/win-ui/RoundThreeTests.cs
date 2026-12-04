@@ -253,11 +253,11 @@ public sealed class RoundThreeTests
     [Fact]
     public void FocusCycleHasTheRequiredOrderAndWrapsBothWays()
     {
-        Assert.Equal(new[] { EditorFocusRegion.Pane, EditorFocusRegion.Tabs, EditorFocusRegion.CommandBar, EditorFocusRegion.Transcript, EditorFocusRegion.Viewer, EditorFocusRegion.Captions, EditorFocusRegion.Timeline, EditorFocusRegion.Status }, FocusCycle.Regions(true));
+        Assert.Equal(new[] { EditorFocusRegion.Pane, EditorFocusRegion.Tabs, EditorFocusRegion.CommandBar, EditorFocusRegion.Chat, EditorFocusRegion.Viewer, EditorFocusRegion.Stage, EditorFocusRegion.ClipStrip, EditorFocusRegion.Timeline, EditorFocusRegion.Status }, FocusCycle.Regions(true));
         Assert.Equal(new[] { 1, 2, 3, 4, 5, 0 }, FocusCycle.NextIndices(0, 6, false));
         Assert.Equal(new[] { 5, 4, 3, 2, 1, 0 }, FocusCycle.NextIndices(0, 6, true));
         Assert.DoesNotContain(EditorFocusRegion.Viewer, FocusCycle.Regions(false));
-        Assert.DoesNotContain(EditorFocusRegion.Captions, FocusCycle.Regions(false));
+        Assert.Contains(EditorFocusRegion.Stage, FocusCycle.Regions(false));
         Assert.True(ShortcutPolicy.PaneForwards("Ctrl+R"));
         foreach (var key in new[] { "Ctrl+K", "Ctrl+Shift+K", "Ctrl+Shift+I", "Ctrl+Enter", "F2", "Shift+F6", "[ / ]", "P  Preview This Cut" }) Assert.Contains(key, KeyboardHelp.Text(false, false));
         Assert.Contains("Ctrl+R  Rewrite", KeyboardHelp.Text(false, false));

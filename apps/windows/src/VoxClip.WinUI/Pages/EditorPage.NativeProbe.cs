@@ -40,7 +40,6 @@ public sealed partial class EditorPage
                 var scale = XamlRoot.RasterizationScale;
                 window.AppWindow.Resize(new((int)(item.Item1 * scale), (int)(item.Item2 * scale)));
                 await Task.Delay(200);
-                viewerForced = item.Item1 == 760;
                 ShowViewer(item.Item3 > 0);
                 if (item.Item3 is 300 or 560) RightColumn.Width = new(item.Item3);
                 await Task.Delay(100);
@@ -78,7 +77,7 @@ public sealed partial class EditorPage
             if (failures.Count > 0) throw new AggregateException("Right-column matrix bounds failed.", failures);
             checks.Add("light/dark/1280/compact native geometry: command row, timeline and right column within 4 epx of mockup; compact viewer collapses first");
         }
-        finally { root.RequestedTheme = theme; window.AppWindow.Resize(initial); await Task.Delay(100); viewerForced = false; ShowViewer(true); }
+        finally { root.RequestedTheme = theme; window.AppWindow.Resize(initial); await Task.Delay(100); ShowViewer(true); }
     }
     internal async Task DebugCaptionGateAsync(MainWindow window, string output, List<string> checks)
     {

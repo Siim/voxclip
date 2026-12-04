@@ -83,21 +83,25 @@ public sealed class HarnessReviewTests
         Assert.True(editor.ReplaceChatProject(AgentTurns.Record(turn, editor.Project, "thread"), "Chat update"));
         var imageFile = $"{editor.Project.Id}/illustration-{new string('f', 64)}.png";
         var sent = 0;
+        var leave = new ProjectLeaveBoundary(editor);
+        Exception? refused = null;
         editor.AskClaudeServices = new()
         {
             Ask = (_, _) => throw new InvalidOperationException("No connector request expected."),
             Available = () => true,
             CostLine = () => "Fixture only",
             Assets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
-                (_, _, _) => throw new InvalidOperationException("No sound was requested."), (_, _, _, _) =>
+                (_, _, _) => throw new InvalidOperationException("No sound was requested."), async (_, _, _, _) =>
                 {
                     sent++;
+                    refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+                    leave.Resume();
                     if (handEdit)
                     {
                         var edited = editor.Project.Edits.Clips.Select(item => item.Id == clip ? item with { Title = "Hand edit" } : item).ToArray();
                         Assert.True(editor.ReplaceChatProject(editor.Project with { Edits = editor.Project.Edits with { Clips = edited } }, "Chat update"));
                     }
-                    return Task.FromResult(JsonSerializer.SerializeToElement(new { id = offer.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile }));
+                    return JsonSerializer.SerializeToElement(new { id = offer.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile });
                 })
         };
         var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (0.05m, 0.05m));
@@ -111,6 +115,45 @@ public sealed class HarnessReviewTests
         var bought = Assert.Single(Assert.Single(editor.Project.AgentThread!.Turns).Offers);
         Assert.Equal((AgentOfferState.Bought, imageFile), (bought.State, bought.AssetId));
         Assert.Equal(0.03m, AgentOffers.Spent(editor.Project));
+        Assert.IsType<ProjectLeaveHeldException>(refused);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TimelineIllustrationHoldsTheProjectOpenDuringGeneration(bool askClaude)
+    {
+        using var review = new ReviewProject();
+        var editor = review.Editor;
+        var leave = new ProjectLeaveBoundary(editor);
+        var clip = editor.Project.Edits.Clips[0].Id;
+        var request = new ClipAutopilotAction.Asset("art", "illustration", clip, 1, 1.2, "A lighthouse");
+        var imageFile = $"{editor.Project.Id}/illustration-{new string('f', 64)}.png";
+        Exception? refused = null;
+        editor.AskClaudeServices = new()
+        {
+            Ask = (_, _) => throw new InvalidOperationException("No connector request expected."),
+            Available = () => true,
+            CostLine = () => "Fixture only",
+            Assets = new(0.03m, _ => Task.FromResult<string?>("fixture"), (_, _) => null,
+                (_, _, _) => throw new InvalidOperationException("No sound was requested."), async (_, _, _, _) =>
+                {
+                    refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+                    leave.Resume();
+                    return JsonSerializer.SerializeToElement(new { id = request.Id, clipId = clip, kind = "illustration", start = 1.0, end = 1.2, imageFile });
+                })
+        };
+        if (askClaude)
+        {
+            editor.AskClaude.IllustrationReady = true;
+            editor.AskClaude.Run = new("Illustrate", new(new AskClaudeSelection.Scope.Clip(clip), clip), "Clip");
+            editor.AskClaude.Run.Rows.Add(new(new(request.Id, ClipAutopilotDecision.Overlay, request, ""), AskClaudeRowStatus.Asset, "Illustrate", "", null));
+            await editor.ApplyAskAssetAsync(request.Id);
+        }
+        else Assert.True(await editor.ApplyHarnessAssetAsync(request, editor.Project, 0.03m, TestContext.Current.CancellationToken));
+
+        Assert.IsType<ProjectLeaveHeldException>(refused);
+        Assert.Single(editor.Project.ClipEffects);
     }
 
     [Fact]

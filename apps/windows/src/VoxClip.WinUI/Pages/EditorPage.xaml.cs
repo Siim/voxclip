@@ -44,10 +44,6 @@ public sealed partial class EditorPage : Page
     private bool ready;
     private readonly TaskCompletionSource aspectLoaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool disposed;
-    /// <summary>The viewer collapsed because the transcript would drop below its minimum; it returns when there is room.</summary>
-    private bool viewerSqueezed;
-    /// <summary>The user showed the viewer where the transcript has no room; it stays until they hide it or the window grows.</summary>
-    private bool viewerForced;
     private CancellationTokenSource? autosave;
     private Task pendingSave = Task.CompletedTask;
     private PendingProjectSave projectWrites = null!;
@@ -96,6 +92,7 @@ public sealed partial class EditorPage : Page
         (string OriginalContentKey, MediaInfo Media)? importPreview, CancellationToken ct)
     {
         owner = window;
+        owner.BindClipStrip(ClipStripHost);
         demo = demoMode;
         mediaState = demo ? EditorMediaState.Demo : mediaPath is null ? EditorMediaState.Missing : project.Media.Source.Video is null ? EditorMediaState.AudioOnly : EditorMediaState.Ready;
         MediaPath = demoMode ? null : mediaPath;
@@ -119,7 +116,8 @@ public sealed partial class EditorPage : Page
         App.Services.ExportLedger.Changed += LedgerChanged;
         LocateMedia.Visibility = ViewModel.IsReadOnly ? Visibility.Visible : Visibility.Collapsed;
         // A leave never starts over the open Rewrite's paid takes (Mac WorkspaceShell.leave): the notice says how to go on.
-        leave = new(ViewModel) { HoldsPaidWork = () => rewrite is { IsOpen: true, HoldsPaidWork: true } };
+        leave = new(ViewModel);
+        ViewModel.SaveProjectWork = SaveProjectWorkAsync;
         FindClips = new(ViewModel, lifetime.Token);
         FindClips.Announcement += (_, text) => Transcript.Announce(text);
         previewStage = new((level, category, message) => App.Services.Log.Write(level, category, message), text => Transcript.Announce(text));
@@ -202,8 +200,9 @@ public sealed partial class EditorPage : Page
             timelineMusicSection = new(ViewModel, () => WinRT.Interop.WindowNative.GetWindowHandle(owner));
         }
         captions.FitChanged += (_, _) => SizeStage();
-        rightContent = new(captions, timelineMusicSection);
-        InitializeAgentChat(rightContent);
+        CaptionsHost.Children.Remove(TranscriptPane);
+        rightContent = new(captions, timelineMusicSection, TranscriptPane, () => OpenRewriteAsync(insertion: false));
+        InitializeAgentChat();
         CaptionsHost.Children.Add(rightContent);
         InitializeIntegratedEditor();
         InitializeMakeIt();
@@ -568,6 +567,11 @@ public sealed partial class EditorPage : Page
     {
         try { await Task.Delay(500, ct); await SaveAsync(ct); }
         catch (OperationCanceledException) { }
+        catch (Exception exception) { ViewModel.Notice = UiError.Message(exception, "Save project"); }
+    }
+    private async Task SaveProjectWorkAsync()
+    {
+        try { await SaveAsync(CancellationToken.None); }
         catch (Exception exception) { ViewModel.Notice = UiError.Message(exception, "Save project"); }
     }
     private async Task SaveAsync(CancellationToken ct)
@@ -1041,7 +1045,11 @@ public sealed partial class EditorPage : Page
     }
     private void CutSelectionClicked(object sender, RoutedEventArgs args) => ViewModel.CutSelection();
     private void RestoreSelectionClicked(object sender, RoutedEventArgs args) => ViewModel.CutSelection(true);
-    private void CorrectClicked(object sender, RoutedEventArgs args) => Transcript.BeginCorrection();
+    private void CorrectClicked(object sender, RoutedEventArgs args)
+    {
+        RevealTranscript();
+        Transcript.BeginCorrection();
+    }
     private async void PreviewCutClicked(object sender, RoutedEventArgs args) => await RunAsync(PreviewCutAsync, "Preview");
     private async void PlayFromHereClicked(object sender, RoutedEventArgs args) => await RunAsync(PlayFromHereAsync, "Preview");
     private async Task PlayFromHereAsync()
@@ -1058,8 +1066,8 @@ public sealed partial class EditorPage : Page
     /// <summary>Open Find clips at the control that asked for it: the pane action, its callout or the page's button.</summary>
     internal void ShowFindClips(FrameworkElement? anchor) =>
         _ = RunAsync(() => OpenShellJobAsync(ShellJob.FindClips, anchor: anchor), "Find clips");
-    /// <summary>The F6 regions after the sidebar (design §16): the command row, the transcript, the viewer (with its splitter
-    /// and frame row) and Captions while the right column shows, then the timeline. MainWindow runs the cycle.</summary>
+    internal FrameworkElement ClipStripRegion => ClipStripHost;
+    /// <summary>The F6 regions after Projects: command bar, Chat, viewer, active Stage panel, clip strip and timeline.</summary>
     internal IEnumerable<(FrameworkElement[] Areas, Func<Control?> Target)> FocusRegions()
     {
         foreach (var region in FocusCycle.Regions(RightPane.Visibility == Visibility.Visible).Skip(1))
@@ -1068,14 +1076,16 @@ public sealed partial class EditorPage : Page
             {
                 case EditorFocusRegion.Tabs: yield return ([Tabs], () => Tabs.SelectedItem as Control); break;
                 case EditorFocusRegion.CommandBar: yield return ([ClipBarHost], () => FocusManager.FindFirstFocusableElement(Commands) as Control ?? ExportButton); break;
-                case EditorFocusRegion.Transcript: yield return ([TranscriptPane], () => Transcript); break;
+                case EditorFocusRegion.Chat: yield return ([ChatHost], () => chatView?.WorkspaceFocusTarget); break;
                 case EditorFocusRegion.Viewer: yield return ([ViewerSplitter, PreviewPane, FrameRow], () => PreviewPlay); break;
-                case EditorFocusRegion.Captions: if (rightContent is { } column) yield return ([CaptionsHost], () => column.FocusTarget); break;
+                case EditorFocusRegion.Stage: yield return ([TranscriptPane, CaptionsHost], () => TranscriptPane.Visibility == Visibility.Visible ? Transcript : rightContent?.FocusTarget); break;
+                case EditorFocusRegion.ClipStrip: yield return ([ClipStripHost], () => owner?.ClipStripFocusTarget); break;
                 case EditorFocusRegion.Timeline: yield return ([Timeline], () => Timeline.FocusTarget); break;
             }
         }
     }
-    internal void FocusTranscript() => Transcript.Focus(FocusState.Programmatic);
+    private void RevealTranscript() => rightContent?.Select(RightColumnTabs.Transcript);
+    internal void FocusTranscript() { RevealTranscript(); Transcript.Focus(FocusState.Programmatic); }
     /// <summary>Say the editor's notice again, for a refused leave seen from Home.</summary>
     internal void AnnounceNotice() { if (ViewModel.Notice.Length > 0) Transcript.Announce(ViewModel.Notice); }
     /// <summary>Find clips needs a transcript; the pane actions carry the same reason (design §7.1).</summary>
@@ -1158,7 +1168,7 @@ public sealed partial class EditorPage : Page
         Transcript.SetDisplay(ShowCuts.IsChecked == true, ShowPauses.IsChecked == true);
         timelineShowCuts?.Invoke(ShowCuts.IsChecked == true);
     }
-    private void FindClicked(object sender, RoutedEventArgs args) { FindBar.Visibility = Visibility.Visible; SearchText.Focus(FocusState.Programmatic); }
+    private void FindClicked(object sender, RoutedEventArgs args) { RevealTranscript(); FindBar.Visibility = Visibility.Visible; SearchText.Focus(FocusState.Programmatic); }
     private void CloseFindClicked(object sender, RoutedEventArgs args) { FindBar.Visibility = Visibility.Collapsed; Transcript.Focus(FocusState.Programmatic); }
     private IReadOnlyList<string> Matches() => string.IsNullOrWhiteSpace(SearchText.Text) ? [] : ViewModel.Words.Where(word => ViewModel.DisplayText(word).Contains(SearchText.Text, StringComparison.OrdinalIgnoreCase)).Select(word => word.Id).ToArray();
     private void SearchChanged(object sender, TextChangedEventArgs args) { if (ready) CutMatches.Content = $"Cut all {Matches().Count}"; }
@@ -1236,7 +1246,7 @@ public sealed partial class EditorPage : Page
     /// ShortcutPolicy.PaneGestures, and runs the same action as the editor's own accelerator.</summary>
     internal bool InvokeFromPane(string gesture)
     {
-        if (!ready || !ShortcutPolicy.PaneForwards(gesture) || !shortcuts.TryGetValue(gesture, out var action)) return false;
+        if (!ready || !IsEnabled || !ShortcutPolicy.PaneForwards(gesture) || !shortcuts.TryGetValue(gesture, out var action)) return false;
         if (ShortcutPolicy.ProposalGesture(gesture) && agentChat?.ReviewChanges.Length is not > 0) return false;
         action();
         return true;
@@ -1371,73 +1381,44 @@ public sealed partial class EditorPage : Page
     private void ViewerClicked(object sender, RoutedEventArgs args) => SetViewerVisible(Viewer.IsChecked == true);
     private void SetViewerVisible(bool visible)
     {
-        if (ChatOn)
-        {
-            PreviewPane.Visibility = FrameRow.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            ShowViewer(true);
-            Viewer.IsChecked = visible;
-            return;
-        }
-        PreviewPane.Visibility = FrameRow.Visibility = Visibility.Visible;
-        viewerSqueezed = false;
-        viewerForced = visible && !TranscriptFits(ActualWidth);
         ShowViewer(visible);
-        // Showing the viewer where the transcript would drop below its minimum hides the pane to make room (delta §3.7).
-        if (viewerForced) owner.CloseNavigationPane();
     }
     /// <summary>The right column and its splitter, or the compact transport in the timeline while it is collapsed.</summary>
     private void ShowViewer(bool visible)
     {
         Viewer.IsChecked = visible;
-        TranscriptColumn.MinWidth = viewerForced || ChatOn ? 0 : Token("VcLayoutTranscriptMinWidth");
-        RightPane.Visibility = ViewerSplitter.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        RightColumn.MinWidth = visible ? Token("VcSizeRightColumnMin") : 0;
-        RightColumn.Width = new(visible ? StoredRightWidth() ?? DefaultRightWidth() : 0);
+        PreviewPane.Visibility = FrameRow.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        FitViewer(ActualWidth);
         SyncChatLayout(EditorLayout.ChatLayout(XamlRoot?.Size.Width ?? 1280).Compact);
         Timeline.ShowsTransport = true;
         if (previewStage is not null) ShowPreviewStage();
     }
     private static double Token(string key) => (double)Application.Current.Resources[key];
-    private double DefaultRightWidth() => ChatOn ? EditorLayout.ChatLayout(XamlRoot?.Size.Width ?? 1280).Width : EditorLayout.RightColumnWidth(XamlRoot?.Size.Width ?? 1280, Token("VcSizeRightColumnMin"), Token("VcSizeRightColumnMax"));
+    private double DefaultRightWidth() => EditorLayout.RightColumnWidth(XamlRoot?.Size.Width ?? 1280, Token("VcSizeRightColumnMin"), Token("VcSizeRightColumnMax"));
     private double? StoredRightWidth() => owner.RightColumnWidth(Token("VcSizeRightColumnMin"), Token("VcSizeRightColumnMax"));
-    private bool TranscriptFits(double pageWidth) =>
-        EditorLayout.TranscriptFits(pageWidth, ViewerSplitter.Width, StoredRightWidth() ?? DefaultRightWidth(), Token("VcLayoutTranscriptMinWidth"));
     private void EditorSizeChanged(object sender, SizeChangedEventArgs args) { if (ready) FitViewer(args.NewSize.Width); }
     private void SyncChatLayout(bool compact)
     {
         var viewerVisible = RightPane.Visibility == Visibility.Visible && PreviewPane.Visibility == Visibility.Visible;
         if (agentChat?.SetLayout(ChatOn, compact, viewerVisible) == true) RefreshComparisonPreview(stopEarlier: true);
     }
-    /// <summary>The right column collapses first when the transcript would drop below 588 and returns when there is room.</summary>
     private void FitViewer(double pageWidth)
     {
         if (owner is null) return;
-        Grid.SetRowSpan(RightPane, ChatOn ? 2 : 1);
-        Grid.SetRowSpan(ViewerSplitter, ChatOn ? 2 : 1);
-        Grid.SetColumnSpan(TimelineHost, ChatOn ? 1 : 3);
-        var layout = EditorLayout.ChatLayout(XamlRoot?.Size.Width ?? 1280);
-        owner.SetChatOverlay(ChatOn && layout.Overlay);
-        SyncChatLayout(layout.Compact);
-        Timeline.SetCompactChat(ChatOn && layout.Compact);
-        if (ChatOn)
-        {
-            viewerSqueezed = viewerForced = false;
-            RightColumn.Width = new(StoredRightWidth() ?? layout.Width);
-            return;
-        }
-        var fits = TranscriptFits(pageWidth);
-        if (fits && viewerForced) { viewerForced = false; ShowViewer(true); }
-        else if (Viewer.IsChecked == true && !fits && !viewerForced) { viewerSqueezed = true; ShowViewer(false); }
-        else if (viewerSqueezed && fits) { viewerSqueezed = false; ShowViewer(true); }
-        else if (Viewer.IsChecked == true && StoredRightWidth() is null) RightColumn.Width = new(DefaultRightWidth());
+        var windowWidth = XamlRoot?.Size.Width ?? 1280;
+        SyncChatLayout(EditorLayout.ChatLayout(windowWidth).Compact);
+        rightContent?.SetCompactTabs(EditorLayout.WorkspaceLayout(windowWidth).PanelMenu);
+        if (pageWidth <= 0) return;
+        RightColumn.MinWidth = Math.Min(Token("VcSizeRightColumnMin"), Math.Max(0, pageWidth - ChatColumn.MinWidth - ViewerSplitter.Width));
+        RightColumn.Width = new(EditorLayout.WorkspaceStageWidth(pageWidth, ChatColumn.MinWidth,
+            ViewerSplitter.Width, RightColumn.MinWidth, StoredRightWidth() ?? DefaultRightWidth()));
     }
     /// <summary>Enter collapses the viewer; the splitter's arrow keys step 16 (delta §3.3).</summary>
     private void SplitterKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (args.Key != VirtualKey.Enter) return;
         args.Handled = true;
-        viewerSqueezed = viewerForced = false;
-        if (ChatOn) ShowChatColumn(false); else ShowViewer(false);
+        ShowViewer(Viewer.IsChecked != true);
         Transcript.Focus(FocusState.Keyboard);
     }
     private void SplitterKeyUp(object sender, KeyRoutedEventArgs args) { if (args.Key is VirtualKey.Left or VirtualKey.Right) RememberRightWidth(); }
@@ -1489,19 +1470,15 @@ public sealed partial class EditorPage : Page
     }
     /// <summary>The open Rewrite holds paid takes not used or discarded yet, so a leave (a close, another project, a restart) never
     /// starts: <see cref="TrySaveBeforeLeavingAsync"/> says so in the editor and returns false without saving.</summary>
-    internal bool LeaveHeldByPaidWork => leave.HoldsPaidWork?.Invoke() == true;
+    internal bool LeaveHeldByPaidWork => leave.IsHeldByPaidTakes;
+    internal bool HasBusyWorkToLeave => leave?.HasBusyWork == true;
     internal async Task<bool> TrySaveBeforeLeavingAsync()
     {
-        if (ViewModel.Busy)
-        {
-            EditorNotice.Severity = InfoBarSeverity.Warning;
-            ViewModel.Notice = "Finish or cancel the current task before leaving this project. Your edits are still here.";
-            return false;
-        }
         try
         {
             await leave.BeginAsync(async () =>
             {
+                IsEnabled = false;
                 autosave?.Cancel();
                 await pendingSave;
                 await SaveAsync(CancellationToken.None);
@@ -1510,14 +1487,15 @@ public sealed partial class EditorPage : Page
         }
         catch (ProjectLeaveHeldException held)
         {
-            // Nothing froze, saved or closed: the Rewrite and its paid takes stay, and the notice says what to do.
             EditorNotice.Severity = InfoBarSeverity.Warning;
             ViewModel.Notice = held.Message;
-            if (rewritePanel is { IsSessionOpen: true } panel) panel.FocusTarget.Focus(FocusState.Programmatic);
+            if ((ViewModel.HasRewriteWorkInFlight || LeaveHeldByPaidWork) && rewritePanel is { IsSessionOpen: true } panel)
+                panel.FocusTarget.Focus(FocusState.Programmatic);
             return false;
         }
         catch (Exception)
         {
+            IsEnabled = true;
             EditorSettingsChanged(this, EventArgs.Empty);
             EditorNotice.Severity = InfoBarSeverity.Error;
             ViewModel.Notice = "Couldn't save this project. Your edits are still open. Check the folder or use Save project as…, then try again.";
@@ -1528,6 +1506,7 @@ public sealed partial class EditorPage : Page
     internal void ResumeAfterFailedLeave()
     {
         leave.Resume();
+        IsEnabled = true;
         EditorSettingsChanged(this, EventArgs.Empty);
         ViewModel.Notice = "This project is still open. You can keep editing.";
     }

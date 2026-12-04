@@ -26,6 +26,7 @@ public sealed partial class HomePage : Page
     private string? djiCard;
     private bool checkingCard;
     private CancellationTokenSource loads = new();
+    private readonly CancellationTokenSource recentLoads = new();
     private readonly Dictionary<string, DateTime> loadedAt = new(StringComparer.OrdinalIgnoreCase);
     private DateTime aiCheckedAt;
     /// <summary>The connector check in flight; a newer check cancels it and only the newest result is shown.</summary>
@@ -42,7 +43,6 @@ public sealed partial class HomePage : Page
         InitializeComponent();
         cardTimer.Tick += async (_, _) => await CheckDjiCardAsync();
         Loaded += async (_, _) => { cardTimer.Start(); await CheckDjiCardAsync(); };
-        // Metadata, thumbnail and connector reads stop while Home is hidden; the next Refresh resumes the cancelled ones.
         Unloaded += (_, _) => { SetStartDragOver(false); cardTimer.Stop(); if (aiCheck is not null) aiStale = true; loads.Cancel(); loads = new(); };
     }
     internal void Attach(MainWindow owner)
@@ -60,6 +60,7 @@ public sealed partial class HomePage : Page
     {
         cardTimer.Stop();
         loads.Cancel();
+        recentLoads.Cancel();
         App.Services.SettingsChanged -= SettingsChanged;
         TranscriptionActivity.Changed -= TranscriptionChanged;
     }
@@ -75,7 +76,7 @@ public sealed partial class HomePage : Page
         if (CardSettings() == cardSettings) return;
         cardSettings = CardSettings();
         loadedAt.Clear();
-        Refresh();
+        RefreshRecents();
     }
     private static (bool Words, string Style) CardSettings() => (App.Services.ShowPlaceholderWords, App.Services.Get("captions.defaultStyleId", "vox-highlight"));
     private void TranscriptionChanged(object? sender, EventArgs args)
@@ -85,6 +86,11 @@ public sealed partial class HomePage : Page
     /// <summary>Home is cached per window (ADR-R29), so it re-reads the recent list, the open flags and any project file
     /// that changed since its card was made each time it is shown.</summary>
     internal void Refresh(bool activated = false)
+    {
+        RefreshRecents();
+        RefreshCachedConnector(activated);
+    }
+    internal void RefreshRecents()
     {
         var paths = App.Services.Get<string[]>("general.recentProjects", []);
         foreach (var stale in ViewModel.RecentProjects.Where(row => !paths.Contains(row.Path, StringComparer.OrdinalIgnoreCase)).ToArray())
@@ -103,9 +109,8 @@ public sealed partial class HomePage : Page
             else if (ViewModel.RecentProjects.IndexOf(row) is var current && current != index) ViewModel.RecentProjects.Move(current, index);
             row.IsOpen = App.Windows.Any(item => string.Equals(item.ProjectPath, row.Path, StringComparison.OrdinalIgnoreCase));
             row.Transcription = TranscriptionActivity.Status(row.Path);
-            if (!loadedAt.TryGetValue(row.Path, out var stamp) || stamp != Stamp(row.Path)) _ = LoadRecentAsync(row, loads.Token);
+            if (!loadedAt.TryGetValue(row.Path, out var stamp) || stamp != Stamp(row.Path)) _ = LoadRecentAsync(row, recentLoads.Token);
         }
-        RefreshCachedConnector(activated);
     }
     internal void RefreshCachedConnector(bool activated)
     {

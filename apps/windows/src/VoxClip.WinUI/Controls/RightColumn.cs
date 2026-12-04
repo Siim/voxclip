@@ -12,19 +12,27 @@ internal sealed class RightColumn : Grid
     private static readonly ConditionalWeakTable<EditorViewModel, RightColumn> hosts = new();
     private readonly Border fade = new() { Height = 12, VerticalAlignment = VerticalAlignment.Bottom, IsHitTestVisible = false };
     private readonly Grid surface = new();
-    private readonly ContentControl chat = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly CaptionsPanel captions;
+    private readonly FrameworkElement transcript;
     private readonly ScrollViewer? music;
     private readonly RightColumnTabs tabs;
     private readonly SelectorBar selector = new();
+    private readonly ScrollViewer tabScroll;
+    private readonly MenuFlyout compactTabs = new();
+    private readonly DropDownButton panelMenu = new()
+    {
+        Content = "Transcript & panels", Visibility = Visibility.Collapsed,
+        HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Left, Margin = new(8, 0, 8, 4),
+    };
     private bool syncingTabs;
     private RewritePanel? rewrite;
     private InlineEditorJob? job;
-    private readonly TextBlock heading = Ui.Text("Chat", "BodyStrongTextBlockStyle");
+    private readonly TextBlock heading = Ui.Text("Transcript", "BodyStrongTextBlockStyle");
     private readonly TextBlock context = Ui.Text("");
     private PicturePanel? picture;
     private readonly Border titleAccessory = new() { VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
     private readonly DirectorPanel director = new();
+    private readonly Button startRewrite = new() { Content = "Rewrite…", Margin = new(12) };
     private readonly DirectorPanel voice = new();
 
     internal event EventHandler? SourcePlaybackRequested;
@@ -53,9 +61,12 @@ internal sealed class RightColumn : Grid
     }
 
     internal bool ShowsPicture => tabs.Selected == "Picture";
-    internal RightColumn(CaptionsPanel captions, MusicSection? musicSection)
+    internal RightColumn(CaptionsPanel captions, MusicSection? musicSection, FrameworkElement transcript, Func<Task> openRewrite)
     {
         this.captions = captions;
+        this.transcript = transcript;
+        startRewrite.Click += async (_, _) => await openRewrite();
+        director.Show(startRewrite);
         tabs = new(musicSection is not null);
         if (musicSection is not null) music = new ScrollViewer { Content = musicSection, Padding = new(12) };
         hosts.Remove(captions.Editor); hosts.Add(captions.Editor, this);
@@ -72,12 +83,26 @@ internal sealed class RightColumn : Grid
         Children.Add(header);
         selector.SelectionChanged += (_, _) =>
         {
-            if (!syncingTabs && selector.SelectedItem?.Text is { } tab) Select(tab);
+            if (!syncingTabs && selector.SelectedItem?.Tag is string tab) Select(tab);
         };
-        var tabScroll = new ScrollViewer { Content = selector, HorizontalScrollMode = ScrollMode.Enabled,
+        tabScroll = new ScrollViewer { Content = selector, HorizontalScrollMode = ScrollMode.Enabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled };
         SetRow(tabScroll, 1); Children.Add(tabScroll);
-        Attach(chat); Attach(captions); Attach(director); Attach(voice);
+        panelMenu.Flyout = compactTabs;
+        AutomationProperties.SetAutomationId(panelMenu, "Panel.Menu");
+        compactTabs.Opening += (_, _) =>
+        {
+            compactTabs.Items.Clear();
+            foreach (var tab in tabs.Available)
+            {
+                var menuItem = new RadioMenuFlyoutItem { Text = PanelLabel(tab), GroupName = "StagePanels", IsChecked = tab == tabs.Selected };
+                AutomationProperties.SetAutomationId(menuItem, "Panel." + tab);
+                menuItem.Click += (_, _) => Select(tab);
+                compactTabs.Items.Add(menuItem);
+            }
+        };
+        SetRow(panelMenu, 1); Children.Add(panelMenu);
+        Attach(transcript); Attach(captions); Attach(director); Attach(voice);
         if (music is not null) Attach(music);
         SetRow(surface, 2); SetRow(fade, 2);
         Children.Add(surface);
@@ -100,8 +125,6 @@ internal sealed class RightColumn : Grid
 
     private void Attach(UIElement panel) { panel.Visibility = Visibility.Collapsed; surface.Children.Add(panel); }
 
-    internal void SetChat(AgentChatView view) => chat.Content = view;
-
     internal void ShowRewrite(RewritePanel panel)
     {
         rewrite = panel;
@@ -115,11 +138,20 @@ internal sealed class RightColumn : Grid
     internal void CloseRewrite()
     {
         rewrite = null;
-        director.Show(null);
+        director.Show(startRewrite);
         tabs.Close("Rewrite"); RefreshHeader();
     }
 
     private bool CloseJob() => job is null || job.RequestClose();
+    internal void SetCompactTabs(bool compact)
+    {
+        var visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+        if (panelMenu.Visibility == visibility) return;
+        if (!compact) compactTabs.Hide();
+        panelMenu.Visibility = visibility;
+        tabScroll.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     internal void ShowCaptions() => Select(RightColumnTabs.Captions);
     internal void ShowMusic() => Select(RightColumnTabs.Music);
     internal bool ShowPicture() => captions.Editor.Picture.IsAvailable && Select("Picture");
@@ -142,32 +174,35 @@ internal sealed class RightColumn : Grid
         syncingTabs = true;
         try
         {
-            if (!selector.Items.Select(item => item.Text).SequenceEqual(tabs.Available))
+            if (!selector.Items.Select(item => item.Tag as string).SequenceEqual(tabs.Available))
             {
                 selector.Items.Clear();
                 foreach (var tab in tabs.Available)
                 {
-                    var item = new SelectorBarItem { Text = tab };
+                    var item = new SelectorBarItem { Text = PanelLabel(tab), Tag = tab };
                     AutomationProperties.SetAutomationId(item, "Panel." + tab);
                     selector.Items.Add(item);
                 }
             }
-            selector.SelectedItem = selector.Items.First(item => item.Text == tabs.Selected);
+            selector.SelectedItem = selector.Items.First(item => Equals(item.Tag, tabs.Selected));
         }
         finally { syncingTabs = false; }
         UIElement? active = tabs.Selected switch
         {
-            RightColumnTabs.Chat => chat, RightColumnTabs.Captions => captions, RightColumnTabs.Music => music,
+            RightColumnTabs.Transcript => transcript, RightColumnTabs.Captions => captions, RightColumnTabs.Music => music,
             "Voice" => voice, "Rewrite" => director, "Picture" => Picture, _ => job,
         };
         foreach (var child in surface.Children) child.Visibility = child == active ? Visibility.Visible : Visibility.Collapsed;
         if (active == captions) captions.ConstrainHeight(surface.ActualHeight);
-        heading.Text = tabs.Selected;
+        heading.Text = PanelLabel(tabs.Selected);
+        startRewrite.IsEnabled = captions.Editor.HasTranscript && !captions.Editor.IsStoryClip && !captions.Editor.IsReadOnly && !captions.Editor.Busy;
         var look = ShowsPicture ? picture!.TitleLook : null;
         titleAccessory.Visibility = look is null ? Visibility.Collapsed : Visibility.Visible;
         context.Text = captions.Editor.Project.Edits.ActiveClipId is { } id
             ? "Clip " + captions.Editor.Clips.FirstOrDefault(clip => clip.Id == id)?.Number + (look is null ? "" : " · " + look) : "Full Take";
     }
+
+    private static string PanelLabel(string tab) => tab == "Picture" ? "Look" : tab;
 
     internal static bool TryShow(EditorViewModel editor, InlineEditorJob next)
     {

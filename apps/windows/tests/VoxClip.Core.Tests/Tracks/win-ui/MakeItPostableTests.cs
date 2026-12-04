@@ -351,8 +351,7 @@ public sealed class MakeItPostableTests
         var video = new MakeItBudget(0.05m);
         video.Charge(0.02m);
         var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (video.Remaining, video.Cap));
-
-        Assert.False(await chat.PurchaseOfferAsync(offer, 0.03m, token => editor.BuyMakeItPostableAsync("c1", 0.03m, token),
+        Assert.False(await editor.PurchaseMakeItPostableAsync(offer, 0.03m, chat,
             TestContext.Current.CancellationToken, video.Charge));
 
         Assert.Equal(0.03m, video.Remaining);
@@ -379,7 +378,10 @@ public sealed class MakeItPostableTests
         video.Charge(0.02m);
         var chat = new AgentChatViewModel(() => editor.Project, editor.ReplaceChatProject, cap: () => (video.Remaining, video.Cap));
 
-        Assert.True(await chat.PurchaseOfferAsync(offer, 0.03m, token => editor.BuyMakeItPostableAsync("c1", 0.03m, token),
+        var leave = new ProjectLeaveBoundary(editor);
+        var heldAtUpdate = new List<bool>();
+        chat.Changed += (_, _) => heldAtUpdate.Add(leave.HasBusyWork);
+        Assert.True(await editor.PurchaseMakeItPostableAsync(offer, 0.03m, chat,
             TestContext.Current.CancellationToken, video.Charge));
 
         Assert.Equal([0.03m, 0.01m], stub.Voiced.Select(request => request.Budget).ToArray());
@@ -387,6 +389,8 @@ public sealed class MakeItPostableTests
         Assert.Null(video.Needed);
         Assert.Equal(0.02m, AgentOffers.Spent(editor.Project));
         Assert.Equal("stored-take", Assert.Single(Assert.Single(editor.Project.AgentThread!.Turns).Offers).AssetId);
+        Assert.NotEmpty(heldAtUpdate);
+        Assert.All(heldAtUpdate, held => Assert.True(held));
     }
 
     [Fact]
@@ -452,6 +456,31 @@ public sealed class MakeItPostableTests
         editor.Undo();
         Assert.False(editor.CanUndo);
         Assert.Single(editor.SuggestedClips);
+    }
+
+    [Fact]
+    public async Task ProjectSwitchWaitsThroughPlanningAndVoiceApplication()
+    {
+        var editor = Editor();
+        var leave = new ProjectLeaveBoundary(editor);
+        var stub = new Stub { Gate = new(), VoiceReady = true };
+        var duringVoice = false;
+        stub.Voice = _ =>
+        {
+            duringVoice = leave.HasBusyWork;
+            return new(new MakeItRewriteResult.NeedsYou("fixture"));
+        };
+        editor.MakeIt.Services = stub.Services();
+
+        Assert.True(editor.MakeItPostable("c1"));
+        var refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+        leave.Resume();
+        stub.Gate.SetResult();
+        await editor.MakeIt.Run("c1")!.Task!;
+
+        Assert.IsType<ProjectLeaveHeldException>(refused);
+        Assert.True(duringVoice);
+        await leave.BeginAsync(() => Task.CompletedTask);
     }
 
     [Fact]
@@ -771,12 +800,18 @@ public sealed class MakeItPostableTests
         Assert.Equal(["s1", "s2", "s0", "s3"], editor.RankedSuggestions.Select(clip => clip.Id).ToArray());
         var stub = new Stub
         {
+            Gate = new(),
             Series = request => new(((ClipAutopilotMode.Clips)request.Mode).Spans.Select(range => Plan(range.Start, range.End) with { Rewrites = [], Cuts = [new(range.Start + 1, range.Start + 1, ClipAutopilotCutKind.Filler, "um")], Corrections = [], Zooms = [], Questions = [] }).ToArray(), [], [])
         };
         editor.MakeIt.Services = stub.Services();
         Assert.True(editor.CanMakeTopPostable);
         Assert.True(editor.MakeTopPostable());
+        var leave = new ProjectLeaveBoundary(editor);
+        var refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+        leave.Resume();
+        stub.Gate.SetResult();
         await editor.MakeIt.WaitForSeriesAsync();
+        Assert.IsType<ProjectLeaveHeldException>(refused);
         var request = Assert.Single(stub.Requests);
         Assert.Equal([new WordSpan(20, 29), new WordSpan(40, 49), new WordSpan(0, 9)], ((ClipAutopilotMode.Clips)request.Mode).Spans);
         Assert.Equal(["s1", "s2", "s0"], editor.MakeIt.Series);
@@ -1039,9 +1074,23 @@ public sealed class MakeItPostableTests
         Assert.True(editor.CopyMakeItPostText(run));
         Assert.Equal("Sleep beats coffee\n\nSleep first. #sleep", stub.Copied);
         Assert.Equal("Export · 16:9 + 9:16", editor.MakeItExportTitle);
+        var leave = new ProjectLeaveBoundary(editor);
+        Exception? refused = null;
+        var services = editor.MakeIt.Services!;
+        editor.MakeIt.Services = services with
+        {
+            Export = async (clip, shapes, ct) =>
+            {
+                var files = await services.Export!(clip, shapes, ct);
+                refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+                leave.Resume();
+                return files;
+            }
+        };
         try
         {
             Assert.True(await editor.MakeItExportAsync(run));
+            Assert.IsType<ProjectLeaveHeldException>(refused);
             var export = Assert.Single(stub.Exports);
             Assert.Equal("c1", export.Clip);
             Assert.Equal([ExportAspect.Landscape, ExportAspect.Portrait], export.Shapes);
@@ -1150,8 +1199,7 @@ public sealed class MakeItPostableTests
         foreach (var key in new[] { "ClipRow", "SuggestionRow" })
         {
             var template = window.Split($"x:Key=\"{key}\"")[1].Split("</DataTemplate>")[0];
-            Assert.Contains("Click=\"MakeItClipClicked\" Tapped=\"RowButtonTapped\"", template);
-            Assert.Contains("AutomationProperties.Name=\"{x:Bind MakeItName, Mode=OneWay}\"", template);
+            Assert.Contains("<ContentControl.ContextFlyout>", template);
             var menu = template.Split("</MenuFlyout>")[0];
             Assert.Contains("Text=\"{x:Bind MakeItName, Mode=OneWay}\" Tag=\"{x:Bind ClipId}\" Click=\"MakeItClipClicked\"", menu);
             Assert.Contains("Click=\"RewriteClipClicked\"", menu);

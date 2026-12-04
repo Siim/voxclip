@@ -151,6 +151,42 @@ public sealed class MusicPanelTests : IDisposable
     }
 
     [Fact]
+    public async Task ProjectSwitchWaitsForGeneratedMusicToBeAttachedAndSaved()
+    {
+        var (editor, _, _) = Open();
+        var leave = new ProjectLeaveBoundary(editor);
+        var audio = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var saving = new TaskCompletionSource<Project>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var written = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        editor.Music.Services = editor.Music.Services! with { Fetch = (_, _) => audio.Task };
+        editor.SaveProjectWork = () => { saving.SetResult(editor.Project); return written.Task; };
+
+        var purchase = editor.Music.UseAsync(Generated(0.35m));
+        var refused = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+        audio.SetResult([1, 2, 3]);
+        var snapshot = await saving.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        var refusedDuringSave = await Record.ExceptionAsync(() => leave.BeginAsync(() => Task.CompletedTask));
+        written.SetResult();
+        await purchase;
+
+        Assert.IsType<ProjectLeaveHeldException>(refused);
+        Assert.IsType<ProjectLeaveHeldException>(refusedDuringSave);
+        Assert.Equal("c1", Assert.Single(snapshot.Music).ClipId);
+        await leave.BeginAsync(() => Task.CompletedTask);
+    }
+
+    [Fact]
+    public async Task GeneratedMusicDoesNotStartAfterProjectLeaveBegins()
+    {
+        var (editor, sources, _) = Open();
+        await new ProjectLeaveBoundary(editor).BeginAsync(() => Task.CompletedTask);
+
+        await editor.Music.UseAsync(Generated(0.35m));
+
+        Assert.Empty(sources.Fetched);
+    }
+
+    [Fact]
     public async Task UseStoresTheTrackUnderTheClipAsOneStepWithItsCreditAndVolumeAndRemoveUndo()
     {
         var (editor, sources, audition) = Open();

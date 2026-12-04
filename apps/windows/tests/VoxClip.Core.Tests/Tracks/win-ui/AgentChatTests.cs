@@ -42,6 +42,9 @@ public sealed class AgentChatTests
             cap: () => (fitsCap ? exactPrice : exactPrice - 0.01m, exactPrice), openOffer: (_, _) => Task.CompletedTask);
         session.ConfigureChatOffer(offer, chat);
         var confirmations = 0;
+        var leave = new ProjectLeaveBoundary(session.Editor);
+        var heldAtUpdate = new List<bool>();
+        chat.Changed += (_, _) => heldAtUpdate.Add(leave.HasBusyWork);
 
         await session.GenerateWindowsAsync((review, _, _, _) =>
         {
@@ -53,6 +56,11 @@ public sealed class AgentChatTests
         Assert.Equal(fitsCap ? 1 : 0, confirmations);
         Assert.Equal(fitsCap ? 1 : 0, runner.Sends);
         Assert.Equal(fitsCap ? 0.02m : 0m, AgentOffers.Spent(project));
+        if (fitsCap)
+        {
+            Assert.NotEmpty(heldAtUpdate);
+            Assert.All(heldAtUpdate, held => Assert.True(held));
+        }
         if (!fitsCap) Assert.Equal("The price or remaining cap changed. Nothing was bought.", chat.Notice?.Text);
     }
 
@@ -99,7 +107,7 @@ public sealed class AgentChatTests
             await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), steer: true, ct: ct);
             Assert.Empty(chat.Attachments);
             Assert.Equal("", chat.Draft);
-            Assert.True(tabs.Select(RightColumnTabs.Chat));
+            Assert.True(tabs.Select(RightColumnTabs.Captions));
             Assert.Contains("Rewrite", tabs.Available);
             Assert.Same(session, chat.Session);
         }
@@ -184,11 +192,11 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public void ChatStartsSelectedAndSelectingAnotherTabLeavesJobsOpen()
+    public void SelectingAnotherStageTabLeavesJobsOpen()
     {
         var tabs = new RightColumnTabs();
-        Assert.Equal(RightColumnTabs.Chat, tabs.Selected);
-        Assert.Equal(["Chat", "Captions", "Music"], tabs.Available);
+        Assert.Equal(RightColumnTabs.Transcript, tabs.Selected);
+        Assert.Equal(["Transcript", "Captions", "Music", "Rewrite"], tabs.Available);
 
         tabs.Open("Rewrite");
         tabs.Open("Make it postable");
@@ -201,8 +209,9 @@ public sealed class AgentChatTests
         tabs.Close("Make it postable");
         Assert.Equal("Rewrite", tabs.Selected);
         tabs.Close("Rewrite");
-        Assert.Equal(RightColumnTabs.Chat, tabs.Selected);
-        Assert.False(tabs.Select("Rewrite"));
+        Assert.Equal(RightColumnTabs.Transcript, tabs.Selected);
+        Assert.Contains("Rewrite", tabs.Available);
+        Assert.False(tabs.Select("Make it postable"));
     }
 
     [Fact]

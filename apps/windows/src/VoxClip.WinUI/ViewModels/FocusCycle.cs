@@ -1,12 +1,13 @@
 namespace VoxClip.App.ViewModels;
 
-internal enum EditorFocusRegion { Pane, Tabs, CommandBar, Transcript, Viewer, Captions, Timeline, Status }
+internal enum EditorFocusRegion { Pane, Tabs, CommandBar, Chat, Viewer, Stage, ClipStrip, Timeline, Status }
 internal static class FocusCycle
 {
     internal static bool RestoreRewriteFocus(bool insidePanel, bool explicitClose, bool disposed) => !disposed && (insidePanel || explicitClose);
+    internal static int ClipStripIndexAfterChange(int previousIndex, int remaining) => remaining == 0 ? -1 : Math.Clamp(previousIndex, 0, remaining - 1);
     internal static IReadOnlyList<EditorFocusRegion> Regions(bool viewer) => viewer
-        ? [EditorFocusRegion.Pane, EditorFocusRegion.Tabs, EditorFocusRegion.CommandBar, EditorFocusRegion.Transcript, EditorFocusRegion.Viewer, EditorFocusRegion.Captions, EditorFocusRegion.Timeline, EditorFocusRegion.Status]
-        : [EditorFocusRegion.Pane, EditorFocusRegion.Tabs, EditorFocusRegion.CommandBar, EditorFocusRegion.Transcript, EditorFocusRegion.Timeline, EditorFocusRegion.Status];
+        ? [EditorFocusRegion.Pane, EditorFocusRegion.Tabs, EditorFocusRegion.CommandBar, EditorFocusRegion.Chat, EditorFocusRegion.Viewer, EditorFocusRegion.Stage, EditorFocusRegion.ClipStrip, EditorFocusRegion.Timeline, EditorFocusRegion.Status]
+        : [EditorFocusRegion.Pane, EditorFocusRegion.Tabs, EditorFocusRegion.CommandBar, EditorFocusRegion.Chat, EditorFocusRegion.Stage, EditorFocusRegion.ClipStrip, EditorFocusRegion.Timeline, EditorFocusRegion.Status];
     internal static IEnumerable<int> NextIndices(int current, int count, bool reverse)
     {
         if (count <= 0) yield break;

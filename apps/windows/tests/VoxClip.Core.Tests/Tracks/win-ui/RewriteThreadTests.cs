@@ -58,6 +58,28 @@ public sealed class RewriteThreadTests
     }
 
     [Fact]
+    public async Task ProjectLeaveWaitsForTheReplyButNotForItsCompletedThread()
+    {
+        var (session, backend, editor) = Open();
+        using var opened = session;
+        var reply = new TaskCompletionSource<RewriteFollowupReply>(TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.Answer = (_, _) => reply.Task;
+        var work = session.SendThreadAsync("Make it warmer");
+        var boundary = new ProjectLeaveBoundary(editor);
+        try
+        {
+            await Assert.ThrowsAsync<ProjectLeaveHeldException>(() => boundary.BeginAsync(() => Task.CompletedTask));
+        }
+        finally
+        {
+            reply.TrySetResult(new RewriteFollowupReply(["much better"], "Warmer.", []));
+            await work;
+        }
+        await boundary.BeginAsync(() => Task.CompletedTask);
+        Assert.True(editor.IsLeaving);
+    }
+
+    [Fact]
     public async Task AReplyGoesInThroughTheLocalRediffAsTheChangesWordsSoKeepPricesAndVoicesItAndNothingChangesInTheProject()
     {
         var (session, backend, editor) = Open();
