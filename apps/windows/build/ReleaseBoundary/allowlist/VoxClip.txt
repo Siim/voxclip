@@ -1179,8 +1179,8 @@ member VoxClip.App.Controls.RewritePanel :: method private get_RemoteLocal()
 member VoxClip.App.Controls.RewritePanel :: method private get_SendLine()
 member VoxClip.App.Controls.RewritePanel :: method private set_ReturnFocusOnClose(bool)
 member VoxClip.App.Controls.RightColumn :: field private ChromeSizeChanged
-member VoxClip.App.Controls.RightColumn :: field private SelectedTabChanged
 member VoxClip.App.Controls.RightColumn :: field private SourcePlaybackRequested
+member VoxClip.App.Controls.RightColumn :: field private TabRequested
 member VoxClip.App.Controls.RightColumn :: field private captions
 member VoxClip.App.Controls.RightColumn :: field private compactTabs
 member VoxClip.App.Controls.RightColumn :: field private context
@@ -1208,7 +1208,7 @@ member VoxClip.App.Controls.RightColumn :: method internal ConstrainActivePanel(
 member VoxClip.App.Controls.RightColumn :: method internal RequestSourcePlayback(VoxClip.App.ViewModels.EditorViewModel)
 member VoxClip.App.Controls.RightColumn :: method internal RevealJob(VoxClip.App.ViewModels.EditorViewModel,VoxClip.App.Controls.InlineEditorJob)
 member VoxClip.App.Controls.RightColumn :: method internal RevealRewrite(VoxClip.App.Controls.RewritePanel)
-member VoxClip.App.Controls.RightColumn :: method internal Select(string)
+member VoxClip.App.Controls.RightColumn :: method internal Select(string,bool)
 member VoxClip.App.Controls.RightColumn :: method internal SetCompactTabs(bool)
 member VoxClip.App.Controls.RightColumn :: method internal ShowCaptions()
 member VoxClip.App.Controls.RightColumn :: method internal ShowMusic()
@@ -1216,8 +1216,8 @@ member VoxClip.App.Controls.RightColumn :: method internal ShowPicture()
 member VoxClip.App.Controls.RightColumn :: method internal ShowRewrite(VoxClip.App.Controls.RewritePanel)
 member VoxClip.App.Controls.RightColumn :: method internal TryShow(VoxClip.App.ViewModels.EditorViewModel,VoxClip.App.Controls.InlineEditorJob)
 member VoxClip.App.Controls.RightColumn :: method internal add_ChromeSizeChanged(System.EventHandler)
-member VoxClip.App.Controls.RightColumn :: method internal add_SelectedTabChanged(System.EventHandler)
 member VoxClip.App.Controls.RightColumn :: method internal add_SourcePlaybackRequested(System.EventHandler)
+member VoxClip.App.Controls.RightColumn :: method internal add_TabRequested(System.EventHandler)
 member VoxClip.App.Controls.RightColumn :: method internal get_ChromeHeight()
 member VoxClip.App.Controls.RightColumn :: method internal get_FocusTarget()
 member VoxClip.App.Controls.RightColumn :: method internal get_HeldJobLabel()
@@ -1225,8 +1225,8 @@ member VoxClip.App.Controls.RightColumn :: method internal get_IsTranscript()
 member VoxClip.App.Controls.RightColumn :: method internal get_Picture()
 member VoxClip.App.Controls.RightColumn :: method internal get_ShowsPicture()
 member VoxClip.App.Controls.RightColumn :: method internal remove_ChromeSizeChanged(System.EventHandler)
-member VoxClip.App.Controls.RightColumn :: method internal remove_SelectedTabChanged(System.EventHandler)
 member VoxClip.App.Controls.RightColumn :: method internal remove_SourcePlaybackRequested(System.EventHandler)
+member VoxClip.App.Controls.RightColumn :: method internal remove_TabRequested(System.EventHandler)
 member VoxClip.App.Controls.RightColumn :: method private .cctor()
 member VoxClip.App.Controls.RightColumn :: method private Attach(Microsoft.UI.Xaml.UIElement)
 member VoxClip.App.Controls.RightColumn :: method private CloseJob()
@@ -2569,6 +2569,7 @@ member VoxClip.App.MainWindow :: method private VoxClip.App.Services.IUpdateRest
 member VoxClip.App.MainWindow :: method private Watch(VoxClip.App.Pages.EditorPage,VoxClip.App.Pages.EditorPage)
 member VoxClip.App.MainWindow :: method private WindowClosed(object,Microsoft.UI.Xaml.WindowEventArgs)
 member VoxClip.App.MainWindow :: method private WindowNoticeClosed(Microsoft.UI.Xaml.Controls.InfoBar,object)
+member VoxClip.App.MainWindow :: method private WorkspaceLayoutChanged(object,System.EventArgs)
 member VoxClip.App.MainWindow :: method private WorkspaceRowContainer(VoxClip.App.ViewModels.SidebarRow)
 member VoxClip.App.MainWindow :: method private get_CurrentGroupedProject()
 member VoxClip.App.MainWindow :: method private get_ShowingHome()
@@ -3171,6 +3172,7 @@ member VoxClip.App.Program :: method private set_Instance(Microsoft.Windows.AppL
 member VoxClip.App.Services.AppServices :: field private BusyChanged
 member VoxClip.App.Services.AppServices :: field private ModelsChanged
 member VoxClip.App.Services.AppServices :: field private SettingsChanged
+member VoxClip.App.Services.AppServices :: field private WorkspaceLayoutChanged
 member VoxClip.App.Services.AppServices :: field private busyOperations
 member VoxClip.App.Services.AppServices :: field private cloudSpeechInstances
 member VoxClip.App.Services.AppServices :: field private dispatcher
@@ -3200,6 +3202,7 @@ member VoxClip.App.Services.AppServices :: method internal SetAsync`1(string,!!0
 member VoxClip.App.Services.AppServices :: method internal add_BusyChanged(System.EventHandler)
 member VoxClip.App.Services.AppServices :: method internal add_ModelsChanged(System.EventHandler)
 member VoxClip.App.Services.AppServices :: method internal add_SettingsChanged(System.EventHandler)
+member VoxClip.App.Services.AppServices :: method internal add_WorkspaceLayoutChanged(System.EventHandler)
 member VoxClip.App.Services.AppServices :: method internal get_Audio()
 member VoxClip.App.Services.AppServices :: method internal get_BusyOperations()
 member VoxClip.App.Services.AppServices :: method internal get_Cache()
@@ -3240,6 +3243,7 @@ member VoxClip.App.Services.AppServices :: method internal get_Waveform()
 member VoxClip.App.Services.AppServices :: method internal remove_BusyChanged(System.EventHandler)
 member VoxClip.App.Services.AppServices :: method internal remove_ModelsChanged(System.EventHandler)
 member VoxClip.App.Services.AppServices :: method internal remove_SettingsChanged(System.EventHandler)
+member VoxClip.App.Services.AppServices :: method internal remove_WorkspaceLayoutChanged(System.EventHandler)
 member VoxClip.App.Services.AppServices :: method internal set_BusyOperations(int)
 member VoxClip.App.Services.AppServices :: method private ConfigureCloudSpeech()
 member VoxClip.App.Services.AppServices :: method private OnUiAsync(System.Action)
