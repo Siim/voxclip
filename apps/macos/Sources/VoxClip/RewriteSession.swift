@@ -1156,6 +1156,12 @@ struct RewriteChange: Equatable, Sendable {
     /// plan's takes while it is not retired (running or paid), the generation's takes, a phrase or whole-clip lip sync
     /// running or applied, and a whole clip's voice that is running or paid and not used. False once Use put it in.
     /// `hasPaidTakes` stays for the patch-only gates (`offersWholeClip`, a fresh takes plan).
+    var workInProgress: Bool {
+        isProposing || isReasking || task.state == .running || takesBusy || finishingTakeAcceptance
+            || generation?.workInProgress == true || takePlan?.lipsync.running == true
+            || wholeClip?.running == true || wholeClipPlan?.lipsync.running == true
+    }
+
     var hasPaidWork: Bool {
         guard !paidWorkUsed else { return false }
         return hasPaidPatchWork || wholeClipPlan?.lipsync.hasPaidWork == true

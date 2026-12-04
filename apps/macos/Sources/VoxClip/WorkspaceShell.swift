@@ -507,7 +507,7 @@ enum SidebarItem: Hashable {
     static let busyCopy = "Finish the current task first."
 
     private enum ProjectLeaveBlocker {
-        case chat, approval, makeIt, illustration, music, voice, voiceSave, matchingVoice
+        case chat, approval, makeIt, illustration, music, voice, voiceSave, matchingVoice, rewrite
 
         var message: String {
             switch self {
@@ -516,6 +516,7 @@ enum SidebarItem: Hashable {
             case .makeIt: "Wait for Make It to finish saving its results, or stop it after the current step."
             case .illustration: "Wait for the illustration to finish saving its result."
             case .matchingVoice: "Wait for the matching voice to finish saving before leaving this project."
+            case .rewrite: "Wait for Rewrite to finish saving its results, or stop it in Rewrite."
             case .music: "Wait for the music to finish saving before leaving this project."
             case .voice: "Wait for the voice request to finish saving, or stop it and let it settle."
             case .voiceSave: "Save the paid audio in the Change Voice panel before leaving this project."
@@ -530,6 +531,7 @@ enum SidebarItem: Hashable {
         if editor.claudeMode.running || editor.makeIt.active != nil || !editor.makeIt.queue.isEmpty { return .makeIt }
         if editor.askClaude.assetWorking != nil { return .illustration }
         if editor.pendingVideoVoiceMatches > 0 { return .matchingVoice }
+        if editor.openRewrite?.workInProgress == true { return .rewrite }
         if editor.musicPanel.isUsing { return .music }
         if let voice = editor.voiceChange {
             if voice.busy { return .voice }
@@ -551,7 +553,7 @@ enum SidebarItem: Hashable {
         case .approval: return "Decline Approval"
         case .makeIt: return "Stop Make It"
         case .voice: return "Stop Voice Request"
-        case .illustration, .music, .voiceSave, .matchingVoice: return nil
+        case .illustration, .music, .voiceSave, .matchingVoice, .rewrite: return nil
         }
     }
 
@@ -565,7 +567,7 @@ enum SidebarItem: Hashable {
             }
         case .makeIt: editor.stopMakeIt()
         case .voice: editor.voiceChange?.cancel()
-        case .illustration, .music, .voiceSave, .matchingVoice: break
+        case .illustration, .music, .voiceSave, .matchingVoice, .rewrite: break
         }
     }
 

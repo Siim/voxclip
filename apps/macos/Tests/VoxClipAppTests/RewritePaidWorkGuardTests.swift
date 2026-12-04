@@ -74,6 +74,44 @@ import UniformTypeIdentifiers
         #expect(fixture.session.isOpen && fixture.editor.openRewrite === fixture.session, "Rewrite stays open", sourceLocation: sourceLocation)
     }
 
+    @Test func recentDoesNotLockTheProjectWhilePaidTakesAreRunning() async throws {
+        let fixture = try await fixture(.takes)
+        defer { fixture.close() }
+        try DebugRewriteGeneration.install("generating", in: fixture.session)
+        let plan = try #require(fixture.session.takePlan)
+        try #require(plan.generating && fixture.session.current)
+        let missing = fixture.root.appendingPathComponent("Other.voxclip")
+        let busy = "Wait for Rewrite to finish saving its results, or stop it in Rewrite."
+
+        #expect(await fixture.shell.openProject(at: missing) == false)
+        #expect(fixture.shell.notice == busy)
+        #expect(await fixture.shell.closeProject() == false)
+        #expect(fixture.shell.notice == busy)
+        #expect(fixture.session.task.confirm == nil)
+        #expect(fixture.session.current && plan.generating)
+    }
+
+    @Test(arguments: [false, true]) func projectSwitchWaitsForLipSyncToSettle(cancelled: Bool) async throws {
+        let fixture = try await fixture(.takes)
+        defer { fixture.close() }
+        let plan = try #require(fixture.session.takePlan)
+        let lipsync = plan.lipsync
+        let release = try await RewriteLipsyncSessionTests.pausePaidResult(in: lipsync)
+        defer { release() }
+        try #require(lipsync.running)
+        if cancelled { lipsync.stop() }
+        let missing = fixture.root.appendingPathComponent("Other.voxclip")
+        let busy = "Wait for Rewrite to finish saving its results, or stop it in Rewrite."
+
+        #expect(await fixture.shell.openProject(at: missing) == false)
+        #expect(fixture.shell.notice == busy)
+        release()
+        await lipsync.waitForRun()
+        #expect(!lipsync.running)
+        #expect(await fixture.shell.openProject(at: missing) == false)
+        #expect(fixture.shell.notice != busy)
+    }
+
     // MARK: Close Rewrite and Esc
 
     /// The panel's X (the task's close action, Close Rewrite): asks, and Keep Working changes nothing; Discard and Close

@@ -30,8 +30,16 @@ struct RewriteLipsyncSessionTests {
         func release() { pending?.resume(); pending = nil }
     }
 
-    private func setup(key: Bool = true, failure: LipsyncPreparationError? = nil) throws -> (RewriteLipsyncSession, RewriteLipsyncSession.Offer, RunGate) {
-        let gate = RunGate(), session = RewriteLipsyncSession()
+    static func pausePaidResult(in session: RewriteLipsyncSession) async throws -> () -> Void {
+        let (_, offer, gate) = try Self().setup(session: session)
+        await session.refresh()
+        session.start(offer)
+        await TestDeadline.until { gate.started }
+        return { gate.release() }
+    }
+
+    private func setup(key: Bool = true, failure: LipsyncPreparationError? = nil, session: RewriteLipsyncSession = RewriteLipsyncSession()) throws -> (RewriteLipsyncSession, RewriteLipsyncSession.Offer, RunGate) {
+        let gate = RunGate()
         let piece = VoiceLabOutputPiece(kind: .source, sourceStartSample: 0, sourceEndSample: 480_000,
             outputStartSample: 0, outputEndSample: 480_000, segmentId: nil, assetId: nil, audio: nil)
         let plan = VoiceLabOutputPlan(sampleRate: 48_000, totalSourceSamples: 480_000, pieces: [piece], captions: [], scope: .full)
