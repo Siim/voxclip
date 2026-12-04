@@ -2,14 +2,13 @@ namespace VoxClip.App.ViewModels;
 
 internal sealed class RightColumnTabs(bool hasMusic = true)
 {
-    internal const string Chat = "Chat";
     internal const string Captions = "Captions";
     internal const string Music = "Music";
 
-    private readonly List<string> available = hasMusic ? [Chat, Captions, Music] : [Chat, Captions];
+    private readonly List<string> available = hasMusic ? [Captions, Music] : [Captions];
 
     internal IReadOnlyList<string> Available => available;
-    internal string Selected { get; private set; } = Chat;
+    internal string Selected { get; private set; } = Captions;
 
     internal bool Select(string tab)
     {
@@ -32,6 +31,6 @@ internal sealed class RightColumnTabs(bool hasMusic = true)
 
     internal void Close(string tab)
     {
-        if (available.Remove(tab) && Selected == tab) Selected = Chat;
+        if (available.Remove(tab) && Selected == tab) Selected = Captions;
     }
 }

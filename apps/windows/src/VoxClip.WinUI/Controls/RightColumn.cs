@@ -12,7 +12,6 @@ internal sealed class RightColumn : Grid
     private static readonly ConditionalWeakTable<EditorViewModel, RightColumn> hosts = new();
     private readonly Border fade = new() { Height = 12, VerticalAlignment = VerticalAlignment.Bottom, IsHitTestVisible = false };
     private readonly Grid surface = new();
-    private readonly ContentControl chat = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalContentAlignment = VerticalAlignment.Stretch };
     private readonly CaptionsPanel captions;
     private readonly ScrollViewer? music;
     private readonly RightColumnTabs tabs;
@@ -77,7 +76,7 @@ internal sealed class RightColumn : Grid
         var tabScroll = new ScrollViewer { Content = selector, HorizontalScrollMode = ScrollMode.Enabled,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled };
         SetRow(tabScroll, 1); Children.Add(tabScroll);
-        Attach(chat); Attach(captions); Attach(director); Attach(voice);
+        Attach(captions); Attach(director); Attach(voice);
         if (music is not null) Attach(music);
         SetRow(surface, 2); SetRow(fade, 2);
         Children.Add(surface);
@@ -99,8 +98,6 @@ internal sealed class RightColumn : Grid
     }
 
     private void Attach(UIElement panel) { panel.Visibility = Visibility.Collapsed; surface.Children.Add(panel); }
-
-    internal void SetChat(AgentChatView view) => chat.Content = view;
 
     internal void ShowRewrite(RewritePanel panel)
     {
@@ -157,7 +154,7 @@ internal sealed class RightColumn : Grid
         finally { syncingTabs = false; }
         UIElement? active = tabs.Selected switch
         {
-            RightColumnTabs.Chat => chat, RightColumnTabs.Captions => captions, RightColumnTabs.Music => music,
+            RightColumnTabs.Captions => captions, RightColumnTabs.Music => music,
             "Voice" => voice, "Rewrite" => director, "Picture" => Picture, _ => job,
         };
         foreach (var child in surface.Children) child.Visibility = child == active ? Visibility.Visible : Visibility.Collapsed;

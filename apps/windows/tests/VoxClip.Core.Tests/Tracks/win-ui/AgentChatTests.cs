@@ -99,7 +99,7 @@ public sealed class AgentChatTests
             await chat.SendAsync(Assert.IsType<AgentRequest>(chat.TakeDraft()), steer: true, ct: ct);
             Assert.Empty(chat.Attachments);
             Assert.Equal("", chat.Draft);
-            Assert.True(tabs.Select(RightColumnTabs.Chat));
+            Assert.True(tabs.Select(RightColumnTabs.Captions));
             Assert.Contains("Rewrite", tabs.Available);
             Assert.Same(session, chat.Session);
         }
@@ -184,11 +184,11 @@ public sealed class AgentChatTests
     }
 
     [Fact]
-    public void ChatStartsSelectedAndSelectingAnotherTabLeavesJobsOpen()
+    public void StageStartsOnCaptionsAndSelectingAnotherTabLeavesJobsOpen()
     {
         var tabs = new RightColumnTabs();
-        Assert.Equal(RightColumnTabs.Chat, tabs.Selected);
-        Assert.Equal(["Chat", "Captions", "Music"], tabs.Available);
+        Assert.Equal(RightColumnTabs.Captions, tabs.Selected);
+        Assert.Equal(["Captions", "Music"], tabs.Available);
 
         tabs.Open("Rewrite");
         tabs.Open("Make it postable");
@@ -201,7 +201,7 @@ public sealed class AgentChatTests
         tabs.Close("Make it postable");
         Assert.Equal("Rewrite", tabs.Selected);
         tabs.Close("Rewrite");
-        Assert.Equal(RightColumnTabs.Chat, tabs.Selected);
+        Assert.Equal(RightColumnTabs.Captions, tabs.Selected);
         Assert.False(tabs.Select("Rewrite"));
     }
 

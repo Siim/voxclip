@@ -44,10 +44,6 @@ public sealed partial class EditorPage : Page
     private bool ready;
     private readonly TaskCompletionSource aspectLoaded = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private bool disposed;
-    /// <summary>The viewer collapsed because the transcript would drop below its minimum; it returns when there is room.</summary>
-    private bool viewerSqueezed;
-    /// <summary>The user showed the viewer where the transcript has no room; it stays until they hide it or the window grows.</summary>
-    private bool viewerForced;
     private CancellationTokenSource? autosave;
     private Task pendingSave = Task.CompletedTask;
     private PendingProjectSave projectWrites = null!;
@@ -203,7 +199,7 @@ public sealed partial class EditorPage : Page
         }
         captions.FitChanged += (_, _) => SizeStage();
         rightContent = new(captions, timelineMusicSection);
-        InitializeAgentChat(rightContent);
+        InitializeAgentChat();
         CaptionsHost.Children.Add(rightContent);
         InitializeIntegratedEditor();
         InitializeMakeIt();
@@ -1371,73 +1367,41 @@ public sealed partial class EditorPage : Page
     private void ViewerClicked(object sender, RoutedEventArgs args) => SetViewerVisible(Viewer.IsChecked == true);
     private void SetViewerVisible(bool visible)
     {
-        if (ChatOn)
-        {
-            PreviewPane.Visibility = FrameRow.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-            ShowViewer(true);
-            Viewer.IsChecked = visible;
-            return;
-        }
-        PreviewPane.Visibility = FrameRow.Visibility = Visibility.Visible;
-        viewerSqueezed = false;
-        viewerForced = visible && !TranscriptFits(ActualWidth);
         ShowViewer(visible);
-        // Showing the viewer where the transcript would drop below its minimum hides the pane to make room (delta §3.7).
-        if (viewerForced) owner.CloseNavigationPane();
     }
     /// <summary>The right column and its splitter, or the compact transport in the timeline while it is collapsed.</summary>
     private void ShowViewer(bool visible)
     {
         Viewer.IsChecked = visible;
-        TranscriptColumn.MinWidth = viewerForced || ChatOn ? 0 : Token("VcLayoutTranscriptMinWidth");
-        RightPane.Visibility = ViewerSplitter.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
-        RightColumn.MinWidth = visible ? Token("VcSizeRightColumnMin") : 0;
-        RightColumn.Width = new(visible ? StoredRightWidth() ?? DefaultRightWidth() : 0);
+        PreviewPane.Visibility = FrameRow.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        FitViewer(ActualWidth);
         SyncChatLayout(EditorLayout.ChatLayout(XamlRoot?.Size.Width ?? 1280).Compact);
         Timeline.ShowsTransport = true;
         if (previewStage is not null) ShowPreviewStage();
     }
     private static double Token(string key) => (double)Application.Current.Resources[key];
-    private double DefaultRightWidth() => ChatOn ? EditorLayout.ChatLayout(XamlRoot?.Size.Width ?? 1280).Width : EditorLayout.RightColumnWidth(XamlRoot?.Size.Width ?? 1280, Token("VcSizeRightColumnMin"), Token("VcSizeRightColumnMax"));
+    private double DefaultRightWidth() => EditorLayout.RightColumnWidth(XamlRoot?.Size.Width ?? 1280, Token("VcSizeRightColumnMin"), Token("VcSizeRightColumnMax"));
     private double? StoredRightWidth() => owner.RightColumnWidth(Token("VcSizeRightColumnMin"), Token("VcSizeRightColumnMax"));
-    private bool TranscriptFits(double pageWidth) =>
-        EditorLayout.TranscriptFits(pageWidth, ViewerSplitter.Width, StoredRightWidth() ?? DefaultRightWidth(), Token("VcLayoutTranscriptMinWidth"));
     private void EditorSizeChanged(object sender, SizeChangedEventArgs args) { if (ready) FitViewer(args.NewSize.Width); }
     private void SyncChatLayout(bool compact)
     {
         var viewerVisible = RightPane.Visibility == Visibility.Visible && PreviewPane.Visibility == Visibility.Visible;
         if (agentChat?.SetLayout(ChatOn, compact, viewerVisible) == true) RefreshComparisonPreview(stopEarlier: true);
     }
-    /// <summary>The right column collapses first when the transcript would drop below 588 and returns when there is room.</summary>
     private void FitViewer(double pageWidth)
     {
         if (owner is null) return;
-        Grid.SetRowSpan(RightPane, ChatOn ? 2 : 1);
-        Grid.SetRowSpan(ViewerSplitter, ChatOn ? 2 : 1);
-        Grid.SetColumnSpan(TimelineHost, ChatOn ? 1 : 3);
         var layout = EditorLayout.ChatLayout(XamlRoot?.Size.Width ?? 1280);
-        owner.SetChatOverlay(ChatOn && layout.Overlay);
         SyncChatLayout(layout.Compact);
-        Timeline.SetCompactChat(ChatOn && layout.Compact);
-        if (ChatOn)
-        {
-            viewerSqueezed = viewerForced = false;
-            RightColumn.Width = new(StoredRightWidth() ?? layout.Width);
-            return;
-        }
-        var fits = TranscriptFits(pageWidth);
-        if (fits && viewerForced) { viewerForced = false; ShowViewer(true); }
-        else if (Viewer.IsChecked == true && !fits && !viewerForced) { viewerSqueezed = true; ShowViewer(false); }
-        else if (viewerSqueezed && fits) { viewerSqueezed = false; ShowViewer(true); }
-        else if (Viewer.IsChecked == true && StoredRightWidth() is null) RightColumn.Width = new(DefaultRightWidth());
+        var maximum = Math.Max(RightColumn.MinWidth, pageWidth - ChatColumn.MinWidth - ViewerSplitter.Width);
+        RightColumn.Width = new(Math.Min(StoredRightWidth() ?? DefaultRightWidth(), maximum));
     }
     /// <summary>Enter collapses the viewer; the splitter's arrow keys step 16 (delta §3.3).</summary>
     private void SplitterKeyDown(object sender, KeyRoutedEventArgs args)
     {
         if (args.Key != VirtualKey.Enter) return;
         args.Handled = true;
-        viewerSqueezed = viewerForced = false;
-        if (ChatOn) ShowChatColumn(false); else ShowViewer(false);
+        ShowViewer(Viewer.IsChecked != true);
         Transcript.Focus(FocusState.Keyboard);
     }
     private void SplitterKeyUp(object sender, KeyRoutedEventArgs args) { if (args.Key is VirtualKey.Left or VirtualKey.Right) RememberRightWidth(); }

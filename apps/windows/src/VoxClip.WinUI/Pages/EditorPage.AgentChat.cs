@@ -25,7 +25,7 @@ public sealed partial class EditorPage
     private bool probingChat;
     private bool sendingChat;
 
-    private void InitializeAgentChat(Controls.RightColumn column)
+    private void InitializeAgentChat()
     {
         var chat = agentChat = new AgentChatViewModel(() => ViewModel.Project,
             ViewModel.ReplaceChatProject,
@@ -42,7 +42,7 @@ public sealed partial class EditorPage
         ViewModel.OpenAskClaudeInChat = AskInChat;
         chatView = new AgentChatView(chat, lifetime.Token, FollowChatLink, SendChatAsync, ChatActionAsync, RespondToChatAsync,
             ChatFixes, SelectChatMode, id => SelectChatAgentAsync(id));
-        column.SetChat(chatView);
+        ChatHost.Content = chatView;
         chat.Changed += (_, _) => RefreshProposalBar();
         chat.ReviewRequested += (entry, play) => _ = RunAsync(() => RevealProposalAsync(entry, play), "Preview");
         RefreshProposalBar();
@@ -269,9 +269,8 @@ public sealed partial class EditorPage
 
     private bool RevealChat(bool mode = false)
     {
-        if (rightContent is null || chatView is null) return false;
+        if (chatView is null) return false;
         if (!ChatOn) ShowChatColumn(true);
-        if (!rightContent.Select(RightColumnTabs.Chat)) return false;
         if (mode) chatView.FocusMode(); else chatView.FocusComposer();
         return true;
     }

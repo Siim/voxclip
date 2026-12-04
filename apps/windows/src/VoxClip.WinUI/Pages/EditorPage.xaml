@@ -96,15 +96,17 @@
                 <Button x:Name="ExportButton" Content="Export video…" Style="{StaticResource AccentButtonStyle}" MinHeight="32" Padding="8,0" CornerRadius="{StaticResource VcRadiusControlCornerRadius}" Click="ExportClicked"/>
             </Border>
         </Grid>
-        <!-- Work area (delta §3.3): the transcript, the viewer splitter, then the right column (300-560). -->
         <Grid x:Name="WorkArea" Grid.Row="1">
             <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition x:Name="TimelineRow" Height="Auto" MinHeight="0"/></Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition x:Name="TranscriptColumn" Width="*" MinWidth="{StaticResource VcLayoutTranscriptMinWidth}"/>
+                <ColumnDefinition x:Name="ChatColumn" Width="*" MinWidth="420"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition x:Name="RightColumn" Width="404" MinWidth="{StaticResource VcSizeRightColumnMin}" MaxWidth="{StaticResource VcSizeRightColumnMax}"/>
             </Grid.ColumnDefinitions>
-            <Grid x:Name="TranscriptPane" RowSpacing="{StaticResource VcSpacingRowGap}">
+            <Grid>
+                <Grid.RowDefinitions><RowDefinition x:Name="ChatRow" Height="*"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                <ContentControl x:Name="ChatHost" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+            <Grid x:Name="TranscriptPane" Grid.Row="1" RowSpacing="{StaticResource VcSpacingRowGap}">
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
                 <InfoBar x:Name="EditorNotice" IsOpen="{x:Bind local:EditorPage.HasText(ViewModel.Notice), Mode=OneWay}" Message="{x:Bind ViewModel.Notice, Mode=OneWay}" Severity="Warning">
                     <InfoBar.ActionButton><HyperlinkButton x:Name="LocateMedia" Content="Locate…" Click="LocateClicked" Visibility="Collapsed"/></InfoBar.ActionButton>
@@ -186,6 +188,7 @@
                 </StackPanel>
             </Grid>
             <!-- 12 wide with a 4x28 grip; arrow keys step 16 and Enter collapses the viewer. -->
+            </Grid>
             <toolkit:GridSplitter x:Name="ViewerSplitter" Grid.Column="1" Width="12" ResizeBehavior="PreviousAndNext" ResizeDirection="Columns" KeyboardIncrement="16"
                 AutomationProperties.Name="Resize viewer" KeyDown="SplitterKeyDown" KeyUp="SplitterKeyUp" ManipulationCompleted="SplitterDragged">
                 <toolkit:GridSplitter.Resources>
@@ -298,7 +301,7 @@
                 </controls:MeasuredRow>
                 <Grid x:Name="CaptionsHost" Grid.Row="2" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0"/>
             </Grid>
-            <Border x:Name="TimelineHost" Grid.Row="1" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0">
+            <Border x:Name="TimelineHost" Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0">
                 <controls:TimelineView x:Name="Timeline"/>
             </Border>
         </Grid>

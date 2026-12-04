@@ -12,7 +12,6 @@ public sealed partial class EditorPage
     private bool syncingComparison;
     private long reviewRequest;
     private bool ChatOn => ChatToggle.IsChecked == true;
-    internal bool UsesChatOverlay(double width) => ChatOn && EditorLayout.ChatLayout(width).Overlay;
 
     private void RefreshProposalBar()
     {
@@ -113,8 +112,8 @@ public sealed partial class EditorPage
     private void ShowChatColumn(bool show)
     {
         ChatToggle.IsChecked = show;
-        SetViewerVisible(show);
-        if (show) rightContent?.Select(RightColumnTabs.Chat);
+        ChatHost.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        ChatRow.Height = show ? new(1, GridUnitType.Star) : new(0);
         FitViewer(ActualWidth);
         RefreshProposalBar();
     }

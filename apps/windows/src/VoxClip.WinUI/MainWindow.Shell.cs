@@ -44,21 +44,6 @@ public sealed partial class MainWindow
         if (Nav.IsPaneOpen) FocusRow(ShowingHome ? Shell.Home : Shell.ScopeRow(editor?.ViewModel.State?.ActiveClipId));
     }
 
-    private bool chatOverlay;
-    private bool restoreExplorer;
-    internal void SetChatOverlay(bool overlay)
-    {
-        if (chatOverlay == overlay) return;
-        chatOverlay = overlay;
-        if (overlay) { restoreExplorer = Nav.IsPaneOpen; CloseNavigationPane(); }
-        else if (restoreExplorer) Nav.IsPaneOpen = true;
-        Grid.SetColumn(ContentLayer, overlay ? 0 : 1);
-        Grid.SetColumnSpan(ContentLayer, overlay ? 2 : 1);
-        Canvas.SetZIndex(ExplorerColumn, overlay ? 1 : 0);
-        ExplorerColumn.Background = overlay ? Ui.ThemeBrush(ExplorerColumn, "VcBgSurfaceBrush") : null;
-        RefreshClipStyle();
-    }
-
     private void CloseShellTab()
     {
         if (!ShowingHome && editor?.CorrectionOpen == true) return;
@@ -122,7 +107,6 @@ public sealed partial class MainWindow
     private void UpdateShellChrome()
     {
         var page = ShowingHome ? null : editor;
-        SetChatOverlay(page?.UsesChatOverlay(Root.ActualWidth) == true);
         Title = page is null ? "VoxClip" : $"{page.ViewModel.Title} — VoxClip";
         if (!ReferenceEquals(AppTitleBar.Content, page?.Tabs)) AppTitleBar.Content = page?.Tabs;
         page?.UpdateShellChrome();
