@@ -666,6 +666,7 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(editor.agentPreviewMode == .proposed)
     }
 
+    #if DEBUG
     @Test func playingClipCardRevealsViewerHiddenBesideTranscript() async throws {
         let seed = try open(ScriptedConnector(replies: [reply([proposal("Lantern story", word: 14)])]), syntheticWords: true)
         defer { seed.close() }
@@ -687,6 +688,7 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         #expect(shell.viewerPaneShown)
         #expect(await TestDeadline.until { editor.preview.isPlaying })
     }
+    #endif
 
     @Test func findClipsRecordsAContinuousClipWithoutSendingChat() throws {
         let editor = try open(syntheticWords: true)
