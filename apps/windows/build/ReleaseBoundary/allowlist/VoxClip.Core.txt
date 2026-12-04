@@ -7004,6 +7004,7 @@ member VoxClip.Core.Domain.Editing.AgentThreadWire :: field private Compact
 member VoxClip.Core.Domain.Editing.AgentThreadWire :: method internal Size(VoxClip.Core.Domain.Editing.AgentThread)
 member VoxClip.Core.Domain.Editing.AgentThreadWire :: method internal Validate(VoxClip.Core.Domain.Editing.AgentThread)
 member VoxClip.Core.Domain.Editing.AgentThreadWire :: method private .cctor()
+member VoxClip.Core.Domain.Editing.AgentTurn :: method internal IsIndividuallyKept(VoxClip.Core.Domain.Editing.AgentPatch)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method private .ctor(VoxClip.Core.Domain.Editing.AgentTurn)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Editing.AgentTurn :: method private get_EqualityContract()
