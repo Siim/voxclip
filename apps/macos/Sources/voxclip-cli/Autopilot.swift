@@ -159,10 +159,17 @@ extension CLIWorkflow {
         report.line("Finding clips…")
         let findStart = clock.elapsed
         let service = ClipAutopilotService(runner: runner, shared: shared)
-        let (found, _) = try await service.pickMoments(request, connector: connector, model: model)
+        let found: (moments: [ClipAutopilotMoment], model: String)
+        do {
+            let (selection, _) = try await service.pickMoments(request, connector: connector, model: model)
+            found = (selection.series.moments, selection.model)
+        } catch ClipAutopilotRequestBuilder.StorySelectionError.transcriptTooLong {
+            report.line("Long take: finding clips in parts")
+            found = try await findInWindows(request, finder: ClipFinder(runner: runner, shared: shared), connector: connector, model: model)
+        }
         clock.record(.find, since: findStart)
-        let foundCount = found.series.moments.count
-        let ranked = Array(found.series.moments.sorted { $0.score > $1.score }.prefix(count))
+        let foundCount = found.moments.count
+        let ranked = Array(found.moments.sorted { $0.score > $1.score }.prefix(count))
         guard !ranked.isEmpty else { return ([], foundCount, found.model, project) }
         report.line("Found \(foundCount) clips. Planning the top \(ranked.count)…")
         request.moments = ranked
@@ -257,6 +264,31 @@ extension CLIWorkflow {
             }
         }
         return (clips.keys.sorted().compactMap { clips[$0] }, foundCount, outcome.model, project)
+    }
+
+    private static func findInWindows(_ request: ClipAutopilotRequest, finder: ClipFinder, connector: any LLMConnector, model: String) async throws
+        -> (moments: [ClipAutopilotMoment], model: String) {
+        let presetID: ClipPresetID = request.note == nil ? .best : .custom
+        guard let preset = try await finder.presets().first(where: { $0.id == presetID }) else { throw ValidationError("Unknown clip preset") }
+        let transcript = request.transcript
+        let found = try await finder.find(ClipFinderRequest(transcript: transcript, corrections: request.edits.corrections,
+            cutWordIds: Set(request.edits.cutWordIds), preset: preset, instruction: request.note), connector: connector, model: model)
+        let indices = Dictionary(transcript.words.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        let moments = found.clips.compactMap { clip -> ClipAutopilotMoment? in
+            guard let start = indices[clip.startWordId], let end = indices[clip.endWordId], start <= end else { return nil }
+            var moment = ClipAutopilotMoment.found(start...end, title: clip.title, reason: clip.reason, score: clip.score)
+            if let parts = clip.parts {
+                let ordered = parts.compactMap { part -> ClipProposal.Part? in
+                    guard let first = indices[part.startWordId], let last = indices[part.endWordId], first <= last else { return nil }
+                    return .init(startWord: first, endWord: last)
+                }
+                guard ordered.count == parts.count else { return nil }
+                moment.orderedParts = ordered
+            }
+            moment.missingFromTake = clip.notInTake
+            return moment
+        }
+        return (moments, found.model)
     }
 
     /// Each clip's frames as its request is sent: from the pass (waiting for it while it runs), the opening scan started

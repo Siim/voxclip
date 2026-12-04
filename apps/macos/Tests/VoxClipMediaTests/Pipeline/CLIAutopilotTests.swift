@@ -75,14 +75,25 @@ private actor LatencyStub: LLMConnector {
     private(set) var shown: [Int: (images: Int, frames: Bool)] = [:]
     private(set) var findImages = 0
     private(set) var selectionRequest: LLMRequest?
+    private(set) var windowRequests: [LLMRequest] = []
     private(set) var checkRequests: [LLMFeature: Int] = [:]
-    init(timeline: Timeline, shape: LatencyShape, findReply: String) { self.timeline = timeline; self.shape = shape; self.findReply = findReply }
+    let contextSize: Int
+    init(timeline: Timeline, shape: LatencyShape, findReply: String, contextSize: Int = 200_000) {
+        self.timeline = timeline
+        self.shape = shape
+        self.findReply = findReply
+        self.contextSize = contextSize
+    }
     func status() -> ConnectorStatus { .ready }
     func skipSelectionLatency() { simulateSelectionLatency = false }
     func supportsImages() -> Bool { true }
     func models(refresh: Bool) -> [LLMModel] { [.init(id: "fixture", name: "Fixture", contextTokens: 200_000, source: .curated)] }
-    func contextTokens(model: String) -> Int? { 200_000 }
+    func contextTokens(model: String) -> Int? { contextSize }
     func send(_ request: LLMRequest, model: String) async throws -> RawCompletion {
+        if request.schemaName == "clips" {
+            windowRequests.append(request)
+            return RawCompletion(text: findReply, model: model, stop: .complete)
+        }
         if request.schemaName == "clip_listen_through" {
             checkRequests[request.feature, default: 0] += 1
             return RawCompletion(text: #"{"problems":[]}"#, model: model, stop: .complete)
@@ -385,6 +396,27 @@ struct CLIAutopilotTests {
         let stages = run.timings[ai: "stages"].aiArray.compactMap { $0[ai: "stage"].aiString }
         #expect(stages.filter { $0 == "find" }.count == 1 && stages.filter { $0 == "plan" }.count == 3 && stages.filter { $0 == "apply" }.count == 3)
         #expect(run.timings[ai: "firstClipSeconds"] != .null && run.timings[ai: "totalSeconds"].aiDouble != nil)
+    }
+
+    @Test func longTakeUsesFindClipsWindowsThroughTheEnd() async throws {
+        var transcript = benchmarkTranscript()
+        transcript.words = (0..<9_000).map { index in
+            TimedWord(id: "long-\(index)", text: "Marker\(index).", start: Double(index), end: Double(index) + 0.6)
+        }
+        transcript.durationSeconds = 9_000
+        let project = try benchmarkProject(transcript)
+        let shared = try SharedResources.locate()
+        let connector = LatencyStub(timeline: Timeline(), shape: LatencyShape(), findReply: #"{"clips":[]}"#, contextSize: 8_192)
+        let dataRoot = try cliDirectory()
+        defer { try? FileManager.default.removeItem(at: dataRoot) }
+        let made = try await CLIWorkflow.autopilot(project: project, connector: connector, lanes: [], model: "fixture", preset: .best,
+                                                   count: 1, shared: shared, catalog: LLMCatalog(shared: shared), clock: ClaudeModeClock(),
+                                                   report: AutopilotReport(quiet: true), dataRoot: dataRoot, export: { _, _, _ in [] })
+        let windows = await connector.windowRequests
+        #expect(made.found == 0)
+        #expect(windows.count > 1)
+        #expect(windows.first?.cachedBlock?.contains("Marker0.") == true)
+        #expect(windows.last?.cachedBlock?.contains("Marker8999.") == true)
     }
 
     @Test func theCommandValidatesItsOptions() throws {

@@ -95,11 +95,23 @@ internal static class CliAutopilot
         Line("Finding clips…");
         var request = new ClipAutopilotRequest(transcript, project.Edits, new ClipAutopilotMode.Series(null)) { Note = note };
         var service = new ClipAutopilotService(runner, catalog, root);
-        var (found, _) = await clock.TimedAsync(ClaudeModeStage.Find, null,
-            () => service.PickMomentsAsync(request, main, model, ct)).ConfigureAwait(false);
-        var foundCount = found.Series.Moments.Count;
-        var ranked = found.Series.Moments.OrderByDescending(moment => moment.Score).Take(count).ToArray();
-        var fields = new JsonObject { ["clips"] = new JsonArray(), ["found"] = foundCount, ["model"] = found.Model };
+        var (moments, foundModel) = await clock.TimedAsync(ClaudeModeStage.Find, null, async () =>
+        {
+            try
+            {
+                var (selection, _) = await service.PickMomentsAsync(request, main, model, ct).ConfigureAwait(false);
+                return (selection.Series.Moments, selection.Model);
+            }
+            catch (ClipAutopilotRequestBuilder.StorySelectionTooLongException)
+            {
+                Line("Long take: finding clips in parts");
+                var finder = new ClipFinder(runner, wanted => wanted == id ? main : Make(wanted), root);
+                return await FindInWindowsAsync(request, finder, id, model, ct).ConfigureAwait(false);
+            }
+        }).ConfigureAwait(false);
+        var foundCount = moments.Count;
+        var ranked = moments.OrderByDescending(moment => moment.Score).Take(count).ToArray();
+        var fields = new JsonObject { ["clips"] = new JsonArray(), ["found"] = foundCount, ["model"] = foundModel };
         // Each exported clip is checked (ADR-R49) beside the next clips' work; --no-check skips it.
         var checks = outDir is not null && !arguments.GetValue<bool>("--no-check") ? new ClipChecks(transcript, clock, ct) : null;
         if (ranked.Length > 0)
@@ -139,6 +151,34 @@ internal static class CliAutopilot
 
     private static Task<Project> Transcribe(MediaInfo media, ParseResult arguments, ClaudeModeClock clock, CancellationToken ct) =>
         CliOperations.TranscribeMediaAsync(media, arguments, arguments.GetValue<string?>("--transcription-model"), false, true, clock, ct);
+
+    private static async Task<(IReadOnlyList<ClipAutopilotMoment> Moments, string Model)> FindInWindowsAsync(ClipAutopilotRequest request,
+        ClipFinder finder, ConnectorId id, string model, CancellationToken ct)
+    {
+        var transcript = request.Transcript;
+        var preset = request.Note is null ? ClipPreset.Best : ClipPreset.Custom;
+        var found = await finder.FindClipsAsync(new(transcript.Words, request.Edits.Corrections,
+            request.Edits.CutWordIds.ToHashSet(StringComparer.Ordinal), preset, request.Note, transcript.Language, id, model), null, ct).ConfigureAwait(false);
+        var indices = new Dictionary<string, int>(StringComparer.Ordinal);
+        for (var index = 0; index < transcript.Words.Count; index++) indices.TryAdd(transcript.Words[index].Id, index);
+        var moments = new List<ClipAutopilotMoment>();
+        foreach (var clip in found.Clips)
+        {
+            if (!indices.TryGetValue(clip.StartWordId, out var start) || !indices.TryGetValue(clip.EndWordId, out var end) || start > end) continue;
+            List<ClipProposal.Part>? parts = null;
+            if (clip.Parts is { } ranges)
+            {
+                parts = [];
+                foreach (var range in ranges)
+                    if (indices.TryGetValue(range.StartWordId, out var first) && indices.TryGetValue(range.EndWordId, out var last) && first <= last)
+                        parts.Add(new(first, last));
+                if (parts.Count != ranges.Count) continue;
+            }
+            moments.Add(ClipAutopilotMoment.Found(new(start, end), clip.Title, clip.Reason, clip.Score) with
+                { OrderedParts = parts, MissingFromTake = clip.NotInTake });
+        }
+        return (moments, found.Model);
+    }
 
     /// <summary>The top clips planned at once on <paramref name="main"/> and <paramref name="lanes"/>. Each clip's edits are applied
     /// as they are ready; <paramref name="export"/> waits for the assembled series look. A clip whose plan failed is

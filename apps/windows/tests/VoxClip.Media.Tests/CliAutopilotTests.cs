@@ -3,6 +3,7 @@ using System.Text.RegularExpressions;
 using VoxClip.Cli;
 using VoxClip.Core.Domain.Music;
 using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Domain.Transcript;
 using VoxClip.Core.Services.LLM;
 using VoxClip.Media.Audio;
 using VoxClip.Tests.Support;
@@ -27,16 +28,18 @@ public sealed partial class CliAutopilotTests
         /// <summary>The look each plan picks, with its amount.</summary>
         internal (string Id, int Amount) Look { get; init; } = ("original", 100);
         internal bool MixedLooks { get; init; }
+        internal int ContextSize { get; init; } = 256_000;
         public ConnectorId Id => ConnectorId.Ollama;
         public Task<ConnectorStatus> GetStatusAsync(CancellationToken ct) => Task.FromResult<ConnectorStatus>(new ConnectorStatus.Ready());
         public Task<IReadOnlyList<LlmModel>> GetModelsAsync(bool refresh, CancellationToken ct) =>
             Task.FromResult<IReadOnlyList<LlmModel>>([new("fixture", "Fixture", null, 256_000, ModelSource.Curated)]);
-        public Task<int?> GetContextTokensAsync(string model, CancellationToken ct) => Task.FromResult<int?>(256_000);
+        public Task<int?> GetContextTokensAsync(string model, CancellationToken ct) => Task.FromResult<int?>(ContextSize);
         public Task<RawCompletion> SendAsync(LlmRequest request, string model, CancellationToken ct)
         {
             lock (gate) Requests.Add(request);
             string reply;
             if (request.SchemaName == "clip_listen_through") reply = HoldsTogether;
+            else if (request.SchemaName == "clips") reply = """{"clips":[]}""";
             else if (request.SchemaName == "clip_autopilot_moments")
                 reply = new JsonObject { ["clips"] = new JsonArray(
                     Clip("Coffee", 7, 2, 25), Clip("Sleep wins", 9, 32, 55), Clip("Mornings", 8, 64, 87)) }.ToJsonString();
@@ -115,6 +118,28 @@ public sealed partial class CliAutopilotTests
         var path = Path.Combine(folder, "five-questions.voxclip");
         File.Copy(Path.Combine(FixtureLoader.SharedRoot, "fixtures", "projects", "five-questions.voxclip"), path);
         return path;
+    }
+
+    [Fact]
+    public async Task LongTakeUsesFindClipsWindowsThroughTheEnd()
+    {
+        var path = Project();
+        try
+        {
+            var project = ProjectSerialization.Deserialize(await File.ReadAllTextAsync(path, TestContext.Current.CancellationToken));
+            var words = Enumerable.Range(0, 9_000).Select(index => new TimedWord($"long-{index}", $"Marker{index}.", WordKind.Word,
+                index, index + 0.6, null, null, 0.9, null, TimingSource.TokenGrouped)).ToArray();
+            var updated = project with { Transcript = project.Transcript! with { Words = words, DurationSeconds = 9_000 } };
+            await File.WriteAllTextAsync(path, ProjectSerialization.Serialize(updated), TestContext.Current.CancellationToken);
+            var stub = new Stub { ContextSize = 8_192 };
+            var (result, _) = await AutopilotAsync(stub, "--open", path, "--connector", "ollama", "--model", "fixture", "--count", "1", "--json");
+            Assert.Equal(0, result["found"]!.GetValue<int>());
+            var windows = stub.Requests.Where(request => request.SchemaName == "clips").ToArray();
+            Assert.True(windows.Length > 1);
+            Assert.Contains("Marker0.", windows[0].CachedBlock, StringComparison.Ordinal);
+            Assert.Contains("Marker8999.", windows[^1].CachedBlock, StringComparison.Ordinal);
+        }
+        finally { Directory.Delete(Path.GetDirectoryName(path)!, true); }
     }
 
     [Fact]
