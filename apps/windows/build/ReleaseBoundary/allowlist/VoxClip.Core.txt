@@ -9510,22 +9510,38 @@ member VoxClip.Core.Domain.Editing.TimelineTick :: method public set_Time(double
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method internal Merge(VoxClip.Core.Domain.Editing.EditState,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>>)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private .ctor(VoxClip.Core.Domain.Editing.TranscriptionSpot)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private PrintMembers(System.Text.StringBuilder)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private Targets(VoxClip.Core.Domain.Transcript.Transcript,System.Collections.Generic.IReadOnlySet`1<string>,string,string)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private get_EqualityContract()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private get_Marker()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method private set_Marker(System.ValueTuple`4<double,double,string,string>)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public .ctor(string,double,double)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Deconstruct(string&,double&,double&)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Equals(VoxClip.Core.Domain.Editing.TranscriptionSpot)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Equals(object)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public GetHashCode()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public MatchesMarker(VoxClip.Core.Domain.Editing.TranscriptionSpot)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Merge(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>>)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Targets(VoxClip.Core.Domain.Shared.Project,System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public Targets(VoxClip.Core.Domain.Transcript.Transcript,System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public ToString()
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public get_End()
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public get_Id()
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public get_SourceKey()
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public get_Start()
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public op_Equality(VoxClip.Core.Domain.Editing.TranscriptionSpot,VoxClip.Core.Domain.Editing.TranscriptionSpot)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public op_Inequality(VoxClip.Core.Domain.Editing.TranscriptionSpot,VoxClip.Core.Domain.Editing.TranscriptionSpot)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public set_End(double)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public set_Id(string)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public set_SourceKey(string)
 member VoxClip.Core.Domain.Editing.TranscriptionSpot :: method public set_Start(double)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: field private endIds
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: field private markerByWord
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: field private usedIds
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: method public .ctor(VoxClip.Core.Domain.Editing.EditState,System.Collections.Generic.IReadOnlyDictionary`2<string,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>>)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: method public OriginalId(string)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: method public RemapEdits(VoxClip.Core.Domain.Editing.EditState)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: method public ReplaceWords(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,string)
+member VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge :: method public get_HasChanges()
 member VoxClip.Core.Domain.Effects.ClipEffect :: field public BleepRampSeconds
 member VoxClip.Core.Domain.Effects.ClipEffect :: field public BleepToneAmplitude
 member VoxClip.Core.Domain.Effects.ClipEffect :: field public BleepToneHz
@@ -24136,6 +24152,7 @@ type VoxClip.Core.Domain.Editing.TimelineSnapKind
 type VoxClip.Core.Domain.Editing.TimelineSnapTarget
 type VoxClip.Core.Domain.Editing.TimelineTick
 type VoxClip.Core.Domain.Editing.TranscriptionSpot
+type VoxClip.Core.Domain.Editing.TranscriptionSpot+WordMerge
 type VoxClip.Core.Domain.Effects.ClipEffect
 type VoxClip.Core.Domain.Effects.ClipEffectRect
 type VoxClip.Core.Domain.Effects.ClipEffectSound
