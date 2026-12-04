@@ -617,13 +617,16 @@ public sealed class RewritePanelTests
         Assert.Empty(draft.Editor.UnappliedRewrites);
     }
 
-    [Fact]
-    public async Task WholeClipUseKeepsOnlyTheAutomaticallyUnavailableDraft()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task WholeClipUseKeepsOnlyTheAutomaticallyUnavailableDraft(bool recovered, bool newerDraft)
     {
         using var root = new DraftFixture();
         var fixture = ProjectSerialization.Deserialize(File.ReadAllText(Path.Combine(Shared, "fixtures", "voice-lab", "whole-clip-revoice-project.voxclip")));
         var kept = Assert.Single(fixture.VoiceLab.WholeClipRevoices!);
-        var voice = Assert.Single(fixture.VoiceLab.Voices!) with { Status = VoiceLabVoiceStatus.Active };
+        var voice = Assert.Single(fixture.VoiceLab.Voices!) with { Status = VoiceLabVoiceStatus.Active, ConsentRecordId = Guid.NewGuid().ToString("D") };
         var project = fixture with { Edits = fixture.Edits with { ActiveClipId = kept.ClipId },
             Media = fixture.Media with { Source = fixture.Media.Source with { Audio = new(48000, 1) } },
             VoiceLab = fixture.VoiceLab with { Segments = [], WholeClipRevoices = null, Voices = [voice] } };
@@ -638,13 +641,13 @@ public sealed class RewritePanelTests
         session.StopWordingFit();
         Assert.True(session.GenerationIsCurrent, $"current voice inputs: {session.VoiceSpendCurrent}; timing fit locked: {session.WordingIsLocked}");
         using var runner = new DebugRewriteTakeRunner(Path.Combine(Shared, "fixtures/voice-lab/take-run-cases.json"));
-        var generation = new RewriteGeneration(runner, async token => new([new(kept.ConsentRecordId, "Fixture voice")],
+        var generation = new RewriteGeneration(runner, async token => new([new(voice.ConsentRecordId, "Fixture voice")],
             (await runner.DiscoverAsync(token)).Models), (_, _, _, _) => Task.FromResult<VoiceLabTakeInput?>(null),
             _ => Task.FromResult(true), _ => Task.FromResult<decimal?>(null), () => session.GenerationIsCurrent);
         session.ConfigureGeneration(generation);
         await generation.DiscoverAsync();
-        await generation.ChooseVoiceAsync(kept.ConsentRecordId);
-        Assert.True(generation.VoiceId == kept.ConsentRecordId, generation.Problem);
+        await generation.ChooseVoiceAsync(voice.ConsentRecordId);
+        Assert.True(generation.VoiceId == voice.ConsentRecordId, generation.Problem);
         var selection = Assert.IsType<WholeClipSelection>(session.BuildWholeClipSelection(WholeClipIntent.Revoice));
         Assert.DoesNotContain("extra", selection.Recovery.Script);
         Assert.Contains("recorder", selection.Recovery.Script);
@@ -658,17 +661,50 @@ public sealed class RewritePanelTests
             SourceStartSample = recipe.Video.SourceStartSample * rateScale, SourceEndSample = recipe.Video.SourceEndSample * rateScale,
             OutputSamples = recipe.Video.OutputSamples * rateScale };
         var scaledRecipe = recipe with { Video = video, Seams = new(ScaleSeam(recipe.Seams.In), ScaleSeam(recipe.Seams.Out)),
+            Provenance = recipe.Provenance! with { ConsentRecordId = voice.ConsentRecordId },
             RoomTone = recipe.RoomTone! with { SourceStartSample = recipe.RoomTone.SourceStartSample * rateScale,
                 SourceEndSample = recipe.RoomTone.SourceEndSample * rateScale },
             Chunks = recipe.Chunks.Select(chunk => chunk with { SourceStartSample = chunk.SourceStartSample * rateScale,
                 SourceEndSample = chunk.SourceEndSample * rateScale }).ToArray() };
-        var source = segment with { Candidates = [candidate with { Recipe = scaledRecipe }], SelectedCandidateIndex = 0 };
-        var paid = WholeClipRevoiceDraft.Voice(project, kept.ClipId, new([source], [], voice));
-        session.KeepWholeClipVoice(selection, new SavedWholeClipVoice(paid, [source.Id], 0m) { Recovery = selection.Recovery });
-        Assert.True(session.WholeClipReviewCurrent);
-        session.ApplyWholeClip(voiceOnly: true);
-        Assert.False(session.IsOpen, editor.Notice);
+        var source = segment with { Id = Guid.NewGuid().ToString("D"), Provenance = scaledRecipe.Provenance,
+            Candidates = [candidate with { Recipe = scaledRecipe }], SelectedCandidateIndex = 0 };
+        var paid = WholeClipRevoiceDraft.Voice(selection.Edited, kept.ClipId, new([source], [], voice));
+        var saved = new SavedWholeClipVoice(paid, [source.Id], 0m) { Recovery = selection.Recovery };
+        var store = new SavedRewriteProposalStore(root.Root, project.Id, session.IdentityScope, session.IdentityClipId, draft: true);
+        SavedRewriteProposal? replacement = null;
+        if (recovered)
+        {
+            WholeClipVoiceCheckpoint.Keep(root.Root, saved);
+            session.Dispose();
+            if (newerDraft)
+            {
+                var previous = Assert.IsType<SavedRewriteProposal>(store.Load(editor.Project, DateTimeOffset.UtcNow));
+                store.Save(previous with { DraftId = Guid.NewGuid() }, DateTimeOffset.UtcNow);
+                replacement = store.Load(editor.Project, DateTimeOffset.UtcNow);
+            }
+            using var restored = new RewriteSession(editor, 2, 7, envelope, connector);
+            Assert.True(restored.ConfigureSavedProposal(root.Root));
+            restored.ConfigureWholeClip((_, _, _) => throw new InvalidOperationException(),
+                (id, key) => WholeClipVoiceCheckpoint.ReadNewestFirst(root.Root, id, key), _ => { }, (_, _, _, _) => Task.CompletedTask);
+            await restored.RestoreWholeClipAsync();
+            Assert.True(restored.WholeClipReviewCurrent, restored.WholeClipStatus);
+            restored.ApplyWholeClip(voiceOnly: true);
+            Assert.False(restored.IsOpen, editor.Notice);
+        }
+        else
+        {
+            session.KeepWholeClipVoice(selection, saved);
+            Assert.True(session.WholeClipReviewCurrent);
+            session.ApplyWholeClip(voiceOnly: true);
+            Assert.False(session.IsOpen, editor.Notice);
+        }
 
+        if (replacement is not null)
+        {
+            Assert.True(SavedRewriteProposalStore.IsSameSnapshot(replacement,
+                store.Load(editor.Project, DateTimeOffset.UtcNow, includeSetAside: true)));
+            return;
+        }
         using var reopened = new RewriteSession(editor, 2, 7, envelope, connector);
         reopened.ConfigureSavedProposal(root.Root);
         Assert.True(reopened.HasRestoredProposal);

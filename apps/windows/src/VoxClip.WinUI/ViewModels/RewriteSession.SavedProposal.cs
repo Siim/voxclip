@@ -359,7 +359,7 @@ internal sealed partial class RewriteSession
                 finishedVoiceOrdinals?.Contains(item.Ordinal) != true).ToArray();
 
     private SavedRewriteProposal? RebaseRemainingVoiceDraft(Project next, (SavedRewriteChange Change, int Ordinal)[] remaining,
-        SavedRewritePhraseWording[] typedWording, Guid id)
+        SavedRewritePhraseWording[] typedWording, Guid id, SavedRewriteProposal? origin = null)
     {
         try
         {
@@ -401,21 +401,22 @@ internal sealed partial class RewriteSession
             var ordinals = remaining.Select((item, index) => (item.Ordinal, New: index + 1)).ToDictionary(item => item.Ordinal, item => item.New);
             var kept = fitKept.Where(ordinals.ContainsKey).Select(ordinal => ordinals[ordinal]).Order().ToArray();
             var priced = priceOverrides.Where(ordinals.ContainsKey).Select(ordinal => ordinals[ordinal]).Order().ToArray();
-            var appliedCorrections = (takePlanReview?.Diff.Hunks ?? []).Select((hunk, index) => (hunk, Ordinal: index + 1))
+            var oldHunks = origin?.Changes.Select(change => change.Hunk) ?? takePlanReview?.Diff.Hunks ?? [];
+            var appliedCorrections = oldHunks.Select((hunk, index) => (hunk, Ordinal: index + 1))
                 .Where(item => item.hunk.Kind == VoiceLabDiffHunkKind.TextOnly && item.hunk.SourceWordIds.Zip(item.hunk.CorrectedTexts)
                     .All(pair => next.Edits.Corrections.GetValueOrDefault(pair.First) == pair.Second))
                 .Select(item => item.Ordinal).ToHashSet();
             var typed = typedWording.Where(phrase => phrase.Ordinals.Any(ordinals.ContainsKey) &&
                     phrase.Ordinals.All(ordinal => ordinals.ContainsKey(ordinal) || appliedCorrections.Contains(ordinal)))
                 .Select(phrase => phrase with { Ordinals = phrase.Ordinals.Where(ordinals.ContainsKey).Select(ordinal => ordinals[ordinal]).ToArray() }).ToArray();
-            var replies = SaveThreadHistory()?.Where(phrase => ordinals.ContainsKey(phrase.Ordinal)).Select(phrase =>
+            var replies = (origin is null ? SaveThreadHistory() : origin.PhraseThreads)?.Where(phrase => ordinals.ContainsKey(phrase.Ordinal)).Select(phrase =>
             {
                 var ordinal = ordinals[phrase.Ordinal];
                 return phrase with { Ordinal = ordinal, SourceSpan = Span(changes[ordinal - 1].Hunk) };
             }).ToArray();
-            return new(DraftInputs(next), answeredInstruction ?? Instruction, changes, kept, priced, null, 0, 0, [], string.Join(" ", wording))
-                { DraftId = id, Edited = editedProposal ? true : null, OwnWordsByPhrase = typed.Length > 0 ? typed : null,
-                    PhraseThreads = replies, PartialUseRemainingPhrases = partialUseRemainingPhrases };
+            return new(DraftInputs(next), origin?.Instruction ?? answeredInstruction ?? Instruction, changes, kept, priced, null, 0, 0, [], string.Join(" ", wording))
+                { DraftId = id, Edited = origin is null ? editedProposal ? true : null : origin.Edited, OwnWordsByPhrase = typed.Length > 0 ? typed : null,
+                    PhraseThreads = replies, PartialUseRemainingPhrases = origin is null ? partialUseRemainingPhrases : origin.PartialUseRemainingPhrases };
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException or VoiceConsentException or VoiceLabException or ScopeRewritePlanException)
         { UiError.WriteFailure(error, "Rewrite draft rebase"); return null; }
@@ -425,9 +426,9 @@ internal sealed partial class RewriteSession
         .Where(word => word.Kind == WordKind.Word)
         .SelectMany(word => EditingAlgorithms.SplitWords(word.Text).Select((token, index) => (word.Id, index, token)));
 
-    private void ForgetDraft()
+    private void ForgetDraft(Guid? originId = null)
     {
-        var id = setAsideDraft?.DraftId ?? draftId;
+        var id = originId ?? setAsideDraft?.DraftId ?? draftId;
         try
         {
             if (id is not null && draftStore?.Load(Project, DateTimeOffset.UtcNow, includeSetAside: true)?.DraftId == id)

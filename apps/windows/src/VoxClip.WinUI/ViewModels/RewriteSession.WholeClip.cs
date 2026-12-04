@@ -224,7 +224,11 @@ internal sealed partial class RewriteSession
             var plan = WholeClipRevoicePlan.Create(edited, clipId, envelope, IncludedHunks.Where(hunk => hunk.Kind == VoiceLabDiffHunkKind.Voice).ToArray());
             var identity = plan.Identity(recordId, edited.Media.Source.ContentKey, synthesisModel, edited.Edits.PauseThresholdSeconds);
             if (kept is not null && intent == WholeClipIntent.RedoVoice) identity = WholeClipHash($"voice-redo/1\n{kept.Id}\n{identity}");
-            var recovery = new WholeClipVoiceRecovery(baseKey, identity, clipId, recordId, plan.Script.Text);
+            var recovery = new WholeClipVoiceRecovery(baseKey, identity, clipId, recordId, plan.Script.Text)
+            {
+                RewriteDraft = draftId is { } id && ProposalRevision != 0 && takePlanReview is { } proposal
+                    ? new(id, SkippedWholeClipChanges(proposal)) : null,
+            };
             selection = new(edited, plan, recovery, revision, operations, intent, kept,
                 Prior(recovery, WholeClipLegacyBaseKey(basis, clipId)), Prior(recovery, WholeClipRawEdgeBaseKey(basis, clipId)), basis);
         }
@@ -325,6 +329,11 @@ internal sealed partial class RewriteSession
             await wholeClipPreview(WholeClipRevoiceDraft.Voice(edited, clipId, saved.Voice(selection.RecordId)), clipId, true, ct);
     });
 
+    private WholeClipSkippedChange[] SkippedWholeClipChanges(RewriteReview proposal) =>
+        SavedChanges(proposal).Select((change, index) => (Change: change, Ordinal: index + 1))
+            .Where(item => item.Change.State == "excluded" && automaticallyUnavailable.Contains(UnavailableKey(item.Change.Hunk)))
+            .Select(item => new WholeClipSkippedChange(item.Change with { State = "pending" }, item.Ordinal)).ToArray();
+
     internal void ApplyWholeClip(bool voiceOnly)
     {
         if (!WholeClipReviewCurrent || wholeClipSelection is not { } selection) return;
@@ -341,12 +350,13 @@ internal sealed partial class RewriteSession
         var intent = SelectedWholeClipIntent;
         var status = WholeClipStatus;
         var finishesProposal = selection.Plan is not null && ProposalRevision != 0 && takePlanReview is not null;
-        var remaining = finishesProposal && takePlanReview is { } proposal
-            ? SavedChanges(proposal).Select((change, index) => (Change: change, Ordinal: index + 1))
-                .Where(item => item.Change.State == "excluded" && automaticallyUnavailable.Contains(UnavailableKey(item.Change.Hunk)))
-                .Select(item => (Change: item.Change with { State = "pending" }, item.Ordinal)).ToArray()
-            : [];
-        var typedWording = finishesProposal ? DraftOwnWords() : [];
+        var recovered = selection.Plan is null ? selection.Recovery.RewriteDraft : null;
+        var recoveredDraft = recovered is not null && draftStore?.Load(Editor.Project, DateTimeOffset.UtcNow) is { } origin &&
+            origin.DraftId == recovered.DraftId ? origin : null;
+        var skipped = finishesProposal && takePlanReview is { } proposal ? SkippedWholeClipChanges(proposal)
+            : recoveredDraft is not null ? recovered!.Skipped : [];
+        var remaining = skipped.Select(item => (item.Change, item.Ordinal)).ToArray();
+        var typedWording = finishesProposal ? DraftOwnWords() : recoveredDraft?.OwnWordsByPhrase?.ToArray() ?? [];
         var finish = CaptureFinish(session =>
         {
             session.wholeClipSelection = selection with { Revision = session.revision };
@@ -367,11 +377,11 @@ internal sealed partial class RewriteSession
         if (applied)
         {
             SavedRewriteProposal? remainder = null;
-            if (finishesProposal)
+            if (finishesProposal || recoveredDraft is not null)
             {
                 suppressProposalWrite = true;
-                if (remaining.Length == 0) ForgetDraft();
-                else if (RebaseRemainingVoiceDraft(Editor.Project, remaining, typedWording, Guid.NewGuid()) is { } draft)
+                if (remaining.Length == 0) ForgetDraft(recoveredDraft?.DraftId);
+                else if (RebaseRemainingVoiceDraft(Editor.Project, remaining, typedWording, Guid.NewGuid(), recoveredDraft) is { } draft)
                     remainder = SaveRebasedDraft(draft);
             }
             Dispose();

@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.VoiceLab;
@@ -31,7 +32,14 @@ public sealed record SavedWholeClipVoice(Project Draft, IReadOnlyList<string> Se
     }
 }
 
-public sealed record WholeClipVoiceRecovery(string BaseKey, string Identity, string ClipId, string RecordId, string Script);
+public sealed record WholeClipSkippedChange(SavedRewriteChange Change, int Ordinal);
+public sealed record WholeClipDraftRecovery(Guid DraftId, IReadOnlyList<WholeClipSkippedChange> Skipped);
+
+public sealed record WholeClipVoiceRecovery(string BaseKey, string Identity, string ClipId, string RecordId, string Script)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WholeClipDraftRecovery? RewriteDraft { get; init; }
+}
 
 public static class WholeClipVoiceCheckpoint
 {
