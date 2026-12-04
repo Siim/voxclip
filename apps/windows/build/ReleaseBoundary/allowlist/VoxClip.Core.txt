@@ -2837,7 +2837,7 @@ member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Br
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private CanonicalParts(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.WordSpan>,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,System.Collections.Generic.IReadOnlySet`1<string>,System.Func`2<VoxClip.Core.Domain.Autopilot.WordSpan,string>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private CaptionStyle(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,string,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Captions(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
-member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private ContainsCompleteSentence(VoxClip.Core.Domain.Autopilot.WordSpan,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,System.Collections.Generic.IReadOnlySet`1<string>)
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private ContainsCompleteSentence(VoxClip.Core.Domain.Autopilot.WordSpan,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,System.Collections.Generic.IReadOnlySet`1<string>)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Corrections(System.Text.Json.Nodes.JsonNode,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.WordSpan>,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Cuts(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.WordSpan,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.WordSpan>,System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Autopilot.ClipAutopilotPlan+Rewrite>,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private D(double)
@@ -2848,6 +2848,7 @@ member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Is
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private LettersAndNumbersLower(string)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private LettersLower(string)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Link()
+member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private ListedPart(int,int,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Music(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private N(int)
 member VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator :: method private Parts(System.Text.Json.Nodes.JsonNode,VoxClip.Core.Domain.Autopilot.ClipAutopilotContext,bool,VoxClip.Core.Domain.Autopilot.ClipAutopilotValidator+Log)
@@ -5911,6 +5912,7 @@ member VoxClip.Core.Domain.Clips.RecordingProposalContext :: field private solo
 member VoxClip.Core.Domain.Clips.RecordingProposalContext :: method internal BeatIds(VoxClip.Core.Domain.Clips.ClipIndexRange)
 member VoxClip.Core.Domain.Clips.RecordingProposalContext :: method internal Block(string,System.Func`2<VoxClip.Core.Domain.Clips.ClipIndexRange,VoxClip.Core.Domain.Clips.ClipIndexRange>,System.Nullable`1<VoxClip.Core.Domain.Clips.ClipIndexRange>)
 member VoxClip.Core.Domain.Clips.RecordingProposalContext :: method internal Contains(VoxClip.Core.Domain.Clips.ClipIndexRange)
+member VoxClip.Core.Domain.Clips.RecordingProposalContext :: method internal RecordingWords(VoxClip.Core.Domain.Clips.ClipIndexRange)
 member VoxClip.Core.Domain.Clips.RecordingProposalContext :: method private .ctor(VoxClip.Core.Domain.Editing.ProjectClock)
 member VoxClip.Core.Domain.Clips.RecordingProposalContext :: method public Create(VoxClip.Core.Domain.Editing.ProjectClock)
 member VoxClip.Core.Domain.Clips.RecordingProposalContext :: method public get_CanCompare()
@@ -12694,7 +12696,7 @@ member VoxClip.Core.Domain.Shared.TimeRange :: method public op_Equality(VoxClip
 member VoxClip.Core.Domain.Shared.TimeRange :: method public op_Inequality(VoxClip.Core.Domain.Shared.TimeRange,VoxClip.Core.Domain.Shared.TimeRange)
 member VoxClip.Core.Domain.Shared.TimeRange :: method public set_End(double)
 member VoxClip.Core.Domain.Shared.TimeRange :: method public set_Start(double)
-member VoxClip.Core.Domain.Shared.TimedWord :: field private MaximumUnlabeledFillerSeconds
+member VoxClip.Core.Domain.Shared.TimedWord :: field private MaximumUnlabeledFillerCentiseconds
 member VoxClip.Core.Domain.Shared.TimedWord :: method private .ctor(VoxClip.Core.Domain.Shared.TimedWord)
 member VoxClip.Core.Domain.Shared.TimedWord :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Shared.TimedWord :: method private get_EqualityContract()

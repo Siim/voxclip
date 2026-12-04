@@ -527,6 +527,7 @@ member VoxClip.App.Controls.FindClipsJob :: field private host
 member VoxClip.App.Controls.FindClipsJob :: field private inputRevision
 member VoxClip.App.Controls.FindClipsJob :: field private instructions
 member VoxClip.App.Controls.FindClipsJob :: field private model
+member VoxClip.App.Controls.FindClipsJob :: field private pendingThinFind
 member VoxClip.App.Controls.FindClipsJob :: field private presentationRevision
 member VoxClip.App.Controls.FindClipsJob :: field private preset
 member VoxClip.App.Controls.FindClipsJob :: field private problem
@@ -538,6 +539,7 @@ member VoxClip.App.Controls.FindClipsJob :: field private starting
 member VoxClip.App.Controls.FindClipsJob :: method internal .ctor(VoxClip.App.ViewModels.EditorViewModel,System.Threading.CancellationToken)
 member VoxClip.App.Controls.FindClipsJob :: method internal Cancel()
 member VoxClip.App.Controls.FindClipsJob :: method internal Close()
+member VoxClip.App.Controls.FindClipsJob :: method internal ContinueDespiteThinTranscriptAsync()
 member VoxClip.App.Controls.FindClipsJob :: method internal Dismiss()
 member VoxClip.App.Controls.FindClipsJob :: method internal FindIfFreeAsync()
 member VoxClip.App.Controls.FindClipsJob :: method internal MakeStoryPostable(int,Microsoft.UI.Xaml.FrameworkElement)
@@ -560,7 +562,7 @@ member VoxClip.App.Controls.FindClipsJob :: method internal remove_CalloutShown(
 member VoxClip.App.Controls.FindClipsJob :: method internal remove_Changed(System.EventHandler)
 member VoxClip.App.Controls.FindClipsJob :: method internal remove_Found(System.EventHandler`1<string>)
 member VoxClip.App.Controls.FindClipsJob :: method internal remove_Started(System.EventHandler`1<System.Threading.Tasks.Task>)
-member VoxClip.App.Controls.FindClipsJob :: method private ApproveSendAsync(VoxClip.App.Services.ProviderEntry,VoxClip.Core.Services.LLM.LlmConnector,object,System.Func`1<bool>,System.Threading.CancellationToken,bool,bool)
+member VoxClip.App.Controls.FindClipsJob :: method private ApproveSendAsync(VoxClip.App.Services.ProviderEntry,VoxClip.Core.Services.LLM.LlmConnector,object,System.Func`1<bool>,System.Threading.CancellationToken,bool)
 member VoxClip.App.Controls.FindClipsJob :: method private BusyChanged(object,System.ComponentModel.PropertyChangedEventArgs)
 member VoxClip.App.Controls.FindClipsJob :: method private ChosenAsync()
 member VoxClip.App.Controls.FindClipsJob :: method private CliHint(VoxClip.App.Services.ProviderEntry,string)
@@ -569,13 +571,13 @@ member VoxClip.App.Controls.FindClipsJob :: method private FindAsync(System.Null
 member VoxClip.App.Controls.FindClipsJob :: method private FindWithAsync(VoxClip.App.Services.ProviderEntry,System.Nullable`1<int>,System.Action`2<System.Collections.Generic.IReadOnlyList`1<System.ValueTuple`2<string,VoxClip.Core.Domain.Autopilot.ClipAutopilotMoment>>,System.Collections.Generic.IReadOnlyList`1<string>>,bool)
 member VoxClip.App.Controls.FindClipsJob :: method private InputsChanged()
 member VoxClip.App.Controls.FindClipsJob :: method private Problem(string)
-member VoxClip.App.Controls.FindClipsJob :: method private RunStoryPostableAsync(int,Microsoft.UI.Xaml.FrameworkElement)
+member VoxClip.App.Controls.FindClipsJob :: method private RunStoryPostableAsync(int,Microsoft.UI.Xaml.FrameworkElement,bool)
 member VoxClip.App.Controls.FindClipsJob :: method private SendNeeds(VoxClip.App.Services.ProviderEntry,VoxClip.Core.Services.LLM.LlmConnector)
 member VoxClip.App.Controls.FindClipsJob :: method private Set(VoxClip.App.ViewModels.SidebarCallout)
 member VoxClip.App.Controls.FindClipsJob :: method private Show(VoxClip.App.ViewModels.SidebarCallout)
-member VoxClip.App.Controls.FindClipsJob :: method private ShowThinTranscript()
-member VoxClip.App.Controls.FindClipsJob :: method private Start()
-member VoxClip.App.Controls.FindClipsJob :: method private StartStory(int,Microsoft.UI.Xaml.FrameworkElement)
+member VoxClip.App.Controls.FindClipsJob :: method private ShowThinTranscript(System.Func`1<System.Threading.Tasks.Task>)
+member VoxClip.App.Controls.FindClipsJob :: method private Start(bool)
+member VoxClip.App.Controls.FindClipsJob :: method private StartStory(int,Microsoft.UI.Xaml.FrameworkElement,bool)
 member VoxClip.App.Controls.FindClipsJob :: method private set_Callout(VoxClip.App.ViewModels.SidebarCallout)
 member VoxClip.App.Controls.FindClipsJob :: method private set_FailureKind(System.Nullable`1<VoxClip.Core.Services.LLM.LlmErrorKind>)
 member VoxClip.App.Controls.FindClipsJob :: method private set_NeedsApproval(bool)
@@ -2369,6 +2371,7 @@ member VoxClip.App.MainWindow :: method private ClipStyleStatusClicked(object,Mi
 member VoxClip.App.MainWindow :: method private CloseCommandPalette(bool)
 member VoxClip.App.MainWindow :: method private CloseShellTab()
 member VoxClip.App.MainWindow :: method private CommandPaletteClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
+member VoxClip.App.MainWindow :: method private ContinueFindClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private CopyClipTextClicked(object,Microsoft.UI.Xaml.RoutedEventArgs)
 member VoxClip.App.MainWindow :: method private CurrentShellCommands()
 member VoxClip.App.MainWindow :: method private CycleShellTab(int)
@@ -4445,11 +4448,13 @@ member VoxClip.App.ViewModels.ClaudeModeServices :: method public set_Save(Syste
 member VoxClip.App.ViewModels.ClaudeModeServices :: method public set_Settings(System.Func`1<VoxClip.Core.Services.Settings.ClipsAutopilotSettings>)
 member VoxClip.App.ViewModels.ClaudeModeServices :: method public set_WaitForRetry(System.Func`2<System.TimeSpan,System.Threading.Tasks.Task>)
 member VoxClip.App.ViewModels.ClaudeModeState :: method internal get_AfterFind()
+member VoxClip.App.ViewModels.ClaudeModeState :: method internal get_ApprovedThinTranscript()
 member VoxClip.App.ViewModels.ClaudeModeState :: method internal get_FindPending()
 member VoxClip.App.ViewModels.ClaudeModeState :: method internal get_FindRetries()
 member VoxClip.App.ViewModels.ClaudeModeState :: method internal get_FindRevision()
 member VoxClip.App.ViewModels.ClaudeModeState :: method internal get_Task()
 member VoxClip.App.ViewModels.ClaudeModeState :: method internal set_AfterFind(System.Threading.Tasks.Task)
+member VoxClip.App.ViewModels.ClaudeModeState :: method internal set_ApprovedThinTranscript(VoxClip.Core.Domain.Transcript.Transcript)
 member VoxClip.App.ViewModels.ClaudeModeState :: method internal set_Armed(bool)
 member VoxClip.App.ViewModels.ClaudeModeState :: method internal set_Blocker(VoxClip.App.ViewModels.ClaudeModeBlocker)
 member VoxClip.App.ViewModels.ClaudeModeState :: method internal set_Budget(VoxClip.App.ViewModels.MakeItBudget)
@@ -4501,6 +4506,7 @@ member VoxClip.App.ViewModels.ClaudeModeStepState :: field public Todo
 member VoxClip.App.ViewModels.ClaudeModeStepState :: field public value__
 member VoxClip.App.ViewModels.ClipAnnouncements :: field internal NoResults
 member VoxClip.App.ViewModels.ClipAnnouncements :: method internal Found(int,string)
+member VoxClip.App.ViewModels.ClipCallouts :: field internal ContinueAnyway
 member VoxClip.App.ViewModels.ClipCallouts :: field internal ThinTranscriptMessage
 member VoxClip.App.ViewModels.ClipCallouts :: field internal TranscribeAgain
 member VoxClip.App.ViewModels.ClipCallouts :: field private Saved
@@ -5079,6 +5085,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal AddSelectionAsP
 member VoxClip.App.ViewModels.EditorViewModel :: method internal AddSpokenRecording(VoxClip.Core.Domain.Shared.MediaReference,VoxClip.Core.Domain.Transcript.Transcript,System.Nullable`1<double>)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal AddSpokenRecordingAsync(VoxClip.Core.Domain.Shared.MediaReference,VoxClip.Core.Domain.Transcript.Transcript,System.Func`4<VoxClip.Core.Domain.Shared.Project,VoxClip.Core.Domain.Editing.RecordingEdit+AddSpokenSource,System.Threading.CancellationToken,System.Threading.Tasks.Task`1<VoxClip.Core.Domain.Editing.RecordingEdit+AddSpokenSource>>,System.Threading.CancellationToken)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal AddTimelineTitleOverRange()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal AllowThinTranscriptForClaudeMode()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal Announce(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ApplyAskAssetAsync(string)
 member VoxClip.App.ViewModels.EditorViewModel :: method internal ApplyHarnessAssetAsync(VoxClip.Core.Domain.Autopilot.ClipAutopilotAction+Asset,VoxClip.Core.Domain.Shared.Project,System.Nullable`1<System.Decimal>,System.Threading.CancellationToken)
@@ -5265,6 +5272,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanAddPart(
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanEditParts()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CanRemovePart()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_CaptionDrag()
+member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeAllowsThinTranscript()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeReviewTarget()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClaudeModeReviewUnavailable()
 member VoxClip.App.ViewModels.EditorViewModel :: method internal get_ClipParts()
@@ -5540,6 +5548,7 @@ member VoxClip.App.ViewModels.EditorViewModel :: method public ClipTitleProblem(
 member VoxClip.App.ViewModels.EditorViewModel :: method public Clock(double)
 member VoxClip.App.ViewModels.EditorViewModel :: method public CloseAskClaude()
 member VoxClip.App.ViewModels.EditorViewModel :: method public ContinueClaudeMode()
+member VoxClip.App.ViewModels.EditorViewModel :: method public ContinueClaudeModeDespiteThinTranscriptAsync()
 member VoxClip.App.ViewModels.EditorViewModel :: method public CopyMakeItPostText(VoxClip.App.ViewModels.MakeItRun)
 member VoxClip.App.ViewModels.EditorViewModel :: method public CutSelection(bool)
 member VoxClip.App.ViewModels.EditorViewModel :: method public CycleClip(int)
@@ -10040,6 +10049,7 @@ member VoxClip.App.ViewModels.SidebarRow :: method public get_Action()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_ActionsColumn()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_Badge()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_CanAskClaude()
+member VoxClip.App.ViewModels.SidebarRow :: method public get_CanContinueFind()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_CanExportClip()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_CanMakeIt()
 member VoxClip.App.ViewModels.SidebarRow :: method public get_CanRewrite()
