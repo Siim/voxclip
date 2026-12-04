@@ -406,7 +406,7 @@ public actor ClipAutopilotService {
         var schema = moments ? prompt.momentsSchema : prompt.schema
         if takes { schema = RecordingProposalContext.momentsSchema(schema, reason: prompt.takesReason) }
         if !moments, input.creativeShapes || input.revision != nil, var form = schema.aiObject, var properties = form["properties"]?.aiObject {
-            properties["kind"] = .object(["type": .string("string"), "enum": .array([.string("stretch"), .string("story"), .string("showreel")])])
+            properties["kind"] = prompt.momentsSchema[ai: "properties"][ai: "clips"][ai: "items"][ai: "properties"][ai: "kind"]
             form["properties"] = .object(properties)
             form["required"] = .array((form["required"]?.aiArray ?? []) + [.string("kind")])
             schema = .object(form)

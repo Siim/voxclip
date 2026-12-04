@@ -350,8 +350,8 @@ private final class ClaudeCalls: Sendable {
         try await checkStoryFirst(automatic: automatic, rateLimited: rateLimited)
     }
 
-    @Test(arguments: [true, false])
-    func listenThroughRepairsAStitchOnce(repaired: Bool) async throws {
+    @Test(arguments: [true, false], [true, false])
+    func listenThroughRepairsAStitchOnce(repaired: Bool, showreel: Bool) async throws {
         let shared = try SharedResources.locate()
         let catalog = try LLMCatalog(shared: shared)
         let fixture = try Data(contentsOf: shared.root.appendingPathComponent("fixtures/autopilot/listen-through-repair.json"))
@@ -363,10 +363,17 @@ private final class ClaudeCalls: Sendable {
             String(decoding: try JSONSerialization.data(withJSONObject: value), as: UTF8.self)
         }
         let initial = StoryDropConnector.reply(try parts("initialParts"), title: "Lanterns", kind: "story", score: 9)
-        let revised = StoryDropConnector.reply(try parts("repairedParts"), title: "Lanterns", kind: "story", score: 9)
+        let shape = showreel ? "showreel" : "story"
+        let partsKey = showreel ? "showreelParts" : "repairedParts"
+        let revised = StoryDropConnector.reply(try parts(partsKey), title: "Lanterns", kind: shape, score: 9)
+        var revisedPlan = StoryDropConnector.plan(revised)
+        if showreel {
+            revisedPlan["effects"] = try #require(vector["showreelEffects"])
+            revisedPlan["music"] = try #require(vector["showreelMusic"])
+        }
         let failure = try #require(vector["failure"] as? [String: Any])
         let connector = StoryDropConnector(scripted: [try json(["clips": [initial]]), try json(StoryDropConnector.plan(initial)),
-            try json(failure), try json(StoryDropConnector.plan(revised)), try json(#require(vector[repaired ? "pass" : "failure"]))])
+            try json(failure), try json(revisedPlan), try json(#require(vector[repaired ? "pass" : "failure"]))])
         let project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
         var transcript = try #require(project.transcript)
         transcript.words = try #require(vector["words"] as? String).split(separator: " ").enumerated().map { index, word in
@@ -379,11 +386,14 @@ private final class ClaudeCalls: Sendable {
         let requests = await connector.requests
         #expect(requests.map(\.schemaName) == ["clip_autopilot_moments", "clip_autopilot_plan", "clip_listen_through", "clip_autopilot_plan", "clip_listen_through"])
         let plan = try #require(result.series.plans.first)
-        let repairedParts = try parts("repairedParts")
+        let repairedParts = try parts(partsKey)
         #expect(plan.parts.map { $0.startWord...$0.endWord } == repairedParts)
+        #expect(plan.kind.rawValue == shape)
         #expect(plan.listenThrough?.holdsTogether == repaired)
         #expect(plan.listenThrough?.reason == (repaired ? nil : "Introduce the watchkeeper's red flag."))
         if requests.count == 5 {
+            #expect(requests[3].schema[ai: "required"].aiArray.compactMap(\.aiString).contains("kind"))
+            #expect(requests[3].schema[ai: "properties"][ai: "kind"][ai: "enum"].aiArray.compactMap(\.aiString) == vector["repairKinds"] as? [String])
             #expect(requests[3].instruction.contains("Introduce the watchkeeper's red flag."))
             #expect(!requests[2].instruction.contains("raised a red flag"))
             #expect(requests[4].instruction.contains("raised a red flag"))

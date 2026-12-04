@@ -301,7 +301,10 @@ public sealed class ClipAutopilotService(LlmRunner runner, LlmCatalog catalog, s
             var input = prepared.Input.ForClip(new(Math.Max(0, scope.Start - edge), Math.Min(prepared.Context.Words.Count - 1, scope.End + edge)))
                 with { SelectedParts = null };
             var repair = Prepare(input, resources, connector.Id, frames: prepared.Context.Frames);
-            var context = repair.Context with { OfferedParts = null, KeepsOfferedShape = false };
+            var context = repair.Context with { MayChooseShape = true };
+            var schema = repair.Request.Schema;
+            schema["properties"]!["kind"] = context.Prompt.MomentsSchema["properties"]!["clips"]!["items"]!["properties"]!["kind"]!.DeepClone();
+            schema["required"]!.AsArray().Add((JsonNode?)JsonValue.Create("kind"));
             var request = repair.Request with { Instruction = repair.Request.Instruction + check.Feedback(playback, failure) };
             var reply = await runner.RunAsync(request, connector, model, ct).ConfigureAwait(false);
             if (ClipAutopilotValidator.Plan(reply.Object, context, out _) is not { } revised) return plan;

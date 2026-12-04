@@ -557,10 +557,12 @@ public sealed class ClaudeModeTests
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ChecksAndRepairsClaudeStory(bool? repaired)
+    [InlineData(null, false)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public async Task ChecksAndRepairsClaudeStory(bool? repaired, bool showreel)
     {
         var (editor, _, _) = Video();
         var vector = JsonNode.Parse(File.ReadAllText(Path.Combine(Root, "fixtures", "autopilot", "listen-through-repair.json")))!;
@@ -583,7 +585,15 @@ public sealed class ClaudeModeTests
         if (repaired.HasValue) moment["parts"] = vector["initialParts"]!.DeepClone();
         reply["parts"] = moment["parts"]!.DeepClone();
         var revised = reply.DeepClone();
-        revised["parts"] = vector["repairedParts"]!.DeepClone();
+        var shape = showreel ? "showreel" : "story";
+        var expectedParts = vector[showreel ? "showreelParts" : "repairedParts"]!.AsArray();
+        revised["kind"] = shape;
+        revised["parts"] = expectedParts.DeepClone();
+        if (showreel)
+        {
+            revised["effects"] = vector["showreelEffects"]!.DeepClone();
+            revised["music"] = vector["showreelMusic"]!.DeepClone();
+        }
         var selection = new JsonObject { ["clips"] = new JsonArray(moment) };
         var connector = new ScriptedConnector(repaired.HasValue
             ? new JsonNode?[] { selection, reply, vector["failure"], revised, vector[repaired.Value ? "pass" : "failure"] }
@@ -598,7 +608,12 @@ public sealed class ClaudeModeTests
         {
             Assert.Equal(new[] { "clip_autopilot_moments", "clip_autopilot_plan", "clip_listen_through", "clip_autopilot_plan", "clip_listen_through" },
                 connector.Requests.Select(request => request.SchemaName));
-            Assert.Equal(new[] { (0, 7), (8, 22) }, plan.Parts.Select(part => (part.StartWord, part.EndWord)));
+            Assert.Equal(expectedParts.Select(part => (part!["startWord"]!.GetValue<int>(), part["endWord"]!.GetValue<int>())),
+                plan.Parts.Select(part => (part.StartWord, part.EndWord)));
+            Assert.Equal(shape, plan.Kind);
+            Assert.Contains("kind", connector.Requests[3].Schema["required"]!.AsArray().Select(value => value!.GetValue<string>()));
+            Assert.Equal(vector["repairKinds"]!.AsArray().Select(value => value!.GetValue<string>()),
+                connector.Requests[3].Schema["properties"]!["kind"]!["enum"]!.AsArray().Select(value => value!.GetValue<string>()));
             Assert.Equal(repaired, plan.ListenThrough?.HoldsTogether);
             Assert.Equal(repaired.Value ? null : "Introduce the watchkeeper's red flag.", plan.ListenThrough?.Reason);
             Assert.Contains("Introduce the watchkeeper's red flag.", connector.Requests[3].Instruction, StringComparison.Ordinal);
