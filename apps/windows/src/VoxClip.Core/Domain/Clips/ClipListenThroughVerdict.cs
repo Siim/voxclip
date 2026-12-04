@@ -8,7 +8,7 @@ namespace VoxClip.Core.Domain.Clips;
 /// <param name="HoldsTogether">True when the check finds no problems.</param>
 /// <param name="Reason">A short explanation of the problems, when available.</param>
 public sealed record ClipListenThroughVerdict(bool HoldsTogether,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null)
 {
     /// <summary>Why a proposed clip has no coherence verdict.</summary>
     [JsonConverter(typeof(JsonStringEnumConverter<SkipReason>))]

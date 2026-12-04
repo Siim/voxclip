@@ -630,10 +630,11 @@ public sealed class ClaudeModeTests
     }
 
     [Theory]
-    [InlineData(null, "Doesn’t hold together: The lanterns need an introduction.")]
-    [InlineData("unavailable", "Check unavailable")]
-    [InlineData("metered", "Not checked: the connector is billed per request")]
-    public void ListenThroughVerdictSurvivesOlderProjectRoundTrip(string? skipped, string label)
+    [InlineData(true, null, "Holds together")]
+    [InlineData(false, null, "Doesn’t hold together: The lanterns need an introduction.")]
+    [InlineData(false, "unavailable", "Check unavailable")]
+    [InlineData(false, "metered", "Not checked: the connector is billed per request")]
+    public void ListenThroughVerdictSurvivesOlderProjectRoundTrip(bool holdsTogether, string? skipped, string label)
     {
         var (editor, _, _) = Video();
         var older = ProjectSerialization.Serialize(editor.Project);
@@ -642,9 +643,9 @@ public sealed class ClaudeModeTests
         Assert.Equal(older, ProjectSerialization.Serialize(original));
         var modified = JsonNode.Parse(older)!;
         var words = original.Transcript!.Words;
-        var verdict = new JsonObject { ["holdsTogether"] = false };
-        if (skipped is null) verdict["reason"] = "The lanterns need an introduction.";
-        else verdict["notChecked"] = skipped;
+        var verdict = new JsonObject { ["holdsTogether"] = holdsTogether };
+        if (skipped is not null) verdict["notChecked"] = skipped;
+        else if (!holdsTogether) verdict["reason"] = "The lanterns need an introduction.";
         modified["edits"]!["clips"]!.AsArray().Add(new JsonObject
         {
             ["id"] = "listen-fixture", ["startWordId"] = words[0].Id, ["endWordId"] = words[7].Id,
