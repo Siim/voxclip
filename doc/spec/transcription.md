@@ -31,7 +31,7 @@ Key words: "must" is a requirement. "should" is a default that may be overridden
 Goals:
 
 1. Every engine produces the same `TimedWord` list on the source presentation timeline, accurate enough to cut between words: median boundary error at most 50 ms after refinement.
-2. Fillers are visible. A verbatim engine emits them as words. For an engine that drops them, audible sound in the gaps becomes an `unlabeledSpeech` item that "Cut fillers" can remove.
+2. Fillers are visible. A verbatim engine emits them as words. For an engine that drops them, audible sound in the gaps becomes an `unlabeledSpeech` item. "Cut fillers" removes these items only when they are at most 0.6 s long.
 3. Estonian and English, often mixed, work well. Estonian runs on device on the TalTech verbatim Whisper fine-tune, or in the cloud on ElevenLabs Scribe v3.
 4. Nothing leaves the device unless the user chose ElevenLabs, and then only the audio track. Local never silently becomes cloud.
 5. Raw engine results are cached per source, so a paid transcription is not repeated by accident.

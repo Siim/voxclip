@@ -352,7 +352,7 @@ public static partial class ClipAutopilotRequestBuilder
         {
             var word = words[index];
             if (word.Kind == WordKind.Word && !EditingAlgorithms.IsFillerText(corrections.TryGetValue(word.Id, out var text) ? text : word.Text)) spoken++;
-            else seconds -= word.End - word.Start;
+            else if (!word.IsUnclearSpeech) seconds -= word.End - word.Start;
         }
         foreach (var pause in pauses.Where(pause => pause.AfterIndex >= listed[0] && pause.AfterIndex < listed[^1]))
             seconds -= Math.Max(0, pause.End - pause.Start - keepSeconds);
@@ -388,6 +388,8 @@ public static partial class ClipAutopilotRequestBuilder
             string token;
             if (word.Kind == WordKind.Word)
                 token = ClipAutopilotPrompt.Fill(EditingAlgorithms.IsFillerText(shown) ? fillerTemplate : wordTemplate, Values(("index", position), ("text", shown)));
+            else if (word.IsUnclearSpeech)
+                token = ClipAutopilotPrompt.Fill(wordTemplate, Values(("index", position), ("text", "[unclear]")));
             else
             {
                 var label = shown.Trim('[', ']', '(', ')');

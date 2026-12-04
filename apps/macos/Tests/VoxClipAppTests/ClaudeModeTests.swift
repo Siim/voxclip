@@ -112,6 +112,42 @@ private final class ClaudeCalls: Sendable {
 @Suite("Claude does it all", .serialized, .offlineFixtures)
 @MainActor struct ClaudeModeTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil))
+    func thinTranscriptWarnsAndContinuationFindsClipsOnce() async throws {
+        _ = NSApplication.shared
+        let app = AppModel(settingsStore: RegressionSettingsStore())
+        app.loadCatalogue()
+        #expect(app.set(ClipsMode.key, .string(ClipsMode.claude.rawValue)))
+        #expect(app.set("llm.connector", .string("claude-code")))
+        #expect(app.set("llm.cloudConsent.claude-code", .bool(true)))
+        let stub = StoryDropConnector(failSelection: true)
+        app.connectorOverride = { _ in stub }
+        app.connectorConsentOverride = { _, _, _ in true }
+        let provider = try #require(app.providers.first { $0.id == "claude-code" })
+        _ = await app.connectorStatus(provider, using: stub)
+        let shared = try SharedResources.locate()
+        var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
+        project.transcript?.words = [
+            TimedWord(id: "first", text: "Copper", start: 0, end: 0.3),
+            TimedWord(id: "gap", text: "[unlabeled speech]", kind: .unlabeledSpeech, start: 0.3, end: 12),
+            TimedWord(id: "last", text: "lanterns", start: 12, end: 12.4)
+        ]
+        project.edits = ProjectEdits(); project.ai = ProjectAI()
+        let editor = EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
+        defer { editor.close() }
+        editor.mediaResolved = true; editor.refresh()
+        editor.armClaudeMode(); editor.claudeModeContinue()
+        #expect(editor.claudeMode.phase == .blocked(.thinTranscript))
+        #expect(await stub.requests.isEmpty)
+
+        editor.continueClaudeModeDespiteThinTranscript()
+        editor.continueClaudeModeDespiteThinTranscript()
+        await editor.findTask?.value
+        await editor.claudeMode.afterFind?.value
+        let requests = await stub.requests
+        #expect(requests.map(\.schemaName) == ["clip_autopilot_moments"])
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil))
     func switchingToClaudeKeepsThePendingSpokenRetakeCuts() throws {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())

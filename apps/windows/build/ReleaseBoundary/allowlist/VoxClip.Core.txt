@@ -550,6 +550,8 @@ attribute VoxClip.Core.Domain.Shared.ReframeSettings :: property CenterX @ Syste
 attribute VoxClip.Core.Domain.Shared.ReframeSettings :: property CenterY @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Shared.SpokenSource :: property GainDb @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Shared.SpokenSource :: property Label @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
+attribute VoxClip.Core.Domain.Shared.TimedWord :: property IsUnclearSpeech @ System.Text.Json.Serialization.JsonIgnoreAttribute()
+attribute VoxClip.Core.Domain.Shared.TimedWord :: property UnclearSpeechLabel @ System.Text.Json.Serialization.JsonIgnoreAttribute()
 attribute VoxClip.Core.Domain.Shared.VoiceLabPlaceholder :: property Assets @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Shared.VoiceLabPlaceholder :: property CleanAudio @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
 attribute VoxClip.Core.Domain.Shared.VoiceLabPlaceholder :: property SpeakingRateSamples @ System.Text.Json.Serialization.JsonIgnoreAttribute(Condition=3)
@@ -7835,6 +7837,7 @@ member VoxClip.Core.Domain.Editing.EditingAlgorithms :: method public ClipTimes(
 member VoxClip.Core.Domain.Editing.EditingAlgorithms :: method public ClipTitle(System.Collections.Generic.IEnumerable`1<string>)
 member VoxClip.Core.Domain.Editing.EditingAlgorithms :: method public DetectPauses(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>,double)
 member VoxClip.Core.Domain.Editing.EditingAlgorithms :: method public EstimateTranscriptWords(string,double,double)
+member VoxClip.Core.Domain.Editing.EditingAlgorithms :: method public IsFiller(VoxClip.Core.Domain.Shared.TimedWord,string)
 member VoxClip.Core.Domain.Editing.EditingAlgorithms :: method public IsFillerText(string)
 member VoxClip.Core.Domain.Editing.EditingAlgorithms :: method public JsTrim(string)
 member VoxClip.Core.Domain.Editing.EditingAlgorithms :: method public NormalizeForMatch(string)
@@ -12691,6 +12694,7 @@ member VoxClip.Core.Domain.Shared.TimeRange :: method public op_Equality(VoxClip
 member VoxClip.Core.Domain.Shared.TimeRange :: method public op_Inequality(VoxClip.Core.Domain.Shared.TimeRange,VoxClip.Core.Domain.Shared.TimeRange)
 member VoxClip.Core.Domain.Shared.TimeRange :: method public set_End(double)
 member VoxClip.Core.Domain.Shared.TimeRange :: method public set_Start(double)
+member VoxClip.Core.Domain.Shared.TimedWord :: field private MaximumUnlabeledFillerSeconds
 member VoxClip.Core.Domain.Shared.TimedWord :: method private .ctor(VoxClip.Core.Domain.Shared.TimedWord)
 member VoxClip.Core.Domain.Shared.TimedWord :: method private PrintMembers(System.Text.StringBuilder)
 member VoxClip.Core.Domain.Shared.TimedWord :: method private get_EqualityContract()
@@ -12703,6 +12707,7 @@ member VoxClip.Core.Domain.Shared.TimedWord :: method public ToString()
 member VoxClip.Core.Domain.Shared.TimedWord :: method public get_Conf()
 member VoxClip.Core.Domain.Shared.TimedWord :: method public get_End()
 member VoxClip.Core.Domain.Shared.TimedWord :: method public get_Id()
+member VoxClip.Core.Domain.Shared.TimedWord :: method public get_IsUnclearSpeech()
 member VoxClip.Core.Domain.Shared.TimedWord :: method public get_Kind()
 member VoxClip.Core.Domain.Shared.TimedWord :: method public get_RawEnd()
 member VoxClip.Core.Domain.Shared.TimedWord :: method public get_RawStart()
@@ -12710,6 +12715,7 @@ member VoxClip.Core.Domain.Shared.TimedWord :: method public get_Speaker()
 member VoxClip.Core.Domain.Shared.TimedWord :: method public get_Start()
 member VoxClip.Core.Domain.Shared.TimedWord :: method public get_Text()
 member VoxClip.Core.Domain.Shared.TimedWord :: method public get_Timing()
+member VoxClip.Core.Domain.Shared.TimedWord :: method public get_UnclearSpeechLabel()
 member VoxClip.Core.Domain.Shared.TimedWord :: method public op_Equality(VoxClip.Core.Domain.Shared.TimedWord,VoxClip.Core.Domain.Shared.TimedWord)
 member VoxClip.Core.Domain.Shared.TimedWord :: method public op_Inequality(VoxClip.Core.Domain.Shared.TimedWord,VoxClip.Core.Domain.Shared.TimedWord)
 member VoxClip.Core.Domain.Shared.TimedWord :: method public set_Conf(System.Nullable`1<double>)
@@ -12722,6 +12728,10 @@ member VoxClip.Core.Domain.Shared.TimedWord :: method public set_Speaker(string)
 member VoxClip.Core.Domain.Shared.TimedWord :: method public set_Start(double)
 member VoxClip.Core.Domain.Shared.TimedWord :: method public set_Text(string)
 member VoxClip.Core.Domain.Shared.TimedWord :: method public set_Timing(VoxClip.Core.Domain.Transcript.TimingSource)
+member VoxClip.Core.Domain.Shared.TranscriptSpeechQuality :: field private MaximumUnclearShare
+member VoxClip.Core.Domain.Shared.TranscriptSpeechQuality :: field private MinimumWordsPerSpeechMinute
+member VoxClip.Core.Domain.Shared.TranscriptSpeechQuality :: method private CoveredSeconds(System.Collections.Generic.IEnumerable`1<VoxClip.Core.Domain.Shared.TimedWord>)
+member VoxClip.Core.Domain.Shared.TranscriptSpeechQuality :: method public IsThin(System.Collections.Generic.IReadOnlyList`1<VoxClip.Core.Domain.Shared.TimedWord>)
 member VoxClip.Core.Domain.Shared.UtcTimestamp :: field private LastMillisecond
 member VoxClip.Core.Domain.Shared.UtcTimestamp :: field private TicksPerMillisecond
 member VoxClip.Core.Domain.Shared.UtcTimestamp :: method internal TryRound(System.DateTimeOffset,System.DateTimeOffset&)
@@ -24150,6 +24160,7 @@ type VoxClip.Core.Domain.Shared.SpokenRetakeReceipt
 type VoxClip.Core.Domain.Shared.SpokenSource
 type VoxClip.Core.Domain.Shared.TimeRange
 type VoxClip.Core.Domain.Shared.TimedWord
+type VoxClip.Core.Domain.Shared.TranscriptSpeechQuality
 type VoxClip.Core.Domain.Shared.UtcTimestamp
 type VoxClip.Core.Domain.Shared.UtcTimestampConverter
 type VoxClip.Core.Domain.Shared.VersionComparison

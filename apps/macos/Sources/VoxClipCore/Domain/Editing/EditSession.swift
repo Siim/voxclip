@@ -31,7 +31,7 @@ extension EditState {
         edits.keptPauseIds = keptPauseIds.sorted()
         return edits
     }
-    func filler(_ word: TimedWord) -> Bool { word.kind == .unlabeledSpeech || (word.kind == .word && EditingPrimitives.filler(textOf(word))) }
+    func filler(_ word: TimedWord) -> Bool { isFiller(word, correctedText: corrections[word.id]) }
 
     public var summary: EditSummary {
         let bounds = activeClip?.playPartIndices(in: transcript.words)

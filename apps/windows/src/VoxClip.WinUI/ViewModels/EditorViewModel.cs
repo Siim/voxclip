@@ -252,6 +252,7 @@ public sealed partial class EditorViewModel : ObservableObject
     public bool Busy { get => busy || LlmRuns.IsBusy; set { if (SetProperty(ref busy, value)) { OnPropertyChanged(nameof(CanFindClips)); OnPropertyChanged(nameof(CanExport)); } } }
     public bool CanFindClips => HasTranscript && !Busy && !IsLeaving;
     public bool HasTranscript => state is not null;
+    internal bool HasThinTranscript => TranscriptSpeechQuality.IsThin(Words);
     public bool CanExport => !Busy && !isLeaving && !IsReadOnly && Summary.CanExport && PlaybackRecordingReason is null;
     /// <summary>Why Export can't run for <paramref name="clipId"/>'s scope (null is Full take), or null when it can. The Export
     /// button, Ctrl+E and a clip row's Export clip… share it (delta §3.5).</summary>

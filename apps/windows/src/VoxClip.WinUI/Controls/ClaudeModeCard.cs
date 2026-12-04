@@ -63,7 +63,10 @@ internal sealed class ClaudeModeCard : Grid
         var fix = Ui.Button(blocker.Action, editor.FixClaudeModeBlocker, accent: true);
         AutomationProperties.SetAutomationId(fix, "ClaudeMode.Fix");
         stack.Children.Add(fix);
-        stack.Children.Add(Secondary("Next: " + blocker.Action.TrimEnd('…') + "."));
+        if (blocker is ClaudeModeBlocker.ThinTranscript)
+            stack.Children.Add(Ui.Button(ClipCallouts.ContinueAnyway, () => _ = editor.ContinueClaudeModeDespiteThinTranscriptAsync()));
+        else
+            stack.Children.Add(Secondary("Next: " + blocker.Action.TrimEnd('…') + "."));
     }
 
     // C: running by itself.

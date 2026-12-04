@@ -10,7 +10,7 @@ import VoxClipCore
 
     private var canRun: Bool {
         !model.words.isEmpty && model.findConnector != nil && !model.finding
-            && !(model.preset == .custom && model.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            && (model.hasPendingThinFind || model.preset != .custom || !model.instruction.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     var body: some View {
@@ -47,13 +47,23 @@ import VoxClipCore
             }
             TextField(model.preset == .custom ? "Describe the clips you want" : "Anything specific? (optional)", text: $model.instruction, axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(2...4)
-                .onSubmit(run)
+                .onSubmit { run() }
                 .onChange(of: model.instruction) { _, value in if value.count > 500 { model.instruction = String(value.prefix(500)) } }
             Text(Self.footnote(connector, serverHost: connector.flatMap { model.app.localServerHost($0) }))
                 .font(.caption).foregroundStyle(DesignValues.color("text.secondary"))
+            if model.hasThinTranscript {
+                Text(ClaudeModeBlocker.thinTranscript.reason)
+                    .font(.caption).foregroundStyle(DesignValues.color("text.secondary"))
+                    .fixedSize(horizontal: false, vertical: true)
+                Button(ClaudeModeBlocker.thinTranscript.action) {
+                    model.showFindClips = false
+                    model.openRetranscription()
+                }
+                Button("Continue anyway") { run(allowThinTranscript: true) }.disabled(!canRun)
+            }
             HStack {
                 Spacer()
-                Button("Find Clips", action: run).keyboardShortcut(.defaultAction).disabled(!canRun).accessibilityIdentifier("findClipsAction")
+                Button("Find Clips") { run() }.keyboardShortcut(.defaultAction).disabled(!canRun || model.hasThinTranscript).accessibilityIdentifier("findClipsAction")
             }
         }
         .padding(16)
@@ -68,10 +78,13 @@ import VoxClipCore
         }
     }
 
-    private func run() {
-        guard canRun else { return }
-        model.showFindClips = false
-        model.findClips()
+    private func run(allowThinTranscript: Bool = false) {
+        guard canRun, allowThinTranscript || !model.hasThinTranscript else { return }
+        if allowThinTranscript { model.continueFindClipsDespiteThinTranscript() }
+        else {
+            model.showFindClips = false
+            model.findClips()
+        }
     }
 
     /// The connector line's status (design §6.2).

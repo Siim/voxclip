@@ -112,8 +112,7 @@ public static class TakeMatch
         return new(beats, SoloRuns(ranges, takes, matchedIds));
     }
 
-    private static bool IsFiller(TimedWord word) => word.Kind == WordKind.UnlabeledSpeech ||
-        (word.Kind == WordKind.Word && EditingAlgorithms.IsFillerText(word.Text));
+    private static bool IsFiller(TimedWord word) => EditingAlgorithms.IsFiller(word);
 
     private static Take MakeTake(string key, Sentence sentence, Sentence? next)
     {
