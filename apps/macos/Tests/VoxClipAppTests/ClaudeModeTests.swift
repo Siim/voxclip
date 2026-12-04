@@ -99,7 +99,7 @@ private actor StoryDropCLIRunner: ProcessRunner {
         let schemaIndex = try #require(request.arguments.firstIndex(of: "--json-schema"))
         if request.arguments[schemaIndex + 1].contains("\"problems\"") {
             schemas.append("clip_listen_through")
-            return result(#"{"type":"result","subtype":"success","structured_output":{"problems":[]}}"#)
+            return result(#"{"type":"result","is_error":false,"structured_output":{"problems":[]}}"#)
         }
         let moments = request.arguments[schemaIndex + 1].contains("\"clips\"")
         let stretch = String(decoding: request.stdin ?? Data(), as: UTF8.self).contains("[100]w100")
@@ -506,6 +506,9 @@ private final class ClaudeCalls: Sendable {
         let selections = Array(repeating: "clip_autopilot_moments", count: retrySelection ? 2 : 1)
         #expect(names.filter { $0 != "clip_listen_through" } == selections + Array(repeating: "clip_autopilot_plan", count: rateLimited ? 3 : 2))
         #expect(names.filter { $0 == "clip_listen_through" }.count == 2)
+        let saved = try JSONProjectStore.encode(editor.project)
+        let reopened = try JSONProjectStore.decode(saved)
+        #expect(reopened.edits.clips.contains { $0.listenThrough?.holdsTogether == true })
         if !rateLimited {
             let checks = await stub.requests.filter { $0.schemaName == "clip_listen_through" }
             #expect(checks.contains { $0.instruction.contains("w75") && $0.instruction.contains("w0") })

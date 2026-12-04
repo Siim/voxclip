@@ -264,6 +264,11 @@ public sealed class ShellViewModel
                 if (row.HasBadge) row.AccessibleName += ", " + row.Badge;
                 if (export.Label.Length > 0) row.AccessibleName += ", " + export.Label;
                 if (claude is { } said) row.AccessibleName += ", " + EditorViewModel.ClaudeClipLabel(said);
+                if (clip.Clip.ListenThrough is { } verdict)
+                {
+                    row.MetaStatus += " · " + verdict.Label;
+                    row.AccessibleName += ", " + verdict.Label;
+                }
                 if (editor.ContainsAiSpeech(clip.Id))
                 {
                     row.MetaStatus += " · AI modified";

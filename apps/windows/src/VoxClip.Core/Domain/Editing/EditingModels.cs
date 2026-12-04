@@ -46,6 +46,10 @@ public sealed record ClipRange(string Id, string StartWordId, string EndWordId, 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ClipPart>? Parts = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] StoryClipKind? Kind = null)
 {
+    /// <summary>The verdict for the clip's planned speech, when checked.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ClipListenThroughVerdict? ListenThrough { get; init; }
+
     /// <summary>Exact bounds displaced by a line version change, kept for switching back.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public IReadOnlyList<ClipWordRange>? DisplacedVersions { get; init; }
     /// <summary>Clip-local pacing cuts and creator restorations, keyed by pause ID.</summary>

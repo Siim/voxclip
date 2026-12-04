@@ -365,6 +365,10 @@ import VoxClipCore
                     .columnLayoutEvidence("explorer.clipParts", text: badge)
             }
             if editor.containsAISpeech(clipID: clip.id) { ExplorerVoiceGlyph() }
+            if let verdict = clip.listenThrough {
+                Text(verdict.label).font(.system(size: 10)).lineLimit(1)
+                    .foregroundStyle(SidebarStyle.meta(emphasized)).help(verdict.label)
+            }
             if showsActions, metadata.badge == nil {
                 HStack(spacing: 2) {
                     if editor.showsMakeItPostable(clip.id) {

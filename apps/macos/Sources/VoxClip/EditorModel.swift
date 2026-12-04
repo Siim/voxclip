@@ -2477,9 +2477,11 @@ extension EditorModel {
                         let parts = clip.parts?.enumerated().map { index, part in
                             ClipPart(id: "part-\(index + 1)", startWordId: part.startWordId, endWordId: part.endWordId, takeReason: part.takeReason)
                         }
-                        return ClipRange(id: UUID().uuidString.lowercased(), startWordId: clip.startWordId, endWordId: clip.endWordId,
+                        var range = ClipRange(id: UUID().uuidString.lowercased(), startWordId: clip.startWordId, endWordId: clip.endWordId,
                                          title: clip.title, origin: .ai, aiResultId: result.id, aiClipIndex: position, parts: parts,
                                          kind: selectedPreset == .bestTakes && (parts?.count ?? 0) > 1 ? .story : nil)
+                        range.listenThrough = clip.listenThrough
+                        return range
                     }
                     if selectedPreset == .bestTakes {
                         for index in result.clips.indices {

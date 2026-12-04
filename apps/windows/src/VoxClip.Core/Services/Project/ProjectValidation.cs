@@ -148,7 +148,8 @@ internal static class ProjectValidation
                 throw Problem(path, "story clip needs schemaVersion 5");
             var optional = supportsStories ? "leadInSeconds parts kind" : supportsContext ? "leadInSeconds" : "";
             if (supportsSpokenSources) optional += " displacedVersions";
-            Object(clip, "id startWordId endWordId title origin aiResultId aiClipIndex selected", optional + " pacingPauseCuts", path: path);
+            Object(clip, "id startWordId endWordId title origin aiResultId aiClipIndex selected", optional + " pacingPauseCuts listenThrough", path: path);
+            ValidateListenThrough(clip, path);
             if (clip.TryGetProperty("pacingPauseCuts", out var pacing)) Dictionary(pacing, path + "/pacingPauseCuts", (_, value, entry) => Boolean(value, entry), "pause-after-" + Id);
             if (clip.TryGetProperty("displacedVersions", out var displaced)) Array(displaced, path + "/displacedVersions", (range, rangePath) =>
             {
@@ -222,7 +223,8 @@ internal static class ProjectValidation
             Nullable(result.GetProperty("instructions"), value => Text(value, $"{path}/instructions", 0, 500)); Nullable(result.GetProperty("language"), value => Text(value, $"{path}/language", 0, 35)); String(result.GetProperty("inputSha256"), $"{path}/inputSha256", Hash);
             Array(result.GetProperty("clips"), $"{path}/clips", (clip, clipPath) =>
             {
-                Object(clip, "title reason score startWordId endWordId", supportsStories ? "parts notInTake" : "", path: clipPath);
+                Object(clip, "title reason score startWordId endWordId", supportsStories ? "parts notInTake listenThrough" : "listenThrough", path: clipPath);
+                ValidateListenThrough(clip, clipPath);
                 if (clip.TryGetProperty("parts", out var parts))
                     Array(parts, $"{clipPath}/parts", (part, partPath) => Object(part, "startWordId endWordId", path: partPath));
                 if (clip.TryGetProperty("notInTake", out var note)) Text(note, $"{clipPath}/notInTake", 0, 200);
@@ -520,6 +522,14 @@ internal static class ProjectValidation
     }
 
     private static void Nullable(JsonElement value, Action<JsonElement> validate) { if (value.ValueKind != JsonValueKind.Null) validate(value); }
+    private static void ValidateListenThrough(JsonElement clip, string path)
+    {
+        if (!clip.TryGetProperty("listenThrough", out var verdict)) return;
+        Object(verdict, "holdsTogether", "reason", path + "/listenThrough");
+        Boolean(verdict.GetProperty("holdsTogether"), path + "/listenThrough/holdsTogether");
+        if (verdict.TryGetProperty("reason", out var reason)) Text(reason, path + "/listenThrough/reason", 1, 486);
+    }
+
     private static void Boolean(JsonElement value, string path) => Require(value.ValueKind is JsonValueKind.True or JsonValueKind.False, path);
     private static void Text(JsonElement value, string path, int minimum, int maximum)
     {

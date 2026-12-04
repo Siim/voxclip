@@ -350,6 +350,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
     public var parts: [ClipPart]?
     public var kind: StoryClipKind?
     public var displacedVersions: [ClipWordRange]?
+    public var listenThrough: ClipListenThroughVerdict?
 
     public var playParts: [ClipPart] {
         if let parts, !parts.isEmpty { return parts }
@@ -383,6 +384,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
         case leadInSeconds
         case parts
         case kind
+        case listenThrough
         case displacedVersions
         case pacingPauseCuts
     }
@@ -392,6 +394,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
         self.leadInSeconds = try values.decodeIfPresent(Double.self, forKey: .leadInSeconds)
         self.parts = try values.decodeIfPresent([ClipPart].self, forKey: .parts)
         self.kind = try values.decodeIfPresent(StoryClipKind.self, forKey: .kind)
+        self.listenThrough = try values.decodeIfPresent(ClipListenThroughVerdict.self, forKey: .listenThrough)
         self.displacedVersions = try values.decodeIfPresent([ClipWordRange].self, forKey: .displacedVersions)
         self.pacingPauseCuts = try values.decodeIfPresent([String: Bool].self, forKey: .pacingPauseCuts)
         self.id = try values.decode(String.self, forKey: .id)
@@ -417,6 +420,7 @@ public struct ClipRange: Codable, Sendable, Equatable {
         try values.encodeIfPresent(self.leadInSeconds, forKey: .leadInSeconds)
         try values.encodeIfPresent(self.parts, forKey: .parts)
         try values.encodeIfPresent(self.kind, forKey: .kind)
+        try values.encodeIfPresent(self.listenThrough, forKey: .listenThrough)
         try values.encodeIfPresent(self.displacedVersions, forKey: .displacedVersions)
         try values.encodeIfPresent(self.pacingPauseCuts, forKey: .pacingPauseCuts)
     }

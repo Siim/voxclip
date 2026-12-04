@@ -614,6 +614,26 @@ public sealed class ClaudeModeTests
         Assert.DoesNotContain("the silver gate", check.Instruction, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ListenThroughVerdictSurvivesOlderProjectRoundTrip()
+    {
+        var (editor, _, _) = Video();
+        var older = ProjectSerialization.Serialize(editor.Project);
+        Assert.DoesNotContain("listenThrough", older, StringComparison.Ordinal);
+        var original = ProjectSerialization.Deserialize(older);
+        Assert.Equal(older, ProjectSerialization.Serialize(original));
+        var modified = JsonNode.Parse(older)!;
+        var words = original.Transcript!.Words;
+        modified["edits"]!["clips"]!.AsArray().Add(new JsonObject
+        {
+            ["id"] = "listen-fixture", ["startWordId"] = words[0].Id, ["endWordId"] = words[7].Id,
+            ["title"] = "Lanterns", ["origin"] = "manual", ["selected"] = true, ["aiResultId"] = null, ["aiClipIndex"] = null,
+            ["listenThrough"] = new JsonObject { ["holdsTogether"] = false, ["reason"] = "The lanterns need an introduction." }
+        });
+        var reopened = ProjectSerialization.Deserialize(modified.ToJsonString());
+        Assert.Contains("The lanterns need an introduction.", ProjectSerialization.Serialize(reopened), StringComparison.Ordinal);
+    }
+
     private sealed class WindowedFindConnector : ILlmConnector, IKeyProvider
     {
         internal List<LlmRequest> Requests { get; } = [];

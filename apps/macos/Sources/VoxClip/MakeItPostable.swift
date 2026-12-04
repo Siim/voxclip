@@ -1024,6 +1024,9 @@ extension EditorModel {
             if let inverse { run.inverses[operation.id] = inverse }
             if operation.decision == .hook { hookRow = row } else if let row { rows.append(row) }
         }
+        if let position = next.edits.clips.firstIndex(where: { $0.id == run.clipID }), let verdict = plan.listenThrough {
+            next.edits.clips[position].listenThrough = verdict
+        }
         replace(next, name: "Make it postable")
         // What Claude and this Mac saw in the picture (ADR-R48): the opening, the face-follow crop, blurs and the cover.
         let pictureRows = makeItStopped(run) ? [] : await makeItPictureRows(plan, run: run)

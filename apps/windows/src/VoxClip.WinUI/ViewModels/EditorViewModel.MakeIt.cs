@@ -785,6 +785,9 @@ public sealed partial class EditorViewModel
             if (operation.Decision == ClipAutopilotDecision.Hook) hookRow = row;
             else if (row is not null) rows.Add(row);
         }
+        if (plan.ListenThrough is { } verdict)
+            next = next with { Edits = next.Edits with { Clips = next.Edits.Clips.Select(clip =>
+                clip.Id == run.ClipId ? clip with { ListenThrough = verdict } : clip).ToArray() } };
         ReplaceProject(next, "Make it postable");
         // What Claude and this PC saw in the picture (ADR-R48): the opening, the face-follow crop, blurs and the cover, in the run's step.
         var pictureRows = MakeItStopped(run) ? [] : await MakeItPictureRowsAsync(plan, run);

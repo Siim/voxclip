@@ -122,7 +122,8 @@ enum ProjectValidation {
                 try fail("story clip needs schemaVersion 5", at: path)
             }
             let fields = try object(clip, required: "id startWordId endWordId title origin aiResultId aiClipIndex selected",
-                                    optional: "leadInSeconds pacingPauseCuts" + (isV5 ? " parts kind" : "") + (hasSpokenSources ? " displacedVersions" : ""), at: path)
+                                    optional: "leadInSeconds pacingPauseCuts listenThrough" + (isV5 ? " parts kind" : "") + (hasSpokenSources ? " displacedVersions" : ""), at: path)
+            try validateListenThrough(fields["listenThrough"], at: "\(path)/listenThrough")
             if let pacing = fields["pacingPauseCuts"] {
                 for (id, value) in try map(pacing, at: "\(path)/pacingPauseCuts") {
                     try text(id, pattern: "pause-after-" + idPattern, at: "\(path)/pacingPauseCuts")
@@ -176,7 +177,8 @@ enum ProjectValidation {
             let result = try object(rawResult, required: "id createdAt provider model preset instructions language inputSha256 clips", at: path)
             for (clipIndex, clip) in try array(result["clips"], at: "\(path)/clips").enumerated() {
                 let clipPath = "\(path)/clips/\(clipIndex)"
-                let fields = try object(clip, required: "title reason score startWordId endWordId", optional: isV5 ? "parts notInTake" : "", at: clipPath)
+                let fields = try object(clip, required: "title reason score startWordId endWordId", optional: isV5 ? "parts notInTake listenThrough" : "listenThrough", at: clipPath)
+                try validateListenThrough(fields["listenThrough"], at: "\(clipPath)/listenThrough")
                 if let parts = fields["parts"] {
                     for (partIndex, part) in try array(parts, at: "\(clipPath)/parts").enumerated() {
                         _ = try object(part, required: "startWordId endWordId", at: "\(clipPath)/parts/\(partIndex)")
@@ -371,6 +373,13 @@ enum ProjectValidation {
         text.range(of: "\\A(?:" + pattern + ")\\z", options: .regularExpression) != nil
     }
     static func require(_ condition: Bool, _ reason: String) throws { if !condition { try fail(reason) } }
+    private static func validateListenThrough(_ value: JSONValue?, at path: String) throws {
+        guard let value else { return }
+        let fields = try object(value, required: "holdsTogether", optional: "reason", at: path)
+        guard case .bool? = fields["holdsTogether"] else { try fail("expected a boolean", at: "\(path)/holdsTogether") }
+        if let reason = fields["reason"] { try text(reason.aiString, min: 1, max: 486, at: "\(path)/reason") }
+    }
+
     static func text(_ text: String?, min: Int = 0, max: Int = Int.max, pattern: String? = nil, at path: String? = nil) throws {
         guard let text else { return }
         guard text.unicodeScalars.count >= min && text.unicodeScalars.count <= max && (pattern.map { matches(text, $0) } ?? true) else {
