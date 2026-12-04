@@ -81,6 +81,14 @@ public sealed partial class EditorPage
             }
             await File.WriteAllTextAsync(Path.Combine(output, "layout-geometry.json"), JsonSerializer.Serialize(observations, new JsonSerializerOptions { WriteIndented = true }));
             ApplyWorkspaceLayout(WorkspaceVariant.TwoPaneFocus);
+            SelectCanvasTab(WorkspaceCanvasTab.Viewer);
+            UpdateLayout();
+            var splitMaximized = timelineMaximized;
+            var normalCanvasHeight = CanvasTimelineRow.Height.Value;
+            ToggleTimelineMaximized();
+            NativeRequire(CanvasTimelineRow.Height.Value > normalCanvasHeight && timelineMaximized == splitMaximized,
+                "Maximizing must grow the canvas timeline without overwriting split-view sizing.");
+            ToggleTimelineMaximized();
             SelectCanvasTab(WorkspaceCanvasTab.Transcript);
             NativeRequire(CanvasTranscript.Focus(FocusState.Programmatic), "The Transcript canvas tab must take focus.");
             ApplyWorkspaceLayout(WorkspaceVariant.StageCentre);

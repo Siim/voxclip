@@ -35,6 +35,14 @@ public sealed class WindowsShellV2Tests
     }
 
     [Fact]
+    public void CanvasTimelineUsesMaximizedSizing()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var integration = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.Integration.cs"));
+        Assert.DoesNotContain("timelineMaximized && !timelineInCanvas", integration);
+    }
+
+    [Fact]
     public void WorkspaceVariantsFitSharedWidthsAndFollowReadingOrder()
     {
         using var fixture = FixtureLoader.ReadJson("fixtures/workspace/layouts.json");
