@@ -17,10 +17,16 @@ public sealed partial class VoiceLabTakeRunTests
         await using var fixture = new Fixture();
         fixture.Remote.MalformedQa = true;
         if (!accepted) fixture.Remote.QaStatus = 401;
-        List<decimal> charges = [];
-        fixture.Run.PurchaseSaved = (_, amount) => { charges.Add(amount); return Task.CompletedTask; };
         var quote = await fixture.Prepare();
         var take = quote.Takes[0];
+        List<(Guid Request, decimal Amount)> charges = [];
+        fixture.Run.PurchaseAccepted = (request, amount) => { charges.Add((request, amount)); return Task.CompletedTask; };
+        var savedAfterAcceptance = false;
+        fixture.Run.PurchaseAssetSaved = _ =>
+        {
+            savedAfterAcceptance = charges.Any(charge => charge.Request == take.Synthesis.Review.RequestId);
+            return Task.CompletedTask;
+        };
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(Token);
         var result = await fixture.Run.ExecuteAsync(quote, true, rows =>
         {
@@ -32,10 +38,11 @@ public sealed partial class VoiceLabTakeRunTests
         Assert.Null(row.QaReceipt);
         Assert.Equal(accepted, row.AcceptedRequestIds.Contains(take.Qa.Review.RequestId));
         Assert.Equal(1, fixture.Remote.Qa);
-        var expected = accepted ? new[] { take.Synthesis.Estimate.Usd!.Value, take.Qa.Estimate.Usd!.Value }
-            : [take.Synthesis.Estimate.Usd!.Value];
+        var synthesisCharge = (take.Synthesis.Review.RequestId, take.Synthesis.Estimate.Usd!.Value);
+        var expected = accepted ? new[] { synthesisCharge, (take.Qa.Review.RequestId, take.Qa.Estimate.Usd!.Value) } : [synthesisCharge];
+        Assert.True(savedAfterAcceptance);
         Assert.Equal(expected, charges);
-        Assert.Equal(charges.Sum(), (await fixture.Ledger.TotalAsync("elevenlabs", DateTimeOffset.UnixEpoch, Token))!.Usd);
+        Assert.Equal(charges.Sum(charge => charge.Amount), (await fixture.Ledger.TotalAsync("elevenlabs", DateTimeOffset.UnixEpoch, Token))!.Usd);
     }
 
     [Theory]
