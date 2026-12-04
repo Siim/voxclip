@@ -3624,6 +3624,38 @@ private final class ClipTakeHTTP: URLProtocol, @unchecked Sendable {
         #expect(AudioTagPhrase.explanation == "Rewrite suggests tags where your original had a laugh, sigh or pause. Tags aren't spoken words and don't count in the word check.")
     }
 
+    @Test func keepingMergedTextCorrectionPreservesMyWords() async throws {
+        let fixture = try await fixture(indices: [10, 12])
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let correction = VoiceLabDiffHunk(kind: .textOnly, sourceWordIds: ["w11"], newTokens: ["Fixed"],
+            correctedTexts: ["Fixed"], absorbedItemIds: [], bridgeWordIds: [], sourceStartIndex: 11,
+            sourceEndIndex: 12, anchorSeconds: nil)
+        let (editor, session) = try await productionSession(fixture, voices: [10, 12], extraHunks: [correction]) {
+            $0.transcript?.words[11].start = 54
+            $0.transcript?.words[11].end = 54.2
+            $0.transcript?.words[12].start = 54.2
+        }
+        defer { editor.close() }
+        let generation = try #require(session.generation)
+        generation.prepareQuote = { [weak session] in await session?.prepareTakes() }
+        let previous = try #require(session.takePlan)
+        let phraseOrdinals = previous.phrases.map { $0.indices.map { session.takePlanOrdinals[$0] } }
+        let phrase = try #require(previous.phrases.first { $0.indices.map { session.takePlanOrdinals[$0] } == [2, 3, 4] }, "\(phraseOrdinals)")
+        session.chooseWording(.ownWords, phrase: phrase.id)
+        session.editOwnWords("These words are mine", phrase: phrase.id)
+
+        try #require(editor.keepChange(3))
+        await session.reviewing?.value
+        await generation.finishQuotePreparationForTests()
+
+        #expect(editor.project.edits.corrections["w11"] == "Fixed")
+        let rebuilt = try #require(session.takePlan)
+        #expect(rebuilt !== previous)
+        let rebuiltPhrase = try #require(rebuilt.phrases.first { $0.indices.map { session.takePlanOrdinals[$0] }.filter { $0 != 3 } == [2, 4] })
+        #expect(rebuiltPhrase.wording == .ownWords)
+        #expect(rebuiltPhrase.ownWords == "These words are mine")
+    }
+
     @Test func mergedPhraseRemovalPreservesOtherHunksAnnotations() async throws {
         let fixture = try await fixture(indices: [10, 11])
         defer { try? FileManager.default.removeItem(at: fixture.root) }

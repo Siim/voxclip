@@ -605,7 +605,7 @@ Using a whole-clip take clears the wording that went into the clip. A phrase aut
 
 If Undo makes a saved draft current while Rewrite Again is sending, a failed send shows that draft in the same panel. A successful send keeps its own result.
 
-Applying a text correction inside a merged phrase keeps its **My words** draft when all of the voice changes in that phrase are still pending.
+Applying a text correction inside a merged phrase keeps its **My words** draft when the rebuilt phrase covers the same pending voice changes.
 
 For a whole clip, **Play Saved Voice** auditions the saved voice parts in order without an AI call, a word check, or any edit. It is available at the restored stop when all parts are present and its own voice is selected. Read the verified local WAVs; recheck active voice consent before playback. This is the generated voice alone, not the final fitted picture.
 

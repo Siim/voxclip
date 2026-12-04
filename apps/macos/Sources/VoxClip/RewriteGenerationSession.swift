@@ -400,7 +400,7 @@ import xlocale
         }
         selectedModelID = id; inputsChanged()
     }
-    func inputsChanged(prepareNewQuote: Bool = true) {
+    func inputsChanged(prepareNewQuote: Bool = true, prepareReplacementQuote: (@MainActor () async -> Void)? = nil) {
         clearVideoChoice()
         onInputsChanged?()
         let execution = sending
@@ -418,13 +418,13 @@ import xlocale
             await execution?.value
             if self?.executionRevision == executionRevision { self?.executionRevision = nil }
         }
-        requestQuote(prepareNewQuote: prepareNewQuote)
+        requestQuote(prepareNewQuote: prepareNewQuote, prepareReplacementQuote: prepareReplacementQuote)
     }
-    func requestQuote(prepareNewQuote: Bool = true) {
+    func requestQuote(prepareNewQuote: Bool = true, prepareReplacementQuote: (@MainActor () async -> Void)? = nil) {
         quotePreparation?.cancel()
         revision += 1; quote = nil; cost = nil; quotedInput = nil; preparingQuote = false
         quotePreparationFailed = false; problem = ""
-        guard prepareNewQuote, let prepareQuote else { return }
+        guard prepareNewQuote, let prepareQuote = prepareReplacementQuote ?? prepareQuote else { return }
         #if DEBUG
         quotePreparationsRunning += 1
         #endif

@@ -1613,7 +1613,12 @@ struct RewriteChange: Equatable, Sendable {
             }
             return
         }
-        guard !wordingMatches, !reviews(next, name: name) else { move(to: next); return }
+        guard !wordingMatches else { move(to: next); return }
+        if reviews(next, name: name) {
+            move(to: next, preservingOwnWords: before.edits.cutWordIds == after.edits.cutWordIds
+                && before.edits.corrections != after.edits.corrections)
+            return
+        }
         switch task.state {
         case .proposal where ownProposal != nil || !paidReviewMatches:
             let takePlanInputs = hasPaidPatchWork ? (commands: localCommands, ordinals: includedVoice) : nil
@@ -1670,10 +1675,14 @@ struct RewriteChange: Equatable, Sendable {
     /// A plan holding paid work keeps its takes, lip sync and speech context. Its currency checks the original voice
     /// identity and whether the rebuilt review moves its windows (`takeWindowsMoved`); an undo can make it current
     /// again. A plan with nothing paid is priced again, as before.
-    private func move(to next: Project) {
+    private func move(to next: Project, preservingOwnWords: Bool = false) {
         guard next != project else { return }
         let keptPlan = hasPaidPatchWork ? takePlan : nil
         let requote = takePlan != nil && keptPlan == nil
+        let ownWords: [Set<Int>: String] = preservingOwnWords && requote ? takePlan?.phrases.reduce(into: [:]) { drafts, phrase in
+            let ordinals = voiceChangeOrdinals(for: phrase)
+            if phrase.wording == .ownWords, !ordinals.isEmpty { drafts[ordinals] = phrase.ownWords }
+        } ?? [:] : [:]
         if keptPlan == nil {
             takePlanFailure = nil
             speechContextOffer = nil; speechContextReview = nil; acceptedSpeechContext = nil; speechContextProblem = ""
@@ -1690,6 +1699,10 @@ struct RewriteChange: Equatable, Sendable {
                 review = fresh; problem = ""
                 if let kept {
                     followTakeReview(fresh, plan: kept)
+                } else if !ownWords.isEmpty {
+                    generation?.inputsChanged(prepareReplacementQuote: { [weak self] in
+                        await self?.prepareTakes(preserving: ownWords)
+                    })
                 } else if requote || previous.map({ !fresh.makesTheSameTakes(as: $0) }) ?? true { generation?.inputsChanged() }
             case .failure(let error):
                 review = nil; problem = reported(error, stage: "review")
