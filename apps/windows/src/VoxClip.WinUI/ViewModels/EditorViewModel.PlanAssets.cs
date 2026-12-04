@@ -91,6 +91,7 @@ public sealed partial class EditorViewModel
         JsonElement? effect = null;
         var canPlace = false;
         var recorded = false;
+        var operationFailed = false;
         bool placed;
         try
         {
@@ -116,7 +117,22 @@ public sealed partial class EditorViewModel
             placed = canPlace && !ct.IsCancellationRequested && HarnessKeepBlocked is null && ReferenceEquals(snapshot.Edits, project.Edits) &&
                 effect is { } value && ReplaceProject(ClipEffects.Adding([value], project), "Place timeline asset");
         }
-        finally { if (recorded) await SaveProjectWorkAsync(); }
+        catch
+        {
+            operationFailed = true;
+            throw;
+        }
+        finally
+        {
+            if (recorded)
+            {
+                try { await SaveProjectWorkAsync(); }
+                catch (Exception) when (operationFailed)
+                {
+                    Notice = "Couldn't save this project. Your edits are still open. Check the folder or use Save project as…, then try again.";
+                }
+            }
+        }
         if (placed) return true;
         chat.SetNotice("No illustration was placed. Your project and paid output are intact.");
         return false;

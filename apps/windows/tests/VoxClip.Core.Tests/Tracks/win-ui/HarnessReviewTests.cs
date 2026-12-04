@@ -74,7 +74,8 @@ public sealed class HarnessReviewTests
     [InlineData(false, null)]
     [InlineData(false, "write")]
     [InlineData(false, "cancel")]
-    public async Task ChatIllustrationRecordsTheChargeEvenWhenTheAssetCannotBePlaced(bool handEdit, string? failure)
+    [InlineData(false, "write", true)]
+    public async Task ChatIllustrationRecordsTheChargeEvenWhenTheAssetCannotBePlaced(bool handEdit, string? failure, bool saveFails = false)
     {
         using var review = new ReviewProject();
         var editor = review.Editor;
@@ -86,12 +87,18 @@ public sealed class HarnessReviewTests
         var imageFile = $"{editor.Project.Id}/illustration-{new string('f', 64)}.png";
         var sent = 0;
         var saves = 0;
+        Exception? purchaseError = failure switch
+        {
+            "write" => new IOException("Fixture could not save the PNG."),
+            "cancel" => new OperationCanceledException(),
+            _ => null
+        };
         editor.SaveProjectWork = () =>
         {
             Assert.True(editor.HasProjectWorkInFlight);
             Assert.Equal(0.03m, AgentOffers.Spent(editor.Project));
             saves++;
-            return Task.CompletedTask;
+            return saveFails ? Task.FromException(new IOException("Fixture could not save the project.")) : Task.CompletedTask;
         };
         var leave = new ProjectLeaveBoundary(editor);
         Exception? refused = null;
@@ -108,8 +115,7 @@ public sealed class HarnessReviewTests
                     leave.Resume();
                     accepted();
                     accepted();
-                    if (failure == "write") throw new IOException("Fixture could not save the PNG.");
-                    if (failure == "cancel") throw new OperationCanceledException();
+                     if (purchaseError is not null) throw purchaseError;
                     if (handEdit)
                     {
                         var edited = editor.Project.Edits.Clips.Select(item => item.Id == clip ? item with { Title = "Hand edit" } : item).ToArray();
@@ -125,7 +131,8 @@ public sealed class HarnessReviewTests
         if (failure is null)
             Assert.Equal(!handEdit, await editor.BuyChatIllustrationAsync(offer, request, chat, TestContext.Current.CancellationToken));
         else
-            Assert.NotNull(await Record.ExceptionAsync(() => editor.BuyChatIllustrationAsync(offer, request, chat, TestContext.Current.CancellationToken)));
+            Assert.Same(purchaseError, await Record.ExceptionAsync(() => editor.BuyChatIllustrationAsync(offer, request, chat, TestContext.Current.CancellationToken)));
+        if (saveFails) Assert.StartsWith("Couldn't save this project.", editor.Notice);
 
         Assert.Equal(1, sent);
         Assert.Equal(!handEdit && failure is null, editor.Project.ClipEffects.Any(effect => effect.GetProperty("id").GetString() == offer.Id));
