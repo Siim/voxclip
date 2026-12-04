@@ -151,7 +151,7 @@ public sealed partial class EditorPage
                 }
                 await OpenRewriteAsync(false, instruction);
                 break;
-            case ShellJob.FindClips: await FindClips.ShowAsync(anchor ?? (FindClipsCommand.IsInOverflow ? Commands : FindClipsCommand)); break;
+            case ShellJob.FindClips: await FindClips.ShowAsync(anchor ?? Commands); break;
         }
     }
 

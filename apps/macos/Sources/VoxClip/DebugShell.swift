@@ -120,8 +120,8 @@ import VoxClipCore
             let rect = view.convert(view.bounds, to: nil)
             return CGPoint(x: rect.midX, y: root.bounds.height - rect.midY)
         }
-        let more = center("voxclip.shell.more"), export = center("voxclip.shell.export"), toggle = center("voxclip.shell.toggleExplorer")
-        check("a click on ⋯ reaches the ⋯ button", more.flatMap(hit)?.identifier?.rawValue == "voxclip.shell.more")
+        let export = center("voxclip.shell.export"), toggle = center("voxclip.shell.toggleExplorer")
+        check("the duplicate command menu is absent", view("voxclip.shell.more", in: root) == nil)
         check("a click on Export reaches the Export button", (export.flatMap(hit) as? ShellExportButton) != nil)
         check("a click on the Explorer toggle reaches it", toggle.flatMap(hit)?.identifier?.rawValue == "voxclip.shell.toggleExplorer")
         for (name, point) in [("the tab row beside its tabs", CGPoint(x: 600, y: 19)),
@@ -136,7 +136,7 @@ import VoxClipCore
         check("a click in the clip-bar row reaches the clip bar, which does not move the window (\(clipBarHit.map { String(describing: type(of: $0)) } ?? "nothing"))",
               view("voxclip.shell.clipBar", in: root).map { bar in clipBarHit?.isDescendant(of: bar) == true } == true && clipBarHit?.mouseDownCanMoveWindow == false)
 
-        // Find Clips from ⇧⌘K in the transcript and from ⋯ opens its popover at the clip bar. The Clip
+        // Find Clips from ⇧⌘K in the transcript opens its popover at the clip bar. The Clip
         // menu's Find Clips… (tag 34) is DebugMenus' check.
         func popoverShown() -> Bool { NSApp.windows.contains { $0.isVisible && String(describing: type(of: $0)).contains("Popover") } }
         let work = view("voxclip.shell.work", in: root)?.nextResponder as? EditorWorkController
@@ -153,12 +153,7 @@ import VoxClipCore
         editor.showFindClips = false
         for _ in 0..<40 where work?.findClipsPopover?.isShown == true { try await Task.sleep(for: .milliseconds(25)) }
         check("closing Find Clips closes the popover", work?.findClipsPopover?.isShown != true)
-        if let menu = work?.overflowMenu(), let index = menu.items.firstIndex(where: { $0.title == "Find Clips…" }) {
-            check("⋯ lists the toolbar's commands and Find Clips…", menu.items.map(\.title).filter { !$0.isEmpty }.map { $0.hasPrefix("Cut Fillers") ? "Cut Fillers" : $0 } == ["Cut Fillers", "Tighten Pauses", "Restore Cuts", "Find Clips…"])
-            menu.performActionForItem(at: index)
-            check("⋯ › Find Clips… opens the popover at the clip bar", editor.showFindClips && editor.findClipsAnchor == .clipBar)
-            editor.showFindClips = false
-        } else { check("⋯ › Find Clips… exists", false) }
+        check("Chat offers the workspace actions", Set(AgentSuggestions.WorkspaceAction.allCases.map(\.rawValue)).isSubset(of: editor.agentChat.chips.map(\.id)))
 
         // The layout toggles: hide and show the right column and the timeline; the right
         // column's controls move into the tab row while it is hidden.
@@ -402,9 +397,9 @@ import VoxClipCore
                   region.reference(in: size).map { matches(regions[region], $0) } ?? false
               })
         check("a version window has the shell's chrome: no toolbar, a hidden title, a transparent titlebar", window.toolbar == nil && window.titleVisibility == .hidden && window.titlebarAppearsTransparent)
-        let work = view("voxclip.shell.work", in: root)?.nextResponder as? EditorWorkController
-        let commands = work?.overflowMenu().items.filter { !$0.isSeparatorItem } ?? []
-        check("a version is read only: every ⋯ command is off", shell.editor?.capabilities.writable == false && !commands.isEmpty && commands.allSatisfy { !$0.isEnabled })
+        let actions = shell.editor?.agentChat.chips.filter { AgentSuggestions.WorkspaceAction(rawValue: $0.id) != nil } ?? []
+        check("a version shows the workspace actions with read-only reasons", shell.editor?.capabilities.writable == false &&
+              actions.count == AgentSuggestions.WorkspaceAction.allCases.count && actions.allSatisfy { !$0.enabled && $0.reason != nil })
         let mainPane = app.shell.editor?.focusedPane
         func f6(backward: Bool = false) {
             let key = String(UnicodeScalar(UInt32(NSF6FunctionKey)) ?? " ")

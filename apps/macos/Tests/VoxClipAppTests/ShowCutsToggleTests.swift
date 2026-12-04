@@ -16,14 +16,13 @@ import Testing
         return EditorModel(document: VoxClipDocument(project: project, demo: true), app: app, preview: DemoPreviewEngine())
     }
 
-    @Test func theToggleSitsBeforeTheOverflowAndFollowsViewShowCuts() async throws {
+    @Test func theToggleStaysInTheTabBandAndFollowsViewShowCuts() async throws {
         let app = AppModel()
         let model = try editor(app); defer { model.close() }
         let work = EditorWorkController(model: model, shell: WorkspaceShell(app: app))
         defer { work.tearDown() }
         let trailing = work.tabRow.trailing
-        let index = try #require(trailing.firstIndex { $0 === work.showCuts })
-        #expect(index + 1 < trailing.count && trailing[index + 1] === work.overflow, "Show cuts, then ⋯")
+        #expect(trailing.elementsEqual([work.showCuts], by: ===))
         #expect(work.showCuts.state == .off && !model.showsCuts)
         // View › Show Cuts (tag 60) calls toggleShowsCuts; the tab row's observation follows it.
         model.toggleShowsCuts()

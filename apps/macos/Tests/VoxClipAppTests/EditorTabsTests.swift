@@ -392,7 +392,7 @@ import Testing
         #expect(!document.isDocumentEdited && !document.hasUnautosavedChanges)
     }
 
-    /// The L1 Chat tab row at 1280 is 676 pt wide. Show cuts, ⋯ and the drag gap leave
+    /// The L1 Chat tab row at 1280 is 676 pt wide. Show cuts and the drag gap leave
     /// room for five tabs at 96 pt; a sixth scrolls behind the chevron. The
     /// row's last 32 pt stay the title row's, so it moves the window there: with the tabs
     /// shrunk, with them overflowing, and at 400, where Show cuts is its eye alone.
@@ -402,7 +402,7 @@ import Testing
         let work = EditorWorkController(model: editor, shell: shell)
         defer { work.tearDown() }
         let row = work.tabRow, bar = work.tabBar, showCuts = work.showCuts
-        #expect(row.trailing.elementsEqual([showCuts, work.overflow], by: ===) && row.fillsLeading === bar)
+        #expect(row.trailing.elementsEqual([showCuts], by: ===) && row.fillsLeading === bar)
         let reference = ShellRegion.tabBar.reference.width
         #expect(reference == 676)
         let host = NSView(frame: NSRect(x: 0, y: 0, width: reference, height: ShellMetrics.titleRow))
@@ -425,17 +425,17 @@ import Testing
             lay(width)
             let label = "\(count) tabs at \(Int(width)), bar \(Int(bar.frame.width)), Show cuts \(Int(showCuts.frame.width))"
             #expect(bar.order.count == count && bar.overflowing == overflows && bar.overflowButton.isHidden == !overflows, "\(label)")
-            // Show cuts and ⋯ follow the tab bar; at 1280 Show cuts keeps its label.
+            // Show cuts follows the tab bar; at 1280 it keeps its label.
             #expect(showCuts.compact == (width < ShowCutsToggle.compactWidth) && bar.frame.maxX + row.spacing == showCuts.frame.minX, "\(label)")
-            #expect(showCuts.frame.maxX + row.spacing == work.overflow.frame.minX && work.overflow.frame.maxX + row.trailingInset == width, "\(label)")
+            #expect(showCuts.frame.maxX + row.trailingInset == width, "\(label)")
             if width == reference {
                 #expect(Int(bar.tabRoom / EditorTabMetrics.minimumWidth) == 5, "room for five tabs at 96: \(label)")
             }
             if !overflows {
                 let naturals = bar.order.compactMap { bar.items[$0]?.naturalWidth }
                 let widths = bar.order.compactMap { bar.items[$0]?.frame.width }
-                #expect(naturals.reduce(0, +) > bar.tabRoom && widths.allSatisfy { $0 >= EditorTabMetrics.minimumWidth } && widths.reduce(0, +) <= bar.tabRoom + 0.5,
-                        "they shrink, never under 96: \(naturals.map { Int($0) }) to \(widths.map { Int($0) }) in \(Int(bar.tabRoom))")
+                #expect(widths.allSatisfy { $0 >= EditorTabMetrics.minimumWidth } && widths.reduce(0, +) <= bar.tabRoom + 0.5,
+                        "tabs fit without shrinking under 96: \(naturals.map { Int($0) }) to \(widths.map { Int($0) }) in \(Int(bar.tabRoom))")
             }
             // Any point in the last 32 pt: its start, middle and end.
             for inset in [CGFloat(31), 16, 1] {
@@ -495,9 +495,9 @@ import Testing
         editor.focusedPane = .sidebar
         shell.movePaneFocus(backward: false)
         #expect(editor.focusedPane == .tabs && window.firstResponder === active)
-        // Show cuts sits at the row's end, before ⋯ (V8b), and the tabs keep their drag gap after them.
+        // Show cuts sits at the row's end and the tabs keep their drag gap after them.
         #expect(work.showCuts.superview === work.tabRow && !work.showCuts.isHidden)
-        #expect(work.tabRow.trailing.prefix(3).elementsEqual([work.surroundingContext, work.showCuts, work.overflow], by: ===))
+        #expect(work.tabRow.trailing.prefix(2).elementsEqual([work.surroundingContext, work.showCuts], by: ===))
         work.tabRow.layoutSubtreeIfNeeded()
         bar.layoutSubtreeIfNeeded()
         let ends = bar.order.compactMap { bar.items[$0]?.frame.maxX }

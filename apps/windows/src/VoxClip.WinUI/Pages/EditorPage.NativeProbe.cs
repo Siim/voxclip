@@ -353,8 +353,8 @@ public sealed partial class EditorPage
             {
                 NativeRequire(lease is not null, "Native busy probe could not acquire the project lease.");
                 await Task.Delay(100);
-                NativeRequire(!FindClipsCommand.IsEnabled && FindClipsBusy.IsActive && FindClipsBusyHost.Visibility == Visibility.Visible,
-                    owner + " did not disable the command-bar Find Clips entry and show its busy ring.");
+                var chip = agentChat?.Chips.Single(item => item.Id == "find-clips");
+                NativeRequire(chip is { Enabled: false, Reason: not null }, owner + " did not disable the Find Clips chip with a reason.");
                 NativeRequire(!RewriteCommand.IsEnabled, owner + " left Rewrite enabled.");
                 var row = window.Shell.Rows.Single(row => row.Kind == SidebarKind.Action && row.Title == "Find clips with AI");
                 NativeRequire(!row.IsEnabled && row.IsLlmBusy, owner + " left the sidebar Find Clips entry enabled or idle.");
@@ -363,7 +363,7 @@ public sealed partial class EditorPage
                 await NativeImageAsync(window, output, "busy-" + owner.Replace(" ", "-"));
             }
             await Task.Delay(100);
-            NativeRequire(FindClipsCommand.IsEnabled && !FindClipsBusy.IsActive, "Find Clips did not recover after " + owner + " released its lease.");
+            NativeRequire(ViewModel.CanFindClips, "Find Clips did not recover after " + owner + " released its lease.");
         }
         using var cancellation = new CancellationTokenSource();
         using var pending = new InlineApproval(new(Guid.NewGuid(), ViewModel.Project, "Use this connector?",
@@ -380,7 +380,7 @@ public sealed partial class EditorPage
         NativeRequire(job.RequestClose(), "Cancelled inline consent refused to close.");
         await NativeWaitAsync(() => !NativeDescendants(window.Content).OfType<InlineConfirmation>().Contains(confirmation),
             "Cancelled inline consent remained mounted after two seconds.", TimeSpan.FromSeconds(2));
-        checks.Add("realized command-bar/sidebar busy rings and disabled Find Clips/Rewrite in both lease directions; mounted inline consent cancels and dismisses within two seconds without discovery or send");
+        checks.Add("sidebar busy ring and disabled Find Clips/Rewrite in both lease directions; mounted inline consent cancels and dismisses within two seconds without discovery or send");
     }
     private sealed class NativeApprovalJob : InlineEditorJob
     {

@@ -17,7 +17,9 @@ public sealed partial class EditorPage
     {
         if (agentChat is not { } chat || disposed) return;
         var newest = chat.Turns.LastOrDefault(row => row.Turn.IsPending);
-        ChatToggle.Label = !ChatOn && newest is not null ? $"Chat ({chat.PendingCount})" : "Chat";
+        var chatLabel = !ChatOn && newest is not null ? $"Chat ({chat.PendingCount})" : "Chat";
+        ChatToggle.Label = chat.CapRemainingLabel is { } cap ? $"{chatLabel} · {cap}" : chatLabel;
+        AutomationProperties.SetHelpText(ChatToggle, chat.CapLine ?? "");
         ProposalCompare.Visibility = newest is null ? Visibility.Collapsed : Visibility.Visible;
         ProposalBar.Visibility = chat.ReviewChanges.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         if (newest is null) return;

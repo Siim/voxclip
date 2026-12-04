@@ -20,9 +20,6 @@ import VoxClipCore
                     }
                     if case .question(let question) = chat.status { questionView(question) }
                     if let notice = chat.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
-                    if shell.compactChat {
-                        ScrollView(.horizontal) { HStack(alignment: .top) { suggestions } }
-                    } else { suggestions }
                 }
                 .padding(12)
             }
@@ -32,6 +29,12 @@ import VoxClipCore
             .accessibilityLabel("Chat thread")
             .padding(.horizontal, 1)
             Divider()
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 8) { suggestions }
+                    .padding(.horizontal, 12)
+            }
+            .padding(.top, 6)
+            .accessibilityLabel("Chat suggestions")
             AgentChatComposer(chat: chat)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -40,9 +43,10 @@ import VoxClipCore
 
     private var suggestions: some View {
         ForEach(chat.chips, id: \.id) { chip in
-            ChatAction(title: chip.label, reason: chat.disabledReason ?? chip.reason) {
-                Task { await chat.send(chip.prompt) }
+            ChatAction(title: chat.chipTitle(chip), reason: chat.chipReason(chip)) {
+                Task { await chat.useChip(chip) }
             }
+            .frame(maxWidth: 180, alignment: .topLeading)
         }
     }
 

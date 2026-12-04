@@ -88,7 +88,7 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         let before = editor.project
         let chat = editor.agentChat
         #expect(chat.turns.isEmpty)
-        #expect(chat.chips.count == 4)
+        #expect(chat.chips.filter { !$0.prompt.isEmpty }.count == 4)
         #expect(chat.disabledReason == "Choose an AI in Settings › AI to chat. Start from a recording, the panels and Export work without one.")
         #expect(editor.project == before)
         #expect(!editor.document.isDocumentEdited)
@@ -333,6 +333,54 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         chat.undo(turn.id)
         #expect(chat.turns.last?.state == .undone)
         #expect(editor.project.edits.clips == before)
+    }
+
+    @Test func workspaceActionsStayFindableWithoutAnAgent() throws {
+        let editor = try open()
+        defer { editor.close() }
+        let path = try SharedResources.locate().root.appendingPathComponent("fixtures/agent-chat/workspace-actions.json")
+        let expected = try JSONDecoder().decode([[String: JSONValue]].self, from: Data(contentsOf: path))
+        #expect(AgentSuggestions.WorkspaceAction.allCases.filter { $0.edit != nil }.map { JSONValue.string($0.rawValue) }
+            == expected.filter { $0["selection"] == .bool(true) }.compactMap { $0["id"] })
+        for action in expected {
+            let chip = try #require(editor.agentChat.chips.first { .string($0.id) == action["id"] })
+            #expect(.string(chip.label) == action["label"])
+            if !chip.enabled { #expect(chip.reason?.isEmpty == false) }
+        }
+    }
+
+    @Test func aLocalChipAndSelectionEditsKeepOrdinaryUndoWithoutSending() async throws {
+        let editor = try open()
+        defer { editor.close() }
+        let undo = UndoManager()
+        editor.undoManager = undo
+        editor.setScope(nil)
+        let selected = editor.words[0].id, outside = editor.words[2].id
+        editor.apply(.correct(id: selected, text: "um"), name: "Fixture filler")
+        editor.apply(.correct(id: outside, text: "um"), name: "Fixture filler")
+        editor.select(selected)
+        let before = editor.project.edits
+        let chat = editor.agentChat
+        let chip = try #require(chat.chips.first { $0.id == "cut-fillers" })
+        #expect(chat.chipReason(chip) == nil)
+        await chat.useChip(chip)
+        #expect(editor.cutWordIDs.isSuperset(of: [selected, outside]))
+        #expect(chat.turns.isEmpty)
+        undo.undo()
+        #expect(editor.project.edits.cutWordIds == before.cutWordIds)
+        editor.select(selected)
+        editor.runWorkspaceEdit(.cutFillers, selection: true)
+        #expect(editor.cutWordIDs == Set(before.cutWordIds).union([selected]))
+        editor.runWorkspaceEdit(.restoreCuts, selection: true)
+        #expect(editor.project.edits.cutWordIds == before.cutWordIds)
+        #expect(editor.project.edits.corrections == before.corrections)
+        let pause = try #require(editor.pauses.first)
+        editor.apply(.restoreSelection(ids: [pause.id]), name: "Fixture pause")
+        let cutPauses = Set(editor.project.edits.cutPauseIds)
+        editor.select(editor.words[pause.afterIndex].id)
+        editor.select(editor.words[pause.afterIndex + 1].id, extend: true)
+        editor.runWorkspaceEdit(.tightenPauses, selection: true)
+        #expect(Set(editor.project.edits.cutPauseIds) == cutPauses.union([pause.id]))
     }
 
     @Test func aPendingTurnNamesThePartTrimmedByHand() async throws {

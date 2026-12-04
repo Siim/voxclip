@@ -93,7 +93,7 @@ There are no Transcript and Clips modes and no inspector tabs.
 
 1. Launch. The window is titled "VoxClip" and shows Home: a drop bar, an AI callout only when one is useful, and recent projects as thumbnails.
 2. Drop or import a video. The project opens in the same window. The sidebar shows the project's section with **Full take** selected. The video plays at once, and the transcript shows a skeleton until the words arrive.
-3. Cut by words. Select words and press ⌫ / Delete, or use Cut Fillers and Tighten Pauses in the toolbar.
+3. Cut by words. Select words and press ⌫ / Delete, or use Cut Fillers and Tighten Pauses in Chat or on the transcript selection bar.
 4. Make a clip. Select words. A small action bar appears beside the selection. Choose **Make Clip** (⌥⌘K / Ctrl+K). The new clip appears in the sidebar and is selected.
 5. Find clips. Choose **Find Clips** (⇧⌘K / Ctrl+Shift+K) and pick a preset. The results appear in the sidebar under **Suggested**, each with Keep and Dismiss.
 6. Shape a clip. Select its row. The transcript marks it, the viewer plays only that clip, and the timeline zooms to it. Choose a Frame (9:16) and a caption style.
@@ -193,8 +193,8 @@ Main window (macOS: exactly one. Windows: one per process window; Ctrl+N opens a
 ├─ Detail
 │  ├─ Home: drop bar · AI callout (when useful) · Recent projects grid  (§7)
 │  └─ Editor (Full take, a clip or a suggestion selected)
-│     ├─ Toolbar (macOS) / command row (Windows): title + edit summary · Cut Fillers ·
-│     │     Tighten Pauses · Restore Cuts · Find Clips · Export Video… / Export Clip… · viewer toggle
+│     ├─ Toolbar (macOS) / command row (Windows): title + edit summary · Chat and cap ·
+│     │     Export Video… / Export Clip… · viewer toggle
 │     ├─ Scope bar (above the transcript): scope label · instruction field · Rewrite · AI picker  (§6.3.1)
 │     ├─ Transcript page (centre) + selection bar: ✦ Rewrite as · ✦ Ask Claude · Make Clip · Cut · Restore
 │     ├─ Right column: Viewer over Captions, Rewrite (§6.3.4), or the Mac Export job (§8)
@@ -312,7 +312,7 @@ The diagram below records the previous Windows layout. The Windows L1 implementa
 ┌────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
 │ ≡  ▣ VoxClip                                              (TitleBar on Mica, 48)        ⚙    ─   ▢   ✕    │
 ├──────────────────────┬─────────────────────────────────────────────────────────────────────────────────────┤
-│ ⌂ Home               │ First year at the café       ✂ Cut fillers (5)  ⇥ Tighten pauses  ↺ Restore cuts │ ✦ Find clips │ ◫ Viewer │ ⋯ [Export video…] │
+│ ⌂ Home               │ First year at the café                              Chat · $2.00 left │ ◫ Viewer │ ⋯ [Export video…] │
 │──────────────────────│ 2:26 after cuts · 11 cuts                                                         │
 │ First year at the café│────────────────────────────────────────────────────┬──────────────────────────────│
 │ cafe-year-one.mp4    │ 0:31.6 │ Like, u‥h, the first month we sold…          │ ┌ stage ───────────────────┐ │
@@ -469,28 +469,19 @@ Export statuses come from an app-local export ledger (§6.2), not from the proje
 
 **macOS toolbar.** All leading space is the title and summary. The trailing cluster is 36 high:
 
-1. A `ToolbarItemGroup`, drawn as one glass capsule, with `.labelStyle(.titleAndIcon)`:
-   - **Cut Fillers** with the count as trailing `text.secondary` text (`scissors`, ⌥⌘U);
-   - **Tighten Pauses** (⌥⌘P);
-   - **Restore Cuts** (`arrow.uturn.backward`, ⌥⌘R).
-
-   Each is disabled when its `EditSummary` flag is false for the scope.
-2. `ToolbarSpacer(.fixed)`.
-3. **Find Clips** (`sparkles`, ⇧⌘K). It opens the Find Clips popover (§6.2).
-4. **Export Video…** or **Export Clip…** (⌘E), with a painted capsule and `.visibilityPriority(.high)` on macOS 26.1 or later. Light uses `accent.default` with `accent.on`; dark uses `accent.text` with `word.playingForeground`, matching the Windows `AccentButtonStyle` pair. This is the only prominent control. Disabled with the tooltip "Keep at least one word before exporting." when `!canExport`. With a suggestion selected it is disabled with "Keep this clip to export it."
-5. **Hide Viewer / Show Viewer** (`sidebar.trailing`, ⌥⌘I).
+1. **Chat**, with the remaining cap when one applies.
+2. **Export Video…** or **Export Clip…** (⌘E), with a painted capsule and `.visibilityPriority(.high)` on macOS 26.1 or later. Light uses `accent.default` with `accent.on`; dark uses `accent.text` with `word.playingForeground`, matching the Windows `AccentButtonStyle` pair. This is the only prominent control. Disabled with the tooltip "Keep at least one word before exporting." when `!canExport`. With a suggestion selected it is disabled with "Keep this clip to export it."
+3. **Hide Viewer / Show Viewer** (`sidebar.trailing`, ⌥⌘I).
 
 There is no Play button in the toolbar.
 
-At window widths below 1100 the capsule is icon-only: the scissors with the count, then tighten, then restore, with tooltips that carry the names and shortcuts. On Home the toolbar shows only the search field (§7).
+On Home the toolbar shows only the search field (§7).
 
 **Windows command row.** 56 high, padding 16.
 
 - **Heading:** the title in Segoe UI Variable Display 600 18/24, over the summary in 12/16 `text.secondary`. It truncates at the tail.
 - **`CommandBar`** (`DefaultLabelPosition="Right"`, `IsDynamicOverflowEnabled="True"`):
-  - **Cut fillers (N)** (Ctrl+Shift+U), **Tighten pauses** (Ctrl+Shift+P), **Restore cuts** (Ctrl+Shift+R). Each is disabled when there is nothing to act on in the scope.
-  - `AppBarSeparator`.
-  - **Find clips** (Ctrl+Shift+K).
+  - **Chat**, with the pending turn count when collapsed and the remaining spend cap when one applies.
   - **Viewer**, an `AppBarToggleButton` (Ctrl+Shift+I). Its checked state is restyled to the subtle fill, so it is not a second accent block.
   - **⋯** with: Fix cut edges (always listed; disabled with its reason as help text: "All cut edges are in the quiet", "Waveform still loading" or "Reconnect {recording} to fix its cut edges"; §6.8, editing.md §5.10), Rewrite {scope} (Ctrl+R; "Rewrite selection", "Rewrite clip {n}" or "Rewrite full take", with "…" when the send asks first; §6.3), Make clip (Ctrl+K), Show cut words (Ctrl+Shift+H), Show pauses, Find (Ctrl+F), Undo (Ctrl+Z), Redo (Ctrl+Y), Save project as…, Show project file, Transcribe again…, Keyboard shortcuts (F1).
 - **Export** is a separate `AccentButtonStyle` button outside the `CommandBar`: 40 high, padding 0,16, radius 6. It reads "Export video…" or "Export clip…" (Ctrl+E). Its accessible name adds ", contains AI-modified speech" when the scope does. It is disabled with the tooltip "Keep at least one word before exporting." when nothing can be exported, and with "Keep this clip to export it." when a suggestion is selected.
@@ -616,9 +607,9 @@ When the user selects one or more whole words with the pointer or the keyboard a
 | | macOS | Windows |
 |---|---|---|
 | Control | custom glass bar: an overlay in the `NSScrollView` document view's coordinates with `.glassEffect(.regular, in: .rect(cornerRadius: 10))`, 36 high | `CommandBarFlyout` on Acrylic, radius 10, 40 high |
-| Items | **✦ Rewrite as ▾** ⇧⌘R · **✦ Ask Claude** · divider · **Make Clip** ⌥⌘K (default, highlighted with the neutral fill of an unfocused sidebar selection) · **Cut** ⌫ · **Restore** ⇧⌫. Labels 13 with SF Mono 11 key hints in `text.secondary` | **Rewrite as** (labelled, Ctrl+R) · **Ask Claude** · separator · **Make clip** (labelled) · **Cut** and **Restore** (icon only, tooltips "Cut (Delete)" and "Restore (Shift+Backspace)"). The flyout is restyled so the primary commands keep their labels |
+| Items | **✦ Rewrite as ▾** ⇧⌘R · **✦ Ask Claude** · **Make Clip** ⌥⌘K · **Cut** ⌫ · **Cut Fillers** · **Tighten Pauses** · **Restore Cuts** ⇧⌫. Compact edit actions use named icons. | **Rewrite as** (Ctrl+R) · **Ask Claude** · **Make clip** · **Cut** (Delete) · **Cut Fillers** · **Tighten Pauses** · **Restore Cuts** (Shift+Backspace). Icon commands have named tooltips. |
 
-On Mac, a single editable source word shows **Edit word** first, then **✦ Rewrite as ▾** when available. **More selection actions** holds Ask Claude, Make Clip, Cut and Restore. A longer selection keeps the row above.
+On Mac, a single editable source word shows **Edit word** first, then **✦ Rewrite as ▾** when available. **More selection actions** holds Ask Claude, Make Clip and Cut. The three edit actions apply only to the selection; when there is nothing to edit, they stay visible and give the reason.
 
 **✦ Rewrite as ▾** (user, 2026-11-05: "it should be immediately understandable all the places where the area of rewrite can happen") shows whenever the editor allows AI actions (`capabilities.ai`, the same gate as Find Clips), with Voice Lab on or off. It is the bar's only Rewrite verb. One click opens the "Rewrite as" strip (§6.3.1) right under the bar (above it when the bar is near the bottom), on `bg.elevated` with a `line.strong` edge, 460 wide: "Rewrite these words as", the hint "runs at once · voice it after: one priced click", the chips with the default first and marked "· your default", and "Type your own…", which opens an inline field whose Return rewrites the words with its text. A chip rewrites the selected words at once (§6.3). ⇧⌘R asks the default tone directly when no Rewrite is open on those words and the field is empty or a chip's text; otherwise it sends the field again. The strip hides with the bar, and Esc closes both. Restore is disabled when nothing in the selection is cut. When the selection already equals a clip, Make Clip's tooltip reads "Clip 2 already covers these words", and choosing it selects that clip (§6.2).
 
@@ -1199,7 +1190,7 @@ The sidebar list is the clip range layer (editing §2.5 and §10.6), presented a
 
 **Find Clips.**
 
-- **Ways in:** the toolbar button, the sidebar action, ⇧⌘K or Ctrl+Shift+K, and Clip > Find Clips…. They all open one popover on macOS (`.popover`, anchored to the toolbar button, or to the sidebar action when that was used) or a `Flyout` on Windows. It holds:
+- The **Find Clips** Chat chip runs **Best moments** directly, with the same connector, consent, and charges as Find Clips…. The sidebar action, ⇧⌘K or Ctrl+Shift+K, and Clip > Find Clips… still reach the existing preset picker. It holds:
   - the title "Find clips in this take";
   - **Connector**: a read-only line, for example "Claude Code · Ready", from the selected `llm.connector` and its status ("● Ready", "● Key missing", "● Not running", "● Not found", "● Not signed in", "● Too old"), with **Change…**, which opens Settings → AI. The status refreshes after a key or server setting changes. It is advisory: Find Clips runs the connector's preflight when pressed;
   - **Preset**: a single choice of Best moments · Hooks · One per topic · Quotes · Custom;
@@ -2442,7 +2433,9 @@ Keeping a timeline proposal applies its local edits without sending requests. On
 
 The macOS DEBUG scene audit captures `chat-frame-1` through `chat-frame-6`; the last frame shows Chat at 960 pt.
 
-**Open Chat.** ✦ Ask Claude in the selection bar, timeline range or clip row opens Chat and focuses the composer with the selection attached. **Find Clips** and **Make it postable** keep their existing flows. Opening or focusing an empty Chat doesn't create a thread or change the project.
+**Open Chat.** ✦ Ask Claude in the selection bar, timeline range or clip row opens Chat and focuses the composer with the selection attached. Opening or focusing an empty Chat doesn't create a thread or change the project.
+
+**Suggestions by the composer.** **Cut Fillers**, **Tighten Pauses**, and **Restore Cuts** act on the open scope as local, undoable edits without sending a message. **Find Clips** uses the existing Best moments flow, and **Make it postable** uses the open clip's existing planning and spend cap. Unavailable suggestions remain visible with a reason. The edit and clip menu commands and their existing shortcuts remain. The toolbar still offers **Keep All and Export** while turns are pending.
 
 **Composer.** “Tell VoxClip what to make…” The row shows **Propose**, “Claude Code · on your plan” and “$2.00 left” when applicable. Return sends; while a turn is running, the field reads “Queue a follow-up…”, Return queues, and ⌘Return steers. **Stop** ends the turn at the next safe point without discarding changes already proposed.
 

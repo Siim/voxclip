@@ -11,6 +11,18 @@ public static class AgentSuggestions
 {
     public sealed record Chip(string Id, string Label, string Prompt, bool Enabled, string? Reason);
 
+    public sealed record WorkspaceAction(string Id, string Label, EditOperation? Edit = null)
+    {
+        public Chip Chip(string? reason) => new(Id, Label, "", reason is null, reason);
+    }
+
+    public static WorkspaceAction CutFillers { get; } = new("cut-fillers", "Cut Fillers", new EditOperation.CutFillers());
+    public static WorkspaceAction TightenPauses { get; } = new("tighten-pauses", "Tighten Pauses", new EditOperation.TightenPauses());
+    public static WorkspaceAction RestoreCuts { get; } = new("restore-cuts", "Restore Cuts", new EditOperation.RestoreCuts());
+    public static WorkspaceAction FindClips { get; } = new("find-clips", "Find Clips");
+    public static WorkspaceAction MakeItPostable { get; } = new("make-it-postable", "Make it postable");
+    public static IReadOnlyList<WorkspaceAction> WorkspaceActions { get; } = Array.AsReadOnly(new[] { CutFillers, TightenPauses, RestoreCuts, FindClips, MakeItPostable });
+
     public sealed record Transcription(string Label, int Percent);
 
     public sealed record State(Project Project, int LengthSeconds, string? Platform = null, Transcription? Transcribing = null,

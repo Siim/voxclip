@@ -15,6 +15,52 @@ namespace VoxClip.Core.Tests;
 public sealed class AgentChatTests
 {
     [Fact]
+    public void WorkspaceActionsStayFindableWithoutAnAgent()
+    {
+        var (editor, _) = AskClaudeAppTests.Open();
+        var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false) { WorkspaceEditor = editor };
+        chat.Refresh();
+        var expected = JsonNode.Parse(File.ReadAllText(Path.Combine(FixtureLoader.SharedRoot,
+            "fixtures/agent-chat/workspace-actions.json")))!.AsArray();
+        Assert.Equal(expected.Where(action => action!["selection"]!.GetValue<bool>()).Select(action => action!["id"]!.GetValue<string>()),
+            AgentSuggestions.WorkspaceActions.Where(action => action.Edit is not null).Select(action => action.Id));
+        foreach (var action in expected)
+        {
+            var chip = Assert.Single(chat.Chips, item => item.Id == action!["id"]!.GetValue<string>());
+            Assert.Equal(action!["label"]!.GetValue<string>(), chip.Label);
+            if (!chip.Enabled) Assert.False(string.IsNullOrWhiteSpace(chip.Reason));
+        }
+    }
+
+    [Fact]
+    public async Task ALocalChipAndSelectionEditsKeepOrdinaryUndoWithoutSending()
+    {
+        var (editor, _) = AskClaudeAppTests.Open();
+        var selected = editor.Words[10].Id;
+        var outside = editor.Words[14].Id;
+        Assert.True(editor.Apply(new EditOperation.Correct(selected, "um")));
+        Assert.True(editor.Apply(new EditOperation.Correct(outside, "um")));
+        editor.Select(10);
+        var before = editor.Project.Edits;
+        var chat = new AgentChatViewModel(() => editor.Project, (_, _) => false) { WorkspaceEditor = editor };
+        chat.Refresh();
+        var chip = Assert.Single(chat.Chips, item => item.Id == "cut-fillers");
+        Assert.Null(chat.ChipReason(chip));
+        await chat.UseChipAsync(chip, (_, _) => throw new InvalidOperationException("Local actions never send chat requests."));
+        Assert.Contains(selected, editor.Project.Edits.CutWordIds);
+        Assert.Contains(outside, editor.Project.Edits.CutWordIds);
+        Assert.Empty(chat.Turns);
+        editor.Undo();
+        Assert.Equal(before.CutWordIds, editor.Project.Edits.CutWordIds);
+        editor.Select(10);
+        Assert.True(editor.RunWorkspaceEdit(AgentSuggestions.CutFillers, selection: true));
+        Assert.Equal(before.CutWordIds.Append(selected).ToHashSet(), editor.Project.Edits.CutWordIds.ToHashSet());
+        Assert.True(editor.RunWorkspaceEdit(AgentSuggestions.RestoreCuts, selection: true));
+        Assert.Equal(before.CutWordIds, editor.Project.Edits.CutWordIds);
+        Assert.Equal(before.Corrections, editor.Project.Edits.Corrections);
+    }
+
+    [Fact]
     public async Task RewriteRetryQuotesAndBuysOnlyTheUnfinishedPhrase()
     {
         var basis = Basis();

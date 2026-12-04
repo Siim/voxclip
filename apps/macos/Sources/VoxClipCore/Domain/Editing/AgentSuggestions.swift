@@ -7,6 +7,34 @@ public enum AgentSuggestions {
         public let reason: String?
     }
 
+    public enum WorkspaceAction: String, CaseIterable, Sendable {
+        case cutFillers = "cut-fillers", tightenPauses = "tighten-pauses", restoreCuts = "restore-cuts"
+        case findClips = "find-clips", makeItPostable = "make-it-postable"
+
+        public var label: String {
+            switch self {
+            case .cutFillers: "Cut Fillers"
+            case .tightenPauses: "Tighten Pauses"
+            case .restoreCuts: "Restore Cuts"
+            case .findClips: "Find Clips"
+            case .makeItPostable: "Make it postable"
+            }
+        }
+
+        public var edit: EditCommand? {
+            switch self {
+            case .cutFillers: .cutFillers
+            case .tightenPauses: .tightenPauses
+            case .restoreCuts: .restoreCuts
+            case .findClips, .makeItPostable: nil
+            }
+        }
+
+        public func chip(reason: String?) -> Chip {
+            Chip(id: rawValue, label: label, prompt: "", enabled: reason == nil, reason: reason)
+        }
+    }
+
     public struct Transcription: Codable, Equatable, Sendable {
         public let label: String
         public let percent: Int

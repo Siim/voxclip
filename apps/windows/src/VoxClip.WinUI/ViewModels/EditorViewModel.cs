@@ -563,6 +563,51 @@ public sealed partial class EditorViewModel : ObservableObject
         Apply(restore ? new EditOperation.RestoreSelection(ids) : new EditOperation.CutSelection(ids));
     }
 
+    internal string? WorkspaceEditReason(AgentSuggestions.WorkspaceAction action, bool selection = false)
+    {
+        if (IsReadOnly || IsLeaving) return "This project isn't editable.";
+        if (Busy) return "Wait for the current work to finish.";
+        if (!HasTranscript || state is null) return "Transcribe the video first.";
+        if (selection && ExactRange is not null) return TimelineCutRangeReason;
+        var available = selection ? WorkspaceSelectionEdit(action) is not null : action.Edit switch
+        {
+            EditOperation.CutFillers => Summary.CanCutFillers,
+            EditOperation.TightenPauses => Summary.CanTighten,
+            EditOperation.RestoreCuts => Summary.HasEdits,
+            _ => false
+        };
+        if (available) return null;
+        return action.Edit switch
+        {
+            EditOperation.CutFillers => "No uncut fillers here.",
+            EditOperation.TightenPauses => "No pauses to tighten here.",
+            _ => "No cuts to restore here."
+        };
+    }
+
+    private EditOperation? WorkspaceSelectionEdit(AgentSuggestions.WorkspaceAction action)
+    {
+        if (!HasSelection || state is not { } current) return null;
+        var words = Words.Skip(SelectionStart).Take(SelectionEnd - SelectionStart + 1);
+        var pauses = TranscriptPauseMarkers.Pauses.Where(pause => pause.AfterIndex >= SelectionStart && pause.AfterIndex < SelectionEnd);
+        var ids = action.Edit switch
+        {
+            EditOperation.CutFillers => words.Where(word => !current.CutWordIds.Contains(word.Id) &&
+                EditingAlgorithms.IsFiller(word, current.Corrections.GetValueOrDefault(word.Id))).Select(word => word.Id),
+            EditOperation.TightenPauses => pauses.Where(pause => current.Pauses.Any(candidate => candidate.Id == pause.Id) &&
+                !TranscriptPauseMarkers.CutIds.Contains(pause.Id)).Select(pause => pause.Id),
+            EditOperation.RestoreCuts => words.Where(word => current.CutWordIds.Contains(word.Id)).Select(word => word.Id)
+                .Concat(pauses.Where(pause => TranscriptPauseMarkers.CutIds.Contains(pause.Id)).Select(pause => pause.Id)),
+            _ => []
+        };
+        var targets = ids.ToArray();
+        if (targets.Length == 0) return null;
+        return action.Edit is EditOperation.RestoreCuts ? new EditOperation.RestoreSelection(targets) : new EditOperation.CutSelection(targets);
+    }
+
+    internal bool RunWorkspaceEdit(AgentSuggestions.WorkspaceAction action, bool selection = false) =>
+        WorkspaceEditReason(action, selection) is null && (selection ? WorkspaceSelectionEdit(action) : action.Edit) is { } edit && Apply(edit);
+
     /// <summary>The word whose inline correction field is open (design §4.2), or null.</summary>
     public string? CorrectionWordId { get; private set; }
     /// <summary>The text typed into the open correction field. The field reports every change, so a correction that ends

@@ -44,6 +44,7 @@ public sealed partial class AgentChatView : UserControl
     private void ModelChanged(object? sender, EventArgs args)
     {
         RefreshComposer();
+        RefreshSuggestions();
         var stickToBottom = ThreadScroll.ScrollableHeight - ThreadScroll.VerticalOffset < 24;
         ShowStepsItem.IsChecked = model.Steps == AgentChatSteps.Show;
         FoldStepsItem.IsChecked = model.Steps == AgentChatSteps.HideSuccessful;
@@ -53,7 +54,6 @@ public sealed partial class AgentChatView : UserControl
             next.Add(new Starter(model.Chips.Count > 0 ? "Start with a suggestion" : "No messages yet."));
         if (model.Question is { } question) next.Add(question);
         if (model.Notice is { } notice) next.Add(notice);
-        if (model.Chips.Count > 0 && model.Question is null && model.Approval is null) next.Add(model.Chips);
         var root = ThreadRows.XamlRoot;
         var focused = root is null ? null : FocusManager.GetFocusedElement(root) as Button;
         while (ThreadItems.Count > next.Count) ThreadItems.RemoveAt(ThreadItems.Count - 1);
@@ -73,6 +73,22 @@ public sealed partial class AgentChatView : UserControl
         }
         if (stickToBottom && Visibility == Visibility.Visible)
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => ThreadScroll.ChangeView(null, ThreadScroll.ScrollableHeight, null, true));
+    }
+
+    private IReadOnlyList<AgentSuggestions.Chip> shownChips = [];
+
+    private void RefreshSuggestions()
+    {
+        var chips = model.Chips.Select(chip => chip with { Label = model.ChipTitle(chip), Reason = model.ChipReason(chip) }).ToArray();
+        if (shownChips.SequenceEqual(chips)) return;
+        shownChips = chips;
+        SuggestionChips.Children.Clear();
+        foreach (var chip in chips)
+        {
+            var row = ActionRow(chip.Label, chip.Reason, () => _ = model.UseChipAsync(chip, send), actionId: "Chat.Chip." + chip.Id);
+            row.MaxWidth = 180;
+            SuggestionChips.Children.Add(row);
+        }
     }
 
     private async void StepsClicked(object sender, RoutedEventArgs args)
@@ -106,16 +122,6 @@ public sealed partial class AgentChatView : UserControl
             case AgentChatNotice notice:
                 panel.Children.Add(Line(notice.Text));
                 if (notice.Action is { } action) panel.Children.Add(ActionRow(action, null, () => _ = act(action)));
-                break;
-            case IReadOnlyList<AgentSuggestions.Chip> chips:
-                var chipHost = panel;
-                if (model.Compact)
-                {
-                    chipHost = new() { Orientation = Orientation.Horizontal, Spacing = 4 };
-                    panel.Children.Add(new ScrollViewer { Content = chipHost, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollMode = ScrollMode.Disabled });
-                }
-                foreach (var chip in chips)
-                    chipHost.Children.Add(ActionRow(chip.Label, chip.Enabled ? model.SendReason : chip.Reason ?? "This step isn't available yet.", () => _ = send(new(chip.Prompt, []), false)));
                 break;
         }
     }

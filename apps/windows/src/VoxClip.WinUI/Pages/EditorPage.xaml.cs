@@ -1069,10 +1069,9 @@ public sealed partial class EditorPage : Page
         if (ViewModel.HasSelection) ViewModel.SourceTime = ViewModel.Words[ViewModel.SelectionStart].Start;
         await SourceTransportAsync(token => SeekSourceCoreAsync(ViewModel.SourceTime, token, afterSeek: engine => engine.PlayAsync(token)));
     }
-    private void FindClipsClicked(object sender, RoutedEventArgs args) => ShowFindClips(sender as FrameworkElement);
     /// <summary>The sidebar's "New clip from selection" action.</summary>
     internal void MakeClipFromPane() => MakeClipAndReveal();
-    /// <summary>Open Find clips at the control that asked for it: the pane action, its callout or the page's button.</summary>
+    /// <summary>Open Find clips from the pane action, its callout or the menu.</summary>
     internal void ShowFindClips(FrameworkElement? anchor) =>
         _ = RunAsync(() => OpenShellJobAsync(ShellJob.FindClips, anchor: anchor), "Find clips");
     internal FrameworkElement ClipStripRegion => ClipStripHost;
@@ -1100,12 +1099,8 @@ public sealed partial class EditorPage : Page
     /// <summary>Find clips needs a transcript; the pane actions carry the same reason (design §7.1).</summary>
     private void UpdateFindClips()
     {
-        FindClipsCommand.IsEnabled = ViewModel.CanFindClips;
-        if (shellInitialized && shellJobs is not null) FindClipsCommand.IsEnabled = ShellJobAvailable(ShellJob.FindClips);
-        FindClipsBusy.IsActive = ViewModel.LlmRuns.IsBusy;
-        FindClipsBusyHost.Visibility = ViewModel.LlmRuns.IsBusy ? Visibility.Visible : Visibility.Collapsed;
         UpdateRewriteCommand();
-        ToolTipService.SetToolTip(FindClipsCommand, ViewModel.HasTranscript ? "Find clips (Ctrl+Shift+K)" : ShellViewModel.TranscribeFirst);
+        agentChat?.Refresh();
     }
     /// <summary>Home pauses playback and keeps this page alive; design §2.</summary>
     internal void PausePlayback() => _ = RunAsync(async () =>

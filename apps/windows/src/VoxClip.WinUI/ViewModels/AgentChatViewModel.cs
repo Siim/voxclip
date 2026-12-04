@@ -88,6 +88,37 @@ internal sealed partial class AgentChatViewModel : ObservableObject
     internal AgentChatSession? Session => session;
     internal IReadOnlyList<AgentChatTurnRow> Turns { get; private set; } = [];
     internal IReadOnlyList<AgentSuggestions.Chip> Chips { get; private set; } = [];
+    internal EditorViewModel? WorkspaceEditor { get; init; }
+    internal Func<AgentSuggestions.WorkspaceAction, string?>? WorkspaceJobReason { get; init; }
+    internal Func<AgentSuggestions.WorkspaceAction, Task>? RunWorkspaceJob { get; init; }
+
+    private string? WorkspaceActionReason(AgentSuggestions.WorkspaceAction action)
+    {
+        if (WorkspaceEditor is not { } editor) return "Open an editable transcript first.";
+        if (action.Edit is not null) return editor.WorkspaceEditReason(action);
+        return WorkspaceJobReason is { } reason ? reason(action) : "This action isn't available here.";
+    }
+
+    internal string? ChipReason(AgentSuggestions.Chip chip) =>
+        AgentSuggestions.WorkspaceActions.FirstOrDefault(action => action.Id == chip.Id) is { } workspace
+            ? WorkspaceActionReason(workspace) : chip.Reason ?? SendReason;
+
+    internal string ChipTitle(AgentSuggestions.Chip chip) => chip.Id == AgentSuggestions.MakeItPostable.Id &&
+        WorkspaceEditor is { } editor && editor.State?.ActiveClipId is { } clip && ChipReason(chip) is null
+            ? editor.MakeItTitle(clip) : chip.Label;
+
+    internal async Task UseChipAsync(AgentSuggestions.Chip chip, Func<AgentRequest, bool, Task> send)
+    {
+        if (ChipReason(chip) is not null) return;
+        if (AgentSuggestions.WorkspaceActions.FirstOrDefault(action => action.Id == chip.Id) is not { } workspace)
+            await send(new(chip.Prompt, []), false);
+        else if (workspace.Edit is not null)
+        {
+            WorkspaceEditor?.RunWorkspaceEdit(workspace);
+            Refresh();
+        }
+        else if (RunWorkspaceJob is { } run) await run(workspace);
+    }
     internal AgentChatNotice? Notice { get; private set; }
     internal AgentChatSession.Question? Question => (session?.Status as Status.Waiting)?.Question;
     internal AgentChatApproval? Approval => (session?.Status as Status.ApprovalRequired)?.Approval;
@@ -166,7 +197,8 @@ internal sealed partial class AgentChatViewModel : ObservableObject
             var next = Present(turn, index, turns.Count, turn.Id == bulkTurnId, sameProject ? previous : null);
             return previous is not null && next.SameCard(previous) ? previous : next;
         }).ToArray();
-        Chips = AgentSuggestions.Chips(new(current, duration(), Transcribing: transcribing(), Next: session?.Next));
+        Chips = [.. AgentSuggestions.Chips(new(current, duration(), Transcribing: transcribing(), Next: session?.Next)),
+            .. AgentSuggestions.WorkspaceActions.Select(action => action.Chip(WorkspaceActionReason(action)))];
         Notice = localNotice ?? (session?.Status switch
         {
             Status.Budget limit => new($"Stopped after {limit.Steps} steps. What's done is pending.", "Continue"),

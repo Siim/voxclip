@@ -2276,7 +2276,7 @@ struct EditorRenderSnapshot {
 @MainActor func copyText(_ text: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
 
 extension EditorModel {
-    /// Where the Find Clips popover opens: the clip bar, at Hook (the menus, ⇧⌘K, ⋯ and Hook
+    /// Where the Find Clips popover opens: the clip bar, at Hook (the menus, ⇧⌘K and Hook
     /// with no AI chosen; impl-plan item 17), or the sidebar's action.
     enum FindClipsAnchor { case clipBar, sidebar }
     var hasThinTranscript: Bool { TranscriptSpeechQuality.isThin(words) }

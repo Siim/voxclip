@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import VoxClipCore
 
 func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize, toolbarInset: CGFloat) -> CGRect {
     let lines = lineRects.filter { !$0.isEmpty }.sorted { $0.minY < $1.minY }
@@ -49,6 +50,7 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
             } else {
                 expandedActions
             }
+            workspaceSelectionActions
         }
         .buttonStyle(.plain)
         .disabled(!model.capabilities.edit)
@@ -83,7 +85,6 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
                     }
                     Button("Make Clip") { makeClip() }
                     Button("Cut") { cut() }
-                    Button("Restore") { restore() }.disabled(!canRestore)
                 } label: { Image(systemName: "ellipsis").frame(minWidth: 26, minHeight: 26) }
                     .menuStyle(.borderlessButton).fixedSize()
                     .accessibilityLabel("More selection actions").help("More selection actions")
@@ -122,7 +123,6 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
                 Button("Make Clip") { makeClip() }
                 Button("Cut") { cut() }
             }
-            Button("Restore") { restore() }.disabled(!canRestore)
         } label: { Image(systemName: "ellipsis").frame(minWidth: 26, minHeight: 26) }
             .menuStyle(.borderlessButton).fixedSize()
             .accessibilityLabel("More selection actions").help("More selection actions")
@@ -131,10 +131,6 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
     private func askClaude() { model.openAskClaudeOnSelection(); dismiss() }
     private func makeClip() { model.makeClip(); dismiss() }
     private func cut() { model.cutSelection(); dismiss() }
-    private func restore() { model.cutSelection(restore: true); dismiss() }
-    private var canRestore: Bool {
-        !model.selectedWordIDs.isDisjoint(with: model.cutWordIDs) || !model.selectedPauseIDs.isDisjoint(with: model.transcriptCutPauseIDs)
-    }
     @ViewBuilder private var rangeActions: some View {
         if model.askClaudeWordSelection != nil {
             Button { askClaude() } label: { label("\u{2726} Ask Claude", "") }
@@ -149,8 +145,27 @@ func selectionBarFrame(lineRects: [CGRect], visibleRect: CGRect, barSize: CGSize
             .help(makeClipHelp)
         addRecordingPartButton
         Button { cut() } label: { label("Cut", "⌫") }
-        Button { restore() } label: { label("Restore", "⇧⌫") }
-            .disabled(!canRestore)
+    }
+    private var workspaceSelectionActions: some View {
+        ForEach(AgentSuggestions.WorkspaceAction.allCases.filter { $0.edit != nil }, id: \.self) { action in
+            let reason = model.workspaceEditReason(action, selection: true)
+            Button {
+                model.runWorkspaceEdit(action, selection: true)
+                dismiss()
+            } label: {
+                if compact || editWord != nil {
+                    Image(systemName: action == .cutFillers ? "scissors" : action == .tightenPauses ? "waveform" : "arrow.uturn.backward")
+                        .frame(minWidth: 26, minHeight: 26)
+                } else {
+                    label(action.label, action == .restoreCuts ? "⇧⌫" : "")
+                }
+            }
+            .disabled(reason != nil)
+            .help(reason ?? action.label)
+            .accessibilityLabel(action.label)
+            .accessibilityHint(reason ?? "")
+            .accessibilityIdentifier("voxclip.selectionBar.\(action.rawValue)")
+        }
     }
     @ViewBuilder private var addRecordingPartButton: some View {
         if let title = model.recordingPartSelectionTitle {
