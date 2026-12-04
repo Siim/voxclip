@@ -290,7 +290,7 @@ public sealed class ShellViewModel
                 if (claude is { } said) row.AccessibleName += ", " + EditorViewModel.ClaudeClipLabel(said);
                 var checkLabel = clip.Clip.ListenThrough?.Label ?? "Not checked";
                 row.MetaStatus += " · " + checkLabel;
-                row.AccessibleName += ", " + checkLabel;
+                row.AccessibleName += $", {row.StripStatus}, {checkLabel}";
                 if (editor.ContainsAiSpeech(clip.Id))
                 {
                     row.MetaStatus += " · AI modified";

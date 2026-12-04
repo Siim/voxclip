@@ -284,6 +284,14 @@ extension EditorModel {
         return exportRowStatus(id) == .exported ? .exported : .kept
     }
 
+    func workspaceClipSpokenLabel(_ clip: ClipRange, suggested: Bool, strip: Bool, number: Int, duration: Double) -> String {
+        let title = clip.title ?? "Untitled clip"
+        var label = "\(suggested ? "Suggested clip" : "Clip") \(number), \(title), \(SidebarStyle.spokenDuration(duration))"
+        if strip { label += ", \(workspaceClipState(clip.id).rawValue)" }
+        if containsAISpeech(clipID: clip.id) { label += ", AI modified" }
+        return label
+    }
+
     func actOnWorkspaceClip(_ id: String, keep: Bool) -> Bool {
         guard capabilities.edit, project.edits.clips.contains(where: { $0.id == id }) else { return false }
         if !isSuggestion(id) {
@@ -443,14 +451,6 @@ extension EditorModel {
 
     private var title: String { clip.title ?? "Untitled clip" }
 
-    /// VoiceOver's label for the row, built in steps so the hosted Xcode 26 type-checks it in time.
-    private func spokenLabel(number: Int, duration: Double) -> String {
-        var label = "\(suggested ? "Suggested clip" : "Clip") \(number), \(title), \(SidebarStyle.spokenDuration(duration))"
-        if strip { label += ", \(editor.workspaceClipState(clip.id).rawValue)" }
-        if editor.containsAISpeech(clipID: clip.id) { label += ", AI modified" }
-        return label
-    }
-
     var body: some View {
         let number = editor.clipNumber(clip.id) ?? 0
         let emphasized = selectedFocused && activeState == .key
@@ -545,7 +545,7 @@ extension EditorModel {
             }
         }
         .accessibilityElement(children: shell.renaming == clip.id ? .contain : .combine)
-        .accessibilityLabel(spokenLabel(number: number, duration: duration))
+        .accessibilityLabel(editor.workspaceClipSpokenLabel(clip, suggested: suggested, strip: strip, number: number, duration: duration))
         .accessibilityHint((suggested ? reason : exportStatus.label) + (editor.containsAISpeech(clipID: clip.id) ? ", AI modified" : ""))
         .accessibilityActions {
             if editor.showsMakeItPostable(clip.id) {
