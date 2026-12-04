@@ -323,7 +323,13 @@ import Testing
     // MARK: Service
 
     @Test func creativeRevisionSendsThePriorPlanAndKeepsTheNewPartsInPlayOrder() async throws {
-        let transcript = try Self.transcript()
+        var transcript = try Self.transcript()
+        for index in transcript.words.indices {
+            transcript.words[index].start = Double(index) * 1.5
+            transcript.words[index].end = Double(index + 1) * 1.5
+            if [1, 7, 17, 24].contains(index) { transcript.words[index].text += "." }
+        }
+        transcript.durationSeconds = Double(transcript.words.count) * 1.5
         let original = try #require(ClipAutopilotValidator.plan(try Self.reply("valid-clip"), context: Self.context(scope: 0...29)))
         var request = ClipAutopilotRequest(transcript: transcript, mode: .clip(0...29))
         request.creativeShapes = true

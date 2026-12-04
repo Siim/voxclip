@@ -7,7 +7,7 @@
     "words": [
       {
         "id": "w0",
-        "text": "beat0",
+        "text": "beat0.",
         "start": 0.0,
         "end": 0.5
       },
@@ -43,13 +43,13 @@
       },
       {
         "id": "w6",
-        "text": "beat6",
+        "text": "beat6.",
         "start": 3.0,
         "end": 3.5
       },
       {
         "id": "w7",
-        "text": "beat7",
+        "text": "beat7.",
         "start": 3.5,
         "end": 4.0
       },
@@ -97,7 +97,7 @@
       },
       {
         "id": "w15",
-        "text": "beat15",
+        "text": "beat15.",
         "start": 7.5,
         "end": 8.0
       },
@@ -145,7 +145,7 @@
       },
       {
         "id": "w23",
-        "text": "beat23",
+        "text": "beat23.",
         "start": 11.5,
         "end": 12.0
       },
@@ -157,7 +157,7 @@
       },
       {
         "id": "w25",
-        "text": "beat25",
+        "text": "beat25.",
         "start": 12.5,
         "end": 13.0
       },
@@ -193,7 +193,7 @@
       },
       {
         "id": "w31",
-        "text": "beat31",
+        "text": "beat31.",
         "start": 15.5,
         "end": 16.0
       },
@@ -217,7 +217,7 @@
       },
       {
         "id": "w35",
-        "text": "beat35",
+        "text": "beat35.",
         "start": 17.5,
         "end": 18.0
       },
@@ -265,7 +265,7 @@
       },
       {
         "id": "w43",
-        "text": "beat43",
+        "text": "beat43.",
         "start": 21.5,
         "end": 22.0
       },
@@ -375,6 +375,325 @@
     "companion": 12
   },
   "musicTrackId": "saved-bed",
+  "shapeMinimum": {
+    "words": [
+      {
+        "id": "w0",
+        "text": "Copper",
+        "start": 0,
+        "end": 1
+      },
+      {
+        "id": "w1",
+        "text": "lanterns",
+        "start": 1,
+        "end": 2
+      },
+      {
+        "id": "w2",
+        "text": "all",
+        "start": 2,
+        "end": 3
+      },
+      {
+        "id": "w3",
+        "text": "glowed",
+        "start": 3,
+        "end": 4
+      },
+      {
+        "id": "w4",
+        "text": "brightly",
+        "start": 4,
+        "end": 5
+      },
+      {
+        "id": "w5",
+        "text": "beside",
+        "start": 5,
+        "end": 6
+      },
+      {
+        "id": "w6",
+        "text": "the",
+        "start": 6,
+        "end": 7
+      },
+      {
+        "id": "w7",
+        "text": "pond.",
+        "start": 7,
+        "end": 8
+      },
+      {
+        "id": "w8",
+        "text": "Silver",
+        "start": 8,
+        "end": 9
+      },
+      {
+        "id": "w9",
+        "text": "lanterns",
+        "start": 9,
+        "end": 10
+      },
+      {
+        "id": "w10",
+        "text": "lit",
+        "start": 10,
+        "end": 11
+      },
+      {
+        "id": "w11",
+        "text": "up",
+        "start": 11,
+        "end": 12
+      },
+      {
+        "id": "w12",
+        "text": "too.",
+        "start": 12,
+        "end": 13
+      },
+      {
+        "id": "w13",
+        "text": "The",
+        "start": 13,
+        "end": 14
+      },
+      {
+        "id": "w14",
+        "text": "keeper",
+        "start": 14,
+        "end": 15
+      },
+      {
+        "id": "w15",
+        "text": "shut",
+        "start": 15,
+        "end": 16
+      },
+      {
+        "id": "w16",
+        "text": "the",
+        "start": 16,
+        "end": 17
+      },
+      {
+        "id": "w17",
+        "text": "gate",
+        "start": 17,
+        "end": 18
+      },
+      {
+        "id": "w18",
+        "text": "and",
+        "start": 18,
+        "end": 19
+      },
+      {
+        "id": "w19",
+        "text": "walked",
+        "start": 19,
+        "end": 20
+      },
+      {
+        "id": "w20",
+        "text": "along",
+        "start": 20,
+        "end": 21
+      },
+      {
+        "id": "w21",
+        "text": "the",
+        "start": 21,
+        "end": 22
+      },
+      {
+        "id": "w22",
+        "text": "shore.",
+        "start": 22,
+        "end": 23
+      }
+    ],
+    "cases": [
+      {
+        "id": "five-second-sentence",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 8,
+              "endWord": 12
+            },
+            {
+              "startWord": 0,
+              "endWord": 7
+            }
+          ]
+        },
+        "kept": [
+          [
+            0,
+            7
+          ]
+        ],
+        "dropped": "parts[0]"
+      },
+      {
+        "id": "long-fragment-at-sentence-start",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 13,
+              "endWord": 21
+            },
+            {
+              "startWord": 0,
+              "endWord": 7
+            }
+          ]
+        },
+        "kept": [
+          [
+            0,
+            7
+          ]
+        ],
+        "dropped": "parts[0]"
+      },
+      {
+        "id": "long-fragment-at-sentence-end",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 14,
+              "endWord": 22
+            },
+            {
+              "startWord": 0,
+              "endWord": 7
+            }
+          ]
+        },
+        "kept": [
+          [
+            0,
+            7
+          ]
+        ],
+        "dropped": "parts[0]"
+      },
+      {
+        "id": "short-after-cut",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 7
+            },
+            {
+              "startWord": 13,
+              "endWord": 22
+            }
+          ],
+          "cuts": [
+            {
+              "startWord": 2,
+              "endWord": 3,
+              "reason": "Trim the aside."
+            }
+          ]
+        },
+        "kept": [
+          [
+            13,
+            22
+          ]
+        ],
+        "dropped": "parts[0]"
+      },
+      {
+        "id": "short-after-speed",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 7
+            },
+            {
+              "startWord": 13,
+              "endWord": 22
+            }
+          ],
+          "speed": 1.25
+        },
+        "kept": [
+          [
+            13,
+            22
+          ]
+        ],
+        "dropped": "parts[0]"
+      },
+      {
+        "id": "complete-stretch-at-eight-seconds",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 0,
+              "endWord": 7
+            }
+          ]
+        },
+        "kept": [
+          [
+            0,
+            7
+          ]
+        ],
+        "dropped": null
+      },
+      {
+        "id": "complete-story",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 13,
+              "endWord": 22
+            },
+            {
+              "startWord": 0,
+              "endWord": 7
+            }
+          ]
+        },
+        "kept": [
+          [
+            13,
+            22
+          ],
+          [
+            0,
+            7
+          ]
+        ],
+        "dropped": null
+      },
+      {
+        "id": "no-complete-part",
+        "reply": {
+          "parts": [
+            {
+              "startWord": 8,
+              "endWord": 12
+            }
+          ]
+        },
+        "kept": [],
+        "dropped": null
+      }
+    ]
+  },
   "withRecordings": {
     "project": {
       "format": "voxclip-project",
@@ -393,7 +712,7 @@
           "absolutePath": "/synthetic/take-1.mov",
           "relativePath": "take-1.mov",
           "sizeBytes": 9437184,
-          "durationSeconds": 8.5,
+          "durationSeconds": 19,
           "contentKey": "1111111111111111111111111111111111111111111111111111111111111111",
           "video": {
             "width": 1920,
@@ -411,7 +730,7 @@
             "absolutePath": "/synthetic/take-2.mov",
             "relativePath": "take-2.mov",
             "sizeBytes": 9437184,
-            "durationSeconds": 13.0,
+            "durationSeconds": 28,
             "contentKey": "2222222222222222222222222222222222222222222222222222222222222222",
             "video": {
               "width": 1920,
@@ -428,7 +747,7 @@
             "absolutePath": "/synthetic/take-3.mov",
             "relativePath": "take-3.mov",
             "sizeBytes": 9437184,
-            "durationSeconds": 8.5,
+            "durationSeconds": 19,
             "contentKey": "3333333333333333333333333333333333333333333333333333333333333333",
             "video": {
               "width": 1920,
@@ -462,7 +781,7 @@
         "spokenSources": [
           {
             "sourceKey": "2222222222222222222222222222222222222222222222222222222222222222",
-            "offsetSeconds": 10,
+            "offsetSeconds": 20,
             "wordIdPrefix": "r2.",
             "gainDb": -1.8,
             "transcript": {
@@ -472,10 +791,10 @@
                   "id": "w0",
                   "text": "The",
                   "kind": "word",
-                  "start": 0.0,
-                  "end": 0.5,
-                  "rawStart": 0.0,
-                  "rawEnd": 0.5,
+                  "start": 0,
+                  "end": 1,
+                  "rawStart": 0,
+                  "rawEnd": 1,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -484,10 +803,10 @@
                   "id": "w1",
                   "text": "lighthouse",
                   "kind": "word",
-                  "start": 0.5,
-                  "end": 1.0,
-                  "rawStart": 0.5,
-                  "rawEnd": 1.0,
+                  "start": 1,
+                  "end": 2,
+                  "rawStart": 1,
+                  "rawEnd": 2,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -496,10 +815,10 @@
                   "id": "w2",
                   "text": "keeps",
                   "kind": "word",
-                  "start": 1.0,
-                  "end": 1.5,
-                  "rawStart": 1.0,
-                  "rawEnd": 1.5,
+                  "start": 2,
+                  "end": 3,
+                  "rawStart": 2,
+                  "rawEnd": 3,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -508,10 +827,10 @@
                   "id": "w3",
                   "text": "ships",
                   "kind": "word",
-                  "start": 1.5,
-                  "end": 2.0,
-                  "rawStart": 1.5,
-                  "rawEnd": 2.0,
+                  "start": 3,
+                  "end": 4,
+                  "rawStart": 3,
+                  "rawEnd": 4,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -520,10 +839,10 @@
                   "id": "w4",
                   "text": "away",
                   "kind": "word",
-                  "start": 2.0,
-                  "end": 2.5,
-                  "rawStart": 2.0,
-                  "rawEnd": 2.5,
+                  "start": 4,
+                  "end": 5,
+                  "rawStart": 4,
+                  "rawEnd": 5,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -532,10 +851,10 @@
                   "id": "w5",
                   "text": "from",
                   "kind": "word",
-                  "start": 2.5,
-                  "end": 3.0,
-                  "rawStart": 2.5,
-                  "rawEnd": 3.0,
+                  "start": 5,
+                  "end": 6,
+                  "rawStart": 5,
+                  "rawEnd": 6,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -544,10 +863,10 @@
                   "id": "w6",
                   "text": "the",
                   "kind": "word",
-                  "start": 3.0,
-                  "end": 3.5,
-                  "rawStart": 3.0,
-                  "rawEnd": 3.5,
+                  "start": 6,
+                  "end": 7,
+                  "rawStart": 6,
+                  "rawEnd": 7,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -556,226 +875,250 @@
                   "id": "w7",
                   "text": "rocks.",
                   "kind": "word",
-                  "start": 3.5,
-                  "end": 4.0,
-                  "rawStart": 3.5,
-                  "rawEnd": 4.0,
+                  "start": 7,
+                  "end": 8,
+                  "rawStart": 7,
+                  "rawEnd": 8,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w8",
-                  "text": "We",
+                  "text": "It",
                   "kind": "word",
-                  "start": 4.0,
-                  "end": 4.5,
-                  "rawStart": 4.0,
-                  "rawEnd": 4.5,
+                  "start": 8,
+                  "end": 9,
+                  "rawStart": 8,
+                  "rawEnd": 9,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w9",
-                  "text": "replaced",
+                  "text": "worked.",
                   "kind": "word",
-                  "start": 4.5,
-                  "end": 5.0,
-                  "rawStart": 4.5,
-                  "rawEnd": 5.0,
+                  "start": 9,
+                  "end": 10,
+                  "rawStart": 9,
+                  "rawEnd": 10,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w10",
-                  "text": "the",
+                  "text": "We",
                   "kind": "word",
-                  "start": 5.0,
-                  "end": 5.5,
-                  "rawStart": 5.0,
-                  "rawEnd": 5.5,
+                  "start": 10,
+                  "end": 11,
+                  "rawStart": 10,
+                  "rawEnd": 11,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w11",
-                  "text": "old",
+                  "text": "replaced",
                   "kind": "word",
-                  "start": 5.5,
-                  "end": 6.0,
-                  "rawStart": 5.5,
-                  "rawEnd": 6.0,
+                  "start": 11,
+                  "end": 12,
+                  "rawStart": 11,
+                  "rawEnd": 12,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w12",
-                  "text": "lamp",
+                  "text": "the",
                   "kind": "word",
-                  "start": 6.0,
-                  "end": 6.5,
-                  "rawStart": 6.0,
-                  "rawEnd": 6.5,
+                  "start": 12,
+                  "end": 13,
+                  "rawStart": 12,
+                  "rawEnd": 13,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w13",
-                  "text": "during",
+                  "text": "old",
                   "kind": "word",
-                  "start": 6.5,
-                  "end": 7.0,
-                  "rawStart": 6.5,
-                  "rawEnd": 7.0,
+                  "start": 13,
+                  "end": 14,
+                  "rawStart": 13,
+                  "rawEnd": 14,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w14",
-                  "text": "the",
+                  "text": "lamp",
                   "kind": "word",
-                  "start": 7.0,
-                  "end": 7.5,
-                  "rawStart": 7.0,
-                  "rawEnd": 7.5,
+                  "start": 14,
+                  "end": 15,
+                  "rawStart": 14,
+                  "rawEnd": 15,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w15",
-                  "text": "winter",
+                  "text": "during",
                   "kind": "word",
-                  "start": 7.5,
-                  "end": 8.0,
-                  "rawStart": 7.5,
-                  "rawEnd": 8.0,
+                  "start": 15,
+                  "end": 16,
+                  "rawStart": 15,
+                  "rawEnd": 16,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w16",
-                  "text": "storms.",
+                  "text": "the",
                   "kind": "word",
-                  "start": 8.0,
-                  "end": 8.5,
-                  "rawStart": 8.0,
-                  "rawEnd": 8.5,
+                  "start": 16,
+                  "end": 17,
+                  "rawStart": 16,
+                  "rawEnd": 17,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w17",
-                  "text": "The",
+                  "text": "winter",
                   "kind": "word",
-                  "start": 8.5,
-                  "end": 9.0,
-                  "rawStart": 8.5,
-                  "rawEnd": 9.0,
+                  "start": 17,
+                  "end": 18,
+                  "rawStart": 17,
+                  "rawEnd": 18,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w18",
-                  "text": "smallest",
+                  "text": "storms.",
                   "kind": "word",
-                  "start": 9.0,
-                  "end": 9.5,
-                  "rawStart": 9.0,
-                  "rawEnd": 9.5,
+                  "start": 18,
+                  "end": 19,
+                  "rawStart": 18,
+                  "rawEnd": 19,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w19",
-                  "text": "bulb",
+                  "text": "The",
                   "kind": "word",
-                  "start": 9.5,
-                  "end": 10.0,
-                  "rawStart": 9.5,
-                  "rawEnd": 10.0,
+                  "start": 19,
+                  "end": 20,
+                  "rawStart": 19,
+                  "rawEnd": 20,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w20",
-                  "text": "saved",
+                  "text": "smallest",
                   "kind": "word",
-                  "start": 10.0,
-                  "end": 10.5,
-                  "rawStart": 10.0,
-                  "rawEnd": 10.5,
+                  "start": 20,
+                  "end": 21,
+                  "rawStart": 20,
+                  "rawEnd": 21,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w21",
-                  "text": "the",
+                  "text": "bulb",
                   "kind": "word",
-                  "start": 10.5,
-                  "end": 11.0,
-                  "rawStart": 10.5,
-                  "rawEnd": 11.0,
+                  "start": 21,
+                  "end": 22,
+                  "rawStart": 21,
+                  "rawEnd": 22,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w22",
-                  "text": "largest",
+                  "text": "saved",
                   "kind": "word",
-                  "start": 11.0,
-                  "end": 11.5,
-                  "rawStart": 11.0,
-                  "rawEnd": 11.5,
+                  "start": 22,
+                  "end": 23,
+                  "rawStart": 22,
+                  "rawEnd": 23,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w23",
-                  "text": "ship",
+                  "text": "the",
                   "kind": "word",
-                  "start": 11.5,
-                  "end": 12.0,
-                  "rawStart": 11.5,
-                  "rawEnd": 12.0,
+                  "start": 23,
+                  "end": 24,
+                  "rawStart": 23,
+                  "rawEnd": 24,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w24",
-                  "text": "that",
+                  "text": "largest",
                   "kind": "word",
-                  "start": 12.0,
-                  "end": 12.5,
-                  "rawStart": 12.0,
-                  "rawEnd": 12.5,
+                  "start": 24,
+                  "end": 25,
+                  "rawStart": 24,
+                  "rawEnd": 25,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w25",
+                  "text": "ship",
+                  "kind": "word",
+                  "start": 25,
+                  "end": 26,
+                  "rawStart": 25,
+                  "rawEnd": 26,
+                  "conf": null,
+                  "speaker": null,
+                  "timing": "native"
+                },
+                {
+                  "id": "w26",
+                  "text": "that",
+                  "kind": "word",
+                  "start": 26,
+                  "end": 27,
+                  "rawStart": 26,
+                  "rawEnd": 27,
+                  "conf": null,
+                  "speaker": null,
+                  "timing": "native"
+                },
+                {
+                  "id": "w27",
                   "text": "night.",
                   "kind": "word",
-                  "start": 12.5,
-                  "end": 13.0,
-                  "rawStart": 12.5,
-                  "rawEnd": 13.0,
+                  "start": 27,
+                  "end": 28,
+                  "rawStart": 27,
+                  "rawEnd": 28,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -783,7 +1126,7 @@
               ],
               "language": "en",
               "languageProbability": 0.99,
-              "durationSeconds": 13.0,
+              "durationSeconds": 28,
               "engine": {
                 "id": "elevenlabs",
                 "modelId": "scribe_v2",
@@ -801,7 +1144,7 @@
           },
           {
             "sourceKey": "3333333333333333333333333333333333333333333333333333333333333333",
-            "offsetSeconds": 24,
+            "offsetSeconds": 49,
             "wordIdPrefix": "r3.",
             "gainDb": -1.8,
             "transcript": {
@@ -811,10 +1154,10 @@
                   "id": "w0",
                   "text": "The",
                   "kind": "word",
-                  "start": 0.0,
-                  "end": 0.5,
-                  "rawStart": 0.0,
-                  "rawEnd": 0.5,
+                  "start": 0,
+                  "end": 1,
+                  "rawStart": 0,
+                  "rawEnd": 1,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -823,10 +1166,10 @@
                   "id": "w1",
                   "text": "lighthouse",
                   "kind": "word",
-                  "start": 0.5,
-                  "end": 1.0,
-                  "rawStart": 0.5,
-                  "rawEnd": 1.0,
+                  "start": 1,
+                  "end": 2,
+                  "rawStart": 1,
+                  "rawEnd": 2,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -835,10 +1178,10 @@
                   "id": "w2",
                   "text": "keeps",
                   "kind": "word",
-                  "start": 1.0,
-                  "end": 1.5,
-                  "rawStart": 1.0,
-                  "rawEnd": 1.5,
+                  "start": 2,
+                  "end": 3,
+                  "rawStart": 2,
+                  "rawEnd": 3,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -847,10 +1190,10 @@
                   "id": "w3",
                   "text": "ships",
                   "kind": "word",
-                  "start": 1.5,
-                  "end": 2.0,
-                  "rawStart": 1.5,
-                  "rawEnd": 2.0,
+                  "start": 3,
+                  "end": 4,
+                  "rawStart": 3,
+                  "rawEnd": 4,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -859,10 +1202,10 @@
                   "id": "w4",
                   "text": "away",
                   "kind": "word",
-                  "start": 2.0,
-                  "end": 2.5,
-                  "rawStart": 2.0,
-                  "rawEnd": 2.5,
+                  "start": 4,
+                  "end": 5,
+                  "rawStart": 4,
+                  "rawEnd": 5,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -871,10 +1214,10 @@
                   "id": "w5",
                   "text": "from",
                   "kind": "word",
-                  "start": 2.5,
-                  "end": 3.0,
-                  "rawStart": 2.5,
-                  "rawEnd": 3.0,
+                  "start": 5,
+                  "end": 6,
+                  "rawStart": 5,
+                  "rawEnd": 6,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -883,10 +1226,10 @@
                   "id": "w6",
                   "text": "the",
                   "kind": "word",
-                  "start": 3.0,
-                  "end": 3.5,
-                  "rawStart": 3.0,
-                  "rawEnd": 3.5,
+                  "start": 6,
+                  "end": 7,
+                  "rawStart": 6,
+                  "rawEnd": 7,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -895,118 +1238,142 @@
                   "id": "w7",
                   "text": "rocks.",
                   "kind": "word",
-                  "start": 3.5,
-                  "end": 4.0,
-                  "rawStart": 3.5,
-                  "rawEnd": 4.0,
+                  "start": 7,
+                  "end": 8,
+                  "rawStart": 7,
+                  "rawEnd": 8,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w8",
-                  "text": "We",
+                  "text": "It",
                   "kind": "word",
-                  "start": 4.0,
-                  "end": 4.5,
-                  "rawStart": 4.0,
-                  "rawEnd": 4.5,
+                  "start": 8,
+                  "end": 9,
+                  "rawStart": 8,
+                  "rawEnd": 9,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w9",
-                  "text": "replaced",
+                  "text": "worked.",
                   "kind": "word",
-                  "start": 4.5,
-                  "end": 5.0,
-                  "rawStart": 4.5,
-                  "rawEnd": 5.0,
+                  "start": 9,
+                  "end": 10,
+                  "rawStart": 9,
+                  "rawEnd": 10,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w10",
-                  "text": "the",
+                  "text": "We",
                   "kind": "word",
-                  "start": 5.0,
-                  "end": 5.5,
-                  "rawStart": 5.0,
-                  "rawEnd": 5.5,
+                  "start": 10,
+                  "end": 11,
+                  "rawStart": 10,
+                  "rawEnd": 11,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w11",
-                  "text": "old",
+                  "text": "replaced",
                   "kind": "word",
-                  "start": 5.5,
-                  "end": 6.0,
-                  "rawStart": 5.5,
-                  "rawEnd": 6.0,
+                  "start": 11,
+                  "end": 12,
+                  "rawStart": 11,
+                  "rawEnd": 12,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w12",
-                  "text": "lamp",
+                  "text": "the",
                   "kind": "word",
-                  "start": 6.0,
-                  "end": 6.5,
-                  "rawStart": 6.0,
-                  "rawEnd": 6.5,
+                  "start": 12,
+                  "end": 13,
+                  "rawStart": 12,
+                  "rawEnd": 13,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w13",
-                  "text": "during",
+                  "text": "old",
                   "kind": "word",
-                  "start": 6.5,
-                  "end": 7.0,
-                  "rawStart": 6.5,
-                  "rawEnd": 7.0,
+                  "start": 13,
+                  "end": 14,
+                  "rawStart": 13,
+                  "rawEnd": 14,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w14",
-                  "text": "the",
+                  "text": "lamp",
                   "kind": "word",
-                  "start": 7.0,
-                  "end": 7.5,
-                  "rawStart": 7.0,
-                  "rawEnd": 7.5,
+                  "start": 14,
+                  "end": 15,
+                  "rawStart": 14,
+                  "rawEnd": 15,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w15",
-                  "text": "winter",
+                  "text": "during",
                   "kind": "word",
-                  "start": 7.5,
-                  "end": 8.0,
-                  "rawStart": 7.5,
-                  "rawEnd": 8.0,
+                  "start": 15,
+                  "end": 16,
+                  "rawStart": 15,
+                  "rawEnd": 16,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
                 },
                 {
                   "id": "w16",
+                  "text": "the",
+                  "kind": "word",
+                  "start": 16,
+                  "end": 17,
+                  "rawStart": 16,
+                  "rawEnd": 17,
+                  "conf": null,
+                  "speaker": null,
+                  "timing": "native"
+                },
+                {
+                  "id": "w17",
+                  "text": "winter",
+                  "kind": "word",
+                  "start": 17,
+                  "end": 18,
+                  "rawStart": 17,
+                  "rawEnd": 18,
+                  "conf": null,
+                  "speaker": null,
+                  "timing": "native"
+                },
+                {
+                  "id": "w18",
                   "text": "storms.",
                   "kind": "word",
-                  "start": 8.0,
-                  "end": 8.5,
-                  "rawStart": 8.0,
-                  "rawEnd": 8.5,
+                  "start": 18,
+                  "end": 19,
+                  "rawStart": 18,
+                  "rawEnd": 19,
                   "conf": null,
                   "speaker": null,
                   "timing": "native"
@@ -1014,7 +1381,7 @@
               ],
               "language": "en",
               "languageProbability": 0.99,
-              "durationSeconds": 8.5,
+              "durationSeconds": 19,
               "engine": {
                 "id": "elevenlabs",
                 "modelId": "scribe_v2",
@@ -1039,10 +1406,10 @@
             "id": "w0",
             "text": "The",
             "kind": "word",
-            "start": 0.0,
-            "end": 0.5,
-            "rawStart": 0.0,
-            "rawEnd": 0.5,
+            "start": 0,
+            "end": 1,
+            "rawStart": 0,
+            "rawEnd": 1,
             "conf": null,
             "speaker": null,
             "timing": "native"
@@ -1051,10 +1418,10 @@
             "id": "w1",
             "text": "lighthouse",
             "kind": "word",
-            "start": 0.5,
-            "end": 1.0,
-            "rawStart": 0.5,
-            "rawEnd": 1.0,
+            "start": 1,
+            "end": 2,
+            "rawStart": 1,
+            "rawEnd": 2,
             "conf": null,
             "speaker": null,
             "timing": "native"
@@ -1063,10 +1430,10 @@
             "id": "w2",
             "text": "keeps",
             "kind": "word",
-            "start": 1.0,
-            "end": 1.5,
-            "rawStart": 1.0,
-            "rawEnd": 1.5,
+            "start": 2,
+            "end": 3,
+            "rawStart": 2,
+            "rawEnd": 3,
             "conf": null,
             "speaker": null,
             "timing": "native"
@@ -1075,10 +1442,10 @@
             "id": "w3",
             "text": "ships",
             "kind": "word",
-            "start": 1.5,
-            "end": 2.0,
-            "rawStart": 1.5,
-            "rawEnd": 2.0,
+            "start": 3,
+            "end": 4,
+            "rawStart": 3,
+            "rawEnd": 4,
             "conf": null,
             "speaker": null,
             "timing": "native"
@@ -1087,10 +1454,10 @@
             "id": "w4",
             "text": "away",
             "kind": "word",
-            "start": 2.0,
-            "end": 2.5,
-            "rawStart": 2.0,
-            "rawEnd": 2.5,
+            "start": 4,
+            "end": 5,
+            "rawStart": 4,
+            "rawEnd": 5,
             "conf": null,
             "speaker": null,
             "timing": "native"
@@ -1099,10 +1466,10 @@
             "id": "w5",
             "text": "from",
             "kind": "word",
-            "start": 2.5,
-            "end": 3.0,
-            "rawStart": 2.5,
-            "rawEnd": 3.0,
+            "start": 5,
+            "end": 6,
+            "rawStart": 5,
+            "rawEnd": 6,
             "conf": null,
             "speaker": null,
             "timing": "native"
@@ -1111,10 +1478,10 @@
             "id": "w6",
             "text": "the",
             "kind": "word",
-            "start": 3.0,
-            "end": 3.5,
-            "rawStart": 3.0,
-            "rawEnd": 3.5,
+            "start": 6,
+            "end": 7,
+            "rawStart": 6,
+            "rawEnd": 7,
             "conf": null,
             "speaker": null,
             "timing": "native"
@@ -1123,118 +1490,142 @@
             "id": "w7",
             "text": "rocks.",
             "kind": "word",
-            "start": 3.5,
-            "end": 4.0,
-            "rawStart": 3.5,
-            "rawEnd": 4.0,
+            "start": 7,
+            "end": 8,
+            "rawStart": 7,
+            "rawEnd": 8,
             "conf": null,
             "speaker": null,
             "timing": "native"
           },
           {
             "id": "w8",
-            "text": "We",
+            "text": "It",
             "kind": "word",
-            "start": 4.0,
-            "end": 4.5,
-            "rawStart": 4.0,
-            "rawEnd": 4.5,
+            "start": 8,
+            "end": 9,
+            "rawStart": 8,
+            "rawEnd": 9,
             "conf": null,
             "speaker": null,
             "timing": "native"
           },
           {
             "id": "w9",
-            "text": "replaced",
+            "text": "worked.",
             "kind": "word",
-            "start": 4.5,
-            "end": 5.0,
-            "rawStart": 4.5,
-            "rawEnd": 5.0,
+            "start": 9,
+            "end": 10,
+            "rawStart": 9,
+            "rawEnd": 10,
             "conf": null,
             "speaker": null,
             "timing": "native"
           },
           {
             "id": "w10",
-            "text": "the",
+            "text": "We",
             "kind": "word",
-            "start": 5.0,
-            "end": 5.5,
-            "rawStart": 5.0,
-            "rawEnd": 5.5,
+            "start": 10,
+            "end": 11,
+            "rawStart": 10,
+            "rawEnd": 11,
             "conf": null,
             "speaker": null,
             "timing": "native"
           },
           {
             "id": "w11",
-            "text": "old",
+            "text": "replaced",
             "kind": "word",
-            "start": 5.5,
-            "end": 6.0,
-            "rawStart": 5.5,
-            "rawEnd": 6.0,
+            "start": 11,
+            "end": 12,
+            "rawStart": 11,
+            "rawEnd": 12,
             "conf": null,
             "speaker": null,
             "timing": "native"
           },
           {
             "id": "w12",
-            "text": "lamp",
+            "text": "the",
             "kind": "word",
-            "start": 6.0,
-            "end": 6.5,
-            "rawStart": 6.0,
-            "rawEnd": 6.5,
+            "start": 12,
+            "end": 13,
+            "rawStart": 12,
+            "rawEnd": 13,
             "conf": null,
             "speaker": null,
             "timing": "native"
           },
           {
             "id": "w13",
-            "text": "during",
+            "text": "old",
             "kind": "word",
-            "start": 6.5,
-            "end": 7.0,
-            "rawStart": 6.5,
-            "rawEnd": 7.0,
+            "start": 13,
+            "end": 14,
+            "rawStart": 13,
+            "rawEnd": 14,
             "conf": null,
             "speaker": null,
             "timing": "native"
           },
           {
             "id": "w14",
-            "text": "the",
+            "text": "lamp",
             "kind": "word",
-            "start": 7.0,
-            "end": 7.5,
-            "rawStart": 7.0,
-            "rawEnd": 7.5,
+            "start": 14,
+            "end": 15,
+            "rawStart": 14,
+            "rawEnd": 15,
             "conf": null,
             "speaker": null,
             "timing": "native"
           },
           {
             "id": "w15",
-            "text": "winter",
+            "text": "during",
             "kind": "word",
-            "start": 7.5,
-            "end": 8.0,
-            "rawStart": 7.5,
-            "rawEnd": 8.0,
+            "start": 15,
+            "end": 16,
+            "rawStart": 15,
+            "rawEnd": 16,
             "conf": null,
             "speaker": null,
             "timing": "native"
           },
           {
             "id": "w16",
+            "text": "the",
+            "kind": "word",
+            "start": 16,
+            "end": 17,
+            "rawStart": 16,
+            "rawEnd": 17,
+            "conf": null,
+            "speaker": null,
+            "timing": "native"
+          },
+          {
+            "id": "w17",
+            "text": "winter",
+            "kind": "word",
+            "start": 17,
+            "end": 18,
+            "rawStart": 17,
+            "rawEnd": 18,
+            "conf": null,
+            "speaker": null,
+            "timing": "native"
+          },
+          {
+            "id": "w18",
             "text": "storms.",
             "kind": "word",
-            "start": 8.0,
-            "end": 8.5,
-            "rawStart": 8.0,
-            "rawEnd": 8.5,
+            "start": 18,
+            "end": 19,
+            "rawStart": 18,
+            "rawEnd": 19,
             "conf": null,
             "speaker": null,
             "timing": "native"
@@ -1242,7 +1633,7 @@
         ],
         "language": "en",
         "languageProbability": 0.99,
-        "durationSeconds": 8.5,
+        "durationSeconds": 19,
         "engine": {
           "id": "elevenlabs",
           "modelId": "scribe_v2",
@@ -1312,22 +1703,22 @@
           "scoreReason": "",
           "parts": [
             {
-              "startWord": 17,
-              "endWord": 24,
+              "startWord": 19,
+              "endWord": 28,
               "takeReason": "“The lighthouse”"
             },
             {
               "startWord": 0,
-              "endWord": 7
+              "endWord": 9
             },
             {
-              "startWord": 8,
-              "endWord": 16,
+              "startWord": 10,
+              "endWord": 18,
               "takeReason": "“A whale knocked it over”"
             },
             {
-              "startWord": 34,
-              "endWord": 42,
+              "startWord": 38,
+              "endWord": 46,
               "takeReason": "Only take with “the largest ship”"
             }
           ]
@@ -1336,16 +1727,16 @@
     },
     "momentParts": [
       [
-        17,
-        24
+        19,
+        28
       ],
       [
-        8,
-        16
+        10,
+        18
       ],
       [
-        34,
-        42
+        38,
+        46
       ]
     ],
     "momentReasons": [
@@ -1368,7 +1759,7 @@
           "parts": [
             {
               "startWord": 0,
-              "endWord": 24
+              "endWord": 28
             }
           ]
         }
@@ -1377,31 +1768,31 @@
     "planReply": {
       "parts": [
         {
-          "startWord": 18,
-          "endWord": 24
+          "startWord": 20,
+          "endWord": 28
         },
         {
-          "startWord": 8,
-          "endWord": 16
+          "startWord": 10,
+          "endWord": 18
         },
         {
-          "startWord": 34,
-          "endWord": 42
+          "startWord": 38,
+          "endWord": 46
         }
       ]
     },
     "planParts": [
       [
-        18,
-        24
+        20,
+        28
       ],
       [
-        8,
-        16
+        10,
+        18
       ],
       [
-        34,
-        42
+        38,
+        46
       ]
     ],
     "planReasons": [
@@ -1604,6 +1995,7 @@
           "endWord": 31
         }
       ],
+      "wordSeconds": 1.5,
       "reply": {
         "parts": [
           {
@@ -1685,7 +2077,7 @@
             31
           ]
         ],
-        "seconds": 12,
+        "seconds": 36,
         "effects": [
           "bRoll",
           "screenshot",
@@ -1709,6 +2101,7 @@
           "endWord": 31
         }
       ],
+      "wordSeconds": 1.5,
       "reply": {
         "parts": [
           {
@@ -1733,7 +2126,7 @@
             31
           ]
         ],
-        "seconds": 6,
+        "seconds": 18,
         "effects": []
       }
     },
@@ -1749,6 +2142,7 @@
           "endWord": 7
         }
       ],
+      "wordSeconds": 1.5,
       "reply": {
         "parts": [
           {
@@ -1795,7 +2189,7 @@
             7
           ]
         ],
-        "seconds": 7,
+        "seconds": 21,
         "effects": [],
         "cuts": [
           [

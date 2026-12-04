@@ -9,8 +9,20 @@ public enum ClipAutopilotValidator {
 
     /// One clip reply. A span that cannot be read falls back to the whole scope; nil only when the scope has no word.
     public static func plan(_ value: JSONValue, context base: ClipAutopilotContext) -> ClipAutopilotPlan? {
+        checkedPlan(value, context: base).plan
+    }
+
+    static func checkedPlan(_ value: JSONValue, context base: ClipAutopilotContext) -> (plan: ClipAutopilotPlan?, failure: String?) {
         var log = Log()
-        guard let parts = parts(value, context: base, isSeries: false, log: &log) else { return nil }
+        guard let parts = parts(value, context: base, isSeries: false, log: &log) else { return (nil, nil) }
+        var failure: String?
+        let plan = plan(value, context: base, parts: parts, partIndices: Array(parts.indices), partLog: &log, failure: &failure)
+        return (plan, failure)
+    }
+
+    private static func plan(_ value: JSONValue, context base: ClipAutopilotContext, parts: [ClosedRange<Int>],
+                             partIndices: [Int], partLog: inout Log, failure: inout String?) -> ClipAutopilotPlan? {
+        var log = partLog
         let span = bounds(parts)
         let chosenKind = base.mayChooseShape ? value[ai: "kind"].aiString.flatMap(ClipProposal.NewClip.Kind.init(rawValue:)) : nil
         let sourceDurations = parts.map { base.words[$0.upperBound].end - base.words[$0.lowerBound].start }
@@ -53,6 +65,28 @@ public enum ClipAutopilotValidator {
         let rate = speed?.rate ?? 1
         let editedDurations = parts.map(editedSeconds)
         let durations = editedDurations.map { $0 / rate }
+        let unchangedOffer = context.keepsOfferedShape && parts == context.offeredParts?.map { $0.startWord...$0.endWord }
+        if value[ai: "parts"] != .null, kind != .showreel, !unchangedOffer {
+            var kept: [ClosedRange<Int>] = []
+            var keptIndices: [Int] = []
+            for (index, part) in parts.enumerated() {
+                if durations[index] < 8 - 1e-6 {
+                    partLog.drop("parts[\(partIndices[index])]", "plays for less than 8 seconds after cuts, pacing, and speed")
+                } else if !containsCompleteSentence(part, words: context.words, cutIDs: cutIDs) {
+                    partLog.drop("parts[\(partIndices[index])]", "does not span a complete sentence")
+                } else {
+                    kept.append(part)
+                    keptIndices.append(partIndices[index])
+                }
+            }
+            guard !kept.isEmpty else {
+                failure = "no part spans a complete sentence and plays for at least 8 seconds"
+                return nil
+            }
+            if kept.count != parts.count {
+                return plan(value, context: base, parts: kept, partIndices: keptIndices, partLog: &partLog, failure: &failure)
+            }
+        }
         let seconds = durations.reduce(0, +)
         var hook = text(value[ai: "hook"], limit: limits.maxHookScalars, field: "hook", log: &log)
         let hookWords = hook.split(whereSeparator: \.isWhitespace)
@@ -420,6 +454,25 @@ public enum ClipAutopilotValidator {
     }
 
     static func overlaps(_ range: ClosedRange<Int>, _ ranges: [ClosedRange<Int>]) -> Bool { ranges.contains { $0.overlaps(range) } }
+
+    private static func containsCompleteSentence(_ part: ClosedRange<Int>, words: [TimedWord], cutIDs: Set<String>) -> Bool {
+        var previous = part.lowerBound - 1
+        while previous >= 0, words[previous].kind != .word { previous -= 1 }
+        func endsSentence(_ word: TimedWord) -> Bool {
+            TranscriptLineBoundary.endsWithPunctuation(word.text, in: TranscriptLineBoundary.punctuation)
+        }
+        var atSentenceStart = previous < 0 || endsSentence(words[previous])
+        var hasPlayedWord = false
+        for index in part where words[index].kind == .word {
+            let word = words[index]
+            hasPlayedWord = hasPlayedWord || !cutIDs.contains(word.id)
+            guard endsSentence(word) else { continue }
+            if atSentenceStart, hasPlayedWord { return true }
+            atSentenceStart = true
+            hasPlayedWord = false
+        }
+        return false
+    }
 
     static func bounds(_ parts: [ClosedRange<Int>]) -> ClosedRange<Int> {
         parts.map(\.lowerBound).min()!...parts.map(\.upperBound).max()!

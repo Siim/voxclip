@@ -15,10 +15,12 @@ private actor StoryDropConnector: LLMConnector {
     private(set) var requests: [LLMRequest] = []
     private var failSelection: Bool
     private let windowClips: [ClosedRange<Int>]
+    private let includeFragment: Bool
 
-    init(failSelection: Bool = false, windowClips: [ClosedRange<Int>] = []) {
+    init(failSelection: Bool = false, windowClips: [ClosedRange<Int>] = [], includeFragment: Bool = false) {
         self.failSelection = failSelection
         self.windowClips = windowClips
+        self.includeFragment = includeFragment
     }
 
     func status() -> ConnectorStatus { .ready }
@@ -41,12 +43,12 @@ private actor StoryDropConnector: LLMConnector {
             throw LLMError.cliFailed("Synthetic selection failure")
         }
         return RawCompletion(text: try Self.output(moments: request.schemaName == "clip_autopilot_moments",
-                                                   stretch: request.cachedBlock?.contains("[100]w100") == true),
+                                                   stretch: request.cachedBlock?.contains("[100]w100") == true, includeFragment: includeFragment),
                              model: model, stop: .complete)
     }
 
-    static func output(moments: Bool, stretch isStretch: Bool) throws -> String {
-        let story = Self.reply(Self.story, title: "Story", kind: "story", score: 9)
+    static func output(moments: Bool, stretch isStretch: Bool, includeFragment: Bool = false) throws -> String {
+        let story = Self.reply(Self.story + (includeFragment ? [90...94] : []), title: "Story", kind: "story", score: 9)
         let stretch = Self.reply(Self.stretch, title: "Stretch", kind: "stretch", score: 8)
         let reply = moments ? ["clips": [story, stretch]] : Self.plan(isStretch ? stretch : story)
         return String(decoding: try JSONSerialization.data(withJSONObject: reply), as: UTF8.self)
@@ -319,8 +321,13 @@ private final class ClaudeCalls: Sendable {
         try await checkStoryFirst(automatic: automatic, rateLimited: false, longTake: true, olderSuggestion: true)
     }
 
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil))
+    func dropsFiveSecondFragmentFromClaudeStory() async throws {
+        try await checkStoryFirst(automatic: true, rateLimited: false, includeFragment: true)
+    }
+
     private func checkStoryFirst(automatic: Bool, rateLimited: Bool, retrySelection: Bool = false, longTake: Bool = false,
-                                 findPreset: ClipPresetID = .best, olderSuggestion: Bool = false) async throws {
+                                 findPreset: ClipPresetID = .best, olderSuggestion: Bool = false, includeFragment: Bool = false) async throws {
         _ = NSApplication.shared
         let app = AppModel(settingsStore: RegressionSettingsStore())
         app.loadCatalogue()
@@ -330,13 +337,15 @@ private final class ClaudeCalls: Sendable {
         var project = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))
         var transcript = try #require(project.transcript)
         let wordCount = longTake ? 8_100 : 140
+        let wordSeconds = longTake ? 0.3 : 1.0
+        let sentenceEnds: Set<Int> = [9, 24, 34, 49, 59, 74, 84, 94, 99, 129]
         transcript.words = (0..<wordCount).map { (index: Int) -> TimedWord in
             // Split up for hosted Xcode 26, which times out type-checking the one-line form.
-            let stop: String = longTake && index % 10 == 9 ? "." : ""
-            let start: Double = Double(index) * 0.3
-            return TimedWord(id: "w\(index)", text: "w\(index)\(stop)", kind: .word, start: start, end: start + 0.28)
+            let stop: String = (longTake ? index % 10 == 9 : sentenceEnds.contains(index)) ? "." : ""
+            let start: Double = Double(index) * wordSeconds
+            return TimedWord(id: "w\(index)", text: "w\(index)\(stop)", kind: .word, start: start, end: start + (longTake ? 0.28 : 1))
         }
-        transcript.durationSeconds = Double(wordCount) * 0.3
+        transcript.durationSeconds = Double(wordCount) * wordSeconds
         project.transcript = transcript
         project.edits = ProjectEdits()
         project.ai.results = []
@@ -348,7 +357,7 @@ private final class ClaudeCalls: Sendable {
                                              title: clip.title, origin: .ai, aiResultId: "old-result", aiClipIndex: 0, selected: false)]
         }
         let windows = longTake ? [0...79, 80...159].map { ClipRequestBuilder.lineRange(of: $0, words: transcript.words) } : []
-        let stub = StoryDropConnector(failSelection: retrySelection, windowClips: windows)
+        let stub = StoryDropConnector(failSelection: retrySelection, windowClips: windows, includeFragment: includeFragment)
         let runner = StoryDropCLIRunner()
         let connector: any LLMConnector = rateLimited
             ? CLIConnector(id: .claudeCode, runner: runner, catalog: try LLMCatalog(shared: shared), log: app.log,
@@ -408,6 +417,9 @@ private final class ClaudeCalls: Sendable {
         #expect(names == selections + Array(repeating: "clip_autopilot_plan", count: rateLimited ? 3 : 2))
         #expect(checked?.plans.count == 2)
         #expect(checked?.plan(atInputIndex: 0)?.parts.map { $0.startWord...$0.endWord } == StoryDropConnector.story)
+        if includeFragment {
+            #expect(checked?.plan(atInputIndex: 0)?.repairs.contains { $0.field == "parts[4]" && $0.action == .dropped } == true)
+        }
         if rateLimited {
             let first = try #require(editor.makeIt.series.first)
             #expect(editor.makeIt.run(for: first)?.lines.contains("Waiting for Claude (rate limited) · retrying in 2 s") == true)

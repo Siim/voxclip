@@ -2,6 +2,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.App.ViewModels;
+using VoxClip.Core.Tests.Tracks.WinAi;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
 using VoxClip.Core.Domain.Shared;
@@ -532,6 +533,38 @@ public sealed class ClaudeModeTests
         Assert.Null(problem);
         var planned = Assert.Single(((ClipAutopilotMode.Clips)Assert.Single(stub.Requests).Mode).Spans);
         Assert.True(planned.Start > 9, "Only this run's new suggestion should be planned.");
+    }
+
+    [Fact]
+    public async Task DropsFiveSecondFragmentFromClaudeStory()
+    {
+        var (editor, _, _) = Video();
+        var text = "Copper lanterns all glowed brightly beside the pond. And past the silver gate they faded.".Split(' ');
+        var words = text.Select((word, index) => new TimedWord($"w{index}", word, WordKind.Word, index, index + 1,
+            null, null, null, null, TimingSource.Native)).ToArray();
+        var transcript = editor.Project.Transcript! with { Words = words, DurationSeconds = words.Length };
+        var moment = JsonNode.Parse("""
+            {"kind":"story","title":"Lanterns","idea":"The lights fade.","score":9,"verdict":"post","not_in_take":"",
+             "captionStyle":"karaoke","captionReason":"","scoreReason":"","parts":[{"startWord":0,"endWord":7},{"startWord":10,"endWord":14}]}
+            """)!;
+        var reply = JsonNode.Parse("""
+            {"title":"Lanterns","score":9,"verdict":"post","scoreReason":"","not_in_take":"","hook":"","corrections":[],"cuts":[],
+             "pauseCuts":[],"rewrites":[],"tone":"none","toneSummary":"","lengthReason":"","captionStyle":"karaoke","captionReason":"",
+             "captionFont":"","captionWeight":0,"captionCase":"asIs","wordsPerCaption":4,"look":"original","lookAmount":100,"lookFix":false,
+             "lookAlternatives":[],"lookReason":"","speed":1,"speedReason":"","zooms":[],"music":[],"musicPick":0,"musicTrackId":"",
+             "postText":"Synthetic post","questions":[],"frames":{"blur":[],"cover":{"id":"","reason":""}}}
+            """)!;
+        reply["parts"] = moment["parts"]!.DeepClone();
+        var connector = new ScriptedConnector(new JsonNode?[] { new JsonObject { ["clips"] = new JsonArray(moment) }, reply });
+        var catalog = LlmCatalog.Load(Root);
+        var service = new ClipAutopilotService(new LlmRunner(new WindowedFindConnector(), catalog, new Redactor()), catalog, Root);
+        var result = await service.PlanAsync(editor.MakeStoryRequest(transcript), connector, "synthetic", ct: TestContext.Current.CancellationToken);
+
+        Assert.True(result.Series.Plans.Count == 1, string.Join("; ", result.Series.Repairs.Select(repair => repair.Detail)));
+        var plan = result.Series.Plans[0];
+        var part = Assert.Single(plan.Parts);
+        Assert.Equal((0, 7), (part.StartWord, part.EndWord));
+        Assert.Contains(plan.Repairs, repair => repair is { Field: "parts[1]", Dropped: true });
     }
 
     private sealed class WindowedFindConnector : ILlmConnector, IKeyProvider

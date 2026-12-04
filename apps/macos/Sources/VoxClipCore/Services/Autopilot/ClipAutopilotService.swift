@@ -122,8 +122,9 @@ public actor ClipAutopilotService {
             progress?(.planning(clip: 0, of: 1))
             let prepared = try await text.showing(frames, clip: 0, resources: resources)
             let reply = try await Self.send(prepared, lane: all[0], model: model, catalog: resources.catalog)
-            guard let plan = ClipAutopilotValidator.plan(reply.object, context: prepared.context) else {
-                throw LLMError.invalidOutput(reason: "The plan has no words of the clip.")
+            let checked = ClipAutopilotValidator.checkedPlan(reply.object, context: prepared.context)
+            guard let plan = checked.plan else {
+                throw LLMError.invalidOutput(reason: checked.failure ?? "The plan has no words of the clip.")
             }
             progress?(.planned(clip: 0, of: 1))
             return Self.result(ClipAutopilotSeries(plans: [plan]), replies: [reply], model: reply.model, resources: resources)
@@ -231,7 +232,7 @@ public actor ClipAutopilotService {
     static func planAll(_ items: [Prepared], lanes: [Lane], model: String, resources: Resources, frames: ClipAutopilotFrameSource?,
                         progress: (@Sendable (ClipAutopilotProgress) -> Void)?) async throws
         -> (plans: [ClipAutopilotPlan?], replies: [LLMResult], failures: [Int: String], dimFaces: Set<Int>) {
-        typealias Finished = (lane: Int, item: Int, outcome: Result<(LLMResult, ClipAutopilotPlan?, Bool), any Error>)
+        typealias Finished = (lane: Int, item: Int, outcome: Result<(LLMResult, ClipAutopilotPlan?, String?, Bool), any Error>)
         var plans = [ClipAutopilotPlan?](repeating: nil, count: items.count)
         var replies: [LLMResult?] = Array(repeating: nil, count: items.count)
         var failures: [Int: String] = [:]
@@ -248,7 +249,8 @@ public actor ClipAutopilotService {
                         let shown = try await prepared.showing(frames, clip: item, resources: resources)
                         let reply = try await sendSeriesPlan(shown, lane: chosen, model: model, catalog: resources.catalog,
                                                              clip: item, total: items.count, progress: progress)
-                        return (lane, item, .success((reply, ClipAutopilotValidator.plan(reply.object, context: shown.context),
+                        let checked = ClipAutopilotValidator.checkedPlan(reply.object, context: shown.context)
+                        return (lane, item, .success((reply, checked.plan, checked.failure,
                                                       ClipAutopilotValidator.dimFace(shown.context))))
                     } catch {
                         return (lane, item, .failure(error))
@@ -258,13 +260,13 @@ public actor ClipAutopilotService {
             for lane in lanes.indices where next < items.count { start(lane) }
             while let finished = try await group.next() {
                 switch finished.outcome {
-                case .success(let (reply, checked, dimFace)):
+                case .success(let (reply, checked, failure, dimFace)):
                     var plan = checked
                     plan?.hasDimFace = dimFace
                     replies[finished.item] = reply
                     plans[finished.item] = plan
                     if dimFace { dimFaces.insert(finished.item) }
-                    if plan == nil { failures[finished.item] = "the plan has no words of the clip" }
+                    if plan == nil { failures[finished.item] = failure ?? "the plan has no words of the clip" }
                     if let plan { progress?(.ready(clip: finished.item, of: items.count, plan)) }
                     progress?(plan == nil ? .failed(clip: finished.item, of: items.count) : .planned(clip: finished.item, of: items.count))
                 case .failure(let error):
@@ -376,6 +378,7 @@ public actor ClipAutopilotService {
             context.offeredParts = moment?.moment.parts ?? input.selectedParts ?? [.init(startWord: rendered.scope.lowerBound, endWord: rendered.scope.upperBound)]
             context.kind = moment?.moment.kind ?? input.selectedKind
             context.mayChooseShape = input.creativeShapes || input.revision != nil
+            context.keepsOfferedShape = moment?.moment.orderedParts == nil
             context.missingFromTake = moment?.moment.missingFromTake
             context.musicTrackIDs = Set(tracks.keys)
         }

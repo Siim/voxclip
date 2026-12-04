@@ -121,10 +121,22 @@ public static partial class ClipAutopilotValidator
     private static string D(double value) => value.ToString("R", CultureInfo.InvariantCulture);
 
     /// <summary>One clip reply. A span that cannot be read falls back to the whole scope; null only when the scope has no word.</summary>
-    public static ClipAutopilotPlan? Plan(JsonNode? value, ClipAutopilotContext context)
+    public static ClipAutopilotPlan? Plan(JsonNode? value, ClipAutopilotContext context) => Plan(value, context, out _);
+
+    internal static ClipAutopilotPlan? Plan(JsonNode? value, ClipAutopilotContext context, out string? failure)
     {
         var log = new Log();
+        failure = null;
         if (Parts(value, context, false, log) is not { } parts) return null;
+        return Plan(value, context, parts, Enumerable.Range(0, parts.Count).ToArray(), log, out failure);
+    }
+
+    private static ClipAutopilotPlan? Plan(JsonNode? value, ClipAutopilotContext context, IReadOnlyList<WordSpan> parts,
+        IReadOnlyList<int> partIndices, Log partLog, out string? failure)
+    {
+        failure = null;
+        var log = new Log();
+        log.Repairs.AddRange(partLog.Repairs);
         var span = Bounds(parts);
         var kind = context.Kind ?? (parts.Count > 1 ? "story" : "stretch");
         var checkedValue = SeamChecked(value, parts, log);
@@ -162,6 +174,32 @@ public static partial class ClipAutopilotValidator
         var rate = speed?.Rate ?? 1;
         var editedDurations = parts.Select(EditedSeconds).ToArray();
         var durations = editedDurations.Select(duration => duration / rate).ToArray();
+        var unchangedOffer = context.KeepsOfferedShape && context.OfferedParts is { } offered &&
+            parts.SequenceEqual(offered.Select(part => new WordSpan(part.StartWord, part.EndWord)));
+        if (AiJson.Get(value, "parts") is not null && kind != "showreel" && !unchangedOffer)
+        {
+            var kept = new List<WordSpan>(parts.Count);
+            var keptIndices = new List<int>(parts.Count);
+            for (var index = 0; index < parts.Count; index++)
+            {
+                var part = parts[index];
+                if (durations[index] < 8 - 1e-6)
+                    partLog.Drop($"parts[{N(partIndices[index])}]", "plays for less than 8 seconds after cuts, pacing, and speed");
+                else if (!ContainsCompleteSentence(part, corrected.Words, cutIds))
+                    partLog.Drop($"parts[{N(partIndices[index])}]", "does not span a complete sentence");
+                else
+                {
+                    kept.Add(part);
+                    keptIndices.Add(partIndices[index]);
+                }
+            }
+            if (kept.Count == 0)
+            {
+                failure = "no part spans a complete sentence and plays for at least 8 seconds";
+                return null;
+            }
+            if (kept.Count != parts.Count) return Plan(value, context, kept, keptIndices, partLog, out failure);
+        }
         var seconds = durations.Sum();
         var hook = Text(AiJson.Get(value, "hook"), limits.MaxHookScalars, "hook", log);
         var hookWords = Regex.Matches(hook, @"\S+");
@@ -440,6 +478,25 @@ public static partial class ClipAutopilotValidator
     private static IReadOnlyList<ClipProposal.Part> CanonicalParts(IReadOnlyList<WordSpan> parts, ClipAutopilotContext context,
         IReadOnlySet<string> cuts, Func<WordSpan, string?> reason) => parts.Select(item => new ClipProposal.Part(item.Start, item.End,
             ClipValidation.CheckTakeReason(reason(item), new(item.Start, item.End), context.Words, cuts, context.Corrections))).ToArray();
+
+    private static bool ContainsCompleteSentence(WordSpan part, IReadOnlyList<TimedWord> words, IReadOnlySet<string> cutIds)
+    {
+        var previous = part.Start - 1;
+        while (previous >= 0 && words[previous].Kind != WordKind.Word) previous--;
+        var atSentenceStart = previous < 0 || ClipText.EndsWithPunctuation(words[previous].Text, ClipText.SentencePunctuation);
+        var hasPlayedWord = false;
+        foreach (var index in part.Indices)
+        {
+            var word = words[index];
+            if (word.Kind != WordKind.Word) continue;
+            hasPlayedWord |= !cutIds.Contains(word.Id);
+            if (!ClipText.EndsWithPunctuation(word.Text, ClipText.SentencePunctuation)) continue;
+            if (atSentenceStart && hasPlayedWord) return true;
+            atSentenceStart = true;
+            hasPlayedWord = false;
+        }
+        return false;
+    }
 
     private static WordSpan Bounds(IReadOnlyList<WordSpan> parts) => new(parts.Min(item => item.Start), parts.Max(item => item.End));
 

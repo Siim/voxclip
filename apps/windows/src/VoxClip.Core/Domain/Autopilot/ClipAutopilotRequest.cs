@@ -95,6 +95,7 @@ public sealed record ClipAutopilotContext(IReadOnlyList<TimedWord> Words, IReadO
     public RecordingProposalContext? Recordings { get; init; }
     /// <summary>The clip shape that these parts form.</summary>
     public string? Kind { get; init; }
+    internal bool KeepsOfferedShape { get; init; }
     /// <summary>The saved music track IDs offered to this request.</summary>
     public IReadOnlySet<string> MusicTrackIds { get; init; } = new HashSet<string>();
     /// <summary>Companion recordings offered to the planner.</summary>

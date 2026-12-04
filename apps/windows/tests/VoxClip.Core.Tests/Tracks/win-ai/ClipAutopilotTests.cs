@@ -145,6 +145,22 @@ public sealed class ClipAutopilotTests
     // MARK: Prompt file
 
     [Fact]
+    public void ReplaysMinimumPartSize()
+    {
+        var fixture = Fixture("plan-parts-cases.json")["shapeMinimum"]!;
+        var transcript = Transcript(new JsonObject { ["transcript"] = fixture.DeepClone() }, fixture["words"]!.AsArray().Count);
+        var context = Context(transcript, new(0, transcript.Words.Count - 1));
+        foreach (var vector in fixture["cases"]!.AsArray())
+        {
+            var plan = ClipAutopilotValidator.Plan(vector!["reply"], context);
+            var kept = vector["kept"]!.AsArray().Select(Range).ToArray();
+            Assert.Equal(kept, plan?.Parts.Select(part => new WordSpan(part.StartWord, part.EndWord)).ToArray() ?? []);
+            if (vector["dropped"]?.GetValue<string>() is { } field)
+                Assert.Contains(plan!.Repairs, repair => repair.Field == field && repair.Dropped);
+        }
+    }
+
+    [Fact]
     public void ReplaysPartsThroughTheCanonicalReader()
     {
         var fixture = Fixture("plan-parts-cases.json");
@@ -179,6 +195,8 @@ public sealed class ClipAutopilotTests
                 Kind = vector!["kind"]?.GetValue<string>(),
                 OfferedParts = vector["offered"]?.AsArray().Select(part => new ClipProposal.Part(part!["startWord"]!.GetValue<int>(), part["endWord"]!.GetValue<int>())).ToArray()
             };
+            if (vector["wordSeconds"]?.GetValue<double>() is { } wordSeconds)
+                scoped = scoped with { Words = context.Words.Select((word, index) => word with { Start = index * wordSeconds, End = (index + 1) * wordSeconds }).ToArray() };
             var checkedPlan = ClipAutopilotValidator.Plan(vector["reply"], scoped);
             if (vector["expect"] is not { } expected) { Assert.Null(checkedPlan); continue; }
             Assert.NotNull(checkedPlan);

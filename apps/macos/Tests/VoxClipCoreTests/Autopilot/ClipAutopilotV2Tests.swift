@@ -98,6 +98,25 @@ import Testing
         #expect(prompt.momentsSystem.contains("Prefer one strong story to five single stretches that each hold a fragment of it."))
     }
 
+    @Test func replaysMinimumPartSize() throws {
+        let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/plan-parts-cases.json"))[ai: "shapeMinimum"]
+        let words = try fixture[ai: "words"].aiArray.map { word in
+            TimedWord(id: try #require(word[ai: "id"].aiString), text: try #require(word[ai: "text"].aiString),
+                      start: try #require(word[ai: "start"].aiDouble), end: try #require(word[ai: "end"].aiDouble))
+        }
+        let prompt = try ClipAutopilotPrompt(shared: ClipAutopilotTests.shared())
+        let context = ClipAutopilotContext(words: words, scope: 0...(words.count - 1), styleIDs: [prompt.defaults.styleID], fonts: [:], prompt: prompt)
+        for vector in fixture[ai: "cases"].aiArray {
+            let id = Comment(rawValue: vector[ai: "id"].aiString ?? "")
+            let plan = ClipAutopilotValidator.plan(vector[ai: "reply"], context: context)
+            let expected = vector[ai: "kept"].aiArray.map { $0.aiArray.compactMap(\.aiInt) }
+            #expect(plan?.parts.map { [$0.startWord, $0.endWord] } ?? [] == expected, id)
+            if let field = vector[ai: "dropped"].aiString {
+                #expect(plan?.repairs.contains { $0.field == field && $0.action == .dropped } == true, id)
+            }
+        }
+    }
+
     @Test func replaysPartsThroughTheCanonicalReader() throws {
         let fixture = try JSONDecoder().decode(JSONValue.self, from: FixtureLoader.data("fixtures/autopilot/plan-parts-cases.json"))
         let words = try fixture[ai: "transcript"][ai: "words"].aiArray.map { item in
@@ -131,6 +150,15 @@ import Testing
         for vector in fixture[ai: "plans"].aiArray {
             let id = Comment(rawValue: vector[ai: "id"].aiString ?? "")
             var scoped = context
+            if let wordSeconds = vector[ai: "wordSeconds"].aiDouble {
+                scoped = ClipAutopilotContext(words: words.enumerated().map { index, word in
+                    var timed = word
+                    timed.start = Double(index) * wordSeconds
+                    timed.end = Double(index + 1) * wordSeconds
+                    return timed
+                }, scope: context.scope, styleIDs: context.styleIDs, fonts: context.fonts, prompt: prompt, footageSources: context.footageSources)
+                scoped.musicTrackIDs = context.musicTrackIDs
+            }
             scoped.kind = vector[ai: "kind"].aiString.flatMap(ClipProposal.NewClip.Kind.init(rawValue:))
             if vector[ai: "offered"] != .null {
                 scoped.offeredParts = try vector[ai: "offered"].aiArray.map {

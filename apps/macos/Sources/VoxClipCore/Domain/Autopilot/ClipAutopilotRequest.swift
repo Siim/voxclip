@@ -144,6 +144,7 @@ public struct ClipAutopilotContext: Sendable {
     public var musicTrackIDs: Set<String> = []
     public var missingFromTake: String?
     var mayChooseShape = false
+    var keepsOfferedShape = false
     var pacingKeepIDs: Set<String> = []
 
     public init(words: [TimedWord], corrections: [String: String] = [:], cutWordIDs: Set<String> = [], pauses: [Pause] = [],
