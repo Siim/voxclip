@@ -603,6 +603,8 @@ Until 2026-11-21 a paid ElevenLabs take lived only in its take run's memory unti
 
 If Undo makes a saved draft current while Rewrite Again is sending, a failed send shows that draft in the same panel. A successful send keeps its own result.
 
+Applying a text correction inside a merged phrase keeps its **My words** draft when all of the voice changes in that phrase are still pending.
+
 For a whole clip, **Play Saved Voice** auditions the saved voice parts in order without an AI call, a word check, or any edit. It is available at the restored stop when all parts are present and its own voice is selected. Read the verified local WAVs; recheck active voice consent before playback. This is the generated voice alone, not the final fitted picture.
 
 Before submitting a whole-clip lip sync, the saved proposal may include `wholeClip.pending`: the voice/retime/model key, quote UUID, and the two input SHA-256 hashes (never signed URLs). A quote alone does not establish acceptance. Restore checks the project’s attempt sidecar for that quote and model and a kept, imported or still-fetchable result. If every voice part comes back, price only the word checks and run lip sync in recovery-only mode. While the provider is still working, poll its existing request ID. An old proposal without `pending` still opens.

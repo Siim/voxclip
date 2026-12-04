@@ -390,8 +390,13 @@ internal sealed partial class RewriteSession
             var ordinals = remaining.Select((item, index) => (item.Ordinal, New: index + 1)).ToDictionary(item => item.Ordinal, item => item.New);
             var kept = fitKept.Where(ordinals.ContainsKey).Select(ordinal => ordinals[ordinal]).Order().ToArray();
             var priced = priceOverrides.Where(ordinals.ContainsKey).Select(ordinal => ordinals[ordinal]).Order().ToArray();
-            var typed = typedWording.Where(phrase => phrase.Ordinals.All(ordinals.ContainsKey))
-                .Select(phrase => phrase with { Ordinals = phrase.Ordinals.Select(ordinal => ordinals[ordinal]).ToArray() }).ToArray();
+            var appliedCorrections = (takePlanReview?.Diff.Hunks ?? []).Select((hunk, index) => (hunk, Ordinal: index + 1))
+                .Where(item => item.hunk.Kind == VoiceLabDiffHunkKind.TextOnly && item.hunk.SourceWordIds.Zip(item.hunk.CorrectedTexts)
+                    .All(pair => next.Edits.Corrections.GetValueOrDefault(pair.First) == pair.Second))
+                .Select(item => item.Ordinal).ToHashSet();
+            var typed = typedWording.Where(phrase => phrase.Ordinals.Any(ordinals.ContainsKey) &&
+                    phrase.Ordinals.All(ordinal => ordinals.ContainsKey(ordinal) || appliedCorrections.Contains(ordinal)))
+                .Select(phrase => phrase with { Ordinals = phrase.Ordinals.Where(ordinals.ContainsKey).Select(ordinal => ordinals[ordinal]).ToArray() }).ToArray();
             var replies = SaveThreadHistory()?.Where(phrase => ordinals.ContainsKey(phrase.Ordinal)).Select(phrase =>
             {
                 var ordinal = ordinals[phrase.Ordinal];
