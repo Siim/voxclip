@@ -24,6 +24,15 @@ import Foundation
 
     public private(set) var project: Project
     public private(set) var status: Status = .idle
+    public var activity: AgentChatActivity {
+        .init(state: status, turnID: activityTurnID, startedAt: activityStartedAt, endedAt: activityEndedAt,
+              activeStep: activeStep, finishedSteps: finishedSteps, workers: [])
+    }
+    private var activityTurnID: String?
+    private var activityStartedAt: Date?
+    private var activityEndedAt: Date?
+    private var activeStep: AgentChatActivity.Step?
+    private var finishedSteps: [AgentChatActivity.FinishedStep] = []
     public private(set) var next: [String] = []
     public var context: Context
     public var onChange: (() -> Void)?
@@ -175,6 +184,12 @@ import Foundation
         }
         var run = initial
         next = []
+        if activityTurnID != run.turn.id {
+            activityTurnID = run.turn.id
+            activityStartedAt = now()
+            finishedSteps.removeAll()
+        }
+        setStatus(.running(run.turn.summary, step: 1))
         do {
             try save(run.turn)
             var index = 0
@@ -211,6 +226,8 @@ import Foundation
                 if !reply.done { setStatus(.running(reply.say, step: activeStep)) }
                 for call in reply.calls {
                     if stopping || Task.isCancelled { break }
+                    beginActivityStep(call)
+                    defer { finishActivityStep() }
                     if let applied = try await perform(call, run: &run, expectedProposalInputs: expectedProposalInputs) {
                         expectedProposalInputs = applied
                     }
@@ -349,7 +366,25 @@ import Foundation
 
     var openClipID: String? { context.clipID ?? project.edits.clips.first(where: \.selected)?.id }
 
-    private func setStatus(_ value: Status) { status = value; onChange?() }
+    private func setStatus(_ value: Status) {
+        if case .running = value { activityEndedAt = nil }
+        else if case .running = status { activityEndedAt = now() }
+        status = value
+        onChange?()
+    }
+
+    private func beginActivityStep(_ call: AgentChatReply.Call) {
+        activeStep = .init(ordinal: finishedSteps.count + 1, kind: HarnessTool(rawValue: call.tool),
+                           labelKey: call.tool, targetClipID: call.args[ai: "clipId"].aiString, startedAt: now())
+        onChange?()
+    }
+
+    private func finishActivityStep() {
+        guard let activeStep else { return }
+        finishedSteps.append(.init(step: activeStep, endedAt: now()))
+        self.activeStep = nil
+        onChange?()
+    }
 
     func appendCheck(_ line: String, to turn: inout AgentTurn) {
         turn.check = .init(ok: false, lines: (turn.check?.lines ?? []) + [line])

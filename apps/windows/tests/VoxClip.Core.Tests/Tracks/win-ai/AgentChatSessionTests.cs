@@ -491,8 +491,20 @@ public sealed class AgentChatSessionTests
         });
         var session = Session(connector, budget: 2);
 
+        var toolSteps = new List<int>();
+        session.OnChange = () =>
+        {
+            if (session.Activity.ActiveStep is { } step && (toolSteps.Count == 0 || toolSteps[^1] != step.Ordinal))
+                toolSteps.Add(step.Ordinal);
+        };
         await session.SendAsync(new("Export this", []), Cancellation);
 
+        Assert.Equal(new[] { 1, 2 }, toolSteps);
+        Assert.Equal(new AgentChatSession.SessionStatus.Budget(2), session.Activity.State);
+        Assert.NotNull(session.Activity.StartedAt);
+        Assert.Null(session.Activity.ActiveStep);
+        Assert.Empty(session.Activity.ThoughtSummary);
+        Assert.Equal(new[] { "export", "export" }, session.Activity.FinishedSteps.Select(step => step.Step.LabelKey));
         Assert.Equal(2, connector.Requests.Count);
         Assert.Contains("Unknown tool: export", connector.Requests[^1].Instruction);
         Assert.Equal(new AgentChatSession.SessionStatus.Budget(2), session.Status);

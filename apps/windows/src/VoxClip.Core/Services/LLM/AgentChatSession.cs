@@ -1,4 +1,5 @@
 #pragma warning disable CS1591
+using System.Collections.Immutable;
 using System.Text.Json;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Services.Project;
@@ -29,6 +30,13 @@ public sealed partial class AgentChatSession
 
     public ClipProject Project { get; private set; }
     public SessionStatus Status { get; private set; } = new SessionStatus.Idle();
+    public AgentChatActivity Activity => new(Status, activityTurnId, activityStartedAt, activityEndedAt,
+        activeStep, finishedSteps, []);
+    private string? activityTurnId;
+    private DateTimeOffset? activityStartedAt;
+    private DateTimeOffset? activityEndedAt;
+    private AgentChatActivity.Step? activeStep;
+    private ImmutableArray<AgentChatActivity.FinishedStep> finishedSteps = [];
     public IReadOnlyList<string> Next { get; private set; } = [];
     public Context LiveContext { get; set; }
     public Action? OnChange { get; set; }
@@ -196,6 +204,13 @@ public sealed partial class AgentChatSession
     private async Task ExecuteAsync(Run run, CancellationToken ct)
     {
         Next = [];
+        if (activityTurnId != run.Turn.Id)
+        {
+            activityTurnId = run.Turn.Id;
+            activityStartedAt = now();
+            finishedSteps = [];
+        }
+        SetStatus(new SessionStatus.Running(run.Turn.Summary));
         try
         {
             Save(run.Turn);
@@ -233,7 +248,9 @@ public sealed partial class AgentChatSession
                 foreach (var call in reply.Calls)
                 {
                     if (stopping || ct.IsCancellationRequested) break;
-                    expectedProposalInputs = await PerformAsync(call, run, expectedProposalInputs, ct) ?? expectedProposalInputs;
+                    BeginActivityStep(call);
+                    try { expectedProposalInputs = await PerformAsync(call, run, expectedProposalInputs, ct) ?? expectedProposalInputs; }
+                    finally { FinishActivityStep(); }
                 }
                 if (stopping || ct.IsCancellationRequested) break;
                 if (reply.Question is { } question && !run.Asked && Mode != AgentMode.Claude)
@@ -360,7 +377,28 @@ public sealed partial class AgentChatSession
     private AgentMode Mode => Project.AgentThread?.Mode ?? defaultMode;
     private string ThreadId => Project.AgentThread?.Id ?? $"agent-{Project.Id}";
     private string? OpenClipId => LiveContext.ClipId ?? Project.Edits.Clips.FirstOrDefault(clip => clip.Selected)?.Id;
-    private void SetStatus(SessionStatus value) { Status = value; OnChange?.Invoke(); }
+    private void SetStatus(SessionStatus value)
+    {
+        if (value is SessionStatus.Running) activityEndedAt = null;
+        else if (Status is SessionStatus.Running) activityEndedAt = now();
+        Status = value;
+        OnChange?.Invoke();
+    }
+
+    private void BeginActivityStep(AgentChatReply.Call call)
+    {
+        activeStep = new(finishedSteps.Length + 1, HarnessToolDefinition.AgentTools.TryGetValue(call.Tool, out var kind) ? kind : null,
+            call.Tool, call.Args["clipId"] is JsonValue clip && clip.TryGetValue<string>(out var id) ? id : null, now());
+        OnChange?.Invoke();
+    }
+
+    private void FinishActivityStep()
+    {
+        if (activeStep is not { } step) return;
+        finishedSteps = finishedSteps.Add(new(step, now()));
+        activeStep = null;
+        OnChange?.Invoke();
+    }
 
     private static void AppendCheck(Run run, string line) => run.Turn = run.Turn with { Check = new(false, [.. run.Turn.Check?.Lines ?? [], line]) };
 

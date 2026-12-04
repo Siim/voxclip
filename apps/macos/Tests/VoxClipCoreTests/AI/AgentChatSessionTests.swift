@@ -331,10 +331,22 @@ import VoxClipTestSupport
         let step = reply("Working", done: false, calls: [call])
         let connector = ScriptedConnector(replies: [step, step, reply("No export was made.")])
         let session = try session(connector, budget: 2)
+        var toolSteps: [Int] = []
+        session.onChange = {
+            if let step = session.activity.activeStep, toolSteps.last != step.ordinal {
+                toolSteps.append(step.ordinal)
+            }
+        }
 
         await session.send(.init(text: "Export this"))
 
         let requests = await connector.requests
+        #expect(toolSteps == [1, 2])
+        #expect(session.activity.state == .budget(2))
+        #expect(session.activity.startedAt != nil)
+        #expect(session.activity.activeStep == nil)
+        #expect(session.activity.thoughtSummary.isEmpty)
+        #expect(session.activity.finishedSteps.map(\.step.labelKey) == ["export", "export"])
         #expect(requests.count == 2)
         #expect(requests.last?.instruction.contains("Unknown tool: export") == true)
         #expect(session.status == .budget(2))
