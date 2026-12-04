@@ -782,6 +782,31 @@ for (const [name, words, thin] of [
     description: 'Gate on fewer than 45 words per speech minute or more than 35% unclear speech.', input: { words }, expected: { thin } })
 }
 
+const spotWords = [
+  { id: 'before', text: 'Orchards', start: 0.4, end: 0.8 },
+  { id: 'spot', text: '…', kind: 'unlabeledSpeech', start: 1, end: 2.4 },
+  { id: 'after', text: 'spring.', start: 2.6, end: 3 },
+]
+const recoveredSpot = [
+  { id: 'before', text: 'padding', start: 0.7, end: 0.9 },
+  { id: 'spot', text: 'bloom', start: 1.15, end: 1.6 },
+  { id: 'spot', text: 'in', start: 1.85, end: 2.1 },
+  { id: 'after', text: 'padding', start: 2.5, end: 2.7 },
+]
+for (const [name, recovered, cut, boundary] of [
+  ['recovered', recoveredSpot, false, false],
+  ['empty', [], false, false],
+  ['inside-cut', recoveredSpot, true, false],
+  ['at-clip-boundary', recoveredSpot, false, true],
+]) {
+  add({ id: `speech-quality/retranscribe-${name}`, kind: 'retranscribe-spots', origin: 'voxclip', source: 'doc/spec/editing.md',
+    description: 'Recover unclear speech without moving existing words or edits.',
+    input: { words: spotWords, candidate: { words: recovered }, cut, boundary },
+    expected: { text: recovered.length ? ['Orchards', 'bloom', 'in', 'spring.'] : ['Orchards', '…', 'spring.'],
+      unclear: recovered.length === 0, cutText: cut ? ['bloom', 'in', 'spring.'] : ['spring.'],
+      unchangedWords: true, unchangedCorrection: true, unchangedClipTimes: true, uniqueIds: true } })
+}
+
 // ---------- write or check ----------
 const voiceInputs = JSON.parse(readFileSync(new URL('./voice-take-identity-inputs.json', import.meta.url), 'utf8'))
 const voiceProject = JSON.parse(readFileSync(new URL(`shared/${voiceInputs.project}`, ROOT), 'utf8'))

@@ -1,0 +1,27 @@
+{
+  "schema": "voxclip-editing-fixture/1",
+  "id": "speech-quality/retranscribe-empty",
+  "kind": "retranscribe-spots",
+  "origin": "voxclip",
+  "source": "doc/spec/editing.md",
+  "description": "Recover unclear speech without moving existing words or edits.",
+  "input": {
+    "words": [
+      {"id": "before", "text": "Orchards", "start": 0.4, "end": 0.8},
+      {"id": "spot", "text": "…", "kind": "unlabeledSpeech", "start": 1, "end": 2.4},
+      {"id": "after", "text": "spring.", "start": 2.6, "end": 3}
+    ],
+    "candidate": {"words": []},
+    "cut": false,
+    "boundary": false
+  },
+  "expected": {
+    "text": ["Orchards", "…", "spring."],
+    "unclear": true,
+    "cutText": ["spring."],
+    "unchangedWords": true,
+    "unchangedCorrection": true,
+    "unchangedClipTimes": true,
+    "uniqueIds": true
+  }
+}
