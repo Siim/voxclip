@@ -183,13 +183,13 @@ public sealed partial class AgentChatSession
                 {
                     queue.Dequeue();
                     steering.Clear();
-                    SetStatus(new SessionStatus.Stopped());
+                    SetPreflightStatus(new SessionStatus.Stopped());
                     break;
                 }
                 if (blocker is not null)
                 {
                     if (blocker is not SessionStatus.ApprovalRequired) queue.Dequeue();
-                    SetStatus(blocker);
+                    SetPreflightStatus(blocker);
                     break;
                 }
                 if (ct.IsCancellationRequested) break;
@@ -379,6 +379,16 @@ public sealed partial class AgentChatSession
     private AgentMode Mode => Project.AgentThread?.Mode ?? defaultMode;
     private string ThreadId => Project.AgentThread?.Id ?? $"agent-{Project.Id}";
     private string? OpenClipId => LiveContext.ClipId ?? Project.Edits.Clips.FirstOrDefault(clip => clip.Selected)?.Id;
+    private void SetPreflightStatus(SessionStatus value)
+    {
+        activityTurnId = null;
+        activityStartedAt = null;
+        activityEndedAt = null;
+        activeStep = null;
+        finishedSteps = [];
+        SetStatus(value);
+    }
+
     private void SetStatus(SessionStatus value)
     {
         if (value is SessionStatus.Running) activityEndedAt = null;

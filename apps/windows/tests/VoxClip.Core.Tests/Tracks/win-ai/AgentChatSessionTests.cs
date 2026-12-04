@@ -665,14 +665,60 @@ public sealed class AgentChatSessionTests
     {
         var timeline = new JsonObject { ["clipId"] = "clip-2f1c", ["title"] = "Paper moon", ["reason"] = "Name the cut." };
         var call = new JsonObject { ["tool"] = "propose_timeline", ["args"] = new JsonObject { ["timelines"] = new JsonArray(timeline) } };
-        var session = Session(new ScriptedConnector([Reply("Proposed a title.", true, call)]));
-        var project = session.Project;
-        var transcript = project.Transcript!;
-        session.UpdateProject(project with { Transcript = transcript with { Words = transcript.Words.Select(word => word with { Text = "moon" }).ToArray() } });
+        var session = SyntheticSession(new ScriptedConnector([Reply("Proposed a title.", true, call)]));
 
         await session.SendAsync(new("Name the cut", []), TestContext.Current.CancellationToken);
 
         Assert.Equal("clip-2f1c", Assert.Single(session.Activity.FinishedSteps).Step.TargetClipId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FreshPreflightDoesNotReusePreviousTurn(bool stopping)
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var call = new JsonObject { ["tool"] = "read_transcript", ["args"] = new JsonObject() };
+        var session = SyntheticSession(new ScriptedConnector([Reply("Read the cut.", true, call)])
+        {
+            StatusProbe = async (count, ct) =>
+            {
+                if (count == 1) return new ConnectorStatus.Ready();
+                entered.SetResult();
+                await release.Task.WaitAsync(ct);
+                return stopping ? new ConnectorStatus.Ready() : new ConnectorStatus.Unavailable("Offline");
+            },
+        });
+        await session.SendAsync(new("Read the cut", []), Cancellation);
+        Assert.NotNull(session.Activity.TurnId);
+        Assert.NotNull(session.Activity.StartedAt);
+        Assert.NotNull(session.Activity.EndedAt);
+        Assert.Single(session.Activity.FinishedSteps);
+
+        var sending = session.SendAsync(new("Check the cut", []), Cancellation);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), Cancellation);
+        if (stopping) session.Stop();
+        release.SetResult();
+        await sending;
+
+        Assert.Equal<AgentChatSession.SessionStatus>(stopping ? new AgentChatSession.SessionStatus.Stopped() :
+            new AgentChatSession.SessionStatus.Unavailable(new ConnectorStatus.Unavailable("Offline")), session.Activity.State);
+        Assert.Null(session.Activity.TurnId);
+        Assert.Null(session.Activity.StartedAt);
+        Assert.Null(session.Activity.EndedAt);
+        Assert.Null(session.Activity.ActiveStep);
+        Assert.Empty(session.Activity.FinishedSteps);
+        Assert.Single(session.Project.AgentThread!.Turns);
+    }
+
+    private static AgentChatSession SyntheticSession(ScriptedConnector connector)
+    {
+        var session = Session(connector);
+        var project = session.Project;
+        var transcript = project.Transcript!;
+        session.UpdateProject(project with { Transcript = transcript with { Words = transcript.Words.Select(word => word with { Text = "moon" }).ToArray() } });
+        return session;
     }
 
     private static AgentChatSession Session(ScriptedConnector connector, int budget = 8) => new(

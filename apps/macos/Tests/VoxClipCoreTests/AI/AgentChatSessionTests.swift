@@ -15,6 +15,16 @@ import VoxClipTestSupport
                                     model: "fixture", stepBudget: budget)
     }
 
+    private func syntheticSession(_ connector: ScriptedConnector) throws -> AgentChatSession {
+        let session = try session(connector)
+        var project = session.project
+        for index in project.transcript?.words.indices ?? 0..<0 {
+            project.transcript?.words[index].text = "moon"
+        }
+        session.updateProject(project)
+        return session
+    }
+
     /// The editor rebuilds cuts from sets, so a round trip can reorder them without changing what is cut.
     @Test func reorderedCutsDoNotMakeAProposalStale() async throws {
         let (entered, start) = AsyncStream<Void>.makeStream()
@@ -332,16 +342,43 @@ import VoxClipTestSupport
         ])
         let call: JSONValue = .object(["tool": .string("propose_timeline"), "args": .object(["timelines": .array([timeline])])])
         let connector = ScriptedConnector(replies: [reply("Proposed a title.", calls: [call])])
-        let session = try session(connector)
-        var project = session.project
-        for index in project.transcript?.words.indices ?? 0..<0 {
-            project.transcript?.words[index].text = "moon"
-        }
-        session.updateProject(project)
+        let session = try syntheticSession(connector)
 
         await session.send(.init(text: "Name the cut"))
 
         #expect(session.activity.finishedSteps.first?.step.targetClipID == "clip-2f1c")
+    }
+
+    @Test(arguments: [false, true]) func freshPreflightDoesNotReusePreviousTurn(stopping: Bool) async throws {
+        let (entered, started) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let probes = Mutex(0)
+        let call: JSONValue = .object(["tool": .string("read_transcript"), "args": .object([:])])
+        let response = reply("Read the cut.", calls: [call])
+        let connector = ScriptedConnector(script: [{ _, model in .init(object: response, model: model, stop: .complete) }], availability: {
+            let first = probes.withLock { count in count += 1; return count == 1 }
+            guard !first else { return .ready }
+            started.yield(())
+            for await _ in released { break }
+            return stopping ? .ready : .unavailable(reason: "Offline")
+        })
+        let session = try syntheticSession(connector)
+        await session.send(.init(text: "Read the cut"))
+        let previous = session.activity
+        #expect(previous.turnID != nil && previous.startedAt != nil && previous.endedAt != nil)
+        #expect(previous.finishedSteps.count == 1)
+
+        let sending = Task { await session.send(.init(text: "Check the cut")) }
+        for await _ in entered { break }
+        if stopping { session.stop() }
+        release.finish()
+        await sending.value
+
+        let expected: AgentChatSession.Status = stopping ? .stopped : .unavailable(.unavailable(reason: "Offline"))
+        #expect(session.activity.state == expected)
+        #expect(session.activity.turnID == nil && session.activity.startedAt == nil && session.activity.endedAt == nil)
+        #expect(session.activity.activeStep == nil && session.activity.finishedSteps.isEmpty)
+        #expect(session.project.agentThread?.turns.count == 1)
     }
 
     @Test func deliversRefusalsAndStopsAtTheStepBudget() async throws {

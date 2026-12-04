@@ -164,12 +164,12 @@ import Foundation
             if stopping || Task.isCancelled {
                 queue.removeFirst()
                 steering.removeAll()
-                setStatus(.stopped)
+                setPreflightStatus(.stopped)
                 break
             }
             if let blocker {
                 if case .approvalRequired = blocker {} else { queue.removeFirst() }
-                setStatus(blocker)
+                setPreflightStatus(blocker)
                 break
             }
             let request = queue.removeFirst()
@@ -368,6 +368,15 @@ import Foundation
     var mode: AgentThread.Mode { project.agentThread?.mode ?? defaultMode }
 
     var openClipID: String? { context.clipID ?? project.edits.clips.first(where: \.selected)?.id }
+
+    private func setPreflightStatus(_ value: Status) {
+        activityTurnID = nil
+        activityStartedAt = nil
+        activityEndedAt = nil
+        activeStep = nil
+        finishedSteps = []
+        setStatus(value)
+    }
 
     private func setStatus(_ value: Status) {
         if case .running = value { activityEndedAt = nil }
