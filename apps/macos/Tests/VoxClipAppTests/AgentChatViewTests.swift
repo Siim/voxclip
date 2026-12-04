@@ -238,6 +238,32 @@ private struct ChatTestKeys: ProviderKeyStore {
         await sending.value
     }
 
+    @Test func standaloneIllustrationAndProjectSwitchCannotOverlap() async throws {
+        let seed = try open()
+        let shell = WorkspaceShell(app: seed.app)
+        await shell.attachForTesting(seed.document, selection: .fullTake, preview: DemoPreviewEngine())
+        let editor = try #require(shell.editor)
+        defer { editor.close(); seed.close() }
+        let clip = try #require(editor.project.edits.clips.first)
+        let asset = ClipPlanAsset(id: "switch-illustration", kind: .illustration, clipID: clip.id, start: 1, end: 2, text: "a paper boat")
+        let run = AskClaudeRun(instruction: "Draw a paper boat", selection: .init(scope: .clip(clip.id), clipID: clip.id), label: "Fixture clip")
+        run.rows = [.init(operation: .init(id: asset.id, decision: .overlay, action: .asset(asset), reason: "Illustrate the clip"),
+                          status: .asset(title: "Generate illustration", disabled: nil), title: "Paper boat", detail: "", choice: nil)]
+        editor.askClaude.run = run
+        editor.askClaude.illustrationKeyAvailable = true
+
+        editor.projectSwitchLocked = true
+        editor.runAskAsset(asset.id)
+        #expect(editor.askClaude.assetWorking == nil)
+        editor.projectSwitchLocked = false
+
+        editor.runAskAsset(asset.id)
+        try #require(editor.askClaude.assetWorking == asset.id)
+        #expect(await shell.openProject(at: dataRoot.appendingPathComponent("Other.voxclip")) == false)
+        #expect(shell.notice == "Wait for the illustration to finish saving its result.")
+        #expect(shell.editor === editor)
+    }
+
     @Test func retriesARefusedProposalAfterTheEditorRefreshes() async throws {
         let (entered, start) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()

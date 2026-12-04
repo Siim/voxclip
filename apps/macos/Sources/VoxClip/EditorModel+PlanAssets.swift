@@ -72,7 +72,7 @@ extension EditorModel {
     }
 
     func runAskAsset(_ rowID: String) {
-        guard !isLeaving, let run = askClaude.run, askClaude.assetWorking == nil,
+        guard !isLeaving, !projectSwitchLocked, let run = askClaude.run, askClaude.assetWorking == nil,
               let row = run.rows.first(where: { $0.id == rowID }), case .asset = row.status, case .asset(let asset) = row.operation.action,
               case .asset(_, nil) = askAssetStatus(asset) else { return }
         let snapshot = project

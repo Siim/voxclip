@@ -507,13 +507,14 @@ enum SidebarItem: Hashable {
     static let busyCopy = "Finish the current task first."
 
     private enum ProjectLeaveBlocker {
-        case chat, approval, makeIt, music, voice, voiceSave
+        case chat, approval, makeIt, illustration, music, voice, voiceSave
 
         var message: String {
             switch self {
             case .chat: "Wait for Chat to finish or stop it before leaving this project."
             case .approval: "Answer or decline the key approval in Chat before leaving this project."
             case .makeIt: "Wait for Make It to finish saving its results, or stop it after the current step."
+            case .illustration: "Wait for the illustration to finish saving its result."
             case .music: "Wait for the music to finish saving before leaving this project."
             case .voice: "Wait for the voice request to finish saving, or stop it and let it settle."
             case .voiceSave: "Save the paid audio in the Change Voice panel before leaving this project."
@@ -526,6 +527,7 @@ enum SidebarItem: Hashable {
         if editor.agentChat.isRunning { return .chat }
         if case .approvalRequired = editor.agentChat.status { return .approval }
         if editor.claudeMode.running || editor.makeIt.active != nil || !editor.makeIt.queue.isEmpty { return .makeIt }
+        if editor.askClaude.assetWorking != nil { return .illustration }
         if editor.musicPanel.isUsing { return .music }
         if let voice = editor.voiceChange {
             if voice.busy { return .voice }
@@ -547,7 +549,7 @@ enum SidebarItem: Hashable {
         case .approval: return "Decline Approval"
         case .makeIt: return "Stop Make It"
         case .voice: return "Stop Voice Request"
-        case .music, .voiceSave: return nil
+        case .illustration, .music, .voiceSave: return nil
         }
     }
 
@@ -561,7 +563,7 @@ enum SidebarItem: Hashable {
             }
         case .makeIt: editor.stopMakeIt()
         case .voice: editor.voiceChange?.cancel()
-        case .music, .voiceSave: break
+        case .illustration, .music, .voiceSave: break
         }
     }
 

@@ -262,6 +262,8 @@ L1 **Chat centre** is the default project workspace on Mac and the Windows layou
 
 On Mac, opening another project uses the same leave check as Close Project. A running Chat turn, pending key approval or paid job keeps the current project open. An inline notice explains what to finish or stop. Once a switch starts, edits and new jobs stay locked until it completes or fails.
 
+A standalone Ask Claude illustration keeps its project open until the result is placed or the request ends. It cannot start during a switch.
+
 Project notices and media relinking stay visible when the Stage tab changes. Correct Spelling and Outline jumps reveal Transcript before editing or scrolling. When the full selection bar does not fit, Make Clip, Cut and Ask Claude stay visible for word ranges, and the remaining actions move into More selection actions.
 
 F6 includes the compact Projects rail and the clip strip. Arrow keys highlight Recent rows without leaving the editor; Return opens the highlighted project. The clip strip handles suggestion focus and clip Delete. In Outline, ⌥⌘↑/↓ moves the selected part and Delete removes it.
