@@ -38,7 +38,7 @@
                             <TextBlock Text="01 / Source video" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
                             <TextBlock Text="Example · Desk interview" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <Grid x:Name="SourceStage" Height="160" MaxWidth="640" SizeChanged="SourceStageSizeChanged">
-                                <Image Source="ms-appx:///Assets/HomeSource.png" Stretch="Uniform" AutomationProperties.Name="Full-width illustration of a desk interview"/>
+                                <Image Source="ms-appx:///Assets/HomeSource.png" Stretch="Uniform" AutomationProperties.Name="Photo of a fictional creator speaking to camera in a sunlit room"/>
                                 <Rectangle x:Name="CropGuide" Stroke="White" StrokeThickness="1" StrokeDashArray="4,3" HorizontalAlignment="Center" IsHitTestVisible="False"/>
                                 <Border Background="#DD000000" CornerRadius="4" Padding="8,4" Margin="8" HorizontalAlignment="Left" VerticalAlignment="Top">
                                     <TextBlock Text="{x:Bind ViewModel.SourceDropTitle, Mode=OneWay}" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="White"/>
@@ -61,7 +61,7 @@
                             <TextBlock Text="Example · 0:38" Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <Grid MinHeight="{x:Bind SourceStage.Height, Mode=OneWay}" ColumnSpacing="12" Background="{ThemeResource VcBgSunkenBrush}">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-                                <Image x:Name="PortraitArt" Width="90" Source="ms-appx:///Assets/HomePortrait.png" Stretch="Uniform" AutomationProperties.Name="Captioned vertical crop of the same illustrated take"/>
+                                <Image x:Name="PortraitArt" Width="90" Source="ms-appx:///Assets/HomePortrait.png" Stretch="Uniform" AutomationProperties.Name="Captioned vertical crop of the same take"/>
                                 <StackPanel Grid.Column="1" Spacing="4" Margin="0,0,8,0" VerticalAlignment="Center">
                                     <TextBlock Text="Claude chose a story" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap"/>
                                     <TextBlock Text="Different moments from the same take, cut into one clip." Style="{ThemeResource CaptionTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap"/>
