@@ -80,8 +80,10 @@ public sealed class AgentChatTests
             () => Assert.False(session.HasPhrasesToPrice));
     }
 
-    [Fact]
-    public async Task RewriteRetryQuotesAndBuysBothPhrasesAfterVoiceChange()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RewriteRetryQuotesAndBuysBothPhrasesAfterVoiceChange(bool replacementPasses)
     {
         var reply = string.Join(" ", Enumerable.Range(10, 12).Select(index => RewriteSmokeTests.LongRunWords.Contains(index)
             ? "a much clearer phrasing" : "word" + index));
@@ -90,10 +92,13 @@ public sealed class AgentChatTests
         var voicesSent = new List<string>[] { [], [] };
         var runners = Enumerable.Range(0, 2).Select(index => new RewriteAutoFixTests.Runner((_, _) => (0, RewriteAutoFixTests.Passed))
         {
+            Score = send => send == 1 ? 1 : .9,
             Fails = (send, input) =>
             {
                 voicesSent[index].Add(input.RecordId);
-                return index == 1 && send == 1 ? (new VoiceLabException(VoiceLabErrorKind.InvalidAudio), true) : null;
+                if (index == 1 && send == 1) return (new VoiceLabException(VoiceLabErrorKind.InvalidAudio), true);
+                return index == 0 && send == 2 && !replacementPasses
+                    ? (new VoiceLabException(VoiceLabErrorKind.InvalidAudio), false) : null;
             }
         }).ToArray();
         Assert.True(await RewriteAutoFixTests.ProposeAsync(session));
@@ -130,6 +135,14 @@ public sealed class AgentChatTests
             (Phrases: retry.Windows.Count, Price: retry.Estimate.Usd, FirstVoiceHistory: string.Join(",", voicesSent[0]),
                 SecondVoiceHistory: string.Join(",", voicesSent[1]),
                 KeptAudio: ReferenceEquals(firstWindow.Rows.SingleOrDefault(row => row.Id == firstTake.Id)?.Audio, firstTake.Audio)));
+        var replacement = firstWindow.Rows.SingleOrDefault(row => row.Selectable && firstWindow.InputFor(row.Id)?.RecordId == "record-b");
+        if (replacementPasses) Assert.NotNull(replacement);
+        else Assert.Null(replacement);
+        Assert.Multiple(
+            () => Assert.Equal(replacement?.Id, firstWindow.SelectedTakeId),
+            () => Assert.Equal(replacement?.Id, firstWindow.AutomaticTake()?.Id),
+            () => Assert.Equal(replacementPasses, firstWindow.HasUsablePaidTake),
+            () => Assert.Equal(!replacementPasses, session.HasPhrasesToPrice));
     }
 
     [Fact]

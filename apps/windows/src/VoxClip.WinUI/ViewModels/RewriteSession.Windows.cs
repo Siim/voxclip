@@ -32,6 +32,7 @@ internal sealed partial class RewriteSession
     private RewriteReview? generatedReview;
     private RewriteHunkReview[] generatedVoiceHunks = [];
     private bool applyingBatch;
+    private bool batchCancelled;
     private bool committingReviewedTakes;
     internal IReadOnlyList<RewriteGeneration> GenerationWindows => generationWindows;
     internal int ActiveWindow { get; private set; }
@@ -376,11 +377,12 @@ internal sealed partial class RewriteSession
         var started = -1;
         var partEnd = Math.Min(VoiceLabTakeBatch.MaximumWindows, windows.Length);
         VoxClip.Media.VoiceLab.VoiceLabShortTakePool? pool = null;
-        bool Same() => GenerationIsCurrent && identity == ReviewIdentity && generationWindows.SequenceEqual(all) &&
+        bool Same() => !batchCancelled && GenerationIsCurrent && identity == ReviewIdentity && generationWindows.SequenceEqual(all) &&
             IncludedWindows.SequenceEqual(included);
         // Only the running part's quotes must stay the priced ones; a later part is quoted again before it runs.
         bool Current() => Same() && Enumerable.Range(started + 1, Math.Max(0, partEnd - started - 1))
             .All(index => ReferenceEquals(windows[index].Quote, quotes[index]));
+        batchCancelled = false;
         IsGeneratingBatch = true;
         Changed?.Invoke(this, EventArgs.Empty);
         try
@@ -468,7 +470,8 @@ internal sealed partial class RewriteSession
 
     internal async Task CancelWindowsAsync()
     {
-        foreach (var generation in generationWindows.ToArray()) await generation.CancelAsync();
+        batchCancelled = true;
+        foreach (var generation in generationWindows.Where(window => window.IsRunning).ToArray()) await generation.CancelAsync();
     }
 
     /// <summary>Use (Mac <c>acceptTakes(settling:)</c>): a phrase whose take can't be made part of the video keeps its original audio, with
