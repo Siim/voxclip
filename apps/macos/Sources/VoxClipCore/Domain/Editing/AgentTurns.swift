@@ -213,9 +213,11 @@ public enum AgentTurns {
         var thread = try thread(in: project)
         let start = try index(of: turnId, in: thread)
         let target = thread.turns[start]
+        let pendingOnly = changeId == nil && target.isPending
         let selected = target.changes.indices.filter { index in
             let change = target.changes[index]
             return change.state == .applied && (changeId == nil || change.id == changeId)
+                && (!pendingOnly || !target.isIndividuallyKept(change))
         }
         guard !selected.isEmpty else { throw Refusal.unknownChange }
         guard selected.allSatisfy({ !target.changes[$0].patch.isEmpty }) else { throw Refusal.unavailable(prunedReason) }
@@ -227,6 +229,7 @@ public enum AgentTurns {
             for (isChange, index) in editOrder(turn) {
                 if isChange {
                     let change = turn.changes[index]
+                    if pendingOnly && turnIndex == start && target.isIndividuallyKept(change) { continue }
                     let own = turnIndex == start && selected.contains(index)
                     started = started || own
                     guard started, change.state == .applied,
@@ -275,11 +278,18 @@ public enum AgentTurns {
         if turn.state != .partial { turn.state = .kept }
     }
 
+    static func resolveKeptClipChanges(_ turn: inout AgentTurn) {
+        guard turn.isPending, !turn.changes.isEmpty,
+              turn.changes.allSatisfy({ $0.state != .applied || turn.isIndividuallyKept($0) }) else { return }
+        markKept(&turn)
+    }
+
     private static func refreshState(_ turn: inout AgentTurn) {
         let applied = turn.changes.filter { $0.state == .applied }.count
         if applied == 0 { turn.state = .undone }
         else if applied != turn.changes.count { turn.state = .partial }
         else { turn.state = turn.wasKept == true ? .kept : .pending }
+        resolveKeptClipChanges(&turn)
     }
 
     private static func thread(in project: Project) throws -> AgentThread {

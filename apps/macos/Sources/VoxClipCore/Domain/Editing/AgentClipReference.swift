@@ -8,6 +8,14 @@ public struct AgentClipReference: Codable, Sendable, Equatable {
 }
 
 extension AgentTurn {
+    public func isIndividuallyKept(_ change: AgentChange) -> Bool {
+        proposedClips?.contains { clip in
+            guard clip.wasKept == true else { return false }
+            let path = "/edits/clips[id=\(AgentPatchPath.escape(clip.id))]"
+            return change.patch.contains { $0.beforeMissing == true && $0.path == path }
+        } == true
+    }
+
     public mutating func addClipReferences(_ ids: [String], in project: Project) {
         var references = proposedClips ?? []
         var known = Set(references.map(\.id))
@@ -27,6 +35,7 @@ extension Project {
               let reference = references.firstIndex(where: { $0.id == id }) else { return nil }
         references[reference].wasKept = true
         thread.turns[turn].proposedClips = references
+        AgentTurns.resolveKeptClipChanges(&thread.turns[turn])
         var next = self
         next.agentThread = thread
         next.edits.clips[clip].selected = true

@@ -632,6 +632,7 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         let updated = chat.clipCards(for: turn)
         #expect(updated[0].meta.hasSuffix("Kept") && updated[0].keepReason != nil)
         #expect(updated[1].meta.hasSuffix("Pending") && updated[1].keepReason == nil)
+        #expect(chat.proposalBar?.changeCount == 1)
         undo.undo()
         #expect(chat.clipCards(for: turn).map(\.meta) == cards.map(\.meta))
         #expect(chat.clipCards(for: turn).allSatisfy { $0.keepReason == nil })
@@ -641,6 +642,12 @@ private struct OfflineIllustrationHTTP: MusicHTTP {
         defer { reopened.close() }
         let restored = reopened.agentChat.clipCards(for: try #require(reopened.agentChat.turns.last))
         #expect(restored.map { $0.meta.hasSuffix("Kept") } == [true, false])
+
+        reopened.agentChat.undoProposal()
+
+        #expect(reopened.project.edits.clips.contains { $0.id == cards[0].id })
+        #expect(!reopened.project.edits.clips.contains { $0.id == cards[1].id })
+        #expect(reopened.agentChat.proposalBar == nil)
     }
 
     @Test func playingClipCardReplacesBeforeWithTheEditedCut() async throws {

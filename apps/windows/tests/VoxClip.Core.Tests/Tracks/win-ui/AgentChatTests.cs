@@ -1106,6 +1106,7 @@ public sealed class AgentChatTests
         Assert.NotNull(updated[0].KeepReason);
         Assert.EndsWith("Pending", updated[1].Meta);
         Assert.Null(updated[1].KeepReason);
+        Assert.Single(chat.ReviewChanges);
         editor.Undo();
         var undone = Assert.Single(chat.Turns).ClipCards;
         Assert.Equal(turn.ClipCards.Select(card => card.Meta), undone.Select(card => card.Meta));
@@ -1115,6 +1116,14 @@ public sealed class AgentChatTests
         var reopened = new EditorViewModel(snapshot);
         var reopenedChat = new AgentChatViewModel(() => reopened.Project, reopened.ReplaceChatProject) { WorkspaceEditor = reopened };
         Assert.Equal([true, false], Assert.Single(reopenedChat.Turns).ClipCards.Select(card => card.Meta.EndsWith("Kept", StringComparison.Ordinal)));
+
+        var proposalUndo = reopenedChat.UndoAction(turn.Turn.Id);
+        Assert.False(proposalUndo.Confirmed);
+        reopenedChat.UndoReviewed(Assert.IsType<AgentTurns.UndoPlan>(proposalUndo.Plan));
+
+        Assert.Contains(reopened.Project.Edits.Clips, clip => clip.Id == turn.ClipCards[0].Id);
+        Assert.DoesNotContain(reopened.Project.Edits.Clips, clip => clip.Id == turn.ClipCards[1].Id);
+        Assert.Equal(0, reopenedChat.PendingCount);
     }
 
     [Fact]

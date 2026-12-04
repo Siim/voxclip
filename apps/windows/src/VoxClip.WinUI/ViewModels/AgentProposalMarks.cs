@@ -204,7 +204,8 @@ internal sealed record AgentProposalChange(AgentTurn Turn, AgentChange Change)
     }
 
     internal static IEnumerable<AgentProposalChange> Pending(Project project) => (project.AgentThread?.Turns ?? [])
-        .Where(turn => turn.IsPending).SelectMany(turn => turn.Changes.Select(change => new AgentProposalChange(turn, change)));
+        .Where(turn => turn.IsPending).SelectMany(turn => turn.Changes.Where(change => !turn.IsIndividuallyKept(change))
+            .Select(change => new AgentProposalChange(turn, change)));
 }
 
 internal sealed record ProposalGhost(AgentProposalChange Entry, TimelineLane Lane, int Row, TimeRange Range, double Source, TimelineItemId? Item = null, bool Historical = false)

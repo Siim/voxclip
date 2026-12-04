@@ -198,7 +198,9 @@ public static class AgentTurns
         var thread = Thread(project);
         var start = Index(thread, turnId);
         var target = thread.Turns[start];
-        var selected = target.Changes.Index().Where(item => item.Item.State == AgentChangeState.Applied && (changeId is null || item.Item.Id == changeId)).ToArray();
+        var pendingOnly = changeId is null && target.IsPending;
+        var selected = target.Changes.Index().Where(item => item.Item.State == AgentChangeState.Applied && (changeId is null || item.Item.Id == changeId)
+            && (!pendingOnly || !target.IsIndividuallyKept(item.Item))).ToArray();
         if (selected.Length == 0) throw new AgentTurnException(AgentTurnError.UnknownChange);
         if (selected.Any(item => item.Item.Patch.Count == 0)) throw new AgentTurnException(AgentTurnError.Unavailable, PrunedReason);
         var paths = selected.SelectMany(item => item.Item.Patch).ToList();
@@ -212,6 +214,7 @@ public static class AgentTurns
                 if (isChange)
                 {
                     var change = turn.Changes[index];
+                    if (pendingOnly && turnIndex == start && target.IsIndividuallyKept(change)) continue;
                     var own = turnIndex == start && selected.Any(item => item.Index == index);
                     started |= own;
                     if (!started || change.State != AgentChangeState.Applied || (!own && !change.Patch.Any(item => paths.Any(other => AgentPatchPath.Overlaps(item, other))))) continue;
@@ -264,11 +267,14 @@ public static class AgentTurns
 
     private static AgentTurn MarkKept(AgentTurn turn) => turn with { WasKept = true, State = turn.State == AgentTurnState.Partial ? turn.State : AgentTurnState.Kept };
 
+    internal static AgentTurn ResolveKeptClipChanges(AgentTurn turn) => turn.IsPending && turn.Changes.Count != 0 &&
+        turn.Changes.All(change => change.State != AgentChangeState.Applied || turn.IsIndividuallyKept(change)) ? MarkKept(turn) : turn;
+
     private static AgentTurn RefreshState(AgentTurn turn)
     {
         var applied = turn.Changes.Count(change => change.State == AgentChangeState.Applied);
-        return turn with { State = applied == 0 ? AgentTurnState.Undone : applied != turn.Changes.Count ? AgentTurnState.Partial :
-            turn.WasKept == true ? AgentTurnState.Kept : AgentTurnState.Pending };
+        return ResolveKeptClipChanges(turn with { State = applied == 0 ? AgentTurnState.Undone : applied != turn.Changes.Count ? AgentTurnState.Partial :
+            turn.WasKept == true ? AgentTurnState.Kept : AgentTurnState.Pending });
     }
 
     private static AgentThread Thread(Project project) => project.AgentThread ?? throw new AgentTurnException(AgentTurnError.UnknownTurn);

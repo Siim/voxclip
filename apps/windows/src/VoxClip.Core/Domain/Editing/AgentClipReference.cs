@@ -21,7 +21,10 @@ public sealed record AgentClipReference(string Id, int Number, string Title)
         var index = Array.FindIndex(turns, turn => turn.IsPending && turn.ProposedClips?.Any(clip => clip.Id == id && !clip.WasKept) == true);
         if (index < 0) return null;
         var turn = turns[index];
-        turns[index] = turn with { ProposedClips = turn.ProposedClips!.Select(clip => clip.Id == id ? clip with { WasKept = true } : clip).ToArray() };
+        turns[index] = AgentTurns.ResolveKeptClipChanges(turn with
+        {
+            ProposedClips = turn.ProposedClips!.Select(clip => clip.Id == id ? clip with { WasKept = true } : clip).ToArray()
+        });
         return project with { AgentThread = thread with { Turns = turns }, Edits = project.Edits with
         {
             Clips = project.Edits.Clips.Select(clip => clip.Id == id ? clip with { Selected = true } : clip).ToArray()
