@@ -411,6 +411,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
 #endif
             Watch(previous, incoming);
             editor = incoming;
+            ResetProjectGroupSuggestion(newVideoImport ? project.Id : null);
             installed = true;
             if (folderImport is not null)
             {
@@ -570,6 +571,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         Shell.NoneFound = editor?.FindClips.NoneFound;
         home.ViewModel.HasOpenProject = editor is not null;
         Shell.Update(editor?.ViewModel, ShowingHome, home.ViewModel.RecentProjects, ProjectPath);
+        TryProjectGroupSuggestion();
         SyncProjectGroups();
         ProjectsRailCurrent.DataContext = home.ViewModel.RecentProjects.FirstOrDefault(recent => recent.Path.Equals(ProjectPath, StringComparison.OrdinalIgnoreCase));
         FitProjects(Root.ActualWidth);

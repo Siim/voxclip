@@ -1,10 +1,12 @@
 #if WIN_UI_TESTS
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Editing;
 using VoxClip.Core.Domain.Shared;
 using VoxClip.Core.Domain.VoiceLab;
 using VoxClip.Core.Services.LLM;
+using VoxClip.Core.Services.Settings;
 using VoxClip.Core.Tests.Tracks.WinAi;
 using VoxClip.Core.Tests.Tracks.WinUi;
 using VoxClip.Tests.Support;
@@ -14,6 +16,42 @@ namespace VoxClip.Core.Tests;
 
 public sealed class AgentChatTests
 {
+    [Fact]
+    public async Task ProjectGroupSuggestionIsPrivateUnmeteredAndOptIn()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var shared = FixtureLoader.SharedRoot;
+        var runner = new LlmRunner(new GroupSuggestionTestKeys(), LlmCatalog.Load(shared), new Redactor());
+        var unmetered = new ScriptedConnector(new[] { JsonNode.Parse("""{"group":"Product tips"}""") });
+        var metered = new ScriptedConnector(Array.Empty<JsonNode?>(), authMethod: "api_key");
+        const string title = "Desk notes";
+        var opening = Enumerable.Range(1, 24).Select(number => $"word{number}").ToArray();
+        var words = opening.Append("never send these words").ToArray();
+        Assert.Null(await ProjectGroupSuggestion.SuggestAsync(shared, runner, null, "fixture", title, words, ct));
+        Assert.Null(await ProjectGroupSuggestion.SuggestAsync(shared, runner, metered, "fixture", title, words, ct));
+        Assert.Empty(metered.Requests);
+        var name = await ProjectGroupSuggestion.SuggestAsync(shared, runner, unmetered, "fixture", title, words, ct);
+        Assert.Equal("Product tips", name);
+        var request = Assert.Single(unmetered.Requests);
+        Assert.Null(request.CachedBlock);
+        Assert.Empty(request.Images);
+        var payload = JsonSerializer.Deserialize<Dictionary<string, string>>(request.Instruction)!;
+        Assert.Equal(2, payload.Count);
+        Assert.Equal(title, payload["title"]);
+        Assert.Equal(string.Join(' ', opening), payload["firstWords"]);
+        var groups = ProjectGroups.Read(new AppSettings("voxclip-settings/1"));
+        var id = groups.Create("product tips");
+        Assert.Empty(Assert.Single(groups.Entries).Projects);
+        Assert.True(groups.AcceptSuggestion(name!, new("desk", null)));
+        Assert.Equal(id, Assert.Single(groups.Entries).Id);
+        Assert.Equal("desk", Assert.Single(Assert.Single(groups.Entries).Projects).Id);
+    }
+
+    private sealed class GroupSuggestionTestKeys : IKeyProvider
+    {
+        public Task<string?> GetKeyAsync(string account, CancellationToken ct) => Task.FromResult<string?>(null);
+    }
+
     [Fact]
     public async Task RewriteRetryQuotesAndBuysOnlyTheUnfinishedPhrase()
     {

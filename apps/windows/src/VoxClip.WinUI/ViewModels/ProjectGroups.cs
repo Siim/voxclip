@@ -79,6 +79,12 @@ internal sealed class ProjectGroups
         return true;
     }
 
+    public bool AcceptSuggestion(string name, ProjectGroupReference project)
+    {
+        var id = entries.FirstOrDefault(group => group.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Id ?? Create(name);
+        return id is not null && Add(id, project);
+    }
+
     public bool Remove(string id, string projectId)
     {
         var index = Index(id);

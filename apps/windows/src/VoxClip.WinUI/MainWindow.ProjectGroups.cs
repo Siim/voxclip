@@ -6,8 +6,11 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Input;
 using VoxClip.App.Controls;
+using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Captions;
+using VoxClip.Core.Domain.Shared;
+using VoxClip.Core.Services.LLM;
 using Windows.ApplicationModel.DataTransfer;
 
 namespace VoxClip.App;
@@ -20,11 +23,53 @@ public sealed partial class MainWindow
     private readonly HashSet<RecentProject> watchedProjectGroupRecents = [];
     private string? projectGroupsSnapshot;
     private string projectGroupName = "";
+    private string? projectWaitingForGroupSuggestion;
+    private CancellationTokenSource? groupSuggestionRequest;
+    private GroupOffer? projectGroupOffer;
 
     private sealed record GroupDrag(ProjectGroupReference Project, string? GroupId);
+    private sealed record GroupOffer(string ProjectId, string ConnectorId, string Name);
 
     private ImportedProject? CurrentGroupedProject => editor is { IsDemo: false } current && ProjectPath is { } path
         ? new(new(current.ViewModel.Project.Id, path), current.ViewModel.Project.CreatedAt, Path.GetDirectoryName(current.ViewModel.Project.Media.Source.AbsolutePath)) : null;
+
+    private void ResetProjectGroupSuggestion(string? projectId)
+    {
+        groupSuggestionRequest?.Cancel();
+        groupSuggestionRequest = null;
+        projectWaitingForGroupSuggestion = projectId;
+        projectGroupOffer = null;
+    }
+
+    private async void TryProjectGroupSuggestion()
+    {
+        if (editor is not { IsDemo: false } current || projectWaitingForGroupSuggestion is null) return;
+        var project = current.ViewModel.Project;
+        if (project.Id != projectWaitingForGroupSuggestion || project.Transcript is not { } transcript) return;
+        projectWaitingForGroupSuggestion = null;
+        var selected = App.Services.Get("llm.connector", "");
+        var root = App.Services.SharedRoot;
+        if (selected.Length == 0 || root is null) return;
+        var words = transcript.Words.Where(word => word.Kind == WordKind.Word).Select(word => word.Text).ToArray();
+        if (words.Length == 0) return;
+        var title = string.IsNullOrWhiteSpace(project.Title) ? Path.GetFileNameWithoutExtension(ProjectPath) ?? "VoxClip" : project.Title.Trim();
+        using var request = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+        groupSuggestionRequest = request;
+        try
+        {
+            var provider = (await ProviderCatalog.ReadAsync(request.Token)).FirstOrDefault(entry => entry.WireId == selected);
+            if (provider is null || App.Services.Get("llm.connector", "") != selected) return;
+            var connector = App.Services.Connector(provider.Id);
+            var model = App.Services.Get("llm.model." + selected, provider.DefaultModel);
+            var runner = new LlmRunner(App.Services.Keys, LlmCatalog.Load(root), new Redactor());
+            var name = await ProjectGroupSuggestion.SuggestAsync(root, runner, connector, model, title, words, request.Token);
+            if (name is null || request.IsCancellationRequested || !ReferenceEquals(current, editor) || App.Services.Get("llm.connector", "") != selected) return;
+            projectGroupOffer = new(project.Id, selected, name);
+            SyncProjectGroups();
+        }
+        catch (Exception) { }
+        finally { if (ReferenceEquals(groupSuggestionRequest, request)) groupSuggestionRequest = null; }
+    }
 
     private async void ChangeProjectGroups(Func<ProjectGroups, bool> change)
     {
@@ -60,7 +105,9 @@ public sealed partial class MainWindow
         if (current is not null) imported.Add(current);
         var automatic = ProjectGroups.Automatic(imported, DateTimeOffset.Now, TimeZoneInfo.Local);
         var groups = ProjectGroups.Read(App.Services.Settings);
-        var snapshot = JsonSerializer.Serialize(new { manual = groups.Encode(), automatic, current, title = editor?.ViewModel.Project.Title,
+        var offer = projectGroupOffer is { } suggestion && current?.Reference.Id == suggestion.ProjectId
+            && App.Services.Get("llm.connector", "") == suggestion.ConnectorId ? suggestion : null;
+        var snapshot = JsonSerializer.Serialize(new { manual = groups.Encode(), automatic, current, offer, title = editor?.ViewModel.Project.Title,
             recents = recent.Select(item => item.Path) });
         if (snapshot == projectGroupsSnapshot) return;
         projectGroupsSnapshot = snapshot;
@@ -86,6 +133,17 @@ public sealed partial class MainWindow
             args.Handled = true;
         };
         CheckName();
+        if (offer is not null && current is not null)
+        {
+            var project = current.Reference;
+            var add = GroupButton($"＋ Add to {offer.Name}", () => ChangeProjectGroups(updated =>
+                offer == projectGroupOffer && CurrentGroupedProject?.Reference is { } active && ProjectGroups.Matches(project, active)
+                && App.Services.Get("llm.connector", "") == offer.ConnectorId && updated.AcceptSuggestion(offer.Name, active)));
+            var present = groups.Entries.Any(group => group.Name.Equals(offer.Name, StringComparison.OrdinalIgnoreCase)
+                && group.Projects.Any(member => ProjectGroups.Matches(member, project)));
+            SetGroupAction(add, !present, "This project is already in the group.");
+            ProjectGroupsHost.Children.Add(add);
+        }
         ProjectGroupsHost.Children.Add(name);
         ProjectGroupsHost.Children.Add(create);
         ProjectGroupsHost.Children.Add(GroupSection(automatic[0], -1, groups));
@@ -110,6 +168,7 @@ public sealed partial class MainWindow
 
     private void StopWatchingProjectGroups()
     {
+        ResetProjectGroupSuggestion(null);
         foreach (var item in watchedProjectGroupRecents) item.PropertyChanged -= GroupRecentChanged;
         watchedProjectGroupRecents.Clear();
     }

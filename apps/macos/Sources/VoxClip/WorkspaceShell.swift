@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import VoxClipCore
 
@@ -203,6 +204,10 @@ enum SidebarItem: Hashable {
     @ObservationIgnored weak var chromeFocus: ShellChromeFocus?
     private(set) var importProgress: String?
     @ObservationIgnored private var importTask: Task<Void, Never>?
+    @ObservationIgnored private var groupSuggestionObservation: AnyCancellable?
+    @ObservationIgnored private var groupSuggestionTask: Task<Void, Never>?
+    @ObservationIgnored private var consideredGroupSuggestions: Set<String> = []
+    private(set) var projectGroupOffer: ProjectGroupOffer?
     @ObservationIgnored weak var windowController: NSWindowController?
     /// The attached editor's start: media resolution, probe and the first preview load.
     @ObservationIgnored private(set) var started: Task<Void, Never>?
@@ -363,6 +368,7 @@ enum SidebarItem: Hashable {
                     // An untitled import is an edited document, so leaving it later
                     // shows the system keep/delete prompt.
                     imported.markEdited()
+                    suggestProjectGroup(for: imported)
                     await started?.value
                     // Keep the cache under its limit after each import, once the new project holds its lease (architecture §8.2).
                     app.requestCacheEviction()
@@ -827,9 +833,14 @@ enum SidebarItem: Hashable {
             (windowController as? MainWindowController)?.restorationDidChange()
         }
         started = Task { await model.start() }
+        if cardImport.importedThisSession(next) { suggestProjectGroup(for: next) }
     }
 
     private func detach(_ closing: VoxClipDocument, _ model: EditorModel) {
+        groupSuggestionObservation = nil
+        groupSuggestionTask?.cancel()
+        groupSuggestionTask = nil
+        projectGroupOffer = nil
         model.close()
         if closing.editorModel === model { closing.editorModel = nil }
         if let windowController, closing.windowControllers.contains(windowController) {
@@ -847,6 +858,40 @@ enum SidebarItem: Hashable {
         exportReturnJob = .captions
         windowController?.window?.title = title
         (windowController as? MainWindowController)?.restorationDidChange()
+    }
+
+    private func suggestProjectGroup(for candidate: VoxClipDocument) {
+        let project = candidate.project
+        guard candidate === document, !candidate.demo, !consideredGroupSuggestions.contains(project.id), let shared = app.shared,
+              let provider = app.providers.first(where: { $0.id == app.string("llm.connector") }) else { return }
+        guard let transcript = project.transcript else {
+            if groupSuggestionObservation == nil {
+                groupSuggestionObservation = candidate.objectWillChange.sink { [weak self, weak candidate] in
+                    Task { @MainActor in if let candidate { self?.suggestProjectGroup(for: candidate) } }
+                }
+            }
+            return
+        }
+        groupSuggestionObservation = nil
+        consideredGroupSuggestions.insert(project.id)
+        let words = transcript.words.lazy.filter { $0.kind == .word }.map(\.text)
+        guard !words.isEmpty, let catalog = try? LLMCatalog(shared: shared) else { return }
+        let title = Self.projectTitle(project, fileURL: candidate.fileURL)
+        let runner = LLMRunner(keys: app.secrets, catalog: catalog, log: app.log)
+        let connector = app.connector(provider.id)
+        let model = app.effectiveModel(for: provider)
+        groupSuggestionTask = Task { [weak self, weak candidate] in
+            guard let name = try? await ProjectGroupSuggestion.suggest(shared: shared, runner: runner, connector: connector,
+                                                                        model: model, title: title, words: Array(words)),
+                  !Task.isCancelled, let self, let candidate, candidate === document, provider.id == app.string("llm.connector") else { return }
+            projectGroupOffer = ProjectGroupOffer(projectID: project.id, connectorID: provider.id, name: name)
+        }
+    }
+
+    func acceptProjectGroupOffer(_ offer: ProjectGroupOffer) {
+        guard offer == projectGroupOffer, offer.connectorID == app.string("llm.connector"),
+              let current = currentGroupedProject, current.reference.id == offer.projectID else { return }
+        if editGroups({ $0.acceptSuggestion(offer.name, project: current.reference) }) { projectGroupOffer = nil }
     }
 
     #if DEBUG

@@ -6,6 +6,12 @@ struct ProjectGroupReference: Codable, Equatable, Sendable {
     var path: String?
 }
 
+struct ProjectGroupOffer: Equatable {
+    let projectID: String
+    let connectorID: String
+    let name: String
+}
+
 struct ProjectGroup: Identifiable, Equatable {
     let id: String
     var name: String
@@ -73,6 +79,11 @@ struct ProjectGroups: Equatable {
         guard let index = index(id), !entries[index].projects.contains(where: { Self.matches($0, project) }) else { return false }
         entries[index].projects.append(project)
         return true
+    }
+
+    mutating func acceptSuggestion(_ name: String, project: ProjectGroupReference) -> Bool {
+        guard let id = entries.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame })?.id ?? create(name) else { return false }
+        return add(project, to: id)
     }
 
     mutating func remove(_ projectID: String, from id: String) -> Bool {

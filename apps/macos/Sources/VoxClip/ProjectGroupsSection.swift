@@ -7,7 +7,7 @@ struct ProjectGroupDrag: Codable, Transferable {
     var groupID: String? = nil
 
     static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "com.voxconvo.voxclip.group-project"))
+        CodableRepresentation(contentType: UTType(exportedAs: "com.voxconvo.voxclip.group-project", conformingTo: .data))
     }
 }
 
@@ -46,6 +46,13 @@ struct ProjectGroupDrag: Codable, Transferable {
     var body: some View {
         let groups = shell.app.projectGroups
         Group {
+            if let offer = shell.projectGroupOffer, offer.connectorID == shell.app.string("llm.connector") {
+                let present = shell.currentGroupedProject.map { current in
+                    groups.entries.contains { $0.name.caseInsensitiveCompare(offer.name) == .orderedSame && $0.projects.contains { ProjectGroups.matches($0, current.reference) } }
+                } ?? false
+                Button { shell.acceptProjectGroupOffer(offer) } label: { Label("Add to \(offer.name)", systemImage: "plus") }
+                    .buttonStyle(.bordered).disabled(present).help(present ? "This project is already in the group." : "Suggested group")
+            }
             HStack {
                 TextField("Group name", text: $newName).onSubmit(create)
                 Button { create() } label: { Label("Create group", systemImage: "plus") }

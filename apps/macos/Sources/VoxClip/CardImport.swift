@@ -157,6 +157,10 @@ private extension URL {
         return savedDigest != nil && savedDigest == document.openedDigest
     }
 
+    func importedThisSession(_ document: VoxClipDocument) -> Bool {
+        document.fileURL.map { importedFiles[$0.cardFileKey] != nil } ?? false
+    }
+
     func restoreRetakes(in editor: EditorModel) {
         guard let url = editor.document.fileURL?.cardFileKey, let receipt = importedFiles[url]?.retakes,
               let digest = receipt.digest, digest == editor.document.openedDigest,
