@@ -389,10 +389,19 @@ public sealed partial class AgentChatSession
 
     private void BeginActivityStep(AgentChatReply.Call call)
     {
-        activeStep = new(finishedSteps.Length + 1, HarnessToolDefinition.AgentTools.TryGetValue(call.Tool, out var kind) ? kind : null,
-            call.Tool, call.Args["clipId"] is JsonValue clip && clip.TryGetValue<string>(out var id) ? id : null, now());
+        HarnessTool? kind = HarnessToolDefinition.AgentTools.TryGetValue(call.Tool, out var tool) ? tool : null;
+        var target = ClipTarget(call.Args);
+        if (kind == HarnessTool.ProposeTimeline && call.Args["timelines"] is JsonArray timelines)
+        {
+            var targets = timelines.OfType<JsonObject>().Select(ClipTarget).OfType<string>().Distinct(StringComparer.Ordinal).Take(2).ToArray();
+            target = targets.Length == 1 ? targets[0] : null;
+        }
+        activeStep = new(finishedSteps.Length + 1, kind, call.Tool, target, now());
         OnChange?.Invoke();
     }
+
+    private static string? ClipTarget(JsonObject arguments) =>
+        arguments["clipId"] is JsonValue clip && clip.TryGetValue<string>(out var id) ? id : null;
 
     private void FinishActivityStep()
     {

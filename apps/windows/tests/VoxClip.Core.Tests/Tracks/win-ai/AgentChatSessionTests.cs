@@ -660,6 +660,21 @@ public sealed class AgentChatSessionTests
             Assert.Single(session.Project.AgentThread!.Turns).Check?.Lines);
     }
 
+    [Fact]
+    public async Task WrappedProposalKeepsItsClipTarget()
+    {
+        var timeline = new JsonObject { ["clipId"] = "clip-2f1c", ["title"] = "Paper moon", ["reason"] = "Name the cut." };
+        var call = new JsonObject { ["tool"] = "propose_timeline", ["args"] = new JsonObject { ["timelines"] = new JsonArray(timeline) } };
+        var session = Session(new ScriptedConnector([Reply("Proposed a title.", true, call)]));
+        var project = session.Project;
+        var transcript = project.Transcript!;
+        session.UpdateProject(project with { Transcript = transcript with { Words = transcript.Words.Select(word => word with { Text = "moon" }).ToArray() } });
+
+        await session.SendAsync(new("Name the cut", []), TestContext.Current.CancellationToken);
+
+        Assert.Equal("clip-2f1c", Assert.Single(session.Activity.FinishedSteps).Step.TargetClipId);
+    }
+
     private static AgentChatSession Session(ScriptedConnector connector, int budget = 8) => new(
         ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip")),
         FixtureLoader.SharedRoot, connector, "fixture", stepBudget: budget);

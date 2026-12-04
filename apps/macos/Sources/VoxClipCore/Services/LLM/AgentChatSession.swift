@@ -377,8 +377,14 @@ import Foundation
     }
 
     private func beginActivityStep(_ call: AgentChatReply.Call) {
-        activeStep = .init(ordinal: finishedSteps.count + 1, kind: HarnessTool(rawValue: call.tool),
-                           labelKey: call.tool, targetClipID: call.args[ai: "clipId"].aiString, startedAt: now())
+        let kind = HarnessTool(rawValue: call.tool)
+        var target = call.args[ai: "clipId"].aiString
+        if kind == .proposeTimeline, case .array(let timelines) = call.args[ai: "timelines"] {
+            let targets = Set(timelines.compactMap { $0[ai: "clipId"].aiString })
+            target = targets.count == 1 ? targets.first : nil
+        }
+        activeStep = .init(ordinal: finishedSteps.count + 1, kind: kind,
+                           labelKey: call.tool, targetClipID: target, startedAt: now())
         onChange?()
     }
 

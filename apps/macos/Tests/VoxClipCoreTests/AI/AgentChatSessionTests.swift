@@ -326,6 +326,24 @@ import VoxClipTestSupport
         }
     }
 
+    @Test func wrappedProposalKeepsItsClipTarget() async throws {
+        let timeline: JSONValue = .object([
+            "clipId": .string("clip-2f1c"), "title": .string("Paper moon"), "reason": .string("Name the cut.")
+        ])
+        let call: JSONValue = .object(["tool": .string("propose_timeline"), "args": .object(["timelines": .array([timeline])])])
+        let connector = ScriptedConnector(replies: [reply("Proposed a title.", calls: [call])])
+        let session = try session(connector)
+        var project = session.project
+        for index in project.transcript?.words.indices ?? 0..<0 {
+            project.transcript?.words[index].text = "moon"
+        }
+        session.updateProject(project)
+
+        await session.send(.init(text: "Name the cut"))
+
+        #expect(session.activity.finishedSteps.first?.step.targetClipID == "clip-2f1c")
+    }
+
     @Test func deliversRefusalsAndStopsAtTheStepBudget() async throws {
         let call: JSONValue = .object(["tool": .string("export"), "args": .object([:])])
         let step = reply("Working", done: false, calls: [call])
