@@ -1,4 +1,5 @@
 #if WIN_UI_TESTS
+using System.Text.Json;
 using VoxClip.App.ViewModels;
 using VoxClip.Core.Domain.Autopilot;
 using VoxClip.Core.Domain.Clips;
@@ -160,6 +161,29 @@ public sealed class MakeItSmokeTests
         var log = new List<string>();
         var handed = new List<RewriteSession>();
         var (editor, claude, stub) = ClaudeModeTests.Video(stub: new Stub { VoiceReady = true });
+        var fonts = ClipAutopilotFonts.Load(Root);
+        var prompt = ClipAutopilotPrompt.Load(Root);
+        stub.Series = request =>
+        {
+            var words = request.Transcript.Words;
+            var edits = request.Edits;
+            var pauses = EditingAlgorithms.DetectPauses(words, edits.PauseThresholdSeconds);
+            var plans = ((ClipAutopilotMode.Clips)request.Mode).Spans.Select((span, index) =>
+            {
+                var context = new ClipAutopilotContext(words, edits.Corrections, edits.CutWordIds.ToHashSet(StringComparer.Ordinal),
+                    pauses, edits.CutPauseIds.ToHashSet(StringComparer.Ordinal), edits.PauseKeepSeconds, span, Library, fonts, null, prompt);
+                var reply = JsonSerializer.SerializeToNode(new
+                {
+                    parts = new[] { new { startWord = span.Start, endWord = span.End } },
+                    title = "Edit video like a doc", hook = "Edit video like a doc", postText = "Edit video like a doc.",
+                    speed = 1.1, speedReason = "A slow start", score = 9 - index, verdict = "post",
+                    cuts = new[] { new { startWord = span.Start + 1, endWord = span.Start + 1, kind = "other", reason = "Not needed" } },
+                    rewrites = new[] { new { startWord = span.Start + 3, endWord = span.Start + 4, text = "much clearer", reason = "a stumble" } }
+                });
+                return ClipAutopilotValidator.Plan(reply, context);
+            }).ToArray();
+            return ClipAutopilotValidator.RetainedSeries(plans, stub.Looks);
+        };
         var services = editor.MakeIt.Services!;
         editor.MakeIt.Services = services with
         {
@@ -187,7 +211,11 @@ public sealed class MakeItSmokeTests
             if (editor.ClaudeModeStatus?.StartsWith("✦ Claude does it all", StringComparison.Ordinal) != true) failures.Add($"{label} C3: status '{editor.ClaudeModeStatus}'");
         }
         Observe("open a new video");
-        editor.SetTranscript(editor.Project.Transcript!);
+        var transcript = editor.Project.Transcript!;
+        editor.SetTranscript(transcript with
+        {
+            Words = transcript.Words.Select((word, index) => index % 5 == 4 ? word with { Text = word.Text + "." } : word).ToArray()
+        });
         await editor.ClaudeModeContinueAsync();
         Observe("the transcript arrives; Find Clips starts");
         claude.Gate.SetResult();

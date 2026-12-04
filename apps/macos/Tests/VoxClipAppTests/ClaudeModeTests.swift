@@ -634,7 +634,7 @@ private final class ClaudeCalls: Sendable {
         var project = try DebugExplorer.fiveQuestions(from: base)
         project.edits.clips = []; project.ai.results = []
         let words = project.transcript?.words ?? []
-        let fake = try ClaudeModeSmokeConnector(words: words)
+        let fake = try ClaudeModeSmokeConnector(words: words, forPlans: false)
         app.connectorOverride = { _ in fake }
         app.connectorConsentOverride = { _, _, _ in true }
         #expect(app.set("llm.connector", .string("claude-code")))
