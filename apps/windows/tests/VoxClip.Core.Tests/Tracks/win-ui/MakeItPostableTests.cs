@@ -826,6 +826,24 @@ public sealed class MakeItPostableTests
     }
 
     [Fact]
+    public void ASeriesSetupFailureDoesNotHoldTheProjectOpen()
+    {
+        var fixture = RewriteAutoFixTests.Editor().Project;
+        var suggestion = new AiClip("One thought", "", 9, "w20", "w29");
+        var project = fixture with
+        {
+            Ai = new([Result([suggestion])]),
+            Edits = fixture.Edits with { Clips = [new("s1", "w20", "w29", null, ClipOrigin.Ai, "r1", 0, false)] },
+        };
+        var editor = new EditorViewModel(project);
+        var setupError = new InvalidOperationException("Can't read voice availability.");
+        editor.MakeIt.Services = new Stub().Services() with { VoiceAvailable = () => throw setupError };
+
+        Assert.Same(setupError, Record.Exception(() => editor.MakeTopPostable(1)));
+        Assert.False(editor.HasProjectWorkInFlight);
+    }
+
+    [Fact]
     public async Task MakeTopThreeIsOneClipsRequestAndOneStepPerClip()
     {
         var editor = RewriteAutoFixTests.Editor();

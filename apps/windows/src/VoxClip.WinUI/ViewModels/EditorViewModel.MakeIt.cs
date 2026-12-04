@@ -404,11 +404,11 @@ public sealed partial class EditorViewModel
     private bool LaunchPostableSeries(IReadOnlyList<(string Id, ClipAutopilotMoment Moment)> ranked, MakeItBudget? budget, ClaudeModeClock? clock, bool storyFirst)
     {
         if (ranked.Count == 0 || MakeIt.Services is not { } services || project.Transcript is not { } transcript) return false;
-        var hold = TryHoldProjectWork();
-        if (hold is null) return false;
         var spans = ranked.Select(item => new WordSpan(item.Moment.StartWord, item.Moment.EndWord)).ToArray();
         var runs = ranked.Select(item => new MakeItRun(item.Id, budget?.Cap ?? MakeItCap(item.Id), budget,
             videoBudget: budget is null ? VideoSpendBudget : null)).ToArray();
+        var hold = TryHoldProjectWork();
+        if (hold is null) return false;
         var task = PerformAndSaveMakeItAsync(hold, () =>
         {
             MakeIt.SetSeries(ranked.Select(item => item.Id).ToArray(), budget);
