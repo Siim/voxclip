@@ -51,7 +51,7 @@ public struct TranscriptionSpot: Equatable, Sendable {
     }
 
     static func merge(_ recovered: [String: [TimedWord]], into state: EditState) -> EditState {
-        var merge = Merge(recovered: recovered, corrections: state.corrections, usedIds: Set(state.transcript.words.map(\.id)))
+        var merge = Merge(recovered: recovered, corrections: state.corrections, cutWordIds: state.cutWordIds, usedIds: Set(state.transcript.words.map(\.id)))
         let words = merge.replaceWords(in: state.transcript.words, prefix: "")
         guard !merge.endIds.isEmpty else { return state }
         var result = merge.remapEdits(state)
@@ -66,7 +66,7 @@ public struct TranscriptionSpot: Equatable, Sendable {
 
     public static func merge(_ recovered: [String: [TimedWord]], into project: Project) throws -> Project {
         guard !recovered.isEmpty, let state = try EditState(project: project) else { return project }
-        var merge = Merge(recovered: recovered, corrections: state.corrections, usedIds: Set(state.transcript.words.map(\.id)))
+        var merge = Merge(recovered: recovered, corrections: state.corrections, cutWordIds: state.cutWordIds, usedIds: Set(state.transcript.words.map(\.id)))
         var result = project
         if var primary = project.transcript {
             primary.words = merge.replaceWords(in: primary.words, prefix: "")
@@ -92,6 +92,7 @@ public struct TranscriptionSpot: Equatable, Sendable {
     private struct Merge {
         let recovered: [String: [TimedWord]]
         let corrections: [String: String]
+        let cutWordIds: Set<String>
         var usedIds: Set<String>
         var endIds: [String: String] = [:]
         var markerByWord: [String: String] = [:]
@@ -111,18 +112,24 @@ public struct TranscriptionSpot: Equatable, Sendable {
                     owned[owner.id, default: []].append(word)
                 }
             }
-            var replacementEnd = 0.0
+            let recovering = markers.filter { owned[$0.id] != nil }
+            let nextMarkers = Dictionary(uniqueKeysWithValues: zip(recovering.map(\.id), recovering.dropFirst()))
             let merged = words.flatMap { marker -> [TimedWord] in
                 guard let candidates = owned[marker.id] else { return [marker] }
-                let anchor = max(marker.start, replacementEnd)
+                let nextMarker = nextMarkers[marker.id]
+                let cut = cutWordIds.contains(prefix + marker.id)
                 var accepted: [TimedWord] = []
-                var lastEnd = anchor
+                var lastEnd = marker.start
                 var suffix = 2
                 for var word in candidates.sorted(by: { $0.start < $1.start }) {
-                    word.start = max(word.start, anchor)
                     guard word.start >= lastEnd, word.start < word.end else { continue }
                     lastEnd = word.end
+                    if !accepted.isEmpty, let nextMarker, word.start >= nextMarker.start, word.end <= nextMarker.end {
+                        owned[nextMarker.id, default: []].append(word)
+                        continue
+                    }
                     if accepted.isEmpty { word.id = marker.id } else {
+                        if cut { accepted[accepted.count - 1].end = word.start }
                         repeat {
                             let ending = "-spot-\(suffix)"
                             word.id = String(marker.id.prefix(64 - prefix.count - ending.count)) + ending
@@ -133,9 +140,8 @@ public struct TranscriptionSpot: Equatable, Sendable {
                     accepted.append(word)
                 }
                 guard !accepted.isEmpty else { return [marker] }
-                accepted[0].start = anchor
+                accepted[0].start = marker.start
                 accepted[accepted.count - 1].end = marker.end
-                replacementEnd = marker.end
                 endIds[prefix + marker.id] = prefix + accepted[accepted.count - 1].id
                 return accepted
             }

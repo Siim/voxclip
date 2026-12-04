@@ -379,12 +379,34 @@ public sealed class EditingFixtureTests
             KeptPauseIds = new HashSet<string> { pauseId },
             Clips = [before.Clips[0] with { PacingPauseCuts = new Dictionary<string, bool> { [pauseId] = true } }],
         };
+        var overlapBoundaries = input.TryGetProperty("overlapBoundaries", out var overlap);
+        if (overlapBoundaries)
+        {
+            var laterClip = overlap.GetProperty("clip");
+            var parts = overlap.GetProperty("storyParts").EnumerateArray().Select((part, index) =>
+                new ClipPart($"part-{index}", part[0].GetString()!, part[1].GetString()!)).ToArray();
+            before = before with
+            {
+                Clips = [before.Clips[0], new("later", laterClip[0].GetString()!, laterClip[1].GetString()!, null, ClipOrigin.Manual, null, null, true),
+                    new("story", parts[0].StartWordId, parts[^1].EndWordId, null, ClipOrigin.Manual, null, null, true,
+                        Parts: parts, Kind: StoryClipKind.Story)],
+            };
+        }
         var candidates = new Dictionary<string, IReadOnlyList<TimedWord>> { ["spot"] = Words(input.GetProperty("candidate")) };
         if (input.TryGetProperty("secondCandidate", out var second)) candidates["second"] = Words(second);
         var after = EditingEngine.Reduce(before, new EditOperation.MergeTranscribedSpots(candidates));
         var merged = after.Transcript.Words;
-        static TimeRange? Bounds(EditState state) => state.Clips[0].PlayPartIndices(state.Transcript.Words) is { } parts
-            ? EditingAlgorithms.ClipTimes(state.Transcript.Words, parts[0].Start, parts[0].End) : null;
+        static IEnumerable<TimeRange> Bounds(EditState state) => state.Clips.SelectMany(clip =>
+            Assert.IsAssignableFrom<IReadOnlyList<(int Start, int End)>>(clip.PlayPartIndices(state.Transcript.Words))
+                .Select(part => EditingAlgorithms.ClipTimes(state.Transcript.Words, part.Start, part.End)));
+        static IEnumerable<MediaInterval> Cuts(EditState state) =>
+            EditingEngine.BuildEditPlan(EditingEngine.BuildSegments(state, 6), 6, 1_000).Cuts;
+        var unchangedCutRanges = false;
+        if (overlapBoundaries)
+        {
+            var cutBefore = before with { CutWordIds = new HashSet<string> { overlap.GetProperty("cutWordId").GetString()! } };
+            unchangedCutRanges = Cuts(cutBefore).SequenceEqual(Cuts(EditingEngine.Reduce(cutBefore, new EditOperation.MergeTranscribedSpots(candidates))));
+        }
         EditState? reloaded = null;
         if (cutPause)
         {
@@ -399,7 +421,8 @@ public sealed class EditingFixtureTests
             text = merged.Select(word => word.Text), unclear = merged.Any(word => word.IsUnclearSpeech),
             cutText = merged.Where(word => after.CutWordIds.Contains(word.Id)).Select(word => word.Text),
             unchangedWords = merged.Where(word => word.Id is "before" or "after").SequenceEqual(original.Where(word => word.Id is "before" or "after")),
-            unchangedCorrection = after.Corrections.SequenceEqual(before.Corrections), unchangedClipTimes = Bounds(before) == Bounds(after),
+            unchangedCorrection = after.Corrections.SequenceEqual(before.Corrections), unchangedClipTimes = Bounds(before).SequenceEqual(Bounds(after)),
+            unchangedCutRanges,
             uniqueIds = merged.Select(word => word.Id).Distinct().Count() == merged.Count,
             pauseId = reloaded?.CutPauseIds.SingleOrDefault(),
             pauseIndex = after.Pauses.SingleOrDefault(pause => pause.Id == reloaded?.CutPauseIds.SingleOrDefault())?.AfterIndex,

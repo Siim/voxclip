@@ -91,7 +91,6 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
         public IReadOnlyList<TimedWord> ReplaceWords(IReadOnlyList<TimedWord> original, string prefix)
         {
             var words = new List<TimedWord>();
-            var replacementEnd = 0.0;
             var markers = original.Where(word => word.IsUnclearSpeech && !state.Corrections.ContainsKey(prefix + word.Id) && recovered.ContainsKey(prefix + word.Id)).ToArray();
             if (markers.Length == 0) return original;
             var owned = new Dictionary<string, List<TimedWord>>(StringComparer.Ordinal);
@@ -107,6 +106,8 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
                     candidates.Add(word with { Start = Math.Max(word.Start, owner.Start), End = Math.Min(word.End, owner.End) });
                 }
             }
+            var recovering = markers.Where(marker => owned.ContainsKey(marker.Id)).ToArray();
+            var nextMarkers = recovering.Zip(recovering.Skip(1)).ToDictionary(pair => pair.First.Id, pair => pair.Second, StringComparer.Ordinal);
             foreach (var marker in original)
             {
                 if (!owned.TryGetValue(marker.Id, out var candidates))
@@ -115,17 +116,23 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
                     continue;
                 }
                 var accepted = new List<TimedWord>();
-                var anchor = Math.Max(marker.Start, replacementEnd);
-                var lastEnd = anchor;
+                var nextMarker = nextMarkers.GetValueOrDefault(marker.Id);
+                var cut = state.CutWordIds.Contains(prefix + marker.Id);
+                var lastEnd = marker.Start;
                 var suffix = 2;
                 foreach (var word in candidates.OrderBy(word => word.Start))
                 {
-                    var start = Math.Max(word.Start, anchor);
-                    if (start < lastEnd || start >= word.End) continue;
+                    if (word.Start < lastEnd || word.Start >= word.End) continue;
                     lastEnd = word.End;
+                    if (accepted.Count != 0 && nextMarker is not null && word.Start >= nextMarker.Start && word.End <= nextMarker.End)
+                    {
+                        owned[nextMarker.Id].Add(word);
+                        continue;
+                    }
                     var id = marker.Id;
                     if (accepted.Count != 0)
                     {
+                        if (cut) accepted[^1] = accepted[^1] with { End = word.Start };
                         do
                         {
                             var ending = $"-spot-{suffix++}";
@@ -133,16 +140,15 @@ public sealed record TranscriptionSpot(string Id, double Start, double End)
                         } while (!usedIds.Add(prefix + id));
                         markerByWord.Add(prefix + id, prefix + marker.Id);
                     }
-                    accepted.Add(word with { Id = id, Start = start });
+                    accepted.Add(word with { Id = id });
                 }
                 if (accepted.Count == 0)
                 {
                     words.Add(marker);
                     continue;
                 }
-                accepted[0] = accepted[0] with { Start = anchor };
+                accepted[0] = accepted[0] with { Start = marker.Start };
                 accepted[^1] = accepted[^1] with { End = marker.End };
-                replacementEnd = marker.End;
                 endIds[prefix + marker.Id] = prefix + accepted[^1].Id;
                 words.AddRange(accepted);
             }

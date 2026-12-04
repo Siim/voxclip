@@ -826,12 +826,14 @@ add({ id: 'speech-quality/retranscribe-keeps-pause-cut', kind: 'retranscribe-spo
 
 const recoveredIn = { text: 'in', start: 2.4, end: 2.55 }
 add({ id: 'speech-quality/retranscribe-interleaved-overlapping-markers', kind: 'retranscribe-spots', origin: 'voxclip', source: 'doc/spec/editing.md',
-  description: 'Overlapping markers recover interleaved words in saveable order and preserve the pause after them.',
+  description: 'Overlapping markers recover interleaved words in saveable order without moving clip, story part, cut or pause boundaries.',
   input: { words: [spotWords[0], { ...spotWords[1], end: 3 }, { id: 'second', text: '…', kind: 'unlabeledSpeech', start: 2, end: 4 },
     { ...spotWords[2], start: 5.2, end: 5.5 }], candidate: { words: [{ text: 'bloom', start: 1.4, end: 1.6 }, recoveredIn,
     { text: 'late', start: 3.02, end: 3.13 }] }, secondCandidate: { words: [recoveredIn, { text: 'April', start: 3.4, end: 3.6 }] },
-    cut: false, boundary: true, cutPause: true, pauseMarker: 'second', validateSave: true },
-  expected: { text: ['Orchards', 'bloom', 'in', 'late', 'April', 'spring.'], ...spotEdits, ...pauseAfterSplit('pause-after-second-spot-2', 4) } })
+    cut: false, boundary: true, cutPause: true, pauseMarker: 'second', validateSave: true,
+    overlapBoundaries: { clip: ['second', 'second'], storyParts: [['before', 'spot'], ['after', 'after']], cutWordId: 'second' } },
+  expected: { text: ['Orchards', 'bloom', 'in', 'late', 'April', 'spring.'], ...spotEdits,
+    ...pauseAfterSplit('pause-after-second-spot-3', 4), unchangedCutRanges: true } })
 
 // ---------- write or check ----------
 const voiceInputs = JSON.parse(readFileSync(new URL('./voice-take-identity-inputs.json', import.meta.url), 'utf8'))

@@ -4,7 +4,7 @@
   "kind": "retranscribe-spots",
   "origin": "voxclip",
   "source": "doc/spec/editing.md",
-  "description": "Overlapping markers recover interleaved words in saveable order and preserve the pause after them.",
+  "description": "Overlapping markers recover interleaved words in saveable order without moving clip, story part, cut or pause boundaries.",
   "input": {
     "words": [
       {"id": "before", "text": "Orchards", "start": 0.4, "end": 0.8},
@@ -20,7 +20,8 @@
     "boundary": true,
     "cutPause": true,
     "pauseMarker": "second",
-    "validateSave": true
+    "validateSave": true,
+    "overlapBoundaries": {"clip": ["second", "second"], "storyParts": [["before", "spot"], ["after", "after"]], "cutWordId": "second"}
   },
   "expected": {
     "text": ["Orchards", "bloom", "in", "late", "April", "spring."],
@@ -30,9 +31,10 @@
     "unchangedCorrection": true,
     "unchangedClipTimes": true,
     "uniqueIds": true,
-    "pauseId": "pause-after-second-spot-2",
+    "pauseId": "pause-after-second-spot-3",
     "pauseIndex": 4,
-    "keptPause": "pause-after-second-spot-2",
-    "clipPause": "pause-after-second-spot-2"
+    "keptPause": "pause-after-second-spot-3",
+    "clipPause": "pause-after-second-spot-3",
+    "unchangedCutRanges": true
   }
 }
