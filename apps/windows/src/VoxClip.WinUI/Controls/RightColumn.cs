@@ -61,6 +61,13 @@ internal sealed class RightColumn : Grid
     }
 
     internal bool IsTranscript => tabs.Selected == RightColumnTabs.Transcript;
+    private bool transcriptBodyAllowed = true;
+
+    internal void AllowTranscriptBody(bool allowed)
+    {
+        transcriptBodyAllowed = allowed;
+        transcript.Visibility = IsTranscript && allowed ? Visibility.Visible : Visibility.Collapsed;
+    }
     internal bool ShowsPicture => tabs.Selected == "Picture";
     internal RightColumn(CaptionsPanel captions, MusicSection? musicSection, FrameworkElement transcript, Func<Task> openRewrite)
     {
@@ -202,7 +209,8 @@ internal sealed class RightColumn : Grid
         finally { syncingTabs = false; }
         UIElement? active = tabs.Selected switch
         {
-            RightColumnTabs.Transcript => transcript, RightColumnTabs.Captions => captions, RightColumnTabs.Music => music,
+            RightColumnTabs.Transcript => transcriptBodyAllowed ? transcript : null,
+            RightColumnTabs.Captions => captions, RightColumnTabs.Music => music,
             "Voice" => voice, "Rewrite" => director, "Picture" => Picture, _ => job,
         };
         foreach (var child in surface.Children) child.Visibility = child == active ? Visibility.Visible : Visibility.Collapsed;

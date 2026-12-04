@@ -80,9 +80,11 @@ public sealed partial class EditorPage
                 }
             }
             await File.WriteAllTextAsync(Path.Combine(output, "layout-geometry.json"), JsonSerializer.Serialize(observations, new JsonSerializerOptions { WriteIndented = true }));
+            rightContent?.Select(RightColumnTabs.Music);
             foreach (var variant in Enum.GetValues<WorkspaceVariant>())
             {
                 ApplyWorkspaceLayout(variant);
+                NativeRequire(TranscriptPane.Visibility == Visibility.Collapsed, "The selected Music panel must not be covered by Transcript.");
                 foreach (var width in new[] { 960, 1280, 1440 })
                 {
                     var scale = XamlRoot.RasterizationScale;

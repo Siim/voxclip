@@ -98,7 +98,7 @@ public sealed partial class EditorPage
             Viewer.IsChecked = canvasTab == WorkspaceCanvasTab.Viewer;
         }
         TimelineHost.Visibility = TimelineShown ? Visibility.Visible : Visibility.Collapsed;
-        TranscriptPane.Visibility = !canvas || canvasTab == WorkspaceCanvasTab.Transcript ? Visibility.Visible : Visibility.Collapsed;
+        rightContent?.AllowTranscriptBody(!canvas || canvasTab == WorkspaceCanvasTab.Transcript);
         PreviewPane.Visibility = FrameRow.Visibility = (canvas ? canvasTab == WorkspaceCanvasTab.Viewer : Viewer.IsChecked == true)
             ? Visibility.Visible : Visibility.Collapsed;
         FitViewer(ActualWidth);

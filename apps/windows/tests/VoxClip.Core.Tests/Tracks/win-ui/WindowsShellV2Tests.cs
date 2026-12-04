@@ -19,6 +19,14 @@ public sealed class WindowsShellV2Tests
     }
 
     [Fact]
+    public void LayoutSwitchLeavesTranscriptVisibilityToSelectedStagePanel()
+    {
+        var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
+        var shell = File.ReadAllText(Path.Combine(root, "apps/windows/src/VoxClip.WinUI/Pages/EditorPage.Shell.cs"));
+        Assert.DoesNotContain("TranscriptPane.Visibility =", shell);
+    }
+
+    [Fact]
     public void WorkspaceVariantsFitSharedWidthsAndFollowReadingOrder()
     {
         using var fixture = FixtureLoader.ReadJson("fixtures/workspace/layouts.json");
