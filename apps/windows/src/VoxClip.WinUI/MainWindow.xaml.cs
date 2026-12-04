@@ -55,7 +55,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     internal void DebugSelect(SidebarRow row) => Nav.SelectedItem = row;
     internal Task DebugInvokeAsync(SidebarRow row) => InvokeRowAsync(row);
     internal Task DebugRequestCloseAsync() => RequestCloseAsync(ShellPath.CloseWindow);
-    internal FrameworkElement? DebugContainer(SidebarRow row) => Nav.ContainerFromMenuItem(row) as FrameworkElement;
+    internal FrameworkElement? DebugContainer(SidebarRow row) => WorkspaceRowContainer(row);
     internal bool DebugCalloutTipOpen => CalloutTip.IsOpen;
     internal Exception? DebugOpenError { get; private set; }
 #endif
@@ -521,7 +521,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     internal void RevealClip(string clipId)
     {
         ShowScope(clipId, keepSelection: true);
-        if (Shell.ScopeRow(clipId) is { ClipId: not null } row) DispatcherQueue.TryEnqueue(() => (Nav.ContainerFromMenuItem(row) as UIElement)?.StartBringIntoView());
+        if (Shell.ScopeRow(clipId) is { ClipId: not null } row) clipStrip?.ScrollIntoView(row);
     }
     /// <summary>Opening the project a window already holds returns to its editor at the current scope; Home keeps it open.</summary>
     private void ShowOpenProject()
@@ -563,7 +563,8 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         syncingSelection = true;
         try
         {
-            Nav.SelectedItem = target;
+            Nav.SelectedItem = Shell.ProjectRows.Contains(target) ? target : null;
+            if (clipStrip is { } strip) strip.SelectedItem = Shell.ClipStripRows.Contains(target) ? target : null;
             foreach (var row in Shell.Rows) row.IsSelected = ReferenceEquals(row, target);
             if (Nav.ContainerFromMenuItem(target) is ListViewItem item) item.IsSelected = true;
         }
@@ -847,15 +848,10 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     /// asked for away from the pane, a tip points at it.</summary>
     private void CalloutShown(object? sender, FrameworkElement? anchor)
     {
-        var fromPane = anchor is not null && InputState.DescendsFrom(anchor, Nav) && !InputState.DescendsFrom(anchor, ContentLayer);
-        if (!Nav.IsPaneOpen) Nav.IsPaneOpen = true;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
-            Nav.UpdateLayout();
-            if (Shell.Rows.FirstOrDefault(row => row.Kind == SidebarKind.Callout) is not { } row || Nav.ContainerFromMenuItem(row) is not FrameworkElement container) return;
-            container.StartBringIntoView();
-            if (fromPane) return;
-            CalloutTip.Target = container;
+            if (ShowingHome || clipToolsButton is not { IsLoaded: true } button || Shell.Rows.FirstOrDefault(row => row.Kind == SidebarKind.Callout) is not { } row) return;
+            CalloutTip.Target = button;
             CalloutTip.Title = row.Title.Length > 0 ? row.Title : row.Detail;
             CalloutTip.ActionButtonContent = row.HasAction ? row.Action : null;
             CalloutTip.IsOpen = true;
@@ -947,7 +943,11 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     private void FocusRow(SidebarRow? row)
     {
         if (row is null) return;
-        DispatcherQueue.TryEnqueue(() => (Nav.ContainerFromMenuItem(row) as Control)?.Focus(FocusState.Keyboard));
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (Shell.ClipStripRows.Contains(row) && clipStrip is { } strip) { strip.ScrollIntoView(row); strip.UpdateLayout(); }
+            (WorkspaceRowContainer(row) as Control)?.Focus(FocusState.Keyboard);
+        });
     }
     /// <summary>A link that its own command hides or removes (Cancel, a callout's Close or Retry, an export's Retry) first
     /// hands focus that is on it to a row that stays, Full take unless given, so focus is not lost with it (design §15).</summary>
@@ -955,7 +955,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
     {
         if (link is not DependencyObject owner || FocusManager.GetFocusedElement(Root.XamlRoot) is not Control focused || !InputState.DescendsFrom(focused, owner)
             || (row ?? Shell.Rows.FirstOrDefault(item => item.Kind == SidebarKind.FullTake)) is not { } target) return;
-        (Nav.ContainerFromMenuItem(target) as Control)?.Focus(focused.FocusState == FocusState.Keyboard ? FocusState.Keyboard : FocusState.Programmatic);
+        (WorkspaceRowContainer(target) as Control ?? clipToolsButton)?.Focus(focused.FocusState == FocusState.Keyboard ? FocusState.Keyboard : FocusState.Programmatic);
     }
     private void EditorPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
     {
@@ -989,7 +989,7 @@ public sealed partial class MainWindow : Window, IUpdateRestartWindow
         if (!row.IsEnabled) return;
         if (row.Kind == SidebarKind.Recent && row.Recent is { } recent) await OpenPathAsync(recent.Path, ShellPath.RecentRow);
         else if (row.Key == "action:make") editor?.MakeClipFromPane();
-        else if (row.Key == "action:find") editor?.ShowFindClips(Nav.ContainerFromMenuItem(row) as FrameworkElement);
+        else if (row.Key == "action:find") editor?.ShowFindClips(clipToolsButton);
     }
     private void PaneToggleRequested(TitleBar sender, object args) => ToggleExplorer();
     private void RootSizeChanged(object sender, SizeChangedEventArgs args)

@@ -92,6 +92,7 @@ public sealed partial class EditorPage : Page
         (string OriginalContentKey, MediaInfo Media)? importPreview, CancellationToken ct)
     {
         owner = window;
+        owner.BindClipStrip(ClipStripHost);
         demo = demoMode;
         mediaState = demo ? EditorMediaState.Demo : mediaPath is null ? EditorMediaState.Missing : project.Media.Source.Video is null ? EditorMediaState.AudioOnly : EditorMediaState.Ready;
         MediaPath = demoMode ? null : mediaPath;

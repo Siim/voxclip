@@ -97,7 +97,7 @@
             </Border>
         </Grid>
         <Grid x:Name="WorkArea" Grid.Row="1">
-            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition x:Name="TimelineRow" Height="Auto" MinHeight="0"/></Grid.RowDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition x:Name="TimelineRow" Height="Auto" MinHeight="0"/></Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition x:Name="ChatColumn" Width="*" MinWidth="420"/>
                 <ColumnDefinition Width="Auto"/>
@@ -300,7 +300,9 @@
                     </Grid>
                 </Grid>
             </Grid>
-            <Border x:Name="TimelineHost" Grid.Row="1" Grid.ColumnSpan="3" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0">
+            <ContentControl x:Name="ClipStripHost" Grid.Row="1" Grid.ColumnSpan="3" IsTabStop="False" HorizontalContentAlignment="Stretch"
+                BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0"/>
+            <Border x:Name="TimelineHost" Grid.Row="2" Grid.ColumnSpan="3" BorderBrush="{ThemeResource VcLineDefaultBrush}" BorderThickness="0,1,0,0">
                 <controls:TimelineView x:Name="Timeline"/>
             </Border>
         </Grid>

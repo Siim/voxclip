@@ -150,6 +150,20 @@ public sealed class WindowsShellV2Tests
     }
 
     [Fact]
+    public void PendingClipMovesToTheStripWithoutChangingItsScopeOrActions()
+    {
+        var model = Model(suggestion: true);
+        var shell = new ShellViewModel();
+        shell.Update(model, false, [], null);
+        var clip = Assert.Single(shell.Rows, row => row.Kind == SidebarKind.Suggestion);
+        Assert.Contains(clip, shell.ClipStripRows);
+        Assert.DoesNotContain(clip, shell.ProjectRows);
+        Assert.Same(clip, shell.ScopeRow(clip.ClipId));
+        Assert.Equal("Pending", clip.StripStatus);
+        Assert.NotEmpty(clip.MetaTime);
+    }
+
+    [Fact]
     public void ClipRowActionsReuseTheContextMenuAndDoNotSelectOrAddKeyboardStops()
     {
         var root = Path.GetDirectoryName(Environment.GetEnvironmentVariable("VOXCLIP_SHARED_DIR"))!;
@@ -157,33 +171,22 @@ public sealed class WindowsShellV2Tests
         var window = File.ReadAllText(Path.Combine(app, "MainWindow.xaml"));
         var clip = window.Split("x:Key=\"ClipRow\"")[1].Split("</DataTemplate>")[0];
         var suggestion = window.Split("x:Key=\"SuggestionRow\"")[1].Split("</DataTemplate>")[0];
-        Assert.Contains("PointerEntered=\"ClipRowPointerEntered\"", clip);
-        Assert.Contains("PointerExited=\"ClipRowPointerExited\"", clip);
-        Assert.Contains("Visibility=\"{x:Bind ShowsActions, Mode=OneWay}\"", clip);
-        Assert.Contains("Visibility=\"{x:Bind ShowsDuration, Mode=OneWay}\"", clip);
-        Assert.Contains("MinHeight=\"32\">", clip);
-        Assert.Contains("Text=\"{x:Bind Badge, Mode=OneWay}\"", clip);
-        // The row ✦ is Make it postable (design §6.7); Rewrite stays in the row's menu.
-        Assert.Contains("Click=\"MakeItClipClicked\" Tapped=\"RowButtonTapped\"", clip);
-        Assert.Contains("Click=\"MoreClipClicked\" Tapped=\"RowButtonTapped\"", clip);
-        Assert.Contains("AutomationProperties.Name=\"{x:Bind MakeItName, Mode=OneWay}\"", clip);
-        Assert.Contains("AutomationProperties.Name=\"More\"", clip);
-        Assert.Equal(2, clip.Split("Style=\"{ThemeResource SubtleButtonStyle}\"").Length - 1);
-        Assert.Contains("IsTabStop=\"False\"", clip);
+        var tile = window.Split("x:Key=\"ClipStripTile\"")[1].Split("</DataTemplate>")[0];
+        Assert.Contains("Text=\"{x:Bind MetaTime, Mode=OneWay}\"", tile);
+        Assert.Contains("Text=\"{x:Bind StripStatus, Mode=OneWay}\"", tile);
+        Assert.Contains("Click=\"MoreClipClicked\" Tapped=\"RowButtonTapped\"", tile);
+        Assert.Contains("IsTabStop=\"False\"", tile);
+        Assert.Contains("ContentTemplate=\"{StaticResource ClipStripTile}\"", clip);
+        Assert.Contains("ContentTemplate=\"{StaticResource ClipStripTile}\"", suggestion);
         Assert.Equal(1, clip.Split("<MenuFlyout>").Length - 1);
-        Assert.Contains("PointerEntered=\"ClipRowPointerEntered\"", suggestion);
-        Assert.Contains("Visibility=\"{x:Bind ShowsActions, Mode=OneWay}\"", suggestion);
-        Assert.Contains("Visibility=\"{x:Bind ShowsDuration, Mode=OneWay}\"", suggestion);
-        Assert.Contains("Click=\"MakeItClipClicked\" Tapped=\"RowButtonTapped\"", suggestion);
-        Assert.Contains("Click=\"MoreClipClicked\" Tapped=\"RowButtonTapped\"", suggestion);
         Assert.Equal(1, suggestion.Split("<MenuFlyout>").Length - 1);
         foreach (var template in new[] { clip, suggestion })
             foreach (var handler in new[] { "MakeItClipClicked", "RewriteClipClicked", "CaptionsClipClicked", "FindMoreClipsClicked", "ExportClipClicked" })
                 Assert.Contains($"Click=\"{handler}\"", template.Split("</MenuFlyout>")[0]);
         Assert.Contains("Text=\"Keep clip\"", suggestion);
         Assert.Contains("Text=\"Dismiss\"", suggestion);
-        Assert.Contains("Click=\"KeepClicked\" Tapped=\"RowButtonTapped\"", suggestion);
-        Assert.Contains("Click=\"DismissClicked\" Tapped=\"RowButtonTapped\"", suggestion);
+        Assert.Contains("Click=\"KeepClicked\"", suggestion);
+        Assert.Contains("Click=\"DismissClicked\"", suggestion);
         var code = File.ReadAllText(Path.Combine(app, "MainWindow.xaml.cs"));
         Assert.Contains("menu.ShowAt(button)", code);
         Assert.Contains("command.TryExecute()", code);

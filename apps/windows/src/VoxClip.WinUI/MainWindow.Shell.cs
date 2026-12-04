@@ -9,6 +9,43 @@ namespace VoxClip.App;
 
 public sealed partial class MainWindow
 {
+    private ListView? clipStrip;
+    private Button? clipToolsButton;
+
+    internal void BindClipStrip(ContentControl host)
+    {
+        host.ContentTemplate = (DataTemplate)Root.Resources["ClipStripTemplate"];
+        host.Content = Shell;
+    }
+
+    private void ClipToolsLoaded(object sender, RoutedEventArgs args) => clipToolsButton = (Button)sender;
+    private void ClipStripLoaded(object sender, RoutedEventArgs args) { clipStrip = (ListView)sender; SyncSelection(); }
+    private void ClipStripUnloaded(object sender, RoutedEventArgs args) { if (ReferenceEquals(sender, clipStrip)) clipStrip = null; }
+    private FrameworkElement? WorkspaceRowContainer(SidebarRow row) =>
+        (Shell.ClipStripRows.Contains(row) ? clipStrip?.ContainerFromItem(row) : Nav.ContainerFromMenuItem(row)) as FrameworkElement;
+
+    private void ClipStripSelectionChanged(object sender, SelectionChangedEventArgs args)
+    {
+        if (!syncingSelection && !ShowingHome && ReferenceEquals(sender, clipStrip) && clipStrip?.SelectedItem is SidebarRow { ClipId: { } id }
+            && editor?.ViewModel.State?.ActiveClipId != id) ShowScope(id);
+    }
+
+    private async void ClipToolInvoked(object sender, ItemClickEventArgs args)
+    {
+        if (args.ClickedItem is not SidebarRow row || !row.IsEnabled) return;
+        if (row.Kind == SidebarKind.Outline)
+        {
+            clipToolsButton?.Flyout?.Hide();
+            editor?.RevealOutline(row.WordIndex);
+            editor?.FocusTranscript();
+        }
+        else if (row.Kind == SidebarKind.Action)
+        {
+            clipToolsButton?.Flyout?.Hide();
+            await InvokeRowAsync(row);
+        }
+    }
+
     private WeakReference<Control>? paletteReturnFocus;
     private (EditorViewModel Model, string Id, string Title)? renaming;
     private readonly ShellInputSession renameInput = new();
