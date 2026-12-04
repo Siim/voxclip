@@ -16,6 +16,10 @@ public sealed partial class EditorViewModel
         ? $"Only these unclear spots and a little surrounding audio are sent to ElevenLabs. Estimated cost: {TranscriptionSpotPriceLabel(pending.Quote, TranscriptEngine.Elevenlabs)}."
         : null;
 
+    /// <summary>Shows the inline confirm in the editor notice. A plain flag, not a function binding on the message, which the
+    /// WinUI XAML compiler turns into broken generated code.</summary>
+    public bool HasPaidSpotRetry => pendingPaidSpotRetry is not null;
+
     internal bool OfferPaidSpotRetry(IReadOnlyList<TranscriptionSpot> spots)
     {
         if (Busy || isLeaving || IsReadOnly || spots.Count == 0 || EstimateTranscriptionSpots(spots, TranscriptEngine.Elevenlabs) is not { } quote)
@@ -28,7 +32,9 @@ public sealed partial class EditorViewModel
 
     private void SetPaidSpotRetry(PaidSpotRetry? pending)
     {
-        if (SetProperty(ref pendingPaidSpotRetry, pending, nameof(PaidSpotRetryMessage))) OnPropertyChanged(nameof(HasEditorNotice));
+        if (!SetProperty(ref pendingPaidSpotRetry, pending, nameof(PaidSpotRetryMessage))) return;
+        OnPropertyChanged(nameof(HasPaidSpotRetry));
+        OnPropertyChanged(nameof(HasEditorNotice));
     }
 
     internal PaidSpotRetry? ConfirmPaidSpotRetry()

@@ -222,7 +222,7 @@
                              Severity="Warning" CloseButtonClick="EditorNoticeClosed">
                         <InfoBar.ActionButton><HyperlinkButton x:Name="LocateMedia" Content="Locate…" Click="LocateClicked" Visibility="Collapsed"/></InfoBar.ActionButton>
                         <InfoBar.Content>
-                            <StackPanel Spacing="{StaticResource VcSpacing2}" Visibility="{x:Bind local:EditorPage.HasText(ViewModel.PaidSpotRetryMessage), Mode=OneWay}">
+                            <StackPanel Spacing="{StaticResource VcSpacing2}" Visibility="{x:Bind ViewModel.HasPaidSpotRetry, Mode=OneWay}">
                                 <TextBlock Text="Transcribe these spots again?" FontWeight="SemiBold" TextWrapping="Wrap"/>
                                 <TextBlock Text="{x:Bind ViewModel.PaidSpotRetryMessage, Mode=OneWay}" TextWrapping="Wrap"/>
                                 <StackPanel Orientation="Horizontal" Spacing="{StaticResource VcSpacing2}">

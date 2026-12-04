@@ -186,11 +186,13 @@ public sealed class ClaudeModeTests
 
         Assert.Null(editor.ConfirmPaidSpotRetry());
         Assert.True(editor.OfferPaidSpotRetry(spots));
+        Assert.True(editor.HasPaidSpotRetry);
         Assert.Contains("Only these unclear spots", editor.PaidSpotRetryMessage, StringComparison.Ordinal);
         Assert.Contains("$", editor.PaidSpotRetryMessage, StringComparison.Ordinal);
         Assert.False(editor.Busy);
         editor.CancelPaidSpotRetry();
         Assert.Null(editor.PaidSpotRetryMessage);
+        Assert.False(editor.HasPaidSpotRetry);
         Assert.Null(editor.ConfirmPaidSpotRetry());
 
         Assert.True(editor.OfferPaidSpotRetry(spots));
