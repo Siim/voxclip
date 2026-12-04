@@ -219,7 +219,12 @@ import VoxClipCore
                 }.padding(.horizontal, 20).padding(.vertical, 12)
                 .onAppear { findFocused = true }
             }
-            if let notice = shell.notice { InlineNotice(text: notice) }
+            if let notice = shell.notice {
+                HStack {
+                    InlineNotice(text: notice)
+                    if let action = shell.leaveNoticeAction { Button(action, action: shell.stopWorkFromLeaveNotice) }
+                }
+            }
             if let notice = model.projectSaveNotice { InlineNotice(text: notice) }
             if let error = model.error, !error.isEmpty { InlineNotice(text: error) }
             // A preview failure over the player shows on the stage, with Reload Preview (design.md §5.4.4 g).

@@ -260,6 +260,8 @@ Main window (macOS: exactly one. Windows: one per process window; Ctrl+N opens a
 
 L1 **Chat centre** is the default project workspace on Mac and the Windows layout target (ADR-R56). Projects, Chat and Stage are independent regions. The clip strip and timeline always span Chat and Stage, not Projects. L2 **Stage centre** and L4 **Two-pane focus** are reserved for a later View ▸ Layout menu.
 
+On Mac, opening another project uses the same leave check as Close Project. A running Chat turn, pending key approval or paid job keeps the current project open. An inline notice explains what to finish or stop. Once a switch starts, edits and new jobs stay locked until it completes or fails.
+
 | Region | Mac | Role |
 |---|---|---|
 | Window | Default 1280×800; minimum 960×600 | Restores its size and position independently of the project. |

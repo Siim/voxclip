@@ -209,6 +209,35 @@ private struct ChatTestKeys: ProviderKeyStore {
         #expect(renderer.attributes[word.id]?[.vcUnderlineColor] as? NSColor == pendingTint)
     }
 
+    @Test(.timeLimit(.minutes(1))) func aProjectSwitchDoesNotStopChat() async throws {
+        let (entered, start) = AsyncStream<Void>.makeStream()
+        let (released, release) = AsyncStream<Void>.makeStream()
+        let done = reply([])
+        let seed = try open(ScriptedConnector(script: [{ _, model in
+            start.yield(())
+            for await _ in released { break }
+            return .init(object: done, model: model, stop: .complete)
+        }]))
+        let shell = WorkspaceShell(app: seed.app)
+        await shell.attachForTesting(seed.document, selection: .fullTake, preview: DemoPreviewEngine())
+        let editor = try #require(shell.editor)
+        defer { editor.close(); shell.editor?.close(); seed.close() }
+        editor.mediaResolved = true; editor.refresh()
+        let sending = Task {
+            defer { start.finish() }
+            await editor.agentChat.send("Check these cuts")
+        }
+        for await _ in entered { break }
+        defer { release.finish() }
+        try #require(editor.agentChat.isRunning)
+        #expect(await shell.openProject(at: dataRoot.appendingPathComponent("Other.voxclip")) == false)
+        #expect(shell.editor === editor)
+        #expect(shell.leaveNoticeAction == "Stop Chat")
+        #expect(editor.agentChat.isRunning)
+        release.yield(())
+        await sending.value
+    }
+
     @Test func retriesARefusedProposalAfterTheEditorRefreshes() async throws {
         let (entered, start) = AsyncStream<Void>.makeStream()
         let (released, release) = AsyncStream<Void>.makeStream()

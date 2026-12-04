@@ -7,6 +7,23 @@ import Testing
 
 @Suite("Explorer library", .serialized, .enabled(if: ProcessInfo.processInfo.environment["VOXCLIP_DATA_DIR"] != nil, "Use an isolated VOXCLIP_DATA_DIR"), .offlineFixtures)
 @MainActor struct ExplorerLibraryTests {
+    @Test func switchingProjectsWaitsForThePaidQueueToFinish() async throws {
+        let workspace = try await shell()
+        let outgoing = try #require(workspace.editor)
+        defer { outgoing.close() }
+        let incoming = VoxClipDocument(project: try project())
+        defer { workspace.editor?.close() }
+        outgoing.makeIt.setSeries(["paid-clip"])
+
+        #expect(await workspace.replaceProject(with: incoming) == false)
+        let stillOpen = workspace.editor === outgoing
+        #expect(stillOpen)
+        #expect(!outgoing.isLeaving)
+        guard stillOpen else { return }
+        outgoing.makeIt.finishQueue()
+        #expect(await workspace.replaceProject(with: incoming))
+    }
+
     private func project() throws -> Project {
         let shared = try SharedResources.locate()
         let base = try JSONProjectStore.decode(Data(contentsOf: shared.root.appendingPathComponent("fixtures/projects/interview-take.voxclip")))

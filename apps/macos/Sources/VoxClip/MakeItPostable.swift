@@ -770,7 +770,7 @@ extension EditorModel {
     /// Stop: the run ends at its next safe point and keeps what it applied.
     func stopMakeIt() {
         let running = makeIt.running
-        guard !running.isEmpty else { return }
+        guard !running.isEmpty || !makeIt.queue.isEmpty else { return }
         for run in running { run.cancelled = true; run.line("Stopping after this step…") }
         makeIt.budget?.decline()
         makeIt.cancelQueue()

@@ -208,6 +208,7 @@ enum SidebarItem: Hashable {
     @ObservationIgnored private(set) var started: Task<Void, Never>?
     @ObservationIgnored private var closeReply: CloseReply?
     @ObservationIgnored private var leaving = false
+    @ObservationIgnored private var openingProject = false
     private(set) var pendingRecovery: VoxClipDocument?
     @ObservationIgnored private var additionalRecoveries: [VoxClipDocument] = []
     @ObservationIgnored private var retryingRecovery = false
@@ -395,8 +396,9 @@ enum SidebarItem: Hashable {
         }
         // The import replaces the open project when it finishes (checklist step 3.1).
         guard !isImporting else { notice = Self.busyCopy; return false }
+        guard canBeginProjectSwitch() else { return false }
         do {
-            let (opened, alreadyOpen) = try await NSDocumentController.shared.openDocument(withContentsOf: url, display: false)
+            let (opened, alreadyOpen) = try await openDocumentForSwitch(at: url)
             guard let next = opened as? VoxClipDocument else { return false }
             let refused: @MainActor () -> Void = { if !alreadyOpen { next.close() } }
             if await replaceProject(with: next, attached: { [weak self] in self?.app.noteRecent(url) }, refused: refused) {
@@ -408,6 +410,15 @@ enum SidebarItem: Hashable {
             notice = await app.safeError(error, context: .projectOpen)
             return false
         }
+    }
+
+    private func openDocumentForSwitch(at url: URL) async throws -> (NSDocument, Bool) {
+        let outgoing = editor
+        endRename()
+        openingProject = true
+        outgoing?.projectSwitchLocked = true
+        defer { outgoing?.projectSwitchLocked = false; openingProject = false }
+        return try await NSDocumentController.shared.openDocument(withContentsOf: url, display: false)
     }
 
     /// A Recent row (design §3.4 and §7): opens the project, or Locate… when its video is
@@ -439,6 +450,11 @@ enum SidebarItem: Hashable {
                                            refused: (@MainActor () -> Void)? = nil) async -> Bool {
         if next === document { selection = .fullTake; return true }
         guard !next.isVersion, canOpenCardProject(at: next.fileURL) else { return false }
+        guard canBeginProjectSwitch() else { return false }
+        let outgoing = editor
+        endRename()
+        outgoing?.projectSwitchLocked = true
+        defer { outgoing?.projectSwitchLocked = false }
         guard await cardImport.snapshotIsCurrent(next) else {
             notice = "The project changed before it opened. Open it again to load the saved version."
             return false
@@ -457,6 +473,7 @@ enum SidebarItem: Hashable {
     /// Close Project (⌘W): the same boundary, leaving the shell on Home.
     @discardableResult func closeProject() async -> Bool {
         guard document != nil else { return true }
+        guard editor?.projectSwitchLocked != true else { notice = Self.busyCopy; return false }
         guard await leave(waiting: PaidWorkWaiting(document: nil, refused: {}) { [weak self] in _ = await self?.closeProject() }) else { return false }
         selection = .home
         return true
@@ -488,6 +505,65 @@ enum SidebarItem: Hashable {
     }
 
     static let busyCopy = "Finish the current task first."
+
+    private enum ProjectLeaveBlocker {
+        case chat, approval, makeIt, music, voice, voiceSave
+
+        var message: String {
+            switch self {
+            case .chat: "Wait for Chat to finish or stop it before leaving this project."
+            case .approval: "Answer or decline the key approval in Chat before leaving this project."
+            case .makeIt: "Wait for Make It to finish saving its results, or stop it after the current step."
+            case .music: "Wait for the music to finish saving before leaving this project."
+            case .voice: "Wait for the voice request to finish saving, or stop it and let it settle."
+            case .voiceSave: "Save the paid audio in the Change Voice panel before leaving this project."
+            }
+        }
+    }
+
+    private var projectLeaveBlocker: ProjectLeaveBlocker? {
+        guard let editor else { return nil }
+        if editor.agentChat.isRunning { return .chat }
+        if case .approvalRequired = editor.agentChat.status { return .approval }
+        if editor.claudeMode.running || editor.makeIt.active != nil || !editor.makeIt.queue.isEmpty { return .makeIt }
+        if editor.musicPanel.isUsing { return .music }
+        if let voice = editor.voiceChange {
+            if voice.busy { return .voice }
+            if !voice.canClose { return .voiceSave }
+        }
+        return nil
+    }
+
+    private func canBeginProjectSwitch() -> Bool {
+        if openingProject || leaving || editor?.projectSwitchLocked == true { notice = Self.busyCopy; return false }
+        if let blocker = projectLeaveBlocker { notice = blocker.message; return false }
+        return true
+    }
+
+    var leaveNoticeAction: String? {
+        guard let blocker = projectLeaveBlocker, notice == blocker.message else { return nil }
+        switch blocker {
+        case .chat: return "Stop Chat"
+        case .approval: return "Decline Approval"
+        case .makeIt: return "Stop Make It"
+        case .voice: return "Stop Voice Request"
+        case .music, .voiceSave: return nil
+        }
+    }
+
+    func stopWorkFromLeaveNotice() {
+        guard let editor, let blocker = projectLeaveBlocker, notice == blocker.message else { return }
+        switch blocker {
+        case .chat: editor.agentChat.stop()
+        case .approval:
+            if case .approvalRequired(let approval) = editor.agentChat.status {
+                Task { await editor.agentChat.respond(approval, allow: false) }
+            }
+        case .makeIt: editor.stopMakeIt()
+        case .voice: editor.voiceChange?.cancel()
+        case .music, .voiceSave: break
+        }
+    }
 
     /// The right column's width for this window: dragged, else its starting width.
     var rightWidth: Double { layout.rightWidth }
@@ -614,7 +690,8 @@ enum SidebarItem: Hashable {
         // would replace it when it finishes (checklist step 3.1).
         if isImporting, !fromImport { notice = Self.busyCopy; return false }
         guard let document, let editor else { return true }
-        if leaving || editor.exporting || editor.finding || editor.progress != nil { notice = Self.busyCopy; return false }
+        if openingProject || leaving || editor.exporting || editor.finding || editor.progress != nil { notice = Self.busyCopy; return false }
+        if let blocker = projectLeaveBlocker { notice = blocker.message; return false }
         if let session = editor.openRewrite, session.asksBeforeClosing {
             // One leave waits on the question: an earlier one's project is refused, unless it is this same one again.
             if paidWorkWaiting?.document == nil || paidWorkWaiting?.document !== waiting.document { releasePaidWorkWaiting() }
