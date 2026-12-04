@@ -1040,6 +1040,7 @@ public sealed class ClipAutopilotTests
             var path = Path.Combine(temporary.FullName, ClipAutopilotPrompt.Path);
             const string storyFirstRules = "\n- When the take has one through-line spread over minutes, the first clip is a story of its strongest beats, in the order that lands best. Bookend when the opening tension pays off later.\n- Prefer one strong story to five single stretches that each hold a fragment of it.\n- Every part carries at least one complete thought. For a stretch or story, keep at least one complete sentence and 8 seconds of played time per part.\n- In takes under about 6 minutes of speech, prefer one continuous stretch. Join parts only with a stated reason. In the moment's idea, say why the parts need to be together.\n- Use at most one jump per 30 seconds of clip, except in a showreel.";
             const string pacingRule = "\n- For a story or showreel, the app tightens pauses of 0.4 s or longer inside each part, keeping 0.12 s. Honor the creator’s pause edits. Estimate the expected edited length from the kept words and the Pace line after tightening, not the recorded span.";
+            const string partMinimumRule = "\n- For a stretch or story, keep at least one complete sentence and at least 8 seconds of played time per part after cuts, pause tightening, and speed changes. Existing selections and showreels are exempt.";
             var sourcePrompt = File.ReadAllText(path).Replace("\r\n", "\n", StringComparison.Ordinal);
             var graphics = JsonNode.Parse(sourcePrompt)!["sections"]!["graphics"]!.GetValue<string>();
             const string placementRule = "Leave template.position empty for face-safe placement of counters, kinetic captions and logo stings, or set it to top, center or bottom to override. Leave it empty for titleCard. With any other effect use empty name, text and position and zero from/to.";
@@ -1052,6 +1053,7 @@ public sealed class ClipAutopilotTests
                 .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal)
                 .Replace(storyFirstRules.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
                 .Replace(pacingRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
+                .Replace(partMinimumRule.Replace("\n", "\\n", StringComparison.Ordinal), "", StringComparison.Ordinal)
                 .Replace(placementRule, legacyTemplateRule, StringComparison.Ordinal)
                 .Replace("[\"name\", \"text\", \"from\", \"to\", \"position\"]", "[\"name\", \"text\", \"from\", \"to\"]", StringComparison.Ordinal)
                 .Replace(",\n              \"position\": {\"type\": \"string\", \"enum\": [\"\", \"top\", \"center\", \"bottom\"]}", "", StringComparison.Ordinal);
@@ -1068,7 +1070,9 @@ public sealed class ClipAutopilotTests
             {
                 var input = new ClipAutopilotRequest(transcript, project.Edits, mode);
                 var after = current.Request(input, ConnectorId.ClaudeCode);
+                if (mode is ClipAutopilotMode.Clip) Assert.Contains(partMinimumRule, after.System, StringComparison.Ordinal);
                 var legacySystem = after.System.Replace(storyFirstRules, "", StringComparison.Ordinal).Replace(pacingRule, "", StringComparison.Ordinal)
+                    .Replace(partMinimumRule, "", StringComparison.Ordinal)
                     .Replace(graphics + "\n\n", "", StringComparison.Ordinal)
                     .Replace(placementRule, legacyTemplateRule, StringComparison.Ordinal)
                     .Replace(hookLimit + "6 words", hookLimit + "8 words", StringComparison.Ordinal);

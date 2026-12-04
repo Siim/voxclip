@@ -482,6 +482,7 @@ import Testing
         let current = try String(contentsOf: url, encoding: .utf8).replacingOccurrences(of: "\r\n", with: "\n")
         let storyFirstRules = "\n- When the take has one through-line spread over minutes, the first clip is a story of its strongest beats, in the order that lands best. Bookend when the opening tension pays off later.\n- Prefer one strong story to five single stretches that each hold a fragment of it.\n- Every part carries at least one complete thought. For a stretch or story, keep at least one complete sentence and 8 seconds of played time per part.\n- In takes under about 6 minutes of speech, prefer one continuous stretch. Join parts only with a stated reason. In the moment's idea, say why the parts need to be together.\n- Use at most one jump per 30 seconds of clip, except in a showreel."
         let pacingRule = "\n- For a story or showreel, the app tightens pauses of 0.4 s or longer inside each part, keeping 0.12 s. Honor the creator’s pause edits. Estimate the expected edited length from the kept words and the Pace line after tightening, not the recorded span."
+        let partMinimumRule = "\n- For a stretch or story, keep at least one complete sentence and at least 8 seconds of played time per part after cuts, pause tightening, and speed changes. Existing selections and showreels are exempt."
         let graphics = try #require(JSONDecoder().decode(JSONValue.self, from: Data(current.utf8))[ai: "sections"][ai: "graphics"].aiString)
         let placementRule = "Leave template.position empty for face-safe placement of counters, kinetic captions and logo stings, or set it to top, center or bottom to override. Leave it empty for titleCard. With any other effect use empty name, text and position and zero from/to."
         let legacyTemplateRule = "With any other effect use empty name and text and zero from/to."
@@ -493,6 +494,7 @@ import Testing
             .replacingOccurrences(of: hookLimit + "6 words", with: hookLimit + "8 words")
             .replacingOccurrences(of: storyFirstRules.replacingOccurrences(of: "\n", with: "\\n"), with: "")
             .replacingOccurrences(of: pacingRule.replacingOccurrences(of: "\n", with: "\\n"), with: "")
+            .replacingOccurrences(of: partMinimumRule.replacingOccurrences(of: "\n", with: "\\n"), with: "")
             .replacingOccurrences(of: placementRule, with: legacyTemplateRule)
             .replacingOccurrences(of: "[\"name\", \"text\", \"from\", \"to\", \"position\"]", with: "[\"name\", \"text\", \"from\", \"to\"]")
             .replacingOccurrences(of: ",\n              \"position\": {\"type\": \"string\", \"enum\": [\"\", \"top\", \"center\", \"bottom\"]}", with: "")
@@ -507,8 +509,10 @@ import Testing
             let input = ClipAutopilotRequest(transcript: transcript, edits: project.edits, mode: mode)
             let before = try await old.request(input, connector: .claudeCode)
             var after = try await new.request(input, connector: .claudeCode)
+            if case .clip = mode { #expect(after.system.contains(partMinimumRule)) }
             after.system = after.system.replacingOccurrences(of: storyFirstRules, with: "")
                 .replacingOccurrences(of: pacingRule, with: "")
+                .replacingOccurrences(of: partMinimumRule, with: "")
                 .replacingOccurrences(of: graphics + "\n\n", with: "")
                 .replacingOccurrences(of: placementRule, with: legacyTemplateRule)
                 .replacingOccurrences(of: hookLimit + "6 words", with: hookLimit + "8 words")
