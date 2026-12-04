@@ -8299,6 +8299,7 @@ member VoxClip.App.ViewModels.RewriteGeneration :: method private ReviewPhase()
 member VoxClip.App.ViewModels.RewriteGeneration :: method private ScratchFor(System.Guid)
 member VoxClip.App.ViewModels.RewriteGeneration :: method private Select(System.Nullable`1<System.Guid>)
 member VoxClip.App.ViewModels.RewriteGeneration :: method private StopQuoteExpiry()
+member VoxClip.App.ViewModels.RewriteGeneration :: method private TakeMatchesCurrentVoice(VoxClip.Core.Domain.VoiceLab.VoiceLabTakeRow)
 member VoxClip.App.ViewModels.RewriteGeneration :: method private TrackQuoteExpiry()
 member VoxClip.App.ViewModels.RewriteGeneration :: method private UseRecordedAnyway(System.Guid,System.DateTimeOffset)
 member VoxClip.App.ViewModels.RewriteGeneration :: method private set_Announcement(string)
@@ -8726,6 +8727,7 @@ member VoxClip.App.ViewModels.RewriteSession :: field private answeredInstructio
 member VoxClip.App.ViewModels.RewriteSession :: field private applyingBatch
 member VoxClip.App.ViewModels.RewriteSession :: field private applyingMixedTextFixes
 member VoxClip.App.ViewModels.RewriteSession :: field private audioTags
+member VoxClip.App.ViewModels.RewriteSession :: field private batchCancelled
 member VoxClip.App.ViewModels.RewriteSession :: field private billedChatRequests
 member VoxClip.App.ViewModels.RewriteSession :: field private calibratedTakes
 member VoxClip.App.ViewModels.RewriteSession :: field private changeStates
