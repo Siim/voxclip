@@ -9,7 +9,7 @@ using Status = VoxClip.Core.Services.LLM.AgentChatSession.SessionStatus;
 namespace VoxClip.App.ViewModels;
 
 internal sealed record AgentChatAgent(ConnectorId Id, string Name, string Billing, string? InstallHint = null, string? SignInHint = null);
-internal sealed record AgentChatAnnouncement(string Text, string Activity);
+internal sealed record AgentChatAnnouncement(string Text, string Activity, bool Queue = false);
 internal enum AgentChatKey { None, Send, Steer, Stop }
 
 internal sealed partial class AgentChatViewModel
@@ -98,7 +98,7 @@ internal sealed partial class AgentChatViewModel
         if (snapshot.TurnId is not { } id || snapshot.ActiveStep is not { } step || announcedActivityStep == (id, step.Ordinal) ||
             CurrentStepLabel is not { } label) return;
         announcedActivityStep = (id, step.Ordinal);
-        Announced?.Invoke(this, new(label, "chat.step"));
+        Announced?.Invoke(this, new(label, "chat.step", Queue: true));
     }
     internal AgentMode Mode => project().AgentThread?.Mode ?? chosenMode ?? DefaultMode();
     internal string? CapLine => cap() is { } funds ? $"Cap {Dollars(funds.Cap)} · {Dollars(funds.Left)} left" : null;

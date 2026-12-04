@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation.Peers;
 using VoxClip.App.Controls;
 using VoxClip.App.Services;
 using VoxClip.App.ViewModels;
@@ -37,7 +38,8 @@ public sealed partial class EditorPage
         chat.DefaultMode = () => ViewModel.ClaudeModeOn ? AgentMode.Claude : AgentMode.Propose;
         chat.PlaybackReason = () => media is null || ViewModel.IsReadOnly ? "Locate the recording to play this change." : RecordingPlaybackHold;
         chat.CanTopUp = () => ViewModel.ClaudeMode.Budget is { PaidAllowed: true, Needed: null };
-        chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity);
+        chat.Announced += (_, announcement) => Ui.Announce(Transcript, announcement.Text, announcement.Activity,
+            announcement.Queue ? AutomationNotificationProcessing.All : AutomationNotificationProcessing.MostRecent);
         ViewModel.LlmRuns.Changed += (_, _) => chat.Refresh();
         ViewModel.MakeItChanged += (_, _) => DispatcherQueue.TryEnqueue(chat.RefreshActivity);
         ViewModel.OpenAskClaudeInChat = AskInChat;

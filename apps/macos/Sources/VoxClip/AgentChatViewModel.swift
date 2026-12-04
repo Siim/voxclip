@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import VoxClipCore
@@ -15,7 +16,7 @@ import VoxClipCore
     unowned let editor: EditorModel
     private(set) var status: AgentChatSession.Status = .idle
     private(set) var activity = AgentChatActivity.idle()
-    private(set) var stepAnnouncement: String?
+    private(set) var stepAnnouncement: (text: String, priority: NSAccessibilityPriorityLevel)?
     @ObservationIgnored private var announcedActivityStep: String?
     @ObservationIgnored private lazy var stepLabels: [String: String] = {
         guard let shared = editor.app.shared,
@@ -86,8 +87,9 @@ import VoxClipCore
         let key = "\(turnID):\(step.ordinal)"
         guard announcedActivityStep != key else { return }
         announcedActivityStep = key
-        stepAnnouncement = label
-        editor.announce(label)
+        let priority = NSAccessibilityPriorityLevel.low
+        stepAnnouncement = (label, priority)
+        editor.announce(label, priority: priority)
     }
     var pendingCount: Int { turns.filter(\.isPending).count }
     var steps: Steps {

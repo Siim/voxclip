@@ -910,8 +910,8 @@ public sealed class AgentChatTests
         });
         var chat = new AgentChatViewModel(() => project, (next, _) => { project = next; return true; });
         chat.AttachSession(new(project, FixtureLoader.SharedRoot, connector, "fixture", now: () => start), FixtureLoader.SharedRoot);
-        var announced = new List<string>();
-        chat.Announced += (_, line) => { if (line.Activity == "chat.step") announced.Add(line.Text); };
+        var announced = new List<AgentChatAnnouncement>();
+        chat.Announced += (_, line) => { if (line.Activity == "chat.step") announced.Add(line); };
         var sending = chat.SendAsync("Read my edit", ct: ct);
         try
         {
@@ -926,7 +926,8 @@ public sealed class AgentChatTests
         Assert.IsType<AgentChatSession.SessionStatus.Finished>(chat.Activity.State);
         Assert.Equal(new[] { "propose_timeline", "read_transcript" }, chat.Activity.FinishedSteps.Select(step => step.Step.LabelKey));
         Assert.Equal("2 steps · 0:00", chat.FoldedActivitySummary);
-        Assert.Equal(new[] { "Proposing the edit", "Reading the transcript" }, announced);
+        Assert.Equal(new[] { "Proposing the edit", "Reading the transcript" }, announced.Select(line => line.Text));
+        Assert.All(announced, line => Assert.True(line.Queue));
     }
 
     private static Project Basis() => ProjectSerialization.Deserialize(FixtureLoader.ReadText("fixtures/projects/clip-from-long-take.voxclip"));
